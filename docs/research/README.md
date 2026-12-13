@@ -4,6 +4,8 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Toolpath and option audit](portfolio/README.md) (Dec 13 2026) | Decisions for all 27 picker choices, ineffective controls and posted thread-hand conflicts. |
+| [Locating plate and three-axis milling](prismatic/README.md) (Dec 13 2026) | Roughing engagement and stepover, finishing around a boss, independent stock checks. |
 | [Mold entry and first-open times](depth-width/mold-depth-first.md) (Dec 13 2026) | Same-tool comparisons across the helix retry and traversal changes. [Interior cut trials](depth-width/mold-seed-trials.md) measure time against local stock coverage. |
 | [Adaptive traversal and feature scope](2026-12-13-traversal-and-scope.md) (Dec 13 2026) | How Fusion, PowerMill, Creo and FeatureCAM separate area selection, cutting order and cleanup. |
 | [Depth-first roughing in drafted pockets](2026-12-13-taper-depth-order.md) (Dec 13 2026) | Joint depth and width, chronological rollback, and decoded and stock results (#604). |

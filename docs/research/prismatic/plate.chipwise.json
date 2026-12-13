@@ -1,0 +1,817 @@
+{
+  "engine": {
+    "schema_version": 2,
+    "step": {
+      "filename": "plate.step",
+      "sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1"
+    },
+    "units": "mm",
+    "material": "aluminum",
+    "machine": "xyz",
+    "machine_overrides": {
+      "powerKw": null,
+      "rpmMin": null,
+      "rpmMax": null,
+      "maxFeed": null,
+      "rigidTap": null,
+      "rotarySign": null,
+      "cornerBlendMm": null
+    },
+    "tools": {
+      "restrict": false,
+      "allowed": [],
+      "shortestStickout": null,
+      "maxStickout": null
+    },
+    "prefs": {
+      "pocketRoughing": null,
+      "maxEngagementPct": null,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      },
+      "cutDirection": null,
+      "autoChamfer": false,
+      "plasticFinish": null,
+      "keepOperationOrder": true,
+      "feedsFeel": null
+    },
+    "finish_tolerance_mm": 0.1,
+    "stock_accuracy": {
+      "custom": 0.2
+    },
+    "postprocessor": "linuxcnc",
+    "post_options": {
+      "air_via_m7": false,
+      "tool_change_policy": "machine",
+      "g28": true,
+      "units": "mm",
+      "pathMode": "exact",
+      "blendTolerance": 0.01,
+      "naiveCamTolerance": 0.01,
+      "line_numbers": false,
+      "comments": true
+    },
+    "stock": {
+      "kind": "relative",
+      "xMin": 0.0,
+      "xMax": 0.0,
+      "yMin": 0.0,
+      "yMax": 0.0,
+      "zMin": 0.0,
+      "zMax": 1.0
+    },
+    "setups": [
+      {
+        "id": "top",
+        "axes": {
+          "z": {
+            "direction": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          },
+          "x": {
+            "direction": [
+              1.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "origin": {
+          "reference": "stock",
+          "xy": "min_min",
+          "z": "custom",
+          "custom": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "secondary_roughing": false,
+        "vise": {
+          "gripDepth": 3.0,
+          "underStockClearance": 6.0,
+          "parallels": true,
+          "clearance": 1.0,
+          "jawWidth": 94.0,
+          "axis": "X",
+          "jawThickness": 15.0
+        },
+        "three_axis": true,
+        "suggest": false
+      }
+    ],
+    "workholding": "vise",
+    "fixtures": [],
+    "tool_library": {
+      "tools": [],
+      "only_use_these": false
+    },
+    "operations": [
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770001",
+        "setup": "top",
+        "kind": "facing",
+        "name": "Face plate and boss top",
+        "enabled": true,
+        "order": 0,
+        "overrides": {
+          "tool": "fm25"
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770002",
+        "setup": "top",
+        "kind": "roughing",
+        "name": "Adaptive bulk clearing",
+        "enabled": true,
+        "order": 1,
+        "overrides": {
+          "tool": "em8",
+          "radial_allowance_mm": 0.2,
+          "bottom_allowance_mm": 0.2,
+          "reserve_holes": true
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770003",
+        "setup": "top",
+        "kind": "roughing",
+        "name": "Adaptive rest in bowl and channel",
+        "enabled": true,
+        "order": 2,
+        "overrides": {
+          "tool": "em4",
+          "radial_allowance_mm": 0.15,
+          "bottom_allowance_mm": 0.15
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 3104,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2692,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770004",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish keyway floor",
+        "enabled": true,
+        "order": 3,
+        "overrides": {
+          "tool": "em4",
+          "stepover_mm": 1.6,
+          "pattern": "parallel",
+          "boundary_cleanup": true,
+          "radial_allowance_mm": 0.035
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2692,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770005",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish keyway walls",
+        "enabled": true,
+        "order": 4,
+        "overrides": {
+          "tool": "em4",
+          "stepdown_mm": 3.5
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1979,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2055,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2105,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2155,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2204,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2253,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2303,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2353,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770006",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish lower bowl floor",
+        "enabled": true,
+        "order": 5,
+        "overrides": {
+          "tool": "em6",
+          "stepover_mm": 2.4,
+          "pattern": "offset-outside-in",
+          "boundary_cleanup": true,
+          "radial_allowance_mm": 0.035
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 3104,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770007",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish bowl shelf",
+        "enabled": true,
+        "order": 6,
+        "overrides": {
+          "tool": "em6",
+          "stepover_mm": 2.4,
+          "pattern": "offset-outside-in",
+          "boundary_cleanup": true,
+          "radial_allowance_mm": 0.035
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2443,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770008",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish lower bowl walls",
+        "enabled": true,
+        "order": 7,
+        "overrides": {
+          "tool": "em6",
+          "stepdown_mm": 3.5
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2703,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2779,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2829,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2878,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2928,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2977,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 3027,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 3076,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e770009",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish shelf walls",
+        "enabled": true,
+        "order": 8,
+        "overrides": {
+          "tool": "em6",
+          "stepdown_mm": 2.5
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1535,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1611,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1665,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1719,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1768,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1817,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1871,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1925,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e77000a",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish boss wall",
+        "enabled": true,
+        "order": 9,
+        "overrides": {
+          "tool": "em6",
+          "stepdown_mm": 3
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 3146,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e77000b",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish edge relief walls",
+        "enabled": true,
+        "order": 10,
+        "overrides": {
+          "tool": "em6",
+          "stepdown_mm": 4.5
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1283,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1332,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1382,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1431,
+                  "instance": 0
+                }
+              }
+            },
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 1480,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e77000c",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish edge relief floor",
+        "enabled": true,
+        "order": 11,
+        "overrides": {
+          "tool": "em6",
+          "stepover_mm": 2.4,
+          "pattern": "parallel",
+          "boundary_cleanup": true
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "face_references": [
+            {
+              "step": {
+                "source_sha256": "941a318b58c32474039a1d6e77e0b921db3aae061e9a011bbe628d3abd47ddb1",
+                "product": 0,
+                "topology": {
+                  "number": 2434,
+                  "instance": 0
+                }
+              }
+            }
+          ],
+          "features": [],
+          "filter": null
+        }
+      },
+      {
+        "id": "941a318b-58c3-4247-8403-9a1d6e77000d",
+        "setup": "top",
+        "kind": "holes",
+        "name": "Drill four through holes",
+        "enabled": true,
+        "order": 12,
+        "overrides": {
+          "tool": "drill5.5",
+          "hole_method": "drill"
+        },
+        "targets": {
+          "faces": [],
+          "edges": [],
+          "features": [
+            "holes:11",
+            "holes:20",
+            "holes:29",
+            "holes:30"
+          ],
+          "filter": null
+        }
+      }
+    ],
+    "coolant": "auto"
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "powerKw": null,
+      "rpmMin": null,
+      "rpmMax": null,
+      "maxFeed": null,
+      "rigidTap": null,
+      "rotarySign": null,
+      "cornerBlendMm": null,
+      "profileId": "xyz"
+    },
+    "post": "linuxcnc",
+    "coolant": "auto",
+    "stock": {
+      "mode": "offset",
+      "perSide": {
+        "minX": 0.0,
+        "maxX": 0.0,
+        "minY": 0.0,
+        "maxY": 0.0
+      },
+      "bottom": 0.0,
+      "top": 1.0
+    },
+    "prefs": {
+      "pocketRoughing": null,
+      "maxEngagementPct": null,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      },
+      "cutDirection": null,
+      "autoChamfer": false,
+      "plasticFinish": null,
+      "keepOperationOrder": true,
+      "feedsFeel": null
+    },
+    "tools": {
+      "restrict": false,
+      "allowed": [],
+      "shortestStickout": null,
+      "maxStickout": null
+    },
+    "simulation": {
+      "tolerance": 0.1,
+      "accuracy": {
+        "custom": 0.2
+      }
+    },
+    "workholding": "vise"
+  },
+  "fixtures": {
+    "items": []
+  },
+  "setup_settings": {
+    "top": {
+      "vise": {
+        "gripDepth": 3.0,
+        "underStockClearance": 6.0,
+        "parallels": true,
+        "clearance": 1.0,
+        "jawWidth": 94.0,
+        "axis": "X",
+        "jawThickness": 15.0
+      }
+    }
+  }
+}

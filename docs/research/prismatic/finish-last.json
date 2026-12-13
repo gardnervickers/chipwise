@@ -1,0 +1,201 @@
+{
+  "operations": [
+    {
+      "name": "Face plate and boss top",
+      "kind": "facing",
+      "settings": {
+        "tool": "fm25"
+      }
+    },
+    {
+      "name": "Adaptive bulk clearing",
+      "kind": "roughing",
+      "settings": {
+        "tool": "em8",
+        "radial_allowance_mm": 0.2,
+        "bottom_allowance_mm": 0.2,
+        "reserve_holes": true
+      }
+    },
+    {
+      "name": "Adaptive rest in bowl and channel",
+      "kind": "roughing",
+      "faces": [
+        42,
+        33
+      ],
+      "settings": {
+        "tool": "em4",
+        "radial_allowance_mm": 0.15,
+        "bottom_allowance_mm": 0.15
+      }
+    },
+    {
+      "name": "Finish keyway floor",
+      "kind": "flat_finish",
+      "faces": [
+        33
+      ],
+      "settings": {
+        "tool": "em4",
+        "stepover_mm": 1.6,
+        "pattern": "parallel",
+        "boundary_cleanup": true,
+        "radial_allowance_mm": 0.035
+      }
+    },
+    {
+      "name": "Finish keyway walls",
+      "kind": "wall_finish",
+      "faces": [
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28
+      ],
+      "settings": {
+        "tool": "em4",
+        "stepdown_mm": 3.5
+      }
+    },
+    {
+      "name": "Finish lower bowl floor",
+      "kind": "flat_finish",
+      "faces": [
+        42
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepover_mm": 2.4,
+        "pattern": "offset-outside-in",
+        "boundary_cleanup": true,
+        "radial_allowance_mm": 0.035
+      }
+    },
+    {
+      "name": "Final one-way bowl sweep",
+      "kind": "flat_finish",
+      "faces": [
+        42
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepover_mm": 2.4,
+        "pattern": "parallel",
+        "boundary_cleanup": false,
+        "radial_allowance_mm": 0.035,
+        "linking": "one-way",
+        "pass_angle_deg": 90
+      }
+    },
+    {
+      "name": "Finish bowl shelf",
+      "kind": "flat_finish",
+      "faces": [
+        32
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepover_mm": 2.4,
+        "pattern": "offset-outside-in",
+        "boundary_cleanup": true,
+        "radial_allowance_mm": 0.035
+      }
+    },
+    {
+      "name": "Finish lower bowl walls",
+      "kind": "wall_finish",
+      "faces": [
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepdown_mm": 3.5
+      }
+    },
+    {
+      "name": "Finish shelf walls",
+      "kind": "wall_finish",
+      "faces": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepdown_mm": 2.5
+      }
+    },
+    {
+      "name": "Finish boss wall",
+      "kind": "wall_finish",
+      "faces": [
+        43
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepdown_mm": 3
+      }
+    },
+    {
+      "name": "Finish edge relief walls",
+      "kind": "wall_finish",
+      "faces": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepdown_mm": 4.5
+      }
+    },
+    {
+      "name": "Finish edge relief floor",
+      "kind": "flat_finish",
+      "faces": [
+        31
+      ],
+      "settings": {
+        "tool": "em6",
+        "stepover_mm": 2.4,
+        "pattern": "parallel",
+        "boundary_cleanup": true
+      }
+    },
+    {
+      "name": "Drill four through holes",
+      "kind": "drill",
+      "features": [
+        "holes:11",
+        "holes:20",
+        "holes:29",
+        "holes:30"
+      ],
+      "settings": {
+        "tool": "drill5.5"
+      }
+    }
+  ],
+  "vise_gap_mm": 6.0,
+  "replay_pitch_mm": 0.2,
+  "path_mode": "exact"
+}

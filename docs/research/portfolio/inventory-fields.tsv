@@ -1,0 +1,606 @@
+kind	nativeKind	key	native	label	step	tier	editable	choices	visibleWhen
+facing	facing	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+facing	facing	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+facing	facing	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+facing	facing	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+facing	facing	heights	heights	Heights	heights	panel	true	[]	null
+facing	facing	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+facing	facing	stepoverPct		Stepover %	passes	essential	false	[]	null
+facing	facing	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+facing	facing	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+facing	facing	totalDepth	total_depth_mm	Total depth	heights	essential	true	[]	null
+facing	facing	leaveFloors	bottom_allowance_mm	Top allowance	passes	essential	true	[]	null
+facing	facing	pattern	pattern	Pattern	passes	standard	true	["parallel","zigzag"]	null
+facing	facing	passAngle	pass_angle_deg	Pass angle	passes	standard	true	[]	null
+facing	facing	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+facing	facing	finishSkim	finish_skim_mm	Final skim	passes	advanced	true	[]	null
+facing	facing	finishSkimFeed	finish_skim_feed_mm_min	Final skim feed	tool	advanced	true	[]	{"key":"finishSkim","truthy":true}
+facing	facing	toolId	tool	Tool	tool	panel	true	[]	null
+facing	facing	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+facing	facing	ra	surface_finish_ra	Surface finish Ra	passes	hidden	true	[]	null
+adaptive	roughing	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+adaptive	roughing	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+adaptive	roughing	ramp	ramp_mm_min	Ramp	tool	standard	true	[]	null
+adaptive	roughing	plunge	plunge_mm_min	Plunge	tool	standard	true	[]	null
+adaptive	roughing	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+adaptive	roughing	heights	heights	Heights	heights	panel	true	[]	null
+adaptive	roughing	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+adaptive	roughing	radialEngagementPct	max_engagement_pct	Radial engagement	passes	essential	true	[]	null
+adaptive	roughing	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+adaptive	roughing	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+adaptive	roughing	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+adaptive	roughing	traversal	traversal	Pocket traversal	passes	standard	true	["levelFirst","depthFirst","compare"]	null
+adaptive	roughing	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+adaptive	roughing	leaveFloors	bottom_allowance_mm	Leave on floors	passes	standard	true	[]	null
+adaptive	roughing	boundary	boundary	Boundary	geometry	panel	true	[]	null
+adaptive	roughing	containment	containment	Containment	geometry	panel	true	[]	null
+adaptive	roughing	avoid	avoid	Avoid	geometry	panel	true	[]	null
+adaptive	roughing	reserveHoles	reserve_holes	Reserve holes	geometry	standard	true	[]	null
+adaptive	roughing	outsideOnly	outside_only	Outside entry only	linking	essential	true	[]	null
+adaptive	roughing	toolId	tool	Tool	tool	panel	true	[]	null
+adaptive	roughing	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+adaptive	roughing	strategy	strategy	Strategy	passes	hidden	true	[]	null
+adaptive	roughing	rampAngle	ramp_angle_deg	Ramp angle	linking	hidden	true	[]	null
+adaptive	roughing	boundaryContainment	boundary_containment	Tool containment	geometry	hidden	true	[]	{"key":"closedChain","truthy":true}
+adaptive	roughing	boundaryOffset	boundary_offset_mm	Additional offset	geometry	hidden	true	[]	{"key":"closedChain","truthy":true}
+restRough	rest_rough	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+restRough	rest_rough	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+restRough	rest_rough	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+restRough	rest_rough	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+restRough	rest_rough	heights	heights	Heights	heights	panel	true	[]	null
+restRough	rest_rough	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+restRough	rest_rough	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+restRough	rest_rough	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+restRough	rest_rough	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+restRough	rest_rough	restSource	rest_source	Rest source	geometry	standard	true	["in_process","reference_tool"]	null
+restRough	rest_rough	referenceDiameter	reference_diameter_mm	Reference diameter	geometry	standard	true	[]	null
+restRough	rest_rough	referenceCornerRadius	reference_corner_radius_mm	Reference corner radius	geometry	standard	true	[]	null
+restRough	rest_rough	referenceAllowance	reference_allowance_mm	Reference allowance	geometry	standard	true	[]	null
+restRough	rest_rough	restOverlap	rest_overlap_mm	Overlap	geometry	standard	true	[]	null
+restRough	rest_rough	stockToLeave	stock_to_leave_mm	Stock to leave	geometry	standard	true	[]	null
+restRough	rest_rough	toolId	tool	Tool	tool	panel	true	[]	null
+restRough	rest_rough	slopeMin	slope_from_deg	Minimum slope	geometry	panel	true	[]	null
+restRough	rest_rough	slopeMax	slope_to_deg	Maximum slope	geometry	panel	true	[]	null
+restRough	rest_rough	containment	containment	Containment	geometry	panel	true	[]	null
+restRough	rest_rough	avoid	avoid	Avoid	geometry	panel	true	[]	null
+restRough	rest_rough	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+wallFinish	wall_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+wallFinish	wall_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+wallFinish	wall_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+wallFinish	wall_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+wallFinish	wall_finish	heights	heights	Heights	heights	panel	true	[]	null
+wallFinish	wall_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+wallFinish	wall_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+wallFinish	wall_finish	cutDirection	cut_direction	Cut direction	passes	essential	true	["climb","conventional"]	null
+wallFinish	wall_finish	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+wallFinish	wall_finish	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+wallFinish	wall_finish	leaveWalls	radial_allowance_mm	Starting radial allowance	passes	essential	true	[]	null
+wallFinish	wall_finish	leaveFloors	bottom_allowance_mm	Floor clearance	passes	standard	true	[]	null
+wallFinish	wall_finish	springPasses	spring_passes	Spring passes	passes	standard	true	[]	null
+wallFinish	wall_finish	leadInRadius	lead_in_radius_mm	Lead-in radius	linking	essential	true	[]	null
+wallFinish	wall_finish	leadInSweep	lead_in_sweep_deg	Lead-in sweep angle	linking	essential	true	[]	null
+wallFinish	wall_finish	leadInLine	lead_in_line_mm	Lead-in line length	linking	essential	true	[]	null
+wallFinish	wall_finish	leadInPerpendicular	lead_in_perpendicular	Perpendicular lead-in line	linking	essential	true	[]	null
+wallFinish	wall_finish	leadInVertical	lead_in_vertical_radius_mm	Vertical lead-in radius	linking	essential	true	[]	null
+wallFinish	wall_finish	leadOutDifferent	lead_out_different	Different lead out	linking	essential	true	[]	null
+wallFinish	wall_finish	leadOutRadius	lead_out_radius_mm	Lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+wallFinish	wall_finish	leadOutSweep	lead_out_sweep_deg	Lead-out sweep angle	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+wallFinish	wall_finish	leadOutLine	lead_out_line_mm	Lead-out line length	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+wallFinish	wall_finish	leadOutPerpendicular	lead_out_perpendicular	Perpendicular lead-out line	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+wallFinish	wall_finish	leadOutVertical	lead_out_vertical_radius_mm	Vertical lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+wallFinish	wall_finish	leadOverlap	lead_overlap_mm	Finishing overlap	linking	essential	true	[]	null
+wallFinish	wall_finish	profileStart	start_point	Start point	linking	essential	true	[]	null
+wallFinish	wall_finish	toolId	tool	Tool	tool	panel	true	[]	null
+wallFinish	wall_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+flatFinish	flat_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+flatFinish	flat_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+flatFinish	flat_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+flatFinish	flat_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+flatFinish	flat_finish	heights	heights	Heights	heights	panel	true	[]	null
+flatFinish	flat_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+flatFinish	flat_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+flatFinish	flat_finish	floorEntry	floor_entry	Entry	linking	essential	true	["auto","ramp"]	null
+flatFinish	flat_finish	ra	surface_finish_ra	Surface finish Ra	passes	essential	true	[]	null
+flatFinish	flat_finish	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+flatFinish	flat_finish	stepdown	stepdown_mm	Finishing stepdown limit	passes	standard	true	[]	null
+flatFinish	flat_finish	pattern	pattern	Pattern	passes	essential	true	["parallel","zigzag","offset","offset-outside-in"]	null
+flatFinish	flat_finish	passAngle	pass_angle_deg	Pass angle	passes	standard	true	[]	null
+flatFinish	flat_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+flatFinish	flat_finish	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+flatFinish	flat_finish	leaveFloors	bottom_allowance_mm	Leave on floors	passes	standard	true	[]	null
+flatFinish	flat_finish	leadInRadius	lead_in_radius_mm	Lead-in radius	linking	essential	true	[]	null
+flatFinish	flat_finish	leadInSweep	lead_in_sweep_deg	Lead-in sweep angle	linking	essential	true	[]	null
+flatFinish	flat_finish	leadInLine	lead_in_line_mm	Lead-in line length	linking	essential	true	[]	null
+flatFinish	flat_finish	leadInPerpendicular	lead_in_perpendicular	Perpendicular lead-in line	linking	essential	true	[]	null
+flatFinish	flat_finish	leadInVertical	lead_in_vertical_radius_mm	Vertical lead-in radius	linking	essential	true	[]	null
+flatFinish	flat_finish	leadOutDifferent	lead_out_different	Different lead out	linking	essential	true	[]	null
+flatFinish	flat_finish	leadOutRadius	lead_out_radius_mm	Lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+flatFinish	flat_finish	leadOutSweep	lead_out_sweep_deg	Lead-out sweep angle	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+flatFinish	flat_finish	leadOutLine	lead_out_line_mm	Lead-out line length	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+flatFinish	flat_finish	leadOutPerpendicular	lead_out_perpendicular	Perpendicular lead-out line	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+flatFinish	flat_finish	leadOutVertical	lead_out_vertical_radius_mm	Vertical lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+flatFinish	flat_finish	toolId	tool	Tool	tool	panel	true	[]	null
+flatFinish	flat_finish	containment	containment	Containment	geometry	panel	true	[]	null
+flatFinish	flat_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+flatFinish	flat_finish	boundaryCleanup	boundary_cleanup	Boundary cleanup pass	passes	standard	true	[]	{"all":[{"key":"pattern","in":["parallel","zigzag"]},{"key":"linking","in":["oneWay","one-way"]}]}
+flatFinish	flat_finish	leadOverlap	lead_overlap_mm	Finishing overlap	linking	hidden	true	[]	null
+contour	outside_profile	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+contour	outside_profile	feed	feed_mm_min	Finish feed	tool	standard	true	[]	null
+contour	outside_profile	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+contour	outside_profile	heights	heights	Heights	heights	panel	true	[]	null
+contour	outside_profile	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+contour	outside_profile	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+contour	outside_profile	side	side	Cutter side	geometry	essential	true	["outside","inside","on"]	null
+contour	outside_profile	tangentialExtension	tangential_extension_mm	Tangential extension	geometry	standard	true	[]	{"key":"openChain","truthy":true}
+contour	outside_profile	tangentialEndDifferent	tangential_end_different	Separate end extension	geometry	standard	true	[]	{"key":"openChain","truthy":true}
+contour	outside_profile	tangentialEndExtension	tangential_end_extension_mm	End extension	geometry	standard	true	[]	{"all":[{"key":"openChain","truthy":true},{"key":"tangentialEndDifferent","truthy":true}]}
+contour	outside_profile	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+contour	outside_profile	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+contour	outside_profile	finishPasses		Finish passes	passes	essential	false	[]	null
+contour	outside_profile	roughingStepdown	roughing_stepdown_mm	Roughing stepdown limit	passes	standard	true	[]	null
+contour	outside_profile	roughingStepover	roughing_stepover_mm	Roughing stepover limit	passes	standard	true	[]	null
+contour	outside_profile	roughingFeed	roughing_feed_mm_min	Roughing feed	tool	standard	true	[]	null
+contour	outside_profile	ramp	ramp_mm_min	Ramp	tool	standard	true	[]	null
+contour	outside_profile	plunge	plunge_mm_min	Plunge	tool	standard	true	[]	null
+contour	outside_profile	finishStepdownMode		Finish stepdown	passes	standard	false	["full","value"]	null
+contour	outside_profile	finishStepdown		Finish stepdown value	passes	standard	false	[]	{"key":"finishStepdownMode","equals":"value"}
+contour	outside_profile	springPasses	spring_passes	Spring passes	passes	standard	true	[]	null
+contour	outside_profile	leave		Leave	passes	standard	false	[]	null
+contour	outside_profile	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+contour	outside_profile	breakthrough	breakthrough_mm	Breakthrough	heights	panel	true	[]	null
+contour	outside_profile	compensation	compensation	Compensation	passes	panel	true	["computer","wear"]	null
+contour	outside_profile	leadInRadius	lead_in_radius_mm	Lead-in radius	linking	essential	true	[]	null
+contour	outside_profile	leadInSweep	lead_in_sweep_deg	Lead-in sweep angle	linking	essential	true	[]	null
+contour	outside_profile	leadInLine	lead_in_line_mm	Lead-in line length	linking	essential	true	[]	null
+contour	outside_profile	leadInPerpendicular	lead_in_perpendicular	Perpendicular lead-in line	linking	essential	true	[]	null
+contour	outside_profile	leadInVertical	lead_in_vertical_radius_mm	Vertical lead-in radius	linking	essential	true	[]	null
+contour	outside_profile	leadOutDifferent	lead_out_different	Different lead out	linking	essential	true	[]	null
+contour	outside_profile	leadOutRadius	lead_out_radius_mm	Lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+contour	outside_profile	leadOutSweep	lead_out_sweep_deg	Lead-out sweep angle	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+contour	outside_profile	leadOutLine	lead_out_line_mm	Lead-out line length	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+contour	outside_profile	leadOutPerpendicular	lead_out_perpendicular	Perpendicular lead-out line	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+contour	outside_profile	leadOutVertical	lead_out_vertical_radius_mm	Vertical lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+contour	outside_profile	leadOverlap	lead_overlap_mm	Finishing overlap	linking	essential	true	[]	null
+contour	outside_profile	profileStart	start_point	Start point	linking	essential	true	[]	null
+contour	outside_profile	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+contour	outside_profile	toolId	tool	Tool	tool	panel	true	[]	null
+contour	outside_profile	holdingTabs	tabs	Holding tabs	geometry	panel	true	[]	null
+contour	outside_profile	tabCount	count	Count	geometry	panel	true	[]	null
+contour	outside_profile	tabWidth	width	Width	geometry	panel	true	[]	null
+contour	outside_profile	tabHeight	height	Height	geometry	panel	true	[]	null
+contour	outside_profile	tabPlacement	placement	Placement	geometry	panel	true	["auto","spacing","pick","typed"]	null
+contour	outside_profile	tabSpacing	spacing_mm	Distance between tabs	geometry	panel	true	[]	{"key":"tabPlacement","equals":"spacing"}
+contour	outside_profile	tabShape	shape	Shape	geometry	panel	true	["rectangle","triangle","trapezoid"]	null
+contour	outside_profile	tabPositions	positions	Tab positions	geometry	panel	true	[]	null
+contour	outside_profile	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+contour	outside_profile	stepover	stepover_mm	Stepover	passes	hidden	true	[]	null
+contour	outside_profile	leaveWalls	radial_allowance_mm	Leave on walls	passes	hidden	true	[]	null
+contour	outside_profile	leaveFloors	bottom_allowance_mm	Leave on floors	passes	hidden	true	[]	null
+slot	slot	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+slot	slot	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+slot	slot	ramp	ramp_mm_min	Ramp	tool	standard	true	[]	null
+slot	slot	plunge	plunge_mm_min	Plunge	tool	standard	true	[]	null
+slot	slot	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+slot	slot	heights	heights	Heights	heights	panel	true	[]	null
+slot	slot	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+slot	slot	slotWidth	slot_width_mm	Centerline slot width	geometry	standard	true	[]	{"key":"openChain","truthy":true}
+slot	slot	slotStartEnd	slot_start_end	Centerline start end shape	geometry	standard	true	["round","square","open"]	{"key":"openChain","truthy":true}
+slot	slot	slotFinishEnd	slot_finish_end	Centerline finish end shape	geometry	standard	true	["round","square","open"]	{"key":"openChain","truthy":true}
+slot	slot	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+slot	slot	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+slot	slot	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+slot	slot	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+slot	slot	leaveFloors	bottom_allowance_mm	Leave on floors	passes	standard	true	[]	null
+slot	slot	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+slot	slot	toolId	tool	Tool	tool	panel	true	[]	null
+slot	slot	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+parallel	parallel_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+parallel	parallel_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+parallel	parallel_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+parallel	parallel_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+parallel	parallel_finish	heights	heights	Heights	heights	panel	true	[]	null
+parallel	parallel_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+parallel	parallel_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+parallel	parallel_finish	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+parallel	parallel_finish	passAngle	pass_angle_deg	Pass angle	passes	standard	true	[]	null
+parallel	parallel_finish	linking	linking	Rows	passes	essential	true	["oneWay","zigzag"]	null
+parallel	parallel_finish	linkOrder	link_order	Order	linking	essential	true	["nearest","pattern"]	null
+parallel	parallel_finish	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+parallel	parallel_finish	slopeMin	slope_from_deg	Slope from	geometry	panel	true	[]	null
+parallel	parallel_finish	slopeMax	slope_to_deg	Slope to	geometry	panel	true	[]	null
+parallel	parallel_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	{"key":"linking","in":["oneWay","one-way"]}
+parallel	parallel_finish	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+parallel	parallel_finish	toolId	tool	Tool	tool	panel	true	[]	null
+parallel	parallel_finish	boundary	boundary	Boundary	geometry	panel	true	[]	null
+parallel	parallel_finish	containment	containment	Containment	geometry	panel	true	[]	null
+parallel	parallel_finish	avoid	avoid	Avoid	geometry	panel	true	[]	null
+parallel	parallel_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+waterline	waterline_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+waterline	waterline_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+waterline	waterline_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+waterline	waterline_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+waterline	waterline_finish	heights	heights	Heights	heights	panel	true	[]	null
+waterline	waterline_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+waterline	waterline_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+waterline	waterline_finish	stepover	stepover_mm	Stepover	passes	essential	false	[]	null
+waterline	waterline_finish	stepdown	stepdown_mm	Stepdown	passes	standard	true	[]	null
+waterline	waterline_finish	linkOrder	link_order	Order	linking	essential	true	["nearest","pattern"]	null
+waterline	waterline_finish	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+waterline	waterline_finish	slopeMin	slope_from_deg	Slope from	geometry	panel	true	[]	null
+waterline	waterline_finish	slopeMax	slope_to_deg	Slope to	geometry	panel	true	[]	null
+waterline	waterline_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+waterline	waterline_finish	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+waterline	waterline_finish	leadInRadius	lead_in_radius_mm	Lead-in radius	linking	essential	true	[]	null
+waterline	waterline_finish	leadInSweep	lead_in_sweep_deg	Lead-in sweep angle	linking	essential	true	[]	null
+waterline	waterline_finish	leadInLine	lead_in_line_mm	Lead-in line length	linking	essential	true	[]	null
+waterline	waterline_finish	leadInPerpendicular	lead_in_perpendicular	Perpendicular lead-in line	linking	essential	true	[]	null
+waterline	waterline_finish	leadInVertical	lead_in_vertical_radius_mm	Vertical lead-in radius	linking	essential	true	[]	null
+waterline	waterline_finish	leadOutDifferent	lead_out_different	Different lead out	linking	essential	true	[]	null
+waterline	waterline_finish	leadOutRadius	lead_out_radius_mm	Lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+waterline	waterline_finish	leadOutSweep	lead_out_sweep_deg	Lead-out sweep angle	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+waterline	waterline_finish	leadOutLine	lead_out_line_mm	Lead-out line length	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+waterline	waterline_finish	leadOutPerpendicular	lead_out_perpendicular	Perpendicular lead-out line	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+waterline	waterline_finish	leadOutVertical	lead_out_vertical_radius_mm	Vertical lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+waterline	waterline_finish	toolId	tool	Tool	tool	panel	true	[]	null
+waterline	waterline_finish	boundary	boundary	Boundary	geometry	panel	true	[]	null
+waterline	waterline_finish	containment	containment	Containment	geometry	panel	true	[]	null
+waterline	waterline_finish	avoid	avoid	Avoid	geometry	panel	true	[]	null
+waterline	waterline_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+waterline	waterline_finish	leadOverlap	lead_overlap_mm	Finishing overlap	linking	hidden	true	[]	null
+steepShallow	steep_shallow_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+steepShallow	steep_shallow_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+steepShallow	steep_shallow_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+steepShallow	steep_shallow_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+steepShallow	steep_shallow_finish	heights	heights	Heights	heights	panel	true	[]	null
+steepShallow	steep_shallow_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+steepShallow	steep_shallow_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+steepShallow	steep_shallow_finish	crossoverSlope	crossover_slope_deg	Steep from	geometry	essential	true	[]	null
+steepShallow	steep_shallow_finish	slopeOverlap	slope_overlap_deg	Overlap	geometry	essential	true	[]	null
+steepShallow	steep_shallow_finish	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+steepShallow	steep_shallow_finish	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+steepShallow	steep_shallow_finish	passAngle	pass_angle_deg	Pass angle	passes	standard	true	[]	null
+steepShallow	steep_shallow_finish	linking	linking	Rows	passes	essential	true	["oneWay","zigzag"]	null
+steepShallow	steep_shallow_finish	linkOrder	link_order	Order	linking	essential	true	["nearest","pattern"]	null
+steepShallow	steep_shallow_finish	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+steepShallow	steep_shallow_finish	slopeMin	slope_from_deg	Slope from	geometry	panel	true	[]	null
+steepShallow	steep_shallow_finish	slopeMax	slope_to_deg	Slope to	geometry	panel	true	[]	null
+steepShallow	steep_shallow_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+steepShallow	steep_shallow_finish	toolId	tool	Tool	tool	panel	true	[]	null
+steepShallow	steep_shallow_finish	boundary	boundary	Boundary	geometry	panel	true	[]	null
+steepShallow	steep_shallow_finish	containment	containment	Containment	geometry	panel	true	[]	null
+steepShallow	steep_shallow_finish	avoid	avoid	Avoid	geometry	panel	true	[]	null
+steepShallow	steep_shallow_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+steepShallow	steep_shallow_finish	rampAngle	ramp_angle_deg	Ramp angle	linking	hidden	true	[]	null
+scallop	scallop_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+scallop	scallop_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+scallop	scallop_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+scallop	scallop_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+scallop	scallop_finish	heights	heights	Heights	heights	panel	true	[]	null
+scallop	scallop_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+scallop	scallop_finish	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+scallop	scallop_finish	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+scallop	scallop_finish	stepdown	stepdown_mm	Stepdown	passes	standard	false	[]	null
+scallop	scallop_finish	ra	surface_finish_ra	Surface finish Ra	passes	standard	true	[]	null
+scallop	scallop_finish	slopeMin	slope_from_deg	Slope from	geometry	panel	true	[]	null
+scallop	scallop_finish	slopeMax	slope_to_deg	Slope to	geometry	panel	true	[]	null
+scallop	scallop_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+scallop	scallop_finish	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+scallop	scallop_finish	toolId	tool	Tool	tool	panel	true	[]	null
+scallop	scallop_finish	boundary	boundary	Boundary	geometry	panel	true	[]	null
+scallop	scallop_finish	containment	containment	Containment	geometry	panel	true	[]	null
+scallop	scallop_finish	avoid	avoid	Avoid	geometry	panel	true	[]	null
+scallop	scallop_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+pencil	pencil	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+pencil	pencil	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+pencil	pencil	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+pencil	pencil	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+pencil	pencil	heights	heights	Heights	heights	panel	true	[]	null
+pencil	pencil	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+pencil	pencil	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+pencil	pencil	offsetPasses	offset_passes	Offsets per side	geometry	standard	true	[]	null
+pencil	pencil	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+pencil	pencil	restSource	rest_source	Rest source	geometry	standard	true	["in_process","reference_tool"]	null
+pencil	pencil	referenceDiameter	reference_diameter_mm	Reference diameter	geometry	standard	true	[]	null
+pencil	pencil	referenceCornerRadius	reference_corner_radius_mm	Reference corner radius	geometry	standard	true	[]	null
+pencil	pencil	referenceAllowance	reference_allowance_mm	Reference allowance	geometry	standard	true	[]	null
+pencil	pencil	restOverlap	rest_overlap_mm	Overlap	geometry	standard	true	[]	null
+pencil	pencil	stockToLeave	stock_to_leave_mm	Stock to leave	geometry	standard	true	[]	null
+pencil	pencil	toolId	tool	Tool	tool	panel	true	[]	null
+pencil	pencil	slopeMin	slope_from_deg	Minimum slope	geometry	panel	true	[]	null
+pencil	pencil	slopeMax	slope_to_deg	Maximum slope	geometry	panel	true	[]	null
+pencil	pencil	containment	containment	Containment	geometry	panel	true	[]	null
+pencil	pencil	avoid	avoid	Avoid	geometry	panel	true	[]	null
+pencil	pencil	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+rest	rest	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+rest	rest	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+rest	rest	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+rest	rest	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+rest	rest	heights	heights	Heights	heights	panel	true	[]	null
+rest	rest	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+rest	rest	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+rest	rest	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+rest	rest	passAngle	pass_angle_deg	Pass angle	passes	standard	true	[]	null
+rest	rest	restSlope	rest_slope_deg	Steep slope threshold	geometry	standard	true	[]	null
+rest	rest	stayDown	max_stay_down_mm	Stay down within	linking	essential	true	[]	null
+rest	rest	restSource	rest_source	Rest source	geometry	standard	true	["in_process","reference_tool"]	null
+rest	rest	referenceDiameter	reference_diameter_mm	Reference diameter	geometry	standard	true	[]	null
+rest	rest	referenceCornerRadius	reference_corner_radius_mm	Reference corner radius	geometry	standard	true	[]	null
+rest	rest	referenceAllowance	reference_allowance_mm	Reference allowance	geometry	standard	true	[]	null
+rest	rest	restOverlap	rest_overlap_mm	Overlap	geometry	standard	true	[]	null
+rest	rest	stockToLeave	stock_to_leave_mm	Stock to leave	geometry	standard	true	[]	null
+rest	rest	toolId	tool	Tool	tool	panel	true	[]	null
+rest	rest	slopeMin	slope_from_deg	Minimum slope	geometry	panel	true	[]	null
+rest	rest	slopeMax	slope_to_deg	Maximum slope	geometry	panel	true	[]	null
+rest	rest	containment	containment	Containment	geometry	panel	true	[]	null
+rest	rest	avoid	avoid	Avoid	geometry	panel	true	[]	null
+rest	rest	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+swarf	swarf_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+swarf	swarf_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+swarf	swarf_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+swarf	swarf_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+swarf	swarf_finish	heights	heights	Heights	heights	panel	true	[]	null
+swarf	swarf_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+swarf	swarf_finish	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+swarf	swarf_finish	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+swarf	swarf_finish	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+swarf	swarf_finish	toolId	tool	Tool	tool	panel	true	[]	null
+swarf	swarf_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+swarf	swarf_finish	containment	containment	Containment	geometry	hidden	true	[]	null
+swarf	swarf_finish	floorOffset	floor_offset_mm	Floor offset	passes	hidden	true	[]	null
+swarf	swarf_finish	maxTilt	max_tilt_deg	Max tilt	passes	hidden	true	[]	null
+swarf	swarf_finish	nearRuledTolerance	near_ruled_tolerance_mm	Near ruled tolerance	passes	hidden	true	[]	null
+spot	spot	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+spot	spot	feed	feed_mm_min	Plunge	tool	standard	true	[]	null
+spot	spot	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+spot	spot	heights	heights	Heights	heights	panel	true	[]	null
+spot	spot	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+spot	spot	cycle	cycle	Cycle	passes	essential	false	["G81","G82"]	null
+spot	spot	peck	peck_mm	Peck	passes	standard	false	[]	null
+spot	spot	dwell	dwell_s	Dwell	passes	essential	true	[]	null
+spot	spot	depth		Depth	heights	essential	false	[]	null
+spot	spot	breakthrough	breakthrough_mm	Breakthrough	heights	standard	false	[]	null
+spot	spot	retractR		Retract R	heights	standard	false	[]	null
+spot	spot	holeEntryZ	hole_entry_z_mm	Hole entry Z	heights	standard	false	[]	null
+spot	spot	boreEntryZ	bore_entry_z_mm	Bore entry Z	heights	standard	false	[]	null
+spot	spot	modelBoreEndZ	model_bore_end_z_mm	Modeled bore end Z	heights	standard	false	[]	null
+spot	spot	modelBoreDepth	model_bore_depth_mm	Modeled bore depth	heights	standard	false	[]	null
+spot	spot	drillTipZ	drill_tip_z_mm	Drill tip Z	heights	standard	false	[]	null
+spot	spot	drillDepth	drill_depth_mm	Drill tip travel	heights	standard	false	[]	null
+spot	spot	fullDiameterDepth	full_diameter_depth_mm	Full-diameter depth	heights	standard	false	[]	null
+spot	spot	toolId	tool	Tool	tool	panel	true	[]	null
+spot	spot	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+spot	spot	spot_diameter_mm	spot_diameter_mm	Spot diameter	passes	hidden	true	[]	null
+spot	spot	depthZ	depth_z_mm	Depth Z	heights	hidden	true	[]	null
+drill	holes	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+drill	holes	feed	feed_mm_min	Plunge	tool	standard	true	[]	null
+drill	holes	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+drill	holes	heights	heights	Heights	heights	panel	true	[]	null
+drill	holes	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+drill	holes	cycle	cycle	Cycle	passes	essential	true	["G81","G83","G73","G82"]	null
+drill	holes	peck	peck_mm	Peck	passes	standard	true	[]	{"key":"kind","in":["drill","peck"]}
+drill	holes	dwell	dwell_s	Dwell	passes	standard	true	[]	null
+drill	holes	depth		Depth	heights	essential	false	[]	null
+drill	holes	breakthrough	breakthrough_mm	Breakthrough	heights	standard	false	[]	null
+drill	holes	retractR		Retract R	heights	standard	false	[]	null
+drill	holes	holeEntryZ	hole_entry_z_mm	Hole entry Z	heights	standard	false	[]	null
+drill	holes	boreEntryZ	bore_entry_z_mm	Bore entry Z	heights	standard	false	[]	null
+drill	holes	modelBoreEndZ	model_bore_end_z_mm	Modeled bore end Z	heights	standard	false	[]	null
+drill	holes	modelBoreDepth	model_bore_depth_mm	Modeled bore depth	heights	standard	false	[]	null
+drill	holes	drillTipZ	drill_tip_z_mm	Drill tip Z	heights	standard	false	[]	null
+drill	holes	drillDepth	drill_depth_mm	Drill tip travel	heights	essential	false	[]	null
+drill	holes	fullDiameterDepth	full_diameter_depth_mm	Full-diameter depth	heights	standard	false	[]	null
+drill	holes	toolId	tool	Tool	tool	panel	true	[]	null
+drill	holes	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+drill	holes	chip_break_mm	chip_break_mm	Chip break	passes	hidden	true	[]	null
+drill	holes	depthZ	depth_z_mm	Depth Z	heights	hidden	true	[]	null
+drill	holes	stepdown	stepdown_mm	Stepdown	passes	hidden	true	[]	{"key":"kind","equals":"bore"}
+drill	holes	stepover	stepover_mm	Stepover	passes	hidden	true	[]	{"key":"kind","equals":"bore"}
+drill	holes	boreFinishAllowance	bore_finish_allowance_mm	Radial finish allowance	passes	hidden	true	[]	null
+drill	holes	leaveWalls	radial_allowance_mm	Leave on walls	passes	hidden	true	[]	null
+drill	holes	leaveFloors	bottom_allowance_mm	Leave on floors	passes	hidden	true	[]	null
+drilling	drilling	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+drilling	drilling	feed	feed_mm_min	Plunge	tool	standard	true	[]	null
+drilling	drilling	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+drilling	drilling	heights	heights	Heights	heights	panel	true	[]	null
+drilling	drilling	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+drilling	drilling	cycle	cycle	Cycle	passes	standard	true	["G81","G83","G73","G82"]	null
+drilling	drilling	peck	peck_mm	Peck	passes	standard	true	[]	null
+drilling	drilling	dwell	dwell_s	Dwell	passes	standard	true	[]	null
+drilling	drilling	toolId	tool	Tool	tool	panel	true	[]	null
+drilling	drilling	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+drilling	drilling	chip_break_mm	chip_break_mm	Chip break	passes	hidden	true	[]	null
+drilling	drilling	depthZ	depth_z_mm	Depth Z	heights	hidden	true	[]	null
+drilling	drilling	pilot_diameter_mm	pilot_diameter_mm	Pilot diameter	passes	hidden	true	[]	null
+peck	holes	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+peck	holes	feed	feed_mm_min	Plunge	tool	standard	true	[]	null
+peck	holes	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+peck	holes	heights	heights	Heights	heights	panel	true	[]	null
+peck	holes	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+peck	holes	cycle	cycle	Cycle	passes	essential	true	["G81","G83","G73","G82"]	null
+peck	holes	peck	peck_mm	Peck	passes	essential	true	[]	{"key":"kind","in":["drill","peck"]}
+peck	holes	dwell	dwell_s	Dwell	passes	standard	true	[]	null
+peck	holes	depth		Depth	heights	essential	false	[]	null
+peck	holes	breakthrough	breakthrough_mm	Breakthrough	heights	standard	false	[]	null
+peck	holes	retractR		Retract R	heights	standard	false	[]	null
+peck	holes	holeEntryZ	hole_entry_z_mm	Hole entry Z	heights	standard	false	[]	null
+peck	holes	boreEntryZ	bore_entry_z_mm	Bore entry Z	heights	standard	false	[]	null
+peck	holes	modelBoreEndZ	model_bore_end_z_mm	Modeled bore end Z	heights	standard	false	[]	null
+peck	holes	modelBoreDepth	model_bore_depth_mm	Modeled bore depth	heights	standard	false	[]	null
+peck	holes	drillTipZ	drill_tip_z_mm	Drill tip Z	heights	standard	false	[]	null
+peck	holes	drillDepth	drill_depth_mm	Drill tip travel	heights	standard	false	[]	null
+peck	holes	fullDiameterDepth	full_diameter_depth_mm	Full-diameter depth	heights	standard	false	[]	null
+peck	holes	toolId	tool	Tool	tool	panel	true	[]	null
+peck	holes	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+peck	holes	chip_break_mm	chip_break_mm	Chip break	passes	hidden	true	[]	null
+peck	holes	depthZ	depth_z_mm	Depth Z	heights	hidden	true	[]	null
+peck	holes	stepdown	stepdown_mm	Stepdown	passes	hidden	true	[]	{"key":"kind","equals":"bore"}
+peck	holes	stepover	stepover_mm	Stepover	passes	hidden	true	[]	{"key":"kind","equals":"bore"}
+peck	holes	boreFinishAllowance	bore_finish_allowance_mm	Radial finish allowance	passes	hidden	true	[]	null
+peck	holes	leaveWalls	radial_allowance_mm	Leave on walls	passes	hidden	true	[]	null
+peck	holes	leaveFloors	bottom_allowance_mm	Leave on floors	passes	hidden	true	[]	null
+bore	holes	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+bore	holes	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+bore	holes	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	{"key":"kind","equals":"bore"}
+bore	holes	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+bore	holes	heights	heights	Heights	heights	panel	true	[]	null
+bore	holes	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+bore	holes	depth		Depth	heights	essential	false	[]	null
+bore	holes	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	{"key":"kind","equals":"bore"}
+bore	holes	stepover	stepover_mm	Stepover	passes	essential	true	[]	{"key":"kind","equals":"bore"}
+bore	holes	boreFinishAllowance	bore_finish_allowance_mm	Radial finish allowance	passes	standard	true	[]	null
+bore	holes	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+bore	holes	leaveFloors	bottom_allowance_mm	Leave on floors	passes	standard	true	[]	null
+bore	holes	toolId	tool	Tool	tool	panel	true	[]	null
+bore	holes	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+bore	holes	cycle	cycle	Cycle	passes	hidden	true	[]	null
+bore	holes	peck	peck_mm	Peck	passes	hidden	true	[]	{"key":"kind","in":["drill","peck"]}
+bore	holes	chip_break_mm	chip_break_mm	Chip break	passes	hidden	true	[]	null
+bore	holes	dwell	dwell_s	Dwell	passes	hidden	true	[]	null
+bore	holes	depthZ	depth_z_mm	Depth Z	heights	hidden	true	[]	null
+counterbore	counterbore	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+counterbore	counterbore	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+counterbore	counterbore	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+counterbore	counterbore	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+counterbore	counterbore	heights	heights	Heights	heights	panel	true	[]	null
+counterbore	counterbore	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+counterbore	counterbore	depth		Depth	heights	essential	false	[]	null
+counterbore	counterbore	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+counterbore	counterbore	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+counterbore	counterbore	boreFinishAllowance	bore_finish_allowance_mm	Radial finish allowance	passes	standard	true	[]	null
+counterbore	counterbore	leaveWalls	radial_allowance_mm	Leave on walls	passes	standard	true	[]	null
+counterbore	counterbore	leaveFloors	bottom_allowance_mm	Leave on floors	passes	standard	true	[]	null
+counterbore	counterbore	toolId	tool	Tool	tool	panel	true	[]	null
+counterbore	counterbore	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+counterbore	counterbore	dwell	dwell_s	Dwell	passes	hidden	true	[]	null
+reaming	reaming	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+reaming	reaming	feed	feed_mm_min	Plunge	tool	standard	true	[]	null
+reaming	reaming	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+reaming	reaming	heights	heights	Heights	heights	panel	true	[]	null
+reaming	reaming	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+reaming	reaming	cycle	cycle	Cycle	passes	standard	true	["G85","G89"]	null
+reaming	reaming	dwell	dwell_s	Dwell	passes	standard	true	[]	null
+reaming	reaming	toolId	tool	Tool	tool	panel	true	[]	null
+reaming	reaming	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+tap	tap	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+tap	tap	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+tap	tap	heights	heights	Heights	heights	panel	true	[]	null
+tap	tap	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+tap	tap	thread		Thread	passes	essential	false	[]	null
+tap	tap	depth		Depth	heights	essential	false	[]	null
+tap	tap	toolId	tool	Tool	tool	panel	true	[]	null
+tap	tap	tap_drill_mm	tap_drill_mm	Tap drill diameter	passes	hidden	true	[]	null
+tap	tap	pitch	pitch_mm	Thread pitch	passes	hidden	true	[]	null
+tap	tap	tap_lead_mm	tap_lead_mm	Tap lead	passes	hidden	true	[]	null
+tap	tap	threadHand	thread_hand	Thread hand	passes	hidden	true	[]	null
+threadMill	thread	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+threadMill	thread	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+threadMill	thread	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+threadMill	thread	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+threadMill	thread	heights	heights	Heights	heights	panel	true	[]	null
+threadMill	thread	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+threadMill	thread	thread		Thread	passes	essential	false	[]	null
+threadMill	thread	threadMajor	thread_major_mm	Major diameter	passes	essential	true	[]	null
+threadMill	thread	pitch	pitch_mm	Thread pitch	passes	essential	true	[]	null
+threadMill	thread	depth		Depth	heights	essential	false	[]	null
+threadMill	thread	threadDirection	thread_direction	Milling direction	passes	standard	true	["bottom_up","top_down"]	null
+threadMill	thread	radialPasses	radial_passes	Radial passes	passes	standard	true	[]	null
+threadMill	thread	springPasses	spring_passes	Spring passes	passes	standard	true	[]	null
+threadMill	thread	toolId	tool	Tool	tool	panel	true	[]	null
+threadMill	thread	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+threadMill	thread	threadHand	thread_hand	Thread hand	passes	hidden	true	[]	null
+chamfer	edge_chamfer	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+chamfer	edge_chamfer	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+chamfer	edge_chamfer	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+chamfer	edge_chamfer	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+chamfer	edge_chamfer	heights	heights	Heights	heights	panel	true	[]	null
+chamfer	edge_chamfer	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+chamfer	edge_chamfer	chamferWidth	width_mm	Chamfer width	passes	essential	true	[]	null
+chamfer	edge_chamfer	angle	angle_deg	Angle	passes	essential	true	[]	null
+chamfer	edge_chamfer	tipOffset		Tool tip offset	tool	essential	false	[]	null
+chamfer	edge_chamfer	cutDirection	cut_direction	Cut direction	passes	standard	true	["climb","conventional"]	null
+chamfer	edge_chamfer	toolId	tool	Tool	tool	panel	true	[]	null
+chamfer	edge_chamfer	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+trace	trace	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+trace	trace	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+trace	trace	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+trace	trace	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+trace	trace	clearance	clearance_z_mm	Clearance Z	heights	standard	false	[]	null
+trace	trace	retract		Retract Z	heights	standard	false	[]	null
+trace	trace	heights	heights	Heights	heights	panel	false	[]	null
+trace	trace	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+trace	trace	depthFrom	depth_from	Depth from	heights	essential	true	["edge","stock_top"]	null
+trace	trace	traceDepth	trace_depth_mm	Depth	heights	essential	true	[]	null
+trace	trace	traceDepthTo	trace_depth_to	Depth down to	heights	hidden	true	[]	null
+trace	trace	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+trace	trace	rampAngle	ramp_angle_deg	Ramp angle	linking	essential	true	[]	null
+trace	trace	leadInRadius	lead_in_radius_mm	Lead-in radius	linking	essential	true	[]	null
+trace	trace	leadInSweep	lead_in_sweep_deg	Lead-in sweep angle	linking	essential	true	[]	null
+trace	trace	leadInLine	lead_in_line_mm	Lead-in line length	linking	essential	true	[]	null
+trace	trace	leadInPerpendicular	lead_in_perpendicular	Perpendicular lead-in line	linking	essential	true	[]	null
+trace	trace	leadInVertical	lead_in_vertical_radius_mm	Vertical lead-in radius	linking	essential	true	[]	null
+trace	trace	leadOutDifferent	lead_out_different	Different lead out	linking	essential	true	[]	null
+trace	trace	leadOutRadius	lead_out_radius_mm	Lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+trace	trace	leadOutSweep	lead_out_sweep_deg	Lead-out sweep angle	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+trace	trace	leadOutLine	lead_out_line_mm	Lead-out line length	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+trace	trace	leadOutPerpendicular	lead_out_perpendicular	Perpendicular lead-out line	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+trace	trace	leadOutVertical	lead_out_vertical_radius_mm	Vertical lead-out radius	linking	essential	true	[]	{"key":"leadOutDifferent","truthy":true}
+trace	trace	toolId	tool	Tool	tool	panel	true	[]	null
+trace	trace	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+trace	trace	floorZ	floor_z_mm	Depth limit Z	heights	hidden	true	[]	null
+trace	trace	leadOverlap	lead_overlap_mm	Finishing overlap	linking	hidden	true	[]	null
+rotary_rough	rotary_rough	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+rotary_rough	rotary_rough	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+rotary_rough	rotary_rough	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+rotary_rough	rotary_rough	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+rotary_rough	rotary_rough	retract		Retract Z	heights	standard	false	[]	null
+rotary_rough	rotary_rough	heights	heights	Heights	heights	panel	true	[]	null
+rotary_rough	rotary_rough	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+rotary_rough	rotary_rough	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+rotary_rough	rotary_rough	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+rotary_rough	rotary_rough	leave	leave	Leave	passes	standard	true	[]	null
+rotary_rough	rotary_rough	bandStartFrom	band_start_from	Band start	passes	essential	true	["picked","model","stock"]	null
+rotary_rough	rotary_rough	bandStart	band_start_mm	Band start offset	passes	essential	true	[]	null
+rotary_rough	rotary_rough	bandEndFrom	band_end_from	Band end	passes	essential	true	["picked","model","stock"]	null
+rotary_rough	rotary_rough	bandEnd	band_end_mm	Band end offset	passes	essential	true	[]	null
+rotary_rough	rotary_rough	toolId	tool	Tool	tool	panel	true	[]	null
+rotary_rough	rotary_rough	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+rotary_finish	rotary_finish	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+rotary_finish	rotary_finish	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+rotary_finish	rotary_finish	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+rotary_finish	rotary_finish	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+rotary_finish	rotary_finish	retract		Retract Z	heights	standard	false	[]	null
+rotary_finish	rotary_finish	heights	heights	Heights	heights	panel	true	[]	null
+rotary_finish	rotary_finish	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+rotary_finish	rotary_finish	rotaryLayout	rotary_layout	Passes	passes	essential	true	["around","along"]	null
+rotary_finish	rotary_finish	linking	linking	Linking	passes	essential	true	["oneWay","zigzag"]	null
+rotary_finish	rotary_finish	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+rotary_finish	rotary_finish	contactOffset	contact_offset_mm	Contact offset	passes	standard	true	[]	null
+rotary_finish	rotary_finish	bandStartFrom	band_start_from	Band start	passes	essential	true	["picked","model","stock"]	null
+rotary_finish	rotary_finish	bandStart	band_start_mm	Band start offset	passes	essential	true	[]	null
+rotary_finish	rotary_finish	bandEndFrom	band_end_from	Band end	passes	essential	true	["picked","model","stock"]	null
+rotary_finish	rotary_finish	bandEnd	band_end_mm	Band end offset	passes	essential	true	[]	null
+rotary_finish	rotary_finish	toolId	tool	Tool	tool	panel	true	[]	null
+rotary_finish	rotary_finish	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+rotary_finish	rotary_finish	rotaryExtent	rotary_extent	Extent	passes	hidden	true	[]	null
+wrapped_pocket	wrapped_pocket	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+wrapped_pocket	wrapped_pocket	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+wrapped_pocket	wrapped_pocket	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+wrapped_pocket	wrapped_pocket	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+wrapped_pocket	wrapped_pocket	retract		Retract Z	heights	standard	false	[]	null
+wrapped_pocket	wrapped_pocket	heights	heights	Heights	heights	panel	true	[]	null
+wrapped_pocket	wrapped_pocket	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+wrapped_pocket	wrapped_pocket	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+wrapped_pocket	wrapped_pocket	stepover	stepover_mm	Stepover	passes	essential	true	[]	null
+wrapped_pocket	wrapped_pocket	toolId	tool	Tool	tool	panel	true	[]	null
+wrapped_pocket	wrapped_pocket	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
+wrapped_trace	wrapped_trace	rpm	spindle_rpm	Spindle	tool	standard	true	[]	null
+wrapped_trace	wrapped_trace	feed	feed_mm_min	Cutting	tool	standard	true	[]	null
+wrapped_trace	wrapped_trace	plunge	plunge_mm_min	Plunge / ramp	tool	standard	true	[]	null
+wrapped_trace	wrapped_trace	stickout	stickout_mm	Stickout	tool	standard	true	[]	null
+wrapped_trace	wrapped_trace	retract		Retract Z	heights	standard	false	[]	null
+wrapped_trace	wrapped_trace	heights	heights	Heights	heights	panel	true	[]	null
+wrapped_trace	wrapped_trace	coolant		Coolant	tool	standard	false	["job","auto","flood","mist","air","off"]	null
+wrapped_trace	wrapped_trace	traceDepth	trace_depth_mm	Depth	heights	essential	true	[]	null
+wrapped_trace	wrapped_trace	stepdown	stepdown_mm	Stepdown	passes	essential	true	[]	null
+wrapped_trace	wrapped_trace	toolId	tool	Tool	tool	panel	true	[]	null
+wrapped_trace	wrapped_trace	stickoutReach	reach_point	Reach down to	tool	hidden	true	[]	null
