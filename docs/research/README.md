@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [One-pass BVH binning experiment](2026-12-13-bvh-binning.md) (Dec 13 2026) | M4 Max and x86-64 measurements for a rejected builder variant |
 | [Avoiding native contours that exceed the triangle budget](2026-12-13-contour-budget.md) (Dec 13 2026) | Exact contour counts, shared sample columns, index edit latency and peak memory |
 | [Checking profile bands before projecting a stock triangle](2026-12-13-clearance-bands.md) (Dec 13 2026) | Shared distance bounds, link clearance costs and verified bottom edits |
 | [Combining incremental planning changes](2026-12-13-planning-composition.md) (Dec 13 2026) | Cross-build stock, motion and release checks, and timing with and without an 8 MiB section reservation |
