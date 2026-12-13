@@ -253,6 +253,10 @@ function pathSeconds(id: string) {
   return viewport.setups.get(S.doc?.opSetup.get(id))?.paths.seconds(id) ?? 0;
 }
 
+// Whether a path of the toolpath is drawn: the last one made, while a new
+// one is being made.
+export const pathShown = (id: string) => pathSeconds(id) > 0;
+
 // How the clock times the setups still being planned.
 function genPreview() {
   const gen = S.gen;

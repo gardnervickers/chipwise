@@ -24,6 +24,51 @@ export class ApiError extends Error {
 
 const revisions = new Map<string, number>();
 
+// An open preview: the copy (key) and the job it was made from (value).
+// The job takes no write but the preview's own Apply; the copy takes edits
+// of toolpaths only, so Apply makes no change but toolpath ones.
+const previews = new Map<string, string>();
+export const PREVIEW_OPEN = 'Apply or discard the preview first.';
+const OP_ACTIONS = new Set(['add', 'edit', 'delete', 'duplicate', 'reorder']);
+// Requests that ask without changing the job.
+const ASKS = /^\/(ops\/[^/]+\/axis-preview|proposals(\/time)?|verify)$/;
+const TOOLPATH_EDITS = /^\/(ops(\/reorder|\/[^/]+(\/method|\/duplicate)?)?|tools\/[^/]+)$/;
+
+export const toolpathsOnly = (commands: any[]) => commands.every((c) => OP_ACTIONS.has(c?.action));
+
+// Why a write may not go now, or null. `tail` is the path after the job.
+export function previewRefusal(jobId: string, tail: string, method: string, body?: any): string | null {
+  if (method === 'GET') return null;
+  const path = tail.split('?')[0];
+  if (ASKS.test(path) && method === 'POST') return null;
+  if (previews.has(jobId)) {
+    if (path === '/preview' && method === 'DELETE') return null;
+    if (path === '/commands') return toolpathsOnly(body?.commands ?? []) ? null : PREVIEW_OPEN;
+    if (path === '' && method === 'POST' && body?.history) return null;
+    return TOOLPATH_EDITS.test(path) ? null : PREVIEW_OPEN;
+  }
+  if ([...previews.values()].includes(jobId) && path !== '/preview' && path !== '/preview/apply') return PREVIEW_OPEN;
+  return null;
+}
+
+// Every edit of a toolpath sent to a preview passes through the drafts in it
+// (app/construct.ts), whichever control made it: a draft switches on with
+// its last input and off with the loss of one, in that same edit, and a
+// write it refuses throws unsent.
+export type OpWrite = (jobId: string, opId: string, body: any, action: 'edit' | 'duplicate') => any;
+let opWrite: OpWrite = (_job, _op, body) => body;
+export function shapeOpWrites(shape: OpWrite) { opWrite = shape; }
+
+function shapedWrite(jobId: string, tail: string, method: string, body: any) {
+  const path = tail.split('?')[0];
+  const one = path.match(/^\/ops\/([^/]+)(\/duplicate)?$/);
+  if (one && !one[2] && method === 'PATCH') return opWrite(jobId, decodeURIComponent(one[1]), body ?? {}, 'edit');
+  if (one?.[2] && method === 'POST') { opWrite(jobId, decodeURIComponent(one[1]), body ?? {}, 'duplicate'); return body; }
+  if (path !== '/commands' || method !== 'POST') return body;
+  return {...body, commands:(body?.commands ?? []).map((c: any) => c?.action === 'edit' || c?.action === 'duplicate'
+    ? {...c, body:opWrite(jobId, c.target, c.body ?? {}, c.action)} : c)};
+}
+
 interface RequestOptions {
   method?: string;
   body?: any;
@@ -36,8 +81,13 @@ export async function request(path: string, {method = 'GET', body, format = 'jso
   const multipart = body instanceof FormData;
   const headers: Record<string, string> = {};
   if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
-  const jobId = path.match(/^\/api\/jobs\/([^/?]+)/)?.[1] || body?.jobId;
+  const inPath = path.match(/^\/api\/jobs\/([^/?]+)(.*)$/);
+  const jobId = inPath?.[1] || body?.jobId;
   if (method !== 'GET' && jobId) {
+    // Undo and redo name the job in the body.
+    const refused = previewRefusal(decodeURIComponent(jobId), inPath ? inPath[2] : '', method, inPath ? body : {history:true});
+    if (refused) throw new ApiError(refused, 423);
+    if (inPath && previews.has(decodeURIComponent(jobId))) body = shapedWrite(decodeURIComponent(jobId), inPath[2], method, body);
     const expected = rev ?? revisions.get(decodeURIComponent(jobId));
     if (expected != null) headers['If-Match'] = String(expected);
     // Edits are answered before their plan, so the next edit can replace that plan.
@@ -97,6 +147,14 @@ type Id = string;
 
 export const api = {
   setRevision(id: Id, rev: number) { if (id && rev != null) revisions.set(id, rev); },
+  // A copy of the job to edit toolpaths in, planned like any job and read
+  // and edited by its own id; Apply makes it one change of the job.
+  preview: (id: Id, rev: number): Promise<{jobId: string, rev: number}> => request(job(id, '/preview'), {method: 'POST', body: {}, rev}),
+  applyPreview: (id: Id, rev: number, child: {jobId: string, rev: number}) => request(job(id, '/preview/apply'), {method: 'POST', body: child, rev}),
+  discardPreview: (child: Id) => request(job(child, '/preview'), {method: 'DELETE'}),
+  // Which writes go where while a preview is open (see previewRefusal).
+  previewOpened(child: Id, base: Id) { previews.set(child, base); },
+  previewClosed(child: Id) { previews.delete(child); },
   create(input: string | File | null, saved?: unknown) {
     if (typeof input === 'string') return request('/api/jobs', {method: 'POST', body: {sample: input}});
     if (!input) return request('/api/jobs', {method: 'POST', body: {saved}});

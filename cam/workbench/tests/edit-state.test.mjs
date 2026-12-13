@@ -75,6 +75,8 @@ test('opening Angles does not replan, editing A preserves B', async () => {
     return {inTravel:true, ...body};
   };
   api.editOp = async () => ({job:{jobId:'test', rev:2}});
+  // An angle is a toolpath edit: here made in a preview already open.
+  S.preview = {baseId:'base', baseRev:1, jobId:'test', baseJob:S.job, state:'open', applying:false, steps:0, undone:0, labels:[]};
   const row = {...S.doc.ops.get('first'), readouts:{rotaryIndex:{A:30, B:-45}}};
   opAction(row, 'direction', {value:'angles'});
   await new Promise(setImmediate);
@@ -82,6 +84,7 @@ test('opening Angles does not replan, editing A preserves B', async () => {
   opAction(row, 'direction-angle', {axis:'A', value:'60'});
   await new Promise(setImmediate);
   assert.deepEqual(requests, [{kind:'rotary', a:60, b:-45}]);
+  S.preview = null;
 });
 
 test('a reused plan clears loading and invalidates in-flight issues from the old revision', async () => {

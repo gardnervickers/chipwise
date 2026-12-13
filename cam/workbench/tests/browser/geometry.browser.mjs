@@ -2,10 +2,12 @@
 // mouse at the projected middles of two opposite edges of the top face.
 // Edges come from the part as the view shows it; no IDs or positions are
 // assumed. The route between them runs along the top face, so it is planar.
+// Adding the chain previews it in a child job; Apply commits it.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { applyPreview, assertBaseUntouched, expectOk, inputsOf, previewStarted, readJob, shownPreview } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -20,10 +22,9 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     page.on('pageerror', (error) => console.error(error));
     const jobs = new URL('/api/jobs', url).href;
     const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
-    const opened = await page.request.post(jobs, {multipart:{
+    const opened = await expectOk(await page.request.post(jobs, {multipart:{
       file:{name:'cube-mm.step', mimeType:'application/step', buffer},
-    }});
-    assert.ok(opened.ok(), await opened.text());
+    }}));
     const {jobId} = await opened.json();
     const job = `${jobs}/${jobId}`;
     for (let i = 0; i < 90; i++) {
@@ -32,13 +33,13 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
       assert.ok(!current.readError, current.readError);
       await page.waitForTimeout(100);
     }
-    const added = await page.request.post(`${job}/commands`, {data:{commands:[
+    await expectOk(await page.request.post(`${job}/commands`, {data:{commands:[
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
       {action:'add', body:{kind:'contour', setup:'top', name:'Profile'}},
-    ]}});
-    assert.ok(added.ok(), await added.text());
-    const targets = async () => (await (await page.request.get(job)).json()).setups.flatMap((s) => s.ops).find((op) => op.name === 'Profile').targets ?? null;
+    ]}}));
+    const profileOf = (snapshot) => snapshot.setups.flatMap((s) => s.ops).find((op) => op.name === 'Profile');
+    const targets = async (id = jobId) => profileOf(await readJob(page, url, id)).targets ?? null;
     const before = await targets();
 
     await page.goto(`${url}#job=${jobId}`);
@@ -111,6 +112,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await draft.getByRole('button', {name:'Cancel'}).click();
     await draft.waitFor({state:'detached'});
     assert.deepEqual(await targets(), before, 'Cancel saves nothing');
+    assert.equal(await shownPreview(page), null, 'Cancel starts no preview');
 
     // Reversing turns the travel round, so the offset changes sign and the
     // extensions swap: each stays on the same side and the same physical end.
@@ -129,16 +131,24 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     assert.deepEqual(await values(), [-0.5, 2, 1]);
     await draft.getByRole('button', {name:'Add chain'}).click();
 
+    const preview = await previewStarted(page);
+    assert.equal(preview.baseId, jobId);
     await page.waitForFunction(() => {
       const {S} = window.__workbench;
       return S.doc.ops.get(S.selected)?.targets?.chains?.length === 1 && !S.pending.has(S.selected);
     });
-    const [saved] = (await targets()).chains;
+    const base = await assertBaseUntouched(page, url, preview);
+    assert.deepEqual(await targets(), before, 'the base keeps its targets until Apply');
+    const child = await readJob(page, url, preview.jobId);
+    const previewed = profileOf(child).targets;
+    assert.deepEqual(inputsOf(child), inputsOf(base).map((op) => op.id === profileOf(base).id ? {...op, targets:previewed} : op), 'the preview changes only the targets');
+    const [saved] = previewed.chains;
     assert.deepEqual(new Set(saved.edges), new Set([first.id, ...plan]), 'the saved chain is the first edge and the previewed route');
     assert.equal(saved.closed, false);
     assert.deepEqual([saved.startExtension, saved.endExtension], [2, 1]);
     assert.equal(saved.side, 'on');
     assert.equal(saved.offset, -0.5);
+    assert.deepEqual(inputsOf(await applyPreview(page, url, preview)), inputsOf(child), 'Apply commits the previewed chain');
 
     // The saved chain is there when the tab opens again.
     await page.getByRole('tab', {name:/Heights/}).click();

@@ -1,5 +1,6 @@
 [
   {"file": "view/viewport.js", "literal": "tool", "count": 3, "reason": "Camera lock mode (workpiece or tool), not a setting."},
+  {"file": "contracts/construct.js", "literal": "tool", "count": 1, "reason": "The spec's `tool` widget, the Shop's `tool` write route and drawing from the manifest, the word in the job line, or the viewport's camera lock on the tool; not a toolpath setting."},
   {"file": "contracts/compound.js", "literal": "clearance", "count": 1, "reason": "An avoid zone's own clearance property in the zones value, not the clearance setting."},
   {"file": "contracts/compound.js", "literal": "chamferWidth", "count": 1, "reason": "A heights reference value from the operation-heights contract (bottom \"To chamfer width\" takes a size in mm), not the chamfer width setting."},
   {"file": "src/app/edits.ts", "literal": "tool", "count": 1, "reason": "The spec's `tool` widget, the Shop's `tool` write route and drawing from the manifest, the word in the job line, or the viewport's camera lock on the tool; not a toolpath setting."},

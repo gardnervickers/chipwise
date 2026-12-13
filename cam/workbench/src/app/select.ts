@@ -2,17 +2,17 @@
 // panel, one setup to work in, a menu. Opening one closes the others.
 import { api } from '../api.ts';
 import { findEntity } from '../../contracts/document.js';
-import { aimAt, featurePlans, kindChoice, machineFeature, withTarget } from '../../contracts/proposals.js';
-import { holdTool, indexes } from './inspect.ts';
-import { fitSentence, pickerName } from '../../contracts/adder.js';
+import { aimAt, featurePlans, kindChoice, machineFeature } from '../../contracts/proposals.js';
+import { holdTool } from './inspect.ts';
+import { fitSentence } from '../../contracts/adder.js';
 import { suggestedOption } from '../../contracts/options.js';
-import { S, redraw, startSig, toast, viewport } from './state.ts';
+import { S, redraw, startSig, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
 import { collisionStops, followScope, leaveScope, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
 import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
-import { switchKind } from './edits.ts';
+import { draftToolpath, openChange } from './construct.ts';
 import { dial } from './angle.ts';
 import { store, stored } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -38,7 +38,7 @@ export function enqueueAdded(label: string, run: (id: string) => Promise<any>, o
 export function select(id: string | null) {
   dial.value = null;
   S.openRequest = null;
-  S.adding = S.suggestion = S.switching = null;
+  S.adding = S.suggestion = S.switching = S.change = null;
   S.fresh = S.anglesPending = null;
   S.firstPlan = false;
   S.sel?.abort.abort();
@@ -114,6 +114,7 @@ export function leaveAdding() {
   S.adding = null;
   S.suggestion = null;
   S.kindCard = null;
+  S.change = null;
   // Switching a toolpath's kind and backing out goes back to that toolpath.
   S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
   S.switching = null;
@@ -128,6 +129,9 @@ export function leaveAdding() {
 // toolpath to switch, the same picker changes that toolpath's kind.
 export function openAdder(setupId: string | null | undefined, switching: string | null = null) {
   if (!setupId || !S.job) return;
+  // As in Fusion, a new toolpath goes after the one selected in its setup.
+  const prior = !switching && S.doc?.ops.get(S.selected);
+  S.addAfter = prior && S.doc.opSetup.get(prior.id) === setupId ? prior.id : null;
   S.openRequest = null;
   S.stage = 'toolpaths';
   if (S.focus && setupId !== S.focus) setFocus(setupId);
@@ -138,6 +142,7 @@ export function openAdder(setupId: string | null | undefined, switching: string 
   pauseChain();
   S.valuePick = S.live = S.orientPick = null;
   S.suggestion = null;
+  S.change = null;
   S.adding = setupId;
   S.switching = switching;
   S.addFilter = '';
@@ -227,63 +232,13 @@ export function adderArgs(setup: any) {
     suggestion:S.suggestion?.setup === setup.id ? S.suggestion : null};
 }
 
-// A name no toolpath of the job has yet: the label, then "label 2", ...
-function freshName(label: string) {
-  const taken = new Set((S.job?.setups ?? []).flatMap((x) => x.ops.map((op) => op.name)));
-  if (!taken.has(label)) return label;
-  for (let n = 2; ; n++) if (!taken.has(`${label} ${n}`)) return `${label} ${n}`;
-}
-
-// A kind picked in the add pane: a new toolpath, or the switched one's new kind.
+// A kind picked in the add pane: a draft of a new toolpath, or, for the
+// toolpath being changed, the card that asks Replace or Add after and what
+// carries (app/construct.ts).
 export function pickKind(kind: string, fits: string[] = []) {
   S.kindCard = null;
-  const switching = S.switching && S.doc.ops.get(S.switching);
-  if (switching) {
-    S.adding = null;
-    S.switching = null;
-    S.selected = switching.id;
-    switchKind(switching, kind);
-    update();
-    return;
-  }
-  addToSetup(S.adding, kind, fits.map(featureById).filter(Boolean));
-}
-
-// Adds a toolpath to the setup: aimed at a feature, or empty, in which case
-// it opens and clicks on the part add what it should cut.
-export function addToSetup(setup: string, kind: string, features: any[] = []) {
-  // One click is one toolpath, however long the queue ahead of it.
-  const key = `${setup}|${kind}`;
-  S.pendingAdds ??= new Set();
-  if (S.pendingAdds.has(key)) return;
-  S.pendingAdds.add(key);
-  S.adding = null;
-  const manifest = S.manifest!;
-  // A preset adds its kind with its settings already chosen.
-  const preset = manifest.kind(kind)?.create;
-  const body: any = {kind:preset?.kind ?? kind, setup};
-  if (preset?.params) body.params = {...preset.params};
-  // It is named for the entry picked, so it reads as that in the list.
-  if (preset) body.name = freshName(pickerName(manifest.kind(kind)));
-  // A preset cuts where toolpaths of its kind cut: ahead of the setup's
-  // first one planned the same way, so it meets the stock they would.
-  if (preset) {
-    const planner = (id: string) => manifest.kind(id)?.nativeKind ?? '';
-    const ops = S.job!.setups.find((x) => x.id === setup)?.ops ?? [];
-    const at = ops.findIndex((op) => planner(op.kind) === planner(preset.kind));
-    if (at > 0) body.after = ops[at - 1].id;
-  }
-  // Features it was added for: it starts out cutting them.
-  if (features.length) body.targets = features.reduce((t, f) => withTarget(manifest, t, f), {});
-  // It points the tool the way the setup's last toolpath does, as the next
-  // op at a tilted face nearly always cuts that face too.
-  const last = (S.job!.setups.find((x) => x.id === setup)?.ops ?? []).at(-1);
-  const along = last && S.doc.ops.get(last.id)?.orientation;
-  if (S.job!.rotaryAxes?.length && along && along.kind !== 'setup' && indexes(manifest.kind(body.kind))) body.orientation = along;
-  toast(`Adding ${manifest.kindLabel(kind)}…`);
-  update();
-  void enqueueAdded(`Add ${manifest.kindLabel(kind)}`, (id) => api.commands(id, [{action:'add', body}]))
-    .finally(() => S.pendingAdds.delete(key));
+  if (S.switching && S.doc.ops.get(S.switching)) { openChange(kind); return; }
+  draftToolpath(S.adding, kind, fits.map(featureById).filter(Boolean), S.addAfter);
 }
 
 // The suggested set, ticked, added at once.
@@ -537,6 +492,8 @@ export function statusClick() {
   const p = S.pill;
   if (!p) return;
   if (p.retry) { void api.verify(S.jobId!).then(() => refreshSoon()); return; }
+  // A draft still lacking inputs opens on them.
+  if (p.draft && S.doc?.ops.has(p.draft)) { select(p.draft); return; }
   if (!S.job) { startSig.value = {...startSig.value, open:true}; return; }
   toggleMenu('issues');
 }

@@ -39,6 +39,8 @@ use crate::{
 
 #[path = "next.rs"]
 mod next;
+#[path = "preview.rs"]
+mod preview;
 #[path = "workbench.rs"]
 pub(crate) mod workbench;
 pub(crate) use workbench::{collect_issues, round_numbers};
@@ -142,6 +144,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/posts", get(|| async { library("posts") }))
         .merge(crate::lab::router()) // WP-07 Lab
         .merge(next::router())
+        .merge(preview::router())
         .merge(workbench::router())
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
@@ -921,7 +924,7 @@ fn expected(headers: &HeaderMap, body: &mut Value) -> Result<Option<u64>, ApiErr
     Ok(header.or(field))
 }
 
-fn check_rev(state: &JobState, rev: Option<u64>) -> Result<(), ApiError> {
+pub(crate) fn check_rev(state: &JobState, rev: Option<u64>) -> Result<(), ApiError> {
     if rev.is_some_and(|rev| rev != state.rev) {
         return Err(ApiError {
             status: StatusCode::CONFLICT,
@@ -956,12 +959,21 @@ async fn mutate(
         .get("prefer")
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"respond-async"));
     let action = edit.action;
+    let applied = (action == "apply")
+        .then(|| edit.body["preview"].as_str().map(str::to_owned))
+        .flatten();
     // The edit, its checks and the saved file run on a blocking thread, so
     // the async workers keep serving other requests meanwhile.
     let (rev, previous, extra, replanning) = {
         let (app, job, id) = (app.clone(), job.clone(), id.clone());
         tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             let mut state = job.lock()?;
+            if state.closed {
+                return Err(preview::unknown());
+            }
+            if job.preview.is_some() && !preview::edits(edit.action, &edit.body) {
+                return Err(preview::job_wide());
+            }
             check_rev(&state, expected_rev)?;
             if state.working && state.part.is_none() {
                 return Err(ApiError::new(
@@ -969,6 +981,18 @@ async fn mutate(
                     "Wait for the current plan before editing",
                 ));
             }
+            // The preview being applied stays locked until the job has
+            // taken its draft, so no edit of it is lost or half applied.
+            let applying = match edit.action {
+                "apply" => Some(preview::find(&app, &job, &edit.body)?),
+                _ => None,
+            };
+            let mut applying_state = applying
+                .as_ref()
+                .map(|preview| preview.lock())
+                .transpose()?;
+            let mut label = edit.label.to_owned();
+            let (mut settled, mut focus) = (None, edit.target.clone());
             let part = state.read_part()?;
             // A geometry pick is checked against the features of the last plan
             // with the same setups, so picking goes on while a plan is made.
@@ -1057,6 +1081,18 @@ async fn mutate(
                     draft = target.clone();
                     json!({"label":label})
                 }
+                "apply" => {
+                    let (preview, preview_state) = applying
+                        .as_deref()
+                        .zip(applying_state.as_deref())
+                        .expect("locked preview");
+                    draft = preview::take(&state, preview, preview_state, &edit.body)?;
+                    draft.shop_tools = workbench::shop::tools(&app);
+                    label = preview::label(preview_state, &edit.body);
+                    settled = preview_state.settled_plan();
+                    focus = preview_state.focus.clone();
+                    json!({})
+                }
                 "method" => draft
                     .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
                     .map_err(ApiError::invalid)?,
@@ -1079,7 +1115,7 @@ async fn mutate(
                 }
             };
             draft.stamp_authoring();
-            app.persist(&id, rev, &draft)?;
+            app.save(&job, rev, &draft)?;
             let prior_draft = state.draft.clone();
             match edit.action {
                 "undo" => {
@@ -1091,18 +1127,28 @@ async fn mutate(
                     JobState::push_history(&mut state.undo, (label, prior_draft));
                 }
                 _ => {
-                    JobState::push_history(&mut state.undo, (edit.label.into(), prior_draft));
+                    JobState::push_history(&mut state.undo, (label, prior_draft));
                     state.redo.clear();
                 }
             }
             job.begin_revision(&mut state, draft, rev);
-            state.focus = edit.target.clone();
+            if let Some(settled) = settled {
+                state.adopt(settled);
+            }
+            if let (Some(preview), Some(preview_state)) = (&applying, applying_state.as_deref_mut())
+            {
+                preview.close(preview_state);
+            }
+            state.focus = focus;
             let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
             Ok((rev, before, extra, replanning))
         })
         .await
         .map_err(ApiError::internal)??
     };
+    if let Some(preview) = applied {
+        app.forget_preview(&preview);
+    }
     log_timing(rev, "authoring mutation", started);
     let plan = app.start_plan(&job, rev, None, action);
     let snapshot = match replanning {
@@ -1262,6 +1308,8 @@ async fn reimport(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    // A preview's draft opens as a job only by being applied.
+    preview::published(&*app.find_job(&id).await?)?;
     let mut multipart = Multipart::from_request(request, &app)
         .await
         .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
@@ -1398,6 +1446,7 @@ async fn read_file(
     Path(id): Path<String>,
 ) -> Result<Json<Draft>, ApiError> {
     let job = app.find_job(&id).await?;
+    preview::published(&job)?;
     let state = job.lock()?;
     job.record(
         state.rev,
@@ -1929,6 +1978,7 @@ async fn post_program(
 ) -> Result<Json<Value>, ApiError> {
     let requested_rev = expected(&headers, &mut body)?;
     let job = app.find_job(&id).await?;
+    preview::published(&job)?;
     let (rev, part, planned, verification, verification_error, snapshot, key) = {
         let mut state = job.lock()?;
         job.record(
@@ -2021,6 +2071,7 @@ async fn program(
     Path((id, key, name)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
     let job = app.find_job(&id).await?;
+    preview::published(&job)?;
     let state = job.lock()?;
     let (revision, text) = state
         .saved_post(&key)
@@ -2053,6 +2104,7 @@ async fn setup_sheet(
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let job = app.find_job(&id).await?;
+    preview::published(&job)?;
     let (snapshot, verification, post) = {
         let state = job.lock()?;
         let posted = match &query.post {

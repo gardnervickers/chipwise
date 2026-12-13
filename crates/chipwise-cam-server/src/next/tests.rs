@@ -47,6 +47,8 @@ mod floor_entry;
 mod heights;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/operation_preview.rs"]
+mod operation_preview;
 #[path = "tests/option_time.rs"]
 mod option_time;
 #[path = "tests/picked_facing.rs"]

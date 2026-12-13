@@ -36,6 +36,7 @@ pub(crate) struct PlanKeys {
 
 /// The wire input used for geometry picks and the finite, ordered native
 /// input that can identify an immutable plan.
+#[derive(Clone)]
 pub(crate) struct PreparedInput {
     pub value: Value,
     pub ordered: Option<[u8; 32]>,

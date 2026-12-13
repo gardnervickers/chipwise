@@ -18,6 +18,7 @@ import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
+import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName } from './chains.ts';
 import { geometryAim, geometryClick, geometryLive, partScene, reverseSavedChain, savedFaces, undoGeometryPick } from './geometry.ts';
 import { pickFree, select, setSelection } from './select.ts';
@@ -570,7 +571,7 @@ export function setTargets(op: any, next: any) {
   const pending = {targets:next, sent:false};
   S.pending.set(op.id, pending);
   refreshPicks(op);
-  void enqueue(`Change what ${op.name} cuts`, (id) => {
+  void previewEdit(`Change what ${op.name} cuts`, (id) => {
     pending.sent = true;
     return api.commands(id, [{action:'edit', target:op.id, body:{targets:pending.targets}}]);
   }).then(() => {
@@ -633,7 +634,7 @@ function pickPoint(op: any, live: any, point: number[], name: string | null = nu
   S.heightGhost = null;
   viewport.setHighlight(selectionFaces());
   update();
-  void enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
 // A height set from a named reference at the picked level, keeping its offset.
@@ -648,7 +649,7 @@ function pickFrom(op: any, live: any, from: string) {
   update();
   if (result.same) return;
   if (!result.value) { if (result.error) toast(result.error, true); return; }
-  void enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+  void previewEdit(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
 function toggleLive(op: any, live: any, feature: any) {
@@ -661,7 +662,7 @@ function toggleLive(op: any, live: any, feature: any) {
   const pending = {value, sent:false};
   S.pending.set(key, pending);
   redraw();
-  void enqueue(`Change ${live.field.label}`, (id) => {
+  void previewEdit(`Change ${live.field.label}`, (id) => {
     pending.sent = true;
     return api.editOp(id, op.id, pending.value == null ? {reset:[live.field.key]} : {params:{[live.field.key]:pending.value}});
   }).then(() => {
@@ -779,7 +780,7 @@ function pickValue({op:opId, key, pick}: any, detail: any) {
   hideLens();
   const op = S.doc.ops.get(opId);
   const field = op && S.manifest!.fields(op.kind).find((f: any) => f.key === key);
-  void enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
+  void previewEdit(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
   update();
 }
 
@@ -1122,9 +1123,8 @@ export function dragBottom(e: PointerEvent) {
         S.job?.rev !== rev || openOp()?.id !== op.id || !stepOpen(field.step)) return;
     const heights = movedBottom(value, readout.levels.stockTop, start, z);
     S.drafts.delete(`${op.id}:${field.key}`);
-    void enqueue('Move bottom height', async (id) => {
-      if (id === job) return api.editOp(id, op.id, {params:{[field.key]:heights}});
-    });
+    // The queue sends it to the job dragged on, or to the preview made of it.
+    void previewEdit('Move bottom height', (id) => api.editOp(id, op.id, {params:{[field.key]:heights}}));
   };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', finish);

@@ -7,6 +7,7 @@ import { shownFields, stateOf, widgetOf } from '../../../contracts/fields.js';
 import { compound } from '../../../contracts/compound.js';
 import { num } from '../../lib/format.ts';
 import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
+import { settled, wholeNumber } from '../../lib/typing.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 
 export interface FieldCtx {
@@ -21,6 +22,8 @@ export interface FieldCtx {
   // Fields of a setup or its workholding: job-wide ones say so.
   setupScoped?: boolean;
   readOnly?: boolean;
+  // Numbers are sent as they are typed, once the typing pauses.
+  live?: boolean;
   onEdit: (field: any, value: any, reset?: boolean) => void;
   onValuePick?: (field: any, on: boolean) => void;
 }
@@ -123,10 +126,14 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     const shown = bad?.text ?? (value == null ? '' : linkedText(value) ?? num(value, 3));
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
+    // Typed live, a whole number in range is sent when the typing pauses.
+    const live = ctx.live ? (text: string) => wholeNumber(field, text, state.max, unit) : undefined;
     return <div class={cls}>{label}<div class="ctl">
       <NumberBox id={id} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
+        live={live} onRestore={() => { setRejected(null); ctx.onEdit(field, override ? value : {source:'calc'}, !override); }}
         onCommit={(text) => {
-          if (text === shown) return;
+          // A live box sends only what differs from what it last sent.
+          if (!live && text === shown) return;
           const next = readText(field, text);
           const message = positiveLimitProblem(next, state.max, unit);
           if (message) { setRejected({text, message, max:state.max}); return; }
@@ -165,7 +172,8 @@ export const anyShown = (fields: any[], values: Record<string, any>, ctx: {conte
 // did (↺ hands it back). A typed share such as "50%" becomes mm/min: a share
 // of the row the server names in shareOf, or else of the row's own
 // automatic value.
-export function FeedTable({fields, values, scope, onEdit, readOnly = false}: {fields: any[], values: Record<string, any>, scope: string, onEdit: FieldCtx['onEdit'], readOnly?: boolean}) {
+export function FeedTable({fields, values, scope, onEdit, readOnly = false, live = false}: {fields: any[], values: Record<string, any>, scope: string,
+  onEdit: FieldCtx['onEdit'], readOnly?: boolean, live?: boolean}) {
   if (!fields.length) return null;
   const share = (field: any, raw: string) => readFeed(field, raw, values);
   return <div class="ftable" role="group" aria-label="Feeds">
@@ -179,7 +187,9 @@ export function FeedTable({fields, values, scope, onEdit, readOnly = false}: {fi
       return <div key={field.key} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
         <label for={id} title={field.hint ?? field.label}>{field.label}</label>
         <Input id={id} class="num" value={shown} inputMode="decimal" placeholder={num(state.calc, 1)} disabled={!editable}
-          onCommit={(t) => { if (t !== shown) onEdit(field, share(field, t)); }} />
+          live={live ? (t: string) => settled(t, share(field, t)) : undefined}
+          onRestore={() => onEdit(field, set ? state.value : {source:'calc'}, !set)}
+          onCommit={(t) => { if (live || t !== shown) onEdit(field, share(field, t)); }} />
         <span class="u">{unit}</span>
         {set && editable ? <button type="button" class="reset" title={`Back to ${num(state.calc, 1)}${unit ? ` ${unit}` : ''}`} aria-label="Hand back to the plan"
           onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button> : <span class="auto">auto</span>}

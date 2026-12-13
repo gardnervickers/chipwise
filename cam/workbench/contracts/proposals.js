@@ -143,48 +143,8 @@ export function withoutTarget(manifest, targets, feature) {
   return keepFaceSets(targets ?? {}, out);
 }
 
-// Changing a toolpath's kind: a toolpath of the new kind takes its place in
-// the order, cutting the same things it can (features its spec leaves out are
-// dropped and named), with the tool you chose and every setting the new kind
-// also has, meaning the same thing (a mill's cutting feed is not a drill's
-// plunge, though both are its feed). The rest go back to the new kind's
-// defaults. A preset is its kind with its own settings on top. One batch, so
-// it is one undo step.
-export function changeKind(manifest, setupId, op, choice, features = []) {
-  const preset = manifest.kind(choice)?.create;
-  // What made the old toolpath a preset stays with that preset.
-  const own = new Set(Object.keys(manifest.kind(kindChoice(manifest, op))?.create?.params ?? {}));
-  const kind = preset?.kind ?? choice;
-  const was = new Map(manifest.fields(op.kind).map((f) => [f.key, f]));
-  const takes = new Set(manifest.fields(kind).filter((f) => f.editable && (!was.has(f.key) || was.get(f.key).label === f.label)).map((f) => f.key));
-  const label = (key) => was.get(key)?.label ?? key;
-  const body = {kind, setup:setupId, after:op.id};
-  const kept = [], reset = [], params = {}, left = new Map();
-  let aimed = structuredClone(op.targets ?? {});
-  const spec = manifest.kind(kind);
-  for (const feature of features) {
-    if (!spec || !cutsFeature(aimed, feature) || declares(manifest, spec, feature) !== false) continue;
-    aimed = withoutTarget(manifest, aimed, feature);
-    const name = manifest.feature(feature.kind)?.label ?? feature.kind;
-    left.set(name, (left.get(name) ?? 0) + 1);
-  }
-  if (Object.values(aimed).some((v) => Array.isArray(v) ? v.length : v)) {
-    body.targets = aimed;
-    kept.push(left.size ? 'what it can cut' : 'what it cuts');
-  }
-  if (op.toolSource === 'override' && op.toolId) {
-    body.toolId = op.toolId;
-    kept.push('its tool');
-  }
-  for (const [key, raw] of Object.entries(op.params ?? {})) {
-    if (raw?.source !== 'override' || own.has(key)) continue;
-    if (takes.has(key)) { params[key] = raw.value; kept.push(label(key)); } else reset.push(label(key));
-  }
-  for (const [key, value] of Object.entries(preset?.params ?? {})) params[key] = value;
-  if (Object.keys(params).length) body.params = params;
-  const dropped = [...left].map(([name, n]) => n > 1 ? `${name} ×${n}` : name);
-  return {commands:[{action:'add', body}, {action:'delete', target:op.id}], kept, reset, dropped};
-}
+// Changing a toolpath's kind is built in construct.js, from what the
+// operator chose to carry.
 
 // The entry a toolpath reads as in the list of kinds: a preset whose
 // settings it holds, else its own kind.
@@ -196,17 +156,6 @@ export function kindChoice(manifest, op) {
     if (Object.entries(create.params).every(([key, v]) => value(op.params?.[key]) === v)) return k.id;
   }
   return op.kind;
-}
-
-// The same change of kind without the carried picks, for when the new kind
-// cannot reach them (Finish walls cannot cut the outside walls an Outside
-// profile picked, for one): it then cuts what it would by default. Null when
-// nothing was carried.
-export function withoutCarriedTargets(commands) {
-  const add = commands.find((c) => c.action === 'add');
-  if (!add?.body.targets || add.body.targets.chains?.length || add.body.targets.chainSource) return null;
-  const {targets, ...body} = add.body;
-  return commands.map((c) => c === add ? {...c, body} : c);
 }
 
 // Whether a toolpath of this kind can take the feature: only a spec that

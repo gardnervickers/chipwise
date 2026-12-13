@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, rimAt, rimRanges } from '../contracts/chains.js';
-import { withoutCarriedTargets } from '../contracts/proposals.js';
 
 
 const edge = (id, a, b, faces = ['face-1']) => ({id, vertices:[a,b], faces});
@@ -54,7 +53,6 @@ test('linked sources are compatible and acyclic, and detaching preserves receive
   assert.deepEqual(chainSources(job,b,['closed']),[]);
   assert.deepEqual(overrideChains({features:['p0'],chainSource:'a',openClosure:'closest'}, chains),{features:['p0'],openClosure:'closest',chains});
   assert.deepEqual(overrideChains({openClosure:'closest',chainSource:'a'},[]),{});
-  assert.equal(withoutCarriedTargets([{action:'add',body:{targets:{chainSource:'a'}}}]),null);
 });
 
 test('extensions follow the directed start and end, including reverse', async () => {

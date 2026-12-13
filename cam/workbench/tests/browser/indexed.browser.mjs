@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { hasPlan } from '../../contracts/status.js';
+import { applyPreview, assertBaseUntouched, documentOf, editing, expectOk, inputsOf, previewStarted, shownPreview } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -21,27 +22,26 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     await page.waitForFunction(() => sessionStorage.getItem('chipwise.workbench.job'));
     const jobId = await page.evaluate(() => sessionStorage.getItem('chipwise.workbench.job'));
     const api = new URL(`/api/jobs/${jobId}`, url);
-    const get = async (path = '') => {
-      const response = await page.request.get(api.href + path);
-      assert.ok(response.ok(), await response.text());
-      return response.json();
+    // Edits to an existing toolpath land in a preview job until Apply; `id`
+    // reads that job (or the one a function names at each read) instead of the base.
+    const get = async (path = '', id = jobId) => {
+      return (await expectOk(await page.request.get(new URL(`/api/jobs/${id}${path}`, url).href))).json();
     };
-    const readWhen = async (check) => {
+    const readWhen = async (check, id = jobId) => {
       for (let i = 0; i < 750; i++) {
-        const snapshot = await get();
+        const snapshot = await get('', typeof id === 'function' ? await id() : id);
         if (snapshot.planError) throw new Error(JSON.stringify(snapshot.planError));
         if (check(snapshot)) return snapshot;
         await page.waitForTimeout(400);
       }
       throw new Error('the job did not publish the requested edit');
     };
-    const settled = (check = () => true) =>
-      readWhen((job) => hasPlan(job) && check(job));
+    const settled = (check = () => true, id = jobId) =>
+      readWhen((job) => hasPlan(job) && check(job), id);
     const edit = async (method, path, body, rev) => {
-      const response = await page.request.fetch(api.href + path, {
+      await expectOk(await page.request.fetch(api.href + path, {
         method, data:body, headers:{'If-Match':String(rev), Prefer:'respond-async'},
-      });
-      assert.ok(response.ok(), await response.text());
+      }));
     };
     const isRoughing = (op) => op.kind === 'adaptive' && (op.orientation?.a ?? 0) === 0;
     const snapshot = await readWhen((job) => job.setups[0]?.ops.some(isRoughing));
@@ -54,6 +54,7 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
       commands:remove.map((op) => ({action:'delete', target:op.id, body:{}})),
     }, snapshot.rev);
     const start = await settled((job) => job.setups[0].ops.length === 1);
+    const original = await documentOf(page, url, jobId);
     const rows = page.locator('.orow');
     await page.waitForFunction(() => document.querySelectorAll('.orow').length === 1);
     await rows.first().click();
@@ -76,26 +77,45 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     await page.mouse.move(tick.x, tick.y, {steps:20});
     assert.equal(await dial.getAttribute('aria-label'), 'A angle 90 degrees');
     assert.equal((await get()).rev, start.rev, 'planning waits for release');
+    assert.equal(await shownPreview(page), null, 'the drag previews nothing before release');
     await page.mouse.up();
-    await settled((job) => byId(job, source.id).orientation?.a === 90);
+    const preview = await previewStarted(page);
+    assert.equal(preview.baseRev, start.rev);
+    await settled((job) => byId(job, source.id).orientation?.a === 90, preview.jobId);
+    await assertBaseUntouched(page, url, preview, original);
+    // Every typed angle goes to the open preview, or forks one.
     const type = async (id, angle) => {
       const value = page.locator('#dir-A');
       await value.fill(String(angle));
       await value.press('Enter');
-      return settled((job) => byId(job, id)?.orientation?.a === angle);
+      const {jobId:child} = await previewStarted(page);
+      await settled((job) => byId(job, id)?.orientation?.a === angle, child);
+      return child;
     };
-    await type(source.id, 37.5);
-    await type(source.id, 0);
+    assert.equal(await type(source.id, 37.5), preview.jobId);
+    assert.equal(await type(source.id, 0), preview.jobId);
+    const previewed = await settled(undefined, preview.jobId);
+    assert.deepEqual(inputsOf(previewed), inputsOf(start).map((op) => op.id === source.id ? {...op, orientation:byId(previewed, source.id).orientation} : op),
+      'the preview changes only the tool direction');
+    await assertBaseUntouched(page, url, preview, original);
+    await applyPreview(page, url, preview);
+    const turned = await settled((job) => byId(job, source.id).orientation?.a === 0);
+    assert.deepEqual(inputsOf(turned), inputsOf(previewed), 'Apply commits what was previewed');
 
     const ids = [source.id];
     for (const angle of [90, 180, 270]) {
       await rows.nth(ids.length - 1).click({button:'right'});
       await page.getByRole('menuitem', {name:'Duplicate at angle'}).click();
-      const copied = await readWhen((job) => job.setups[0].ops.length === ids.length + 1);
+      // The copy may be added to the base or to a preview of its own.
+      await page.waitForFunction((n) => document.querySelectorAll('.orow').length === n, ids.length + 1);
+      const copied = await readWhen((job) => job.setups[0].ops.length === ids.length + 1, () => editing(page, jobId));
       const id = copied.setups[0].ops.at(-1).id;
       ids.push(id);
       await dial.waitFor({state:'visible'});
       await type(id, angle);
+      const open = await shownPreview(page);
+      await assertBaseUntouched(page, url, open);
+      await applyPreview(page, url, open);
     }
     const four = await settled();
     assert.deepEqual(four.setups[0].ops.map((op) => op.id), ids);

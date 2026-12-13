@@ -1,0 +1,392 @@
+// Toolpath edits previewed in place, driven through the real edit, queue
+// and transport code against a small in-memory server: a copy of the job
+// takes the edits until Apply makes them one change of the job or Discard
+// drops them. The server checks If-Match the way the contract states.
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { Manifest } from '../contracts/manifest.js';
+
+globalThis.document = {addEventListener() {}, querySelector() {}};
+globalThis.history = {replaceState() {}};
+const {S, setViewport, toast, toastSig} = await import('../src/app/state.ts');
+// The last toast's timer would hold the process open for seconds.
+after(() => toast('', false, 0));
+const {attach, canRedo, canUndo, enqueue, redo, refresh, saveJob, undo} = await import('../src/app/session.ts');
+const {applyPreview, discardPreview, previewEdit} = await import('../src/app/preview.ts');
+const {edit} = await import('../src/app/edits.ts');
+const {api, previewRefusal, PREVIEW_OPEN} = await import('../src/api.ts');
+
+setViewport({
+  active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
+  clearSetups() {}, placeSetup() {}, setPart() {}, layoutMachine() {}, home() {}, setOpen() {}, activate() {},
+  setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
+  emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
+  setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
+});
+S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
+Object.assign(api, {
+  events:() => ({close() {}}), recent:async () => [], features:async () => [], mesh:async () => null,
+  bodies:async () => [], built:async () => [], toolpaths:() => new Promise(() => {}),
+});
+
+const STEPOVER = {key:'stepover', label:'Stepover'};
+const TOOL = {key:'tool', label:'Tool', widget:'tool'};
+const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(setImmediate); };
+const clone = (x) => structuredClone(x);
+
+// Jobs by id, each with its undo stack. `hold(key)` stalls the next request
+// matching "METHOD /path" until released.
+function server(t) {
+  const jobs = new Map(), log = [], holds = new Map();
+  let copies = 0;
+  const snapshot = (id, rev) => ({jobId:id, rev, planning:false, planRevision:rev, file:{name:'part.step'},
+    settings:{machine:{profileId:'mill'}}, readiness:{state:'checking'}, history:{undo:null, redo:null},
+    setups:[{id:'top', ops:[
+      {id:'rough', name:'Adaptive', kind:'k', toolId:'T7', params:{stepover:1.2}},
+      {id:'finish', name:'Parallel', kind:'k', toolId:'T5', params:{stepover:0.4}}]}]});
+  const add = (id, rev = 3) => { jobs.set(id, {snap:snapshot(id, rev), past:[], future:[]}); return jobs.get(id); };
+  const change = (entry, mutate, label = 'Change') => {
+    entry.past.push(entry.snap);
+    entry.future = [];
+    entry.snap = clone(entry.snap);
+    mutate(entry.snap);
+    entry.snap.rev++;
+    entry.snap.history = {undo:label, redo:null};
+    return {job:clone(entry.snap)};
+  };
+  const op = (snap, id) => snap.setups[0].ops.find((o) => o.id === id);
+  const fail = (status, error = 'Conflict') => Response.json({error}, {status});
+  async function fetch(url, init = {}) {
+    const u = new URL(url), method = init.method ?? 'GET', path = u.pathname;
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+    const ifMatch = init.headers?.['If-Match'];
+    log.push({method, path, ifMatch, body});
+    const held = holds.get(`${method} ${path}`);
+    if (held) { holds.delete(`${method} ${path}`); await held.promise; }
+    const history = path.match(/^\/api\/(undo|redo)$/);
+    if (history) {
+      const entry = jobs.get(body.jobId);
+      if (!entry) return fail(404, 'No such job');
+      if (ifMatch !== String(entry.snap.rev)) return fail(409);
+      const [from, to] = history[1] === 'undo' ? [entry.past, entry.future] : [entry.future, entry.past];
+      to.push(entry.snap);
+      entry.snap = {...clone(from.pop()), rev:entry.snap.rev + 1};
+      return Response.json({job:clone(entry.snap)});
+    }
+    const [, id, tail] = path.match(/^\/api\/jobs\/([^/]+)(.*)$/);
+    const entry = jobs.get(decodeURIComponent(id));
+    if (!entry) return fail(404, 'No such job');
+    if (method === 'GET' && tail === '') return Response.json(clone(entry.snap));
+    if (method === 'GET' && tail === '/file') return new Response('{}');
+    if (method !== 'GET' && !tail.startsWith('/preview') && ifMatch !== String(entry.snap.rev)) return fail(409);
+    if (method === 'POST' && tail === '/preview') {
+      if (ifMatch !== String(entry.snap.rev)) return fail(409);
+      const copy = `${id}~${++copies}`;
+      jobs.set(copy, {snap:{...clone(entry.snap), jobId:copy}, past:[], future:[]});
+      return Response.json({jobId:copy, rev:entry.snap.rev});
+    }
+    if (method === 'POST' && tail === '/preview/apply') {
+      const copy = jobs.get(body.jobId);
+      if (ifMatch !== String(entry.snap.rev) || !copy || copy.snap.rev !== body.rev) return fail(409);
+      jobs.delete(body.jobId);
+      return Response.json(change(entry, (snap) => { snap.setups = clone(copy.snap.setups); }, 'Preview'));
+    }
+    if (method === 'DELETE' && tail === '/preview') { jobs.delete(decodeURIComponent(id)); return new Response(null, {status:204}); }
+    const opEdit = tail.match(/^\/ops\/([^/]+)$/);
+    if (method === 'PATCH' && opEdit) return Response.json(change(entry, (snap) => {
+      const o = op(snap, opEdit[1]);
+      if (body.toolId) o.toolId = body.toolId;
+      Object.assign(o.params, body.params ?? {});
+    }));
+    return Response.json(change(entry, () => {}));
+  }
+  t.mock.method(globalThis, 'fetch', fetch);
+  const hold = (key) => { const h = Promise.withResolvers(); holds.set(key, h); return h; };
+  const writes = (id) => log.filter((r) => r.method !== 'GET' && (r.path.startsWith(`/api/jobs/${id}/`) || r.body?.jobId === id && !r.path.startsWith('/api/jobs/')));
+  return {jobs, log, add, hold, writes, op};
+}
+
+async function open(t, rev = 3) {
+  const srv = server(t);
+  srv.add('job', rev);
+  await attach('job');
+  await settle();
+  return srv;
+}
+const opOf = (id) => S.doc.ops.get(id);
+const target = (id) => ({type:'toolpath', op:opOf(id)});
+
+test('the first toolpath edit makes a preview in place; the rest follow it in order and the job takes none', async (t) => {
+  const srv = await open(t);
+  const base = clone(S.job);
+  S.selected = 'finish';
+  S.anchor = {op:'finish', t:12, f:0.5};
+  S.focus = 'top';
+  // Three quick edits: the second and third are made while the copy is being made.
+  edit(target('rough'), STEPOVER, 1.0);
+  edit(target('rough'), STEPOVER, 1.4);
+  edit(target('rough'), TOOL, 'T5');
+  assert.equal(S.preview.state, 'forking');
+  assert.equal(S.jobId, 'job');
+  await settle();
+  const copy = 'job~1';
+  assert.equal(S.jobId, copy);
+  assert.deepEqual({...S.preview, baseJob:null}, {baseId:'job', baseRev:3, jobId:copy, baseJob:null, state:'open',
+    applying:false, steps:3, undone:0, labels:['Change Stepover', 'Change Stepover', 'Change Tool']});
+  assert.deepEqual(S.preview.baseJob, base);
+  const fork = srv.log.find((r) => r.path === '/api/jobs/job/preview');
+  assert.equal(fork.ifMatch, '3');
+  assert.deepEqual(srv.writes(copy).map((r) => [r.method, r.ifMatch, r.body]), [
+    ['PATCH', '3', {params:{stepover:1.0}}], ['PATCH', '4', {params:{stepover:1.4}}], ['PATCH', '5', {toolId:'T5'}]]);
+  assert.deepEqual(srv.writes('job').map((r) => r.path), ['/api/jobs/job/preview']);
+  assert.deepEqual(srv.op(srv.jobs.get('job').snap, 'rough'), {id:'rough', name:'Adaptive', kind:'k', toolId:'T7', params:{stepover:1.2}});
+  // The copy is shown: its values, with the view, selection and playhead as they were.
+  assert.equal(opOf('rough').params.stepover, 1.4);
+  assert.equal(opOf('rough').toolId, 'T5');
+  assert.deepEqual([S.selected, S.focus, S.anchor], ['finish', 'top', {op:'finish', t:12, f:0.5}]);
+  // Another operation edited is the same preview.
+  edit(target('finish'), STEPOVER, 0.3);
+  await settle();
+  assert.equal(srv.log.filter((r) => r.path.endsWith('/preview')).length, 1);
+  assert.equal(S.preview.steps, 4);
+  discardPreview();
+  await settle();
+});
+
+test('Apply makes the preview one change of the job, and one undo takes it back', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 1.0);
+  edit(target('finish'), STEPOVER, 0.3);
+  await settle();
+  void applyPreview();
+  assert.equal(S.preview.applying, true);
+  await settle();
+  const apply = srv.log.find((r) => r.path === '/api/jobs/job/preview/apply');
+  assert.deepEqual([apply.ifMatch, apply.body], ['3', {jobId:'job~1', rev:5}]);
+  assert.equal(S.preview, null);
+  assert.equal(S.jobId, 'job');
+  assert.deepEqual([S.job.rev, S.job.history.undo], [4, 'Preview']);
+  assert.deepEqual([opOf('rough').params.stepover, opOf('finish').params.stepover], [1.0, 0.3]);
+  assert.equal(srv.jobs.has('job~1'), false);
+  assert.equal(canUndo(), true);
+  await undo();
+  await settle();
+  const back = srv.log.findLast((r) => r.path === '/api/undo');
+  assert.deepEqual([back.body, back.ifMatch], [{jobId:'job'}, '4']);
+  assert.deepEqual([opOf('rough').params.stepover, opOf('finish').params.stepover], [1.2, 0.4]);
+});
+
+test('Discard shows the job exactly as before; an answer still on its way and edits queued behind it are dropped', async (t) => {
+  const srv = await open(t, 7);
+  const base = clone(S.job);
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  const held = srv.hold('PATCH /api/jobs/job~1/ops/finish');
+  edit(target('finish'), STEPOVER, 0.3);
+  edit(target('rough'), TOOL, 'T9');
+  await settle();
+  discardPreview();
+  assert.equal(S.preview, null);
+  assert.equal(S.jobId, 'job');
+  assert.deepEqual(S.job, base);
+  assert.equal(opOf('rough').params.stepover, 1.2);
+  held.resolve();
+  await settle();
+  assert.deepEqual(S.job.setups, base.setups);
+  const copy = srv.writes('job~1').map((r) => [r.method, r.path.replace('/api/jobs/job~1', '')]);
+  assert.deepEqual(copy, [['PATCH', '/ops/rough'], ['PATCH', '/ops/finish'], ['DELETE', '/preview']]);
+  assert.deepEqual(srv.writes('job').map((r) => r.path), ['/api/jobs/job/preview']);
+  assert.equal(srv.jobs.has('job~1'), false);
+  assert.equal(srv.jobs.get('job').snap.rev, 7);
+});
+
+test('while previewing, job and setup writes are refused before they are sent; toolpath edits go to the preview', async (t) => {
+  // The rule itself, for the copy, the job it came from and an unrelated job.
+  api.previewOpened('c', 'b');
+  const ok = (id, tail, method, body) => previewRefusal(id, tail, method, body) === null;
+  assert.equal(ok('c', '/ops/rough', 'PATCH'), true);
+  assert.equal(ok('c', '/ops', 'POST'), true);
+  assert.equal(ok('c', '/ops/rough', 'DELETE'), true);
+  assert.equal(ok('c', '/ops/reorder', 'POST'), true);
+  assert.equal(ok('c', '/ops/rough/method', 'POST'), true);
+  assert.equal(ok('c', '/tools/t1', 'PUT'), true);
+  assert.equal(ok('c', '/commands', 'POST', {commands:[{action:'edit'}, {action:'add'}, {action:'delete'}]}), true);
+  assert.equal(ok('c', '/commands', 'POST', {commands:[{action:'edit'}, {action:'setupSettings'}]}), false);
+  for (const [tail, method] of [['/settings', 'PATCH'], ['/fixtures', 'PUT'], ['/setups', 'POST'], ['/setups/top', 'PATCH'],
+    ['/setups/top', 'DELETE'], ['/post', 'POST'], ['/bodies', 'PUT'], ['/model', 'POST'], ['/file', 'PUT'],
+    ['/suggest', 'POST'], ['/setups/top/auto-toolpaths', 'POST'], ['/verify/problems/k/accept', 'POST']]) {
+    assert.equal(previewRefusal('c', tail, method, {}), PREVIEW_OPEN, `${method} ${tail}`);
+  }
+  assert.equal(ok('c', '', 'POST', {history:true}), true);
+  assert.equal(ok('b', '', 'POST', {history:true}), false);
+  assert.equal(ok('b', '/ops/rough', 'PATCH'), false);
+  assert.equal(ok('b', '/preview/apply', 'POST'), true);
+  assert.equal(ok('b', '/ops/rough/axis-preview', 'POST'), true);
+  assert.equal(ok('b', '/proposals', 'POST'), true);
+  assert.equal(ok('other', '/settings', 'PATCH'), true);
+  assert.equal(ok('c', '', 'GET'), true);
+  api.previewClosed('c');
+  assert.equal(ok('b', '/settings', 'PATCH'), true);
+  assert.equal(ok('c', '/settings', 'PATCH'), true);
+
+  // The same through the queue: a setup change and a post are not sent.
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  const before = srv.log.length;
+  await enqueue('Change stock', (id) => api.settings(id, {stock:{}}));
+  assert.equal(toastSig.value.text, PREVIEW_OPEN);
+  assert.equal(toastSig.value.bad, true);
+  await enqueue('Set zero', (id) => api.commands(id, [{action:'setupSettings', target:'top', body:{}}]));
+  await assert.rejects(api.post('job~1', {}), {status:423});
+  await assert.rejects(api.editOp('job', 'rough', {params:{stepover:2}}), {status:423});
+  await saveJob();
+  assert.equal(toastSig.value.text, PREVIEW_OPEN);
+  assert.deepEqual(srv.log.slice(before).filter((r) => r.method !== 'GET'), []);
+  assert.equal(srv.log.slice(before).some((r) => r.path.endsWith('/file')), false);
+  // Deleting and switching off a toolpath are part of the preview.
+  await enqueue('Switch', (id) => api.editOp(id, 'finish', {enabled:false}));
+  assert.equal(srv.writes('job~1').length, 2);
+  discardPreview();
+  await settle();
+  // With no preview, the job takes its own writes again.
+  await enqueue('Change stock', (id) => api.settings(id, {stock:{}}));
+  assert.equal(srv.writes('job').at(-1).path, '/api/jobs/job/settings');
+});
+
+test('Apply refused for a job changed elsewhere keeps the preview; an edit made during Apply previews again on the applied job', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  // Another tab changes the job.
+  srv.jobs.get('job').snap.rev = 9;
+  await applyPreview();
+  assert.equal(S.preview.state, 'open');
+  assert.equal(S.preview.applying, false);
+  assert.equal(S.jobId, 'job~1');
+  assert.match(toastSig.value.text, /job changed/);
+  assert.equal(srv.jobs.get('job').snap.setups[0].ops[0].params.stepover, 1.2);
+  // Shown as it was at once, then read again: the other tab's change.
+  discardPreview();
+  assert.equal(S.job.rev, 3);
+  await settle();
+  await refresh();
+  assert.equal(S.job.rev, 9);
+
+  edit(target('rough'), STEPOVER, 1.1);
+  await settle();
+  const held = srv.hold('POST /api/jobs/job/preview/apply');
+  void applyPreview();
+  await settle();
+  edit(target('rough'), STEPOVER, 1.3);
+  held.resolve();
+  await settle();
+  assert.equal(S.preview.jobId, 'job~3');
+  assert.equal(S.preview.baseRev, 10);
+  assert.deepEqual(S.preview.labels, ['Change Stepover']);
+  assert.equal(srv.jobs.get('job').snap.setups[0].ops[0].params.stepover, 1.1);
+  assert.equal(srv.jobs.get('job~3').snap.setups[0].ops[0].params.stepover, 1.3);
+  assert.equal(srv.log.filter((r) => r.path === '/api/jobs/job/preview').at(-1).ifMatch, '10');
+  discardPreview();
+  await settle();
+});
+
+test('a preview that cannot be made leaves the job as it was and sends nothing else', async (t) => {
+  const srv = await open(t);
+  const base = clone(S.job);
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => new URL(url).pathname.endsWith('/preview')
+    ? Response.json({error:'Previews are full'}, {status:503}) : original(url, init));
+  edit(target('rough'), STEPOVER, 1.0);
+  edit(target('rough'), STEPOVER, 1.4);
+  await settle();
+  assert.equal(S.preview, null);
+  assert.equal(S.jobId, 'job');
+  assert.deepEqual(S.job, base);
+  assert.match(toastSig.value.text, /Could not preview the change: Previews are full/);
+  assert.deepEqual(srv.writes('job'), []);
+});
+
+test('Discard while the copy is being made deletes it unseen', async (t) => {
+  const srv = await open(t);
+  const held = srv.hold('POST /api/jobs/job/preview');
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  discardPreview();
+  held.resolve();
+  await settle();
+  assert.equal(S.jobId, 'job');
+  assert.equal(S.preview, null);
+  assert.deepEqual(srv.writes('job~1').map((r) => r.method), ['DELETE']);
+  assert.equal(srv.jobs.has('job~1'), false);
+});
+
+test('undo and redo in a preview step only through its own changes; with all undone, Apply changes nothing', async (t) => {
+  const srv = await open(t);
+  assert.equal(canUndo(), false);
+  edit(target('rough'), STEPOVER, 1.0);
+  edit(target('rough'), STEPOVER, 1.4);
+  await settle();
+  await undo();
+  await undo();
+  assert.equal(canUndo(), false);
+  await undo();
+  await settle();
+  assert.deepEqual(srv.writes('job~1').filter((r) => r.path === '/api/undo').length, 2);
+  assert.equal(opOf('rough').params.stepover, 1.2);
+  assert.equal(canRedo(), true);
+  await redo();
+  await settle();
+  assert.equal(opOf('rough').params.stepover, 1.0);
+  await undo();
+  await settle();
+  await applyPreview();
+  await settle();
+  assert.equal(srv.log.some((r) => r.path.endsWith('/preview/apply')), false);
+  assert.deepEqual(srv.writes('job~1').at(-1).method, 'DELETE');
+  assert.deepEqual([S.jobId, S.preview, S.job.rev, S.job.history.undo], ['job', null, 3, null]);
+});
+
+test('opening another job asks before dropping previewed changes; a lost copy shows the job again', async (t) => {
+  const srv = await open(t);
+  srv.add('other', 1);
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  let asked = 0, answer = false;
+  globalThis.confirm = () => { asked++; return answer; };
+  t.after(() => { delete globalThis.confirm; });
+  await attach('other');
+  assert.equal(asked, 1);
+  assert.equal(S.jobId, 'job~1');
+  assert.equal(S.preview.state, 'open');
+  answer = true;
+  await attach('other');
+  await settle();
+  assert.equal(S.jobId, 'other');
+  assert.equal(S.preview, null);
+  assert.equal(srv.jobs.has('job~1'), false);
+
+  // A preview with nothing changed yet goes without asking, once its edit is answered.
+  await attach('job');
+  const held = srv.hold('PATCH /api/jobs/job~2/ops/rough');
+  void previewEdit('Change Stepover', (id) => api.editOp(id, 'rough', {params:{stepover:2}}));
+  await settle();
+  await attach('other');
+  assert.equal(asked, 2);
+  assert.equal(S.jobId, 'other');
+  assert.equal(srv.jobs.has('job~2'), true);
+  held.resolve();
+  await settle();
+  assert.equal(srv.jobs.has('job~2'), false);
+  assert.equal(S.jobId, 'other');
+
+  // The server let the copy go.
+  await attach('job');
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  srv.jobs.delete('job~3');
+  edit(target('rough'), STEPOVER, 1.4);
+  await settle();
+  assert.deepEqual([S.jobId, S.preview, opOf('rough').params.stepover], ['job', null, 1.2]);
+  assert.match(toastSig.value.text, /preview ended/);
+});

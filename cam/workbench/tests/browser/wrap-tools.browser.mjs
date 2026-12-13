@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { applyPreview, assertBaseUntouched, expectOk, inputsOf, jobWhen, previewStarted } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -15,10 +16,9 @@ test('wrapped engraving offers compatible tools and resets to automatic choice',
     page.setDefaultTimeout(5000);
     const jobs = new URL('/api/jobs', url).href;
     const buffer = await readFile(new URL('../../../fixtures/coupons/bar-cross-bore.step', import.meta.url));
-    const opened = await page.request.post(jobs, {multipart:{
+    const opened = await expectOk(await page.request.post(jobs, {multipart:{
       file:{name:'bar-cross-bore.step', mimeType:'application/step', buffer},
-    }});
-    assert.ok(opened.ok(), await opened.text());
+    }}));
     const {jobId} = await opened.json();
     const job = `${jobs}/${jobId}`;
     const settled = async () => {
@@ -31,8 +31,7 @@ test('wrapped engraving offers compatible tools and resets to automatic choice',
     };
     let snapshot = await settled();
     const edit = async (method, path, body) => {
-      const result = await page.request.fetch(job + path, {method, data:{...body, rev:snapshot.rev}});
-      assert.ok(result.ok(), (await result.text()).slice(0, 400));
+      await expectOk(await page.request.fetch(job + path, {method, data:{...body, rev:snapshot.rev}}));
       snapshot = await settled();
     };
     await edit('POST','/commands',{commands:[
@@ -53,16 +52,29 @@ test('wrapped engraving offers compatible tools and resets to automatic choice',
     assert.ok(!fits.includes('bm3'));
     assert.deepEqual(fits, op.readouts.toolFits);
     await page.keyboard.press('Escape');
-    const response = page.waitForResponse(r => r.url() === `${job}/ops/${op.id}` && r.request().method() === 'PATCH');
+    // The reset is previewed in a child job; the base keeps its override until Apply.
+    const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith(`/ops/${op.id}`) && r.request().method() === 'PATCH');
     await page.locator('.ctl').filter({has:page.locator('.toolpick')}).locator('.reset').click();
-    const reset = await response;
+    const reset = await expectOk(await response);
     assert.deepEqual(reset.request().postDataJSON(), {reset:['toolId']});
-    assert.ok(reset.ok(), (await reset.text()).slice(0, 400));
+    const preview = await previewStarted(page);
+    assert.equal(new URL(reset.url()).pathname, `/api/jobs/${preview.jobId}/ops/${op.id}`, 'the reset goes to the preview');
+    const automatic = (job) => {
+      const engrave = job.setups[0].ops.find(o => o.id === op.id);
+      assert.equal(engrave.toolSource, 'auto');
+      assert.equal(engrave.toolId, 'em3');
+      assert.equal(engrave.status, 'generated', engrave.reason);
+    };
+    const child = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops.find(o => o.id === op.id)?.toolSource === 'auto');
+    automatic(child);
+    assert.deepEqual(inputsOf(child), inputsOf(snapshot).map(o => o.id === op.id ? {...o, toolSource:'auto', toolId:null} : o), 'the preview changes only the tool');
+    const base = await assertBaseUntouched(page, url, preview);
+    assert.equal(base.setups[0].ops[0].toolSource, 'override');
+    assert.equal(base.setups[0].ops[0].toolId, 'em2');
+    await applyPreview(page, url, preview);
     snapshot = await settled();
-    const automatic = snapshot.setups[0].ops[0];
-    assert.equal(automatic.toolSource, 'auto');
-    assert.equal(automatic.toolId, 'em3');
-    assert.equal(automatic.status, 'generated', automatic.reason);
+    automatic(snapshot);
+    assert.deepEqual(inputsOf(snapshot), inputsOf(child), 'Apply commits what was previewed');
   } finally {
     await browser.close();
   }

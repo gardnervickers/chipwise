@@ -1,0 +1,40 @@
+/* Feedback on an edit: whose numbers the clock reads, the open toolpath's
+   result while the view shows another, and what the edit changed. */
+
+/* The word beside a clock. In the timeline it keeps its place when empty. */
+.clock-tag { font: 600 10px/1 var(--f-label); letter-spacing: .04em; text-transform: uppercase; color: var(--amber-ink); white-space: nowrap; }
+.tl > .head.tl-bar > .clock-tag { min-width: 10ch; visibility: hidden; }
+.tl > .head.tl-bar > .clock-tag.on { visibility: visible; }
+.clock-tag.quiet { color: var(--text-3); }
+.phead .num .clock-tag { margin-left: 5px; }
+
+/* At the view's top edge, centred in the room between the left edge (or the
+   setup and Job chips there) and the view cube; the pointer passes through.
+   The open toolpath's state and whose path is shown are the first row, what
+   the edit changed the second. Nothing is clipped at any width. */
+.es-wrap { position: absolute; top: 8px; left: 12px; right: 104px; z-index: 2; display: flex; justify-content: center; pointer-events: none; }
+.scope ~ .es-wrap, button.vchip ~ .es-wrap { left: 172px; }
+.es-wrap.low { top: 52px; }
+.editstatus { display: grid; gap: 2px; min-width: 0; max-width: min(640px, 100%); padding: 4px 12px; border-radius: 12px;
+  background: rgba(13, 24, 41, .9); border: 1px solid var(--line); backdrop-filter: blur(8px); font-size: 12px; line-height: 18px; color: var(--text-2); }
+.editstatus.busy { border-color: var(--accent); }
+.editstatus.warn { border-color: var(--amber); }
+.es-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 8px; min-width: 0; }
+/* A phrase is sized to its whole text, so it moves to a new line whole and
+   breaks inside only when it is wider than the box itself. */
+.es-row > * { max-width: 100%; overflow-wrap: anywhere; }
+.es-row > b { font-weight: 600; color: var(--text); }
+.editstatus small { color: var(--text-3); font-size: 11.5px; }
+.editstatus.warn .es-state { color: var(--amber-ink); }
+.es-cq > span + span::before { content: "·"; margin-right: 8px; color: var(--text-3); }
+.es-live + .es-cq { padding-top: 2px; border-top: 1px solid var(--line-2); }
+.editstatus button { flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; color: var(--text-3); pointer-events: auto; }
+.editstatus button:hover { background: var(--hover); color: var(--text); }
+.editstatus svg { width: 9px; height: 9px; stroke: currentColor; stroke-width: 1.8; }
+
+/* A toolpath row: what changed for it, and its time against before. */
+.orow .cq { flex: none; color: var(--accent); }
+.orow .cq.cuts { color: var(--amber-ink); }
+.orow .op-row-meta .was, .srow .num.was { opacity: .5; }
+/* A time says nothing of quality: neither direction is coloured as better. */
+.orow .cq-d { font-size: 10.5px; color: var(--text-2); }

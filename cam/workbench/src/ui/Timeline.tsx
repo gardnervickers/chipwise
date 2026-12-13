@@ -7,6 +7,7 @@ import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
 import { SPEEDS, collisionStops, scopable, scoped, scrubTo, setScope, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
+import { clockState } from '../app/feedback.ts';
 import { clock } from '../lib/format.ts';
 import { opClock } from '../lib/scope.ts';
 import { Icon, IconButton, cx } from './kit.tsx';
@@ -164,7 +165,10 @@ export function Timeline() {
   // One toolpath plays alone while it is in the job; until it can play
   // (made again, simulated) its track waits.
   const single = Boolean(S.scope && S.doc?.ops.has(S.scope)), span = single ? scoped() : null;
-  const jobClock = timeline.total ? `${clock(t)} / ${clock(timeline.total)}` : '';
+  // While a plan is made the laid-out clock is no plan's: the clock reads
+  // the settled time before it, or what is made so far (feedback.ts).
+  const reading = clockState(null, t);
+  const jobClock = !timeline.total || reading.total == null ? '' : reading.at != null ? `${clock(reading.at)} / ${clock(reading.total)}` : clock(reading.total);
   const longest = Math.max(17, 2 * clock(timeline.total).length + 3, span ? opClock(span.t1 - span.t0, span.t1 - span.t0).length : 0);
   return <div class="tl">
     <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
@@ -179,6 +183,8 @@ export function Timeline() {
       <span class="num clock" style={{minWidth:`${longest}ch`}} title={single ? jobClock : undefined}>
         {single ? span ? opClock(t - span.t0, span.t1 - span.t0) : '' : jobClock}
       </span>
+      {/* Always in place, so the head never moves when it shows. */}
+      <span class={cx('clock-tag', reading.tag === 'checking' && 'quiet', !(single || !jobClock || !reading.tag) && 'on')}>{single || !jobClock ? '' : reading.tag ?? ''}</span>
       <span class={cx('zoom', !single && 'idle')} aria-hidden={!single}>
         <IconButton icon="zoomOut" label="Zoom out" small disabled={!span || !S.scopeView} tabIndex={single ? 0 : -1} onClick={() => zoomScope(2)} />
         <IconButton icon="zoomIn" label="Zoom in" small disabled={!span} tabIndex={single ? 0 : -1} onClick={() => zoomScope(.5)} />

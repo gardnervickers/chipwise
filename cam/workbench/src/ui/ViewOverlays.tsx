@@ -8,7 +8,9 @@ import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
 import { setFocus } from '../app/select.ts';
 import { dragBottom, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
+import { consequenceWords, dismissConsequences, liveStatus } from '../app/feedback.ts';
 import { store } from '../lib/format.ts';
+import '../styles/feedback.css';
 import { Icon, IconButton, cx } from './kit.tsx';
 
 function Cube() {
@@ -84,6 +86,25 @@ function Layers() {
   </div>;
 }
 
+// The open toolpath's result while the view shows another (its previous
+// path, none, or another toolpath's), and what the edit being looked at
+// changed downstream. At the top edge of the view, clear of the view cube
+// and the chips beside it, below the picking chip when both show. State and
+// whose path is shown come first; every phrase wraps whole, never clipped.
+function EditStatus() {
+  version.value;
+  const live = liveStatus(), cq = consequenceWords();
+  if (!live && !cq) return null;
+  return <div class={cx('es-wrap', pickChip() && 'low')}>
+    <div class={cx('editstatus', live?.tone)} role="status">
+      {live && <div class="es-row es-live"><b>{live.name}</b><span class="es-state">{live.state}</span>{live.shown && <small>Path shown: {live.shown}</small>}</div>}
+      {cq && <div class="es-row es-cq">{cq.words.map((w, k) => <span key={k}>{w}</span>)}
+        {cq.kind === 'reorder' && <button onClick={dismissConsequences} aria-label="Put away" title="Put away"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" /></svg></button>}
+      </div>}
+    </div>
+  </div>;
+}
+
 function PickChip() {
   version.value;
   const chip = pickChip();
@@ -150,6 +171,7 @@ export function ViewOverlays() {
     {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}
     {S.showLoads && <LoadMeters top={12 + (setup ? 38 : 0) + (S.leftOpen === false ? 38 : 0)} />}
     <PickChip />
+    <EditStatus />
     <PlaneTags />
     <AngleDial />
     <Lens />
