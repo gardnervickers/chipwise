@@ -47,13 +47,13 @@ use chipwise_stockview::{
     AnalyticStock, CommitOptions, LocalClearanceStats, LocalStockClearance, StockBlank, StockError,
     StockView, ToolTable,
 };
-use chipwise_toolpath::{Clearance, MachineEvent, Move, MoveTag, Span, Toolpath};
+use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{
-    CutAudit, Linker, OpInput, Owed, PathCollision, PlanEnv, PlanError, PlanErrorKind,
-    ResolvedPass, ResolvedPasses, SplitReason, Stage, audit_cuts, resolved_spans, stats,
-    validate_resolved_curves, validation_options,
+    CutAudit, Linked, Linker, OmittedCut, OpInput, Owed, PathCollision, PlanEnv, PlanError,
+    PlanErrorKind, ResolvedPass, ResolvedPasses, SplitReason, Stage, audit_cuts, resolved_spans,
+    stats, validate_resolved_curves, validation_options,
 };
 use crate::select::obstacles::AvoidMeshes;
 
@@ -66,15 +66,6 @@ use self::{
     order::{order, reverse_piece},
     stock::{LocalStock, corners},
 };
-
-/// Start of the one path note of an operation that keeps partial coverage,
-/// followed by ` M of N at X Y Z: ` and a reason: M of the N scheduled
-/// pieces were passed over or left out, and the reason is the commonest
-/// refusal among them, placed at its first piece in part-frame mm.
-pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
-/// Start of the comment for each piece `skip_unlinkable` leaves out,
-/// followed by ` at X Y Z: ` with its part-frame start in mm and the reason.
-pub const LEFT_OUT_NOTE: &str = "Cut left out";
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
@@ -273,6 +264,9 @@ pub struct LinkReport {
     pub swept_queries: usize,
     /// Number of rolling stock snapshots accepted.
     pub stock_commits: usize,
+    /// Cuts left out of the path: a band's partial coverage first, then
+    /// each piece left out, in schedule order.
+    pub omitted: Vec<OmittedCut>,
 }
 
 /// Default production linker for chart-based and simultaneous strategies.
@@ -1032,76 +1026,28 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
-        if !state.left_out.is_empty() {
-            if state.reports.is_empty() {
-                // Refuse with the first, carrying every piece left out so
-                // the caller can name each one.
-                let left_out = std::mem::take(&mut state.left_out);
-                let mut first = left_out[0].clone();
-                first.left_out = left_out.into_boxed_slice();
-                return Err(first);
-            }
-            let notes: Vec<_> = state
-                .left_out
-                .iter()
-                .map(|error| {
-                    let [x, y, z] = error.location.unwrap_or_default().to_array();
-                    Span::Event(MachineEvent::Comment(format!(
-                        "{LEFT_OUT_NOTE} at {x} {y} {z}: {}",
-                        error.message
-                    )))
-                })
-                .collect();
-            state.shift_findings(notes.len());
-            state.spans.splice(0..0, notes);
+        if !state.left_out.is_empty() && state.reports.is_empty() {
+            // Refuse with the first, carrying every piece left out so the
+            // caller can name each one.
+            let left_out = std::mem::take(&mut state.left_out);
+            let mut first = left_out[0].clone();
+            first.left_out = left_out.into_boxed_slice();
+            return Err(first);
         }
         if !state.entry_refusals.is_empty() && state.reports.is_empty() {
             return Err(state.entry_refusals.swap_remove(0));
         }
-        let refusals: Vec<_> = state.entry_refusals.iter().chain(&state.left_out).collect();
-        if self.options.schedule.allow_partial_coverage && !refusals.is_empty() {
-            // Stock heights differ from piece to piece without changing
-            // the reason.
-            fn same_reason(a: &PlanError, b: &PlanError) -> bool {
-                use crate::pipeline::LinkRefusal::Entry;
-                match (a.link_refusal, b.link_refusal) {
-                    (
-                        Some(Entry {
-                            block: x,
-                            stock_above_tip_mm: h,
-                        }),
-                        Some(Entry {
-                            block: y,
-                            stock_above_tip_mm: k,
-                        }),
-                    ) => x == y && h.is_some() == k.is_some(),
-                    (None, None) => a.kind == b.kind && a.message == b.message,
-                    (x, y) => x == y,
-                }
-            }
-            let common = refusals
+        let mut omitted: Vec<_> = state.left_out.iter().map(OmittedCut::piece).collect();
+        if self.options.schedule.allow_partial_coverage {
+            let refusals: Vec<_> = state
+                .entry_refusals
                 .iter()
-                .enumerate()
-                .max_by_key(|&(index, error)| {
-                    let count = refusals
-                        .iter()
-                        .filter(|other| same_reason(other, error))
-                        .count();
-                    (count, std::cmp::Reverse(index))
-                })
-                .map(|(_, error)| *error)
-                .expect("a refusal");
-            let [x, y, z] = common.location.unwrap_or_default().to_array();
-            let note = format!(
-                "{PARTIAL_COVERAGE_NOTE} {} of {} at {x} {y} {z}: {}",
-                refusals.len(),
-                schedule.len(),
-                common.message
-            );
-            state.shift_findings(1);
-            state
-                .spans
-                .insert(0, Span::Event(MachineEvent::Comment(note)));
+                .map(OmittedCut::piece)
+                .chain(omitted.iter().cloned())
+                .collect();
+            if let Some(band) = OmittedCut::band(refusals, schedule.len()) {
+                omitted.insert(0, band);
+            }
         }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {
@@ -1141,6 +1087,7 @@ impl<'a> StandardLinker<'a> {
                 pieces: state.reports,
                 swept_queries: count.load(Ordering::Relaxed),
                 stock_commits,
+                omitted,
             },
             findings,
         ))
@@ -1169,9 +1116,12 @@ impl Linker for StandardLinker<'_> {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         self.link_with_report(passes, job, env)
-            .map(|(spans, _)| spans)
+            .map(|(path, report)| Linked {
+                path,
+                omitted: report.omitted,
+            })
     }
 
     fn link_resolved(
@@ -1179,13 +1129,16 @@ impl Linker for StandardLinker<'_> {
         passes: ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         let cuts = CutClearance::Resolved {
             owed: passes.owed(job, env),
             shortcuts: passes.shortcuts(job, env),
         };
         self.link_pieces(passes.as_slice(), job, env, cuts)
-            .map(|(spans, ..)| spans)
+            .map(|(path, report, _)| Linked {
+                path,
+                omitted: report.omitted,
+            })
     }
 }
 

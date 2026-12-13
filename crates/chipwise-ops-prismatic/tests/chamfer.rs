@@ -180,7 +180,7 @@ fn plan_with_authorization(
             ..Default::default()
         },
     )?;
-    Ok((path, removal))
+    Ok((path.path, removal))
 }
 
 fn cut_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {

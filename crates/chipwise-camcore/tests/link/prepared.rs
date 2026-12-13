@@ -125,7 +125,7 @@ fn run(
     fixture: Option<&TriMesh>,
 ) -> Result<Toolpath, PlanError> {
     with_job(pattern, stock, tool, fixture, |job, env| {
-        plan(job, env, &DirectRetractLinker)
+        plan(job, env, &DirectRetractLinker).map(|linked| linked.path)
     })
 }
 
@@ -231,7 +231,9 @@ fn prepared_audit_replays_enabling_cut_before_fed_travel() {
         |job, env| {
             let swapped = job.with_pattern(&replacement);
             assert_eq!(
-                plan(&swapped.as_input(), env, &DirectRetractLinker).unwrap(),
+                plan(&swapped.as_input(), env, &DirectRetractLinker)
+                    .unwrap()
+                    .path,
                 path
             );
         },

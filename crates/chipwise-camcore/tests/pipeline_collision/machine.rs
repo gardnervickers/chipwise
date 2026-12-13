@@ -297,6 +297,7 @@ fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
     );
     let (path, hits) = preview_linked_cuts(&job, &env, &linker, &PlanOptions::default()).unwrap();
     assert_eq!(path, reference);
+    let path = path.path;
     for x in [-2.0, 2.0] {
         assert!(hits.iter().any(|hit| (hit.at.x - x).abs() < 0.1));
     }
@@ -328,7 +329,8 @@ fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
     let (path, hits) = preview_linked_cuts(&job, &env, &linker, &PlanOptions::default()).unwrap();
     assert!(hits.iter().any(|hit| hit.text.contains("fixture")));
     assert_eq!(
-        path.spans
+        path.path
+            .spans
             .iter()
             .filter_map(|s| match s {
                 Span::ConstantAxis { moves, .. } => Some(
@@ -413,6 +415,7 @@ fn rows_plan(
         None,
     );
     plan_with_stats(&job, &mut env, &linker, &PlanOptions::default())
+        .map(|(linked, stats)| (linked.path, stats))
 }
 
 /// Tip points along every non-cutting move, no more than 0.05 mm apart.

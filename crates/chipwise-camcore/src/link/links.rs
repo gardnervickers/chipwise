@@ -97,13 +97,6 @@ impl State {
             .flatten()
             .any(|hit| hit.span >= from)
     }
-
-    /// Move each finding after `count` spans put in front of the path.
-    pub(super) fn shift_findings(&mut self, count: usize) {
-        for hit in self.findings.iter_mut().flatten() {
-            hit.span += count;
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1486,8 +1479,12 @@ impl State {
                 .withdraw(checks, via, from, previous.cut_here)?
                 .is_some())
         })?;
-        Err(machine.unwrap_or_else(|| checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
-            "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.")))
+        Err(machine.unwrap_or_else(|| {
+            let mut error = checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
+                "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.");
+            error.link_refusal = Some(LinkRefusal::FinalRetract);
+            error
+        }))
     }
 }
 

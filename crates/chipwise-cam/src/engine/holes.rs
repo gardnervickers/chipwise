@@ -586,6 +586,7 @@ impl NextPlanner for Planner {
             preview_diagnostic,
             path: planned.path,
             hole_notes: planned.notes,
+            omitted: planned.omitted,
             authorized_removal,
             spindle_rpm: Some(rpm),
             execution,

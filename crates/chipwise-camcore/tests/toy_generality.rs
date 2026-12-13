@@ -169,7 +169,7 @@ impl Linker for CapturePasses {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         *self.0.lock().unwrap() = passes.to_vec();
         DirectRetractLinker.link(passes, job, env)
     }
@@ -273,7 +273,7 @@ fn plan(job: &OpInput<'_>, env: &mut PlanEnv<'_>) -> (Vec<ResolvedPass>, Toolpat
     let linker = CapturePasses::default();
     let (path, stats) =
         pipeline::plan_with_stats(job, env, &linker, &PlanOptions::default()).unwrap();
-    (linker.0.into_inner().unwrap(), path, stats.work)
+    (linker.0.into_inner().unwrap(), path.path, stats.work)
 }
 
 fn ball_center(sample: &PoseSample) -> Point3 {

@@ -4,11 +4,13 @@ use chipwise_contact::{
     ClearanceScene, LinearMove, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::Assembly;
+use chipwise_finding::{Class, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
     Toolpath, ValidationCode,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::select::{
     Avoid,
@@ -26,6 +28,107 @@ use super::{
 #[cfg(test)]
 mod tests;
 
+/// What linking made: the motion or path, and the cuts left out of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Linked<T> {
+    /// The linked motion, or the validated path made of it.
+    pub path: T,
+    /// Cuts left out of `path`, in the order the linker reports them.
+    pub omitted: Vec<OmittedCut>,
+}
+
+impl<T> Linked<T> {
+    /// Motion that leaves no cut out.
+    pub fn whole(path: T) -> Self {
+        Self {
+            path,
+            omitted: Vec::new(),
+        }
+    }
+
+    /// The same omissions with the path changed by `f`.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Linked<U> {
+        Linked {
+            path: f(self.path),
+            omitted: self.omitted,
+        }
+    }
+}
+
+/// Cutting the linker left out of a path it kept. The rest of the path
+/// stands, so its finding has class [Class::Skipped] and severity
+/// [Severity::Note]; a host decides what more it means.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OmittedCut {
+    /// One piece, or the pieces of a band linked with partial coverage.
+    pub scope: Omission,
+    /// Why, as the refusal's finding: its stable code, the operation, the
+    /// part-frame witness when the refusal had one, what it measured and,
+    /// as `detail`, its words.
+    pub finding: Finding,
+}
+
+/// How much an [OmittedCut] leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Omission {
+    /// One piece left out.
+    Piece,
+    /// `left` of the band's `of` scheduled pieces were passed over or left
+    /// out. The finding is the commonest refusal among them, at its first.
+    Band {
+        /// Pieces passed over or left out.
+        left: usize,
+        /// Pieces scheduled.
+        of: usize,
+    },
+}
+
+impl OmittedCut {
+    /// The piece `error` refused.
+    pub fn piece(error: &PlanError) -> Self {
+        let mut finding = error.finding();
+        finding.class = Class::Skipped;
+        finding.severity = Severity::Note;
+        Self {
+            scope: Omission::Piece,
+            finding,
+        }
+    }
+
+    /// One note for a band of `of` scheduled pieces that passed over or
+    /// left out `pieces`, or `None` when it left none.
+    pub(crate) fn band(pieces: Vec<Self>, of: usize) -> Option<Self> {
+        let common = (0..pieces.len()).max_by_key(|&index| {
+            let count = pieces
+                .iter()
+                .filter(|other| other.same_cause(&pieces[index]))
+                .count();
+            (count, std::cmp::Reverse(index))
+        })?;
+        Some(Self {
+            scope: Omission::Band {
+                left: pieces.len(),
+                of,
+            },
+            ..pieces[common].clone()
+        })
+    }
+
+    /// Whether two omissions have one cause: the same finding code, and a
+    /// measurement on both or neither. Where the measurement stands and its
+    /// value differ from piece to piece without changing the cause.
+    fn same_cause(&self, other: &Self) -> bool {
+        self.finding.code == other.finding.code
+            && self.finding.observed.is_some() == other.finding.observed.is_some()
+    }
+
+    /// The part-frame witness, when the refusal had one.
+    pub fn at(&self) -> Option<Point3> {
+        self.finding.at.map(|at| Point3::from_array(at.xyz))
+    }
+}
+
 /// Convert ordered checked pass pieces to canonical motion. A linker owns
 /// entry, exit, order and clearance of every connector it supplies.
 pub trait Linker: Send + Sync {
@@ -35,7 +138,7 @@ pub trait Linker: Send + Sync {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError>;
+    ) -> Result<Linked<Vec<Span>>, PlanError>;
 
     /// Include connector inputs in an operation fingerprint. Custom linkers
     /// may provide a stable, complete encoding of their settings and stock use.
@@ -56,7 +159,7 @@ pub trait Linker: Send + Sync {
         passes: ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         self.link(passes.passes, job, env)
     }
 }
@@ -323,8 +426,8 @@ impl Linker for DirectRetractLinker {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
-        link_direct(passes, job, env, CutAudit::ALL)
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
+        link_direct(passes, job, env, CutAudit::ALL).map(Linked::whole)
     }
 
     fn link_resolved(
@@ -332,9 +435,9 @@ impl Linker for DirectRetractLinker {
         passes: ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         let audit = CutAudit::proven(passes.owed(job, env));
-        link_direct(passes.as_slice(), job, env, audit)
+        link_direct(passes.as_slice(), job, env, audit).map(Linked::whole)
     }
 }
 

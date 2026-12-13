@@ -1111,18 +1111,15 @@ fn rolling_skips_a_batch_whose_only_pieces_are_left_out() {
         None,
     );
     assert_eq!(report.pieces.len(), 1);
-    let left_out = path
-        .spans
-        .iter()
-        .filter(|span| {
-            matches!(
-                span,
-                chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
-                    if note.starts_with(super::LEFT_OUT_NOTE)
-            )
-        })
-        .count();
-    assert_eq!(left_out, 2);
+    assert_eq!(report.omitted.len(), 2, "{:?}", report.omitted);
+    assert!(
+        report
+            .omitted
+            .iter()
+            .all(|cut| cut.scope == crate::pipeline::Omission::Piece && cut.at().is_some()),
+        "{:?}",
+        report.omitted
+    );
     // The replay audit reads motion only.
     let motion = Toolpath {
         spans: path

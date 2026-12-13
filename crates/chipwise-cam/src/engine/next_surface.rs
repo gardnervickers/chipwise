@@ -629,9 +629,9 @@ impl NextPlanner for FinishingPlanner {
                 Bands::Steep(planned) | Bands::Shallow(planned) => planned,
             }
         };
-        if let Some(path) = &planned.path
+        if planned.path.is_some()
             && let Ok(to_setup) = crate::plan::setup_transform(input.resolved_setup)
-            && let Some(note) = crate::coverage_warning(&path.spans, &to_setup)
+            && let Some(note) = crate::coverage_warning(&planned.omitted, &to_setup)
         {
             planned
                 .execution
@@ -702,6 +702,8 @@ fn followed_by(
     first.chamfer_notes.extend(then.chamfer_notes);
     first.fixture_leftovers.extend(then.fixture_leftovers);
     first.avoidance.extend(then.avoidance);
+    // Each band keeps its own counts, reason and place; none names a span.
+    first.omitted.extend(then.omitted);
     first.preview_diagnostic = first.preview_diagnostic.or(then.preview_diagnostic);
     first.collisions.extend(then.collisions);
     first.collisions_kept |= then.collisions_kept;
@@ -1381,8 +1383,8 @@ mod tests {
 
     /// A band as the finishing chain returns it: two cut spans along X at
     /// height `z` from `x`, passes `pass` and `pass + 1`, a collision on the
-    /// second span, the first pass's lead and avoidance records, a note and
-    /// a readout.
+    /// second span, the first pass's lead and avoidance records, the cuts it
+    /// left out, a note and a readout.
     fn band(x: f64, z: f64, pass: u32, name: &str) -> super::PlannedOperation {
         use chipwise_camcore::{
             link::{LeadBlock, LeadSelection},
@@ -1442,6 +1444,16 @@ mod tests {
                     at: Some(point(0.0)),
                 }],
             },
+            omitted: vec![crate::problems::tests::band(
+                crate::problems::tests::no_entry(
+                    Some(point(0.5).to_array()),
+                    None,
+                    Some(1.0),
+                    &format!("{name} stock"),
+                ),
+                3,
+                10,
+            )],
             execution: Some(super::OperationExecution {
                 readouts: serde_json::json!({"limits": [name], (name): true}),
                 notes: vec![format!("{name} note")],
@@ -1524,6 +1536,18 @@ mod tests {
             );
             assert_eq!(execution.notes, ["steep note", "shallow note"]);
             assert_eq!(joined.preview_diagnostic, shallow.preview_diagnostic);
+            // Each band's omission keeps its own counts, cause and place, and
+            // the warning counts both bands.
+            assert_eq!(
+                joined.omitted,
+                [steep.omitted.clone(), shallow.omitted.clone()].concat()
+            );
+            assert_eq!(
+                crate::coverage_warning(&joined.omitted, &|xyz| xyz).as_deref(),
+                Some(
+                    "Leaves 6 of 20 cuts uncut: they meet unroughed stock. Rough this area first."
+                )
+            );
         }
         // A record may name a pass no move is tagged with. It moves with its
         // band's passes, and one that cannot is refused rather than wrapped.

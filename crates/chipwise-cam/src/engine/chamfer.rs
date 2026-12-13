@@ -519,14 +519,12 @@ fn plan(
             passes.link(job, env, linker, resolved.tolerance)
         };
         match linked {
-            Ok(path) => {
+            Ok(linked) => {
                 return Ok(PlannedOperation {
-                    path: Some(path),
-                    allowance: job.allowance,
                     chamfer_notes: notes,
                     fixture_leftovers: resolved.fixture_leftovers,
                     avoidance: resolved.avoidance,
-                    ..Default::default()
+                    ..PlannedOperation::linked(linked, job.allowance)
                 });
             }
             // Only a trimming chamfer leaves out a piece it cannot link.

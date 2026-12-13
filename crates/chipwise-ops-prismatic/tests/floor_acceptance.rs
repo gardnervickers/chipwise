@@ -534,7 +534,8 @@ fn replan_with_links(
     let start = Instant::now();
     let mut path =
         pipeline::plan_with_options(&selected.as_input(), &mut env, &linker, &plan_options)
-            .map_err(|err| error(&err))?;
+            .map_err(|err| error(&err))?
+            .path;
     let elapsed = start.elapsed().as_secs_f64();
     path.spans.insert(0, finish.path.spans[0].clone());
     Ok((

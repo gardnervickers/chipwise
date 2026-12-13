@@ -544,7 +544,8 @@ fn engrave(probe: &Probe<'_>, from: [f64; 2], to: [f64; 2], segments: u32) -> Ob
             };
             let (path, removal) =
                 chain::with_authorized_removal(job, input, |job, env, linker| {
-                    pipeline::resolve_and_link(job, env, linker, &options).map(|(path, _)| path)
+                    pipeline::resolve_and_link(job, env, linker, &options)
+                        .map(|(linked, _)| linked.path)
                 })?;
             let ((), scene) =
                 chain::with_permitted_removal(job, lowering, &removal, |_, _, _| Ok(()))?;

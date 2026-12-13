@@ -1,8 +1,6 @@
 //! User-facing problem records, numerical presentation and repair patches.
-use chipwise_camcore::link::PARTIAL_COVERAGE_NOTE;
+use chipwise_camcore::pipeline::Omission;
 use chipwise_finding::Severity;
-use chipwise_geom::Point3;
-use chipwise_toolpath::{MachineEvent, Span};
 use serde_json::{Value, json};
 
 use crate::SetupProgram;
@@ -10,31 +8,24 @@ use crate::SetupProgram;
 impl SetupProgram {
     /// The `kind` of a problem row for cuts the linker left out.
     pub const SKIPPED_CUT_KIND: &str = "skipped_cut";
-    /// The `source` of a problem row read from a toolpath's linker comments.
+    /// The `source` of a problem row for cuts the linker left out.
     pub const LINKER_SOURCE: &str = "linker";
 
-    /// One note for each linker comment in this setup's toolpaths that says
-    /// cuts were left out: each band of a partial finish with its own count
-    /// of cuts, and each piece left out, with its toolpath, its part-frame
-    /// place (`xyzPart`) and its reason. The replay shows the stock but not
-    /// why, so these inform without blocking. With `to_setup` the text names
-    /// the place in setup coordinates, which keeps notes that share a reason
-    /// apart; without it the text gives no place.
+    /// One note for each omission the linker reported for this setup's
+    /// toolpaths: each band of a partial finish with its own count of cuts,
+    /// and each piece left out, with its toolpath, its part-frame place (`xyzPart`) when the refusal had one and its reason.
+    /// The replay shows the stock but not why, so these inform without
+    /// blocking. With `to_setup` the text names the place in setup
+    /// coordinates, which keeps notes that share a reason apart; without it
+    /// the text gives no place.
     pub fn skipped_cuts(&self, to_setup: Option<&dyn Fn([f64; 3]) -> [f64; 3]>) -> Vec<Value> {
         self.toolpaths
             .iter()
             .flat_map(|path| {
-                path.spans.iter().filter_map(move |span| {
-                    let Span::Event(MachineEvent::Comment(note)) = span else {
-                        return None;
-                    };
-                    let (counts, at, why) = match partial_coverage_note(note) {
-                        Some((left, of, at, why)) => (Some((left, of)), at, why),
-                        None => {
-                            let (at, why) = crate::left_out_note(note)?;
-                            (None, at, why)
-                        }
-                    };
+                let omitted = self.omitted.get(&path.op.0).map_or(&[][..], Vec::as_slice);
+                omitted.iter().map(move |cut| {
+                    let why = crate::omission_reason(cut);
+                    let at = cut.at();
                     let place = at.zip(to_setup).map_or_else(String::new, |(at, to_setup)| {
                         let [x, y, z] = to_setup(at.to_array());
                         format!(" at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm")
@@ -43,34 +34,24 @@ impl SetupProgram {
                         "kind":Self::SKIPPED_CUT_KIND, "severity":Severity::Note,
                         "source":Self::LINKER_SOURCE, "op":path.op.0,
                     });
-                    row["message"] = json!(match counts {
-                        Some((left, of)) => format!("{left} of {of} cuts left out{place}: {why}"),
-                        None => format!("A cut was left out{place}: {why}"),
+                    row["message"] = json!(match cut.scope {
+                        Omission::Band { left, of } => {
+                            format!("{left} of {of} cuts left out{place}: {why}")
+                        }
+                        Omission::Piece => format!("A cut was left out{place}: {why}"),
                     });
-                    if let Some((left, of)) = counts {
+                    if let Omission::Band { left, of } = cut.scope {
                         row["cutsLeft"] = json!(left);
                         row["cutsOf"] = json!(of);
                     }
                     if let Some(at) = at {
                         row["xyzPart"] = json!(at.to_array().map(crate::plan::r));
                     }
-                    Some(row)
+                    row
                 })
             })
             .collect()
     }
-}
-
-/// The counts, part-frame place and reason of one band's
-/// [`PARTIAL_COVERAGE_NOTE`] comment: ` M of N at X Y Z: reason`.
-fn partial_coverage_note(note: &str) -> Option<(usize, usize, Option<Point3>, &str)> {
-    let (counts, place) = note
-        .strip_prefix(PARTIAL_COVERAGE_NOTE)?
-        .trim_start()
-        .split_once(" at ")?;
-    let (left, of) = counts.split_once(" of ")?;
-    let (at, why) = crate::located(place)?;
-    Some((left.parse().ok()?, of.parse().ok()?, at, why))
 }
 
 fn display_mm(value: f64) -> f64 {
@@ -106,10 +87,13 @@ pub fn stock_region_message(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use chipwise_camcore::link::LEFT_OUT_NOTE;
-    use chipwise_toolpath::ValidateOptions;
+    use chipwise_camcore::pipeline::{
+        EntryBlock, LinkRefusal, OmittedCut, PlanError, PlanErrorKind, Stage,
+    };
+    use chipwise_geom::Point3;
+    use chipwise_toolpath::{MachineEvent, OpId, Span, ValidateOptions};
 
     use crate::ValidatedToolpath;
     use crate::publication::tests::{path, program};
@@ -117,32 +101,66 @@ mod tests {
     const STOCK: &str = "Incoming stock stands 2.0 mm above the tool tip.";
     const HOLDER: &str = "The tool's shank or holder would meet stock.";
 
-    fn comment(text: String) -> Span {
-        Span::Event(MachineEvent::Comment(text))
+    /// A piece the linker left out for `refusal`, placed at `at` when the
+    /// refusal had a place, in words `why`.
+    pub(crate) fn left_out(
+        at: Option<[f64; 3]>,
+        kind: PlanErrorKind,
+        refusal: Option<LinkRefusal>,
+        why: &str,
+    ) -> OmittedCut {
+        let at = at.map(Point3::from_array);
+        let mut error = PlanError::new(&OpId("finish".into()), Stage::Linking, at, kind, why);
+        error.link_refusal = refusal;
+        OmittedCut::piece(&error)
     }
 
-    fn band(counts: &str, at: &str, why: &str) -> Span {
-        comment(format!("{PARTIAL_COVERAGE_NOTE} {counts} at {at}: {why}"))
+    /// A piece no entry reaches, what blocks it when known, and the stock
+    /// measured above the tip when there is some.
+    pub(crate) fn no_entry(
+        at: Option<[f64; 3]>,
+        block: Option<EntryBlock>,
+        stock_above_tip_mm: Option<f64>,
+        why: &str,
+    ) -> OmittedCut {
+        let refusal = LinkRefusal::Entry {
+            block,
+            stock_above_tip_mm,
+        };
+        left_out(at, PlanErrorKind::NoAdmissibleEntry, Some(refusal), why)
     }
 
-    fn left_out(at: &str, why: &str) -> Span {
-        comment(format!("{LEFT_OUT_NOTE} at {at}: {why}"))
+    /// `cut`'s refusal as the reason a band left out `left` of `of` cuts.
+    pub(crate) fn band(cut: OmittedCut, left: usize, of: usize) -> OmittedCut {
+        OmittedCut {
+            scope: Omission::Band { left, of },
+            ..cut
+        }
+    }
+
+    fn comment(text: &str) -> Span {
+        Span::Event(MachineEvent::Comment(text.into()))
     }
 
     fn counts(row: &Value) -> (Option<u64>, Option<u64>) {
         (row["cutsLeft"].as_u64(), row["cutsOf"].as_u64())
     }
 
-    fn setup(paths: Vec<(&str, Vec<Span>)>) -> SetupProgram {
-        program(
-            paths
-                .into_iter()
-                .map(|(op, spans)| {
-                    ValidatedToolpath::restore(path(op, spans), &ValidateOptions::default())
-                        .unwrap()
-                })
-                .collect(),
-        )
+    fn setup(paths: Vec<(&str, Vec<Span>, Vec<OmittedCut>)>) -> SetupProgram {
+        let mut omitted = std::collections::BTreeMap::new();
+        let paths = paths
+            .into_iter()
+            .map(|(op, spans, cuts)| {
+                if !cuts.is_empty() {
+                    omitted.insert(op.to_owned(), cuts);
+                }
+                ValidatedToolpath::restore(path(op, spans), &ValidateOptions::default()).unwrap()
+            })
+            .collect();
+        SetupProgram {
+            omitted,
+            ..program(paths)
+        }
     }
 
     /// Every band keeps its own count of cuts and every piece its own place
@@ -150,17 +168,19 @@ mod tests {
     /// shares a reason with another still names its own place.
     #[test]
     fn each_band_and_piece_left_out_is_its_own_located_note() {
+        let stock = |at| no_entry(Some(at), None, Some(2.0), STOCK);
+        let holder = |at| no_entry(Some(at), Some(EntryBlock::Holder), None, HOLDER);
         let program = setup(vec![
-            ("rough", vec![comment("Other".into())]),
+            ("rough", vec![comment("Other")], Vec::new()),
             (
                 "finish",
+                vec![comment("Other")],
                 vec![
-                    band("57 of 281", "1 2 3", STOCK),
-                    comment("Other".into()),
-                    band("4 of 9", "4 5 6", HOLDER),
-                    left_out("10 -20.5 30", STOCK),
-                    left_out("11 -20.5 30", STOCK),
-                    left_out("12 0 26", HOLDER),
+                    band(stock([1.0, 2.0, 3.0]), 57, 281),
+                    band(holder([4.0, 5.0, 6.0]), 4, 9),
+                    stock([10.0, -20.5, 30.0]),
+                    stock([11.0, -20.5, 30.0]),
+                    holder([12.0, 0.0, 26.0]),
                 ],
             ),
         ]);
@@ -195,25 +215,74 @@ mod tests {
     /// without the setup frame its text gives no place but the row keeps it.
     #[test]
     fn partial_coverage_alone_is_one_note_per_band() {
-        let program = setup(vec![("finish", vec![band("2 of 10", "0 0 -1.5", HOLDER)])]);
+        let holder = no_entry(
+            Some([0.0, 0.0, -1.5]),
+            Some(EntryBlock::Holder),
+            None,
+            HOLDER,
+        );
+        let program = setup(vec![(
+            "finish",
+            vec![comment("Other")],
+            vec![band(holder, 2, 10)],
+        )]);
         let [row] = program.skipped_cuts(None).try_into().unwrap();
         assert_eq!(row["message"], format!("2 of 10 cuts left out: {HOLDER}"));
         assert_eq!(row["xyzPart"], json!([0.0, 0.0, -1.5]));
         assert_eq!(counts(&row), (Some(2), Some(10)));
     }
 
-    /// Comments that are not left-out notes, or that lack a reason, are no
-    /// problem.
+    /// A refusal with no place stays without one: no part-frame point, no
+    /// setup place. A piece at the part origin keeps the origin, and the
+    /// setup frame turns and moves every place it has, origin included.
     #[test]
-    fn unrelated_comments_are_not_skipped_cuts() {
+    fn an_unplaced_cut_is_not_the_origin_and_each_place_turns_with_the_setup() {
+        let why = "No admissible entry, lead-in or link reaches this piece.";
         let program = setup(vec![(
             "finish",
+            vec![comment("Other")],
             vec![
-                comment("Other".into()),
-                comment(format!("{LEFT_OUT_NOTE} somewhere")),
-                comment(format!("{PARTIAL_COVERAGE_NOTE} many at 1 2 3: {STOCK}")),
+                no_entry(None, None, None, why),
+                no_entry(Some([0.0; 3]), None, None, why),
+                no_entry(Some([10.0, 0.0, 5.0]), None, None, why),
             ],
         )]);
+        // A quarter turn about Z, then 100 mm along X and 26 mm down.
+        let turned = |[x, y, z]: [f64; 3]| [100.0 - y, x, z - 26.0];
+        let rows = program.skipped_cuts(Some(&turned));
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert!(rows[0].get("xyzPart").is_none(), "{}", rows[0]);
+        assert_eq!(rows[0]["message"], format!("A cut was left out: {why}"));
+        assert_eq!(rows[1]["xyzPart"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(
+            rows[1]["message"],
+            format!("A cut was left out at setup X100.000, Y0.000, Z-26.000 mm: {why}")
+        );
+        assert_eq!(rows[2]["xyzPart"], json!([10.0, 0.0, 5.0]));
+        assert_eq!(
+            rows[2]["message"],
+            format!("A cut was left out at setup X100.000, Y10.000, Z-21.000 mm: {why}")
+        );
+    }
+
+    /// Comments are never evidence: ones worded exactly as the linker once
+    /// wrote its notes make no problem.
+    #[test]
+    fn comments_are_not_skipped_cuts() {
+        let program = setup(vec![
+            (
+                "finish",
+                vec![
+                    comment("Other"),
+                    comment("Cut left out at 1 2 3: No admissible entry reaches this piece."),
+                    comment(&format!(
+                        "Partial surface coverage 1 of 2 at 0 0 0: {STOCK}"
+                    )),
+                ],
+                Vec::new(),
+            ),
+            ("rough", vec![comment("Other")], Vec::new()),
+        ]);
         assert!(program.skipped_cuts(None).is_empty());
     }
 }

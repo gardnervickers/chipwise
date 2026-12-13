@@ -235,6 +235,7 @@ fn time_rasters(
                 println!("{name} | {orientation_name} | {count} threads | starting raster");
                 let started = Instant::now();
                 let result = pool.install(|| plan(&job, env, &DirectRetractLinker));
+                let result = result.map(|linked| linked.path);
                 let elapsed = started.elapsed();
                 match result {
                     Ok(path) => {

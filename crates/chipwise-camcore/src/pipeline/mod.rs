@@ -30,7 +30,7 @@ pub use env::{
 };
 pub use error::{
     EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind,
-    Stage, point_text,
+    Stage, plan_code, point_text,
 };
 pub use evidence::CheckedPasses;
 pub use fingerprint::{
@@ -39,7 +39,7 @@ pub use fingerprint::{
 };
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
-pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
+pub use linker::{DirectRetractLinker, Linked, Linker, Omission, OmittedCut, ResolvedPasses};
 pub use machine_obstacles::{LazyStockDistance, MachineObstacles};
 pub use prepared::{PathCollision, PreparedPreview, preview_prepared};
 pub use resolve::{
@@ -124,7 +124,7 @@ pub fn plan(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
-) -> Result<Toolpath, PlanError> {
+) -> Result<Linked<Toolpath>, PlanError> {
     plan_with_options(job, env, linker, &PlanOptions::default())
 }
 
@@ -134,9 +134,10 @@ pub fn plan_with_fixture_leftovers(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     options: &PlanOptions,
-) -> Result<(Toolpath, Vec<String>), PlanError> {
+) -> Result<(Linked<Toolpath>, Vec<String>), PlanError> {
     if let Some(posted_step) = job.pattern.prepared_posted_step() {
-        return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
+        return prepared::finish(job, env, posted_step)
+            .map(|path| (Linked::whole(path), Vec::new()));
     }
     resolve_and_link(job, env, linker, options)
         .map(|(path, resolved)| (path, resolved.fixture_leftovers))
@@ -150,7 +151,7 @@ pub fn resolve_and_link(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     options: &PlanOptions,
-) -> Result<(Toolpath, ResolvedOperation), PlanError> {
+) -> Result<(Linked<Toolpath>, ResolvedOperation), PlanError> {
     stats::log_timings(&job.op, "pipeline", |stats| {
         resolve_and_link_inner(job, env, linker, options, stats)
     })
@@ -162,7 +163,7 @@ fn resolve_and_link_inner(
     linker: &dyn Linker,
     options: &PlanOptions,
     mut stats: Option<&mut PlanStats>,
-) -> Result<(Toolpath, ResolvedOperation), PlanError> {
+) -> Result<(Linked<Toolpath>, ResolvedOperation), PlanError> {
     let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
     let shortcuts = resolution_shortcuts(job, options);
     let path = finish_plan(job, env, resolved.tolerance, stats, |env| {
@@ -187,7 +188,7 @@ pub fn plan_with_options(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     options: &PlanOptions,
-) -> Result<Toolpath, PlanError> {
+) -> Result<Linked<Toolpath>, PlanError> {
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
         let (path, stats) = plan_with_stats(job, env, linker, options)?;
         eprintln!(
@@ -205,13 +206,13 @@ pub fn plan_with_stats(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     options: &PlanOptions,
-) -> Result<(Toolpath, PlanStats), PlanError> {
+) -> Result<(Linked<Toolpath>, PlanStats), PlanError> {
     let mut stats = PlanStats::default();
     if let Some(posted_step) = job.pattern.prepared_posted_step() {
         let start = Instant::now();
         let path = prepared::finish(job, env, posted_step)?;
         stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
-        return Ok((path, stats));
+        return Ok((Linked::whole(path), stats));
     }
     let (path, _) = resolve_and_link_inner(job, env, linker, options, Some(&mut stats))?;
     Ok((path, stats))
@@ -228,7 +229,7 @@ pub fn link_resolved(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     resolved: &ResolvedOperation,
-) -> Result<Toolpath, PlanError> {
+) -> Result<Linked<Toolpath>, PlanError> {
     stats::log_timings(&job.op, "link", |stats| {
         finish_plan(job, env, resolved.tolerance, stats, |env| {
             // Supplied pieces may be edited or come from another scene.
@@ -245,19 +246,20 @@ fn finish_plan<'e>(
     env: &mut PlanEnv<'e>,
     tolerance: ToleranceUse,
     mut stats: Option<&mut PlanStats>,
-    link: impl FnOnce(&mut PlanEnv<'e>) -> Result<Vec<Span>, PlanError>,
-) -> Result<Toolpath, PlanError> {
+    link: impl FnOnce(&mut PlanEnv<'e>) -> Result<Linked<Vec<Span>>, PlanError>,
+) -> Result<Linked<Toolpath>, PlanError> {
     env.progress(0.85, Stage::Linking);
     env.cancellation.check(&job.op, Stage::Linking)?;
-    let spans = measure_stage(&mut stats, |times| &mut times.linking_ms, || link(env))?;
+    let linked = measure_stage(&mut stats, |times| &mut times.linking_ms, || link(env))?;
     env.progress(0.95, Stage::Validation);
     env.cancellation.check(&job.op, Stage::Validation)?;
-    let path = Toolpath {
+    let linked = linked.map(|spans| Toolpath {
         op: job.op.clone(),
         tool: job.tool.clone(),
         spans,
         tolerance,
-    };
+    });
+    let path = &linked.path;
     let validation = measure_stage(
         &mut stats,
         |times| &mut times.validation_ms,
@@ -277,7 +279,7 @@ fn finish_plan<'e>(
         )
     })?;
     env.progress(1.0, Stage::Validation);
-    Ok(path)
+    Ok(linked)
 }
 
 fn measure_stage<T>(

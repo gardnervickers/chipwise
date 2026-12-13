@@ -151,6 +151,7 @@ pub(crate) mod tests {
             toolpaths,
             allowances: Default::default(),
             authorized_removal: Default::default(),
+            omitted: Default::default(),
             rotary_indexes: Default::default(),
             incoming_stock: Default::default(),
             stock_before: Default::default(),

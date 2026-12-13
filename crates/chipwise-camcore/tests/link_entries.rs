@@ -8,8 +8,9 @@ use chipwise_camcore::{
     },
     pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
-        CollisionResponse, LinkRefusal, MoveFeeds, OpInput, PathCollision, PlanEnv, PlanError,
-        PlanErrorKind, PlanOptions, Projection, Stage, preview_linked_cuts, resolve,
+        CollisionResponse, LinkRefusal, MoveFeeds, Omission, OmittedCut, OpInput, PathCollision,
+        PlanEnv, PlanError, PlanErrorKind, PlanOptions, Projection, Stage, preview_linked_cuts,
+        resolve,
     },
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
@@ -1633,8 +1634,13 @@ fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
 /// Rows linked with `skip_unlinkable` beside the block of the coupon above,
 /// whose flutes are too short to lift out where a row ends at `END`.
 fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkReport) {
+    linked_beside(1.0, rows, options)
+}
+
+/// [linked_beside_block] with the block's top at `top`.
+fn linked_beside(top: f64, rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkReport) {
     let stock = AnalyticStock::new(
-        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, top])),
         BUDGET.total(),
     )
     .unwrap();
@@ -1655,18 +1661,28 @@ fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkR
     .unwrap()
 }
 
-fn left_out_notes(path: &Toolpath) -> Vec<&str> {
-    path.spans
+/// The pieces a report says were left out, and the band it says passed
+/// some over, if any. The path itself carries no note of them.
+fn omissions(path: &Toolpath, report: &LinkReport) -> (Vec<OmittedCut>, Option<OmittedCut>) {
+    assert!(
+        !path.spans.iter().any(|span| matches!(
+            span,
+            Span::Event(chipwise_toolpath::MachineEvent::Comment(_))
+        )),
+        "{:?}",
+        path.spans
+    );
+    let (bands, pieces): (Vec<_>, Vec<_>) = report
+        .omitted
         .iter()
-        .filter_map(|span| match span {
-            Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
-                if note.starts_with(chipwise_camcore::link::LEFT_OUT_NOTE) =>
-            {
-                Some(note.as_str())
-            }
-            _ => None,
-        })
-        .collect()
+        .cloned()
+        .partition(|cut| matches!(cut.scope, Omission::Band { .. }));
+    assert!(bands.len() <= 1, "{bands:?}");
+    (pieces, bands.into_iter().next())
+}
+
+fn code(cut: &OmittedCut) -> &str {
+    cut.finding.code.as_str()
 }
 
 #[test]
@@ -1691,10 +1707,24 @@ fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
         },
     );
     let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
-    let notes = left_out_notes(&path);
-    assert_eq!(ids, [1], "{notes:?}");
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("final retract"), "{notes:?}");
+    let (pieces, band) = omissions(&path, &report);
+    assert_eq!(ids, [1], "{pieces:?}");
+    // The row taken back is left out where it ends, for its final retract.
+    let [piece] = pieces.as_slice() else {
+        panic!("{pieces:?}")
+    };
+    assert_eq!(code(piece), "plan.final_retract");
+    assert_eq!(piece.at(), Some(END));
+    assert!(piece.finding.op.is_some(), "{piece:?}");
+    assert_eq!(piece.finding.severity, chipwise_finding::Severity::Note);
+    assert_eq!(piece.finding.class, chipwise_finding::Class::Skipped);
+    // The band counts the row passed over and the row taken back, of the
+    // three scheduled, and names the first refusal as no cause is shared.
+    let band = band.expect("partial coverage");
+    assert_eq!(band.scope, Omission::Band { left: 2, of: 3 });
+    assert!(code(&band).starts_with("plan.entry_"), "{band:?}");
+    assert!(band.at().is_some(), "{band:?}");
+    assert_eq!(report.omitted[0], band);
 }
 
 #[test]
@@ -1712,13 +1742,30 @@ fn every_trailing_piece_that_cannot_lift_out_is_taken_back() {
         entry_options(Vec::new()),
     );
     let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
-    let notes = left_out_notes(&path);
-    assert_eq!(ids, [1], "{notes:?}");
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(
-        notes.iter().all(|note| note.contains("final retract")),
-        "{notes:?}"
+    let (pieces, band) = omissions(&path, &report);
+    assert_eq!(ids, [1], "{pieces:?}");
+    assert!(band.is_none(), "{band:?}");
+    // Each piece keeps its own place: the later one, taken back first,
+    // ends 0.2 mm along Y from where the earlier one ends.
+    let codes: Vec<_> = pieces.iter().map(code).collect();
+    assert_eq!(codes, ["plan.final_retract"; 2]);
+    let mut places: Vec<_> = pieces.iter().map(|piece| piece.at().unwrap()).collect();
+    places.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(places, [END, END + Vec3::Y * 0.2]);
+
+    // With the block cut down below the rows, nothing stands above the
+    // flutes: every row is linked and nothing is left out.
+    let (path, report) = linked_beside(
+        -0.1,
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([END, END + Vec3::Y * 0.2], Unit3::Z),
+        ],
+        entry_options(Vec::new()),
     );
+    assert_eq!(report.pieces.len(), 3);
+    assert_eq!(omissions(&path, &report), (Vec::new(), None));
 }
 
 #[test]
@@ -1786,7 +1833,10 @@ fn row_through_bar(
         &row,
         &part,
         BUDGET,
-        |job, env| preview_linked_cuts(job, env, &linker, &PlanOptions::default()),
+        |job, env| {
+            preview_linked_cuts(job, env, &linker, &PlanOptions::default())
+                .map(|(linked, hits)| (linked.path, hits))
+        },
     );
     (strict, preview)
 }
@@ -1920,7 +1970,8 @@ fn a_preview_locates_where_a_shank_first_meets_stock_on_a_turn() {
             Some(LinkRefusal::CutStockClearance),
             "{error}"
         );
-        let (path, hits) = preview.unwrap();
+        let (linked, hits) = preview.unwrap();
+        let path = linked.path;
         // The whole turn is kept.
         let cut: f64 = fixed_moves(&path)
             .filter(|movement| movement.kind == MoveKind::Cut)
@@ -2004,7 +2055,8 @@ fn a_preview_locates_where_a_leaning_shank_first_meets_stock() {
         Some(LinkRefusal::CutStockClearance),
         "{error}"
     );
-    let (path, hits) = preview.unwrap();
+    let (linked, hits) = preview.unwrap();
+    let path = linked.path;
     assert!(
         hits.iter().all(|hit| hit.text.contains("shank and holder")),
         "{hits:?}"

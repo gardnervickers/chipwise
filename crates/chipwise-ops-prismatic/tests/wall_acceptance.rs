@@ -430,7 +430,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
         pipeline::plan_with_fixture_leftovers(&selected.as_input(), &mut env, &linker, &options)
             .unwrap_or_else(|err| panic!("{}: {err}", case.id));
     let seconds = start.elapsed().as_secs_f64();
-    finish.path = path;
+    finish.path = path.path;
     finish.path.spans.insert(0, reference.path.spans[0].clone());
     (
         finish,

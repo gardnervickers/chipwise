@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use chipwise_camcore::{
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{
-        CollisionResponse, Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+        CollisionResponse, Linked, Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
         PlanStats, Stage, plan_with_stats,
     },
 };
@@ -154,8 +154,8 @@ pub struct SwarfReport {
 /// Swarf output from the shared camcore planning pipeline.
 #[derive(Debug)]
 pub struct SwarfPlan {
-    /// Checked, linked canonical path.
-    pub path: Toolpath,
+    /// Checked, linked canonical path and the cuts left out of it.
+    pub path: Linked<Toolpath>,
     /// Predicted deviation before posting.
     pub report: SwarfReport,
     /// Measured planning stages and work.

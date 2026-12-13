@@ -7,8 +7,8 @@ use chipwise_camcore::{
     link::{LinkOptions, StandardLinker},
     pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
-        CheckedPasses, CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv,
-        PlanError, PlanErrorKind, PlanOptions, PlanWork, Projection, ResolvedOperation,
+        CheckedPasses, CollisionResponse, DirectRetractLinker, Linked, Linker, MoveFeeds, OpInput,
+        PlanEnv, PlanError, PlanErrorKind, PlanOptions, PlanWork, Projection, ResolvedOperation,
         ResolvedPass, ResolvedPasses, SplitReason, Stage, link_resolved, plan, resolve,
     },
     select::{Avoid, AvoidGeometry, Selection},
@@ -301,9 +301,9 @@ fn stock_view_excludes_the_blocked_rapid_and_accepts_the_raised_traverse() {
     );
     let job = job(&chart, &pattern);
     let mut env = env(&bvh, &scene, &assembly);
-    let without_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let without_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     env.stock = Some(&stock);
-    let with_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let with_stock = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
 
     let rapid = |path: &Toolpath| {
         let mut moves = path
@@ -562,8 +562,8 @@ fn a_cleared_footprint_certifies_stock_but_not_a_fixture_over_it() {
             ),
             (
                 "link_resolved standard",
-                link_resolved(&job, &mut env, &standard, &supplied).map(|path| {
-                    let stays_down = path.spans.iter().any(|span| {
+                link_resolved(&job, &mut env, &standard, &supplied).map(|linked| {
+                    let stays_down = linked.path.spans.iter().any(|span| {
                         matches!(span, Span::ConstantAxis { moves, .. } if moves.iter().any(
                             |motion| motion.kind == MoveKind::Link
                                 && motion.curve == (Curve3::Line { from, to })
@@ -618,14 +618,14 @@ impl Linker for InvalidFeedLinker {
         passes: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         let [pass] = passes else {
             panic!("expected one resolved pass")
         };
         let [start, end] = pass.samples.as_slice() else {
             panic!("expected two cut poses")
         };
-        Ok(vec![Span::ConstantAxis {
+        Ok(Linked::whole(vec![Span::ConstantAxis {
             axis: start.axis,
             moves: vec![Move {
                 curve: Curve3::Line {
@@ -636,7 +636,7 @@ impl Linker for InvalidFeedLinker {
                 feed: Feed::PerMinute(0.0),
                 tag: start.tag.clone(),
             }],
-        }])
+        }]))
     }
 }
 
@@ -730,7 +730,7 @@ fn link_work<'a, 'j: 'a, 'e: 'a>(
     env: &mut PlanEnv<'e>,
     linker: &dyn Linker,
     tolerance: ToleranceUse,
-) -> (Toolpath, PlanWork) {
+) -> (Linked<Toolpath>, PlanWork) {
     let (path, stats) = set
         .link_with_stats(job, env, linker, tolerance)
         .unwrap_or_else(|error| panic!("{error:?}"));
@@ -745,7 +745,7 @@ fn owed_sweeps<'a, 'j: 'a, 'e: 'a>(
     env: &mut PlanEnv<'e>,
     linker: &dyn Linker,
     tolerance: ToleranceUse,
-) -> (Toolpath, PlanWork) {
+) -> (Linked<Toolpath>, PlanWork) {
     let (path, first) = link_work(set, job, env, linker, tolerance);
     assert!((0..set.len()).all(|index| set.is_proven(index, job, env)));
     let (again, second) = link_work(set, job, env, linker, tolerance);
@@ -765,7 +765,7 @@ fn full_sweeps(
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
     tolerance: ToleranceUse,
-) -> (Toolpath, PlanWork) {
+) -> (Linked<Toolpath>, PlanWork) {
     owed_sweeps(
         &mut CheckedPasses::unchecked(passes.to_vec()),
         job,
@@ -782,7 +782,7 @@ fn raw(
     job: &OpInput<'_>,
     env: &mut PlanEnv<'_>,
     linker: &dyn Linker,
-) -> Result<Toolpath, PlanError> {
+) -> Result<Linked<Toolpath>, PlanError> {
     let supplied = ResolvedOperation {
         passes: passes.to_vec(),
         ..record.clone()
@@ -826,7 +826,7 @@ impl Linker for Unreached {
         _: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         panic!("a refused cut reached a custom linker");
     }
 }
@@ -898,6 +898,7 @@ fn pass_evidence_relinks_reordered_and_removed_passes_without_sweeping_a_cut() {
     .unwrap();
     assert_eq!(direct, path);
     let cut_order: Vec<_> = path
+        .path
         .spans
         .iter()
         .flat_map(|span| match span {
@@ -1099,7 +1100,7 @@ impl Linker for InScene<'_> {
         _: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         panic!("the pipeline offers these passes through link_resolved");
     }
 
@@ -1108,7 +1109,7 @@ impl Linker for InScene<'_> {
         passes: ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<Linked<Vec<Span>>, PlanError> {
         let mut moved = PlanEnv {
             part: env.part,
             part_bvh: env.part_bvh,

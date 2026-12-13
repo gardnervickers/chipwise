@@ -9,7 +9,7 @@ use chipwise_stockview::{CommitOptions, StockView, ToolTable};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use super::{
-    CheckedPasses, Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+    CheckedPasses, Linked, Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
     ResolvedOperation, ResolvedPass, SplitReason, Stage, resolve::resolve_passes,
 };
 
@@ -107,7 +107,7 @@ impl ResolvedOperation {
         env: &mut PlanEnv<'_>,
         linker: &dyn Linker,
         options: &PlanOptions,
-    ) -> Result<(Toolpath, Self), PlanError> {
+    ) -> Result<(Linked<Toolpath>, Self), PlanError> {
         let (mut passes, trimmed) = CheckedPasses::resolve(job, env, options)?;
         // Fixture clipping leaves stretches out too; the authored cuts keep
         // it. What even they leave out is unknown, and trimmed.
@@ -122,7 +122,7 @@ impl ResolvedOperation {
         let authored = resolve_passes(&authoring_job, env, &authoring, true, None)?;
         // The order the linker cuts the trimmed passes in is the one their
         // engagement is planned for.
-        let reference = passes.link(job, env, linker, trimmed.tolerance)?;
+        let reference = passes.link(job, env, linker, trimmed.tolerance)?.path;
         let rank: HashMap<u32, usize> = cuts_by_pass(&reference)
             .into_iter()
             .map(|(pass, (first, _, _))| (pass, first))
@@ -147,7 +147,7 @@ impl ResolvedOperation {
             })?;
         keep_carried(&mut passes, &carry.ends);
         let path = passes.link(job, env, linker, trimmed.tolerance)?;
-        if let Some(late) = cut_too_soon(&path, &carry.relies) {
+        if let Some(late) = cut_too_soon(&path.path, &carry.relies) {
             return Err(refuse(
                 late,
                 "The linker cuts a pass before a pass it relies on.",

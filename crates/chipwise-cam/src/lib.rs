@@ -65,6 +65,7 @@ pub use settings::{
 pub use fixtures::{Fixture, FixtureKind, Fixtures};
 
 pub use chipwise_camcore::pipeline::CancellationToken;
+use chipwise_camcore::pipeline::{Omission, OmittedCut};
 pub use chipwise_chain::{ValidatedPaths, ValidatedToolpath};
 use chipwise_post::{PostOptions, tcp};
 use chipwise_toolpath::{CoolantMode, Span};
@@ -276,6 +277,9 @@ pub struct SetupProgram {
     pub allowances: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub authorized_removal: BTreeMap<String, chipwise_geom::removal::RemovalVolumes>,
+    /// Cuts the linker left out of each operation's toolpath, by operation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub omitted: BTreeMap<String, Vec<chipwise_camcore::pipeline::OmittedCut>>,
     /// Fixed physical index by operation, in unwrapped XYZABC notation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotary_indexes: BTreeMap<String, chipwise_kinematics::Joints>,
@@ -496,6 +500,7 @@ impl Planned {
                     toolpaths: toolpaths.remove(&program.setup).unwrap_or_default(),
                     allowances: program.allowances.clone(),
                     authorized_removal: program.authorized_removal.clone(),
+                    omitted: program.omitted.clone(),
                     rotary_indexes: program.rotary_indexes.clone(),
                     incoming_stock: BTreeMap::new(),
                     stock_before: BTreeMap::new(),
@@ -1377,6 +1382,7 @@ fn plan_job(
         let mut finishes = Vec::new();
         let mut allowances = BTreeMap::new();
         let mut authorized_removal = BTreeMap::new();
+        let mut omitted = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
         let mut incoming_stock = BTreeMap::new();
         let mut stock_before = BTreeMap::new();
@@ -1866,18 +1872,21 @@ fn plan_job(
                                     if let (false, Some(path)) =
                                         (errors.is_empty(), published.as_deref())
                                     {
-                                        outcome["errors"] =
-                                            collision_errors(&errors, path, &to_setup);
+                                        outcome["errors"] = collision_errors(
+                                            &errors,
+                                            &result.omitted,
+                                            path,
+                                            &to_setup,
+                                        );
                                     }
                                 }
                                 // Pieces left out of a path that keeps no
                                 // collision, such as a pencil crease the
                                 // holder cannot reach, are named leftovers.
                                 if outcome["errors"].is_null()
-                                    && let Some(path) = published.as_deref()
                                     && let Ok(to_setup) = plan::setup_transform(setup)
                                 {
-                                    let left_out = left_out_leftovers(path, &to_setup);
+                                    let left_out = named_left_out(&result.omitted, Some(&to_setup));
                                     if !left_out.is_empty() {
                                         outcome["wall_leftovers"] = json!(left_out);
                                     }
@@ -2100,6 +2109,9 @@ fn plan_job(
                     if !planned.authorized_removal.is_empty() {
                         authorized_removal.insert(id.clone(), planned.authorized_removal);
                     }
+                    if !planned.omitted.is_empty() {
+                        omitted.insert(id.clone(), planned.omitted);
+                    }
                     operation.tool_ids.push(path.tool.0.clone());
                     if let Some(index) = index {
                         near = index.joints;
@@ -2209,6 +2221,7 @@ fn plan_job(
             toolpaths,
             allowances,
             authorized_removal,
+            omitted,
             rotary_indexes,
             incoming_stock,
             stock_before,
@@ -3944,6 +3957,7 @@ fn path_collision_json(
 /// which the presentation turns into seconds on the toolpath's clock.
 fn collision_errors(
     entries: &[chipwise_camcore::pipeline::Avoidance],
+    omitted: &[OmittedCut],
     path: &chipwise_toolpath::Toolpath,
     to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
 ) -> Value {
@@ -3961,75 +3975,46 @@ fn collision_errors(
         })
         .collect();
     // Cut pieces the linker could not reach once the collisions were cut out.
-    for span in &path.spans {
-        let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
-        else {
-            continue;
-        };
-        if note.starts_with(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) {
-            if let Some(warning) = coverage_warning(std::slice::from_ref(span), to_setup) {
-                errors.push(json!({"code":"no_entry", "text":warning}));
+    for cut in omitted {
+        match cut.scope {
+            Omission::Band { .. } => {
+                if let Some(warning) = coverage_warning(std::slice::from_ref(cut), to_setup) {
+                    errors.push(json!({"code":"no_entry", "text":warning}));
+                }
             }
-        } else if let Some((at, reason)) = left_out_note(note) {
-            let mut error = json!({
-                "code":"left_out",
-                "text":format!("A cut was left out: {reason}"),
-            });
-            if let Some(at) = at {
-                let [x, y, z] = to_setup(at.to_array()).map(plan::r);
-                error["at"] = json!({"frame":"setup", "xyz":[x, y, z]});
-                error["fraction"] = json!(path_fraction(path, at));
+            Omission::Piece => {
+                let mut error = json!({
+                    "code":"left_out",
+                    "text":format!("A cut was left out: {}", omission_reason(cut)),
+                });
+                if let Some(at) = cut.at() {
+                    let [x, y, z] = to_setup(at.to_array()).map(plan::r);
+                    error["at"] = json!({"frame":"setup", "xyz":[x, y, z]});
+                    error["fraction"] = json!(path_fraction(path, at));
+                }
+                errors.push(error);
             }
-            errors.push(error);
         }
     }
     Value::Array(errors)
 }
 
-/// Pieces the linker left out of a path that keeps no collision, as named
-/// leftovers: the rest of the path is safe, so they inform without blocking.
-fn left_out_leftovers(
-    path: &chipwise_toolpath::Toolpath,
-    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
-) -> Vec<Value> {
-    named_left_out(
-        path.spans.iter().filter_map(|span| match span {
-            chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) => {
-                left_out_note(note)
-            }
-            _ => None,
-        }),
-        to_setup,
-    )
+/// The refusal's own words for a cut left out.
+fn omission_reason(cut: &OmittedCut) -> &str {
+    cut.finding.detail.as_deref().unwrap_or_default()
 }
 
 /// A pencil or rest finish whose every piece was left out, as a skipped
 /// outcome: it cuts nothing, so it warns with each piece where it stands
 /// instead of blocking the job's other toolpaths.
 fn skipped_left_out(error: &engine::NextPlanError, setup: &Value) -> Value {
-    let pieces: &[chipwise_camcore::pipeline::PlanError] = match error {
-        engine::NextPlanError::Pipeline { source, .. } => &source.left_out,
-        _ => &[],
+    let pieces: Vec<_> = match error {
+        engine::NextPlanError::Pipeline { source, .. } => {
+            source.left_out.iter().map(OmittedCut::piece).collect()
+        }
+        _ => Vec::new(),
     };
-    let to_setup = plan::setup_transform(setup);
-    // Without the setup frame, a piece is named without its place.
-    let identity = |xyz: [f64; 3]| xyz;
-    let (pieces, to_setup): (Vec<_>, &dyn Fn([f64; 3]) -> [f64; 3]) = match &to_setup {
-        Ok(to_setup) => (
-            pieces
-                .iter()
-                .map(|piece| (piece.location, piece.message.as_str()))
-                .collect(),
-            to_setup,
-        ),
-        Err(_) => (
-            pieces
-                .iter()
-                .map(|piece| (None, piece.message.as_str()))
-                .collect(),
-            &identity,
-        ),
-    };
+    let to_setup = plan::setup_transform(setup).ok();
     let reach = match pieces.len() {
         1 => "its one piece".to_owned(),
         count => format!("any of its {count} pieces"),
@@ -4038,107 +4023,97 @@ fn skipped_left_out(error: &engine::NextPlanError, setup: &Value) -> Value {
         "status": "skipped",
         "reason": format!("No cuts: the tool cannot reach {reach}, so it is left uncut."),
         "diagnostic": error.diagnostic(setup),
-        "wall_leftovers": named_left_out(pieces.into_iter(), to_setup),
+        "wall_leftovers": named_left_out(
+            &pieces,
+            to_setup.as_ref().map(|to_setup| to_setup as &dyn Fn([f64; 3]) -> [f64; 3]),
+        ),
     })
 }
 
-/// Left-out pieces, by part-frame start and reason, as named leftovers.
-fn named_left_out<'a>(
-    pieces: impl Iterator<Item = (Option<chipwise_geom::Point3>, &'a str)>,
-    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+/// The pieces left out among `omitted`, by part-frame start and reason, as
+/// named leftovers: the rest of the path is safe, so they inform without
+/// blocking. A piece whose refusal had no place, or seen without the setup
+/// frame `to_setup`, is named without one.
+fn named_left_out(
+    omitted: &[OmittedCut],
+    to_setup: Option<&dyn Fn([f64; 3]) -> [f64; 3]>,
 ) -> Vec<Value> {
-    pieces
+    omitted
+        .iter()
+        .filter(|cut| cut.scope == Omission::Piece)
         .enumerate()
-        .map(|(index, (at, reason))| {
+        .map(|(index, cut)| {
             let name = format!("Left-out cut {}", index + 1);
             let mut leftover = json!({"code":"left_out", "name":name});
-            let place = at.map_or_else(String::new, |at| {
-                let xyz = to_setup(at.to_array()).map(plan::r);
-                leftover["xyz"] = json!(xyz);
-                let [x, y, z] = xyz;
-                format!(" at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm")
-            });
+            let place = cut
+                .at()
+                .zip(to_setup)
+                .map_or_else(String::new, |(at, to_setup)| {
+                    let xyz = to_setup(at.to_array()).map(plan::r);
+                    leftover["xyz"] = json!(xyz);
+                    let [x, y, z] = xyz;
+                    format!(" at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm")
+                });
+            let reason = omission_reason(cut);
             leftover["text"] = json!(format!("{name}{place} was left uncut: {reason}"));
             leftover
         })
         .collect()
 }
 
-/// The part-frame start and reason of one
-/// [`LEFT_OUT_NOTE`](chipwise_camcore::link::LEFT_OUT_NOTE) comment.
-fn left_out_note(note: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
-    located(note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)?)
-}
-
-/// The part-frame place and reason of a linker note's ` at X Y Z: reason`.
-fn located(rest: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
-    let (place, reason) = rest.trim_start_matches(" at ").split_once(": ")?;
-    let xyz: Vec<f64> = place.split(' ').filter_map(|v| v.parse().ok()).collect();
-    let at = match xyz[..] {
-        [x, y, z] => Some(chipwise_geom::Point3::new(x, y, z)),
+/// What blocks the cuts an omission's refusal names, and what to do about
+/// it, from the refusal's finding code and whether it measured stock. A
+/// refusal with no advice of its own has none.
+fn coverage_advice(cut: &OmittedCut) -> Option<(&'static str, &'static str)> {
+    use chipwise_camcore::pipeline::plan_code as code;
+    const STOCK: (&str, &str) = ("meet unroughed stock", "Rough this area first.");
+    let finding = &cut.finding;
+    if finding.code.scope() != code::SCOPE {
+        return None;
+    }
+    match finding.code.name() {
+        code::ENTRY_BLOCKED if finding.observed.is_some() => Some(STOCK),
+        // The tool cannot lift out of the previous cut for stock above its
+        // flutes, which roughing removes.
+        code::ENTRY_WITHDRAWAL => Some(STOCK),
+        code::ENTRY_HOLDER => Some((
+            "would bring the tool's shank or holder onto stock above the part",
+            "Use a longer stickout, or face the top first.",
+        )),
+        code::AVOID_ZONE => Some((
+            "would cross a protected floor",
+            "Change the pass angle or finish that floor separately.",
+        )),
+        code::FINAL_RETRACT => Some((
+            "end where the tool cannot lift out",
+            "Use a tool with longer flutes or reach.",
+        )),
         _ => None,
-    };
-    Some((at, reason))
+    }
 }
 
 /// One warning for a finish that left cuts without a way in: how much it
-/// finishes and what blocks the rest, from the
-/// [`PARTIAL_COVERAGE_NOTE`](chipwise_camcore::link::PARTIAL_COVERAGE_NOTE)
-/// comments among `spans`. A toolpath linked in bands has one note for
-/// each, counted together; the reason is the one most cuts share.
+/// finishes and what blocks the rest, from the bands of partial coverage
+/// among `omitted`. A toolpath linked in bands has one for each, counted
+/// together; the reason is that of the band that left the most cuts.
 pub(crate) fn coverage_warning(
-    spans: &[chipwise_toolpath::Span],
+    omitted: &[OmittedCut],
     to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
 ) -> Option<String> {
-    let (mut missed, mut total, mut reason) = (0, 0, None);
-    for span in spans {
-        let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
-        else {
+    let (mut missed, mut total, mut reason) = (0, 0, None::<(usize, &OmittedCut)>);
+    for cut in omitted {
+        let Omission::Band { left, of } = cut.scope else {
             continue;
         };
-        let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) else {
-            continue;
-        };
-        let Some((counts, place)) = rest.trim_start().split_once(" at ") else {
-            continue;
-        };
-        let Some((Ok(left), Ok(of))) = counts
-            .split_once(" of ")
-            .map(|(left, of)| (left.parse::<usize>(), of.parse::<usize>()))
-        else {
-            continue;
-        };
-        if reason.as_ref().is_none_or(|&(most, _)| left > most) {
-            reason = Some((left, located(place)?));
+        if reason.is_none_or(|(most, _)| left > most) {
+            reason = Some((left, cut));
         }
         missed += left;
         total += of;
     }
-    let (_, (at, why)) = reason?;
+    let (_, cut) = reason?;
     let finished = (100 * total.saturating_sub(missed) + total / 2) / total.max(1);
-    let blocked = if why.contains("Incoming stock stands")
-        || why.contains("stock stands above the cutter's flutes")
-    {
-        Some(("meet unroughed stock", "Rough this area first."))
-    } else if why.contains("shank or holder") {
-        Some((
-            "would bring the tool's shank or holder onto stock above the part",
-            "Use a longer stickout, or face the top first.",
-        ))
-    } else if why.contains("avoid zone") {
-        Some((
-            "would cross a protected floor",
-            "Change the pass angle or finish that floor separately.",
-        ))
-    } else if why.contains("final retract") {
-        Some((
-            "end where the tool cannot lift out",
-            "Use a tool with longer flutes or reach.",
-        ))
-    } else {
-        None
-    };
-    Some(match blocked {
+    Some(match coverage_advice(cut) {
         Some((blocked, advice)) if 2 * missed > total => {
             format!("Finishes only {finished}% of the faces: most cuts {blocked}. {advice}")
         }
@@ -4146,10 +4121,11 @@ pub(crate) fn coverage_warning(
             format!("Leaves {missed} of {total} cuts uncut: they {blocked}. {advice}")
         }
         None => {
-            let place = at.map_or_else(String::new, |at| {
+            let place = cut.at().map_or_else(String::new, |at| {
                 let [x, y, z] = to_setup(at.to_array()).map(plan::r);
                 format!(" At setup X{x:.3}, Y{y:.3}, Z{z:.3} mm:")
             });
+            let why = omission_reason(cut);
             format!("{finished}% of the faces finished; the rest have no clear entry.{place} {why}")
         }
     })
@@ -4202,6 +4178,7 @@ mod avoidance_tests {
     use serde_json::{Value, json};
 
     use super::{OperationOutcome, avoidance_json};
+    use crate::problems::tests::{band, left_out, no_entry};
 
     fn entry(action: AvoidanceAction, obstacle: Option<ObstacleKind>) -> Avoidance {
         serde_json::from_value(json!({
@@ -4255,19 +4232,15 @@ mod avoidance_tests {
             feed: Feed::PerMinute(feed),
             tag: Default::default(),
         };
-        // The second line takes three times as long as the first.
+        // The second line takes three times as long as the first. A comment
+        // worded as a left-out note is no error.
         let path = Toolpath {
             op: OpId("op".into()),
             tool: ToolId("t".into()),
             spans: vec![
-                Span::Event(MachineEvent::Comment(format!(
-                    "{} 2 of 10 at 20 0 0: No admissible entry reaches this piece.",
-                    chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
-                ))),
-                Span::Event(MachineEvent::Comment(format!(
-                    "{} at 20 0 0: No admissible entry reaches this piece.",
-                    chipwise_camcore::link::LEFT_OUT_NOTE
-                ))),
+                Span::Event(MachineEvent::Comment(
+                    "Cut left out at 5 0 0: No admissible entry reaches this piece.".into(),
+                )),
                 Span::ConstantAxis {
                     axis: Unit3::Z,
                     moves: vec![
@@ -4288,7 +4261,14 @@ mod avoidance_tests {
         };
         let mut trimmed = entry(AvoidanceAction::Trimmed, Some(ObstacleKind::Machine));
         trimmed.start = Point3::new(10.0, 0.0, 0.0);
-        let errors = super::collision_errors(&[trimmed], &path, &|xyz| xyz);
+        let why = "No admissible entry reaches this piece.";
+        let at = Some([20.0, 0.0, 0.0]);
+        let omitted = [
+            band(no_entry(at, None, None, why), 2, 10),
+            no_entry(at, None, None, why),
+            no_entry(None, None, None, why),
+        ];
+        let errors = super::collision_errors(&[trimmed], &omitted, &path, &|xyz| xyz);
         assert_eq!(errors[0]["code"], "collision");
         assert!(
             (errors[0]["fraction"].as_f64().unwrap() - 0.25).abs() < 1e-9,
@@ -4318,37 +4298,64 @@ mod avoidance_tests {
             json!({"frame":"setup","xyz":[20.0, 0.0, 0.0]})
         );
         assert!((errors[2]["fraction"].as_f64().unwrap() - 1.0).abs() < 1e-9);
-        assert_eq!(outcome.collision_errors().count(), 3);
+        // A refusal with no place has neither a place nor a time.
+        assert_eq!(errors[3]["code"], "left_out");
+        assert!(errors[3].get("at").is_none(), "{}", errors[3]);
+        assert!(errors[3].get("fraction").is_none(), "{}", errors[3]);
+        assert_eq!(errors.as_array().unwrap().len(), 4, "{errors}");
+        assert_eq!(outcome.collision_errors().count(), 4);
     }
 
     /// A finish linked in bands warns once, counting every band, and says
-    /// to rough first only when stock is what blocks the cuts.
+    /// what blocks the cuts from the refusal's finding, never its words.
     #[test]
     fn partial_coverage_warns_once_with_what_blocks_the_cuts() {
-        use chipwise_toolpath::{MachineEvent, Span};
-        let note = |counts: &str, reason: &str| {
-            Span::Event(MachineEvent::Comment(format!(
-                "{} {counts} at 1 2 3: No admissible entry, lead-in or link reaches this piece. {reason}",
-                chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
-            )))
-        };
-        let stock = "The cutter cannot come down. Incoming stock stands 2.0 mm above the tool tip at this entry point.";
-        let holder = "What blocks it is the tool's shank or holder, which would meet stock standing above the part here.";
-        let warning = |spans: &[Span]| super::coverage_warning(spans, &|xyz| xyz).unwrap();
+        use chipwise_camcore::pipeline::{EntryBlock, LinkRefusal, PlanErrorKind};
+        let at = Some([1.0, 2.0, 3.0]);
+        let entry = "No admissible entry, lead-in or link reaches this piece.";
+        let stock = no_entry(at, None, Some(2.0), entry);
+        let holder = |height| no_entry(at, Some(EntryBlock::Holder), height, entry);
+        let warning = |bands: &[_]| super::coverage_warning(bands, &|xyz| xyz).unwrap();
         assert_eq!(
-            warning(&[note("6 of 8", stock), note("1 of 2", holder)]),
+            warning(&[band(stock.clone(), 6, 8), band(holder(None), 1, 2)]),
             "Finishes only 30% of the faces: most cuts meet unroughed stock. Rough this area first."
         );
+        let holder_advice = "Leaves 2 of 10 cuts uncut: they would bring the tool's shank or \
+                             holder onto stock above the part. Use a longer stickout, or face the top first.";
+        assert_eq!(warning(&[band(holder(None), 2, 10)]), holder_advice);
+        // Stock measured where the holder meets it does not make it a
+        // roughing problem, and other words keep the class.
+        assert_eq!(warning(&[band(holder(Some(2.0)), 2, 10)]), holder_advice);
+        let mut reworded = holder(Some(2.0));
+        reworded.finding.detail = Some("Incoming stock stands 9 mm above the tip.".into());
+        assert_eq!(warning(&[band(reworded, 2, 10)]), holder_advice);
+        // Words that once named a class do not make one.
+        let unnamed = no_entry(at, None, None, "Incoming stock stands near an avoid zone.");
         assert_eq!(
-            warning(&[note("2 of 10", holder)]),
-            "Leaves 2 of 10 cuts uncut: they would bring the tool's shank or holder onto stock \
-             above the part. Use a longer stickout, or face the top first."
-        );
-        assert_eq!(
-            warning(&[note("1 of 4", "The cutter cannot come down.")]),
+            warning(&[band(unnamed, 1, 4)]),
             "75% of the faces finished; the rest have no clear entry. At setup X1.000, Y2.000, \
-             Z3.000 mm: No admissible entry, lead-in or link reaches this piece. The cutter cannot come down."
+             Z3.000 mm: Incoming stock stands near an avoid zone."
         );
+        let unplaced = no_entry(None, None, None, entry);
+        assert_eq!(
+            warning(&[band(unplaced, 1, 4)]),
+            format!("75% of the faces finished; the rest have no clear entry. {entry}")
+        );
+        let refused = |refusal| {
+            let cut = left_out(
+                at,
+                PlanErrorKind::CollisionUnresolved,
+                Some(refusal),
+                "Blocked.",
+            );
+            warning(&[band(cut, 1, 4)])
+        };
+        assert!(refused(LinkRefusal::AvoidZone).contains("would cross a protected floor"));
+        assert!(refused(LinkRefusal::FinalRetract).contains("end where the tool cannot lift out"));
+        let withdrawal = no_entry(at, Some(EntryBlock::Withdrawal), None, entry);
+        assert!(warning(&[band(withdrawal, 1, 4)]).contains("meet unroughed stock"));
+        // Pieces alone make no coverage warning.
+        assert!(super::coverage_warning(&[stock], &|xyz| xyz).is_none());
         assert!(super::coverage_warning(&[], &|xyz| xyz).is_none());
     }
 
@@ -4356,24 +4363,14 @@ mod avoidance_tests {
     /// left out as leftovers, which inform without blocking the post.
     #[test]
     fn pieces_left_out_of_a_clear_path_become_named_leftovers() {
-        use chipwise_toolpath::{MachineEvent, OpId, Span, ToolId, Toolpath};
-        let note = |at: &str| {
-            Span::Event(MachineEvent::Comment(format!(
-                "{} at {at}: No admissible entry, lead-in or link reaches this piece.",
-                chipwise_camcore::link::LEFT_OUT_NOTE
-            )))
-        };
-        let path = Toolpath {
-            op: OpId("op".into()),
-            tool: ToolId("t".into()),
-            spans: vec![
-                note("41.5 -17.25 25"),
-                note("1 2 3"),
-                Span::Event(MachineEvent::Comment("Other".into())),
-            ],
-            tolerance: Default::default(),
-        };
-        let leftovers = super::left_out_leftovers(&path, &|[x, y, z]: [f64; 3]| [x, y, z - 26.0]);
+        let why = "No admissible entry, lead-in or link reaches this piece.";
+        let omitted = [
+            band(no_entry(Some([9.0; 3]), None, None, why), 3, 9),
+            no_entry(Some([41.5, -17.25, 25.0]), None, None, why),
+            no_entry(None, None, None, why),
+        ];
+        let lower = |[x, y, z]: [f64; 3]| [x, y, z - 26.0];
+        let leftovers = super::named_left_out(&omitted, Some(&lower));
         assert_eq!(leftovers.len(), 2, "{leftovers:?}");
         assert_eq!(leftovers[0]["code"], "left_out");
         assert_eq!(leftovers[0]["name"], "Left-out cut 1");
@@ -4384,6 +4381,11 @@ mod avoidance_tests {
              No admissible entry, lead-in or link reaches this piece."
         );
         assert_eq!(leftovers[1]["name"], "Left-out cut 2");
+        assert!(leftovers[1].get("xyz").is_none(), "{}", leftovers[1]);
+        assert_eq!(
+            leftovers[1]["text"],
+            format!("Left-out cut 2 was left uncut: {why}")
+        );
         let outcome: OperationOutcome = serde_json::from_value(json!({
             "id":"op", "setup":"top", "status":"planned", "wall_leftovers": leftovers,
         }))
