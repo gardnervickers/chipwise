@@ -83,27 +83,12 @@ fn account(
     changes: &[(usize, Ray)],
 ) {
     let area = ray_area(totals.grid, axis);
-    // Scan the changed histories in parallel, then add their counted
-    // intervals in the original ray order so every sum is unchanged.
-    let scanned: Vec<_> = changes
-        .par_iter()
-        .map(|(index, ray)| {
-            // Most changed rays gain one counted interval. Keep the
-            // first two inline so the common case does not allocate.
-            let mut counted = totals.counted(ray, false);
-            let head = [counted.next(), counted.next()];
-            let tail: Vec<_> = counted.collect();
-            (
-                has_live_volume(&previous[*index], area),
-                has_live_volume(ray, area),
-                head.into_iter().flatten().chain(tail),
-            )
-        })
-        .collect();
-    for ((index, _), (before, after, counted)) in changes.iter().zip(scanned) {
-        remaining.live_rays -= usize::from(before);
-        remaining.live_rays += usize::from(after);
-        totals.add_intervals(axis, *index, counted, false);
+    // Stream directly in ray order. Only the source offset is captured
+    // from totals, so each interval can be charged as it is decoded.
+    for (index, ray) in changes {
+        remaining.live_rays -= usize::from(has_live_volume(&previous[*index], area));
+        remaining.live_rays += usize::from(has_live_volume(ray, area));
+        totals.add_intervals(axis, *index, totals.counted(ray, false), false);
     }
 }
 
@@ -429,6 +414,88 @@ mod tests {
     }
 
     #[test]
+    fn wide_clear_empties_fragmented_rays_on_two_axes() {
+        for axis in [0, 2] {
+            fragmented_clear(axis, 8);
+        }
+    }
+
+    fn fragmented_clear(axis: usize, side: usize) {
+        let length = side as f64;
+        let shape = StockShape::Box {
+            min: [0.; 3],
+            max: [length; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        let slab = |height| {
+            vec![ProfileSlab {
+                z: [0., height],
+                radius: SlabRadius::Linear {
+                    low: length,
+                    high: length,
+                },
+                component: Component::Cutter,
+            }]
+        };
+        let slabs = BTreeMap::from([(1, slab(0.5)), (2, slab(length))]);
+        let pass = |line: usize, depth: f64, tool| {
+            let mut tip = [length * 0.5; 3];
+            tip[axis] = depth;
+            let mut direction = [0.; 3];
+            direction[axis] = 1.;
+            let from = Pose {
+                tip,
+                axis: direction,
+            };
+            tip[(axis + 1) % 3] += 0.25;
+            PoseMove {
+                from,
+                to: Pose {
+                    tip,
+                    axis: direction,
+                },
+                rapid: false,
+                tool: Some(tool),
+                op: Some(line),
+                line,
+                t0: line as f64,
+                t1: (line + 1) as f64,
+            }
+        };
+        // Remove the first half of every millimetre. Every axial ray
+        // retains one live interval per band. Half the transverse rays
+        // in each of the other two grids remain completely uncut.
+        let bands: Vec<_> = (0..side).map(|i| pass(i, i as f64, 1)).collect();
+        let prior = sweep(&bands, shape, &slabs, settings, None).unwrap().stock;
+        let area = (side * 4).pow(2);
+        assert_eq!(remaining(&prior).live_rays, 2 * area);
+        assert!(
+            prior.stock.rays[axis].iter().all(|ray| ray
+                .intervals
+                .filtered(|source| source == UNCUT)
+                .count()
+                == side)
+        );
+        let clear = [pass(side, 0., 2)];
+        let full = sweep(&clear, shape, &slabs, settings, Some(&prior)).unwrap();
+        let delta =
+            sweep_prepared_with_cutting_inset(&clear, shape, &slabs, settings, &prior, Some(0.))
+                .unwrap();
+        assert!((full.removed_mm3 - length.powi(3) / 2.).abs() < 1e-8 * length.powi(3));
+        assert_eq!(full.removed_mm3.to_bits(), delta.removed_mm3.to_bits());
+        assert!(full.collisions.is_empty() && delta.collisions.is_empty());
+        assert_eq!(delta.stock.sparse_remaining.as_ref().unwrap().live_rays, 0);
+        assert!(delta.stock.is_empty() && full.stock.is_empty());
+        assert_eq!(delta.stock.remaining_mm3(), 0.);
+        for (a, b) in full.stock.stock.rays.iter().zip(&delta.stock.stock.rays) {
+            assert!(a.iter().eq(b.iter()));
+        }
+    }
+
+    #[test]
     fn prepared_deltas_match_dense_intervals_and_collision_order() {
         check_deltas([4.0; 3], 0.75, false);
         // Two broad slabs change runs of neighboring rays across tile
@@ -477,12 +544,12 @@ mod tests {
             ([0.0, 0.0, 6.0], [1.0, 0.0, 6.0], true),
         ];
         let mut collisions = 0;
-        for (i, (from, to, rapid)) in cuts.into_iter().enumerate() {
+        let passes = cuts.into_iter().enumerate().map(|(i, (from, to, rapid))| {
             let pose = |tip| Pose {
                 tip,
                 axis: [0.0, 0.0, 1.0],
             };
-            let motion = [PoseMove {
+            vec![PoseMove {
                 from: pose(from),
                 to: pose(to),
                 rapid,
@@ -491,7 +558,34 @@ mod tests {
                 line: i,
                 t0: i as f64,
                 t1: (i + 1) as f64,
-            }];
+            }]
+        });
+        // Four separated passes in a single continuation exercise several
+        // newly removed intervals per ray on a previously cut grid.
+        let batch = || {
+            [-3., -1., 1., 3.]
+                .into_iter()
+                .enumerate()
+                .map(|(j, x)| {
+                    let pose = |y| Pose {
+                        tip: [x, y, -3.75],
+                        axis: [0., 0., 1.],
+                    };
+                    let i = cuts.len() + j;
+                    PoseMove {
+                        from: pose(-4.5),
+                        to: pose(4.5),
+                        rapid: false,
+                        tool: Some(1),
+                        op: Some(cuts.len()),
+                        line: i,
+                        t0: i as f64,
+                        t1: (i + 1) as f64,
+                    }
+                })
+                .collect()
+        };
+        for (i, motion) in passes.chain((!full_width).then(batch)).enumerate() {
             let full =
                 sweep_with_cutting_inset(&motion, shape, &slabs, settings, Some(&dense), Some(0.0))
                     .unwrap();
@@ -509,6 +603,15 @@ mod tests {
                 format!("{:?}", full.collisions),
                 format!("{:?}", delta.collisions)
             );
+            if motion.len() > 1 {
+                let offset = sparse.stock.sweeps.len() as u32;
+                assert!(delta.stock.stock.rays[0].iter().any(|ray| {
+                    ray.intervals
+                        .filtered(|source| (offset..UNCUT).contains(&source))
+                        .count()
+                        >= motion.len()
+                }));
+            }
             if full_width && i == 0 {
                 let stock = &delta.stock.stock;
                 let z = &stock.rays[2];
