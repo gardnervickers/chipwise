@@ -513,6 +513,11 @@ impl FloorFinish {
                 && can_link(region, from, to, stepover)
             {
                 info.finish_link_from = Some(id);
+            } else if let Some(grown) = run_out {
+                // An independent loop needs a fresh entry. Its seam can move
+                // without changing the requested offset order or cut direction.
+                prefer_open_entry(region, grown, &mut path.segments, options)
+                    .map_err(|error| planar(ctx, error))?;
             }
             previous = Some((info.id, path.segments.last().unwrap().to()));
         }
@@ -784,6 +789,57 @@ fn start_near(
         rotated.extend_from_slice(&segments[..rotate % segments.len()]);
     }
     Ok(rotated)
+}
+
+/// Offer the linker an inward tangent at an open edge. Only the linker
+/// can establish whether the approach is clear of incoming stock and fixtures.
+fn prefer_open_entry(
+    floor: &Region2,
+    grown: &Region2,
+    segments: &mut Vec<Seg2>,
+    options: OffsetOptions,
+) -> Result<(), Plane2dError> {
+    let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+        return Ok(());
+    };
+    if first.from().distance(last.to()) > options.tolerance_mm {
+        return Ok(());
+    }
+    let reach = grown.bounds().extent().length();
+    for (index, segment) in segments.iter().enumerate() {
+        let from = segment.from();
+        let ray = Seg2::Line {
+            from,
+            to: from - segment.tangent_at(0.0)?.get() * reach,
+        };
+        // A run-in must leave the floor immediately. Reaching another
+        // opening by cutting across the interior would change the pattern.
+        if floor.contains(ray.point_at(MIN_RUN_OUT_MM / reach), options.tolerance_mm)
+            != Containment::Outside
+        {
+            continue;
+        }
+        // Stop at the first gap, even if another open region lies beyond it.
+        let Some(span) = grown.segment_intervals(ray)?.into_iter().next() else {
+            continue;
+        };
+        if span.start * reach > options.tolerance_mm || span.end * reach <= MIN_RUN_OUT_MM {
+            continue;
+        }
+        let end = ray.point_at(span.end);
+        if floor.contains(end, options.tolerance_mm) == Containment::Outside {
+            segments.rotate_left(index);
+            segments.insert(
+                0,
+                Seg2::Line {
+                    from: end,
+                    to: from,
+                },
+            );
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn can_link(region: &Region2, from: Point2, to: Point2, stepover: f64) -> bool {
@@ -1223,6 +1279,44 @@ mod tests {
         let offset = fill(FloorPattern::Offset { inside_out: false });
         let [low, high] = offset[0];
         assert!(low < 0.0 && high > 30.0, "{offset:?}");
+    }
+
+    #[test]
+    fn independent_floor_loops_enter_from_the_open_side_in_either_direction() {
+        let options = OffsetOptions::default();
+        // A single loop fits. Reversing offset order cannot change its entry.
+        for (width, height, beyond, inward) in [
+            (28., 6., Point2::new(-3., 0.), Vec2::X),
+            (4., 19., Point2::new(0., 2.), -Vec2::Y),
+        ] {
+            let high = Point2::new(width, height);
+            let floor = Region2::rectangle(Point2::ZERO, high).unwrap();
+            let grown =
+                Region2::rectangle(beyond.min(Point2::ZERO), high + beyond.max(Point2::ZERO))
+                    .unwrap();
+            let mut edges = floor.components()[0].outer.segments().to_vec();
+            for _ in 0..2 {
+                // Deliberately start on the blind end.
+                let blind = edges
+                    .iter()
+                    .position(|s| s.tangent_at(0.).unwrap().get().dot(inward) < -0.99)
+                    .unwrap();
+                edges.rotate_left(blind);
+                let before = edges.clone();
+                prefer_open_entry(&floor, &floor, &mut edges, options).unwrap();
+                assert_eq!(edges, before, "closed pocket keeps its seam");
+                prefer_open_entry(&floor, &grown, &mut edges, options).unwrap();
+                assert!(edges[0].tangent_at(0.).unwrap().get().dot(inward) > 0.99);
+                let approach = edges.remove(0);
+                assert_eq!(approach.to(), edges[0].from());
+                assert!((approach.length() - beyond.length()).abs() < 1e-6);
+                let seam = before.iter().position(|s| *s == edges[0]).unwrap();
+                let mut expected = before;
+                expected.rotate_left(seam);
+                assert_eq!(edges, expected);
+                edges = edges.iter().rev().map(|s| s.reversed()).collect();
+            }
+        }
     }
 
     #[test]
