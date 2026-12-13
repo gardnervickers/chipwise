@@ -1,5 +1,5 @@
-//! Feed both hosts the same resolved job. The web host owns names, links
-//! and reviews, while decisions and program contents must agree.
+//! Compare hosts from authored input and from a shared plan. The web host
+//! owns names, links and reviews. Decisions and program contents must agree.
 
 use super::*;
 use chipwise::{Document, Engine, EngineOptions, PostRequest};
@@ -7,7 +7,12 @@ use chipwise::{Document, Engine, EngineOptions, PostRequest};
 #[test]
 fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
     let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-    let job = serde_json::from_value(json!({
+    let mut authored = Draft::new("cube.step", "");
+    authored.every_face = false;
+    authored.settings["machine"]["profileId"] = json!("pm728vt");
+    authored.settings["material"] = json!("aluminum");
+    authored.engine = serde_json::from_value(json!({
+        "schema_version":2, "step":{"filename":"cube.step"},
         "machine":"pm728vt", "material":"aluminum", "workholding":"none",
         "setups":[{"id":"top","suggest":false,"work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
@@ -19,15 +24,58 @@ fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
         ]
     })).unwrap();
     let engine = Engine::new(EngineOptions::default());
-    let document = Document::new(chipwise::Part::from_step(cube).unwrap(), job);
+    let native_part = chipwise::Part::from_step(cube).unwrap();
+    let server_part = chipwise_cam::analyse_step(cube).unwrap();
+    // The authored work offset overrides the engine job's saved G54.
+    for wcs in ["G54", "G55"] {
+        authored
+            .setup_settings
+            .insert("top".into(), json!({"wcs":wcs}));
+        let bytes = serde_json::to_vec(&authored).unwrap();
+        compare_release(&engine, &native_part, &server_part, &bytes, wcs);
+    }
+}
+
+fn compare_release(
+    engine: &Engine,
+    native_part: &chipwise::Part,
+    part: &chipwise_cam::Part,
+    bytes: &[u8],
+    wcs: &str,
+) {
+    let input = chipwise::config::read_draft(serde_json::from_slice(bytes).unwrap()).unwrap();
+    let job = input.prepare_for_plan(native_part.inner()).unwrap();
+    assert_eq!(job.setups[0].work_offset, wcs);
+    let document = Document::new(native_part.clone(), job);
     let plan = engine.plan(&document, &Default::default()).unwrap();
     let verification = engine
         .verify(&document, &plan, &Default::default())
         .unwrap();
-    let part = document.part().inner();
-    let planned = plan.planned();
-    let mut draft = Draft::new("cube.step", "");
-    draft.engine = planned.job.clone();
+
+    let (job, draft) = crate::read_job_with_draft(part, bytes).unwrap();
+    assert_eq!(job.setups[0].work_offset, wcs);
+    let web_plan = crate::plan_for_part(part, "cube.step", job).unwrap();
+    let planned = &web_plan;
+    let mut draft = draft.unwrap();
+    draft.reconcile(planned);
+
+    let missing = "40000000-0000-4000-8000-000000000002";
+    let finding = plan
+        .planning_findings()
+        .find(|f| f.op.as_deref() == Some(missing))
+        .unwrap();
+    assert_eq!(finding.setup.as_deref(), Some("top"));
+    assert_eq!(finding.code.as_str(), "plan.no_tool");
+    assert_eq!(finding.class, chipwise_finding::Class::Unsupported);
+    assert_eq!(finding.severity, chipwise_finding::Severity::Warning);
+    assert_eq!(
+        planned
+            .operation_outcomes
+            .iter()
+            .filter_map(|outcome| outcome.planning_finding.as_ref())
+            .find(|f| f.op.as_deref() == Some(missing)),
+        Some(finding)
+    );
     let simulations = Simulations::default();
     let report = verify(
         part,
@@ -88,13 +136,13 @@ fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
                 .iter()
                 .any(|op| op.requested && op.emitted)
         );
-        assert!(
-            decision
-                .operations
-                .iter()
-                .any(|op| op.requested && !op.emitted && op.reason.is_some()),
-            "{decision:?}"
-        );
+        let omitted = decision
+            .operations
+            .iter()
+            .find(|op| op.id == missing)
+            .unwrap();
+        assert!(omitted.requested && !omitted.emitted && omitted.reason.is_some());
+        assert_eq!(omitted.planning_finding, Some(finding.id()));
         assert!(
             decision
                 .operations
@@ -105,6 +153,13 @@ fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
         assert_eq!(web.files.len(), library.files.len());
         if !change {
             assert_eq!(web.files[0].1, library.files[0].text);
+            let program = &library.files[0].text;
+            let offset = program
+                .lines()
+                .map(|line| line.split(['(', ';']).next().unwrap())
+                .flat_map(str::split_whitespace)
+                .find(|word| matches!(*word, "G54" | "G55"));
+            assert_eq!(offset, Some(wcs));
         }
     }
 }
