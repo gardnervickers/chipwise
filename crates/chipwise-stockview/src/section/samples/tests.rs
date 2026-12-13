@@ -87,6 +87,70 @@ fn material_and_sample_coordinates_decide_above_hits() {
 }
 
 #[test]
+fn clipped_oblique_slice_requires_the_same_frame() {
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let stock = slot(&blank(), 4., 8.);
+    let clip = Some(rect(q(2., -2.), q(18., 6.)));
+    // Only the rising chart leaves the top of the box inside this clip.
+    let tilted = |dz| plane(p(0., 4., 9.), Unit3::X, axis(Vec3::new(0., 1., dz)));
+    let rising = tilted(0.35);
+    let falling = tilted(-0.35);
+    let a = stock.section(&rising, clip, 0.25).unwrap();
+    let b = stock.section(&falling, clip, 0.25).unwrap();
+    assert_ne!(a, b);
+    let read = |frame: &PlaneFrame| {
+        stock
+            .clone()
+            .with_section_store(&store)
+            .section(frame, clip, 0.25)
+            .unwrap()
+    };
+    assert_eq!(read(&rising), a);
+    assert_eq!(read(&rising), a);
+    assert_eq!(store.stats().hits, 1);
+    assert_eq!(read(&falling), b);
+    assert_eq!(store.stats().hits, 1);
+    assert_eq!(read(&falling), b);
+    assert_eq!(store.stats().hits, 2);
+}
+
+#[test]
+fn plane_slice_is_distinct_from_projection_and_follows_trial_material() {
+    // Looking along -Y through a slot, the slice has a notch. Stock
+    // behind it fills the same columns in the above-plane projection.
+    let frame = plane(p(0., 4., 0.), Unit3::X, Unit3::Z);
+    let cut = slot(&blank(), 4., 8.);
+    let slice = cut.section(&frame, None, 0.25).unwrap();
+    let projection = cut.section_above(&frame, None, 0.25).unwrap();
+    assert_ne!(slice, projection);
+    for slice_first in [false, true] {
+        let store = SectionStore::new(128 * 1024).unwrap();
+        let stock = slot(&blank().with_section_store(&store), 4., 8.);
+        let read = |above: bool| {
+            if above {
+                assert_eq!(stock.section_above(&frame, None, 0.25).unwrap(), projection);
+            } else {
+                assert_eq!(stock.section(&frame, None, 0.25).unwrap(), slice);
+            }
+        };
+        read(!slice_first);
+        read(slice_first);
+        assert_eq!(store.stats().hits, 0);
+        assert_eq!(store.stats().entries, 2);
+        // A skim adds history but leaves the slice unchanged.
+        let skim = slot(&stock, 10., 10.);
+        assert_ne!(skim.cutting_fingerprint(), stock.cutting_fingerprint());
+        assert_eq!(skim.section(&frame, None, 0.25).unwrap(), slice);
+        assert_eq!(store.stats().hits, 1);
+        let deeper = slot(&stock, 4., 6.);
+        let fresh = slot(&cut, 4., 6.).section(&frame, None, 0.25).unwrap();
+        assert_ne!(fresh, slice);
+        assert_eq!(deeper.section(&frame, None, 0.25).unwrap(), fresh);
+        assert_eq!(store.stats().hits, 1);
+    }
+}
+
+#[test]
 fn packing_and_eviction_respect_the_entire_budget() {
     assert!(SectionStore::new(0).is_none());
     let budget = 16384;
@@ -95,7 +159,7 @@ fn packing_and_eviction_respect_the_entire_budget() {
         material: [id; 32],
         frame: xy(0.),
         grid: Grid2::new(rect(q(0., 0.), q(10., 10.)), [163, 249]).unwrap(),
-        band: Some(0.5),
+        kind: Kind::Near(0.5),
     };
     let original: Vec<_> = (0..key(0).len()).map(|i| i % 3 == 2).collect();
     let base = store.stats().bytes;
@@ -106,7 +170,7 @@ fn packing_and_eviction_respect_the_entire_budget() {
     );
     assert_eq!(store.get(&key(0)).unwrap(), original);
     let mut other = key(0);
-    other.band = Some(0.1);
+    other.kind = Kind::Near(0.1);
     assert!(store.get(&other).is_none());
     for id in 1..10 {
         store.insert(key(id), &original);
@@ -127,7 +191,7 @@ fn loop_storage_charges_every_point_and_does_not_cross_owners() {
         material: [1; 32],
         frame: xy(0.),
         grid: Grid2::new(rect(q(0., 0.), q(10., 10.)), [163, 249]).unwrap(),
-        band: None,
+        kind: Kind::Above,
     };
     let base = a.stats().bytes;
     a.insert_above(key, &[vec![q(1., 1.); budget / size_of::<Point2>()]]);
@@ -142,6 +206,44 @@ fn loop_storage_charges_every_point_and_does_not_cross_owners() {
     assert_eq!(a.above(&key).unwrap(), loops);
     assert!(b.above(&key).is_none());
     assert_eq!(b.stats().bytes, base);
+}
+
+#[test]
+fn slice_charges_vertices_and_retries_after_invalid_or_oversize_payloads() {
+    let budget = 16384;
+    let store = SectionStore::new(budget).unwrap();
+    let key = Key {
+        material: [2; 32],
+        frame: xy(0.),
+        grid: Grid2::new(rect(q(0., 0.), q(2., 2.)), [16, 16]).unwrap(),
+        kind: Kind::Slice(1e-8),
+    };
+    let start = store.stats().bytes;
+    assert!(
+        store
+            .slice(key, || vec![Box::new([[f64::NAN, 0., 0.]; 3])])
+            .is_err()
+    );
+    let square = || vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].into_boxed_slice();
+    let count = budget / size_of::<[f64; 3]>() / 4 + 1;
+    assert_eq!(
+        store.slice(key, || vec![square(); count]).unwrap().len(),
+        count
+    );
+    assert_eq!(store.stats().bytes, start);
+    assert_eq!(store.stats().entries, 0);
+    store.slice(key, || vec![square()]).unwrap();
+    assert_eq!(
+        store.stats().bytes,
+        start + PAYLOAD_BYTES + size_of::<Box<[[f64; 3]]>>() + 4 * size_of::<[f64; 3]>()
+    );
+    assert_eq!(
+        store
+            .slice(key, || panic!("missed exact slice"))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 /// Separate the cost of centre samples from the work still done for each
@@ -235,7 +337,7 @@ fn concurrent_misses_publish_one_charge() {
         material: [2; 32],
         frame: xy(10.),
         grid: Grid2::new(rect(q(0., 0.), q(20., 20.)), [200, 200]).unwrap(),
-        band: Some(0.5),
+        kind: Kind::Near(0.5),
     };
     let values = vec![true; key.len()];
     let ready = std::sync::Barrier::new(2);
@@ -270,11 +372,17 @@ fn one_lattice_can_serve_two_requested_pitches() {
         );
         let frame = xy(9.);
         assert_eq!(
+            view.section(&frame, clip, pitch).unwrap(),
+            reference.section(&frame, clip, pitch).unwrap()
+        );
+        assert_eq!(
             view.section_above(&frame, clip, pitch).unwrap(),
             reference.section_above(&frame, clip, pitch).unwrap()
         );
     }
+    // The slice cleanup tolerance changes even on an identical lattice.
     assert_eq!(store.stats().hits, 2);
+    assert_eq!(store.stats().entries, 4);
 }
 
 fn boundary(stock: &DexelStock) -> Arc<TriMesh> {

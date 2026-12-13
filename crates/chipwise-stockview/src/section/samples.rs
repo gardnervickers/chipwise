@@ -1,4 +1,4 @@
-//! Above-plane loops depend only on material. Near-plane candidates still
+//! Plane slices and above-plane loops depend only on material. Near-plane candidates still
 //! require the current floor and hull proofs and live edge refinement.
 //! Retain flat data only. Native meshes with lazy spatial indices have weak handles.
 use super::{Grid2, PlaneFrame, Point2};
@@ -13,8 +13,15 @@ pub(super) struct Key {
     pub material: [u8; 32],
     pub frame: PlaneFrame,
     pub grid: Grid2,
-    // Above has no band. Near stores both material tests before history.
-    pub band: Option<f64>,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Above,
+    // Slice vertices have already been cleaned at this tolerance.
+    Slice(f64),
+    Near(f64),
 }
 
 impl Key {
@@ -36,6 +43,7 @@ struct Entry {
 }
 
 enum Payload {
+    Slice(Box<[Box<[[f64; 3]]>]>),
     Above(Box<[Box<[Point2]>]>),
     Near(Box<[u64]>),
     Boundary(Weak<TriMesh>),
@@ -49,6 +57,9 @@ impl Payload {
     fn bytes(&self) -> usize {
         PAYLOAD_BYTES
             + match self {
+                Self::Slice(loops) => {
+                    size_of_val(&**loops) + loops.iter().map(|v| size_of_val(&**v)).sum::<usize>()
+                }
                 Self::Above(loops) => {
                     size_of_val(&**loops)
                         + loops
@@ -154,6 +165,38 @@ impl SectionStore {
         Some(value)
     }
 
+    /// Cache only flat vertices. Rebuild the region, including any lazy
+    /// indices, on the caller's own snapshot.
+    pub(super) fn slice(
+        &self,
+        key: Key,
+        build: impl FnOnce() -> Vec<Box<[[f64; 3]]>>,
+    ) -> crate::Result<Vec<chipwise_geom::Contour2>> {
+        let Kind::Slice(tolerance) = key.kind else {
+            unreachable!("slice tolerance")
+        };
+        let name = Name::Plane(key);
+        let read = |loops: &[Box<[[f64; 3]]>]| {
+            loops
+                .iter()
+                .map(|points| {
+                    chipwise_geom::Contour2::from_bulges(points, true, tolerance)
+                        .map_err(super::geometry)
+                })
+                .collect::<crate::Result<Vec<_>>>()
+        };
+        if let Some(value) = self.lookup(name, |v| Some(v.clone())) {
+            let Payload::Slice(loops) = value.as_ref() else {
+                unreachable!("slice payload")
+            };
+            return read(loops);
+        }
+        let loops = build();
+        let contours = read(&loops)?;
+        self.publish(name, Payload::Slice(loops.into_boxed_slice()));
+        Ok(contours)
+    }
+
     pub(super) fn above(&self, key: &Key) -> Option<Vec<Vec<Point2>>> {
         let payload = self.lookup(Name::Plane(*key), |v| Some(v.clone()))?;
         let Payload::Above(loops) = payload.as_ref() else {
@@ -163,7 +206,7 @@ impl SectionStore {
     }
 
     pub(super) fn insert_above(&self, key: Key, loops: &[Vec<Point2>]) {
-        debug_assert!(key.band.is_none());
+        debug_assert!(matches!(key.kind, Kind::Above));
         let charge = PAYLOAD_BYTES
             + loops.len() * size_of::<Box<[Point2]>>()
             + loops
@@ -197,7 +240,7 @@ impl SectionStore {
     }
 
     pub(super) fn insert(&self, key: Key, values: &[bool]) {
-        debug_assert!(key.band.is_some());
+        debug_assert!(matches!(key.kind, Kind::Near(_)));
         if values.len() != key.len() || !self.fits(values.len()) {
             return;
         }
