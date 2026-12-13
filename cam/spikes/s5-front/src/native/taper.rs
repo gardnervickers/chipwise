@@ -130,7 +130,16 @@ impl TrialSlab {
         if fine < 3 {
             return None;
         }
-        let pivot = fine / 2;
+        self.scoped_at(original, fine / 2)
+    }
+
+    /// Use one enclosed refinement as a bulk floor and leave the ordinary
+    /// levels below it (including any disconnected base work) in place.
+    pub(super) fn scoped_at(&self, original: &[Scheduled], pivot: usize) -> Option<Self> {
+        let fine = self.walls.len();
+        if pivot == 0 || pivot >= fine {
+            return None;
+        }
         let mut core = self.walls[fine - 1 - pivot].clone();
         core.level.top = original.last()?.level.top;
         Some(Self {
@@ -365,6 +374,62 @@ mod tests {
     }
 
     #[test]
+    fn clearance_separates_a_tilted_prism_from_stock_inside_its_part_bounds() {
+        use chipwise_camcore::{
+            chart::PlaneChart, pattern::PatternCtx, pipeline::CancellationToken,
+        };
+        use chipwise_cutter::{Cutter, CutterShape};
+        use chipwise_geom::{Aabb3, Point3, Rigid, Unit3, tolerance::ToleranceBudget};
+        use chipwise_stockview::{AnalyticStock, StockBlank};
+        use chipwise_toolpath::OpId;
+
+        let chart = PlaneChart::new(
+            Rigid::from_axes(
+                Point3::ZERO,
+                Unit3::new(Point3::new(1.0, 0.0, -1.0)).unwrap(),
+                Unit3::Y,
+                0.0,
+            )
+            .unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 1.0 }, 6.0).unwrap();
+        let cancellation = CancellationToken::default();
+        let ctx = PatternCtx {
+            op: &OpId("tilted-coverage".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::roughing(),
+            stock: None,
+            depth: 0.0,
+            cancellation: &cancellation,
+        };
+        let target = rectangle(-0.25, -0.25, 0.25, 0.25);
+        let stock =
+            |min, max| AnalyticStock::new(StockBlank::Box(Aabb3 { min, max }), 0.001).unwrap();
+        let beside = stock(Point3::new(0.45, 0.1, 2.6), Point3::new(0.55, 0.13, 2.7));
+        assert!(
+            target_clear(&ctx, &beside, &target, 0.0, 4.0, &mut {
+                COVERAGE_BOX_BUDGET
+            })
+            .unwrap()
+        );
+
+        // This suspended flake is only 0.01 mm thick. Every chart axis
+        // lies strictly inside the required prism at its centre.
+        let remnant = stock(
+            Point3::new(1.075, 0.11, 1.105),
+            Point3::new(1.115, 0.12, 1.145),
+        );
+        assert!(
+            !target_clear(&ctx, &remnant, &target, 0.0, 4.0, &mut {
+                COVERAGE_BOX_BUDGET
+            })
+            .unwrap()
+        );
+    }
+
+    #[test]
     fn one_nested_pocket_runs_an_ascending_local_wall_schedule() {
         let regular = ScheduledSource::Refinement {
             slab: 1,
@@ -467,4 +532,142 @@ mod tests {
         let extra = observation(rectangle(-20.0, 0.0, 20.0, 0.2), 6.0, 0.4);
         assert!(!extra.no_worse_than(&prior, 0.05));
     }
+}
+
+/// Limit the clearance evidence and work of one independently tried slab.
+pub(super) const COVERAGE_BOX_BUDGET: usize = 160_000;
+
+/// Certify the reachable part of a scheduled level's target against the
+/// accepted stock. The section is extruded upwards to include shelves and
+/// suspended stock between axial stations. A signed-distance bound skips
+/// boxes outside the target without sampling away thin interior remnants.
+pub(super) fn target_clear(
+    ctx: &chipwise_camcore::pattern::PatternCtx<'_>,
+    stock: &dyn chipwise_stockview::StockView,
+    target: &Region2,
+    depth: f64,
+    top: f64,
+    budget: &mut usize,
+) -> Result<bool, chipwise_camcore::pipeline::PlanError> {
+    use chipwise_camcore::pipeline::Stage;
+    use chipwise_geom::Aabb3;
+    use chipwise_stockview::Region;
+
+    if target.components().len() != 1 {
+        // A thin, disconnected component must not borrow the interior
+        // clearance certified for another component.
+        return Ok(false);
+    }
+    let tolerance = ctx.tolerance.total();
+    let uncertainty = stock.sampling_error();
+    if !uncertainty.is_finite() || uncertainty < 0.0 {
+        return Ok(false);
+    }
+    let floor = depth + tolerance;
+    if floor >= top {
+        return Ok(false);
+    }
+
+    let axial = ctx
+        .chart
+        .lift(Point2::ZERO, floor)
+        .ok()
+        .zip(ctx.chart.lift(Point2::ZERO, top).ok())
+        .map(|(a, b)| (b.point - a.point).abs());
+    let Some(axial) = axial else {
+        return Ok(false);
+    };
+    // A box of the part frame encloses this chart prism. For a tilted axis
+    // shortening the axial interval is essential: XY subdivision alone can
+    // leave the box much wider than the underlying prism.
+    let tilted = axial.max_element() < axial.length() * (1.0 - 1e-12);
+    let mut pending = vec![(target.bounds(), floor, top)];
+    let mut probes = 0;
+    while let Some((rect, lower, upper)) = pending.pop() {
+        if probes % 128 == 0 {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        }
+        let size = rect.extent();
+        let centre = rect.center();
+        let reach = size.length() / 2.0;
+        if target.signed_clearance_within(centre, reach + tolerance) + reach < tolerance {
+            continue;
+        }
+        let mut part = Aabb3::empty();
+        for z in [lower, upper] {
+            for x in [rect.min.x, rect.max.x] {
+                for y in [rect.min.y, rect.max.y] {
+                    let Ok(p) = ctx.chart.lift(Point2::new(x, y), z) else {
+                        return Ok(false);
+                    };
+                    part.include_point(p.point);
+                }
+            }
+        }
+        if *budget == 0 {
+            return Ok(false);
+        }
+        *budget -= 1;
+        probes += 1;
+        // A stock model can leave material within its sampling error of a
+        // box boundary. Pad that question, or prove exact coverage by a cut.
+        let rounding =
+            64.0 * f64::EPSILON * (1.0 + part.max.abs().max(part.min.abs()).max_element());
+        if stock.proves_clear(&Region::Box(part.expanded(uncertainty + rounding)), 0.0)
+            || (uncertainty > 0.0
+                && size.min_element() <= ctx.cutter.profile().max_radius()
+                && stock.proves_clear(&Region::CutHistoryBox(part), 0.0))
+        {
+            continue;
+        }
+        // At the budget or resolution limit, uncertainty still needs the
+        // ordinary order. A leaf with no positive stock witness also refuses.
+        let axial_span = if tilted { upper - lower } else { 0.0 };
+        if size.max_element().max(axial_span) <= tolerance / 32.0 {
+            if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                let inset = target.signed_clearance(centre);
+                eprintln!(
+                    "adaptive taper target proof stalled at {centre:?}, size {size:?}, inset {inset:.5}, depth {depth}, tolerance {tolerance}, after {probes} probes"
+                );
+            }
+            return Ok(false);
+        }
+        if axial_span >= size.max_element() {
+            let middle = lower.midpoint(upper);
+            pending.push((rect, middle, upper));
+            pending.push((rect, lower, middle));
+        } else {
+            let along_x = size.x >= size.y;
+            let a = if along_x {
+                Point2::new(centre.x, rect.max.y)
+            } else {
+                Point2::new(rect.max.x, centre.y)
+            };
+            let b = if along_x {
+                Point2::new(centre.x, rect.min.y)
+            } else {
+                Point2::new(rect.min.x, centre.y)
+            };
+            pending.push((
+                Aabb2 {
+                    min: b,
+                    max: rect.max,
+                },
+                lower,
+                upper,
+            ));
+            pending.push((
+                Aabb2 {
+                    min: rect.min,
+                    max: a,
+                },
+                lower,
+                upper,
+            ));
+        }
+    }
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        eprintln!("adaptive taper target proof depth {depth}: {probes} probes");
+    }
+    Ok(probes > 0)
 }

@@ -17,7 +17,7 @@ struct Posted {
     max_left_mm: f64,
 }
 
-fn rough(bytes: &[u8], depth_first: bool) -> Posted {
+fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
     let setup = Setup {
         suggest: false,
         ..Default::default()
@@ -39,8 +39,8 @@ fn rough(bytes: &[u8], depth_first: bool) -> Posted {
     .unwrap();
     let settings = &mut job.operations[0].overrides;
     settings.insert("tool".into(), json!("em6"));
-    if depth_first {
-        settings.insert("depth_first_taper".into(), json!(true));
+    if let Some(traversal) = traversal {
+        settings.insert("traversal".into(), json!(traversal));
     }
     let doc = Document::new(Part::from_step(bytes).unwrap(), job);
     let engine = Engine::new(EngineOptions::default());
@@ -71,9 +71,12 @@ fn rough(bytes: &[u8], depth_first: bool) -> Posted {
 
 #[test]
 fn tapered_pocket_uses_the_faster_qualified_order() {
-    let top_down = rough(WIDE, false);
-    let tried = rough(WIDE, true);
-    assert_ne!(tried.text, top_down.text);
+    let top_down = rough(WIDE, None);
+    let tried = rough(WIDE, Some("compare"));
+    assert!(
+        tried.text != top_down.text,
+        "Compare used the level-first program"
+    );
     assert!(tried.elapsed_s < 0.95 * top_down.elapsed_s);
     assert!(tried.remaining_mm3 <= top_down.remaining_mm3);
     assert!(tried.max_left_mm <= top_down.max_left_mm);
@@ -81,11 +84,26 @@ fn tapered_pocket_uses_the_faster_qualified_order() {
 
 #[test]
 fn disappearing_pocket_keeps_the_top_down_program() {
-    let top_down = rough(PINCHED, false);
-    let tried = rough(PINCHED, true);
-    assert_eq!(tried.text, top_down.text);
-    assert_eq!(
-        tried.remaining_mm3.to_bits(),
-        top_down.remaining_mm3.to_bits()
+    let top_down = rough(PINCHED, None);
+    for choice in ["depthFirst", "compare"] {
+        let tried = rough(PINCHED, Some(choice));
+        assert_eq!(tried.text, top_down.text);
+        assert_eq!(
+            tried.remaining_mm3.to_bits(),
+            top_down.remaining_mm3.to_bits()
+        );
+    }
+}
+
+#[test]
+fn direct_taper_releases_the_wide_pocket() {
+    let top_down = rough(WIDE, Some("levelFirst"));
+    let direct = rough(WIDE, Some("depthFirst"));
+    assert!(
+        direct.text != top_down.text,
+        "DepthFirst used the level-first program"
     );
+    assert!(direct.elapsed_s < 0.95 * top_down.elapsed_s);
+    assert!(direct.remaining_mm3 <= top_down.remaining_mm3);
+    assert!(direct.max_left_mm <= top_down.max_left_mm);
 }

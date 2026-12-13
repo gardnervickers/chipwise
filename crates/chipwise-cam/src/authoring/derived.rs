@@ -41,6 +41,13 @@ pub fn derived_parameters(
             add(&fields::RAMP, &calculated["plunge_mm_min"], "calc");
         }
     }
+    if op.kind == spec::targets::ROUGHING {
+        add(
+            &fields::ADAPTIVE_TRAVERSAL,
+            &json!(spec::adaptive::Traversal::default().as_str()),
+            "auto",
+        );
+    }
     if calculated["stickout_mm"].is_null() {
         add(&fields::STICKOUT, &tool["stickout"], "auto");
     }

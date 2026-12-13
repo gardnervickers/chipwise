@@ -9,6 +9,7 @@ use chipwise_cam::{
     },
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
+    spec::adaptive::Traversal,
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
@@ -79,7 +80,7 @@ pub(super) struct Recipe<'a> {
     /// Every fresh entry approaches from outside the stock: no helix, ramp
     /// or plunge into enclosed stock. Off, the planner chooses each entry.
     pub outside_only: bool,
-    pub depth_first_taper: bool,
+    pub traversal: Traversal,
     part: &'a chipwise_geom::TriMesh,
     /// Floors protected within the bottom allowance.
     floors: Vec<PlanarFloor>,
@@ -223,10 +224,11 @@ impl<'a> Recipe<'a> {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("Missing finite roughing setting {key}"))
         };
-        use chipwise_cam::spec::adaptive::{DEPTH_FIRST_TAPER, OUTSIDE_ONLY, RESERVE_HOLES};
+        use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
         let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
         let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
-        let depth_first_taper = flag(parameter(DEPTH_FIRST_TAPER), "Depth-first taper")?;
+        let traversal =
+            Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
         if parameter("cut_direction") != "climb" {
             return Err(
                 "Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into(),
@@ -433,7 +435,7 @@ impl<'a> Recipe<'a> {
             entry_feed,
             ramp_feed,
             outside_only,
-            depth_first_taper,
+            traversal,
             part,
             floors,
             hole_depths,
@@ -561,10 +563,7 @@ impl<'a> Recipe<'a> {
         // Each level's section is independent of the others.
         let prepared = base
             .par_iter()
-            .map(|&level| {
-                family
-                    .section(ctx, level, &self.params)
-            })
+            .map(|&level| family.section(ctx, level, &self.params))
             .collect::<Vec<_>>();
         // A tool can clear material above a picked floor even when it
         // cannot reach that final level. Keep the reachable sections and
@@ -840,12 +839,18 @@ impl<'a> Recipe<'a> {
             .map(|band| {
                 let depth = level.depth + (band as f64 + 0.5) * step;
                 let frame = section_frame(ctx, depth).ok()?;
-                Some((depth, stock.section(&frame, Some(bounds), pitch / 2.0).ok()?))
+                Some((
+                    depth,
+                    stock.section(&frame, Some(bounds), pitch / 2.0).ok()?,
+                ))
             })
             .collect::<Option<Vec<_>>>()?;
         Some(super::taper::CoverageObservation {
             excess_mm3: rest.iter().map(|region| region.volume_mm3).sum(),
-            max_mm: rest.iter().map(|region| region.max_thickness_mm).fold(0.0, f64::max),
+            max_mm: rest
+                .iter()
+                .map(|region| region.max_thickness_mm)
+                .fold(0.0, f64::max),
             slices,
         })
     }
@@ -869,7 +874,9 @@ impl<'a> Recipe<'a> {
         let options = OffsetOptions {
             tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
         };
-        let interior = target.offset(-margin, options).map_err(|err| err.to_string())?;
+        let interior = target
+            .offset(-margin, options)
+            .map_err(|err| err.to_string())?;
         if interior.region.components().is_empty() {
             return Ok(false);
         }
@@ -1235,42 +1242,49 @@ fn roughing_keep_outs(
         .max(width("holder_diameter"))
         * 0.5;
     let inverse = frame.frame.inverse();
-    let shape = |triangles: Vec<[Point3; 3]>, reach: f64, clearance: f64, face_pick: bool| KeepOutShape {
-        triangles: triangles
-            .into_iter()
-            .map(|triangle| {
-                let chart =
-                    triangle.map(|point| inverse.apply_point(PointIn::new(point)).into_inner());
-                let mut footprint = chart.map(|point| point.truncate());
-                if face_pick {
-                    let [a, b, c] = footprint;
-                    let [start, end] = [[a, b], [a, c], [b, c]].into_iter()
-                        .max_by(|[a, b], [c, d]| a.distance_squared(*b).total_cmp(&c.distance_squared(*d)))
-                        .expect("three projected edges");
-                    let edge = end - start;
-                    // Vertical faces project to line segments. Give those
-                    // segments a small footprint before growing by the
-                    // cutter radius, so the face exclusion still applies.
-                    if edge.length() > 1e-6
-                        && (b - a).perp_dot(c - a).abs() < 0.005 * edge.length()
-                    {
-                        footprint = [start, end, start + edge.perp().normalize() * 0.01];
+    let shape =
+        |triangles: Vec<[Point3; 3]>, reach: f64, clearance: f64, face_pick: bool| KeepOutShape {
+            triangles: triangles
+                .into_iter()
+                .map(|triangle| {
+                    let chart =
+                        triangle.map(|point| inverse.apply_point(PointIn::new(point)).into_inner());
+                    let mut footprint = chart.map(|point| point.truncate());
+                    if face_pick {
+                        let [a, b, c] = footprint;
+                        let [start, end] = [[a, b], [a, c], [b, c]]
+                            .into_iter()
+                            .max_by(|[a, b], [c, d]| {
+                                a.distance_squared(*b).total_cmp(&c.distance_squared(*d))
+                            })
+                            .expect("three projected edges");
+                        let edge = end - start;
+                        // Vertical faces project to line segments. Give those
+                        // segments a small footprint before growing by the
+                        // cutter radius, so the face exclusion still applies.
+                        if edge.length() > 1e-6
+                            && (b - a).perp_dot(c - a).abs() < 0.005 * edge.length()
+                        {
+                            footprint = [start, end, start + edge.perp().normalize() * 0.01];
+                        }
                     }
-                }
-                // A picked face's XY footprint is an operation selection.
-                // A physical fixture only excludes levels that reach it.
-                let top = if face_pick {
-                    f64::INFINITY
-                } else {
-                    chart.iter().map(|point| point.z).fold(f64::NEG_INFINITY, f64::max)
-                };
-                (footprint, top)
-            })
-            .collect(),
-        centres: reach + clearance,
-        material: (reach + clearance - radius).max(0.0),
-        clearance,
-    };
+                    // A picked face's XY footprint is an operation selection.
+                    // A physical fixture only excludes levels that reach it.
+                    let top = if face_pick {
+                        f64::INFINITY
+                    } else {
+                        chart
+                            .iter()
+                            .map(|point| point.z)
+                            .fold(f64::NEG_INFINITY, f64::max)
+                    };
+                    (footprint, top)
+                })
+                .collect(),
+            centres: reach + clearance,
+            material: (reach + clearance - radius).max(0.0),
+            clearance,
+        };
     let mut keep_outs = Vec::new();
     let fixtures = keep_out_triangles(input)?;
     if !fixtures.is_empty() {
@@ -1299,7 +1313,10 @@ fn roughing_keep_outs(
                 .filter_map(|index| part.triangle(index))
                 .collect();
             if triangles.is_empty() {
-                return Err(format!("Avoid zone {:?} has no resolved part surface.", zone.name));
+                return Err(format!(
+                    "Avoid zone {:?} has no resolved part surface.",
+                    zone.name
+                ));
             }
             keep_outs.push(shape(triangles, radius, zone.clearance.max(0.005), true));
         }
@@ -1490,7 +1507,7 @@ pub(super) fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
         .max(sampling_error * std::f64::consts::SQRT_2)
 }
 
-fn polylines(region: &Region2) -> Result<Polylines, String> {
+pub(super) fn polylines(region: &Region2) -> Result<Polylines, String> {
     region
         .components()
         .iter()

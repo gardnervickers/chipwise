@@ -115,6 +115,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &STEPDOWN,
     &STEPOVER,
     &CUT_DIRECTION,
+    &ADAPTIVE_TRAVERSAL,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &BOUNDARY,
@@ -122,7 +123,6 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &AVOID,
     &RESERVE_HOLES,
     &OUTSIDE_ONLY,
-    &DEPTH_FIRST_TAPER,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
