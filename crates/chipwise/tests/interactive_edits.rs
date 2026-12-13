@@ -200,3 +200,49 @@ fn edits_match_fresh_motion_stock_and_release() {
         prev = Some(warm);
     }
 }
+
+#[test]
+#[ignore = "dense boundary through two setups and independent verification"]
+fn a_changed_history_and_bottom_pass_match_an_independent_plan() {
+    let name = "tall-block.step";
+    let part = Part::from_step(include_bytes!(
+        "../../../cam/fixtures/coupons/tall-block.step"
+    ))
+    .unwrap();
+    let mut doc = document(&part, name, &Choices::new(PROFILES[1])).unwrap();
+    let mut options = EngineOptions::default();
+    options.section_cache_bytes = 8 * 1024 * 1024;
+    let engine = Engine::new(options);
+    let first = run(&engine, &doc).unwrap();
+    doc.edit(|job| {
+        set_top_pass_angle(job, 90.);
+        job.operations
+            .iter_mut()
+            .find(|op| op.id == FACE_BOTTOM)
+            .unwrap()
+            .overrides
+            .insert("pass_angle_deg".into(), json!(90));
+    });
+    let warm = run(&engine, &doc).unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    compare("changed history and bottom traversal", &warm, &fresh);
+    let incoming = |out: &Outcome| {
+        let bottom = &out.plan.planned().programs[1];
+        identity(&bottom.stock_before[FACE_BOTTOM])
+    };
+    let (material, history) = incoming(&first);
+    let (now, updated) = incoming(&warm);
+    assert_eq!(material, now);
+    assert_ne!(history, updated);
+    assert_ne!(first.plan.toolpaths(VISE), warm.plan.toolpaths(VISE));
+    assert_eq!(warm.posted.files.len(), 2);
+    assert!(matches!(
+        engine.evaluate_post(
+            &doc,
+            &warm.plan,
+            &first.verification,
+            &PostRequest::default()
+        ),
+        Err(Error::Stale)
+    ));
+}

@@ -150,17 +150,20 @@ impl NativeSections {
         let Some((store, state)) = self.owner.upgrade().zip(self.state.upgrade()) else {
             return build().map(|mesh| mesh.map(Arc::new));
         };
-        // A published key certifies that this grid and material chose the
-        // native contour. The three ray votes at each lattice point fix
-        // every triangle and its order. Never publish a fallback or error.
+        // A solid box starts with one live interval per ray. Cuts can
+        // split it but cannot create touching live intervals. Thus the
+        // runs in the material key determine even the faced-box test,
+        // the slices retained for compression and the coarse votes.
+        // A mesh seed can supply a different interval partition.
+        if state.mesh_blank || !matches!(state.blank, StockBlank::Box(_)) {
+            return build().map(|mesh| mesh.map(Arc::new));
+        }
         let key = state.material_key();
         if let Some(mesh) = store.boundary(key) {
             return Ok(Some(mesh));
         }
         let mesh = build()?.map(Arc::new);
-        if let Some(mesh) = &mesh
-            && state.sim.native_boundary_triangles().is_some()
-        {
+        if let Some(mesh) = &mesh {
             store.insert_boundary(key, mesh);
         }
         Ok(mesh)

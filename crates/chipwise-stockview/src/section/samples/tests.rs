@@ -343,21 +343,22 @@ fn native_boundary_shares_only_live_geometry_across_different_histories() {
 }
 
 #[test]
-fn box_changed_slot_and_second_owner_cannot_supply_a_boundary_hit() {
+fn changed_slot_and_second_owner_cannot_supply_a_boundary_hit() {
     let a = SectionStore::new(128 * 1024).unwrap();
     let b = SectionStore::new(128 * 1024).unwrap();
     let stock = blank().with_section_store(&a);
-    let _box_mesh = boundary(&stock);
-    assert_eq!(a.stats().entries, 0);
+    let box_mesh = boundary(&stock);
+    assert_eq!(a.stats().entries, 1);
     let first = slot(&stock, 4., 8.);
     let original = boundary(&first);
     let moved = boundary(&slot(&stock, 12., 8.));
+    assert_ne!(box_mesh.vertices(), original.vertices());
     assert_ne!(original.vertices(), moved.vertices());
     assert_eq!(a.stats().hits, 0);
     let separate = boundary(&first.clone().with_section_store(&b));
     assert!(!Arc::ptr_eq(&original, &separate));
     assert_eq!(b.stats().hits, 0);
-    assert_eq!(a.stats().entries, 2);
+    assert_eq!(a.stats().entries, 3);
     assert_eq!(b.stats().entries, 1);
 }
 
@@ -431,4 +432,78 @@ fn boundary_cost() {
         t.sort_by(f64::total_cmp);
         eprintln!("{mode} median {:.4} ms", (t[2] + t[3]) / 2.);
     }
+}
+
+#[test]
+fn mesh_seed_and_round_blank_bypass_boundary_sharing() {
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let mesh = crate::BlankMesh::new(
+        vec![[0., 0., 0.], [6., 0., 0.], [0., 6., 0.], [0., 0., 6.]],
+        vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    )
+    .unwrap();
+    let seeded = DexelStock::from_blank(
+        StockBlank::Box(bounds(p(0., 0., 0.), p(6., 6., 6.))),
+        Some(&mesh),
+        settings(0.25),
+    )
+    .unwrap();
+    let round = DexelStock::new(
+        StockBlank::Cylinder {
+            start: p(0., 0., 0.),
+            end: p(0., 0., 6.),
+            radius: 3.,
+        },
+        settings(0.25),
+    )
+    .unwrap();
+    let empty = store.stats();
+    for stock in [seeded, round] {
+        let first = stock.with_section_store(&store);
+        let a = boundary(&first);
+        let b = boundary(&first.fresh_query_view());
+        assert_eq!(a, b);
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert_eq!(store.stats(), empty);
+    }
+}
+
+#[test]
+#[ignore = "dense fallback contour with independent fresh mesh"]
+fn fallback_geometry_can_be_shared_but_cannot_certify_native_tiles() {
+    use crate::{StockModel, StockReadTiles};
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let dense = || {
+        DexelStock::new(
+            StockBlank::Box(bounds(p(0., 0., 0.), p(20., 20., 10.))),
+            settings(0.065),
+        )
+        .unwrap()
+    };
+    let first = slot(&dense(), 4., 8.).with_section_store(&store);
+    let second = slot(&slot(&dense(), 4., 8.), 10., 10.).with_section_store(&store);
+    assert_eq!(first.material_fingerprint(), second.material_fingerprint());
+    assert_ne!(first.cutting_fingerprint(), second.cutting_fingerprint());
+    let mesh = boundary(&first);
+    let mut tiles = StockReadTiles::for_snapshot(&first).unwrap();
+    assert!(tiles.boundary(bounds(p(9., 3., 7.), p(11., 5., 9.))));
+    assert!(!tiles.holds(&first), "expected a non-native contour");
+    let hit = boundary(&second);
+    assert!(Arc::ptr_eq(&mesh, &hit));
+    assert_eq!(store.stats().hits, 1);
+    assert!(!tiles.holds(&second));
+    let fresh = slot(&slot(&dense(), 4., 8.), 10., 10.)
+        .mesh()
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.triangles(), fresh.triangles());
+    assert!(
+        hit.vertices()
+            .iter()
+            .map(|v| v.to_array().map(f64::to_bits))
+            .eq(fresh
+                .vertices()
+                .iter()
+                .map(|v| v.to_array().map(f64::to_bits)))
+    );
 }
