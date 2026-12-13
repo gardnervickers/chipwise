@@ -71,7 +71,8 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
     /// A successful verification refreshes the entry. Verification failure
     /// discards it so an invalid result cannot be returned by a later call.
     pub fn get(&mut self, key: &K, verify: impl FnOnce(&R, &V) -> bool) -> Option<&V> {
-        self.verified(key, verify).map(|trace| &trace.value)
+        self.verified(key, |r, v| Some(verify(r, v)))
+            .map(|trace| &trace.value)
     }
 
     /// Recover verified evidence from a previous execution, for example
@@ -102,10 +103,13 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
         Some(found)
     }
 
+    /// An interrupted check returns None. It proves neither a hit nor a
+    /// mismatch. Restore the original evidence at its original LRU position
+    /// so the next caller must verify it from the start.
     pub(crate) fn verified(
         &mut self,
         key: &K,
-        verify: impl FnOnce(&R, &V) -> bool,
+        verify: impl FnOnce(&R, &V) -> Option<bool>,
     ) -> Option<&Trace<K, R, V>> {
         if !self.is_enabled() {
             return None;
@@ -116,7 +120,12 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
         };
         let entry = self.entries.remove(index)?;
         self.bytes -= entry.bytes;
-        if !verify(&entry.reads, &entry.value) {
+        let Some(valid) = verify(&entry.reads, &entry.value) else {
+            self.bytes += entry.bytes;
+            self.entries.insert(index, entry);
+            return None;
+        };
+        if !valid {
             self.stats.verification_misses += 1;
             return None;
         }
@@ -209,6 +218,27 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_verification_preserves_charge_order_and_requires_a_new_check() {
+        let mut store = TraceStore::new(3, 6);
+        if !store.is_enabled() {
+            return;
+        }
+        for i in 0..3 {
+            store.insert(i, i, i * 2, 2);
+        }
+        let stats = store.stats();
+        assert!(store.verified(&1, |_, _| None).is_none());
+        assert_eq!(store.stats(), stats);
+        assert_eq!(store.bytes, 6);
+        assert!(store.entries.iter().map(|entry| entry.key).eq([0, 1, 2]));
+        assert!(store.get(&1, |_, _| false).is_none());
+        assert_eq!(store.stats().verification_misses, 1);
+        assert_eq!(store.bytes, 4);
+        assert!(store.get(&1, |_, _| true).is_none());
+        assert_eq!(store.get(&2, |reads, value| *reads * 2 == *value), Some(&4));
+    }
 
     #[test]
     fn exact_input_keys_preserve_map_order() {

@@ -131,7 +131,13 @@ impl Engine {
     /// Generate the toolpaths of every enabled operation, each checked
     /// against the stock the operations before it leave.
     pub fn plan(&self, document: &Document, control: &PlanControl) -> Result<Plan, Error> {
+        if control.cancel.is_cancelled() {
+            return Err(Error::Canceled);
+        }
         let mut planner = self.planner.lock().unwrap_or_else(PoisonError::into_inner);
+        if control.cancel.is_cancelled() {
+            return Err(Error::Canceled);
+        }
         let request = Request(&mut planner);
         let planner = &mut *request.0;
         planner.set_cancellation(control.cancel.clone());

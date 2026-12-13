@@ -17,7 +17,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::traces::input_key;
+use crate::{CancellationToken, traces::input_key};
 
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
@@ -181,7 +181,7 @@ impl Decisions {
 
     /// Whether `stock` gives every verdict again. The boxes of the cutting
     /// history are [Region::CutHistoryBox]es.
-    fn hold(&self, stock: &dyn StockView, history: bool) -> bool {
+    fn hold(&self, stock: &dyn StockView, history: bool, cancel: &CancellationToken) -> bool {
         let boxes = self
             .boxes
             .iter()
@@ -210,9 +210,9 @@ impl Decisions {
                     .iter()
                     .map(move |&(region, tolerance)| (region, tolerance, clear))
             });
-        boxes
-            .chain(regions)
-            .all(|(region, tolerance, clear)| stock.proves_clear(&region, tolerance) == clear)
+        boxes.chain(regions).all(|(region, tolerance, clear)| {
+            !cancel.is_cancelled() && stock.proves_clear(&region, tolerance) == clear
+        })
     }
 }
 
@@ -603,7 +603,7 @@ impl ReadLog {
     /// Whether this stock answers every recorded question as before.
     #[cfg(test)]
     pub(crate) fn holds(&self, stock: &dyn StockView) -> bool {
-        self.answers(stock, None, false)
+        self.answers(stock, None, false, &CancellationToken::default())
     }
 
     /// A matching material key certifies the material questions asked of
@@ -614,6 +614,7 @@ impl ReadLog {
         stock: &dyn StockView,
         snapshot: Option<&dyn StockSnapshot>,
         same_material: bool,
+        cancel: &CancellationToken,
     ) -> bool {
         let mut successors: Vec<(usize, Arc<dyn StockView>)> = Vec::new();
         let holds = |record: usize,
@@ -621,28 +622,34 @@ impl ReadLog {
                      snapshot: Option<&dyn StockSnapshot>,
                      same_material: bool,
                      successors: &mut Vec<(usize, Arc<dyn StockView>)>| {
-            self.records[record].iter().all(|check| match check {
-                Evidence::Material(check) => same_material || check(stock),
-                Evidence::Footprinted { tiles, verify } => {
-                    same_material
-                        || snapshot.is_some_and(|snapshot| tiles.holds(snapshot))
-                        || verify(stock)
-                }
-                Evidence::Replay(check) => check(stock),
-                Evidence::Decided { decisions, history } => {
-                    (same_material && !history) || decisions.hold(stock, *history)
-                }
-                Evidence::Trial { replay, successor } => replay(stock).is_some_and(|next| {
-                    successors.extend(next.map(|next| (*successor, next)));
-                    true
-                }),
+            self.records[record].iter().all(|check| {
+                !cancel.is_cancelled()
+                    && match check {
+                        Evidence::Material(check) => same_material || check(stock),
+                        Evidence::Footprinted { tiles, verify } => {
+                            same_material
+                                || snapshot.is_some_and(|snapshot| tiles.holds(snapshot))
+                                || verify(stock)
+                        }
+                        Evidence::Replay(check) => check(stock),
+                        Evidence::Decided { decisions, history } => {
+                            (same_material && !history) || decisions.hold(stock, *history, cancel)
+                        }
+                        Evidence::Trial { replay, successor } => {
+                            replay(stock).is_some_and(|next| {
+                                successors.extend(next.map(|next| (*successor, next)));
+                                true
+                            })
+                        }
+                    }
             })
         };
         if !holds(0, stock, snapshot, same_material, &mut successors) {
             return false;
         }
         while let Some((record, stock)) = successors.pop() {
-            if !holds(record, stock.as_ref(), None, false, &mut successors) {
+            if cancel.is_cancelled() || !holds(record, stock.as_ref(), None, false, &mut successors)
+            {
                 return false;
             }
         }
@@ -657,18 +664,30 @@ impl ReadLog {
         self.held_by(stock, None).is_some()
     }
 
-    /// Which check certified the stock, for the timing log.
-    pub(crate) fn held_by(
+    #[cfg(test)]
+    fn held_by(&self, stock: &dyn StockSnapshot, material_key: Option<[u8; 32]>) -> Option<HeldBy> {
+        self.held_by_until(stock, material_key, &CancellationToken::default())
+    }
+
+    /// Which check certified the stock, for the timing log. The caller
+    /// distinguishes interruption from a failed check using the same token.
+    pub(crate) fn held_by_until(
         &self,
         stock: &dyn StockSnapshot,
         material_key: Option<[u8; 32]>,
+        cancel: &CancellationToken,
     ) -> Option<HeldBy> {
+        if cancel.is_cancelled() {
+            return None;
+        }
         if material_key.is_some() && material_key == self.material_key {
-            return self.answers(stock, None, true).then_some(HeldBy::Material);
+            return self
+                .answers(stock, None, true, cancel)
+                .then_some(HeldBy::Material);
         }
         if self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) {
             Some(HeldBy::Tiles)
-        } else if self.answers(stock, Some(stock), false) {
+        } else if self.answers(stock, Some(stock), false, cancel) {
             Some(HeldBy::Answers)
         } else {
             None

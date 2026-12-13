@@ -173,3 +173,48 @@ fn after_a_mid_plan_panic_a_changed_index_replays_and_posts_like_fresh() {
     assert_ne!(plus, minus);
     assert_eq!([plus, minus], sides(&fresh));
 }
+
+#[test]
+fn cancel_from_progress_stops_before_preview_and_retry_matches_fresh() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut doc = coupon(PROFILES[0]);
+    let before = run(&engine, &doc).unwrap();
+    doc.edit(|job| set_top_pass_angle(job, 90.));
+    let mut control = PlanControl::default();
+    let cancel = control.cancel.clone();
+    control.progress = Some(Arc::new(move |event| {
+        if event.operation == ROUGH {
+            cancel.cancel();
+        }
+    }));
+    control.preview = Some(Arc::new(|event| {
+        assert_ne!(event.operation, ROUGH);
+        assert_ne!(event.operation, FACE_BOTTOM);
+    }));
+    assert!(matches!(engine.plan(&doc, &control), Err(Error::Canceled)));
+    assert!(control.cancel.is_cancelled());
+    let warm = run(&engine, &doc).unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    assert_eq!(differences(&warm, &fresh), Vec::<String>::new());
+    assert!(matches!(
+        engine.evaluate_post(
+            &doc,
+            &warm.plan,
+            &before.verification,
+            &PostRequest::default()
+        ),
+        Err(Error::Stale)
+    ));
+}
+
+#[test]
+fn already_canceled_request_never_starts_work() {
+    let engine = Engine::new(EngineOptions::default());
+    let doc = coupon(PROFILES[0]);
+    let mut control = PlanControl::default();
+    control.cancel.cancel();
+    control.progress = Some(Arc::new(|_| panic!("unexpected progress")));
+    control.preview = Some(Arc::new(|_| panic!("unexpected preview")));
+    assert!(matches!(engine.plan(&doc, &control), Err(Error::Canceled)));
+    assert!(engine.plan(&doc, &PlanControl::default()).is_ok());
+}
