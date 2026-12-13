@@ -83,27 +83,12 @@ fn account(
     changes: &[(usize, Ray)],
 ) {
     let area = ray_area(totals.grid, axis);
-    // Scan the changed histories in parallel, then add their counted
-    // intervals in the original ray order so every sum is unchanged.
-    let scanned: Vec<_> = changes
-        .par_iter()
-        .map(|(index, ray)| {
-            // Most changed rays gain one counted interval. Keep the
-            // first two inline so the common case does not allocate.
-            let mut counted = totals.counted(ray, false);
-            let head = [counted.next(), counted.next()];
-            let tail: Vec<_> = counted.collect();
-            (
-                has_live_volume(&previous[*index], area),
-                has_live_volume(ray, area),
-                head.into_iter().flatten().chain(tail),
-            )
-        })
-        .collect();
-    for ((index, _), (before, after, counted)) in changes.iter().zip(scanned) {
-        remaining.live_rays -= usize::from(before);
-        remaining.live_rays += usize::from(after);
-        totals.add_intervals(axis, *index, counted, false);
+    // Stream directly in ray order. Only the source offset is captured
+    // from totals, so each interval can be charged as it is decoded.
+    for (index, ray) in changes {
+        remaining.live_rays -= usize::from(has_live_volume(&previous[*index], area));
+        remaining.live_rays += usize::from(has_live_volume(ray, area));
+        totals.add_intervals(axis, *index, totals.counted(ray, false), false);
     }
 }
 
@@ -477,12 +462,12 @@ mod tests {
             ([0.0, 0.0, 6.0], [1.0, 0.0, 6.0], true),
         ];
         let mut collisions = 0;
-        for (i, (from, to, rapid)) in cuts.into_iter().enumerate() {
+        let passes = cuts.into_iter().enumerate().map(|(i, (from, to, rapid))| {
             let pose = |tip| Pose {
                 tip,
                 axis: [0.0, 0.0, 1.0],
             };
-            let motion = [PoseMove {
+            vec![PoseMove {
                 from: pose(from),
                 to: pose(to),
                 rapid,
@@ -491,7 +476,34 @@ mod tests {
                 line: i,
                 t0: i as f64,
                 t1: (i + 1) as f64,
-            }];
+            }]
+        });
+        // Four separated passes in a single continuation exercise several
+        // newly removed intervals per ray on a previously cut grid.
+        let batch = || {
+            [-3., -1., 1., 3.]
+                .into_iter()
+                .enumerate()
+                .map(|(j, x)| {
+                    let pose = |y| Pose {
+                        tip: [x, y, -3.75],
+                        axis: [0., 0., 1.],
+                    };
+                    let i = cuts.len() + j;
+                    PoseMove {
+                        from: pose(-4.5),
+                        to: pose(4.5),
+                        rapid: false,
+                        tool: Some(1),
+                        op: Some(cuts.len()),
+                        line: i,
+                        t0: i as f64,
+                        t1: (i + 1) as f64,
+                    }
+                })
+                .collect()
+        };
+        for (i, motion) in passes.chain((!full_width).then(batch)).enumerate() {
             let full =
                 sweep_with_cutting_inset(&motion, shape, &slabs, settings, Some(&dense), Some(0.0))
                     .unwrap();
@@ -509,6 +521,15 @@ mod tests {
                 format!("{:?}", full.collisions),
                 format!("{:?}", delta.collisions)
             );
+            if motion.len() > 1 {
+                let offset = sparse.stock.sweeps.len() as u32;
+                assert!(delta.stock.stock.rays[0].iter().any(|ray| {
+                    ray.intervals
+                        .filtered(|source| (offset..UNCUT).contains(&source))
+                        .count()
+                        >= motion.len()
+                }));
+            }
             if full_width && i == 0 {
                 let stock = &delta.stock.stock;
                 let z = &stock.rays[2];

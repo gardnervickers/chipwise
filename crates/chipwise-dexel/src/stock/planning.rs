@@ -637,7 +637,7 @@ impl ReplayTotals<'_> {
         &self,
         ray: &'r Ray,
         sum_remaining: bool,
-    ) -> impl Iterator<Item = Interval> + 'r {
+    ) -> impl Iterator<Item = Interval> + use<'r> {
         let offset = self.offset;
         ray.intervals.filtered(move |source| {
             if source == UNCUT {
