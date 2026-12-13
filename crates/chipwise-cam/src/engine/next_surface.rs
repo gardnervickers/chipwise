@@ -1413,13 +1413,14 @@ mod tests {
                 spans: vec![span(0.0, 1.0, pass), span(1.0, 2.0, pass + 1)],
                 tolerance: Default::default(),
             }),
-            collisions: vec![PathCollision {
-                span: 1,
-                item: 0,
-                fraction: 0.5,
-                at: point(1.5),
-                text: format!("{name} holder"),
-            }],
+            collisions: vec![PathCollision::new(
+                1,
+                0,
+                0.5,
+                point(1.5),
+                format!("{name} holder"),
+                PathCollision::stock_contact(chipwise_stockview::Component::Holder),
+            )],
             avoidance: vec![Avoidance {
                 pass,
                 action: AvoidanceAction::Lifted,
@@ -1506,7 +1507,17 @@ mod tests {
                     at(band.path.as_ref().unwrap(), original.span),
                     "band {index}"
                 );
+                // Its cause and witness are as found; only its span moves.
+                let (found, kept) = (original.finding(), collision.finding());
+                assert_eq!(kept.at, found.at);
+                assert_eq!(kept.move_fraction, found.move_fraction);
+                assert_eq!(kept.tool_part, found.tool_part);
+                assert_eq!(kept.source.unwrap().span as usize, collision.span);
             }
+            // Both bands' holders meet stock half way along their second
+            // cut. On the joined path those are two contacts.
+            let [steep_hit, shallow_hit] = [0, 1].map(|index| joined.collisions[index].finding());
+            assert_ne!(steep_hit.id(), shallow_hit.id());
             // Pass IDs stay unique, and each record names its own band's pass.
             let shallow_first = offset;
             let shifted = pass_at(path, shallow_first).unwrap();

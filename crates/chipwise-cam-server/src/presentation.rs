@@ -183,14 +183,45 @@ pub(crate) fn snapshot(
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
                         let playback = motion.last_move_end - motion.first_move_start.unwrap_or_default();
                         view["playbackTime"] = json!(playback);
-                        // Each collision's seconds from the toolpath's start on its clock.
+                        // Each trimmed stretch's seconds from the toolpath's start on its clock.
                         for error in view["errors"].as_array_mut().into_iter().flatten() {
-                            if let Some(t) = motion.collision_time(error) {
+                            if let Some(t) = motion.trim_time(error) {
                                 error["t"] = json!(t);
                             }
                         }
                         view["timeSharePct"] = json!(share);
                         view["dominatesTime"] = json!(share >= 35.);
+                    }
+                    // Each contact the path keeps is listed from its own record
+                    // after rendering, so a cached row cannot carry another
+                    // revision's contact, and timed on the same playback clock.
+                    let contacts = outcome
+                        .filter(|_| op.enabled && !working)
+                        .map_or(&[][..], |row| row.retained_contacts());
+                    if !contacts.is_empty() {
+                        let path = planned.and_then(|plan| {
+                            plan.programs
+                                .iter()
+                                .find(|program| program.setup == setup.id)?
+                                .toolpaths
+                                .iter()
+                                .find(|path| path.op.0 == op.id)
+                        });
+                        let frame = geometry::Frame::from_setup(native).ok();
+                        let mut errors = view["errors"].as_array().cloned().unwrap_or_default();
+                        for contact in contacts {
+                            let mut error = contact_error(contact, path, frame, &labels);
+                            if !stale {
+                                let evidence = chipwise_finding::FindingEvidence::from(contact);
+                                error["finding"] = json!(evidence.id);
+                                error["findingEvidence"] = json!(evidence);
+                            }
+                            if let Some(t) = motion.and_then(|motion| motion.contact_time(contact)) {
+                                error["t"] = json!(t);
+                            }
+                            errors.push(error);
+                        }
+                        view["errors"] = json!(errors);
                     }
                     if let Some(z) = motion.and_then(|motion| motion.z_min) {
                         view["zMin"] = json!(rounded(z, 100.));
@@ -1930,17 +1961,17 @@ pub(crate) fn operation_motion_summary(
                 .filter(|outcome| outcome["setup"] == setup.setup)
             {
                 if let Some(id) = outcome["id"].as_str() {
-                    for error in outcome.collision_errors() {
+                    for contact in outcome.retained_contacts() {
                         summaries
                             .operations
                             .entry(id.to_owned())
                             .or_default()
                             .collision_moves
-                            .track(error);
+                            .track(contact);
                     }
                 }
             }
-            collision_clock::record(&mut summaries, motion, &setup.toolpaths, frame);
+            collision_clock::record(&mut summaries, motion, &setup.toolpaths);
         }
         let mut active = None;
         for (movement, start, duration) in playback.moves() {
@@ -2166,10 +2197,57 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
     json!({"value":value, "source":source, "valid":true, "unit":unit})
 }
 
+/// A kept contact as the row its toolpath lists: one plain line, where it
+/// is in the setup, and the published move it is on. Every field is read
+/// from the contact's own record. `path` is the published toolpath and
+/// `frame` its setup's, where known.
+fn contact_error(
+    contact: &chipwise_finding::Finding,
+    path: Option<&chipwise_toolpath::Toolpath>,
+    frame: Option<geometry::Frame>,
+    labels: &DiagnosticLabels,
+) -> Value {
+    use chipwise_finding::Frame;
+    let mut row = json!({
+        "code": "collision",
+        "text": crate::api::round_numbers(&labels.text(&contact.text())),
+    });
+    let shown = contact.at.and_then(|at| match at.frame {
+        Frame::Part => Some(frame?.work(at.xyz)),
+        Frame::Setup => Some(at.xyz),
+    });
+    if let Some(xyz) = shown {
+        row["at"] = json!({"frame":"setup", "xyz":xyz.map(|value| rounded(value, 1e4))});
+    }
+    if let Some(source) = contact.source {
+        row["span"] = json!(source.span);
+        row["item"] = json!(source.index);
+        let kind = path.and_then(|path| match path.spans.get(source.span as usize)? {
+            Span::ConstantAxis { moves, .. } => Some(moves.get(source.index as usize)?.kind),
+            _ => None,
+        });
+        if let Some(kind) = kind {
+            row["motionKind"] = json!(kind);
+        }
+    }
+    if let Some(fraction) = contact.move_fraction {
+        row["moveFraction"] = json!(fraction);
+    }
+    row
+}
+
 /// What the published operation will say of a toolpath made, or refused,
 /// while the plan is still being made: `refused` and its `refusal`, and the
-/// `errors` on a path the planner still made (for a refusal, its title).
-pub(crate) fn built_result(draft: &Draft, kind: &str, outcome: &Value) -> Value {
+/// `errors` on a path the planner still made (for a refusal, its title),
+/// each contact the path keeps among them.
+pub(crate) fn built_result(
+    draft: &Draft,
+    kind: &str,
+    outcome: &Value,
+    contacts: &[chipwise_finding::Finding],
+    path: Option<&chipwise_toolpath::Toolpath>,
+    frame: geometry::Frame,
+) -> Value {
     let labels = DiagnosticLabels::new(Some(draft), None);
     if outcome["status"] == "refused" {
         let refusal = refusal::refusal(outcome, kind, &labels);
@@ -2187,6 +2265,11 @@ pub(crate) fn built_result(draft: &Draft, kind: &str, outcome: &Value) -> Value 
             }
             error
         })
+        .chain(
+            contacts
+                .iter()
+                .map(|contact| contact_error(contact, path, Some(frame), &labels)),
+        )
         .collect();
     if errors.is_empty() {
         json!({})
@@ -2726,33 +2809,81 @@ mod tests {
 
     #[test]
     fn a_built_result_names_a_refusal_and_the_errors_on_a_made_path() {
+        use chipwise_finding::{At, Class, Code, Finding, Frame, MoveFraction, Severity};
         let draft = Draft::new("part.step", "");
-        let refused = built_result(
-            &draft,
-            spec::targets::FLAT_FINISH.as_str(),
-            &json!({"status":"refused","reason":"Rough: No pass reaches material.",
+        // A setup whose zero is at model (10, 0, 0), square to the model.
+        let frame = geometry::Frame {
+            origin: [10., 0., 0.],
+            rows: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        };
+        let built = |outcome: Value, contacts: &[Finding]| {
+            let kind = spec::targets::FLAT_FINISH.as_str();
+            built_result(&draft, kind, &outcome, contacts, None, frame)
+        };
+        let refused = built(
+            json!({"status":"refused","reason":"Rough: No pass reaches material.",
                 "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
+            &[],
         );
         assert_eq!(refused["refused"], true);
         assert!(refused["refusal"]["title"].is_string(), "{refused}");
         assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
-        let made = built_result(
-            &draft,
-            spec::targets::FLAT_FINISH.as_str(),
-            &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
-        );
+        let trimmed =
+            json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]});
+        let made = built(trimmed.clone(), &[]);
         assert!(made.get("refused").is_none());
         // Numbers are rounded as on the published operation.
         let text = made["errors"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("Holder hits stock at 1.2"), "{text}");
         assert!(!text.contains("1.23456"), "{text}");
+        assert_eq!(built(json!({"status":"planned"}), &[]), json!({}));
+
+        // A contact the path keeps is listed after what was cut out of it,
+        // where it is in the setup and on the move it names.
+        let contact = Finding {
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: [12.5, 3., -1.],
+            }),
+            source: Some(chipwise_finding::Span { span: 4, index: 2 }),
+            move_fraction: MoveFraction::new(0.25),
+            detail: Some("Holder collides with remaining stock.".into()),
+            ..Finding::new(
+                Code::scoped("plan", "stock_contact"),
+                Class::Collision,
+                Severity::Error,
+            )
+        };
+        let kept = built(trimmed, std::slice::from_ref(&contact));
+        let errors = kept["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{kept}");
+        assert_eq!(errors[0], made["errors"][0]);
         assert_eq!(
-            built_result(
-                &draft,
-                spec::targets::FLAT_FINISH.as_str(),
-                &json!({"status":"planned"})
-            ),
-            json!({})
+            errors[1],
+            json!({"code":"collision", "text":"Holder collides with remaining stock.",
+                "at":{"frame":"setup", "xyz":[2.5, 3.0, -1.0]},
+                "span":4, "item":2, "moveFraction":0.25})
+        );
+
+        // Shown in a setup turned over about X with another zero, the same
+        // contact is at another place in the setup and is still itself.
+        let turned_over = geometry::Frame {
+            origin: [0., 0., -5.],
+            rows: [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]],
+        };
+        let labels = DiagnosticLabels::new(Some(&draft), None);
+        let shown = contact_error(&contact, None, Some(turned_over), &labels);
+        assert_eq!(
+            shown["at"],
+            json!({"frame":"setup", "xyz":[12.5, -3.0, -4.0]})
+        );
+        assert_eq!(shown["span"], errors[1]["span"]);
+        assert_eq!(shown["moveFraction"], errors[1]["moveFraction"]);
+        // With no setup frame to show it in, it is listed without a place.
+        assert!(
+            contact_error(&contact, None, None, &labels)
+                .get("at")
+                .is_none()
         );
     }
 

@@ -201,6 +201,8 @@ fn roughing_plans_around_the_chuck_holding_the_bar() {
     };
     let collisions: Vec<_> = outcome.collision_errors().collect();
     assert!(collisions.is_empty(), "{collisions:?}");
+    let contacts: Vec<_> = plan.retained_contacts().collect();
+    assert!(contacts.is_empty(), "{contacts:?}");
     // No pass is left out for want of a way in past the jaws.
     let unarrived: Vec<_> = outcome
         .adaptive_gaps()

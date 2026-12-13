@@ -2,7 +2,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chipwise_contact::{ClearanceChecker, ObstacleKind, SweepOptions, SweepStatus, ToolPose};
+use chipwise_contact::{
+    ClearanceChecker, ObstacleKind, PoseCurve, SweepOptions, SweepStatus, ToolPose,
+};
 use chipwise_geom::{Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Move, MoveKind, Span, Toolpath};
 
@@ -348,12 +350,12 @@ fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
         );
     }
     let mut error = checks.error(
-        bottom,
+        hit.as_ref().map_or(bottom, |(tip, _, _)| *tip),
         hit.as_ref()
-            .map_or(PlanErrorKind::CollisionUnresolved, |(kind, _)| kind.clone()),
+            .map_or(PlanErrorKind::CollisionUnresolved, |(_, kind, _)| kind.clone()),
         "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
     );
-    error.assembly_contact = hit.map(|(_, contact)| Box::new(contact));
+    error.assembly_contact = hit.map(|(_, _, contact)| Box::new(contact));
     error
 }
 
@@ -366,17 +368,17 @@ fn route_error(checks: &Checks<'_, '_, '_>, route: &[Motion], at: Point3) -> Pla
         PlanErrorKind::CollisionUnresolved,
         "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
     );
-    error.assembly_contact = route
-        .iter()
-        .find_map(|&motion| fixture_hit(checks, motion))
-        .map(|(_, contact)| Box::new(contact));
+    if let Some((tip, _, contact)) = route.iter().find_map(|&motion| fixture_hit(checks, motion)) {
+        error.location = Some(tip);
+        error.assembly_contact = Some(Box::new(contact));
+    }
     error
 }
 
 fn fixture_hit(
     checks: &Checks<'_, '_, '_>,
     plunge: Motion,
-) -> Option<(PlanErrorKind, chipwise_contact::Contact)> {
+) -> Option<(Point3, PlanErrorKind, chipwise_contact::Contact)> {
     // Refusal diagnosis uses a witnessed collision. An unresolved sweep or an
     // incoming-stock failure alone cannot identify a fixture as the cause.
     let options = SweepOptions {
@@ -386,7 +388,7 @@ fn fixture_hit(
     checks.count.fetch_add(1, Ordering::Relaxed);
     let report = checks.fixed.swept_clearance(&plunge.path(), options).ok()?;
     stats::sweep_evaluations(report.evaluations);
-    let SweepStatus::Violation { report, .. } = report.status else {
+    let SweepStatus::Violation { report, s } = report.status else {
         return None;
     };
     let (obstacle, hit) = checks
@@ -413,7 +415,10 @@ fn fixture_hit(
         (lift.is_finite() && lift > 0.0).then_some(lift)
     });
     Some((
+        plunge.path().pose(s).tip,
         PlanErrorKind::HoleFixtureCollision {
+            fraction: s,
+            bottom: plunge.end().tip,
             fixture: hit.obstacle_name.clone(),
             contact_at: hit.witness_part_point,
             lift_mm,

@@ -568,18 +568,23 @@ impl NextPlanner for Planner {
         });
         let mut collisions = Vec::new();
         for (span, item, error) in blocked {
-            let (PlanErrorKind::HoleFixtureCollision { fixture, .. }, Some(at)) =
-                (&error.kind, error.location)
+            let (
+                PlanErrorKind::HoleFixtureCollision {
+                    fixture, fraction, ..
+                },
+                Some(at),
+            ) = (&error.kind, error.location)
             else {
                 return Err(to_next_error(error));
             };
-            collisions.push(chipwise_camcore::pipeline::PathCollision {
+            collisions.push(chipwise_camcore::pipeline::PathCollision::new(
                 span,
                 item,
+                *fraction,
                 at,
-                fraction: 1.0,
-                text: format!("The tool contacts fixture {fixture}."),
-            });
+                format!("The tool contacts fixture {fixture}."),
+                error.finding(),
+            ));
         }
         Ok(PlannedOperation {
             collisions,
@@ -645,7 +650,9 @@ fn breakthrough_refusal(
     let PlanErrorKind::HoleFixtureCollision {
         fixture,
         contact_at,
+        bottom,
         lift_mm,
+        ..
     } = &error.kind
     else {
         return None;
@@ -653,7 +660,9 @@ fn breakthrough_refusal(
     if strategy.kind != HoleKind::Drilling {
         return None;
     }
-    let tip = error.location?;
+    // Breakthrough and the lift to clear the fixture refer to the full
+    // commanded depth, even when clearance failed earlier in the stroke.
+    let tip = *bottom;
     let axis = strategy.axis.get();
     let to_setup = crate::plan::setup_transform(input.resolved_setup).ok()?;
     // What lies under the part starts at the surface it rests on.

@@ -426,15 +426,27 @@ mod tests {
                 ],
             }],
         };
-        let hit = |item, fraction| PathCollision {
-            span: 0,
-            item,
-            fraction,
-            at: Point3::ZERO,
-            text: String::new(),
+        // Each on its own move: down the rapid at Z 3 and Z 1, and along the cut.
+        let hit = |item, fraction, at| {
+            let cause = PathCollision::stock_contact(chipwise_stockview::Component::Holder);
+            PathCollision::new(0, item, fraction, at, "", cause)
         };
-        let mut hits = [hit(0, 0.25), hit(0, 0.75), hit(1, 0.4)];
+        let mut hits = [
+            hit(0, 0.25, Point3::Z * 3.),
+            hit(0, 0.75, Point3::Z),
+            hit(1, 0.4, Point3::X * 0.4),
+        ];
         heights.feed(&mut path, 100., &mut hits);
+        // Each station is still its witness on the move it now names.
+        let Span::ConstantAxis { moves, .. } = &path.spans[0] else {
+            unreachable!()
+        };
+        for hit in &hits {
+            let curve = moves[hit.item].curve;
+            let station = curve.point_at(curve.length() * hit.fraction);
+            assert!(station.distance(hit.at) < 1e-12, "{hit:?}");
+            assert_eq!(hit.finding().source.unwrap().index as usize, hit.item);
+        }
         assert_eq!(
             hits.map(|h| (h.item, h.fraction)),
             [(0, 0.5), (1, 0.5), (2, 0.4)]

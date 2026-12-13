@@ -144,6 +144,30 @@ pub struct Span {
     pub index: u32,
 }
 
+/// Which visit to a witnessed point in a hole cycle was checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CycleStroke {
+    /// Motion intent on that visit.
+    pub phase: CyclePhase,
+    /// Zero-based visit to this point in this phase of this hole, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit: Option<u32>,
+}
+
+/// Intent of a stroke of a hole cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CyclePhase {
+    /// Approach or rapid reentry.
+    Rapid,
+    /// Inter-hole or lateral motion.
+    Link,
+    /// Feeding into the hole.
+    Plunge,
+    /// A withdrawal or chip-breaking lift.
+    Retract,
+}
+
 /// A known position along one move: 0 at its start, 1 at its end.
 ///
 /// The parameter belongs to the original curve and survives changes in
@@ -251,7 +275,10 @@ pub struct Finding {
     /// move: timing lookups key on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Span>,
-    /// Where along the `source` move, when the check knows.
+    /// A visit within a compound hole item, when the check knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_stroke: Option<CycleStroke>,
+    /// Where along the `source` move or identified stroke, when the check knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_fraction: Option<MoveFraction>,
     /// Program time in seconds.
@@ -330,6 +357,7 @@ impl Finding {
             bounds: None,
             line: None,
             source: None,
+            cycle_stroke: None,
             move_fraction: None,
             t: None,
             observed: None,
@@ -391,6 +419,19 @@ impl Finding {
                 field(b"source");
                 field(&source.span.to_le_bytes());
                 field(&source.index.to_le_bytes());
+            }
+            if let Some(stroke) = self.cycle_stroke {
+                field(b"cycle_stroke");
+                field(match stroke.phase {
+                    CyclePhase::Rapid => b"rapid",
+                    CyclePhase::Link => b"link",
+                    CyclePhase::Plunge => b"plunge",
+                    CyclePhase::Retract => b"retract",
+                });
+                if let Some(visit) = stroke.visit {
+                    field(b"visit");
+                    field(&visit.to_le_bytes());
+                }
             }
             if let Some(fraction) = self.move_fraction {
                 field(b"move_fraction");

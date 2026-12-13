@@ -347,29 +347,40 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        /// Each operation's outcome, with collisions at `spans` and one
-        /// finding that names no span.
-        fn findings(spans: &[(&str, &[u64])]) -> Vec<OperationOutcome> {
+        /// Each operation's outcome, with a contact kept on each of `spans`
+        /// and one error that names no span.
+        fn findings(spans: &[(&str, &[u32])]) -> Vec<OperationOutcome> {
+            use chipwise_camcore::pipeline::PathCollision;
             spans
                 .iter()
                 .map(|(id, spans)| {
-                    let mut errors: Vec<Value> = spans
+                    let contacts: Vec<_> = spans
                         .iter()
-                        .map(|span| json!({"code":"collision", "span":span}))
+                        .map(|&span| chipwise_finding::Finding {
+                            source: Some(chipwise_finding::Span { span, index: 0 }),
+                            ..PathCollision::stock_contact(chipwise_stockview::Component::Holder)
+                        })
                         .collect();
-                    errors.push(json!({"code":"left_out", "text":"a cut was left out"}));
-                    serde_json::from_value(json!({"id":id, "status":"planned", "errors":errors}))
-                        .unwrap()
+                    serde_json::from_value(json!({
+                        "id":id, "status":"planned", "retained_contacts":contacts,
+                        "errors":[{"code":"left_out", "text":"a cut was left out"}],
+                    }))
+                    .unwrap()
                 })
                 .collect()
         }
 
-        fn spans(outcome: &OperationOutcome) -> Vec<Value> {
-            outcome["errors"]
-                .as_array()
-                .unwrap()
+        /// The span each kept contact names. The error that names none
+        /// stays as it was.
+        fn spans(outcome: &OperationOutcome) -> Vec<u32> {
+            assert_eq!(
+                outcome["errors"],
+                json!([{"code":"left_out", "text":"a cut was left out"}])
+            );
+            outcome
+                .retained_contacts()
                 .iter()
-                .map(|error| error["span"].clone())
+                .map(|contact| contact.source.unwrap().span)
                 .collect()
         }
 
@@ -460,17 +471,16 @@ pub(crate) mod tests {
             }
             // A0 is joined to nothing before it.
             assert!(operations[0].readouts[KEY]["used"].get("between").is_none());
-            assert_eq!(spans(&outcomes[0]), [json!(1), Value::Null]);
+            assert_eq!(spans(&outcomes[0]), [1]);
             // Every finding names the span it named before, now past the
             // boundary or still before it; none names the boundary.
-            assert_eq!(
-                spans(&outcomes[1]),
-                [json!(1), json!(2), json!(3), Value::Null]
-            );
-            assert_eq!(
-                spans(&outcomes[2]),
-                [json!(0), json!(4), json!(5), json!(6), Value::Null]
-            );
+            assert_eq!(spans(&outcomes[1]), [1, 2, 3]);
+            assert_eq!(spans(&outcomes[2]), [0, 4, 5, 6]);
+            // A contact that moved is still the same contact of the same
+            // parts: only its place in the path changed.
+            let moved = &outcomes[1].retained_contacts()[0];
+            assert_eq!(moved.tool_part, Some(chipwise_finding::ToolPart::Holder));
+            assert_eq!(moved.source.unwrap().index, 0);
         }
 
         #[test]
@@ -483,10 +493,7 @@ pub(crate) mod tests {
             let published = connect(&paths, &limits, true, &mut outcomes, &mut operations).unwrap();
             assert_eq!(published[1], paths[2]);
             assert_eq!(operations[2].readouts[KEY]["used"]["between"], between);
-            assert_eq!(
-                spans(&outcomes[0]),
-                [json!(0), json!(3), json!(5), Value::Null]
-            );
+            assert_eq!(spans(&outcomes[0]), [0, 3, 5]);
         }
 
         #[test]
@@ -503,10 +510,7 @@ pub(crate) mod tests {
             assert_eq!(published[1].validate(&limits[2]), Ok(()));
             assert_eq!(operations[2].readouts[KEY]["used"]["between"], between);
             assert!(operations[1].readouts[KEY]["used"].get("between").is_none());
-            assert_eq!(
-                spans(&outcomes[0]),
-                [json!(0), json!(2), json!(4), json!(6), Value::Null]
-            );
+            assert_eq!(spans(&outcomes[0]), [0, 2, 4, 6]);
 
             // A finding naming a span the path lacks is refused, not moved.
             let mut outcomes = findings(&[("a180", &[6])]);

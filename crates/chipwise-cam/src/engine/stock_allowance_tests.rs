@@ -47,6 +47,7 @@ fn skim(skin: f64, kind: MoveKind) -> (DexelStock, Toolpath, Assembly, StockCont
         tolerance: Default::default(),
     };
     let contact = StockContact {
+        cycle_visit: None,
         kind,
         span: 0,
         item: 0,

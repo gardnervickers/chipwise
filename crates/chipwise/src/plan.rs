@@ -235,6 +235,19 @@ impl Plan {
             .filter_map(|outcome| outcome.planning_finding.as_ref())
     }
 
+    /// The contacts kept on the planned toolpaths, in operation order. Each
+    /// blocks posting and is one finding of its own: the witness in the
+    /// part frame, the move of [Plan::toolpaths] it is on (`source`) with
+    /// the place on that move (`move_fraction`) where known, and what met
+    /// what. A release hold for a toolpath's collisions names them by
+    /// [Finding::id](crate::Finding::id).
+    pub fn retained_contacts(&self) -> impl Iterator<Item = &crate::Finding> {
+        self.planned
+            .operation_outcomes
+            .iter()
+            .flat_map(|outcome| outcome.retained_contacts())
+    }
+
     /// Plan-wide notes for the operator, each with its code and target. A
     /// warning's `Display` is the full line.
     pub fn warnings(&self) -> &[PlanWarning] {

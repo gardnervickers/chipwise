@@ -1877,6 +1877,14 @@ fn a_preview_keeps_a_cut_whose_shank_meets_stock_and_locates_where() {
             panic!("one finding on the one cut, got {hits:?}");
         };
         assert!(hit.text.contains("shank and holder"), "{}", hit.text);
+        // The kept finding has the cause of the strict refusal, at the
+        // station the preview found.
+        let (refused, kept) = (error.finding(), hit.finding());
+        assert_eq!(kept.code, refused.code);
+        assert_eq!(kept.class, chipwise_finding::Class::Inconclusive);
+        assert_eq!(kept.body, Some(chipwise_finding::Body::Stock));
+        assert_eq!(kept.at.unwrap().xyz, hit.at.to_array());
+        assert_eq!(kept.move_fraction.unwrap().get(), hit.fraction);
         let Span::ConstantAxis { moves, .. } = &path.spans[hit.span] else {
             panic!("the finding is on a fixed-axis span");
         };

@@ -11,9 +11,11 @@ use chipwise_contact::{
     SweepOptions, SweepStatus, ToolPose,
 };
 use chipwise_cutter::{Assembly, CutterShape};
+use chipwise_finding::{At, Body, Class, Code, Finding, Frame, MoveFraction, Severity, ToolPart};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
-    CommitOptions, Presence, Region, StockTimingSummary, StockView, ToolTable, swept_stock_probe,
+    CommitOptions, Component, Presence, Region, StockTimingSummary, StockView, ToolTable,
+    swept_stock_probe,
 };
 use chipwise_toolpath::{OpId, ToolId, Toolpath};
 use rayon::prelude::*;
@@ -35,12 +37,145 @@ pub struct PathCollision {
     pub span: usize,
     /// Move index within the span.
     pub item: usize,
-    /// Fraction of the move from its start to its end.
+    /// Fraction of the move's own curve from its start to its end.
     pub fraction: f64,
     /// Programmed tip position at the finding in the part frame.
     pub at: Point3,
     /// Plain one-line description for the machinist.
     pub text: String,
+    /// What met what, as the check that found it reports it. It carries no
+    /// place and no words: those are the fields above.
+    pub cause: Finding,
+}
+
+impl PathCollision {
+    /// A contact on move `item` of `span`, with the cause its check gives.
+    pub fn new(
+        span: usize,
+        item: usize,
+        fraction: f64,
+        at: Point3,
+        text: impl Into<String>,
+        cause: Finding,
+    ) -> Self {
+        Self {
+            span,
+            item,
+            fraction,
+            at,
+            text: text.into(),
+            // Spans move as the path is published, so the station is kept
+            // only on this record.
+            cause: Finding {
+                at: None,
+                source: None,
+                move_fraction: None,
+                detail: None,
+                ..cause
+            },
+        }
+    }
+
+    /// A contact the refusal `error` describes, kept on the path in its words.
+    pub fn refused(span: usize, item: usize, fraction: f64, at: Point3, error: &PlanError) -> Self {
+        Self::new(
+            span,
+            item,
+            fraction,
+            at,
+            error.message.clone(),
+            error.finding(),
+        )
+    }
+
+    /// Station of a tip on a chord of a constant-feed curve. Project the
+    /// tip into the curve plane. Replay progress disambiguates the winding
+    /// of the angle, including a return to the start on a later revolution.
+    /// A straight move has one chord and uniform speed.
+    pub fn replay_fraction(curve: &Curve3, tip: Point3, progress: f64) -> f64 {
+        let (&from, &center, &normal) = match curve {
+            Curve3::Line { .. } => return progress,
+            Curve3::Arc {
+                from,
+                center,
+                normal,
+                ..
+            }
+            | Curve3::Helix {
+                from,
+                center,
+                normal,
+                ..
+            } => (from, center, normal),
+        };
+        let axis = normal.get();
+        let planar = |p: Point3| {
+            let offset = p - center;
+            offset - axis * offset.dot(axis)
+        };
+        let (start, toward) = (planar(from), planar(tip));
+        let angle = chipwise_trig::atan2(start.cross(toward).dot(axis), start.dot(toward));
+        let sweep = curve.sweep().expect("circular curve");
+        let tau = std::f64::consts::TAU;
+        let turn = ((progress * sweep - angle) / tau).round();
+        ((angle + tau * turn) / sweep).clamp(0.0, 1.0)
+    }
+
+    /// The cause of a part of the tool meeting standing stock.
+    pub fn stock_contact(component: Component) -> Finding {
+        Finding {
+            tool_part: Some(match component {
+                Component::Cutter => ToolPart::Cutter,
+                Component::Shank => ToolPart::Shank,
+                Component::Holder => ToolPart::Holder,
+            }),
+            body: Some(Body::Stock),
+            ..cause("stock_contact", Class::Collision)
+        }
+    }
+
+    /// The contact at its part-frame witness and its station on the
+    /// canonical move. The host supplies the setup.
+    pub fn finding(&self) -> Finding {
+        let source = u32::try_from(self.span)
+            .ok()
+            .zip(u32::try_from(self.item).ok())
+            .map(|(span, index)| chipwise_finding::Span { span, index });
+        Finding {
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: self.at.to_array(),
+            }),
+            source,
+            move_fraction: MoveFraction::new(self.fraction),
+            detail: Some(self.text.clone()),
+            ..self.cause.clone()
+        }
+    }
+}
+
+/// A kept contact's cause where no refusal carries it.
+fn cause(name: &str, class: Class) -> Finding {
+    Finding::new(Code::scoped("plan", name), class, Severity::Error)
+}
+
+/// The cutter removes material inside the part, `depth` mm deep.
+pub(super) fn part_gouge(depth: f64) -> Finding {
+    Finding {
+        tool_part: Some(ToolPart::Cutter),
+        body: Some(Body::Part),
+        observed: Some(depth),
+        ..cause("part_gouge", Class::Gouge)
+    }
+}
+
+/// The cutter could not be certified clear of the part.
+pub(super) fn part_gouge_unverified() -> Finding {
+    Finding {
+        tool_part: Some(ToolPart::Cutter),
+        body: Some(Body::Part),
+        ..cause("part_gouge_unverified", Class::Inconclusive)
+    }
 }
 
 /// An assembled path for inspection. Any collision blocks posting.
@@ -567,13 +702,11 @@ impl Walk<'_> {
                             &curve,
                             checker,
                             sweep,
-                            "fixed scene assembly contact",
+                            Certificate::Scene,
                             status_only,
                             cancellation,
                         )
-                        .and_then(|()| {
-                            certify_gouge(leg, &curve, checker, sweep, "part gouge", cancellation)
-                        });
+                        .and_then(|()| certify_gouge(leg, &curve, checker, sweep, cancellation));
                         if certified && swept.is_err() {
                             // Diagnostic only: the certificate disagrees.
                             eprintln!(
@@ -599,6 +732,9 @@ impl Walk<'_> {
                             && curve.pose(fraction).tip.distance(hit.location) <= 1e-8
                         {
                             witness.finding = Some((fraction, hit.to_string()));
+                            witness.cause = Some(
+                                PlanError::machine(scope.op, Stage::Linking, hit.clone()).finding(),
+                            );
                         }
                         findings.check(Err(witness))?;
                     }
@@ -680,15 +816,20 @@ impl Walk<'_> {
                     let start = run.collisions.len();
                     for mut witness in findings.contacts {
                         let (fraction, text) = witness.finding.take().expect("located finding");
-                        run.collisions.push(PathCollision {
-                            span: index,
-                            item: 0,
+                        let cause = witness.cause.take();
+                        let error = witness.error(leg, scope.op, index);
+                        // The refusal names an assembly contact it carries.
+                        // A check that knows more says so itself.
+                        run.collisions.push(PathCollision::new(
+                            index,
+                            0,
                             fraction,
-                            at: curve(leg).pose(fraction).tip,
+                            curve(leg).pose(fraction).tip,
                             text,
-                        });
+                            cause.unwrap_or_else(|| error.finding()),
+                        ));
                         if run.first_refusal.is_none() {
-                            run.first_refusal = Some(Box::new(witness.error(leg, scope.op, index)));
+                            run.first_refusal = Some(Box::new(error));
                         }
                     }
                     run.collisions[start..].sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
@@ -775,7 +916,7 @@ impl Walk<'_> {
                     curve,
                     &checker,
                     self.sweep,
-                    "stock assembly contact",
+                    Certificate::Stock,
                     false,
                     scope.cancellation,
                 ))?;
@@ -821,6 +962,10 @@ impl Walk<'_> {
                                 fraction,
                                 "Cutter collides with remaining stock during travel.".into(),
                             )),
+                            cause: Some(Finding {
+                                observed: Some(depth_mm),
+                                ..PathCollision::stock_contact(Component::Cutter)
+                            }),
                             at,
                             detail: "dexel stock cutter contact (depth is a certified lower bound)"
                                 .into(),
@@ -868,13 +1013,14 @@ impl Walk<'_> {
             let mut replay_collision = false;
             for hit in &actual.collisions {
                 replay_collision = true;
-                if cutter_met && hit.component == chipwise_stockview::Component::Cutter {
+                if cutter_met && hit.component == Component::Cutter {
                     continue;
                 }
                 let at = Point3::from_array(hit.location);
                 let [start, end] = actual.time_s;
                 let fraction = if end > start {
-                    ((hit.t - start) / (end - start)).clamp(0.0, 1.0)
+                    let time = ((hit.t - start) / (end - start)).clamp(0.0, 1.0);
+                    replayed_station(leg, actual.move_count, time)
                 } else {
                     leg.nearest_fraction(at)
                 };
@@ -883,6 +1029,10 @@ impl Walk<'_> {
                     fraction,
                     format!("{:?} collides with remaining stock.", hit.component),
                 ));
+                witness.cause = Some(Finding {
+                    volume_mm3: Some(hit.volume_mm3),
+                    ..PathCollision::stock_contact(hit.component)
+                });
                 findings.check(Err(witness))?;
             }
             // The simulator's travel replay includes zero-tolerance cutter
@@ -960,8 +1110,64 @@ impl LegFindings {
     }
 }
 
+/// What a sweep certifies a leg against.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Certificate {
+    /// The assembly against the fixed scene.
+    Scene,
+    /// The cutter against the part.
+    Gouge,
+    /// The assembly against the replayed stock.
+    Stock,
+}
+
+impl Certificate {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Scene => "fixed scene assembly contact",
+            Self::Gouge => "part gouge",
+            Self::Stock => "stock assembly contact",
+        }
+    }
+
+    /// The cause of a sweep this certificate could not settle, where the
+    /// refusal for it does not say what was being cleared of what.
+    fn unverified(self) -> Option<Finding> {
+        match self {
+            Self::Scene => None,
+            Self::Gouge => Some(part_gouge_unverified()),
+            Self::Stock => Some(Finding {
+                body: Some(Body::Stock),
+                ..cause("stock_clearance", Class::Inconclusive)
+            }),
+        }
+    }
+}
+
+/// The leg's own station where its replay had the tool at `time`, a fraction
+/// of the replay. The replay runs the leg as `chords` equal chords at one
+/// feed, so the time names a chord and a place on it. Use the angular position on
+/// that lap of a circular move, even when several laps coincide.
+fn replayed_station(leg: &PreparedLeg, chords: usize, time: f64) -> f64 {
+    let chords = chords.max(1) as f64;
+    let curve = leg.curve();
+    let length = curve.length();
+    let end = |index: f64| {
+        if index >= chords {
+            curve.end()
+        } else {
+            curve.point_at(length * index / chords)
+        }
+    };
+    let index = (time * chords).floor().min(chords - 1.0);
+    let tip = end(index).lerp(end(index + 1.0), time * chords - index);
+    PathCollision::replay_fraction(&curve, tip, time)
+}
+
 struct Witness {
     finding: Option<(f64, String)>,
+    /// What met what, where the check knows more than its refusal says.
+    cause: Option<Finding>,
     at: Point3,
     detail: String,
     depth: Option<f64>,
@@ -972,6 +1178,7 @@ impl Witness {
     fn unknown(at: Point3, detail: impl ToString) -> Self {
         Self {
             finding: None,
+            cause: None,
             at,
             detail: detail.to_string(),
             depth: None,
@@ -997,24 +1204,29 @@ impl Witness {
 
     fn report<T>(
         curve: &dyn PoseCurve,
-        label: &str,
+        certificate: Certificate,
         status: SweepStatus<T>,
         contact: impl FnOnce(T) -> (f64, Option<Contact>),
     ) -> Result<(), Self> {
+        let label = certificate.label();
         match status {
             SweepStatus::Clear => Ok(()),
             SweepStatus::Violation { s, report } => {
                 let (depth, contact) = contact(report);
-                let text = match &contact {
-                    Some(hit) => super::preview::assembly_collision_text(hit),
-                    None if label == "part gouge" => "Cutter gouges the part.".into(),
-                    None => "Tool assembly has insufficient clearance.".into(),
+                let depth = depth.max(0.0);
+                let (text, cause) = match (&contact, certificate) {
+                    (Some(hit), _) => (super::preview::assembly_collision_text(hit), None),
+                    (None, Certificate::Gouge) => {
+                        ("Cutter gouges the part.".into(), Some(part_gouge(depth)))
+                    }
+                    (None, _) => ("Tool assembly has insufficient clearance.".into(), None),
                 };
                 Err(Self {
                     finding: Some((s, text)),
+                    cause,
                     at: curve.pose(s).tip,
                     detail: label.into(),
-                    depth: Some(depth.max(0.0)),
+                    depth: Some(depth),
                     contact,
                 })
             }
@@ -1022,6 +1234,7 @@ impl Witness {
                 let s = s_range[0].midpoint(s_range[1]);
                 Err(Self {
                     finding: Some((s, format!("Could not verify {label} here."))),
+                    cause: certificate.unverified(),
                     ..Self::unknown(
                         curve.pose(s).tip,
                         format!("{label} unresolved on {s_range:?}"),
@@ -1071,7 +1284,7 @@ fn certify_clearance(
     curve: &dyn PoseCurve,
     checker: &ClearanceChecker<'_>,
     sweep: SweepOptions,
-    label: &str,
+    certificate: Certificate,
     status_only: bool,
     cancellation: &CancellationToken,
 ) -> Result<(), Witness> {
@@ -1085,7 +1298,7 @@ fn certify_clearance(
         checker.swept_clearance(&swept, sweep)
     }
     .map_err(|e| Witness::unknown(leg.from, e))?;
-    Witness::report(curve, label, result.status, |report| {
+    Witness::report(curve, certificate, result.status, |report| {
         (-report.min_margin, report.worst)
     })
 }
@@ -1095,7 +1308,6 @@ fn certify_gouge(
     curve: &dyn PoseCurve,
     checker: &ClearanceChecker<'_>,
     sweep: SweepOptions,
-    label: &str,
     cancellation: &CancellationToken,
 ) -> Result<(), Witness> {
     let swept = Cancellable {
@@ -1105,12 +1317,130 @@ fn certify_gouge(
     let result = checker
         .swept_gouge(&swept, sweep)
         .map_err(|e| Witness::unknown(leg.from, e))?;
-    Witness::report(curve, label, result.status, |report| (report.depth, None))
+    Witness::report(curve, Certificate::Gouge, result.status, |report| {
+        (report.depth, None)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kept contact is identified by its station and by what met what.
+    /// Two passes through one point are two contacts, and other words for
+    /// one of them are the same contact.
+    #[test]
+    fn kept_contacts_at_one_point_differ_by_station_and_not_by_wording() {
+        let at = Point3::new(1.0, 2.0, -3.0);
+        let holder = || PathCollision::stock_contact(Component::Holder);
+        let hit = |span, item, fraction, text: &str| {
+            PathCollision::new(span, item, fraction, at, text, holder())
+        };
+        let finding = hit(2, 0, 0.25, "Holder collides with remaining stock.").finding();
+        let witness = At {
+            frame: Frame::Part,
+            xyz: at.to_array(),
+        };
+        assert_eq!(finding.at, Some(witness));
+        let station = chipwise_finding::Span { span: 2, index: 0 };
+        assert_eq!(finding.source, Some(station));
+        assert_eq!(finding.move_fraction.map(MoveFraction::get), Some(0.25));
+        assert_eq!(finding.tool_part, Some(ToolPart::Holder));
+        assert_eq!(finding.body, Some(Body::Stock));
+        assert!(finding.blocks_post() && finding.dangerous());
+        assert_eq!(finding.id(), hit(2, 0, 0.25, "Reworded.").finding().id());
+
+        let mut ids = std::collections::BTreeSet::from([finding.id()]);
+        let cutter = PathCollision::stock_contact(Component::Cutter);
+        for other in [
+            hit(3, 0, 0.25, ""),
+            hit(2, 1, 0.25, ""),
+            hit(2, 0, 0.75, ""),
+            PathCollision::new(2, 0, 0.25, at, "", cutter),
+            PathCollision::new(2, 0, 0.25, at, "", part_gouge(0.1)),
+            PathCollision::new(2, 0, 0.25, at, "", part_gouge_unverified()),
+        ] {
+            assert!(ids.insert(other.finding().id()), "{other:?}");
+        }
+
+        // A cause that arrives with a place of its own keeps none of it.
+        let placed = Finding {
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [9.0; 3],
+            }),
+            source: Some(chipwise_finding::Span { span: 9, index: 9 }),
+            move_fraction: Some(MoveFraction::END),
+            detail: Some("elsewhere".into()),
+            ..holder()
+        };
+        let kept = PathCollision::new(2, 0, 0.25, at, "", placed);
+        assert_eq!(kept.finding().id(), finding.id());
+        assert_eq!(kept.finding().at, Some(witness));
+    }
+
+    /// The replay of a leg reports when it met stock. The station kept is
+    /// where on the leg the tool then was: the same fraction on a line, and
+    /// on an arc the point of the arc nearest the chord the replay ran.
+    #[test]
+    fn a_replay_time_becomes_the_station_nearest_the_replayed_tip() {
+        use crate::link::{PreparedSource, PreparedTurn};
+        use chipwise_toolpath::{Feed, MoveKind};
+
+        let leg = |to, turn| PreparedLeg {
+            from: Point3::new(10.0, 0.0, 0.0),
+            to,
+            turn,
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(100.0),
+            intent: PreparedIntent::Remove,
+            source: PreparedSource {
+                level: 0,
+                pass: 0,
+                chord: 0,
+            },
+        };
+        let line = leg(Point3::new(-10.0, 0.0, 0.0), None);
+        for time in [0.0, 0.3, 1.0] {
+            assert!((replayed_station(&line, 1, time) - time).abs() < 1e-12);
+        }
+
+        // A half circle of radius 10 replayed as two chords. A quarter of
+        // the way along the first chord the tool is at (7.5, 2.5), which is
+        // nearest the arc at atan(1/3), not at an eighth of the sweep.
+        let turn = PreparedTurn {
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        };
+        let half = leg(Point3::new(-10.0, 0.0, 0.0), Some(turn));
+        let station = replayed_station(&half, 2, 0.125);
+        let expected = chipwise_trig::atan(1.0 / 3.0) / std::f64::consts::PI;
+        assert!((station - expected).abs() < 1e-9, "{station}");
+        assert!((station - 0.125).abs() > 1e-3);
+        for (time, end) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
+            assert!((replayed_station(&half, 2, time) - end).abs() < 1e-9);
+        }
+
+        // A full circle ends where it starts: the last chord's end is the
+        // end of the leg, not its start.
+        let circle = leg(Point3::new(10.0, 0.0, 0.0), Some(turn));
+        assert!(replayed_station(&circle, 4, 0.0) < 1e-9);
+        assert!((replayed_station(&circle, 4, 1.0) - 1.0).abs() < 1e-9);
+
+        // The same chord on either of two laps has the same radial angle,
+        // but its canonical station belongs to the lap actually replayed.
+        let twice = leg(circle.to, Some(PreparedTurn { turns: 1, ..turn }));
+        for lap in [0.0, 1.0] {
+            let time = (lap + 0.0625) * 0.5;
+            let expected = (lap + chipwise_trig::atan(1.0 / 3.0) / std::f64::consts::TAU) * 0.5;
+            let station = replayed_station(&twice, 8, time);
+            assert!(
+                (station - expected).abs() < 1e-9,
+                "{lap}: {station} != {expected}"
+            );
+        }
+    }
 
     #[test]
     fn tilted_level_uses_one_certificate_across_projection_roundoff() {
