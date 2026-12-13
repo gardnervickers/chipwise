@@ -2629,10 +2629,12 @@ fn canceled_stamped_attempt_never_runs_the_plain_retry() {
     assert_eq!(calls.load(Relaxed), 1);
     cache.set_cancellation(Default::default());
     let retry = test.plan_final(&mut cache, &test.job);
+    // Without trace reuse the planner reads plain settings immediately.
+    let expected = if cache.operations.is_enabled() { 3 } else { 2 };
     assert_eq!(
         calls.load(Relaxed),
-        3,
-        "an active request must retry the leaked stamp"
+        expected,
+        "an active request must retry exactly when it leaked a stamp"
     );
     assert_eq!(
         bytes(&retry),
@@ -2646,17 +2648,32 @@ fn fresh_comparisons_belong_to_one_planner_even_on_the_same_thread() {
     let ids = test.ids.each_ref().map(String::as_str);
     let mut checked = Planner::default();
     let mut ordinary = Planner::default();
-    for planner in [&mut checked, &mut ordinary] {
-        test.plan(planner, &test.job);
-        test.assert_calls(&ids);
-    }
+    let mut edited = test.job.clone();
+    operation(&mut edited, ids[0])
+        .overrides
+        .insert("test_feed".into(), json!(155.0));
+    let original = bytes(&test.plan(&mut checked, &test.job));
+    test.assert_calls(&ids);
+    let changed = bytes(&test.plan(&mut ordinary, &edited));
+    test.assert_calls(&ids);
+    assert!(original != changed);
+
+    // A disabled store must always plan. With reuse enabled, only the
+    // owner requesting a fresh comparison should run on a hit.
+    let on_hit = |planner: &Planner| -> &[&str] {
+        if planner.operations.is_enabled() {
+            &[]
+        } else {
+            &ids
+        }
+    };
     checked.verify_read_reuse_for_test(true);
-    test.plan(&mut ordinary, &test.job);
-    test.assert_calls(&[]);
+    assert!(bytes(&test.plan(&mut ordinary, &edited)) == changed);
+    test.assert_calls(on_hit(&ordinary));
     ordinary.verify_read_reuse_for_test(false);
-    test.plan(&mut checked, &test.job);
+    assert!(bytes(&test.plan(&mut checked, &test.job)) == original);
     test.assert_calls(&ids);
     checked.verify_read_reuse_for_test(false);
-    test.plan(&mut checked, &test.job);
-    test.assert_calls(&[]);
+    assert!(bytes(&test.plan(&mut checked, &test.job)) == original);
+    test.assert_calls(on_hit(&checked));
 }
