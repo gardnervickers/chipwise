@@ -60,5 +60,6 @@ pub fn builtin(kind: OpKind) -> &'static dyn Strategy {
         .expect("every operation kind has a built-in strategy")
 }
 
+pub mod boundary;
 pub mod curvature;
 pub mod evidence;

@@ -23,6 +23,7 @@
 pub mod brep;
 pub mod config;
 pub mod error;
+pub mod finishing;
 pub mod job;
 pub mod machines;
 pub mod output;
