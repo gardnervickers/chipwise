@@ -234,7 +234,7 @@ impl Sweep {
 impl JobStock {
     #[cfg(test)]
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
-        Self::shaped(bounds, tolerance, None, Arc::new(Dexels))
+        Self::shaped(bounds, tolerance, None, Arc::new(Dexels::default()))
     }
 
     /// A blank keyed by its shape as well as its bounds: a box and a bar
@@ -762,7 +762,10 @@ fn requested_pitch(bounds: Aabb3, tolerance: f64) -> f64 {
 /// The built-in stock model: dexels at the pitch the tolerance asks for, or
 /// the finest that fits when the blank is too large for that. A job plans
 /// on it unless its planner was given another builder.
-pub(crate) struct Dexels;
+#[derive(Default)]
+pub(crate) struct Dexels {
+    pub(crate) sections: Option<Arc<chipwise_stockview::SectionStore>>,
+}
 
 impl StockBuilder for Dexels {
     fn identity(&self) -> [u8; 32] {
@@ -771,7 +774,7 @@ impl StockBuilder for Dexels {
     }
 
     fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
-        discretize(blank, tolerance)
+        discretize_source(blank, tolerance, None, self.sections.as_ref())
     }
     fn build_mesh(
         &self,
@@ -786,18 +789,16 @@ impl StockBuilder for Dexels {
             }),
             tolerance,
             Some(mesh),
+            self.sections.as_ref(),
         )
     }
-}
-
-fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
-    discretize_source(blank, tolerance, None)
 }
 
 fn discretize_source(
     blank: StockBlank,
     tolerance: f64,
     mesh: Option<&chipwise_stockview::BlankMesh>,
+    sections: Option<&Arc<chipwise_stockview::SectionStore>>,
 ) -> Result<Built, Finding> {
     let refused = |error: chipwise_stockview::StockError| {
         let mut finding = error.finding();
@@ -819,7 +820,10 @@ fn discretize_source(
         spacing: Some(pitch),
         finish_tolerance: tolerance,
     };
-    let stock = DexelStock::from_blank(blank, mesh, settings).map_err(refused)?;
+    let mut stock = DexelStock::from_blank(blank, mesh, settings).map_err(refused)?;
+    if let Some(store) = sections {
+        stock = stock.with_section_store(store);
+    }
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
     let coarse = (pitch > requested * (1.0 + 1e-9)).then(|| coarse_resolution(pitch, requested));
     Ok(Built {
@@ -875,13 +879,13 @@ mod blank_key_tests {
             bounds,
             0.01,
             None::<([f64; 3], [f64; 3], f64)>,
-            Arc::new(Dexels),
+            Arc::new(Dexels::default()),
         );
         let bar = JobStock::shaped(
             bounds,
             0.01,
             Some(([0.0, 0.0, -1.0], [0.0, 0.0, 21.0], 30.0)),
-            Arc::new(Dexels),
+            Arc::new(Dexels::default()),
         );
         let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
         assert_ne!(paths(&boxed), paths(&bar));
@@ -898,7 +902,7 @@ mod blank_key_tests {
                 [7; 32]
             }
             fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
-                Dexels.build(blank, tolerance)
+                Dexels::default().build(blank, tolerance)
             }
         }
         let bounds = Bounds {
@@ -975,11 +979,11 @@ mod size_tests {
         struct Counted(std::sync::atomic::AtomicUsize);
         impl StockBuilder for Counted {
             fn identity(&self) -> [u8; 32] {
-                Dexels.identity()
+                Dexels::default().identity()
             }
             fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, Finding> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Dexels.build(blank, tolerance)
+                Dexels::default().build(blank, tolerance)
             }
         }
         let (bounds, blank) = long_blank(400.0);

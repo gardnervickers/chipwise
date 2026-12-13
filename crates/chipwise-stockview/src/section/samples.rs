@@ -1,0 +1,215 @@
+//! Above-plane loops depend only on material. Near-plane candidates still
+//! require the current floor and hull proofs and live edge refinement.
+//! Store flat data only. A finished region can grow lazy spatial indices.
+use super::{Grid2, PlaneFrame, Point2};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Key {
+    pub material: [u8; 32],
+    pub frame: PlaneFrame,
+    pub grid: Grid2,
+    // Above has no band. Near stores both material tests before history.
+    pub band: Option<f64>,
+}
+
+impl Key {
+    fn len(&self) -> usize {
+        let [width, height] = self.grid.dimensions();
+        (width + 2) * (height + 2)
+    }
+}
+
+struct Entry {
+    key: Key,
+    value: Arc<Payload>,
+}
+
+enum Payload {
+    Above(Box<[Box<[Point2]>]>),
+    Near(Box<[u64]>),
+}
+
+// Readers may continue using evicted data as query scratch. Only clone
+// the Arc under the lock, so copying a large boundary cannot stall peers.
+const PAYLOAD_BYTES: usize = size_of::<Payload>() + 2 * size_of::<usize>();
+
+impl Payload {
+    fn bytes(&self) -> usize {
+        PAYLOAD_BYTES
+            + match self {
+                Self::Above(loops) => {
+                    size_of_val(&**loops)
+                        + loops
+                            .iter()
+                            .map(|points| size_of_val(&**points))
+                            .sum::<usize>()
+                }
+                Self::Near(bits) => size_of_val(&**bits),
+            }
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    lru: VecDeque<Entry>,
+    payload: usize,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+/// One native planner's material sample cache, shared by its trial views.
+pub struct SectionStore {
+    entries: Mutex<Entries>,
+    index_bytes: usize,
+    budget: usize,
+}
+
+/// Retention excludes scratch space owned by an executing query.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionStats {
+    pub bytes: usize,
+    pub entries: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+impl SectionStore {
+    /// Reserve bounded index space up front. Never grow it during insertion.
+    pub fn new(budget: usize) -> Option<Arc<Self>> {
+        // Keep most of the budget for samples. Bound linear search even
+        // when an engine is given a very large stock budget.
+        let slots = (budget / 8 / size_of::<Entry>()).min(512);
+        if slots == 0 {
+            return None;
+        }
+        let lru = VecDeque::with_capacity(slots);
+        // Include the owner, Arc counts and unused index slots.
+        let index_bytes =
+            lru.capacity() * size_of::<Entry>() + size_of::<Self>() + 2 * size_of::<usize>();
+        if index_bytes >= budget {
+            return None;
+        }
+        Some(Arc::new(Self {
+            entries: Mutex::new(Entries {
+                lru,
+                ..Entries::default()
+            }),
+            index_bytes,
+            budget,
+        }))
+    }
+
+    pub fn stats(&self) -> SectionStats {
+        let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        SectionStats {
+            bytes: self.index_bytes + entries.payload,
+            entries: entries.lru.len(),
+            hits: entries.hits,
+            misses: entries.misses,
+            evictions: entries.evictions,
+        }
+    }
+
+    pub(crate) fn fits(&self, len: usize) -> bool {
+        PAYLOAD_BYTES + len.div_ceil(64) * size_of::<u64>() <= self.budget - self.index_bytes
+    }
+
+    fn lookup(&self, key: &Key) -> Option<Arc<Payload>> {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(i) = entries.lru.iter().position(|e| e.key == *key) else {
+            entries.misses += 1;
+            return None;
+        };
+        entries.hits += 1;
+        let entry = entries.lru.remove(i).unwrap();
+        let value = entry.value.clone();
+        entries.lru.push_back(entry);
+        Some(value)
+    }
+
+    pub(super) fn above(&self, key: &Key) -> Option<Vec<Vec<Point2>>> {
+        let payload = self.lookup(key)?;
+        let Payload::Above(loops) = payload.as_ref() else {
+            return None;
+        };
+        Some(loops.iter().map(|points| points.to_vec()).collect())
+    }
+
+    pub(super) fn insert_above(&self, key: Key, loops: &[Vec<Point2>]) {
+        debug_assert!(key.band.is_none());
+        let charge = PAYLOAD_BYTES
+            + loops.len() * size_of::<Box<[Point2]>>()
+            + loops
+                .iter()
+                .map(|points| size_of_val(&points[..]))
+                .sum::<usize>();
+        if charge <= self.budget - self.index_bytes {
+            let owned = loops
+                .iter()
+                .map(|points| points.as_slice().into())
+                .collect();
+            self.publish(key, Payload::Above(owned));
+        }
+    }
+
+    pub(super) fn get(&self, key: &Key) -> Option<Vec<bool>> {
+        let payload = self.lookup(key)?;
+        let Payload::Near(bits) = payload.as_ref() else {
+            return None;
+        };
+        let len = key.len();
+        let mut values = vec![false; len];
+        for (chunk, word) in values.chunks_mut(64).zip(bits.iter()) {
+            if *word != 0 {
+                for (bit, value) in chunk.iter_mut().enumerate() {
+                    *value = word & (1 << bit) != 0;
+                }
+            }
+        }
+        Some(values)
+    }
+
+    pub(super) fn insert(&self, key: Key, values: &[bool]) {
+        debug_assert!(key.band.is_some());
+        if values.len() != key.len() || !self.fits(values.len()) {
+            return;
+        }
+        let mut bits = vec![0u64; values.len().div_ceil(64)].into_boxed_slice();
+        for (i, &value) in values.iter().enumerate() {
+            bits[i / 64] |= u64::from(value) << (i % 64);
+        }
+        self.publish(key, Payload::Near(bits));
+    }
+
+    fn publish(&self, key: Key, value: Payload) {
+        let charge = value.bytes();
+        if charge > self.budget - self.index_bytes {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if entries.lru.iter().any(|e| e.key == key) {
+            return;
+        }
+        while entries.lru.len() == entries.lru.capacity()
+            || entries.payload > self.budget - self.index_bytes - charge
+        {
+            let removed = entries.lru.pop_front().expect("one sample fits");
+            entries.payload -= removed.value.bytes();
+            entries.evictions += 1;
+        }
+        entries.payload += charge;
+        entries.lru.push_back(Entry {
+            key,
+            value: Arc::new(value),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

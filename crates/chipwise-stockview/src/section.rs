@@ -1,5 +1,7 @@
 //! Planar and periodically connected material charts.
+pub(crate) mod samples;
 pub(crate) mod tiles;
+use samples::Key as SampleKey;
 
 use crate::{
     Bitmap, Grid2, MAX_CELLS, PlaneFrame, Result, StockBlank, StockError, StockModel, StockView,
@@ -310,11 +312,37 @@ pub(crate) fn above(
                 region: Region2::default(),
             });
         }
-        lattice.sample_plane(model, frame, tiles::Query::Above, || failed.get().is_none());
-        let contours = lattice
-            .loops()
+        let source = model.cache().and_then(|cache| cache.section_source(0));
+        let memo = source.as_ref().map(|(store, material)| {
+            (
+                store,
+                SampleKey {
+                    material: *material,
+                    frame: *frame,
+                    grid: lattice.grid,
+                    band: None,
+                },
+            )
+        });
+        // Save the sampled boundaries, before pitch-dependent cleanup.
+        // Never share Region2's mutable lazy caches across snapshots.
+        let loops = if let Some(points) = memo.and_then(|(store, key)| store.above(&key)) {
+            points
+        } else {
+            lattice.sample_plane(model, frame, tiles::Query::Above, || failed.get().is_none());
+            let points: Vec<_> = lattice
+                .loops()
+                .into_iter()
+                .map(|(_, boundary)| boundary.points)
+                .collect();
+            if let Some((store, key)) = memo.filter(|_| failed.get().is_none()) {
+                store.insert_above(key, &points);
+            }
+            points
+        };
+        let contours = loops
             .into_iter()
-            .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
+            .filter_map(|points| contour(points, tolerance).transpose())
             .collect::<Result<Vec<_>>>()?;
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -364,8 +392,8 @@ pub(crate) fn near(
             clip,
         );
         // Only stock reaching into the band can have its top there.
-        let Some(domain) = domain
-            .filter(|_| !model.is_empty() && extent.max.z >= -band && extent.min.z <= band)
+        let Some(domain) =
+            domain.filter(|_| !model.is_empty() && extent.max.z >= -band && extent.min.z <= band)
         else {
             return Ok(PlaneSection {
                 region: Region2::default(),
@@ -404,14 +432,58 @@ pub(crate) fn near(
             });
             high > low && model.hull_cleared(&corners)
         };
-        let lattice = Lattice::sample(domain, pitch, false, |p| {
+        let in_band = |p| {
             let on = lift(frame, p);
-            above(on - up.get() * band)
-                && !above(on + up.get() * band)
-                && !(proof > 0.0
-                    && model.floor_cleared(on + up.get() * FLOOR_PROOF_OFFSET_MM, up, proof))
+            above(on - up.get() * band) && !above(on + up.get() * band)
+        };
+        let keep = |p| {
+            !(proof > 0.0
+                && model.floor_cleared(
+                    lift(frame, p) + up.get() * FLOOR_PROOF_OFFSET_MM,
+                    up,
+                    proof,
+                ))
                 && !swept(p)
-        })?;
+        };
+        let mut lattice = Lattice::layout(domain, pitch, false, |p| in_band(p) && keep(p))?;
+        // The candidate centres depend only on material. The current history
+        // may remove some of them. Edge refinement always asks both live.
+        if let Some((store, material)) = model
+            .cache()
+            .and_then(|cache| cache.section_source(lattice.nx * lattice.ny))
+        {
+            let key = SampleKey {
+                material,
+                frame: *frame,
+                grid: lattice.grid,
+                band: Some(band),
+            };
+            let mut candidates = if let Some(values) = store.get(&key) {
+                values
+            } else {
+                let samples = Lattice::layout(domain, pitch, false, in_band)?.sample_material();
+                if failed.get().is_none() {
+                    store.insert(key, &samples);
+                }
+                samples
+            };
+            if !candidates.contains(&true) && failed.get().is_none() {
+                return Ok(PlaneSection {
+                    region: Region2::default(),
+                });
+            }
+            candidates
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(i, inside)| {
+                    if *inside {
+                        *inside = keep(lattice.point(i % lattice.nx, i / lattice.nx));
+                    }
+                });
+            lattice.material = candidates;
+        } else {
+            lattice.material = lattice.sample_material();
+        }
         let tolerance = pitch * 1e-7;
         let contours = lattice
             .loops()

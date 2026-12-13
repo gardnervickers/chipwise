@@ -744,6 +744,28 @@ impl Planner {
         self
     }
 
+    /// Reserve part of the tile budget for native material sections.
+    /// The snapshot budget is unchanged. Return the store for diagnostics.
+    pub fn with_native_sections(
+        bytes: u64,
+        reserve: usize,
+    ) -> (Self, Option<Arc<chipwise_stockview::SectionStore>>) {
+        if reserve == 0 || !traces::reuse_enabled() {
+            return (Self::with_stock_cache_bytes(bytes), None);
+        }
+        let reserve = bytes.min(reserve as u64);
+        let Some(store) = chipwise_stockview::SectionStore::new(reserve as usize) else {
+            return (Self::with_stock_cache_bytes(bytes), None);
+        };
+        let operations =
+            engine::operation_cache::OperationCache::with_limits(bytes, bytes - reserve);
+        let planner =
+            Self::with_operations(operations).with_stock_builder(Arc::new(engine::stock::Dexels {
+                sections: Some(store.clone()),
+            }));
+        (planner, Some(store))
+    }
+
     /// Selects the contact backend for operations planned by this instance.
     pub fn with_contact_backend(mut self, backend: chipwise_contact::ContactBackend) -> Self {
         self.contact_backend = backend;
@@ -1325,7 +1347,7 @@ fn plan_job(
     let stock_builder = cache
         .stock_builder
         .clone()
-        .unwrap_or_else(|| Arc::new(engine::stock::Dexels));
+        .unwrap_or_else(|| Arc::new(engine::stock::Dexels::default()));
     let cache_scope = part_key.and_then(|part_key| {
         engine::operation_cache::scope(
             part_key,

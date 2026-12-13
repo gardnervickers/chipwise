@@ -22,6 +22,10 @@ pub struct EngineOptions {
     /// Byte limit for the snapshot cache and separately for its tile cache.
     /// Defaults to 512 MiB each. Zero disables both.
     pub stock_cache_bytes: Option<u64>,
+    /// Reserve this many bytes of the tile cache for native material sections.
+    /// Zero by default. At or above the tile limit this replaces all cut
+    /// tiles. Ignored with a custom stock builder. Snapshots keep their limit.
+    pub section_cache_bytes: usize,
     /// A frozen set of operation planners. Start with [crate::strategy::defaults]
     /// and replace the kinds the host supplies. None uses the workbench set.
     pub strategies: Option<Arc<Registry>>,
@@ -33,6 +37,7 @@ pub struct Engine {
     // The planner's caches are warm across edits of one document. Plans
     // through one engine run one at a time.
     planner: Mutex<Planner>,
+    sections: Option<Arc<chipwise_stockview::SectionStore>>,
     machines: crate::machines::Catalog,
     strategies: Arc<Registry>,
     pub(crate) replay: crate::replay::ReplayMemo,
@@ -97,12 +102,17 @@ impl Drop for Request<'_> {
 
 impl Engine {
     pub fn new(options: EngineOptions) -> Self {
-        let mut planner =
-            Planner::with_stock_cache_bytes(options.stock_cache_bytes.unwrap_or(512 * 1024 * 1024));
-        if let Some(stock) = options.stock {
-            planner = planner.with_stock_builder(stock);
-        }
+        let limit = options.stock_cache_bytes.unwrap_or(512 * 1024 * 1024);
+        let (planner, sections) = if let Some(stock) = options.stock {
+            (
+                Planner::with_stock_cache_bytes(limit).with_stock_builder(stock),
+                None,
+            )
+        } else {
+            Planner::with_native_sections(limit, options.section_cache_bytes)
+        };
         Self {
+            sections,
             planner: Mutex::new(planner),
             machines: options.machines,
             strategies: options
@@ -110,6 +120,11 @@ impl Engine {
                 .unwrap_or_else(|| Arc::clone(shared_defaults())),
             replay: Default::default(),
         }
+    }
+
+    /// Native material section retention and lifetime counters, if enabled.
+    pub fn section_cache_stats(&self) -> Option<chipwise_stockview::SectionStats> {
+        self.sections.as_ref().map(|store| store.stats())
     }
 
     /// Generate the toolpaths of every enabled operation, each checked

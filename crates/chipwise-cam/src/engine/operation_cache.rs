@@ -158,11 +158,15 @@ impl Default for OperationCache {
 
 impl OperationCache {
     pub(crate) fn new(max_bytes: u64) -> Self {
+        Self::with_limits(max_bytes, max_bytes)
+    }
+
+    pub(crate) fn with_limits(max_bytes: u64, tile_bytes: u64) -> Self {
         Self {
             paths: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             reads: TraceStore::new(usize::MAX, MAX_PATH_BYTES),
             path_store: None,
-            commits: CommitCache::new(max_bytes),
+            commits: CommitCache::new(max_bytes, tile_bytes),
             shapes: Shapes::default(),
             last_planned: HashMap::new(),
             costly_checks: HashSet::new(),
@@ -189,14 +193,14 @@ pub(crate) struct CommitCache {
 }
 
 impl CommitCache {
-    fn new(max_bytes: u64) -> Self {
+    fn new(max_bytes: u64, tile_bytes: u64) -> Self {
         // Snapshot charges depend on which other entries still share the
         // same allocations. Evict below using that shared accounting.
         let entries = TraceStore::new(usize::MAX, usize::MAX);
         Self {
-            tiles: (max_bytes != 0 && entries.is_enabled())
+            tiles: (tile_bytes != 0 && entries.is_enabled())
                 // The rays it keeps are mostly those of the snapshots above.
-                .then(|| Arc::new(CutTiles::new(max_bytes as usize))),
+                .then(|| Arc::new(CutTiles::new(tile_bytes as usize))),
             entries,
             allocations: HashMap::new(),
             bytes: 0,

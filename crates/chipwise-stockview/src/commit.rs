@@ -23,7 +23,7 @@ use serde::Serialize;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -124,6 +124,36 @@ struct State {
     settings: Settings,
     sim: PlanningStock,
     material_fingerprint: OnceLock<[u8; 32]>,
+}
+
+impl State {
+    fn material_key(&self) -> [u8; 32] {
+        *self
+            .material_fingerprint
+            .get_or_init(|| self.sim.material_fingerprint())
+    }
+}
+
+// A derived view cannot extend the owner's lifetime. Bind the key to
+// this actual state, including for prepared and speculative commits.
+#[derive(Clone)]
+pub(crate) struct NativeSections {
+    owner: Weak<crate::SectionStore>,
+    state: Weak<State>,
+}
+
+impl StockCache {
+    pub(crate) fn section_source(
+        &self,
+        candidate_count: usize,
+    ) -> Option<(Arc<crate::SectionStore>, [u8; 32])> {
+        let source = self.sections.as_ref()?;
+        let owner = source.owner.upgrade()?;
+        if !owner.fits(candidate_count) {
+            return None;
+        }
+        Some((owner, source.state.upgrade()?.material_key()))
+    }
 }
 
 struct History {
@@ -356,10 +386,7 @@ impl DexelStock {
 
     /// Identity of the current native stock for planning queries.
     pub fn material_fingerprint(&self) -> [u8; 32] {
-        *self
-            .state
-            .material_fingerprint
-            .get_or_init(|| self.state.sim.material_fingerprint())
+        self.state.material_key()
     }
 
     /// Identity of the lateral cuts available to continuous stock checks.
@@ -403,10 +430,30 @@ impl DexelStock {
         }
     }
 
+    /// Attach an engine's material cache to a new native query view.
+    /// Dropping the owner disables sharing, even for surviving snapshots.
+    pub fn with_section_store(mut self, owner: &Arc<crate::SectionStore>) -> Self {
+        self.cache = Arc::new(StockCache {
+            sections: Some(NativeSections {
+                owner: Arc::downgrade(owner),
+                state: Arc::downgrade(&self.state),
+            }),
+            ..StockCache::dexel()
+        });
+        self
+    }
+
+    fn fresh_cache(&self) -> StockCache {
+        StockCache {
+            sections: self.cache.sections.clone(),
+            ..StockCache::dexel()
+        }
+    }
+
     /// Share the stock and history with a fresh cache for derived queries.
     pub fn fresh_query_view(&self) -> Self {
         Self {
-            cache: Arc::new(StockCache::dexel()),
+            cache: Arc::new(self.fresh_cache()),
             ..self.clone()
         }
     }
@@ -417,7 +464,7 @@ impl DexelStock {
         Arc::ptr_eq(&self.state, &other.state).then(|| Self {
             cache: Arc::new(StockCache {
                 clearance: other.cache.clearance.clone(),
-                ..StockCache::dexel()
+                ..self.fresh_cache()
             }),
             ..self.clone()
         })
@@ -902,6 +949,10 @@ impl DexelStock {
                 self.cache.clone()
             } else {
                 Arc::new(StockCache {
+                    sections: self.cache.sections.as_ref().map(|source| NativeSections {
+                        state: Arc::downgrade(&state),
+                        owner: source.owner.clone(),
+                    }),
                     plane_tiles: Some(child_tiles.unwrap_or_default()),
                     ..StockCache::default()
                 })
@@ -1084,6 +1135,12 @@ impl StockModel for DexelStock {
     }
 
     fn cache(&self) -> Option<&StockCache> {
+        debug_assert!(
+            self.cache
+                .sections
+                .as_ref()
+                .is_none_or(|source| source.state.as_ptr() == Arc::as_ptr(&self.state))
+        );
         Some(&self.cache)
     }
 
@@ -1092,7 +1149,7 @@ impl StockModel for DexelStock {
         // back-reference to the cache that owns a prepared scene.
         Some(SharedStock::new(Self {
             state: self.state.clone(),
-            cache: Arc::new(StockCache::dexel()),
+            cache: Arc::new(self.fresh_cache()),
             history: None,
             time: self.time,
             spindle: self.spindle,
