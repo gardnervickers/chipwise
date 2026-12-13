@@ -9,7 +9,7 @@ use std::{
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, SimControl, Simulation,
     frame::{Frame, setup_frame},
-    job::{Setup, Stock, StockAccuracy, Workholding},
+    job::{OperationTargets, Setup, Stock, StockAccuracy, Workholding},
 };
 use chipwise_dexel::stock::{Material, PoseMove, UNCUT, axes};
 use chipwise_geom::Point3;
@@ -476,6 +476,42 @@ fn engagement(
     )
 }
 
+// Match the independently inspected upper-rim scope used by mixed_features.rs.
+fn mold_rim(part: &Part) -> OperationTargets {
+    let model = part.inner();
+    let top = model.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| face["kind"] == "plane" && face["direction"][2] == 1.0)
+        .max_by(|a, b| {
+            a["area"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["area"].as_f64().unwrap())
+        })
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap() as usize;
+    let rim = model
+        .face_chains(top)
+        .unwrap()
+        .into_iter()
+        .skip(1)
+        .find(|chain| {
+            model
+                .resolve_chain(chain)
+                .unwrap()
+                .iter()
+                .all(|p| p[0] > 0. && p[1] < 0.)
+        })
+        .expect("drafted pocket rim");
+    OperationTargets {
+        chains: vec![rim],
+        ..Default::default()
+    }
+}
+
 fn measure(
     name: &str,
     bytes: &[u8],
@@ -502,13 +538,17 @@ fn measure(
         }
         job.stock_accuracy = StockAccuracy::Custom(pitch);
     }
-    job.add_operation(
-        "roughing",
-        &id,
-        Default::default(),
-        None,
-        Default::default(),
-    )?;
+    let part = Part::from_step(bytes)?;
+    let scoped_mold = std::env::var_os("CW_ROUGHING_MOLD_RIM").is_some();
+    if scoped_mold && !name.starts_with("mold-") {
+        return Err("The mold-rim diagnostic requires a mold case".into());
+    }
+    let targets = if scoped_mold {
+        mold_rim(&part)
+    } else {
+        OperationTargets::default()
+    };
+    job.add_operation("roughing", &id, targets, None, Default::default())?;
     let traversal = std::env::var("CW_ROUGHING_TRAVERSAL").ok();
     if let Some(mode) = &traversal {
         if !matches!(mode.as_str(), "levelFirst" | "depthFirst" | "compare") {
@@ -531,7 +571,7 @@ fn measure(
         op.overrides.insert("stepdown_mm".into(), json!(mm));
     }
 
-    let doc = Document::new(Part::from_step(bytes)?, job);
+    let doc = Document::new(part, job);
     let engine = Engine::new(EngineOptions::default());
     let slice = std::env::var("CW_ROUGHING_SLICE_MM")
         .ok()
@@ -554,6 +594,7 @@ fn measure(
             "PLAN {}",
             json!({
                 "case": name, "traversal": traversal, "depth_first_requested": opt_in,
+                "scoped_mold_rim": scoped_mold,
                 "planning_s": planning_s, "omission_records": omitted,
             })
         );
@@ -623,6 +664,30 @@ fn measure(
             }
         }
     }
+    let diagnosed_arrivals = crop.map(|crop| {
+        let replay = sim.replay();
+        let mut by_kind = BTreeMap::new();
+        for movement in &sim.motion().moves {
+            let kind = match movement.semantic {
+                Some(MoveSemantic::Cut) => "cut",
+                Some(MoveSemantic::Ramp) => "ramp",
+                Some(MoveSemantic::Lead) => "lead",
+                Some(MoveSemantic::Plunge) => "plunge",
+                _ => continue,
+            };
+            if by_kind.contains_key(kind) {
+                continue;
+            }
+            let tip = frame.model(movement.pose(replay.machine.as_ref(), 0.).tip);
+            if crop.contains(tip) {
+                by_kind.insert(
+                    kind,
+                    json!({"s": movement.t0, "line": movement.line, "tip_mm": tip}),
+                );
+            }
+        }
+        by_kind
+    });
     let mut gap_counts = BTreeMap::<String, (usize, f64, f64)>::new();
     let mut gaps = Vec::new();
     for outcome in &plan.planned().operation_outcomes {
@@ -694,6 +759,7 @@ fn measure(
         "AUDIT {}",
         json!({
             "case": name, "tool": tool, "stepdown_override_mm": override_mm,
+            "scoped_mold_rim": scoped_mold, "step_sha256": format!("{:x}", Sha256::digest(bytes)),
         "depth_first_requested": opt_in, "traversal": traversal, "cutting": cutting, "tools": tools,
         "tolerance_mm": plan.job().finish_tolerance_mm, "model_origin": frame.origin,
         "model_to_work_rows": frame.rows,
@@ -709,6 +775,7 @@ fn measure(
             "remaining_mm3": s.summary.remaining_mm3, "max_excess_mm": s.summary.leftover_max_mm,
             "removed_mm3": s.removed_volume_by_line().values().sum::<f64>(),
             "cut_levels_mm_milli_with_travel_mm": cut_levels, "first_crop_cut_z_mm": crop_first_level,
+            "first_decoded_move_start_in_crop_by_kind": diagnosed_arrivals,
             "gap_counts_area_max": gap_counts, "gap_witnesses": gaps,
             "crop": crop.map(|crop| region_metrics(sim, frame, crop, crop_capture.as_deref())).transpose()?,
             "whole_setup": global_capture.as_deref()

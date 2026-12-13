@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Mold entry and first-open times](depth-width/mold-depth-first.md) (Dec 13 2026) | Same-tool comparisons across the helix retry and traversal changes. [Interior cut trials](depth-width/mold-seed-trials.md) measure time against local stock coverage. |
 | [Adaptive traversal and feature scope](2026-12-13-traversal-and-scope.md) (Dec 13 2026) | How Fusion, PowerMill, Creo and FeatureCAM separate area selection, cutting order and cleanup. |
 | [Depth-first roughing in drafted pockets](2026-12-13-taper-depth-order.md) (Dec 13 2026) | Joint depth and width, chronological rollback, and decoded and stock results (#604). |
 | [Reusing native plane slices](2026-12-13-plane-slice-reuse.md) (Dec 13 2026) | Trial validation costs, compact vertices, eviction pressure and two-host edit measurements. |
