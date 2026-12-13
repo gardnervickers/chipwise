@@ -797,9 +797,13 @@ pub struct StockCache {
     clearance: Arc<ClearanceCache>,
 }
 
+type BoundaryMesh = OnceLock<Result<Option<Arc<TriMesh>>>>;
+
 #[derive(Default)]
 pub(crate) struct ClearanceCache {
-    pub(crate) mesh: OnceLock<Result<Option<Arc<TriMesh>>>>,
+    // Cached scenes own distance sources. A source may hold this lazy mesh,
+    // but holding the enclosing cache would keep its own scene alive.
+    pub(crate) mesh: Arc<BoundaryMesh>,
     scalar_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
     simd_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
 }
