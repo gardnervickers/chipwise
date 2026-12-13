@@ -318,13 +318,15 @@ impl StockDistance<'_> {
         };
         let built = if let Some(ready) = cell.get() {
             ready
-        } else if let Some(flag) = canceled {
+        } else if canceled.is_some() || rayon::current_thread_index().is_some() {
+            // Never wait on the ordinary initializer inside its own pool.
+            // A stolen second query may be running on the first query's stack.
             cell.interruptible(
-                || flag.load(std::sync::atomic::Ordering::Relaxed),
+                || canceled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
                 || build().continue_value(),
             )?
         } else {
-            // Serialize ordinary callers separately. A token-aware reader
+            // Serialize ordinary OS callers separately. A token-aware reader
             // can still publish without waiting on a long ordinary build.
             cell.ordinary.get_or_init(|| {
                 if cell.get().is_none() {

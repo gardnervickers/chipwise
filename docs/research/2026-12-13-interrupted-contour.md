@@ -133,3 +133,29 @@ fn contend_mesh() {
     eprintln!("WALL {:.3}", now.elapsed().as_secs_f64() * 1e3);
 }
 ```
+
+## Integration check for nested readers
+
+A separate bounded reproducer exposed a pre-existing wait cycle in the
+ordinary path. On both 1870ea4a3 and 828672c00 a one-worker Rayon pool
+entered the first surface builder and started a second query but did not
+return within four seconds. The first initializer could not finish until
+the second query returned. The second was waiting for that initializer.
+
+To reproduce outside the suite, use a deterministic StockModel whose
+mesh method calls rayon::yield_now() before returning a box. Create one
+cold source. On a one-worker pool, enter rayon::scope, spawn a query of
+that source's mesh and then query it synchronously in the scope body.
+Run the isolated test process with a timeout. Both calls omit the
+cancellation flag. The yield runs the queued query on the first call's
+stack. This reproduces reentry without requiring a particular steal
+order on a busy machine.
+
+The integration fix routes even unflagged pool workers through the
+nonblocking path. The same probe finished with both readers on the fixed
+build. Non-worker ordinary readers retain their single initializer.
+Worker reentry may duplicate work. The preceding timing and RSS pairs
+predate this correction and do not measure nested work. A separate
+native sharing test stops an actual dexel provider after a shared miss,
+both with and without concurrent publication. Retry must match an
+independent contour and use the published allocation when present.
