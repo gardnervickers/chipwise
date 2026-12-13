@@ -787,6 +787,24 @@ impl Scan<'_> {
             }
         }
         let radial_nearest = nearest_radial(points);
+        // A composite profile's root cell already uses this bound. If the
+        // whole triangle lies farther away than a retained witness, no
+        // projection can replace it, the root would prune without splitting,
+        // and its lower bound cannot affect min(lower, upper). Keep ties,
+        // penetration, and the dedicated nose and planar paths unchanged.
+        if self.fast
+            && self.solid.fast.is_none()
+            && self.nose_center.is_none()
+            && self.solid.cylinders.len() > 1
+            && self.upper().is_finite()
+        {
+            let z_low = a.z.min(b.z).min(c.z);
+            let z_high = a.z.max(b.z).max(c.z);
+            let radial_low = radial_lower(points, radial_nearest);
+            if self.band_bound(z_low, z_high, radial_low) - roundoff > self.upper().max(0.0) {
+                return;
+            }
+        }
         self.sample_group([radial_nearest, a, b, c], face);
 
         // Exact planar slice minima for capped cylinders and annular discs.
@@ -878,6 +896,27 @@ impl Scan<'_> {
         self.cell(points, face, bound, roundoff, 0, radial_nearest);
     }
 
+    fn band_bound(&self, z_low: f64, z_high: f64, radial_low: f64) -> f64 {
+        let mut outside = f64::INFINITY;
+        let mut local_radius: f64 = 0.0;
+        for band in &self.solid.cylinders {
+            let axial = (band.z_low - z_high).max(z_low - band.z_high);
+            let radial = radial_low - band.r_max;
+            if axial <= 0.0 {
+                local_radius = local_radius.max(band.r_max);
+            }
+            outside = outside.min(axis_hypot(axial.max(0.0), radial.max(0.0)));
+        }
+        // Outside every enclosing band, the nearest band gives a gap
+        // lower bound. Inside the solid, the radial exit at the same z
+        // bounds depth, even when a larger band is nearby at another z.
+        if outside > 0.0 {
+            outside
+        } else {
+            (radial_low - local_radius).min(0.0)
+        }
+    }
+
     fn cell(
         &mut self,
         points: [Point3; 3],
@@ -915,25 +954,7 @@ impl Scan<'_> {
         };
         let mut bound = plane_bound.max(cylinder_bound);
         if self.solid.cylinders.len() > 1 {
-            let mut outside = f64::INFINITY;
-            let mut local_radius: f64 = 0.0;
-            for band in &self.solid.cylinders {
-                let axial = (band.z_low - z_high).max(z_low - band.z_high);
-                let radial = radial_low - band.r_max;
-                if axial <= 0.0 {
-                    local_radius = local_radius.max(band.r_max);
-                }
-                outside = outside.min(axis_hypot(axial.max(0.0), radial.max(0.0)));
-            }
-            // Outside every enclosing band, the nearest band gives a gap
-            // lower bound. Inside the solid, the radial exit at the same z
-            // bounds depth, even when a larger band is nearby at another z.
-            let band_bound = if outside > 0.0 {
-                outside
-            } else {
-                (radial_low - local_radius).min(0.0)
-            };
-            bound = bound.max(band_bound);
+            bound = bound.max(self.band_bound(z_low, z_high, radial_low));
         }
         let coarse = bound - roundoff;
         if self.can_prune(coarse) {
@@ -1151,6 +1172,110 @@ mod tests {
             .unwrap(),
             Solid::new(&[line(p(0.25, 0.0), p(0.8, 0.0))], ComponentKind::Cutter).unwrap(),
         ]
+    }
+
+    #[test]
+    fn band_pruning_preserves_witness_bounds_and_subdivision_budget() {
+        let p = ProfilePoint::new;
+        let line = |start, end| ProfileSegment::Line {
+            start,
+            end,
+            role: SegmentRole::Cutting,
+        };
+        let stepped = Solid::new(
+            &[
+                line(p(0., 0.), p(1., 0.)),
+                line(p(1., 0.), p(1., 3.)),
+                line(p(1., 3.), p(2., 3.)),
+                line(p(2., 3.), p(2., 5.)),
+            ],
+            ComponentKind::Cutter,
+        )
+        .unwrap();
+        let bull = Cutter::new(
+            CutterShape::Bull {
+                diameter: 2.,
+                corner_radius: 0.25,
+            },
+            3.,
+        )
+        .unwrap();
+        let rounded = Solid::full_profile(bull.profile()).unwrap();
+        let run = |solid: &Solid, points, fast, remaining, arithmetic| {
+            // Neither profile has a separate analytic fast path. Turning
+            // fast off here isolates the early band check.
+            assert!(solid.fast.is_none() && solid.nose_center().is_none());
+            let mut scan = Scan {
+                solid,
+                exclusion: None,
+                precision: Precision {
+                    tolerance: 0.0004,
+                    cutoff: 0.25,
+                    motion: true,
+                },
+                threshold_only: false,
+                fast,
+                triangle_support: true,
+                arithmetic,
+                nose_center: None,
+                best: None,
+                lower: f64::INFINITY,
+                remaining,
+                work: None,
+            };
+            scan.sample(Point3::new(1.25, 0., 1.), Some(FaceId(1)));
+            scan.work = Some(TriangleWork::default());
+            scan.triangle(points, Some(FaceId(2)));
+            let w = scan.best.unwrap();
+            let bits = |p: Point3| p.to_array().map(f64::to_bits);
+            let result = (
+                w.face_id,
+                bits(w.obstacle),
+                bits(w.tool),
+                w.distance.to_bits(),
+                scan.lower.min(scan.upper()).to_bits(),
+                scan.remaining,
+            );
+            (result, scan.work.unwrap().cells)
+        };
+        // Inside the full radius but outside the narrow portion at this Z.
+        // A tie and the two neighboring floats must still be projected.
+        for x in [1.75, 1.25, 1.25_f64.next_up(), 1.25_f64.next_down(), 0.99] {
+            let points = [
+                Point3::new(x, 0., 1.),
+                Point3::new(x, 0.5, 1.),
+                Point3::new(x, 0., 1.5),
+            ];
+            let (result, cells) = run(&stepped, points, true, 12, pulp::Arch::Scalar);
+            let (reference, full) = run(&stepped, points, false, 12, pulp::Arch::Scalar);
+            assert_eq!(result, reference);
+            assert!(full > 0);
+            assert_eq!(cells == 0, x == 1.75);
+            assert_eq!(result.0, Some(FaceId(if x < 1.25 { 2 } else { 1 })));
+        }
+        let mut seed = fixtures::Seed(0xb9c2_1aa4_7c61_0274);
+        for solid in [&stepped, &rounded] {
+            for i in 0..128 {
+                let mut points = std::array::from_fn(|_| {
+                    Point3::new(
+                        6. * seed.uniform() - 3.,
+                        6. * seed.uniform() - 3.,
+                        7. * seed.uniform() - 1.,
+                    )
+                });
+                if i % 3 == 0 {
+                    points[1] = points[0];
+                }
+                for arch in [pulp::Arch::Scalar, pulp::Arch::new()] {
+                    let budget = if i % 2 == 0 { 0 } else { 17 };
+                    assert_eq!(
+                        run(solid, points, true, budget, arch).0,
+                        run(solid, points, false, budget, arch).0,
+                        "case {i}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
