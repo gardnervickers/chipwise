@@ -55,9 +55,6 @@ pub(crate) fn simulation_evidence(
         .filter(|setup| !setup.toolpaths.is_empty())
         .collect();
     let mut setups = Vec::new();
-    // Each setup's key covers what its findings consumed, including the
-    // stock it received from the setup before.
-    let mut incoming: Option<String> = None;
     // A setup asks for the replay of the setup before it beside its own
     // posting, so asking for the last one first runs the setups' posting
     // and replays side by side. Their rows are read in machining order.
@@ -114,25 +111,13 @@ pub(crate) fn simulation_evidence(
         let evidence = match result {
             Ok(simulation) => {
                 problems.extend(simulation.issues.iter().cloned());
-                let key = evidence_key(
-                    part,
-                    planned,
-                    &setup.setup,
-                    &simulation,
-                    simulation
-                        .transferred
-                        .then_some(incoming.as_deref())
-                        .flatten(),
-                );
-                incoming = Some(key.clone());
                 json!({
                     "setup":setup.setup, "problems":problems, "program":simulation.program,
-                    "evidenceKey":key, "replay":simulation.evidence,
+                    "evidenceKey":simulation.key, "replay":simulation.evidence,
                     "leftover":{"tolerance_mm":simulation.tolerance},
                 })
             }
             Err(error) => {
-                incoming = None;
                 // A row about the whole setup is shown at the program's start.
                 let row = |finding: &Finding| {
                     let mut finding = finding.clone();
@@ -229,29 +214,6 @@ fn fixture_trim(
         row["xyz"] = json!(xyz);
     }
     row
-}
-
-/// Identity of one setup's replay evidence: the part, the resolved setup
-/// (frame, stock, fixtures), machine, post, tolerance, the replayed program
-/// and the key of the setup whose stock it received. Evidence whose key
-/// differs was not produced from these inputs.
-fn evidence_key(
-    part: &Part,
-    planned: &Planned,
-    setup: &str,
-    simulation: &crate::simulation::SetupSimulation,
-    incoming: Option<&str>,
-) -> String {
-    let resolved = geometry::display_setup(planned, Some(setup))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let inputs = json!({
-        "build": env!("CARGO_PKG_VERSION"), "part": part.sha256, "setup": resolved,
-        "stock": planned.job.stock, "machine": planned.job.machine,
-        "post": planned.job.postprocessor, "toleranceMm": simulation.tolerance,
-        "program": simulation.program, "incoming": incoming,
-    });
-    format!("{:x}", Sha256::digest(inputs.to_string()))
 }
 
 #[cfg(test)]
@@ -817,4 +779,96 @@ pub(crate) fn verification_response(report: &Value) -> Value {
         response["finalStock"] = final_stock.clone();
     }
     response
+}
+
+#[cfg(test)]
+#[test]
+fn replay_evidence_tracks_inputs_even_when_instructions_match() {
+    use chipwise_cam::{MachineCatalog, Planner, StockAccuracy, analyse_step};
+    use chipwise_kinematics::{MachineModel, profiles};
+    let part = analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let catalog = |max_rpm| {
+        let mut definition = profiles::named("xyz").unwrap().machine().clone();
+        definition.name = "test-mill".into();
+        definition.max_rpm = max_rpm;
+        MachineCatalog::new(vec![MachineModel::from_machine(&definition).unwrap()]).unwrap()
+    };
+    let mut job: chipwise_cam::Job = serde_json::from_value(json!({
+        "machine":"test-mill", "material":"aluminum", "workholding":"none",
+        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+          "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
+        "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":"facing",
+          "enabled":true,"targets":{},"overrides":{"tool":"em4"}}]
+    })).unwrap();
+    job.step.filename = "cube.step".into();
+    job.machine_catalog = Some(catalog(12000.));
+    let mut planned = Planner::default().plan_preview(&part, job).unwrap();
+    let report = |plan: &Planned| {
+        let rows = simulation_evidence(&part, plan, &Simulations::default(), 1, |_| {}).unwrap();
+        let row = &rows["setups"][0];
+        assert!(
+            row["program"].is_string() && row["evidenceKey"].is_string(),
+            "{rows}"
+        );
+        (row["program"].clone(), row["evidenceKey"].clone())
+    };
+    let original = report(&planned);
+    let mut draft = Draft::new("cube.step", "");
+    draft.engine = planned.job.clone();
+    let simulations = Simulations::default();
+    let verified =
+        crate::release::verify(&part, &planned, &draft, &simulations, 1, "", |_| {}).unwrap();
+    assert_eq!(original.1, verified["evidence"]["top"]);
+    let evidence = &simulations.completed("top").unwrap().evidence;
+    let rebuilt = release::ReplayKeys::new(&part, &planned, "other build");
+    let other_key = rebuilt.identity("top", evidence, None).unwrap();
+    assert_ne!(original.1, other_key);
+
+    let post = |plan: &Planned, request: Value| {
+        let view = crate::release::snapshot(&part, plan, &draft, &verified, 1);
+        crate::output::post(
+            &part,
+            plan,
+            &view,
+            &request,
+            1,
+            "",
+            Some(&verified),
+            &|id| simulations.completed(id)?.lowering.clone(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        post(&planned, json!({"post":"linuxcnc-tcp"})).files.len(),
+        1
+    );
+    assert!(post(&planned, json!({"post":"iso-tcp"})).decisions[0].awaits_verification());
+    planned.job.stock_accuracy = StockAccuracy::Fine;
+    let stale = post(&planned, json!({}));
+    assert!(stale.files.is_empty());
+    assert!(stale.decisions[0].awaits_verification());
+    assert_eq!(stale.response["export"]["state"], "checking");
+    let fine = report(&planned);
+    planned.job.stock_accuracy = StockAccuracy::Normal;
+    planned.job.machine_catalog = Some(catalog(15000.));
+    let machine = report(&planned);
+    planned.job.machine_catalog = Some(catalog(12000.));
+    let calculated = planned.job.operations[0].calculated.as_mut().unwrap();
+    calculated["stickout_mm"] = json!(35.);
+    let assembly = report(&planned);
+    let mut same = Vec::new();
+    for (case, (program, key)) in [
+        ("spacing", fine),
+        ("machine", machine),
+        ("assembly", assembly),
+    ] {
+        assert_eq!(program, original.0, "{case}");
+        if key == original.1 {
+            same.push(case);
+        }
+    }
+    assert!(same.is_empty(), "unchanged evidence for {same:?}");
 }

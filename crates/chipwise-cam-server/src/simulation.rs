@@ -100,6 +100,7 @@ impl std::fmt::Display for SimulationError {
 #[derive(Default)]
 pub(crate) struct Simulations {
     setups: Mutex<HashMap<String, SetupCell>>,
+    keys: OnceLock<chipwise::release::ReplayKeys>,
     playbacks: Mutex<HashMap<String, PlaybackCell>>,
     canceled: Arc<AtomicBool>,
     /// What replays have worked out before, in any job or revision.
@@ -110,6 +111,7 @@ impl Simulations {
     pub(crate) fn new(canceled: Arc<AtomicBool>, memo: Arc<ReplayMemo>) -> Self {
         Self {
             setups: Mutex::default(),
+            keys: OnceLock::new(),
             playbacks: Mutex::default(),
             canceled,
             memo,
@@ -282,7 +284,17 @@ impl Simulations {
                     );
                 }
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
-                Ok(Arc::new(result?))
+                let mut simulation = result?;
+                // Bind the key to the same immutable plan as the completed replay.
+                // Reformatting or carrying this result forward must never re-key it.
+                let keys = self.keys.get_or_init(|| output::replay_keys(part, planned));
+                let prior = previous_id.and_then(|id| self.completed(id));
+                simulation.key = keys.identity(
+                    setup_id,
+                    &simulation.evidence,
+                    prior.as_ref().and_then(|s| s.key.as_deref()),
+                );
+                Ok(Arc::new(simulation))
             })
             .clone()
     }
@@ -299,7 +311,7 @@ pub(crate) struct SetupSimulation {
     /// The replayed program's lowering, which an export with the same post
     /// options reuses.
     pub(crate) lowering: Option<output::Lowering>,
-    pub(crate) transferred: bool,
+    pub(crate) key: Option<String>,
     stock_coverage: StockCoverage,
     can_transfer_stock: bool,
     /// Jerk-limited total and per-operation motion, independently confirmed
@@ -392,7 +404,6 @@ impl SetupSimulation {
             blank_note,
             program: program_identity,
             lowering,
-            transferred,
             stock_coverage,
             machine_total,
             machine_ops,
@@ -431,7 +442,7 @@ impl SetupSimulation {
             lowering,
             machine_total,
             machine_ops,
-            transferred,
+            key: None,
             stock_coverage,
             can_transfer_stock,
             #[cfg(test)]

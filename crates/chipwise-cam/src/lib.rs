@@ -90,6 +90,18 @@ pub struct Part {
 }
 
 impl Part {
+    /// Host-supplied analysis, mesh and selected faces can differ for the same STEP bytes.
+    #[doc(hidden)]
+    pub fn geometry_key(&self) -> Option<[u8; 32]> {
+        traces::input_key(&(
+            &self.sha256,
+            self.bbox,
+            &self.analysis,
+            &self.mesh,
+            self.model.as_ref().map(PartModel::identity_key),
+        ))
+    }
+
     /// Restore a cached STEP analysis through the same checks as a cold import.
     #[doc(hidden)]
     pub fn from_cached_import(
@@ -1183,15 +1195,7 @@ fn plan_job(
     let part_key = cache
         .operations
         .is_enabled()
-        .then(|| {
-            traces::input_key(&(
-                &part.sha256,
-                part.bbox,
-                &part.analysis,
-                &part.mesh,
-                part.model.as_ref().map(PartModel::identity_key),
-            ))
-        })
+        .then(|| part.geometry_key())
         .flatten();
     let setup_geometry = {
         let _timing = timing::stage("setup geometry");

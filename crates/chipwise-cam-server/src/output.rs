@@ -58,6 +58,10 @@ pub struct HeldFile {
     pub setup: chipwise::HeldSetup,
 }
 
+pub(crate) fn replay_keys(part: &Part, planned: &Planned) -> release::ReplayKeys {
+    release::ReplayKeys::new(part, planned, env!("CHIPWISE_CAM_BUILD_FINGERPRINT"))
+}
+
 pub fn post(
     part: &Part,
     planned: &Planned,
@@ -110,15 +114,37 @@ pub fn post(
         Some(value) => Some(parse_program_number(value)?),
     };
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
-    let current = verification.filter(|report| report["current"] == true && report["rev"] == rev);
-    let verified = current.is_some();
-    let replays: BTreeMap<String, ReplayEvidence> =
+    // A request may override the post. Even identical text does not prove
+    // the same controller semantics. Compare resolved dialects (including aliases).
+    let current = verification.filter(|report| {
+        report["current"] == true
+            && report["rev"] == rev
+            && lookup(&planned.job.postprocessor)
+                .is_ok_and(|dialect| dialect.id() == processor.id())
+    });
+    let mut verified = current.is_some();
+    let mut replays: BTreeMap<String, ReplayEvidence> =
         match current.and_then(|report| report.get("replays")) {
             Some(replays) => {
                 serde_json::from_value(replays.clone()).map_err(|error| error.to_string())?
             }
             None => BTreeMap::new(),
         };
+    if let Some(report) = current {
+        let keys = replay_keys(part, planned);
+        let mut prior = None;
+        for setup in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
+            let id = &setup.setup;
+            prior = replays
+                .get(id)
+                .and_then(|replay| keys.identity(id, replay, prior.as_deref()))
+                .filter(|key| report["evidence"][id].as_str() == Some(key.as_str()));
+            if prior.is_none() {
+                verified = false;
+                replays.remove(id);
+            }
+        }
+    }
     let mut decisions = Vec::new();
     let accepted: BTreeSet<_> = current
         .into_iter()
