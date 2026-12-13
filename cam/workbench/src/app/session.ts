@@ -363,9 +363,13 @@ export async function loadBodies() {
 // the job again after Apply or Discard. The view, selection, playhead and
 // open panes stay; what is planned is read again for the job now shown.
 // `same` says the new job holds what the shown one held, so the shown plan
-// is its plan too; otherwise the shown plan plays as an earlier plan would.
-export function showJob(job: Job, same: boolean) {
+// is its plan too; otherwise the shown plan plays as an earlier plan would,
+// as far as it is the same as `known`, the new job's plan when the page has
+// it. A shown plan loaded whole that is the new job's published plan is not
+// read again: its paths, simulations and checks stay as they are.
+export function showJob(job: Job, same: boolean, known: any = null) {
   const from = S.job;
+  const carry = same && from && S.planDone === `${from.jobId}:${from.rev}` && hasPlan(job);
   S.unsubscribe?.();
   clearTimeout(refreshTimer);
   refreshDue = 0;
@@ -376,13 +380,22 @@ export function showJob(job: Job, same: boolean) {
   const shift = from ? job.rev - from.rev - (same ? 0 : 1) : 0;
   for (const sim of S.sims.values()) sim.rev += shift;
   Object.assign(S, {jobId:job.jobId, job:null, phase:null, published:null, ready:0, gen:null, progress:null,
-    planKey:null, controller:null, issues:null, offline:null, post:{}});
+    planKey:null, planDone:null, controller:null, issues:null, offline:null, post:{}});
+  if (!same) S.cut = known;
+  if (carry) {
+    const key = `${job.jobId}:${job.rev}`;
+    Object.assign(S, {planKey:key, planDone:key, published:job.rev, controller:new AbortController()});
+    // Checks asked for under the job shown are asked again of this one.
+    for (const sim of S.sims.values()) if (sim.timeline?.verified === false) sim.asked = false;
+  }
   // The A-axis dial open on a toolpath stays open on it.
   const turning = dial.peek();
   if (turning && turning.job === from?.jobId) dial.value = {...turning, job:job.jobId, previewRev:null};
   const session = attached, id = job.jobId;
   S.unsubscribe = subscribe(api.events(id), (event) => { if (attached === session && S.jobId === id) onEvent(event); });
   apply(job);
+  // The clock plays the simulations shown as this job's, or as far as they are.
+  rebuildTimeline();
 }
 
 // Opening another job drops an open preview, once the operator says so.
@@ -404,7 +417,7 @@ export function dropPreview(p: Preview, same: boolean) {
   S.pending.clear();
   S.geoSave = S.geoReview = null;
   if (shown) {
-    showJob(p.baseJob, same);
+    showJob(p.baseJob, same, p.baseCut);
     if (S.selected && !S.doc?.ops.has(S.selected)) S.selected = null;
     refreshSoon(0);
   } else redraw();

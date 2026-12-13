@@ -78,6 +78,9 @@ export async function assertBaseUntouched(page, url, preview, document) {
   return base;
 }
 
+// A preview's commands, at the foot of the properties pane.
+export const previewFoot = (page) => page.getByRole('complementary', {name:'Properties'}).getByRole('group', {name:'Preview'});
+
 const closed = (page, base) => page.waitForFunction((id) => {
   const {S} = window.__workbench;
   return !S.preview && S.job?.jobId === id;
@@ -86,7 +89,7 @@ const closed = (page, base) => page.waitForFunction((id) => {
 // Apply commits the latest child to its base as one change.
 export async function applyPreview(page, url, preview) {
   const applying = page.waitForResponse((r) => r.request().method() === 'POST' && path(r) === `/api/jobs/${preview.baseId}/preview/apply`);
-  await page.getByRole('button', {name:'Apply', exact:true}).click();
+  await previewFoot(page).getByRole('button', {name:'Apply', exact:true}).click();
   const response = await expectOk(await applying);
   assert.equal(response.request().postDataJSON()?.jobId, preview.jobId, 'Apply names the child it commits');
   await closed(page, preview.baseId);
@@ -99,7 +102,7 @@ export async function applyPreview(page, url, preview) {
 // Discard deletes the child and leaves the base as it was.
 export async function discardPreview(page, url, preview) {
   const discarding = page.waitForResponse((r) => r.request().method() === 'DELETE' && path(r) === `/api/jobs/${preview.jobId}/preview`);
-  await page.getByRole('button', {name:'Discard', exact:true}).click();
+  await previewFoot(page).getByRole('button', {name:'Discard', exact:true}).click();
   await expectOk(await discarding);
   await closed(page, preview.baseId);
   assert.equal((await page.request.get(api(url, `/${preview.jobId}`))).status(), 404, 'Discard deletes the preview job');

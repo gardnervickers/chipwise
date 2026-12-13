@@ -45,8 +45,9 @@ export interface State {
   firstPlan: boolean;
   gen: any;
   published: number | null;
-  prints: Map<string, string>;
+  shownCut: any;
   cut: any;
+  planDone: string | null;
   planned: Map<string, any>;
   anchor: any;
   mark: any;
@@ -86,7 +87,9 @@ export function jobState(jobId: string | null) {
     selected:null, current:null, hover:null,
     sceneKey:null, planKey:null, controller:null,
     phase:null, offline:null, post:{}, firstPlan:true,
-    gen:null, published:null, prints:new Map(), cut:null, planned:new Map(),
+    // The plan known (`cut`), the one the clock last started again from
+    // (`shownCut`), and the plan loaded whole, simulations and all (`planDone`).
+    gen:null, published:null, shownCut:null, cut:null, planDone:null, planned:new Map(),
     anchor:null, mark:null, focus:null, sel:null,
     pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
     live:null, rung:null, made:new Map(), grown:null, items:null,
@@ -116,11 +119,13 @@ export function jobState(jobId: string | null) {
 // is being made; `baseJob` is the job as it was when the copy was made.
 // `applying` is set from the Apply click until it is done or refused.
 // `steps` counts changes made in it and not undone, `undone` those undone.
+// `baseCut` is the job's plan as loaded when the copy was made, if it was.
 export interface Preview {
   baseId: string;
   baseRev: number;
   jobId: string;
   baseJob: Job;
+  baseCut: any;
   state: 'forking' | 'open' | 'applied' | 'discarded' | 'failed';
   applying: boolean;
   steps: number;

@@ -4,8 +4,7 @@ import { pill, rechecking } from '../../contracts/status.js';
 import { planText } from '../../contracts/progress.js';
 import { S, version } from '../app/state.ts';
 import { canRedo, canUndo, redo, saveJob, undo } from '../app/session.ts';
-import { applyPreview, discardPreview, showHold } from '../app/preview.ts';
-import { applyHold, draftStatus } from '../app/construct.ts';
+import { draftStatus } from '../app/construct.ts';
 import { planning } from '../app/plan.ts';
 import { statusClick, toggleMenu } from '../app/select.ts';
 import { showShop } from '../app/shop.ts';
@@ -27,20 +26,8 @@ function statusPill() {
   return {...p, text};
 }
 
-// A preview open: what it is, then Discard and Apply, at the right where
-// Shop and Post stand otherwise. Apply waits for every draft's inputs: held,
-// it stays in reach and a press opens what holds it.
-function PreviewBar() {
-  const p = S.preview!;
-  const hold = p.applying ? null : applyHold();
-  return <div class="previewbar" role="group" aria-label="Preview">
-    <span class="previewtag" title={p.labels.join(', ') || undefined}>Preview</span>
-    <button class="btn small" disabled={p.applying} onClick={discardPreview}>Discard</button>
-    <button class="btn small primary" disabled={p.applying} aria-disabled={hold ? 'true' : undefined} title={hold?.why}
-      onClick={() => { if (hold) showHold(hold); else void applyPreview(); }}>{p.applying ? 'Applying…' : 'Apply'}</button>
-  </div>;
-}
-
+// A preview open, Shop and Post give way to its Discard and Apply, at the
+// foot of the properties pane (PreviewFoot.tsx).
 export function TopBar() {
   version.value;
   const job = S.job;
@@ -62,7 +49,7 @@ export function TopBar() {
     </button>
     {rechecking(job) && <span class="recheck"><span class="spinner" />Checking</span>}
     <div class="grow" />
-    {preview ? <PreviewBar /> : <>
+    {!preview && <>
       <button class="btn quiet" onClick={() => showShop()} title="Machines, tools, materials and posts"><Icon name="shop" />Shop</button>
       <button class={cx('btn', p.post ? 'primary' : '')} disabled={!job} onClick={() => toggleMenu('post')} aria-expanded={S.menu === 'post'}><Icon name="post" />Post</button>
     </>}

@@ -131,7 +131,7 @@ test('the first toolpath edit makes a preview in place; the rest follow it in or
   await settle();
   const copy = 'job~1';
   assert.equal(S.jobId, copy);
-  assert.deepEqual({...S.preview, baseJob:null}, {baseId:'job', baseRev:3, jobId:copy, baseJob:null, state:'open',
+  assert.deepEqual({...S.preview, baseJob:null}, {baseId:'job', baseRev:3, jobId:copy, baseJob:null, baseCut:null, state:'open',
     applying:false, steps:3, undone:0, labels:['Change Stepover', 'Change Stepover', 'Change Tool']});
   assert.deepEqual(S.preview.baseJob, base);
   const fork = srv.log.find((r) => r.path === '/api/jobs/job/preview');

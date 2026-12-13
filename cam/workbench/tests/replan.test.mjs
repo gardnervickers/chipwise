@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../contracts/replan.js';
+import { awaitingChecks, firstChange, pathPrint, planningIsNews, setupsToSimulate, unchangedPrefix } from '../contracts/replan.js';
 
 const path = (...points) => ({positions:new Float32Array(points)});
 
@@ -16,21 +16,57 @@ test('a path keeps its print until a point moves', () => {
   assert.equal(pathPrint(undefined), '0');
 });
 
-test('the sim restarts from the first toolpath that came out different', () => {
+test('the sim restarts from the first toolpath that cuts differently or from other stock', () => {
   const order = ['face', 'rough', 'drill', 'finish'];
-  const before = new Map([['face', 'a'], ['rough', 'b'], ['drill', 'c'], ['finish', 'd']]);
+  const plan = (o, p) => ({order:o, prints:new Map(p)});
+  const before = plan(order, [['face', 'a'], ['rough', 'b'], ['drill', 'c'], ['finish', 'd']]);
   // Changing the roughing stepover also changes the finish after it.
-  const after = new Map([['face', 'a'], ['rough', 'B'], ['drill', 'c'], ['finish', 'D']]);
-  assert.equal(firstChanged(order, before, after), 'rough');
+  assert.equal(firstChange(order, before, plan(order, [['face', 'a'], ['rough', 'B'], ['drill', 'c'], ['finish', 'D']])), 'rough');
   // A toolpath that is new counts as changed.
-  assert.equal(firstChanged([...order, 'chamfer'], before, new Map([...before, ['chamfer', 'e']])), 'chamfer');
+  const added = [...order, 'chamfer'];
+  assert.equal(firstChange(added, before, plan(added, [...before.prints, ['chamfer', 'e']])), 'chamfer');
   // Nothing changed, nothing to restart.
-  assert.equal(firstChanged(order, before, new Map(before)), null);
+  assert.equal(firstChange(order, before, plan(order, before.prints)), null);
   // The first plan the page sees has nothing to compare with.
-  assert.equal(firstChanged(order, new Map(), after), null);
-  // A deleted toolpath is not a place to restart from.
-  const fewer = new Map(before); fewer.delete('face');
-  assert.equal(firstChanged(order, before, fewer), null);
+  assert.equal(firstChange(order, null, before), null);
+  assert.equal(firstChange(order, plan([], []), before), null);
+  // Paths all the same, but cut in another order: the first moved one
+  // starts from other stock.
+  const swapped = ['face', 'drill', 'rough', 'finish'];
+  assert.equal(firstChange(swapped, before, plan(swapped, before.prints)), 'drill');
+  // Deleting the face leaves the rough to cut the blank: it is where the
+  // new cut starts. Deleting the last toolpath changes nothing still cut.
+  const fewer = order.slice(1);
+  assert.equal(firstChange(fewer, before, plan(fewer, before.prints)), 'rough');
+  const shorter = order.slice(0, 3);
+  assert.equal(firstChange(shorter, before, plan(shorter, before.prints)), null);
+  // The clock shows one setup: the first of its toolpaths after the change.
+  assert.equal(firstChange(['drill', 'finish'], before, plan(order, [...before.prints, ['face', 'A']])), 'drill');
+  assert.equal(firstChange(['drill', 'finish'], before, plan(order, [...before.prints, ['finish', 'D']])), 'finish');
+});
+
+test('the toolpaths made so far are simulated again only where that shows something new', () => {
+  const setupOf = (id) => ({face:'top', rough:'top', drill:'bottom', finish:'bottom'})[id];
+  const setups = ['top', 'bottom'];
+  const before = {order:['face', 'rough', 'drill', 'finish'], prints:new Map([['face', 'a'], ['rough', 'b'], ['drill', 'c'], ['finish', 'd']])};
+  // The shown simulations of each setup play the toolpaths an earlier plan
+  // left the same as the one being made.
+  const played = (prints) => {
+    const same = unchangedPrefix(before, {order:before.order, prints:new Map(prints)});
+    return (setup) => new Set(before.order.filter((id) => setupOf(id) === setup && same.has(id)));
+  };
+  // Made again just as they were: nothing new to show anywhere.
+  assert.deepEqual(setupsToSimulate(setups, ['face', 'rough'], setupOf, played([['face', 'a'], ['rough', 'b']])), []);
+  assert.deepEqual(setupsToSimulate(setups, ['face', 'rough', 'drill'], setupOf, played([['face', 'a'], ['rough', 'b'], ['drill', 'c']])), []);
+  // The rough came out different: its setup, and the next one, which cuts
+  // the stock it leaves, once a toolpath of it is made.
+  assert.deepEqual(setupsToSimulate(setups, ['face', 'rough'], setupOf, played([['face', 'a'], ['rough', 'B']])), ['top']);
+  assert.deepEqual(setupsToSimulate(setups, ['drill', 'face', 'rough'], setupOf, played([['face', 'a'], ['rough', 'B'], ['drill', 'c']])), ['top', 'bottom']);
+  // Only the drill is different: the top plays on as it was.
+  assert.deepEqual(setupsToSimulate(setups, ['face', 'rough', 'drill'], setupOf, played([['face', 'a'], ['rough', 'b'], ['drill', 'C']])), ['bottom']);
+  // A setup with no simulation to show has everything made to show.
+  assert.deepEqual(setupsToSimulate(setups, ['face'], setupOf, () => new Set()), ['top']);
+  assert.deepEqual(setupsToSimulate(setups, [], setupOf, () => new Set()), []);
 });
 
 test('an earlier simulation plays on up to the first toolpath that is not the same', () => {

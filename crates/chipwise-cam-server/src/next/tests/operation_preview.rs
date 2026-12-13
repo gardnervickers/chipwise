@@ -499,6 +499,74 @@ async fn previews_never_overwrite_another_edit_and_stay_recoverable() {
     .await;
 }
 
+/// The replays of job `route` at `rev`, once they are made.
+async fn replays(
+    server: &App,
+    route: &str,
+    rev: u64,
+) -> std::sync::Weak<crate::simulation::Simulations> {
+    timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(replays) = server.replayed(id(route), rev) {
+                return Arc::downgrade(&replays);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{route} revision {rev} was not played"))
+}
+
+/// Discarded after edits that each played again, more than the replays
+/// kept for recent revisions, a preview shows the job on the replays it
+/// had: the job is not played or replayed again.
+#[tokio::test]
+async fn a_discarded_preview_leaves_the_job_its_replays() {
+    let (server, app, _) = server(None);
+    let (job, initial) = create_job(&app, "test-cube.step", CUBE).await;
+    let facing = facing(&initial);
+    let kept = replays(&server, &job, 1).await;
+    // Its check done, nothing but the kept replays holds them.
+    timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = send(&app, "GET", &job, None, Value::Null, StatusCode::OK).await;
+            let check = &snapshot["verification"];
+            if check["current"] == true || check["error"].is_string() {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job was checked");
+    let (preview, _) = open(&app, &job, 1).await;
+    for rev in 1..4 {
+        send(
+            &app,
+            "PATCH",
+            &format!("{preview}/ops/{facing}"),
+            Some(rev),
+            json!({"name": format!("Preview {rev}")}),
+            StatusCode::OK,
+        )
+        .await;
+        replays(&server, &preview, rev + 1).await;
+    }
+    send(
+        &app,
+        "DELETE",
+        &format!("{preview}/preview"),
+        None,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let again = server
+        .replayed(id(&job), 1)
+        .expect("the job's replays are kept");
+    assert!(std::sync::Weak::ptr_eq(&kept, &Arc::downgrade(&again)));
+}
+
 /// A job still planning hands its draft to the preview, which plans it; a
 /// preview still planning is applied as its draft, which the job plans.
 #[tokio::test(flavor = "multi_thread")]
@@ -589,7 +657,8 @@ async fn a_preview_opened_or_applied_mid_plan_carries_its_draft() {
 /// A preview of an edit that changes the toolpath plans and verifies its own
 /// result while the job keeps its own. Applied, the job publishes that same
 /// plan with that verification, planned and checked once. A rename, which no
-/// toolpath reads, keeps the plan it had. An edit of the job itself is
+/// toolpath reads, keeps the plan it had; a feed edit plans nothing again
+/// and writes the new rate into the cuts. An edit of the job itself is
 /// planned and verified anew. Plan reuse needs the application planner,
 /// which the stand-in registry turns off.
 #[tokio::test]
@@ -635,6 +704,93 @@ async fn an_applied_settled_preview_keeps_its_plan_and_verification() {
     )
     .await;
     assert!(Arc::ptr_eq(&job_plan, &plan(&renamed)));
+    // A feed edit plans nothing again. Facing reads the feed only to write
+    // it into its cuts, so its plan is taken with the new rate written in;
+    // the stock it leaves, and every later toolpath, are as they were.
+    let slower = feed * 0.9;
+    send(
+        &app,
+        "PATCH",
+        &format!("{renamed}/ops/{facing}"),
+        Some(2),
+        json!({"params": {"feed": slower}}),
+        StatusCode::OK,
+    )
+    .await;
+    planned(&app, &renamed, 3).await;
+    let fed = plan(&renamed);
+    let made: Vec<_> = fed
+        .operation_outcomes
+        .iter()
+        .filter(|outcome| {
+            outcome.planning.is_some_and(|planning| {
+                planning.source == chipwise_cam::OperationPlanningSource::Planned
+            })
+        })
+        .map(|outcome| outcome["id"].clone())
+        .collect();
+    assert!(made.is_empty(), "planned again: {made:?}");
+    // Each toolpath by operation, with its setup.
+    let paths = |plan: &chipwise_cam::Planned| {
+        let mut paths = std::collections::BTreeMap::new();
+        for program in &plan.programs {
+            for path in program.toolpaths.iter() {
+                paths.insert(path.op.0.clone(), (program.setup.clone(), path.clone()));
+            }
+        }
+        paths
+    };
+    let (job_paths, fed_paths) = (paths(&*job_plan), paths(&*fed));
+    assert!(
+        job_paths.keys().eq(fed_paths.keys()),
+        "{:?} then {:?}",
+        job_paths.keys(),
+        fed_paths.keys()
+    );
+    let setup = &fed_paths[&facing].0;
+    assert!(
+        fed_paths
+            .iter()
+            .any(|(id, (other, _))| *id != facing && other == setup),
+        "facing's setup has another toolpath"
+    );
+    for (id, (_, path)) in &fed_paths {
+        if *id != facing {
+            assert!(*path == job_paths[id].1, "{id} changed");
+        }
+    }
+    // Facing's moves are where they were. Each cut was at the calculated
+    // feed, which the job shows to the whole mm/min, and is now at the
+    // feed sent, as sent.
+    let moves = |path: &chipwise_toolpath::Toolpath| -> Vec<chipwise_toolpath::Move> {
+        path.spans
+            .iter()
+            .flat_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+    let (was, now) = (moves(&job_paths[&facing].1), moves(&fed_paths[&facing].1));
+    assert_eq!(was.len(), now.len());
+    let mut cuts = 0;
+    for (a, b) in was.iter().zip(&now) {
+        assert!(a.curve == b.curve && a.kind == b.kind);
+        if a.kind != chipwise_toolpath::MoveKind::Cut {
+            continue;
+        }
+        cuts += 1;
+        match (&a.feed, &b.feed) {
+            (chipwise_toolpath::Feed::PerMinute(a), chipwise_toolpath::Feed::PerMinute(b)) => {
+                assert!(
+                    a.round() == feed && (b - slower).abs() <= 1e-9 * slower,
+                    "cut at {a} then {b}: shown {feed}, sent {slower}"
+                )
+            }
+            feeds => panic!("cut feeds {feeds:?}"),
+        }
+    }
+    assert!(cuts > 0, "facing cuts");
     send(
         &app,
         "DELETE",

@@ -1,0 +1,297 @@
+// One edit previewed and planned again: what the server says is the same
+// stays on screen as it was, and only what it says changed, or cuts stock
+// that changed, is read, simulated and shown as work again. Driven through
+// the real session, preview, plan and transport code against a small
+// in-memory server and simulation worker. Two setups: `top` cuts face then
+// rough, `bottom` cuts drill from the stock top leaves.
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { Manifest } from '../contracts/manifest.js';
+
+globalThis.document = {addEventListener() {}, querySelector() {}};
+globalThis.history = {replaceState() {}};
+
+// The simulation worker: a manifest of each setup's toolpaths, 10 s each,
+// of the published plan, or of the toolpaths made so far (`built`).
+const reads = [], held = new Map();
+let model = null;
+globalThis.Worker = class {
+  #listen = new Map();
+  addEventListener(type, f) { this.#listen.set(type, f); }
+  terminate() {}
+  async postMessage({id, kind, url}) {
+    if (kind !== 'manifest') return;
+    const u = new URL(url), job = decodeURIComponent(u.pathname.split('/')[3]), setup = u.searchParams.get('setup');
+    const rev = Number(u.searchParams.get('rev')), partial = u.searchParams.has('built');
+    reads.push(`sim ${job} ${rev} ${setup}${partial ? ' built' : ''}`);
+    const gate = held.get(`${job} ${setup}`);
+    if (gate) { held.delete(`${job} ${setup}`); await gate.promise; }
+    const ops = model.opsOf(job, setup).filter((op) => !partial || model.jobs.get(job).built.has(op));
+    let t = 0;
+    const timeline = {ops:ops.map((op) => ({id:op, t0:t, t1:t += 10})), total:t, verified:true, problems:[],
+      kinematics:{workFromPart:[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], rotary:[]}, jointIndex:{}, tools:[]};
+    this.#listen.get('message')({data:{id, value:ops.length ? {timeline} : {empty:true}}});
+  }
+};
+
+const {S, clockSig, setViewport, toast} = await import('../src/app/state.ts');
+after(() => toast('', false, 0));
+const {attach, refresh} = await import('../src/app/session.ts');
+const {discardPreview} = await import('../src/app/preview.ts');
+const {planning, seek} = await import('../src/app/plan.ts');
+const {edit} = await import('../src/app/edits.ts');
+const {api} = await import('../src/api.ts');
+
+const viewport = {active:'top', setups:new Map(), tool:{}, layers:{}, picking:false, canRenderVolume:false};
+setViewport(new Proxy(viewport, {get:(o, key) => key in o ? o[key] : () => {}}));
+S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
+
+const STEPOVER = {key:'stepover', label:'Stepover'};
+const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(setImmediate); };
+const clone = (x) => structuredClone(x);
+// Long enough for a toolpath made again the same to be simulated, if it
+// were; asked after that wait, so it always ends after it.
+const quiet = () => new Promise((resolve) => setTimeout(resolve, 700));
+// What is on its way arrives in its own time, however busy the host.
+async function until(cond, what) {
+  for (const end = Date.now() + 5000; !cond();) {
+    if (Date.now() > end) assert.fail(`waited for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+function server(t) {
+  const jobs = new Map(), sources = new Map(), gates = new Map();
+  let copies = 0;
+  const OPS = {top:['face', 'rough'], bottom:['drill']};
+  const opOf = (snap, id) => snap.setups.flatMap((s) => s.ops).find((o) => o.id === id);
+  // A toolpath's path follows its stepover.
+  const pathOf = (snap, id) => new Float32Array([id.length, opOf(snap, id).params.stepover, 0, 1, 1, 1]);
+  const snapshot = (id, rev) => ({jobId:id, rev, planning:false, planRevision:rev, file:{name:'part.step'},
+    settings:{machine:{profileId:'mill'}}, readiness:{state:'checking'}, history:{undo:null, redo:null},
+    setups:Object.entries(OPS).map(([setup, ops]) => ({id:setup, ops:ops.map((op) => ({id:op, name:op, kind:'k', toolId:'T1',
+      status:'generated', playbackTime:10, params:{stepover:1}}))}))});
+  model = {jobs, opsOf:(job, setup) => OPS[setup].filter((op) => opOf(jobs.get(job).snap, op).enabled !== false)};
+  jobs.set('job', {snap:snapshot('job', 3), built:new Set()});
+  const fail = (status) => Response.json({error:'No'}, {status});
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const path = new URL(url).pathname, method = init.method ?? 'GET';
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+    const [, id, tail] = path.match(/^\/api\/jobs\/([^/]+)(.*)$/);
+    const entry = jobs.get(decodeURIComponent(id));
+    if (!entry) return fail(404);
+    const gate = gates.get(`${method} ${path}`);
+    if (gate) { gates.delete(`${method} ${path}`); await gate.promise; }
+    if (method === 'GET' && tail === '') return Response.json(clone(entry.snap));
+    if (method === 'POST' && tail === '/preview') {
+      const copy = `${id}~${++copies}`;
+      jobs.set(copy, {snap:{...clone(entry.snap), jobId:copy}, built:new Set()});
+      return Response.json({jobId:copy, rev:entry.snap.rev});
+    }
+    if (method === 'DELETE' && tail === '/preview') { jobs.delete(decodeURIComponent(id)); return new Response(null, {status:204}); }
+    const opEdit = tail.match(/^\/ops\/([^/]+)$/);
+    if (method === 'PATCH' && opEdit) {
+      const snap = entry.snap = clone(entry.snap);
+      Object.assign(opOf(snap, opEdit[1]).params, body.params);
+      Object.assign(snap, {rev:snap.rev + 1, planning:true, planRevision:null});
+      for (const op of snap.setups.flatMap((s) => s.ops)) op.status = 'planning';
+      entry.built.clear();
+      return Response.json({job:clone(snap)});
+    }
+    return fail(400);
+  });
+  Object.assign(api, {
+    events:(id) => { const source = {close() {}}; sources.set(id, source); return source; },
+    recent:async () => [], features:async () => [], mesh:async () => null, bodies:async () => [],
+    async toolpaths(id, setup, rev) {
+      const {snap} = jobs.get(id);
+      reads.push(`toolpaths ${id} ${rev} ${setup}`);
+      const gate = gates.get(`toolpaths ${id}`);
+      if (gate) { gates.delete(`toolpaths ${id}`); await gate.promise; }
+      if (snap.planRevision !== rev) throw Object.assign(new Error('Moved on'), {status:409});
+      return OPS[setup].map((op) => ({id:op, positions:pathOf(snap, op)}));
+    },
+    async built(id, rev, op) {
+      const entry = jobs.get(id);
+      if (entry.snap.rev !== rev || !entry.snap.planning) return [];
+      return [...entry.built].filter((o) => !op || o === op).map((o) => ({id:o, positions:pathOf(entry.snap, o), result:{}}));
+    },
+  });
+  const send = (id, event) => sources.get(id).onmessage({data:JSON.stringify(event)});
+  const hold = (map, key) => { const h = Promise.withResolvers(); map.set(key, h); return h; };
+  return {
+    jobs, send,
+    holdRequest:(key) => hold(gates, key),
+    holdSim:(job, setup) => hold(held, `${job} ${setup}`),
+    // The planner starts on a toolpath, then makes it.
+    starts:(id, op) => send(id, {type:'phase', rev:jobs.get(id).snap.rev, phase:'planning', pct:10, op, done:0, total:3, pass:0}),
+    makes(id, op) { const entry = jobs.get(id); entry.built.add(op); send(id, {type:'built', rev:entry.snap.rev, op, pass:0}); },
+    publish(id) {
+      const {snap} = jobs.get(id);
+      Object.assign(snap, {planning:false, planRevision:snap.rev});
+      for (const op of snap.setups.flatMap((s) => s.ops)) op.status = 'generated';
+      send(id, {type:'rev', rev:snap.rev, state:'ready'});
+    },
+  };
+}
+
+async function open(t) {
+  const srv = server(t);
+  reads.length = 0;
+  await attach('job');
+  await until(() => S.planDone === 'job:3', 'the job loaded');
+  reads.length = 0;
+  return srv;
+}
+
+const target = (id) => ({type:'toolpath', op:S.doc.ops.get(id)});
+const pending = () => Object.fromEntries(S.timeline.spans.map((s) => [s.op, Boolean(s.pending)]));
+const rows = () => Object.fromEntries(planning()?.state ?? []);
+const simOf = (setup) => S.timeline.setups.find((s) => s.id === setup)?.timeline;
+
+test('a preview opens on the plan in hand; an edit shows as work only where its result is new or its stock changed', async (t) => {
+  const srv = await open(t);
+  const shown = {top:simOf('top'), bottom:simOf('bottom')};
+  assert.ok(shown.top && shown.bottom);
+  const patch = srv.holdRequest('PATCH /api/jobs/job~1/ops/rough');
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.jobId === 'job~1', 'the copy shown');
+  await settle();
+  // The copy holds the job's plan: nothing of it is read or simulated again.
+  assert.equal(S.jobId, 'job~1');
+  assert.deepEqual(reads, []);
+  assert.deepEqual([S.planKey, S.planDone], ['job~1:3', 'job~1:3']);
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  assert.deepEqual([simOf('top'), simOf('bottom')], [shown.top, shown.bottom]);
+
+  patch.resolve();
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  assert.equal(S.job.rev, 4);
+  // Nothing is said of a toolpath before the planner is on it.
+  assert.deepEqual(rows(), {});
+  srv.starts('job~1', 'face');
+  await until(() => rows().face, 'face started');
+  assert.deepEqual(rows(), {face:'calc'});
+  // Face made again just as it was, the planner on rough.
+  srv.makes('job~1', 'face');
+  srv.starts('job~1', 'rough');
+  await until(() => S.gen.prints.has('face') && rows().rough, 'face made');
+  await quiet();
+  assert.deepEqual(rows(), {rough:'calc'});
+  assert.deepEqual(pending(), {face:false, rough:true, drill:true});
+  assert.deepEqual(reads, [], 'nothing to simulate again');
+  assert.equal(simOf('top'), shown.top);
+  // Rough came out different: its setup is simulated as made so far.
+  srv.makes('job~1', 'rough');
+  srv.starts('job~1', 'drill');
+  await until(() => simOf('top')?.partial && rows().drill, 'top simulated so far');
+  assert.deepEqual(rows(), {rough:'built', drill:'calc'});
+  assert.deepEqual(reads, ['sim job~1 4 top built']);
+  assert.deepEqual(pending(), {face:false, rough:false, drill:true});
+  // Drill comes out the same, but cuts the stock rough left: simulated too.
+  srv.makes('job~1', 'drill');
+  await until(() => S.gen.prints.has('drill'), 'drill made');
+  await quiet();
+  await until(() => simOf('bottom')?.partial, 'bottom simulated so far');
+  assert.deepEqual(rows(), {rough:'built'});
+  assert.deepEqual(reads.slice(1), ['sim job~1 4 bottom built']);
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+
+  // Published: read whole once.
+  reads.length = 0;
+  srv.publish('job~1');
+  await refresh();
+  await until(() => S.planDone === 'job~1:4', 'the copy loaded');
+  assert.deepEqual(reads, ['toolpaths job~1 4 top', 'toolpaths job~1 4 bottom', 'sim job~1 4 top', 'sim job~1 4 bottom']);
+  assert.equal(S.planDone, 'job~1:4');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  assert.equal(planning(), null);
+
+  // Discard: the copy's simulations play on only as far as they are the job's.
+  reads.length = 0;
+  const base = srv.holdRequest('toolpaths job');
+  discardPreview();
+  await settle();
+  assert.equal(S.jobId, 'job');
+  assert.deepEqual(pending(), {face:false, rough:true, drill:true});
+  base.resolve();
+  await until(() => S.planDone === 'job:3', 'the job loaded again');
+  assert.deepEqual([S.planDone, S.job.rev], ['job:3', 3]);
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  assert.ok(reads.includes('sim job 3 top') && reads.includes('sim job 3 bottom'));
+});
+
+test('an edit to the last toolpath leaves everything before it playing as it was', async (t) => {
+  const srv = await open(t);
+  const top = simOf('top');
+  edit(target('drill'), STEPOVER, 3);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  for (const op of ['face', 'rough']) { srv.starts('job~1', op); srv.makes('job~1', op); }
+  srv.starts('job~1', 'drill');
+  await until(() => S.gen.prints.has('face') && S.gen.prints.has('rough') && rows().drill, 'face and rough made');
+  await quiet();
+  assert.deepEqual(rows(), {drill:'calc'});
+  assert.deepEqual(reads, []);
+  assert.deepEqual(pending(), {face:false, rough:false, drill:true});
+  srv.makes('job~1', 'drill');
+  await until(() => simOf('bottom')?.partial, 'bottom simulated so far');
+  assert.deepEqual(rows(), {drill:'built'});
+  assert.deepEqual(reads, ['sim job~1 4 bottom built']);
+  assert.equal(simOf('top'), top, 'the top setup keeps the simulation it had');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  discardPreview();
+  await settle();
+});
+
+test('a plan published before its toolpaths were heard of waits only on simulating them', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  const top = srv.holdSim('job~1', 'top');
+  srv.publish('job~1');
+  await refresh();
+  await until(() => reads.includes('sim job~1 4 top'), 'the simulation asked for');
+  assert.ok(['face', 'rough', 'drill'].every((op) => S.gen?.paths.has(op)), 'every toolpath is made');
+  assert.deepEqual(pending(), {face:false, rough:true, drill:true});
+  seek(15);
+  assert.match(clockSig.value.label, /^Simulating .*rough/);
+  top.resolve();
+  await until(() => S.planDone === 'job~1:4', 'the copy loaded');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  discardPreview();
+  await settle();
+});
+
+test('a second edit before the first is planned plays on from what the first made, and its late answers are dropped', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  srv.makes('job~1', 'face');
+  srv.makes('job~1', 'rough');
+  await until(() => simOf('top')?.partial, 'top simulated so far');
+  const first = simOf('top');
+  assert.deepEqual(first.ops.map((o) => o.id), ['face', 'rough']);
+  // The bottom's simulation of the first edit is still on its way.
+  const late = srv.holdSim('job~1', 'bottom');
+  srv.makes('job~1', 'drill');
+  await until(() => S.gen.prints.has('drill'), 'drill made');
+  await quiet();
+  assert.ok(reads.includes('sim job~1 4 bottom built'));
+  edit(target('rough'), STEPOVER, 2.5);
+  await until(() => S.gen?.rev === 5, 'the second edit planned');
+  late.resolve();
+  await settle();
+  assert.notEqual(S.sims.get('bottom')?.rev, 4, 'the late simulation is not shown');
+  // Nothing of the second plan is in: nothing plays as if it were.
+  assert.deepEqual(pending(), {face:true, rough:true, drill:true});
+  reads.length = 0;
+  srv.makes('job~1', 'face');
+  await until(() => S.gen.prints.has('face'), 'face made');
+  await quiet();
+  // Face is the same as the first edit made it: it plays from that simulation.
+  assert.equal(simOf('top'), first);
+  assert.deepEqual(pending(), {face:false, rough:true, drill:true});
+  assert.deepEqual(reads, []);
+  discardPreview();
+  await settle();
+});

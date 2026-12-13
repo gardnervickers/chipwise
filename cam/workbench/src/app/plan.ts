@@ -6,9 +6,9 @@
 import { api } from '../api.ts';
 import { Timeline, PlaybackRequests } from '../../contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from '../../sim.js';
-import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../../contracts/replan.js';
+import { awaitingChecks, firstChange, pathPrint, planningIsNews, setupsToSimulate, unchangedPrefix } from '../../contracts/replan.js';
 import { collisions, hasPlan, restAt, restOn, stopBetween } from '../../contracts/status.js';
-import { publishedPlan } from '../../contracts/progress.js';
+import { publishedPlan, rowStates } from '../../contracts/progress.js';
 import { S, clockSig, redraw, viewport } from './state.ts';
 import { syncPlanes, syncSnaps, targetFaces } from './picking.ts';
 import { syncBusy } from './view.ts';
@@ -81,18 +81,11 @@ export function planning(): Planning | null {
   const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);
   const current = loading ? null : p?.current ?? null;
   const at = current ? order.indexOf(current) : -1;
-  const made = (id: string, i: number) => p?.done.has(id) || S.gen?.paths.has(id) || (at >= 0 && i < at);
-  const state = new Map<string, string>();
-  // A toolpath made again just as it was is not news: its row stays as it was.
-  const unchanged = (id: string) => S.gen?.prints.has(id) && S.gen.prints.get(id) === S.cut?.prints.get(id);
-  // Until the planner reaches it, a toolpath that has a result keeps it on
-  // screen: most edits leave most toolpaths as they were.
-  const kept = (id: string) => S.cut?.prints.has(id) || S.planned.get(id)?.status === 'generated';
-  order.forEach((id, i) => {
-    if (made(id, i) && unchanged(id)) return;
-    if (!made(id, i) && id !== current && kept(id)) return;
-    state.set(id, made(id, i) ? 'built' : loading ? 'loading' : id === current ? 'calc' : 'queued');
-  });
+  const made = (id: string) => Boolean(p?.done.has(id) || S.gen?.paths.has(id) || (at >= 0 && order.indexOf(id) < at));
+  // Until its new path says otherwise, a toolpath that has a result keeps
+  // it on screen: most edits leave most toolpaths as they were.
+  const kept = (id: string) => Boolean(S.cut?.prints.has(id) || S.planned.get(id)?.status === 'generated');
+  const state = rowStates(order, {current, loading, made, kept, now:S.gen?.prints ?? new Map(), before:S.cut?.prints});
   return {state, current, index:p?.index ?? 0, total:p?.total ?? order.length, since:p?.since ?? null, loading};
 }
 
@@ -175,12 +168,16 @@ async function simulateBuilt() {
   const gen = S.gen;
   if (!gen || !S.doc || !gen.paths.size) return;
   if (partial.busy) { partial.again = true; return; }
+  const setups = setupsToSimulate(S.job!.setups.map((s) => s.id), [...gen.paths.keys()], (id: string) => S.doc.opSetup.get(id), played);
+  if (!setups.length) return;
   partial.busy = true;
   const controller = partial.controller = new AbortController();
   const {signal} = controller;
   const rev = gen.rev, jobId = S.jobId!;
   const current = () => !signal.aborted && S.gen === gen && S.jobId === jobId && !(S.published! >= rev);
-  const setups = [...new Set([...gen.paths.keys()].map((id) => S.doc.opSetup.get(id)).filter(Boolean))] as string[];
+  // What was made when asked: the simulation is of these, so a later plan
+  // plays on from it as far as it leaves them the same.
+  const order = cutOrder(S.job!), asked = new Map(gen.prints);
   try {
     for (const id of setups) {
       if (!current()) break;
@@ -196,7 +193,8 @@ async function simulateBuilt() {
         // The stock goes in before the clock, so the two always agree.
         if (decoded) await viewport.setVolume(id, result.volume, decoded, signal);
         if (!current()) break;
-        S.sims.set(id, {timeline:result.timeline, rev, partial:true});
+        const prints = new Map(result.timeline.ops.map((o: any) => [o.id, asked.get(o.id)]));
+        S.sims.set(id, {timeline:result.timeline, rev, partial:true, cut:{order, prints}});
         viewport.setTimeline(id, result.timeline);
         rebuildTimeline();
         seek(S.t, S.t > S.timeline.limit, false);
@@ -247,6 +245,17 @@ function cutPrint(op: any, path: any) {
 // toolpath made so far (all of them once it is loaded).
 function latestCut() {
   return S.gen ? {order:cutOrder(S.job!), prints:S.gen.prints} : S.cut;
+}
+
+// The toolpaths a setup's simulation on screen plays truly: all it has of
+// the newest plan, as far as an earlier plan's is left the same.
+function played(id: string): Set<string> {
+  const sim = S.sims.get(id), newest = S.gen?.rev ?? S.job!.rev;
+  const ops: string[] = sim?.timeline?.ops?.map((o: any) => o.id) ?? [];
+  if (sim?.rev === newest) return new Set(ops);
+  if (!(sim?.rev < newest) || !sim.cut) return new Set();
+  const same = unchangedPrefix(sim.cut, latestCut());
+  return new Set(ops.filter((op) => same.has(op)));
 }
 
 function pathSeconds(id: string) {
@@ -317,11 +326,11 @@ export async function loadPlan(job: Job) {
   const controller = S.controller = playback.controller;
   const {signal} = controller;
   const setups = job.setups.map((s) => s.id);
-  const prints = new Map<string, string>();
+  const prints = new Map<string, string>(), paths = new Map<string, any>();
   await Promise.all(setups.map(async (id) => {
     try {
       const ops = await api.toolpaths(job.jobId, id, job.rev, signal);
-      for (const op of ops) prints.set(op.id, cutPrint(S.doc?.ops.get(op.id), op));
+      for (const op of ops) { prints.set(op.id, cutPrint(S.doc?.ops.get(op.id), op)); paths.set(op.id, op); }
       if (!signal.aborted) viewport.setPaths(id, ops);
     } catch (error: any) { if (!signal.aborted && error.status !== 409) console.warn('toolpaths', id, error); }
   }));
@@ -331,7 +340,11 @@ export async function loadPlan(job: Job) {
   const order = cutOrder(job);
   for (const id of order) if (!prints.has(id)) prints.set(id, cutPrint(S.doc?.ops.get(id), null));
   const cut = S.cut = {order, prints};
-  if (S.gen?.rev === job.rev) for (const [id, print] of prints) S.gen.prints.set(id, print);
+  // Every toolpath of the plan is made and drawn: what is left is to simulate them.
+  if (S.gen?.rev === job.rev) {
+    for (const [id, print] of prints) S.gen.prints.set(id, print);
+    for (const [id, op] of paths) if (!S.gen.paths.has(id)) { S.gen.paths.set(id, op); S.gen.placed.add(id); }
+  }
   rebuildTimeline();
   const volumes = new Map();
   await playback.load(setups,
@@ -362,7 +375,8 @@ export async function loadPlan(job: Job) {
     viewport.setTimeline(id, null);
   }
   rebuildTimeline();
-  restartAtChange(prints, gen?.playing);
+  S.planDone = key;
+  restartAtChange(cut, gen?.playing);
   void syncChecks();
 }
 
@@ -397,14 +411,14 @@ export async function syncChecks() {
   void syncChecks();
 }
 
-// The sim starts again at the first toolpath the new plan changed, so what
-// plays is the new path, and plays on if a replan stopped it. Playing one
-// toolpath, it starts that toolpath again when it or the stock before it
-// changed, and otherwise stays.
-function restartAtChange(prints: Map<string, string>, playing: boolean | undefined) {
+// The sim starts again at the first toolpath the new plan changed, or that
+// starts from stock it changed, so what plays is the new cut, and plays on
+// if a replan stopped it. Playing one toolpath, it starts that toolpath
+// again when it or the stock before it changed, and otherwise stays.
+function restartAtChange(cut: any, playing: boolean | undefined) {
   const order = S.timeline.spans.map((s: any) => s.op);
-  const changed = firstChanged(order, S.prints, prints);
-  S.prints = prints;
+  const changed = firstChange(order, S.shownCut, cut);
+  S.shownCut = cut;
   const first = changed && S.timeline.span(changed), scope = scoped();
   const span = scope ? (first && first.t0 <= scope.t0 ? scope : null) : first;
   if (!span) {

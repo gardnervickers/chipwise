@@ -27,7 +27,7 @@ export function previewEdit(label: string, run: (id: string) => Promise<any>): P
 
 function startPreview() {
   const job = S.job!;
-  const p: Preview = {baseId:job.jobId, baseRev:job.rev, jobId:'', baseJob:job, state:'forking', applying:false, steps:0, undone:0, labels:[]};
+  const p: Preview = {baseId:job.jobId, baseRev:job.rev, jobId:'', baseJob:job, baseCut:null, state:'forking', applying:false, steps:0, undone:0, labels:[]};
   S.preview = p;
   if (S.menu === 'post') S.menu = null;
   globalThis.addEventListener?.('beforeunload', holdPreview);
@@ -54,9 +54,12 @@ async function fork(p: Preview) {
     api.setRevision(made.jobId, made.rev);
     const copy = await api.job(made.jobId);
     if (p.state !== 'forking') { void api.discardPreview(made.jobId).catch(() => {}); return; }
-    Object.assign(p, {jobId:made.jobId, state:'open'});
+    // The copy holds the job's plan: what the page has of it stays on
+    // screen, and comes back on Discard.
+    const loaded = S.jobId === p.baseId && S.planDone === `${p.baseId}:${p.baseRev}`;
+    Object.assign(p, {jobId:made.jobId, state:'open', baseCut:loaded ? S.cut : null});
     api.previewOpened(p.jobId, p.baseId);
-    showJob(copy, true);
+    showJob(copy, S.job?.jobId === p.baseId && S.job.rev === copy.rev);
   } catch (error: any) {
     if (made) void api.discardPreview(made.jobId).catch(() => {});
     if (p.state !== 'forking') return;
@@ -80,11 +83,11 @@ export function applyPreview() {
     if (p.state !== 'open') return;
     if (held()) { p.applying = false; redraw(); return; }
     if (!p.steps) { dropPreview(p, true); return; }
-    let result;
+    let result, rev;
     try {
       // The copy's newest revision: an edit's answer may not have carried it.
-      const copy = await api.job(p.jobId);
-      result = await api.applyPreview(p.baseId, p.baseRev, {jobId:p.jobId, rev:copy.rev});
+      ({rev} = await api.job(p.jobId));
+      result = await api.applyPreview(p.baseId, p.baseRev, {jobId:p.jobId, rev});
     } catch (error: any) {
       if (p.state !== 'open') return;
       p.applying = false;
@@ -94,7 +97,7 @@ export function applyPreview() {
     }
     if (p.state !== 'open') return;
     // The plan shown is the job's now if the copy's newest plan was in.
-    const same = S.published === S.job?.rev;
+    const same = S.job?.rev === rev && S.published === rev;
     const job = result?.job ?? await api.job(p.baseId).catch(() => null);
     closePreview(p, 'applied');
     showJob(job ?? p.baseJob, Boolean(job) && same);

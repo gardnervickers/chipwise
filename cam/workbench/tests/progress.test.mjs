@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { elapsed, planText, publishedPlan, rowText } from '../contracts/progress.js';
+import { elapsed, planText, publishedPlan, rowStates, rowText } from '../contracts/progress.js';
 
 const names = {rough:'Rough stock', face:'Face stock'};
 const name = (id) => names[id];
@@ -33,6 +33,39 @@ test('a plan the server published reads as loading until it is in hand', () => {
   // An older revision's plan says nothing about this one.
   assert.ok(!publishedPlan({phase:'planning', pct:100, rev:1}, 1, 2));
   assert.equal(planText({loading:true, current:null}, {phase:'planning', pct:100, rev:2}, name), 'Loading toolpaths');
+});
+
+// Rows while one edit to `drill` is planned. Every toolpath has a result
+// from the plan shown, except `spot`, just added.
+const order = ['face', 'rough', 'drill', 'spot', 'finish'];
+const before = new Map([['face', 'a'], ['rough', 'b'], ['drill', 'c'], ['finish', 'd']]);
+const kept = (id) => before.has(id);
+const rows = (at, now, {loading = false} = {}) => {
+  const i = at ? order.indexOf(at) : order.length;
+  return Object.fromEntries(rowStates(order, {current:at, loading, made:(id) => order.indexOf(id) < i, kept, now:new Map(now), before}));
+};
+
+test('a row says the planner is on it or what came out different, never just that the planner went past', () => {
+  // Nothing in yet: only the toolpath being made says so, and the new one waits.
+  assert.deepEqual(rows('face', []), {face:'calc', spot:'queued'});
+  // Past face and rough, their paths not in: their rows stay as they were.
+  assert.deepEqual(rows('drill', []), {drill:'calc', spot:'queued'});
+  // In and made again just as they were: still nothing to say.
+  assert.deepEqual(rows('drill', [['face', 'a'], ['rough', 'b']]), {drill:'calc', spot:'queued'});
+  // The edited toolpath came out different; the one after it is being made.
+  assert.deepEqual(rows('spot', [['face', 'a'], ['rough', 'b'], ['drill', 'C']]), {drill:'built', spot:'calc'});
+  // A new toolpath has no result to keep: once past, it is made, path or not.
+  assert.deepEqual(rows('finish', [['face', 'a'], ['rough', 'b'], ['drill', 'C']]), {drill:'built', spot:'built', finish:'calc'});
+  // A change upstream changes what comes after it, and says so as each is in.
+  assert.deepEqual(rows(null, [['face', 'A'], ['rough', 'b'], ['drill', 'C'], ['spot', 'e'], ['finish', 'd']]),
+    {face:'built', drill:'built', spot:'built'});
+  // Published but not in hand: rows with a result wait for their new path
+  // as they were; one with none is made, or loading if not even that is known.
+  assert.deepEqual(rows(null, [['face', 'a']], {loading:true}), {spot:'built'});
+  assert.deepEqual(Object.fromEntries(rowStates(order, {current:null, loading:true, made:() => false, kept, now:new Map(), before})), {spot:'loading'});
+  // The first plan: nothing kept, so every row says where it is.
+  assert.deepEqual(Object.fromEntries(rowStates(order, {current:'rough', made:(id) => id === 'face', kept:() => false, now:new Map(), before:undefined})),
+    {face:'built', rough:'calc', drill:'queued', spot:'queued', finish:'queued'});
 });
 
 test('a toolpath row says where it is, with its time while slow', () => {
