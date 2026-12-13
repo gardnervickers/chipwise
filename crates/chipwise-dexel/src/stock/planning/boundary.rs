@@ -893,6 +893,42 @@ mod tests {
     }
 
     #[test]
+    fn equal_box_material_selects_the_same_fallback_across_cut_orders_and_hints() {
+        let size = 16.;
+        let a = sparse_box(size);
+        let b = drilled_box(size, [[size - 2.5, size - 3.5], [2.5, 3.5]]);
+        assert_eq!(a.material_fingerprint(), b.material_fingerprint());
+        let retained = retained_samples(&a.stock);
+        let threshold: usize = retained.iter().map(Vec::len).product();
+        assert!(threshold < a.stock.grid.count());
+        let contour = |stock: &PlanningStock, budget| {
+            mesh_within(&stock.stock, true, &stock.uncompressible, budget, None).unwrap()
+        };
+        // At the exact lattice limit both histories compress. One sample
+        // below it only the first has learned to skip compression.
+        let compact = contour(&a, threshold);
+        assert_eq!(compact, contour(&b, threshold));
+        assert_eq!(
+            compact,
+            compressed_contour(&a.stock, &retained, threshold).unwrap()
+        );
+        let coarse = contour(&a, threshold - 1);
+        assert_ne!(compact, coarse);
+        assert_eq!(coarse, coarse_bound(&a.stock, MAX_TRIANGLES).unwrap());
+        assert!(a.uncompressible.load(Ordering::Relaxed));
+        assert!(!b.uncompressible.load(Ordering::Relaxed));
+        let left = slotted(&a, size);
+        let right = slotted(&b, size);
+        assert!(left.uncompressible.load(Ordering::Relaxed));
+        assert!(!right.uncompressible.load(Ordering::Relaxed));
+        assert_eq!(left.material_fingerprint(), right.material_fingerprint());
+        assert_eq!(
+            contour(&left, threshold - 1),
+            contour(&right, threshold - 1)
+        );
+    }
+
+    #[test]
     fn retained_slices_do_not_depend_on_the_order_rays_are_scanned() {
         for size in [9.0, 16.0, 23.0] {
             let sim = &sparse_box(size).stock;
@@ -1024,7 +1060,11 @@ mod tests {
     }
 
     pub(super) fn sparse_box(size: f64) -> PlanningStock {
-        let moves = [[2.5, 3.5], [size - 2.5, size - 3.5]]
+        drilled_box(size, [[2.5, 3.5], [size - 2.5, size - 3.5]])
+    }
+
+    fn drilled_box(size: f64, holes: [[f64; 2]; 2]) -> PlanningStock {
+        let moves = holes
             .into_iter()
             .enumerate()
             .map(|(index, [x, y])| PoseMove {
