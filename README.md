@@ -40,6 +40,8 @@ The workbench records plan outcomes, polling stalls, playback seeks and export a
 
 The [indexed slicer client](crates/chipwise/examples/slicer_client.rs) plans a pocket in two setups on two machine profiles. It changes the facing direction and the side index independently, then compares each revision with a fresh plan, verification and posted output.
 
+[Compare benchmark results](docs/benchmarks.md) across roughing, finishing and interactive edits with matched inputs and explicit quality checks.
+
 [Finishing experiments](crates/chipwise/examples/saddle/README.md) compare search rules on recorded candidate measurements and check promising rules against live CAM planning.
 
 Use the project Nix shell. Standalone Cargo commands in a fresh checkout require the native CAM source bootstrap.
