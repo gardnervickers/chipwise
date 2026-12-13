@@ -1446,6 +1446,12 @@ fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
             continue;
         }
         let mouth = inverse.apply_point(PointIn::new(location)).into_inner();
+        let walls: Vec<_> = feature["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|face| Some(chipwise_geom::FaceId(face.as_u64()?.try_into().ok()?)))
+            .collect();
         let mut steps: Vec<_> = record["outer_steps"]
             .as_array()
             .into_iter()
@@ -1465,6 +1471,7 @@ fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
                 radius: diameter / 2.0,
                 top: end.max(next),
                 bottom: end.min(next),
+                walls: walls.clone(),
             });
             end = next;
         }
@@ -1644,6 +1651,7 @@ mod tests {
             radius,
             top,
             bottom,
+            walls: Vec::new(),
         };
         let reserved = [bore(0., 7., 12., 8.), bore(0., 3., 8., -1.)];
         let pick = |x: f64, radius: f64, floor: f64| {

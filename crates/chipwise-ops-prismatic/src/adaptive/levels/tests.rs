@@ -747,26 +747,103 @@ fn open_stock_beside_a_wall_has_a_full_strip_of_air() {
     }
 }
 
+/// The wall of a bore of radius 2 about (-1, 0), from -4 up to 0 where it
+/// lies in x < -1 and only up to -2 beyond: a hole whose rim breaks out onto
+/// a step 2 below its mouth. In the part frame `place` maps the chart to.
+fn broken_out_wall(place: Rigid<Chart, Part>) -> TriMesh {
+    const SEGMENTS: usize = 48;
+    let centre = Point2::new(-1.0, 0.0);
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for i in 0..SEGMENTS {
+        let angle = |i: usize| i as f64 / SEGMENTS as f64 * std::f64::consts::TAU;
+        let (a, b) = (angle(i), angle(i + 1));
+        let mid = 0.5 * (a + b);
+        let top = if mid.cos() < 0.0 { 0.0 } else { -2.0 };
+        let at = |angle: f64, z| {
+            let p = centre + 2.0 * Point2::new(angle.cos(), angle.sin());
+            place
+                .apply_point(PointIn::new(Point3::new(p.x, p.y, z)))
+                .into_inner()
+        };
+        let base = vertices.len() as u32;
+        vertices.extend([at(a, -4.0), at(b, -4.0), at(b, top), at(a, top)]);
+        triangles.extend([[base, base + 1, base + 2], [base, base + 2, base + 3]]);
+    }
+    let count = triangles.len();
+    TriMesh::new(
+        vertices,
+        triangles,
+        vec![FaceId(7); count],
+        vec![chipwise_geom::FaceInfo {
+            id: FaceId(7),
+            hint: chipwise_geom::SurfaceHint::Freeform,
+        }],
+        Default::default(),
+    )
+    .unwrap()
+}
+
+/// A bore keeps what its wall encloses above the tip and no more: below the
+/// step the whole disc, between the step and the mouth only the side whose
+/// wall still stands, above the mouth nothing. The flutes reach a bore
+/// below them, and a bore without wall faces keeps its whole disc. The same
+/// in a chart turned and moved in the part.
 #[test]
-fn reserve_a_bore_that_opens_into_an_adjacent_pocket() {
-    let shadow = Region2::rectangle(Point2::new(0.0, -4.0), Point2::new(7.0, 4.0)).unwrap();
+fn a_bore_keeps_only_what_its_wall_encloses_above_the_tip() {
+    let options = OffsetOptions {
+        tolerance_mm: 0.001,
+    };
     let bore = PlanarBore {
         centre: Point2::new(-1.0, 0.0),
         radius: 2.0,
         top: 0.0,
         bottom: -4.0,
+        walls: vec![FaceId(7)],
     };
-    let options = OffsetOptions {
-        tolerance_mm: 0.001,
+    let nominal = PlanarBore {
+        walls: Vec::new(),
+        ..bore.clone()
     };
-    let protected =
-        |depth| reserve_bores(shadow.clone(), &[bore], depth, 2.0, 0.0, options).unwrap();
-    let inside_bore = bore.centre - 1.9 * Point2::X;
-    let just_outside = bore.centre - 2.1 * Point2::X;
-    assert!(protected(1.0).signed_clearance(inside_bore) < 0.0);
-    assert!(protected(-5.0).signed_clearance(inside_bore) > 0.0);
-    assert!(protected(-5.0).signed_clearance(just_outside) < 0.0);
-    assert!(protected(-7.0).signed_clearance(inside_bore) < 0.0);
+    let walled = bore.centre - 1.5 * Point2::X;
+    let open = bore.centre + 1.5 * Point2::X;
+    let beside_chord = bore.centre + 0.5 * Point2::X;
+    for (turn, origin) in [
+        (DQuat::IDENTITY, Point3::ZERO),
+        (
+            DQuat::from_rotation_x(0.5) * DQuat::from_rotation_z(1.1),
+            Point3::new(3.0, -2.0, 7.0),
+        ),
+    ] {
+        let place = Rigid::from_rotation_translation(turn, origin).unwrap();
+        let mesh = broken_out_wall(place);
+        let at = |depth: f64| {
+            Rigid::from_rotation_translation(turn, origin + turn * (Vec3::Z * depth)).unwrap()
+        };
+        let reserved = |bore: &PlanarBore, depth: f64, tool_radius: f64| {
+            let bores = [bore.clone()];
+            let extents = bore_extents(&bores, &mesh, at(depth), depth, 2.0, 0.001);
+            reserve_bores(Region2::default(), &extents, tool_radius, options).unwrap()
+        };
+        let kept = |region: &Region2, point| region.signed_clearance(point) > 0.0;
+        let between = reserved(&bore, -1.0, 0.0);
+        assert!(kept(&between, walled) && !kept(&between, open));
+        // The cutter's edge stays off the walled side, not off the open one.
+        let keep_out = reserved(&bore, -1.0, 1.0);
+        assert!(kept(&keep_out, beside_chord) && !kept(&keep_out, open));
+        for depth in [-3.0, -5.0] {
+            let whole = reserved(&bore, depth, 0.0);
+            assert!(kept(&whole, walled) && kept(&whole, open), "{depth}");
+        }
+        for depth in [0.5, -7.0] {
+            assert!(
+                reserved(&bore, depth, 0.0).components().is_empty(),
+                "{depth}"
+            );
+        }
+        let nominal = reserved(&nominal, -1.0, 0.0);
+        assert!(kept(&nominal, walled) && kept(&nominal, open));
+    }
 }
 
 #[test]

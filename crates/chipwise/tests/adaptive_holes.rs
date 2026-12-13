@@ -13,11 +13,18 @@ use chipwise_cam::OperationPlanningSource;
 use serde_json::{Value, json};
 
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
+const STEP_EDGE_HOLE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-edge-hole.step");
+const RAMP_HOLE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/ramp-hole.step");
 
 /// A 6 mm flat roughs to 0.3 mm on the walls and 0.2 mm on the floors,
 /// down to 5: levels at 9.1 and 5.2, neither on a hole floor, so only the
 /// hole floors' own levels at 8.2 and 6.2 cut them to their allowance.
 fn job(settings: &[(&str, Value)]) -> Job {
+    job_over(1., settings)
+}
+
+/// [job] in a blank `over` mm over the part's top.
+fn job_over(over: f64, settings: &[(&str, Value)]) -> Job {
     let setup = Setup {
         suggest: false,
         origin: Origin {
@@ -31,7 +38,7 @@ fn job(settings: &[(&str, Value)]) -> Job {
     let mut job = Job {
         machine: "xyzac-table-table".into(),
         setups: vec![setup],
-        stock: Stock::grown([2., 2., 0.], [2., 2., 1.]),
+        stock: Stock::grown([2., 2., 0.], [2., 2., over]),
         workholding: Some(Workholding::None),
         ..Default::default()
     };
@@ -64,7 +71,12 @@ fn job(settings: &[(&str, Value)]) -> Job {
 /// roughing was planned afresh rather than reused, and whether each point
 /// was cut.
 fn rough(engine: &Engine, job: Job, points: &[[f64; 3]]) -> (bool, Vec<bool>) {
-    let document = Document::new(Part::from_step(BORES).unwrap(), job);
+    rough_part(engine, BORES, job, points)
+}
+
+/// [rough] on the part `step`.
+fn rough_part(engine: &Engine, step: &[u8], job: Job, points: &[[f64; 3]]) -> (bool, Vec<bool>) {
+    let document = Document::new(Part::from_step(step).unwrap(), job);
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     let [outcome] = plan.planned().operation_outcomes.as_slice() else {
         panic!("one operation")
@@ -143,4 +155,83 @@ fn holes_within_a_boundary_reach_their_floors() {
     let points: Vec<_> = CUT.into_iter().chain(KEPT).collect();
     let (_, cut) = rough(&engine, job(&[("boundary", boundary)]), &points);
     assert_eq!(cut, [[true; 5], [false; 5]].concat());
+}
+
+/// Roughing from 3 mm over the top down to 0.5 in 3 mm steps, with holes
+/// reserved or not.
+fn deep(reserve: bool) -> Job {
+    job_over(
+        3.,
+        &[
+            ("stepdown_mm", json!(3.0)),
+            ("fine_stepdown_mm", json!(3.0)),
+            ("floor_z_mm", json!(0.5)),
+            ("reserve_holes", json!(reserve)),
+        ],
+    )
+}
+
+/// Whether each point was cut by roughing `step` with holes reserved, and
+/// with them not reserved.
+fn reserved_and_not(step: &[u8], points: &[[f64; 3]]) -> [Vec<bool>; 2] {
+    let engine = Engine::new(EngineOptions::default());
+    [true, false].map(|reserve| rough_part(&engine, step, deep(reserve), points).1)
+}
+
+/// A reserved hole keeps only what its wall encloses. The
+/// 10 mm hole of `step-edge-hole.step` is entered at Z16 on the block and,
+/// where its rim breaks out 3 mm past the step's wall at X0, at Z6 on the
+/// step: over that side its disc is open air from Z6 up. Reserved, the
+/// stock standing there over the step's mouth is cleared with the stock
+/// beside it, up to the chord across the rim's break, while the hole inside
+/// the block's wall and under the step keeps its material. Not reserved,
+/// the tool clears the hole too.
+#[test]
+fn a_reserved_hole_leaves_no_pillar_over_a_mouth_its_rim_breaks_out_to() {
+    // Over the step's mouth, low to high, a millimetre past the chord, and
+    // beside the hole.
+    let cleared = [
+        [1.5, 0., 7.],
+        [1.5, 0., 11.],
+        [1.5, 0., 15.5],
+        [1., 0., 10.],
+        [5., 0., 10.],
+    ];
+    // Within the block's wall, just inside the chord, under the block's
+    // mouth, and under the step's mouth.
+    let bore = [
+        [-4., 0., 10.],
+        [-0.2, 0., 10.],
+        [-1., 0., 15.5],
+        [-4., 0., 3.],
+        [1.5, 0., 3.],
+    ];
+    let points: Vec<_> = cleared.into_iter().chain(bore).collect();
+    let [reserved, open] = reserved_and_not(STEP_EDGE_HOLE, &points);
+    assert_eq!(reserved, [[true; 5], [false; 5]].concat());
+    assert_eq!(open, [true; 10]);
+}
+
+/// The same on a sloped entry, at other heights: the 8 mm hole of
+/// `ramp-hole.step` opens from Z10.5 downhill to Z13.5 uphill. Reserved,
+/// the stock over the downhill side and over the highest point of the rim
+/// is cleared, and the hole below the slope keeps its material, as it does
+/// not when the hole is not reserved.
+#[test]
+fn a_reserved_hole_leaves_no_pillar_over_a_sloped_mouth() {
+    // Over the downhill side, over the rim's top, across the slope's fall
+    // from the middle, and beside.
+    let cleared = [
+        [3., 0., 12.5],
+        [3., 0., 13.5],
+        [0., 0., 14.5],
+        [2., 2., 13.],
+        [6., 0., 13.],
+    ];
+    // Uphill under the slope, 0.6 below its surface.
+    let bore = [-3., 0., 12.5];
+    let points: Vec<_> = cleared.into_iter().chain([bore]).collect();
+    let [reserved, open] = reserved_and_not(RAMP_HOLE, &points);
+    assert_eq!(reserved, [true, true, true, true, true, false]);
+    assert_eq!(open, [true; 6]);
 }

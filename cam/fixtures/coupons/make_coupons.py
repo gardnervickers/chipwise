@@ -107,6 +107,13 @@ boss-wall-pocket.step - boss-pocket.step's plate and pocket with the 6 mm
                   there and keeps the rest of the wall.
 
 prongs.step - Three 3 mm prongs with 3 mm gaps and a common 5 mm hole.
+step-edge-hole.step - 40 x 30 x 16 block whose +X half steps down to Z6 from
+                  X0, and a 10 mm through hole at X-2 whose rim breaks out
+                  3 mm onto the step: a hole entered at Z16 and, beside the
+                  step's wall, at Z6.
+ramp-hole.step  - 30 x 30 block whose top falls 20 degrees toward +X through
+                  Z12 at X0, with an 8 mm through hole in the middle: a mouth
+                  from Z10.5 on its downhill side to Z13.5 on its uphill side.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -443,6 +450,18 @@ def motor_seats():
     return part
 
 
+def step_edge_hole():
+    part = cut(box(0, 0, 0, 40, 30, 16), box(12, 0, 6, 24, 32, 20))
+    return unified(cut(part, cylinder(-2, 0, -1, 5, 20)))
+
+
+def ramp_hole():
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 12), gp_Dir(0, 1, 0)), math.radians(20))
+    above = BRepBuilderAPI_Transform(box(0, 0, 12, 80, 80, 40), turn, True).Shape()
+    return unified(cut(box(0, 0, 0, 30, 30, 30), above, cylinder(0, 0, -1, 4, 40)))
+
+
 def prongs():
     return cut(box(0, 0, 0, 18, 20, 15),
                box(0, 4, 3, 20, 16, 3), box(0, 4, 9, 20, 16, 3),
@@ -466,7 +485,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
            "instances-assembly": instances_assembly,
            "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
-           "tilted-pocket": tilted_pocket, "small-pocket": small_pocket}
+           "tilted-pocket": tilted_pocket, "small-pocket": small_pocket,
+           "step-edge-hole": step_edge_hole, "ramp-hole": ramp_hole}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

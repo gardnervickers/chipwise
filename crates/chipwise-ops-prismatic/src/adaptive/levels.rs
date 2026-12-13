@@ -7,7 +7,7 @@ use chipwise_camcore::{
 use chipwise_geom::{
     Aabb2, BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh,
     Unit3,
-    plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
+    plane2d::{ClassifiedEdge2, Contour2, Plane2dError, Seg2, classify_open_edges},
     tolerance::ToleranceStage,
 };
 use chipwise_stockview::{PlaneFrame, StockError};
@@ -115,7 +115,14 @@ pub struct PlanarLevels<'a> {
 }
 
 /// A cylindrical bore section to leave for the dedicated hole operation.
-#[derive(Debug, Clone, Copy)]
+///
+/// The bore keeps material for its hole operation only where its own wall
+/// encloses it: at a level, the part of its disc inside the wall that stands
+/// above the tool tip. Where the wall stops below `top`, as on a sloped
+/// entry or where a pocket or step cuts into the rim, the stock over that
+/// side is ordinary stock. Without wall faces the whole disc is kept from
+/// `bottom` to `top`.
+#[derive(Debug, Clone)]
 pub struct PlanarBore {
     /// Centre in chart millimetres.
     pub centre: Point2,
@@ -125,6 +132,10 @@ pub struct PlanarBore {
     pub top: f64,
     /// Nominal lower end in the chart.
     pub bottom: f64,
+    /// The hole's wall faces in the retained part mesh. They may include the
+    /// walls of the hole's other diameters; only those between `bottom` and
+    /// `top` bound this one.
+    pub walls: Vec<FaceId>,
 }
 
 /// Upward-facing horizontal shelf in the setup.
@@ -593,16 +604,17 @@ impl PlanarLevels<'_> {
                 .map(|result| result.region)
                 .map_err(|err| geometry(format!("Combining roughing sections ({op:?}): {err}")))
         };
+        let extents = bore_extents(
+            bores,
+            self.part,
+            frame,
+            level.depth,
+            ctx.cutter.flute_length(),
+            tol,
+        );
         let reserve_bores = |region, radius| {
-            reserve_bores(
-                region,
-                bores,
-                level.depth,
-                ctx.cutter.flute_length(),
-                radius,
-                options,
-            )
-            .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
+            reserve_bores(region, &extents, radius, options)
+                .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
         };
         let part_reserved =
             reserve_bores(expand(&shadow, params.radial_allowance + reserve)?, 0.0)?;
@@ -915,25 +927,151 @@ pub fn stock_section(
     union(ctx, depth, &visible, &near)
 }
 
-fn reserve_bores(
-    mut protected: Region2,
-    bores: &[PlanarBore],
+/// How much of a bore's disc holds material for its hole operation at one
+/// level.
+#[derive(Debug, Clone, PartialEq)]
+enum BoreExtent {
+    /// The whole disc.
+    Whole,
+    /// The part of the disc within its wall above the tip: the hull of
+    /// these arcs of its rim, in radians counterclockwise from +X, each
+    /// `(start, end)` with `start < end`, in order, disjoint and spanning
+    /// less than a turn.
+    Within(Vec<(f64, f64)>),
+}
+
+/// The bores the cutter must keep out of with its tip at `depth`, and how
+/// much of each.
+///
+/// The flutes reach up from the tip, so a bore counts when it overlaps that
+/// reach axially. Within it, a hole's material is what its wall encloses
+/// above the tip: where the wall stands above the tip all round, the whole
+/// disc; where only part of it does, the hull of that part of the rim, so a
+/// cutter at this depth can clear the stock that stands over the open side
+/// of a sloped or broken-out mouth; with no wall above the tip, nothing. A
+/// bore with no wall faces between its ends keeps its whole disc.
+fn bore_extents<'a>(
+    bores: &'a [PlanarBore],
+    part: &TriMesh,
+    frame: PlaneFrame,
     depth: f64,
     flute_length: f64,
+    tol: f64,
+) -> Vec<(&'a PlanarBore, BoreExtent)> {
+    const TURN: f64 = std::f64::consts::TAU;
+    let inverse = frame.inverse();
+    let scale = part.bounds().extent().length().max(depth.abs()).max(1.0);
+    // Points within roundoff of the tip plane are on it, as for the shadow.
+    let on_plane = 16.0 * f64::EPSILON * scale;
+    // Ends of another diameter's wall touch this one's span only at a shared
+    // shoulder.
+    let shoulder = 1e-4_f64.max(on_plane);
+    bores
+        .iter()
+        .filter(|bore| depth < bore.top && depth + flute_length > bore.bottom)
+        .filter_map(|bore| {
+            let mut walled = false;
+            let mut arcs = Vec::new();
+            for &face in &bore.walls {
+                for index in part.face_triangle_ranges(face).iter().cloned().flatten() {
+                    let points = part.triangles()[index as usize].map(|vertex| {
+                        inverse
+                            .apply_point(PointIn::new(part.vertices()[vertex as usize]))
+                            .into_inner()
+                    });
+                    let (low, high) = points
+                        .iter()
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                            (low.min(p.z + depth), high.max(p.z + depth))
+                        });
+                    if high <= bore.bottom + shoulder || low >= bore.top - shoulder {
+                        continue;
+                    }
+                    walled = true;
+                    // The triangle's part above the tip, seen from the axis.
+                    let mut above = Vec::with_capacity(4);
+                    for (a, b) in points.into_iter().zip(points.into_iter().cycle().skip(1)) {
+                        let (over_a, over_b) = (a.z > on_plane, b.z > on_plane);
+                        if over_a {
+                            above.push(a.truncate());
+                        }
+                        if over_a != over_b {
+                            let (lo, hi) = if over_a { (b, a) } else { (a, b) };
+                            above.push(
+                                lo.truncate()
+                                    .lerp(hi.truncate(), (on_plane - lo.z) / (hi.z - lo.z)),
+                            );
+                        }
+                    }
+                    let mut angles = above.iter().filter_map(|&point| {
+                        let offset = point - bore.centre;
+                        (offset.length() > tol).then(|| offset.y.atan2(offset.x))
+                    });
+                    let Some(first) = angles.next() else {
+                        continue;
+                    };
+                    // A facet spans far less than half a turn about its axis.
+                    let (low, high) = angles.fold((0.0_f64, 0.0_f64), |(low, high), angle| {
+                        let turn = (angle - first + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0;
+                        (low.min(turn), high.max(turn))
+                    });
+                    let start = (first + low).rem_euclid(TURN);
+                    arcs.push((start, start + (high - low)));
+                }
+            }
+            if !walled || bore.walls.is_empty() {
+                return Some((bore, BoreExtent::Whole));
+            }
+            // Gaps narrower than the tolerance are seams between facets.
+            let gap = (tol / bore.radius.max(tol)).max(1e-9);
+            arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f64, f64)> = Vec::new();
+            for (start, end) in arcs {
+                match merged.last_mut() {
+                    Some(last) if start <= last.1 + gap => last.1 = last.1.max(end),
+                    _ => merged.push((start, end)),
+                }
+            }
+            // An arc that runs past a full turn closes onto the first ones.
+            while merged.len() > 1 {
+                let wrapped = merged[merged.len() - 1].1 - TURN;
+                if merged[0].0 > wrapped + gap {
+                    break;
+                }
+                let first = merged.remove(0);
+                let last = merged.last_mut().expect("two or more arcs");
+                last.1 = last.1.max(first.1 + TURN);
+            }
+            // An arc shorter than the tolerance holds no material.
+            merged.retain(|(start, end)| (end - start) * bore.radius > tol);
+            match merged.as_slice() {
+                [] => None,
+                [(start, end)] if end - start >= TURN - gap => Some((bore, BoreExtent::Whole)),
+                _ => Some((bore, BoreExtent::Within(merged))),
+            }
+        })
+        .collect()
+}
+
+/// `protected` with the cutter's keep-out from every bore in `extents`:
+/// each extent grown by `tool_radius` and the tolerance.
+fn reserve_bores(
+    mut protected: Region2,
+    extents: &[(&PlanarBore, BoreExtent)],
     tool_radius: f64,
     options: OffsetOptions,
 ) -> Result<Region2, Plane2dError> {
-    // A roughing level can leave only a partial bore when the modeled
-    // shoulder falls between its depths. Reserve the complete cylindrical
-    // footprint even where a neighboring pocket interrupts the rim.
+    // Where the wall stands above the tip all round, reserve the complete
+    // cylindrical footprint, even where the tessellated wall is inscribed
+    // in it or a neighbouring pocket interrupts the rim higher up.
     let tol = options.tolerance_mm;
-    let mut discs: Vec<_> = bores
+    let mut discs: Vec<_> = extents
         .iter()
-        .filter(|bore| depth < bore.top && depth + flute_length > bore.bottom)
+        .filter(|(_, extent)| *extent == BoreExtent::Whole)
         // Dilating a union is equivalent to unioning the dilations. Build
         // the discs after the part offset so any tiny openings between an
         // inscribed mesh and the analytic cylinder are already closed.
-        .map(|bore| (bore.centre, bore.radius + tool_radius + tol))
+        .map(|(bore, _)| (bore.centre, bore.radius + tool_radius + tol))
         .collect();
     discs.sort_by(|(a, ar), (b, br)| {
         a.x.total_cmp(&b.x)
@@ -944,6 +1082,20 @@ fn reserve_bores(
     discs.retain(|&(centre, radius)| {
         protected.signed_clearance_within(centre, radius + tol) < radius + tol
     });
+    for (bore, extent) in extents {
+        let BoreExtent::Within(arcs) = extent else {
+            continue;
+        };
+        let partial = partial_bore(bore.centre, bore.radius + tol, arcs)?;
+        let partial = if tool_radius > 0.0 {
+            partial.offset(tool_radius, options)?.region
+        } else {
+            partial
+        };
+        protected = protected
+            .boolean(&partial, BooleanOp::Union, options)?
+            .region;
+    }
     if discs.is_empty() {
         return Ok(protected);
     }
@@ -976,6 +1128,33 @@ fn reserve_bores(
         protected = protected.boolean(&disc, BooleanOp::Union, options)?.region;
     }
     Ok(protected)
+}
+
+/// The hull of `arcs` of the circle about `centre`: the arcs joined by the
+/// chords across the gaps between them.
+fn partial_bore(centre: Point2, radius: f64, arcs: &[(f64, f64)]) -> Result<Region2, Plane2dError> {
+    let at = |angle: f64| centre + radius * Point2::new(angle.cos(), angle.sin());
+    let mut segments = Vec::new();
+    for (index, &(start, end)) in arcs.iter().enumerate() {
+        // Quarter turns at most, so no arc's predicates are near-degenerate.
+        let pieces = ((end - start) / std::f64::consts::FRAC_PI_2)
+            .ceil()
+            .max(1.0) as usize;
+        let points: Vec<_> = (0..=pieces)
+            .map(|piece| at(start + (end - start) * piece as f64 / pieces as f64))
+            .collect();
+        segments.extend(points.windows(2).map(|pair| Seg2::Arc {
+            from: pair[0],
+            to: pair[1],
+            center: centre,
+            ccw: true,
+        }));
+        segments.push(Seg2::Line {
+            from: points[pieces],
+            to: at(arcs[(index + 1) % arcs.len()].0),
+        });
+    }
+    Region2::from_contours(vec![Contour2::new(segments, true, 0.0)?], 0.0)
 }
 
 fn plane_frame(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, PlanError> {
