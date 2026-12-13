@@ -45,7 +45,13 @@ impl Section<'_> {
     }
 
     fn levels(&self, floor: f64, holes: &[Hole], slots: &[Value]) -> Vec<Level> {
-        let mut horizontal = Vec::new();
+        self.floors(floor, holes, slots).0
+    }
+
+    /// The flats facing the tool down to `floor`, without the floors of
+    /// `holes` and `slots`, and apart from them the floors of `holes`.
+    fn floors(&self, floor: f64, holes: &[Hole], slots: &[Value]) -> (Vec<Level>, Vec<Level>) {
+        let (mut horizontal, mut hole_floors) = (Vec::new(), Vec::new());
         for (&id, face) in self.faces {
             if face["kind"] != "plane" {
                 continue;
@@ -69,28 +75,37 @@ impl Section<'_> {
                     .iter()
                     .flatten()
                     .any(|p| (p[2] - z).abs() > FLAT_SPREAD_MM)
-                || reserved_floor(triangles, z, holes, slots)
+                || slot_floor(triangles, z, slots)
             {
                 continue;
             }
-            horizontal.push((r(z), id, triangles));
-        }
-        horizontal.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut levels: Vec<Level> = Vec::new();
-        for (z, id, triangles) in horizontal {
-            if let Some(level) = levels.last_mut().filter(|level| level.z == z) {
-                level.faces.push(id);
-                level.triangles.extend_from_slice(triangles);
+            if hole_floor(triangles, z, holes) {
+                hole_floors.push((r(z), id, triangles));
             } else {
-                levels.push(Level {
-                    z,
-                    faces: vec![id],
-                    triangles: triangles.to_vec(),
-                });
+                horizontal.push((r(z), id, triangles));
             }
         }
-        levels
+        (by_height(horizontal), by_height(hole_floors))
     }
+}
+
+/// Faces grouped into levels by height, highest first.
+fn by_height(mut horizontal: Vec<(f64, u64, &[Tri])>) -> Vec<Level> {
+    horizontal.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut levels: Vec<Level> = Vec::new();
+    for (z, id, triangles) in horizontal {
+        if let Some(level) = levels.last_mut().filter(|level| level.z == z) {
+            level.faces.push(id);
+            level.triangles.extend_from_slice(triangles);
+        } else {
+            levels.push(Level {
+                z,
+                faces: vec![id],
+                triangles: triangles.to_vec(),
+            });
+        }
+    }
+    levels
 }
 
 /// Whole-blank roughing in an oriented operation has no facing, hole or
@@ -136,7 +151,7 @@ pub fn indexed_roughing_floors(
 /// by more than that alone (0.12 µm on `angled-hole.step`).
 const FLAT_SPREAD_MM: f64 = 0.0005;
 
-fn reserved_floor(triangles: &[Tri], z: f64, holes: &[Hole], slots: &[Value]) -> bool {
+fn hole_floor(triangles: &[Tri], z: f64, holes: &[Hole]) -> bool {
     holes.iter().any(|hole| {
         let centre = (
             hole.center[0].as_f64().unwrap_or(f64::INFINITY),
@@ -154,7 +169,11 @@ fn reserved_floor(triangles: &[Tri], z: f64, holes: &[Hole], slots: &[Value]) ->
                     .flatten()
                     .all(|p| (p[0] - centre.0).hypot(p[1] - centre.1) <= diameter / 2. + 0.04)
         })
-    }) || slots.iter().any(|slot| {
+    })
+}
+
+fn slot_floor(triangles: &[Tri], z: f64, slots: &[Value]) -> bool {
+    slots.iter().any(|slot| {
         let point = |name: &str| {
             (
                 slot[name][0].as_f64().unwrap_or(f64::INFINITY),
@@ -606,7 +625,7 @@ pub(super) fn solids(
     if let Some(thickness) = thickness {
         roughing["thin_wall_mm"] = json!(thickness);
     }
-    let levels = section.levels(floor, holes, slots);
+    let (levels, hole_floors) = section.floors(floor, holes, slots);
     let mut ops = Vec::new();
     for level in &levels {
         if level.z >= frame.stock.1[2] - LEVEL_EPS {
@@ -662,13 +681,17 @@ pub(super) fn solids(
             ops.push(flat);
         }
     }
-    roughing["flat_floor_levels"] = json!(
+    let floor_levels = |levels: &[Level]| {
         levels
             .iter()
             .filter(|level| level.z < top - LEVEL_EPS)
             .map(|level| json!({"z": level.z, "faces": level.faces}))
             .collect::<Vec<_>>()
-    );
+    };
+    roughing["flat_floor_levels"] = json!(floor_levels(&levels));
+    // The floors of the holes the hole operations finish, for a roughing
+    // that clears the holes too.
+    roughing["hole_floor_levels"] = json!(floor_levels(&hole_floors));
     ops.extend(wall::inner_walls(
         &section,
         &levels,

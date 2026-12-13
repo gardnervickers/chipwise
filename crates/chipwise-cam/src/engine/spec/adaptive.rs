@@ -26,6 +26,15 @@ pub fn trochoid_width(radius: f64) -> f64 {
 /// to `false`; off, narrow strips are left and reported.
 pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
 
+/// Operation setting: leave every recognized hole along the tool axis for
+/// its hole operation. Off unless set to `true`; off, the bores the tool
+/// reaches are cleared like any other cavity.
+pub const RESERVE_HOLES: &str = "reserve_holes";
+
+/// Operation setting: every fresh entry approaches from outside the stock.
+/// Off unless set to `true`; off, the planner chooses each entry.
+pub const OUTSIDE_ONLY: &str = "outside_only";
+
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
 /// reach it and `"outside"` lets the whole tool pass it, with the wall

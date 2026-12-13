@@ -302,6 +302,7 @@ impl From<PlanError> for PreparationError {
 }
 
 const NO_MATERIAL: &str = "Nothing left to rough.";
+const OUTSIDE_ONLY_NO_CUTS: &str = "No entry from outside the stock. Turn off Outside entry only in Linking or change the machining area.";
 /// Area, in mm², below which a leftover piece is a fragment that no pass
 /// needs to remove.
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
@@ -347,6 +348,8 @@ impl LivePattern<'_> {
             .iter()
             .any(|scheduled| !scheduled.section.removable.components().is_empty());
         let mut pass_count = 0;
+        // Entries outside-only entry held back.
+        let mut withheld = 0;
         // Depths that accepted cuts have been made at.
         let mut cut_depths: Vec<u64> = Vec::new();
         // The stock outline of the last level that cut.
@@ -368,6 +371,7 @@ impl LivePattern<'_> {
             retract: self.heights.retract,
             feed: self.heights.feed,
             retraction: self.heights.retraction,
+            outside_only: self.recipe.outside_only,
             rates: self.rates(),
             choices: Some(&self.choices),
         };
@@ -449,6 +453,15 @@ impl LivePattern<'_> {
                             };
                             drive::clear_above(stock, lift, centre, reach, pitch, range)
                         },
+                        |judge| {
+                            // Unread is not outside.
+                            if ctx.cancellation.is_cancelled() {
+                                return None;
+                            }
+                            let stock = judge.stock();
+                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                            drive::stock_footprint(stock, &frame, pitch)
+                        },
                         passes,
                         entries,
                         proposed,
@@ -512,6 +525,7 @@ impl LivePattern<'_> {
                     cut_above = level.section.stock_polylines.clone();
                 }
                 pass_count += driven.passes;
+                withheld += driven.withheld;
             }
         }
         // Stock left only in fragments too small to be worth a cut, or only
@@ -544,6 +558,16 @@ impl LivePattern<'_> {
                 None,
                 PlanErrorKind::NoMaterialRemaining,
                 NO_MATERIAL,
+            )
+            .into());
+        }
+        if pass_count == 0 && withheld > 0 {
+            return Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::NoAdmissibleEntry,
+                OUTSIDE_ONLY_NO_CUTS,
             )
             .into());
         }

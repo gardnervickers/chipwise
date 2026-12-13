@@ -730,7 +730,8 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 /// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, OUTSIDE_ONLY, PATTERN, RAMP_ANGLE,
+        START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -742,6 +743,7 @@ fn linking_rows(fields: &mut Vec<Value>) {
                 &STAY_DOWN,
                 &ENTRY,
                 &FLOOR_ENTRY,
+                &OUTSIDE_ONLY,
                 &RAMP_ANGLE,
                 &LINK_ORDER,
                 &START_POINT,
@@ -1101,13 +1103,14 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most stay down within, entry, ramp angle and order,
-    /// and on a toolpath that leads in and out along its cut, the lead block
-    /// and the start point. All are always shown; the other links are automatic.
+    /// Linking shows at most stay down within, entry, outside entry only,
+    /// ramp angle and order, and on a toolpath that leads in and out along
+    /// its cut, the lead block and the start point. All are always shown;
+    /// the other links are automatic.
     #[test]
     fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
         use chipwise_cam::spec::settings::{
-            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, OUTSIDE_ONLY, RAMP_ANGLE, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
@@ -1124,6 +1127,7 @@ mod tests {
                         STAY_DOWN.client,
                         ENTRY.client,
                         FLOOR_ENTRY.client,
+                        OUTSIDE_ONLY.client,
                         RAMP_ANGLE.client,
                         LINK_ORDER.client,
                         START_POINT.client
@@ -1140,6 +1144,44 @@ mod tests {
         }
         assert!(seen > 0);
         assert!(leads > 0);
+    }
+
+    /// Adaptive Wavefront offers its hole reservation under Geometry and its
+    /// outside entry under Linking, both editable checkboxes that start off.
+    /// No other toolpath offers either.
+    #[test]
+    fn adaptive_offers_reserve_holes_and_outside_entry_only() {
+        use chipwise_cam::spec::{
+            adaptive,
+            settings::{OUTSIDE_ONLY, RESERVE_HOLES},
+        };
+        let manifest = manifest();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            for (setting, step) in [(&RESERVE_HOLES, "geometry"), (&OUTSIDE_ONLY, "linking")] {
+                let field = kind["schema"]["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|field| field["key"] == setting.client);
+                if kind["id"] != adaptive::KIND {
+                    assert!(
+                        field.is_none_or(|field| field["tier"] == "hidden"),
+                        "{} {}",
+                        kind["id"],
+                        setting.client
+                    );
+                    continue;
+                }
+                let field = field.unwrap_or_else(|| panic!("adaptive {}", setting.client));
+                assert_eq!(field["native"], setting.native, "{field}");
+                assert_eq!(field["type"], "bool", "{field}");
+                assert_eq!(field["default"], false, "{field}");
+                assert_eq!(field["editable"], true, "{field}");
+                assert_eq!(field["step"], step, "{field}");
+                assert_ne!(field["tier"], "hidden", "{field}");
+                assert!(field.get("visibleWhen").is_none(), "{field}");
+            }
+        }
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

@@ -120,6 +120,8 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &BOUNDARY,
     &CONTAINMENT,
     &AVOID,
+    &RESERVE_HOLES,
+    &OUTSIDE_ONLY,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[

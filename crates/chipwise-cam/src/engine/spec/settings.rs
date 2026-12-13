@@ -154,6 +154,10 @@ settings! {
     // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.
     BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "outside" => "Tool outside boundary"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     BOUNDARY_OFFSET = ("boundaryOffset", "boundary_offset_mm", "Additional offset", Mm, Signed, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
+    // Adaptive Wavefront's hole and entry policy; the spellings are
+    // spec::adaptive's RESERVE_HOLES and OUTSIDE_ONLY keys.
+    RESERVE_HOLES = ("reserveHoles", "reserve_holes", "Reserve holes", None, ValueKind::Bool("Choose whether to leave recognized holes for their hole operations."), Some(Bool(false)), Standard, family = SettingFamily::Geometry);
+    OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Links);
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     // Fusion's Tangential Extension Distance on 2D Contour: an open chain's
     // passes run on past its ends, along the tangent there.
