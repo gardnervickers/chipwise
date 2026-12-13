@@ -12,7 +12,6 @@ use crate::{
             OpKind,
             params::{CROSSOVER_SLOPE, FEED, PLUNGE, RAMP, SPINDLE_RPM, STEPOVER},
         },
-        verify_read_reuse_for_test,
     },
 };
 use chipwise_toolpath::{Feed, MachineEvent, MoveKind, Span, Toolpath};
@@ -107,9 +106,9 @@ impl Dome {
     /// Plan `job` with this cache, checking each reused plan against a
     /// fresh one, and name the toolpaths planned rather than reused.
     fn plan(&mut self, job: &Job) -> (Planned, Vec<String>) {
-        verify_read_reuse_for_test(true);
+        self.planner.verify_read_reuse_for_test(true);
         let plan = self.planner.plan_preview(&self.part, job.clone());
-        verify_read_reuse_for_test(false);
+        self.planner.verify_read_reuse_for_test(false);
         let plan = plan.unwrap();
         let planned = plan
             .operation_outcomes

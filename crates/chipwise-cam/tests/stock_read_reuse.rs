@@ -4,7 +4,7 @@
 use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::{NextRegistry, verify_read_reuse_for_test},
+    engine::NextRegistry,
 };
 use serde_json::{Value, json};
 
@@ -91,9 +91,9 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
     // A deeper spot drill changes the stock in its hole only.
     let mut job = cold.job.clone();
     set(&mut job, &id, "depth_z_mm", json!(-1.5));
-    verify_read_reuse_for_test(true);
+    planner.verify_read_reuse_for_test(true);
     let deeper = planner.plan_preview_with_registry(&part, job, registry);
-    verify_read_reuse_for_test(false);
+    planner.verify_read_reuse_for_test(false);
     let replanned = replanned(&deeper.unwrap());
     assert_eq!(replanned, [id.clone(), id.replace("-spot-", "-holes-")]);
 }
@@ -164,9 +164,9 @@ fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
         for (key, value) in &edits {
             set(&mut job, &id, key, value.clone());
         }
-        verify_read_reuse_for_test(true);
+        planner.verify_read_reuse_for_test(true);
         let warm = planner.plan_preview_with_registry(&part, job.clone(), registry);
-        verify_read_reuse_for_test(false);
+        planner.verify_read_reuse_for_test(false);
         let warm = warm.unwrap();
         let fresh = Planner::without_plan_reuse()
             .plan_preview_with_registry(&part, job, registry)

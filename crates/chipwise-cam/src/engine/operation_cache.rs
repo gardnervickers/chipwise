@@ -177,6 +177,7 @@ impl OperationCache {
 type CommitEntry = Trace<StockKey, (), Result<Committed, SweepFailure>>;
 
 pub(crate) struct CommitCache {
+    verify: bool,
     entries: TraceStore<StockKey, (), Result<Committed, SweepFailure>>,
     /// What each commit did to each ray tile, so a commit on stock that
     /// differs elsewhere sweeps only the tiles that differ.
@@ -198,6 +199,7 @@ impl CommitCache {
         // same allocations. Evict below using that shared accounting.
         let entries = TraceStore::new(usize::MAX, usize::MAX);
         Self {
+            verify: false,
             tiles: (tile_bytes != 0 && entries.is_enabled())
                 // The rays it keeps are mostly those of the snapshots above.
                 .then(|| Arc::new(CutTiles::new(tile_bytes as usize))),
@@ -214,12 +216,15 @@ impl CommitCache {
 }
 
 impl CommitCache {
-    /// The tile record commits may reuse, checking each reuse against a
-    /// fresh sweep in the recompute-on-hit test mode.
+    pub(crate) fn set_verify(&mut self, enabled: bool) {
+        self.verify = enabled;
+        if let Some(tiles) = &self.tiles {
+            tiles.set_verify(enabled);
+        }
+    }
+
     pub(super) fn tiles(&self) -> Option<Arc<CutTiles>> {
-        let tiles = self.tiles.clone()?;
-        tiles.set_verify(VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed));
-        Some(tiles)
+        self.tiles.clone()
     }
 
     pub(super) fn get_or_commit(
@@ -236,7 +241,7 @@ impl CommitCache {
             {
                 self.hits += 1;
             }
-            if VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.verify {
                 let identity = |result: &Result<Committed, SweepFailure>| {
                     result.as_ref().ok().map(|state| {
                         (
@@ -540,7 +545,9 @@ impl OperationCache {
                     })
                     .cloned()
             {
-                verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
+                if self.commits.verify {
+                    verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
+                }
                 let prepared = prepare(result, operation, coolant, None);
                 return (publish(prepared, stock, None), OperationPlanning::REUSED);
             }
@@ -617,7 +624,9 @@ impl OperationCache {
                 self.costly_checks.insert(local);
             }
             let result = trace.value.clone();
-            verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
+            if self.commits.verify {
+                verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
+            }
             if let Some(key) = keyed(key, shape)
                 && let Some(beyond) = Beyond::of(trace.reads.1, stock)
             {
@@ -720,6 +729,9 @@ impl OperationCache {
                 && result
                     .as_ref()
                     .map_or(true, |planned| !stamped.clean(planned))
+                // Only a live request needs the ordinary setting reads.
+                // The cancellation path below discards this attempt.
+                && !inputs.cancellation.is_cancelled()
             {
                 if crate::timing::enabled() {
                     eprintln!(
@@ -1032,12 +1044,6 @@ impl CachedOperation {
     }
 }
 
-/// Replan every reused result and commit every reused stock again, and
-/// require the same bytes and stock, so an input missing from a key or a
-/// stock read missing from the record fails a test.
-pub(super) static VERIFY_READ_REUSE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 fn verify_reuse(
     planner: &dyn NextPlanner,
     operation: &Operation,
@@ -1047,9 +1053,6 @@ fn verify_reuse(
     stock: &JobStock,
     reused: &CachedResult,
 ) {
-    if !VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
     let inputs = JobInputs { setup, ..inputs };
     let settings = SettingReads::default();
     let fresh = run(

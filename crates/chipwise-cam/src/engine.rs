@@ -51,12 +51,6 @@ pub(crate) mod resolved_setup;
 pub(crate) mod setting_reads;
 pub use setting_reads::{PlanOperation, SettingMap};
 
-/// Replan every operation whose cached result is reused and commit every
-/// reused stock again, and panic unless the fresh results are the same.
-#[doc(hidden)]
-pub fn verify_read_reuse_for_test(enabled: bool) {
-    operation_cache::VERIFY_READ_REUSE.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
 pub mod ramp_feed;
 pub(crate) mod refusal;
 mod rest;

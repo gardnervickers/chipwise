@@ -742,6 +742,13 @@ impl Default for Planner {
 }
 
 impl Planner {
+    /// Recompute this planner's operation, commit and cut tile hits, and
+    /// panic on disagreement. Independent planners keep their own mode.
+    #[doc(hidden)]
+    pub fn verify_read_reuse_for_test(&mut self, enabled: bool) {
+        self.operations.commits.set_verify(enabled);
+    }
+
     /// Construct with explicit snapshot and tile cache limits, bypassing
     /// standalone environment settings and the host memory probe.
     pub fn with_stock_cache_bytes(bytes: u64) -> Self {
