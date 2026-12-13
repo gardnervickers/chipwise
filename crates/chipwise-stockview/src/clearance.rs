@@ -11,6 +11,7 @@ use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits,
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, OwnedSweptQuery, StockAbove, SweptAnswer, SweptQuery,
     SweptSource, SweptStatus, swept_stock_above, swept_stock_clear, swept_stock_status,
+    swept_stock_status_until,
 };
 
 use crate::{
@@ -290,20 +291,64 @@ impl StockDistance<'_> {
 
     /// The nearest point of the boundary. Where the boundary could not be
     /// built, the point itself: no clearance is claimed.
-    fn nearest(&self, point: Point3, mesh: &Mesh<'_>) -> Option<BoundaryPoint> {
-        match mesh {
-            Mesh::Built(mesh) => Bvh::new(mesh)
-                .closest_point(point, f64::INFINITY)
-                .map(|hit| BoundaryPoint {
-                    point: hit.point,
-                    face_id: None,
-                }),
+    fn nearest_recorded(
+        &self,
+        point: Point3,
+        canceled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> std::result::Result<Option<BoundaryPoint>, ContactError> {
+        let stop = || {
+            if let Some(log) = &self.log {
+                log.invalidate();
+            }
+            ContactError::Stopped { location: point }
+        };
+        let stopped =
+            || canceled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if stopped() {
+            return Err(stop());
+        }
+        let mesh = self.mesh();
+        let nearest = match &mesh {
+            Mesh::Built(mesh) => {
+                // The completed mesh belongs to the snapshot. A stopped
+                // index build publishes nothing and may be retried.
+                let index = match canceled {
+                    Some(_) => Bvh::new_until(mesh, stopped).ok_or_else(stop)?,
+                    None => Bvh::new(mesh),
+                };
+                index
+                    .closest_point(point, f64::INFINITY)
+                    .map(|hit| BoundaryPoint {
+                        point: hit.point,
+                        face_id: None,
+                    })
+            }
             Mesh::Empty => None,
             Mesh::Failed(_) => Some(BoundaryPoint {
                 point,
                 face_id: None,
             }),
+        };
+        if stopped() {
+            return Err(stop());
         }
+        self.record(
+            || {
+                (
+                    SourceRead::NearestBoundary {
+                        point: point_bits(point),
+                        nearest: nearest.as_ref().map(|hit| point_bits(hit.point)),
+                    },
+                    Question::NearestBoundary(point),
+                )
+            },
+            |tiles| {
+                boundary_footprint(&mesh, tiles, |tiles| {
+                    nearest.is_some_and(|hit| tiles.nearest(point, hit.point))
+                })
+            },
+        );
+        Ok(nearest)
     }
 }
 
@@ -330,25 +375,16 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        let mesh = self.mesh();
-        let nearest = self.nearest(point, &mesh);
-        self.record(
-            || {
-                (
-                    SourceRead::NearestBoundary {
-                        point: point_bits(point),
-                        nearest: nearest.as_ref().map(|hit| point_bits(hit.point)),
-                    },
-                    Question::NearestBoundary(point),
-                )
-            },
-            |tiles| {
-                boundary_footprint(&mesh, tiles, |tiles| {
-                    nearest.is_some_and(|hit| tiles.nearest(point, hit.point))
-                })
-            },
-        );
-        nearest
+        self.nearest_recorded(point, None)
+            .expect("no cancellation flag")
+    }
+
+    fn nearest_boundary_until(
+        &self,
+        point: Point3,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<Option<BoundaryPoint>, ContactError> {
+        self.nearest_recorded(point, Some(canceled))
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
@@ -357,7 +393,12 @@ impl DistanceSource for StockDistance<'_> {
             Mesh::Empty => vec![None; points.len()],
             Mesh::Failed(_) => points
                 .iter()
-                .map(|&point| self.nearest(point, &mesh))
+                .map(|&point| {
+                    Some(BoundaryPoint {
+                        point,
+                        face_id: None,
+                    })
+                })
                 .collect(),
             Mesh::Built(mesh) => {
                 let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
@@ -729,6 +770,47 @@ mod lazy_tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn cancellation_discards_only_the_interrupted_recording() {
+        use std::sync::atomic::AtomicBool;
+        let stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(8., 6., 4.),
+            }),
+            DexelSettings {
+                spacing: Some(0.25),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let point = Point3::new(4., 3., 3.9);
+        let interrupted = SourceLog::default();
+        let reader = source(&stock).unwrap().logged(interrupted.clone());
+        let ordinary = source(&stock).unwrap();
+        assert!(reader.contains(point));
+        assert!(interrupted.freeze().is_some());
+        let delegated = &reader as &dyn DistanceSource;
+        assert!(matches!(
+            DistanceSource::nearest_boundary_until(&delegated, point, &AtomicBool::new(true)),
+            Err(ContactError::Stopped { location }) if location == point
+        ));
+        assert!(stock.cache().unwrap().clearance.mesh.get().is_none());
+        assert!(interrupted.freeze().is_none());
+        let log = SourceLog::default();
+        let retry = source(&stock).unwrap().logged(log.clone());
+        let answer = retry
+            .nearest_boundary_until(point, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            answer.point,
+            ordinary.nearest_boundary(point).unwrap().point
+        );
+        assert!(log.freeze().unwrap().holds(&ordinary));
+        assert!(interrupted.freeze().is_none());
     }
 
     #[test]

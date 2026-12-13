@@ -69,6 +69,18 @@ fn clearance_propagates_the_boundary_budget() {
         tip: Point3::ZERO,
         axis: Unit3::Z,
     };
+    let tool = with_holder();
+    let stay = LinearMove::new(pose, pose, &tool).unwrap();
+    let sweep = |flag: Option<&AtomicBool>| {
+        super::swept_clearance_status_until(&scene, &tool, &stay, OPTIONS, flag)
+    };
+    use std::sync::atomic::AtomicBool;
+    assert!(matches!(
+        sweep(Some(&AtomicBool::new(true))),
+        Err(ContactError::Stopped { .. })
+    ));
+    assert_eq!(sweep(Some(&AtomicBool::new(false))).unwrap_err(), expected);
+    assert_eq!(sweep(None).unwrap_err(), expected);
     assert_eq!(
         clearance(&scene, &with_holder(), pose, 0.01).unwrap_err(),
         expected

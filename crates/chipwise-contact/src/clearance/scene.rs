@@ -59,6 +59,20 @@ pub trait DistanceSource: Send + Sync {
     /// A nearest boundary point, or None for an empty obstacle.
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint>;
 
+    /// As [Self::nearest_boundary], with cooperative cancellation. A stopped
+    /// query returns [ContactError::Stopped], never an empty boundary or a
+    /// partial answer. The default checks once before the ordinary query.
+    fn nearest_boundary_until(
+        &self,
+        point: Point3,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<BoundaryPoint>, ContactError> {
+        if canceled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ContactError::Stopped { location: point });
+        }
+        Ok(self.nearest_boundary(point))
+    }
+
     /// Nearest boundary points in input order.
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
         points
@@ -137,6 +151,14 @@ impl DistanceSource for &dyn DistanceSource {
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
         (**self).nearest_boundary(point)
+    }
+
+    fn nearest_boundary_until(
+        &self,
+        point: Point3,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<BoundaryPoint>, ContactError> {
+        (**self).nearest_boundary_until(point, canceled)
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {

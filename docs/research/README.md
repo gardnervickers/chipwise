@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Canceling a stock boundary index build](2026-12-13-interrupted-index.md) (Dec 13 2026) | Supersession through verification, concurrent readers and remaining mesh waits. |
 | [Proving interior stock in replay](2026-12-13-interior-stock.md) (Dec 13 2026) | Two-ray votes, crossing parity, exact classification and verification timings on M4 and Ryzen |
 | [Changing one planning dependency at a time](2026-12-13-reimport-edits.md) (Dec 13 2026) | Independent STEP imports, equal-checksum mesh changes and isolated edit timings |
 | [One-pass BVH binning experiment](2026-12-13-bvh-binning.md) (Dec 13 2026) | M4 Max and x86-64 measurements for a rejected builder variant |

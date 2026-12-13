@@ -7,7 +7,7 @@ use std::{
 };
 
 use chipwise_contact::{
-    ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status,
+    ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status_until,
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, Profile, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
@@ -497,6 +497,19 @@ pub fn swept_stock_status(
     cutting: bool,
     options: SweepOptions,
 ) -> std::result::Result<SweptStatus, ContactError> {
+    swept_stock_status_until(source, path, assembly, cutting, options, None)
+}
+
+/// Like [swept_stock_status], allowing a mesh sweep to stop during a
+/// nearest boundary query. Box proofs do not poll the flag.
+pub fn swept_stock_status_until(
+    source: SweptSource<'_>,
+    path: &dyn PoseCurve,
+    assembly: &Assembly,
+    cutting: bool,
+    options: SweepOptions,
+    canceled: Option<&std::sync::atomic::AtomicBool>,
+) -> std::result::Result<SweptStatus, ContactError> {
     let margin = options.required_margin;
     let boxes = |clear| SweptStatus {
         clear,
@@ -513,7 +526,7 @@ pub fn swept_stock_status(
             } else {
                 &stock.solid
             };
-            let result = swept_clearance_status(scene, assembly, path, options)?;
+            let result = swept_clearance_status_until(scene, assembly, path, options, canceled)?;
             SweptStatus {
                 clear: matches!(result.status, SweepStatus::Clear),
                 evaluations: Some(result.evaluations),

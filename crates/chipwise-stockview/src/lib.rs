@@ -26,7 +26,7 @@ pub use clearance::{
     FrozenSourceLog, LocalClearanceStats, LocalStockClearance, OwnedSweptQuery, SharedStock,
     SourceLog, SourceRead, StockAbove, StockDistance, StockScenes, SweptAnswer, SweptQuery,
     SweptSource, SweptStatus, swept_stock_above, swept_stock_clear, swept_stock_probe,
-    swept_stock_status,
+    swept_stock_status, swept_stock_status_until,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact, StockReadTiles,

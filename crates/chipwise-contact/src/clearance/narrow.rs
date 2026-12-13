@@ -88,6 +88,7 @@ pub(super) struct Distance {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Separation<'a> {
+    pub canceled: Option<&'a std::sync::atomic::AtomicBool>,
     pub threshold_only: bool,
     // Stop visiting triangles once a witness is below the cutoff. The
     // cutoff decision is unchanged; the reported distance and lower bound
@@ -151,6 +152,7 @@ pub(super) fn query_body_threshold(
             simd,
             cartesian: true,
             axial: None,
+            canceled: None,
         },
     )
 }
@@ -179,6 +181,7 @@ fn distance_impl(
     precision: Precision,
     fast: bool,
     Separation {
+        canceled,
         axial,
         cartesian,
         simd,
@@ -263,10 +266,12 @@ fn distance_impl(
             .can_prune(lower, upper)
             .then_some((hit, probe_lower, lower))
     });
-    let nearest = axial_hit
-        .map(|(point, _, _)| point)
-        .or_else(|| nearest_boundary(source, origin))
-        .ok_or_else(|| invalid(origin, "The obstacle has no usable boundary point"))?;
+    let nearest = match (axial_hit, canceled) {
+        (Some((point, _, _)), _) => Some(point),
+        (None, Some(flag)) => source.nearest_boundary_until(origin, flag)?,
+        (None, None) => nearest_boundary(source, origin),
+    }
+    .ok_or_else(|| invalid(origin, "The obstacle has no usable boundary point"))?;
     let triangle_support = fast && exclusion.is_none();
     #[cfg(test)]
     let triangle_support = triangle_support && !TRIANGLE_SUPPORT_DISABLED.get();
@@ -1450,7 +1455,11 @@ mod tests {
         let tangent_z = 0.5 * cosine * cosine / (1.0 + sine);
         let cone = Point3::new(0.5 * cosine + (11.0 - tangent_z) * sine / cosine, 0.0, 11.0);
         let flanks = [
-            ("bull", &bull, (Point3::new(1.0, 0.0, 2.0), Vec3::X, Vec3::Z)),
+            (
+                "bull",
+                &bull,
+                (Point3::new(1.0, 0.0, 2.0), Vec3::X, Vec3::Z),
+            ),
             (
                 "taper",
                 &tapered,

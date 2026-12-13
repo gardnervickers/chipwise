@@ -86,7 +86,7 @@ pub enum ContactError {
     },
     /// The caller asked the refinement to stop.
     Stopped {
-        /// Part-frame start of the guide.
+        /// Part-frame query location or start of the guide.
         location: Point3,
     },
     /// A source could not build the boundary needed by the contact query.

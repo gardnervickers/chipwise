@@ -1580,7 +1580,7 @@ impl<'a> Checks<'a, '_, '_> {
             SweptSource::Scenes(stock)
         };
         self.count.fetch_add(1, Ordering::Relaxed);
-        let status = swept_stock_status(
+        let status = chipwise_stockview::swept_stock_status_until(
             source,
             path,
             self.env.assembly,
@@ -1590,8 +1590,10 @@ impl<'a> Checks<'a, '_, '_> {
                 required_margin: margin,
                 ..self.sweep()
             },
-        )
-        .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
+            Some(self.env.cancellation.flag()),
+        );
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let status = status.map_err(|err| self.contact(path.pose(0.0).tip, err))?;
         if let Some(evaluations) = status.evaluations {
             stats::sweep_evaluations(evaluations);
         }
@@ -3422,3 +3424,6 @@ mod tests {
         assert_eq!(cache.hits(), 4);
     }
 }
+
+#[cfg(test)]
+mod interrupt;

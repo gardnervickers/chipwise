@@ -98,7 +98,15 @@ pub struct Bvh<'mesh> {
 // Clones of an immutable mesh can use the same spatial index. Cache
 // population has no bearing on mesh equality or serialized geometry.
 #[derive(Clone, Default)]
-pub(crate) struct BvhCache(Arc<OnceLock<Arc<BvhData>>>);
+pub(crate) struct BvhCache(Arc<SharedIndex>);
+
+#[derive(Default)]
+struct SharedIndex {
+    ready: OnceLock<Arc<BvhData>>,
+    // Only serial ordinary builders wait here. A canceled caller must
+    // never queue behind a full build when publishing its own result.
+    serial: std::sync::Mutex<()>,
+}
 
 impl std::fmt::Debug for BvhCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -124,6 +132,15 @@ struct BvhData {
 
 impl BvhData {
     fn build(mesh: &TriMesh, leaf_size: usize, parallel: bool) -> Self {
+        Self::build_until(mesh, leaf_size, parallel, &|| false).expect("uninterrupted build")
+    }
+
+    fn build_until(
+        mesh: &TriMesh,
+        leaf_size: usize,
+        parallel: bool,
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Option<Self> {
         let mut primitives: Vec<_> = mesh
             .triangles()
             .iter()
@@ -144,15 +161,23 @@ impl BvhData {
             .collect();
         let mut nodes = Vec::new();
         if !primitives.is_empty() {
-            build_node(&mut nodes, &mut primitives, 0, leaf_size, 0, parallel);
+            build_node(
+                &mut nodes,
+                &mut primitives,
+                0,
+                leaf_size,
+                0,
+                parallel,
+                stopped,
+            )?;
         }
-        Self {
+        Some(Self {
             primitives,
             nodes,
             winding: OnceLock::new(),
             leaf_bounds: OnceLock::new(),
             oriented_boundary: OnceLock::new(),
-        }
+        })
     }
 }
 
@@ -162,29 +187,64 @@ impl<'mesh> Bvh<'mesh> {
 
     /// Builds the hierarchy with the default maximum leaf size.
     pub fn new(mesh: &'mesh TriMesh) -> Self {
-        let cache = &mesh.bvh_cache.0;
+        let cache = &mesh.bvh_cache.0.ready;
         let data = if let Some(data) = cache.get() {
             Arc::clone(data)
-        } else if mesh.triangles().len() >= 8_192
-            && rayon::current_thread_index().is_none()
-            && rayon::current_num_threads() > 1
-        {
+        } else if Self::can_build_in_parallel(mesh) {
             // Build outside the cache lock when the build can enter Rayon.
             // A caller that arrived on a worker may publish first. It builds
             // serially and cannot wait on work stolen by other cache callers.
             let built = Arc::new(BvhData::build(mesh, Self::DEFAULT_LEAF_SIZE, true));
             Arc::clone(cache.get_or_init(|| built))
         } else {
-            Arc::clone(
-                cache
-                    .get_or_init(|| Arc::new(BvhData::build(mesh, Self::DEFAULT_LEAF_SIZE, false))),
-            )
+            let _guard = mesh
+                .bvh_cache
+                .0
+                .serial
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(data) = cache.get() {
+                Arc::clone(data)
+            } else {
+                let built = Arc::new(BvhData::build(mesh, Self::DEFAULT_LEAF_SIZE, false));
+                Arc::clone(cache.get_or_init(|| built))
+            }
         };
         Self {
             mesh,
             data,
             simd_candidates: true,
         }
+    }
+
+    fn can_build_in_parallel(mesh: &TriMesh) -> bool {
+        mesh.triangles().len() >= 8_192
+            && rayon::current_thread_index().is_none()
+            && rayon::current_num_threads() > 1
+    }
+
+    /// As `new`, with cooperative cancellation during cold construction.
+    /// A true poll abandons only this caller's work and returns `None`.
+    /// Concurrent callers may build independently. Only complete trees
+    /// are shared, and cancellation never invalidates another reader.
+    pub fn new_until(mesh: &'mesh TriMesh, stopped: impl Fn() -> bool + Sync) -> Option<Self> {
+        if stopped() {
+            return None;
+        }
+        let cache = &mesh.bvh_cache.0.ready;
+        if cache.get().is_none() {
+            let data = BvhData::build_until(
+                mesh,
+                Self::DEFAULT_LEAF_SIZE,
+                Self::can_build_in_parallel(mesh),
+                &stopped,
+            )?;
+            if stopped() {
+                return None;
+            }
+            cache.get_or_init(|| Arc::new(data));
+        }
+        Some(Self::new(mesh))
     }
 
     /// Builds the hierarchy with a positive maximum leaf size.
@@ -713,8 +773,7 @@ impl Nearest {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parallel_sah_preserves_serial_tree_bits_and_primitive_order() {
+    fn scattered_mesh() -> TriMesh {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         for i in 0..33_000 {
@@ -728,7 +787,7 @@ mod tests {
             triangles.push([id, id + 1, id + 2]);
         }
         let face = FaceId(0);
-        let mesh = TriMesh::new(
+        TriMesh::new(
             vertices,
             triangles,
             vec![face; 33_000],
@@ -738,7 +797,125 @@ mod tests {
             }],
             Default::default(),
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn interrupted_build_publishes_only_complete_trees() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let mesh = scattered_mesh();
+        let polls = AtomicUsize::new(0);
+        Bvh::new_until(&mesh, || {
+            polls.fetch_add(1, Relaxed);
+            false
+        })
         .unwrap();
+        let count = polls.load(Relaxed);
+        assert!(count > 4);
+        for at in [1, count / 2, count] {
+            let mesh = scattered_mesh();
+            polls.store(0, Relaxed);
+            assert!(Bvh::new_until(&mesh, || polls.fetch_add(1, Relaxed) + 1 >= at).is_none());
+            assert!(mesh.bvh_cache.0.ready.get().is_none());
+            let retry = Bvh::new_until(&mesh, || false).unwrap();
+            assert!(Arc::ptr_eq(&retry.data, &Bvh::new(&mesh).data));
+            assert!(Bvh::new_until(&mesh, || true).is_none());
+        }
+    }
+
+    #[test]
+    fn a_stopped_parallel_child_cannot_yield_a_publishable_tree() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let mesh = scattered_mesh();
+        let leaf = Bvh::DEFAULT_LEAF_SIZE;
+        // The root splits into two large subtrees. Run the parallel
+        // builder explicitly even on hosts with one default worker.
+        let serial = BvhData::build(&mesh, leaf, false);
+        let Children::Branch { right } = serial.nodes[0].children else {
+            panic!()
+        };
+        for nodes in [&serial.nodes[1..right], &serial.nodes[right..]] {
+            let count: usize = nodes
+                .iter()
+                .map(|node| match node.children {
+                    Children::Leaf { count, .. } => count,
+                    Children::Branch { .. } => 0,
+                })
+                .sum();
+            assert!(count >= 4096);
+        }
+        for workers in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let polls = AtomicUsize::new(0);
+            let build = |stop| {
+                pool.install(|| {
+                    BvhData::build_until(&mesh, leaf, true, &|| {
+                        polls.fetch_add(1, Relaxed) + 1 == stop
+                    })
+                })
+            };
+            let complete = build(0).unwrap();
+            assert_eq!(complete.nodes.len(), serial.nodes.len());
+            let total = polls.load(Relaxed);
+            // A single true poll isolates one failure. The sibling can
+            // complete and no later poll can mask a lost child failure.
+            for stop in [2, total] {
+                polls.store(0, Relaxed);
+                assert!(build(stop).is_none());
+                assert!(polls.load(Relaxed) > 2);
+            }
+        }
+        // The public entry adds a preflight poll before the root.
+        let polls = AtomicUsize::new(0);
+        assert!(Bvh::new_until(&mesh, || polls.fetch_add(1, Relaxed) == 2).is_none());
+        assert!(mesh.bvh_cache.0.ready.get().is_none());
+        assert_eq!(Bvh::new(&mesh).data.nodes.len(), serial.nodes.len());
+    }
+
+    #[test]
+    fn interruptible_reader_never_queues_behind_a_serial_builder() {
+        let mesh = scattered_mesh();
+        let _busy = mesh.bvh_cache.0.serial.lock().unwrap();
+        let reader = Bvh::new_until(&mesh, || false).unwrap();
+        assert!(Arc::ptr_eq(
+            &reader.data,
+            mesh.bvh_cache.0.ready.get().unwrap()
+        ));
+    }
+
+    #[test]
+    fn ordinary_reader_can_publish_during_an_interrupted_build() {
+        let mesh = scattered_mesh();
+        let ready = std::sync::Barrier::new(2);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let stopped = scope.spawn(|| {
+                Bvh::new_until(&mesh, || {
+                    if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        return false;
+                    }
+                    ready.wait();
+                    ready.wait();
+                    true
+                })
+            });
+            ready.wait();
+            let ordinary = Bvh::new(&mesh);
+            ready.wait();
+            assert!(stopped.join().unwrap().is_none());
+            assert!(Arc::ptr_eq(
+                &ordinary.data,
+                &Bvh::new_until(&mesh, || false).unwrap().data
+            ));
+        });
+    }
+
+    #[test]
+    fn parallel_sah_preserves_serial_tree_bits_and_primitive_order() {
+        let mesh = scattered_mesh();
         let serial = BvhData::build(&mesh, Bvh::DEFAULT_LEAF_SIZE, false);
         let parallel = rayon::ThreadPoolBuilder::new()
             .num_threads(8)
