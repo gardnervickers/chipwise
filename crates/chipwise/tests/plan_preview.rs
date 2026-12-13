@@ -133,6 +133,15 @@ fn a_new_request_replaces_previews_even_at_the_same_revision() {
 
 #[test]
 fn after_a_mid_plan_panic_a_changed_index_replays_and_posts_like_fresh() {
+    retry_after_panic(false);
+}
+
+#[test]
+fn draft_panic_releases_the_observer_and_preserves_changed_retry() {
+    retry_after_panic(true);
+}
+
+fn retry_after_panic(draft: bool) {
     let engine = Engine::new(EngineOptions::default());
     let mut doc = coupon(PROFILES[0]);
     let mut control = PlanControl::default();
@@ -140,16 +149,28 @@ fn after_a_mid_plan_panic_a_changed_index_replays_and_posts_like_fresh() {
     control.keep_final_stock = true;
     let interrupted = Arc::new(std::sync::OnceLock::new());
     let mark = interrupted.clone();
-    control.preview = Some(Arc::new(move |event| {
-        if event.operation == FACE_SIDE && event.path.is_some() {
-            mark.set(()).unwrap();
-            panic!("host stopped");
-        }
-    }));
-    assert!(
+    let stop = move || {
+        mark.set(()).unwrap();
+        panic!("host stopped");
+    };
+    if draft {
+        control.draft_geometry = Some(Arc::new(move |event| {
+            if event.operation == FACE_SIDE {
+                stop();
+            }
+        }));
+    } else {
+        control.preview = Some(Arc::new(move |event| {
+            if event.operation == FACE_SIDE && event.path.is_some() {
+                stop();
+            }
+        }));
+    }
+    let panic =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.plan(&doc, &control)))
-            .is_err()
-    );
+            .err()
+            .expect("host unwind");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"host stopped"));
     drop(control);
     assert!(interrupted.get().is_some());
     assert_eq!(Arc::strong_count(&interrupted), 1);
@@ -172,6 +193,83 @@ fn after_a_mid_plan_panic_a_changed_index_replays_and_posts_like_fresh() {
     let [plus, minus] = sides(&retry);
     assert_ne!(plus, minus);
     assert_eq!([plus, minus], sides(&fresh));
+}
+
+#[test]
+fn cancel_from_draft_before_linked_preview_then_retry() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut doc = coupon(PROFILES[0]);
+    let mut control = PlanControl::default();
+    let cancel = control.cancel.clone();
+    control.draft_geometry = Some(Arc::new(move |event| {
+        if event.operation == FACE_SIDE {
+            cancel.cancel();
+        }
+    }));
+    control.preview = Some(Arc::new(|event| assert_ne!(event.operation, FACE_SIDE)));
+    assert!(matches!(engine.plan(&doc, &control), Err(Error::Canceled)));
+    doc.edit(|job| set_index(job, FACE_SIDE, -90.));
+    let warm = run(&engine, &doc).unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    assert!(differences(&warm, &fresh).is_empty());
+}
+
+#[test]
+fn drafts_precede_linking_and_do_not_change_evidence_or_force_replanning() {
+    let engine = Engine::new(EngineOptions::default());
+    let doc = coupon(PROFILES[0]);
+    let mut control = PlanControl::default();
+    control.record_stock = true;
+    control.keep_final_stock = true;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let drafts = events.clone();
+    control.draft_geometry = Some(Arc::new(move |event| {
+        assert!(!event.pieces.is_empty());
+        assert_eq!(event.attempt, 0);
+        assert_ne!(event.operation, ROUGH);
+        drafts
+            .lock()
+            .unwrap()
+            .push((event.operation.to_owned(), false));
+    }));
+    let linked = events.clone();
+    control.preview = Some(Arc::new(move |event| {
+        linked
+            .lock()
+            .unwrap()
+            .push((event.operation.to_owned(), true))
+    }));
+    let plan = engine.plan(&doc, &control).unwrap();
+    let sequence = std::mem::take(&mut *events.lock().unwrap());
+    for op in [FACE_TOP, FACE_SIDE, FACE_BOTTOM] {
+        assert_eq!(
+            sequence
+                .iter()
+                .filter(|(id, _)| id == op)
+                .map(|(_, built)| *built)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+    }
+    let verification = engine.verify(&doc, &plan, &Default::default()).unwrap();
+    let posted = engine
+        .evaluate_post(&doc, &plan, &verification, &PostRequest::default())
+        .unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    let observed = Outcome {
+        plan,
+        verification,
+        posted,
+        // Only compare evidence, without a timing threshold.
+        timing: Timing {
+            plan: Default::default(),
+            verify: Default::default(),
+            post: Default::default(),
+        },
+    };
+    assert!(differences(&observed, &fresh).is_empty());
+    engine.plan(&doc, &control).unwrap();
+    assert!(events.lock().unwrap().iter().all(|(_, built)| *built));
 }
 
 #[test]

@@ -526,7 +526,16 @@ fn a_fixture_inside_the_stock_holds_the_rotary_setup() {
         job.fixtures = serde_json::from_value(json!({"items": [riser(bounds), stop]})).unwrap();
     });
     let engine = Engine::new(EngineOptions::default());
-    let plan = engine.plan(&document, &Default::default()).unwrap();
+    let drafted = std::sync::Arc::new(std::sync::OnceLock::new());
+    let seen = drafted.clone();
+    let mut control = PlanControl::default();
+    control.draft_geometry = Some(std::sync::Arc::new(move |event| {
+        if event.operation == FACE_TOP && !event.pieces.is_empty() {
+            seen.get_or_init(|| ());
+        }
+    }));
+    let plan = engine.plan(&document, &control).unwrap();
+    assert!(drafted.get().is_some());
     let verification = match engine.verify(&document, &plan, &SimControl::default()) {
         Ok(verification) => verification,
         Err(Error::Simulation(findings)) => {

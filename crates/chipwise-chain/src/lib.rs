@@ -300,6 +300,17 @@ pub fn draft_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Draft<'scene>, Failure> {
+    draft_and_link_observed(operation, input, backend, None)
+}
+
+/// Standard chain with an optional display observer for this submission.
+/// Prepared motion and internal link trials do not get an observer.
+pub fn draft_and_link_observed<'scene>(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, 'scene>,
+    backend: ContactBackend,
+    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+) -> Result<Draft<'scene>, Failure> {
     let options = PlanOptions {
         trim_setup_fixtures: true,
         ..planning_options(&input.link_options)
@@ -316,6 +327,8 @@ pub fn draft_and_link_with_backend<'scene>(
                 pipeline::plan_with_options(job, env, linker, &options)
                     .map(|linked| (linked, Vec::new(), Vec::new()))
             } else {
+                let observed = draft.map(|report| linker.with_draft_geometry(report));
+                let linker = observed.as_ref().unwrap_or(linker);
                 pipeline::resolve_and_link(job, env, linker, &options).map(|(linked, resolved)| {
                     (linked, resolved.fixture_leftovers, resolved.avoidance)
                 })

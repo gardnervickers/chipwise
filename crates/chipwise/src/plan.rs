@@ -6,7 +6,9 @@ use chipwise_cam::{Planned, Planner};
 use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
-pub use chipwise_cam::{CancellationToken, PlanBuilt, PlanWarning, PlanWarningCode, WarningTarget};
+pub use chipwise_cam::{
+    CancellationToken, DraftGeometry, PlanBuilt, PlanWarning, PlanWarningCode, WarningTarget,
+};
 
 use crate::{Document, Error, Rev, strategy::Registry};
 
@@ -65,6 +67,18 @@ pub struct PlanControl {
     /// Called synchronously before each operation while the planner is locked.
     /// Do not call [Engine::plan] on this engine from the callback.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+    /// Optional display of [DraftGeometry] before linking. Runs synchronously
+    /// under the planning lock. Borrow only during the callback. Do not call
+    /// or wait for another plan on this engine from the callback.
+    ///
+    /// Scope drafts to this request. A later attempt, linked preview or
+    /// refusal replaces the operation's draft. Discard drafts on a new pass,
+    /// supersession, cancellation, failure or unwind, even if no replacement
+    /// arrives. On success replace all drafts with the returned plan.
+    /// No event is guaranteed, including on cache hits. Only direct built-in
+    /// standard submissions report. A held setup may still have geometry.
+    /// Drafts carry no verification or release authority.
+    pub draft_geometry: Option<Arc<dyn Fn(DraftGeometry<'_>) + Send + Sync>>,
     /// Called synchronously under the planning lock with provisional paths
     /// and refusals. Each event borrows data only for the duration of the
     /// callback. Do not call or wait for another plan on this engine from
@@ -90,13 +104,14 @@ pub struct PlanControl {
 }
 
 // The engine recovers poisoned planner locks. Even when a host callback
-// unwinds, release both callbacks before another request takes the lock.
+// unwinds, release all callbacks before another request takes the lock.
 struct Request<'a>(&'a mut Planner);
 
 impl Drop for Request<'_> {
     fn drop(&mut self) {
         self.0.set_progress(None);
         self.0.set_built(None);
+        self.0.set_draft_geometry(None);
         self.0.set_stock_record(false);
     }
 }
@@ -151,6 +166,7 @@ impl Engine {
                 })
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
+        planner.set_draft_geometry(control.draft_geometry.clone());
         planner.set_built(control.preview.clone().map(|report| {
             Box::new(move |built: PlanBuilt<'_>| report(built)) as Box<dyn Fn(PlanBuilt<'_>) + Send>
         }));

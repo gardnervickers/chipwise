@@ -269,11 +269,16 @@ pub struct LinkReport {
     pub omitted: Vec<OmittedCut>,
 }
 
+/// Borrow the ordered pieces of one link attempt for display only.
+/// They have no connectors and may still be omitted or refused.
+pub type DraftObserver<'a> = dyn Fn(&[ResolvedPass]) + Sync + 'a;
+
 /// Default production linker for chart-based and simultaneous strategies.
 pub struct StandardLinker<'a> {
     options: LinkOptions,
     stock: Option<&'a dyn StockView>,
     local_stock: bool,
+    draft: Option<&'a DraftObserver<'a>>,
     #[cfg(test)]
     test_fault: TestFault,
 }
@@ -324,8 +329,22 @@ impl<'a> StandardLinker<'a> {
             options,
             stock,
             local_stock: false,
+            draft: None,
             #[cfg(test)]
             test_fault: TestFault::None,
+        }
+    }
+
+    /// Observe this linker's resolved schedule only. Derived linkers,
+    /// entry probes and calls supplying unchecked cuts do not report.
+    pub fn with_draft_geometry<'b>(&'b self, draft: &'b DraftObserver<'b>) -> StandardLinker<'b> {
+        StandardLinker {
+            options: self.options.clone(),
+            stock: self.stock,
+            local_stock: self.local_stock,
+            draft: Some(draft),
+            #[cfg(test)]
+            test_fault: self.test_fault,
         }
     }
 
@@ -337,6 +356,7 @@ impl<'a> StandardLinker<'a> {
             options: self.options.clone(),
             stock: self.stock,
             local_stock: true,
+            draft: None,
             #[cfg(test)]
             test_fault: self.test_fault,
         }
@@ -412,6 +432,26 @@ impl<'a> StandardLinker<'a> {
             .map(|(pass, reversed)| (pass.as_ref(), *reversed))
             .collect();
         audit_cuts(&pieces, job, env, audit)?;
+        if let Some(report) = self.draft
+            && matches!(cuts, CutClearance::Resolved { .. })
+            && self.options.runtime.entry_probe.is_none()
+            && !schedule.is_empty()
+        {
+            env.cancellation.check(&job.op, Stage::Linking)?;
+            let ordered: Vec<_> = schedule
+                .iter()
+                .map(|item| {
+                    let piece = &passes[item.index];
+                    if item.reversed {
+                        reverse_piece(piece)
+                    } else {
+                        piece.clone()
+                    }
+                })
+                .collect();
+            report(&ordered);
+            env.cancellation.check(&job.op, Stage::Linking)?;
+        }
         let result = self.link_once(passes, &schedule, job, env, cuts);
         if self.options.transfers.prefer_local_link
             && result.as_ref().is_err_and(|error| {

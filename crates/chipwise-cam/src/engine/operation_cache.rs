@@ -422,12 +422,24 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
+        draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
     ) -> (Published, OperationPlanning) {
         let started = Instant::now();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.plan_guarded(registration, operation, target, inputs, stock, coolant)
+            self.plan_guarded(
+                registration,
+                operation,
+                target,
+                inputs,
+                stock,
+                coolant,
+                draft,
+            )
         }))
         .unwrap_or_else(|payload| {
+            if payload.is::<crate::DraftPanic>() {
+                std::panic::resume_unwind(payload.downcast::<crate::DraftPanic>().unwrap().0);
+            }
             let message = payload
                 .downcast_ref::<&str>()
                 .map(|text| text.to_string())
@@ -456,6 +468,7 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
+        draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
     ) -> (Published, OperationPlanning) {
         let mut setup = inputs.setup.clone();
         // The published job stores the same offset with an explicit source
@@ -683,7 +696,23 @@ impl OperationCache {
             }
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
-            let mut result = run(planner, plan_operation, target, inputs, stock, &reads);
+            // A replacement provider can search several alternatives even
+            // for a kind whose built-in planner submits just one operation.
+            // Verification reruns and lead probes use unobserved run().
+            let draft = draft.filter(|_| {
+                matches!(registration.reuse, super::ProviderReuse::Builtin)
+                    && super::spec::spec(operation.kind.as_str())
+                        .is_some_and(|spec| spec.direct_submission)
+            });
+            let mut result = super::run_observed(
+                planner,
+                plan_operation,
+                target,
+                inputs,
+                stock,
+                &reads,
+                draft,
+            );
             // Record ordinary setting reads on refusal or when the path
             // does not follow the planner's declared feed policy.
             let stamped = settings.stamped();
@@ -699,13 +728,14 @@ impl OperationCache {
                     );
                 }
                 settings = &plain;
-                result = run(
+                result = super::run_observed(
                     planner,
                     PlanOperation::new(operation, settings),
                     target,
                     inputs,
                     stock,
                     &reads,
+                    draft,
                 );
             }
             let plan_operation = PlanOperation::new(operation, settings);

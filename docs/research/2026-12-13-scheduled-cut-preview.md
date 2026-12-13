@@ -69,9 +69,34 @@ event. Resolving earlier operations still delays cold bottom geometry.
    path but no rotary program. The unreachable side had no proposed passes
    and was refused. Absence of an event carries no machining decision.
 
-## Proposed boundary for design review
+## Public observer check
 
-**Correctness.** A separate opt-in PlanControl callback would borrow
+Repeat the same sequence with the diagnostic removed. Instead of step 2,
+set PlanControl.draft_geometry and capture the elapsed time on entry to
+the callback, before copying its pieces for comparison. Retain the linked
+preview timer. These four-process medians on the same machine include
+assembling the directed draft. The comparison run was separate.
+
+| Edited operation | Draft (ms) | Linked (ms) | Through post (ms) |
+| --- | ---: | ---: | ---: |
+| Pocket bottom 90° | 15.7 | 604 | 653 |
+| Block bottom 90° | 27.4 | 476 | 567 |
+| Pocket side −90° | 25.6 | 29 | 598 |
+| Block side −90° | 45.8 | 444 | 1637 |
+
+All ten edits and initial plans combined matched observer-off fresh
+engines, including the 185 directed line segments described above.
+These figures measure earlier feedback. They establish no speedup in
+verified completion. Cold bottom drafts still took 209 and 1065 ms.
+
+The [linker tests](../../crates/chipwise-camcore/tests/link/order_tests.rs)
+also exercise a reversed varying-axis piece followed by link refusal.
+The [request tests](../../crates/chipwise/tests/plan_preview.rs) cover
+cancellation, unwind, a changed retry, verification and post.
+
+## Observer boundary
+
+**Correctness.** The opt-in PlanControl callback borrows
 part-frame cutting geometry, operation and setup identity and planning
 pass for the duration of the call. Preserve analytic curves, sample axes,
 piece boundaries and direction. Never join separate pieces for display.
@@ -80,8 +105,9 @@ machine clearance claim. Linking can omit, replace or refuse pieces.
 Keep PlanBuilt and all authority with the existing plan, verification and
 post APIs. Neither reading a preview nor declining one may change reuse.
 
-**Availability.** Start with actual scheduled attempts in the standard
-linker. Exclude probes and speculative searches. Cached paths, other
+**Availability.** Only the built-in facing, swarf and wrapped pocket
+planners opt in. Each makes a direct standard submission. Exclude
+replacement providers, probes and speculative searches. Cached paths, other
 chains, early failures and cancellation can yield no event. A host
 should still handle ordinary linked previews and the final result.
 
