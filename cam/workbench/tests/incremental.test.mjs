@@ -4,17 +4,35 @@
 // the real session, preview, plan and transport code against a small
 // in-memory server and simulation worker. Two setups: `top` cuts face then
 // rough, `bottom` cuts drill from the stock top leaves.
+//
+// Time is the test's: every timer the app sets (polls, debounces, the
+// planning ticker) is mocked and runs only when a test moves the clock, so
+// nothing depends on how busy the host is. After each test, passed or
+// failed, whatever it held is released, the app is put down and its timers
+// are dropped; requests that come after go to a server that has nothing.
 import assert from 'node:assert/strict';
-import test, { after } from 'node:test';
+import test, { after, afterEach, before, beforeEach, mock } from 'node:test';
 import { Manifest } from '../contracts/manifest.js';
 
 globalThis.document = {addEventListener() {}, querySelector() {}};
 globalThis.history = {replaceState() {}};
 
+// Requests go to the test's server, or nowhere once it is over.
+let serve = null;
+mock.method(globalThis, 'fetch', (url, init) => serve ? serve(url, init) : Promise.resolve(Response.json({error:'Closed'}, {status:404})));
+
 // The simulation worker: a manifest of each setup's toolpaths, 10 s each,
 // of the published plan, or of the toolpaths made so far (`built`).
-const reads = [], held = new Map();
+// `holds` stalls the next request or simulation under a key until the test
+// releases it; each is taken once, and `gates` keeps them all to release.
+const reads = [], holds = new Map(), gates = new Set();
 let model = null;
+const held = async (key) => {
+  const gate = holds.get(key);
+  if (!gate) return;
+  holds.delete(key);
+  await gate.promise;
+};
 globalThis.Worker = class {
   #listen = new Map();
   addEventListener(type, f) { this.#listen.set(type, f); }
@@ -24,8 +42,7 @@ globalThis.Worker = class {
     const u = new URL(url), job = decodeURIComponent(u.pathname.split('/')[3]), setup = u.searchParams.get('setup');
     const rev = Number(u.searchParams.get('rev')), partial = u.searchParams.has('built');
     reads.push(`sim ${job} ${rev} ${setup}${partial ? ' built' : ''}`);
-    const gate = held.get(`${job} ${setup}`);
-    if (gate) { held.delete(`${job} ${setup}`); await gate.promise; }
+    await held(`sim ${job} ${setup}`);
     const ops = model.opsOf(job, setup).filter((op) => !partial || model.jobs.get(job).built.has(op));
     let t = 0;
     const timeline = {ops:ops.map((op) => ({id:op, t0:t, t1:t += 10})), total:t, verified:true, problems:[],
@@ -34,8 +51,7 @@ globalThis.Worker = class {
   }
 };
 
-const {S, clockSig, setViewport, toast} = await import('../src/app/state.ts');
-after(() => toast('', false, 0));
+const {S, clockSig, setViewport} = await import('../src/app/state.ts');
 const {attach, refresh} = await import('../src/app/session.ts');
 const {discardPreview} = await import('../src/app/preview.ts');
 const {planning, seek} = await import('../src/app/plan.ts');
@@ -47,21 +63,52 @@ setViewport(new Proxy(viewport, {get:(o, key) => key in o ? o[key] : () => {}}))
 S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
 
 const STEPOVER = {key:'stepover', label:'Stepover'};
-const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(setImmediate); };
 const clone = (x) => structuredClone(x);
-// Long enough for a toolpath made again the same to be simulated, if it
-// were; asked after that wait, so it always ends after it.
-const quiet = () => new Promise((resolve) => setTimeout(resolve, 700));
-// What is on its way arrives in its own time, however busy the host.
+// Turns of the event loop: what is answered without waiting is answered.
+const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(setImmediate); };
+// Long enough for a toolpath made again the same to be simulated, if it were.
+const quiet = async () => { mock.timers.tick(700); await settle(); };
+// What is due now and on its way arrives within a bounded number of turns,
+// with the clock standing still, so a debounce never fires by accident.
 async function until(cond, what) {
-  for (const end = Date.now() + 5000; !cond();) {
-    if (Date.now() > end) assert.fail(`waited for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 2));
+  for (let turn = 0; turn < 400; turn++) {
+    if (cond()) return;
+    mock.timers.tick(0);
+    await new Promise(setImmediate);
   }
+  assert.fail(`never came: ${what}`);
 }
 
-function server(t) {
-  const jobs = new Map(), sources = new Map(), gates = new Map();
+beforeEach(() => mock.timers.enable({apis:['setTimeout', 'setInterval', 'Date'], now:0}));
+
+// Passed or failed: release what is held, drop the preview, let what is
+// queued finish against the test's server, then drop every timer left.
+afterEach(async () => {
+  try {
+    // Taken or not: a request already waiting on its gate goes on too.
+    for (const gate of gates) gate.resolve();
+    gates.clear();
+    holds.clear();
+    if (S.preview && !S.preview.applying) discardPreview();
+    for (let i = 0; i < 10; i++) { mock.timers.tick(5000); await settle(); }
+    S.unsubscribe?.();
+    S.unsubscribe = null;
+  } finally {
+    serve = null;
+    reads.length = 0;
+    mock.timers.reset();
+  }
+});
+
+// Nothing the app started outlives the tests: no timer keeps the run open
+// beyond those the test runner holds itself (a --test-timeout, say).
+const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length;
+let baseline = 0;
+before(() => { baseline = timers(); });
+after(() => assert.ok(timers() <= baseline, `${timers() - baseline} timers left running`));
+
+function server() {
+  const jobs = new Map(), sources = new Map();
   let copies = 0;
   const OPS = {top:['face', 'rough'], bottom:['drill']};
   const opOf = (snap, id) => snap.setups.flatMap((s) => s.ops).find((o) => o.id === id);
@@ -74,14 +121,13 @@ function server(t) {
   model = {jobs, opsOf:(job, setup) => OPS[setup].filter((op) => opOf(jobs.get(job).snap, op).enabled !== false)};
   jobs.set('job', {snap:snapshot('job', 3), built:new Set()});
   const fail = (status) => Response.json({error:'No'}, {status});
-  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+  serve = async (url, init = {}) => {
     const path = new URL(url).pathname, method = init.method ?? 'GET';
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     const [, id, tail] = path.match(/^\/api\/jobs\/([^/]+)(.*)$/);
     const entry = jobs.get(decodeURIComponent(id));
     if (!entry) return fail(404);
-    const gate = gates.get(`${method} ${path}`);
-    if (gate) { gates.delete(`${method} ${path}`); await gate.promise; }
+    await held(`${method} ${path}`);
     if (method === 'GET' && tail === '') return Response.json(clone(entry.snap));
     if (method === 'POST' && tail === '/preview') {
       const copy = `${id}~${++copies}`;
@@ -99,15 +145,14 @@ function server(t) {
       return Response.json({job:clone(snap)});
     }
     return fail(400);
-  });
+  };
   Object.assign(api, {
     events:(id) => { const source = {close() {}}; sources.set(id, source); return source; },
     recent:async () => [], features:async () => [], mesh:async () => null, bodies:async () => [],
     async toolpaths(id, setup, rev) {
       const {snap} = jobs.get(id);
       reads.push(`toolpaths ${id} ${rev} ${setup}`);
-      const gate = gates.get(`toolpaths ${id}`);
-      if (gate) { gates.delete(`toolpaths ${id}`); await gate.promise; }
+      await held(`toolpaths ${id}`);
       if (snap.planRevision !== rev) throw Object.assign(new Error('Moved on'), {status:409});
       return OPS[setup].map((op) => ({id:op, positions:pathOf(snap, op)}));
     },
@@ -118,11 +163,16 @@ function server(t) {
     },
   });
   const send = (id, event) => sources.get(id).onmessage({data:JSON.stringify(event)});
-  const hold = (map, key) => { const h = Promise.withResolvers(); map.set(key, h); return h; };
+  const hold = (key) => {
+    const gate = Promise.withResolvers();
+    holds.set(key, gate);
+    gates.add(gate);
+    return gate;
+  };
   return {
     jobs, send,
-    holdRequest:(key) => hold(gates, key),
-    holdSim:(job, setup) => hold(held, `${job} ${setup}`),
+    holdRequest:hold,
+    holdSim:(job, setup) => hold(`sim ${job} ${setup}`),
     // The planner starts on a toolpath, then makes it.
     starts:(id, op) => send(id, {type:'phase', rev:jobs.get(id).snap.rev, phase:'planning', pct:10, op, done:0, total:3, pass:0}),
     makes(id, op) { const entry = jobs.get(id); entry.built.add(op); send(id, {type:'built', rev:entry.snap.rev, op, pass:0}); },
@@ -135,8 +185,8 @@ function server(t) {
   };
 }
 
-async function open(t) {
-  const srv = server(t);
+async function open() {
+  const srv = server();
   reads.length = 0;
   await attach('job');
   await until(() => S.planDone === 'job:3', 'the job loaded');
@@ -149,8 +199,8 @@ const pending = () => Object.fromEntries(S.timeline.spans.map((s) => [s.op, Bool
 const rows = () => Object.fromEntries(planning()?.state ?? []);
 const simOf = (setup) => S.timeline.setups.find((s) => s.id === setup)?.timeline;
 
-test('a preview opens on the plan in hand; an edit shows as work only where its result is new or its stock changed', async (t) => {
-  const srv = await open(t);
+test('a preview opens on the plan in hand; an edit shows as work only where its result is new or its stock changed', async () => {
+  const srv = await open();
   const shown = {top:simOf('top'), bottom:simOf('bottom')};
   assert.ok(shown.top && shown.bottom);
   const patch = srv.holdRequest('PATCH /api/jobs/job~1/ops/rough');
@@ -184,8 +234,7 @@ test('a preview opens on the plan in hand; an edit shows as work only where its 
   // Rough came out different: its setup is simulated as made so far.
   srv.makes('job~1', 'rough');
   srv.starts('job~1', 'drill');
-  await until(() => simOf('top')?.partial && rows().drill, 'top simulated so far');
-  assert.deepEqual(rows(), {rough:'built', drill:'calc'});
+  await until(() => simOf('top')?.partial && rows().drill, 'top simulated so far');  assert.deepEqual(rows(), {rough:'built', drill:'calc'});
   assert.deepEqual(reads, ['sim job~1 4 top built']);
   assert.deepEqual(pending(), {face:false, rough:false, drill:true});
   // Drill comes out the same, but cuts the stock rough left: simulated too.
@@ -221,8 +270,8 @@ test('a preview opens on the plan in hand; an edit shows as work only where its 
   assert.ok(reads.includes('sim job 3 top') && reads.includes('sim job 3 bottom'));
 });
 
-test('an edit to the last toolpath leaves everything before it playing as it was', async (t) => {
-  const srv = await open(t);
+test('an edit to the last toolpath leaves everything before it playing as it was', async () => {
+  const srv = await open();
   const top = simOf('top');
   edit(target('drill'), STEPOVER, 3);
   await until(() => S.gen?.rev === 4, 'the edit planned');
@@ -243,15 +292,14 @@ test('an edit to the last toolpath leaves everything before it playing as it was
   await settle();
 });
 
-test('a plan published before its toolpaths were heard of waits only on simulating them', async (t) => {
-  const srv = await open(t);
+test('a plan published before its toolpaths were heard of waits only on simulating them', async () => {
+  const srv = await open();
   edit(target('rough'), STEPOVER, 2);
   await until(() => S.gen?.rev === 4, 'the edit planned');
   const top = srv.holdSim('job~1', 'top');
   srv.publish('job~1');
   await refresh();
-  await until(() => reads.includes('sim job~1 4 top'), 'the simulation asked for');
-  assert.ok(['face', 'rough', 'drill'].every((op) => S.gen?.paths.has(op)), 'every toolpath is made');
+  await until(() => reads.includes('sim job~1 4 top'), 'the simulation asked for');  assert.ok(['face', 'rough', 'drill'].every((op) => S.gen?.paths.has(op)), 'every toolpath is made');
   assert.deepEqual(pending(), {face:false, rough:true, drill:true});
   seek(15);
   assert.match(clockSig.value.label, /^Simulating .*rough/);
@@ -262,8 +310,8 @@ test('a plan published before its toolpaths were heard of waits only on simulati
   await settle();
 });
 
-test('a second edit before the first is planned plays on from what the first made, and its late answers are dropped', async (t) => {
-  const srv = await open(t);
+test('a second edit before the first is planned plays on from what the first made, and its late answers are dropped', async () => {
+  const srv = await open();
   edit(target('rough'), STEPOVER, 2);
   await until(() => S.gen?.rev === 4, 'the edit planned');
   srv.makes('job~1', 'face');
