@@ -22,6 +22,8 @@ use crate::{GeometryFrame, Operation, OperationRegion, OperationTargets, spec::O
 pub(crate) enum Source {
     Overrides,
     Calculated,
+    /// The resolved parameters within the cutting data.
+    CalculatedParams,
     Params,
     Readouts,
 }
@@ -31,6 +33,7 @@ impl Source {
         match self {
             Self::Overrides => operation.overrides.get(key),
             Self::Calculated => operation.calculated.as_ref()?.get(key),
+            Self::CalculatedParams => operation.calculated.as_ref()?.get("params")?.get(key),
             Self::Params => operation.params.get(key),
             Self::Readouts => operation.readouts.get(key),
         }
@@ -419,6 +422,14 @@ impl<'a> PlanOperation<'a> {
         self.map(Source::Params)
     }
 
+    /// The parameters the cutting data resolved, each a record with its
+    /// `value`, read one at a time. The cutting data resolves them again
+    /// on every edit, so reading the whole record keys a plan by all of
+    /// them, feeds included.
+    pub fn calculated_params(self) -> SettingMap<'a> {
+        self.map(Source::CalculatedParams)
+    }
+
     pub fn readouts(self) -> SettingMap<'a> {
         self.map(Source::Readouts)
     }
@@ -536,6 +547,11 @@ impl<'a> SettingMap<'a> {
         match self.source {
             Source::Overrides => Value::Object(self.operation.overrides.clone()),
             Source::Calculated => self.operation.calculated.clone().unwrap_or(Value::Null),
+            Source::CalculatedParams => self
+                .operation
+                .calculated
+                .as_ref()
+                .map_or(Value::Null, |cut| cut["params"].clone()),
             Source::Params => self.operation.params.clone(),
             Source::Readouts => self.operation.readouts.clone(),
         }
@@ -618,5 +634,31 @@ mod tests {
         let all = Shape::Everything.key(&operation);
         operation.overrides.insert("coolant".into(), json!("air"));
         assert_ne!(Shape::Everything.key(&operation), all);
+    }
+
+    /// A resolved parameter read from the cutting data keys a plan by that
+    /// parameter's record, not by the others the cutting data resolved.
+    #[test]
+    fn a_resolved_parameter_is_read_alone() {
+        let mut operation = Operation::new(OpKind::Facing);
+        let record = |value: f64| json!({"value": value, "source": "calc"});
+        operation.calculated = Some(json!({"params": {
+            "floor_z_mm": record(-2.0), "feed_mm_min": record(900.0),
+        }}));
+        let reads = SettingReads::default();
+        let plan = PlanOperation::new(&operation, &reads);
+        assert_eq!(plan.calculated_params()["floor_z_mm"]["value"], json!(-2.0));
+        let shape = reads.shape();
+        assert_eq!(
+            shape,
+            Shape::Keys(vec![(Source::CalculatedParams, "floor_z_mm".into())])
+        );
+        let before = shape.key(&operation);
+        let mut set = |key: &str, value: f64| {
+            operation.calculated.as_mut().unwrap()["params"][key] = record(value);
+            shape.key(&operation)
+        };
+        assert_eq!(set("feed_mm_min", 810.0), before);
+        assert_ne!(set("floor_z_mm", -1.0), before);
     }
 }
