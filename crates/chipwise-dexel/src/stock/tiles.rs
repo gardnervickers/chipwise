@@ -12,6 +12,9 @@
 //! is its table from position to id. A later replay whose ids differ
 //! translates each run through that table into its own ids.
 
+mod live;
+pub use live::LiveSweep;
+
 use super::{
     Grid, Interval, Range, Ray, RaySweep, RecordedMove, RecordedSweep, StockShape, StockSource,
     TILE,
@@ -140,6 +143,11 @@ impl ReplayTile {
 /// A process-local, bounded store of swept tiles, keyed by their names.
 /// A lookup must return only a tile previously inserted under that key.
 pub trait ReplayTileStore: Sync {
+    /// Optional weak slot for whole contact-free grids after compilation.
+    fn live_sweep(&self) -> Option<&LiveSweep> {
+        None
+    }
+
     fn compiled(&self) -> Option<&dyn super::CompiledStore> {
         None
     }
@@ -549,6 +557,7 @@ impl Ray {
 
 #[cfg(test)]
 mod tests {
+    mod live;
     use super::super::{
         Collision, NEVER_CANCELED, PoseMove, ReplayInput, Settings, StockShape, StockSource,
         SweptStock, sweep_input_remembering,

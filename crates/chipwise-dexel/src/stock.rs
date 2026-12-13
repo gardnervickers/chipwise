@@ -1294,6 +1294,27 @@ pub fn sweep_input_remembering(
     let run = tiles::Run::new(&stock, grid, &sweeps, &moves, canceled, store)?;
     profile_phase("replay toolpath digests", started);
     check_canceled(canceled)?;
+    let at = std::time::Instant::now();
+    let live = run.live_key(&sweeps, &moves, canceled)?;
+    if let Some((store, key)) = live {
+        profile_phase("assembled proof", at);
+        check_canceled(canceled)?;
+        if let Some((rays, names, remaining_mm3)) = store.get(key) {
+            check_canceled(canceled)?;
+            profile_phase("assembled proof and hit", at);
+            return Ok((
+                SweptStock {
+                    replay_geometry: Some(names),
+                    grid,
+                    rays,
+                    sweeps: sweeps.into(),
+                    moves: moves.into(),
+                    remaining_mm3,
+                },
+                Vec::new(),
+            ));
+        }
+    }
     let initial = match &stock {
         StockSource::Transferred(transfer) => InitialStock::Transferred(transfer),
         StockSource::Mesh(mesh) => InitialStock::Mesh(mesh),
@@ -1382,20 +1403,28 @@ pub fn sweep_input_remembering(
         rays[axis] = grid_rays;
     }
     profile_phase("replay sweep grids", sweep_started);
+    check_canceled(canceled)?;
     let replay_geometry = run.publish(names);
-    collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
-    let collisions: Vec<_> = collisions.into_values().collect();
-    Ok((
-        SweptStock {
-            replay_geometry,
-            grid,
-            rays: rays.map(ReplayVec::from),
-            sweeps: sweeps.into(),
-            moves: moves.into(),
-            remaining_mm3,
+    // Even sub-noise contacts take the normal time-dependent reduction.
+    let live = live.filter(|_| collisions.is_empty() && replay_geometry.is_some());
+    let result = SweptStock {
+        replay_geometry,
+        grid,
+        rays: if live.is_some() {
+            rays.map(|axis| ReplayVec::Live(Arc::new(axis)))
+        } else {
+            rays.map(ReplayVec::from)
         },
-        collisions,
-    ))
+        sweeps: sweeps.into(),
+        moves: moves.into(),
+        remaining_mm3,
+    };
+    if let Some((store, key)) = live {
+        check_canceled(canceled)?;
+        store.remember(key, &result);
+    }
+    collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
+    Ok((result, collisions.into_values().collect()))
 }
 
 #[derive(Clone, Copy)]
@@ -2399,7 +2428,7 @@ pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
 mod archive;
 mod tiles;
 use tiles::TileName;
-pub use tiles::{Checkpoint, CheckpointStore, ReplayNames, ReplayTile, ReplayTileStore};
+pub use tiles::{Checkpoint, CheckpointStore, LiveSweep, ReplayNames, ReplayTile, ReplayTileStore};
 mod engagement;
 mod machine;
 pub mod mesh;

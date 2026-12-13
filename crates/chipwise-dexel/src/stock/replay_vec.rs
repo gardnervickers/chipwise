@@ -9,6 +9,7 @@ type PageGroup<T> = Arc<[Arc<[T]>]>;
 
 pub(super) enum ReplayVec<T> {
     Flat(Vec<T>),
+    Live(Arc<Vec<T>>),
     Shared {
         pages: Vec<Arc<[T]>>,
         len: usize,
@@ -19,11 +20,12 @@ pub(super) enum ReplayVec<T> {
     },
 }
 
-/// Shares every page and directory group; only a flat buffer is copied.
+/// Copies an ordinary flat buffer and shares immutable live buffers or pages.
 impl<T: Clone> Clone for ReplayVec<T> {
     fn clone(&self) -> Self {
         match self {
             Self::Flat(items) => Self::Flat(items.clone()),
+            Self::Live(items) => Self::Live(items.clone()),
             Self::Shared { pages, len } => Self::Shared {
                 pages: pages.clone(),
                 len: *len,
@@ -46,6 +48,7 @@ impl<T> ReplayVec<T> {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Flat(items) => items.len(),
+            Self::Live(items) => items.len(),
             Self::Shared { len, .. } | Self::Indexed { len, .. } => *len,
         }
     }
@@ -53,7 +56,7 @@ impl<T> ReplayVec<T> {
     /// Shared identity of a page, addressed by page number.
     pub(super) fn page(&self, index: usize) -> Option<&Arc<[T]>> {
         match self {
-            Self::Flat(_) => None,
+            Self::Flat(_) | Self::Live(_) => None,
             Self::Shared { pages, .. } => pages.get(index),
             Self::Indexed { groups, .. } => {
                 groups.get(index / GROUP_PAGES)?.get(index % GROUP_PAGES)
@@ -71,6 +74,11 @@ impl<T> ReplayVec<T> {
         mut visit: impl FnMut(usize, &T, &T),
     ) {
         assert_eq!(self.len(), previous.len());
+        if let (Self::Live(a), Self::Live(b)) = (self, previous)
+            && Arc::ptr_eq(a, b)
+        {
+            return;
+        }
         let pages = self.len().div_ceil(PAGE_LEN);
         for group in 0..pages.div_ceil(GROUP_PAGES) {
             if let (Self::Indexed { groups: a, .. }, Self::Indexed { groups: b, .. }) =
@@ -102,6 +110,7 @@ impl<T> ReplayVec<T> {
     pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         let (flat, pages, groups) = match self {
             Self::Flat(items) => (items.as_slice(), &[][..], &[][..]),
+            Self::Live(items) => (items.as_slice(), &[][..], &[][..]),
             Self::Shared { pages, .. } => (&[][..], pages.as_slice(), &[][..]),
             Self::Indexed { groups, .. } => (&[][..], &[][..], groups.as_ref()),
         };
@@ -153,7 +162,8 @@ impl<T> ReplayVec<T> {
         let mut groups = match self {
             Self::Indexed { groups, .. } => groups.clone(),
             Self::Shared { pages, .. } => pages.chunks(GROUP_PAGES).map(Arc::from).collect(),
-            Self::Flat(items) => items
+            Self::Flat(_) | Self::Live(_) => self
+                .flat_items()
                 .chunks(PAGE_LEN * GROUP_PAGES)
                 .map(|group| group.chunks(PAGE_LEN).map(Arc::from).collect())
                 .collect(),
@@ -191,6 +201,7 @@ impl<T> ReplayVec<T> {
                 _ => (pages, &[]),
             },
             Some(Self::Flat(items)) => (&[], items.as_slice()),
+            Some(Self::Live(items)) => (&[], items.as_slice()),
             Some(Self::Indexed { groups, len }) => {
                 let previous = Self::Shared {
                     pages: groups
@@ -221,7 +232,7 @@ impl<T> ReplayVec<T> {
         match self {
             Self::Flat(items) => items.capacity() * size_of::<T>(),
             Self::Shared { pages, .. } => pages.capacity() * size_of::<Arc<[T]>>(),
-            Self::Indexed { .. } => 0,
+            Self::Indexed { .. } | Self::Live(_) => 0,
         }
     }
 
@@ -238,6 +249,14 @@ impl<T> ReplayVec<T> {
         };
         match self {
             Self::Flat(items) => children(items, visit),
+            Self::Live(items) => {
+                let bytes = items.capacity() * size_of::<T>()
+                    + size_of::<Vec<T>>()
+                    + 2 * size_of::<usize>();
+                if visit(Arc::as_ptr(items) as usize, bytes) {
+                    children(items, visit);
+                }
+            }
             Self::Shared { pages, .. } => {
                 for item in pages {
                     page(item, visit);
@@ -258,6 +277,14 @@ impl<T> ReplayVec<T> {
             }
         }
     }
+
+    fn flat_items(&self) -> &[T] {
+        match self {
+            Self::Flat(items) => items,
+            Self::Live(items) => items,
+            _ => unreachable!("a flat buffer"),
+        }
+    }
 }
 
 impl<T> Index<usize> for ReplayVec<T> {
@@ -267,6 +294,7 @@ impl<T> Index<usize> for ReplayVec<T> {
     fn index(&self, index: usize) -> &Self::Output {
         match self {
             Self::Flat(items) => &items[index],
+            Self::Live(items) => &items[index],
             Self::Shared { pages, .. } => &pages[index / PAGE_LEN][index % PAGE_LEN],
             Self::Indexed { groups, .. } => {
                 let page = index / PAGE_LEN;
