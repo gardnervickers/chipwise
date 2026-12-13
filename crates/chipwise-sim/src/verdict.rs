@@ -1043,16 +1043,18 @@ impl Simulation {
                     (kept, None)
                 } else {
                     let mut samples = Samples::default();
-                    let runs = classes::RunGrid::block(begin, end, canceled, |indices| {
-                        let column = indices[0] + grid.dims[0] * indices[1];
-                        self.classify_cell(
-                            indices,
-                            grid.point(indices),
-                            part.map(|part| (part, crossings[column].as_slice())),
-                            tolerance,
-                            &mut samples,
-                        )
-                    })?;
+                    let interior = part.is_some() && self.stock_interior(begin, end, &crossings);
+                    let runs =
+                        classes::RunGrid::block(begin, end, canceled, interior, |indices| {
+                            let column = indices[0] + grid.dims[0] * indices[1];
+                            self.classify_cell(
+                                indices,
+                                grid.point(indices),
+                                part.map(|part| (part, crossings[column].as_slice())),
+                                tolerance,
+                                &mut samples,
+                            )
+                        })?;
                     (Arc::new(VerdictBlock(Block::Cells { runs, samples })), key)
                 };
                 let Block::Cells { runs, .. } = &judged.0 else {
@@ -1106,6 +1108,48 @@ impl Simulation {
             .into_iter()
             .filter_map(|(judged, key)| Some((key?, judged)))
             .collect())
+    }
+
+    // When both transverse votes are stock at every centre, material()
+    // returns Stock regardless of Z. If the target also contains every
+    // centre, classify_cell returns STOCK without recording any samples.
+    // Use run_at for ownership of the first centre. Its interval must
+    // reach the last centre (the interval to the left owns a shared end).
+    fn stock_interior(&self, begin: [usize; 3], end: [usize; 3], crossings: &[Vec<f64>]) -> bool {
+        let grid = self.grid();
+        let lo = grid.point(begin);
+        let hi = grid.point(end.map(|i| i - 1));
+        for axis in 0..2 {
+            let (u, v) = axes(axis);
+            for j in begin[v]..end[v] {
+                for i in begin[u]..end[u] {
+                    let slot = i + j * grid.dims[u];
+                    if !self
+                        .run_at(axis, slot, lo[axis])
+                        .is_some_and(|run| run.source == UNCUT && run.range.high >= hi[axis])
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        // Match PartMesh::contains_with_vertical on closed lines only.
+        // An odd number of crossings through the first centre leaves
+        // odd parity above it. Require the next crossing strictly beyond
+        // the last centre, so even a cavity between centres falls back.
+        for y in begin[1]..end[1] {
+            for x in begin[0]..end[0] {
+                let line = &crossings[x + y * grid.dims[0]];
+                let below = line.partition_point(|height| *height <= lo[2]);
+                if !line.len().is_multiple_of(2)
+                    || below.is_multiple_of(2)
+                    || line.partition_point(|height| *height <= hi[2]) != below
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn classify_cell(
