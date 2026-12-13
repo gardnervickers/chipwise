@@ -70,7 +70,8 @@ impl Simulation {
         use sha2::{Digest, Sha256};
         let grid = self.grid();
         let (low, high) = part.bounds();
-        let prefix = store.and_then(|_| self.verdict_prefix(Some(part), tolerance));
+        let prefix =
+            store.and_then(|_| self.verdict_prefix(Some(part.surface_fingerprint()), tolerance));
         let tolerance = tolerance + REPLAY_CHORD_MM;
         let mut gouges = Vec::new();
         for axis in 0..3 {
