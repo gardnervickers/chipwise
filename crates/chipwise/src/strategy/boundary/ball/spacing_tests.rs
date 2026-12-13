@@ -23,7 +23,7 @@ fn check(a: XY, b: XY, step: f64, tip_step: f64, f: impl Fn(XY) -> Point3, pts: 
         let q = f([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         assert!((*p - q).length() <= EPS, "vertex {i}: {p:?} != {q:?}");
     }
-    let contact = (b[0] - a[0]).hypot(b[1] - a[1]) / n as f64;
+    let contact = chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]) / n as f64;
     assert!(contact <= step + EPS, "contact step {contact} > {step}");
     let end = f(b);
     for (i, w) in pts
@@ -61,7 +61,13 @@ fn contraction_is_capped_by_contact_step() {
 fn curved_guide_is_not_judged_by_its_endpoints() {
     // Endpoints share Y, so their chord equals the 4 mm contact length,
     // while the 2 mm swell makes each of 8 even chords about 2 mm long.
-    let f = |[x, y]: XY| Point3::new(x, y + 2. * (std::f64::consts::PI * x).sin(), -2.);
+    let f = |[x, y]: XY| {
+        Point3::new(
+            x,
+            y + 2. * chipwise_trig::sin(std::f64::consts::PI * x),
+            -2.,
+        )
+    };
     let (a, b) = ([0., 0.], [4., 0.]);
     let pts = spaced(a, b, 10., 0.5, 1000, f).unwrap();
     assert!(pts.len() > 8);

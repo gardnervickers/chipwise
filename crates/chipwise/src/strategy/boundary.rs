@@ -47,7 +47,7 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 fn dist(a: XY, b: XY) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    chipwise_trig::hypot(a[0] - b[0], a[1] - b[1])
 }
 
 fn valid(path: &[XY]) -> bool {

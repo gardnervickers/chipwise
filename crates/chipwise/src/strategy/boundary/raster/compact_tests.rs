@@ -12,7 +12,7 @@ fn dist(p: XY, a: XY, b: XY) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1]];
     let len = d[0] * d[0] + d[1] * d[1];
     let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len).clamp(0., 1.);
-    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+    chipwise_trig::hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1])
 }
 
 /// Match each compact path to its blended path and return the kept indices.

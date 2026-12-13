@@ -99,7 +99,7 @@ fn rows(
     shift: Option<f64>,
     budget: &mut usize,
 ) -> Result<Paths, Refusal> {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = chipwise_trig::sin_cos(angle);
     let xy = |[u, v]: XY| [u * c - v * s, u * s + v * c];
     let rims: Paths = loops
         .into_iter()
@@ -217,7 +217,9 @@ fn fits(points: &[XY], limit: f64) -> bool {
     let mut prev = 0.;
     for &[a, b] in &points[1..points.len() - 1] {
         let t = ((a - x) * dx + (b - y) * dy) / d2;
-        if !((prev..=1.).contains(&t) && (a - x - t * dx).hypot(b - y - t * dy) <= limit) {
+        if !((prev..=1.).contains(&t)
+            && chipwise_trig::hypot(a - x - t * dx, b - y - t * dy) <= limit)
+        {
             return false;
         }
         prev = t;

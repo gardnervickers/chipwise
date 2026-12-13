@@ -23,7 +23,7 @@ fn perimeter([x0, y0, x1, y1]: [f64; 4]) -> f64 {
 
 fn span(path: &[XY]) -> f64 {
     path.windows(2)
-        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .map(|w| chipwise_trig::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
         .sum()
 }
 
@@ -80,7 +80,7 @@ fn on_segment(p: XY, a: XY, b: XY) -> bool {
     let d = [b[0] - a[0], b[1] - a[1]];
     let t =
         (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0., 1.);
-    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1]) <= TOL
+    chipwise_trig::hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1]) <= TOL
 }
 
 /// Least recut with each pass end left open: every set of doubled rim arcs
