@@ -215,6 +215,14 @@ impl NativePatches {
                 sampled_classes(sim, [nx, ny, end - z0], Some(&native))
             };
             let offset = z0 * nx * ny;
+            // Reject a run that cannot fit before building its vertex maps.
+            // Retain the normal per-slab charge for all runs that do fit.
+            let range = begin * LAYERS_PER_PATCH..(cursor * LAYERS_PER_PATCH).min(layers);
+            let available = remaining.load(Ordering::Relaxed);
+            let class_at = |index: usize| sample[index - offset];
+            if !contour::layers_fit(grid, &class_at, range, available) {
+                return None;
+            }
             fresh[begin..cursor]
                 .par_iter_mut()
                 .enumerate()
@@ -223,7 +231,7 @@ impl NativePatches {
                     let range = start..(start + LAYERS_PER_PATCH).min(layers);
                     let slab = contour::contour_layers(
                         grid,
-                        &|index| sample[index - offset],
+                        &class_at,
                         &NEVER_CANCELED,
                         remaining.load(Ordering::Relaxed),
                         range,
