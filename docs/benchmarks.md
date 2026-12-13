@@ -110,3 +110,49 @@ refused. A failed assertion stops the run with a nonzero exit. Compare only
 runs that finished successfully. A truncated file may show malformed,
 unmatched or short rows, but a case missing from both inputs cannot be
 detected.
+
+## Paired runs with `scripts/bench_run.py`
+
+`bench_run.py` runs a base and a candidate CSV producer in paired rounds and hands
+the aggregated CSVs to the sibling `bench_compare.py`. The comparator's exit code is
+the verdict, 0 for OK, 1 for a regression or disqualification and 2 for invalid input.
+The runner has no judgement logic of its own.
+
+For example, build the edit latency example in each checkout and run one internal
+round per invocation. Give the outer rounds a separate column named `pair`.
+For the 24-row workload, run the following from the project root.
+
+```sh
+python3 scripts/bench_run.py \
+  --base-cmd '["../base/target/release/examples/edit_latency", "8388608", "1"]' \
+  --cand-cmd '["target/release/examples/edit_latency", "8388608", "1"]' \
+  --rounds 4 --expected-rows 24 --key part,edit --metric through=plan_ms+verify_ms+post_ms \
+  --round pair --where engine=session --same files --out evidence/edits
+```
+
+- Round IDs are `r1` to `rN` and `--round-prefix` changes the `r`. Round 1 runs base
+  then candidate, round 2 candidate then base, and so on. The tokens `{round}` and
+  `{side}` in the argv and `BENCH_ROUND` and `BENCH_SIDE` in the environment tell the
+  producer which run it is. Each command is a JSON array and no shell is used.
+- Every run must exit 0 within `--timeout` and print a strictly valid CSV that ends in
+  a newline, has the key and metric columns and has exactly `--expected-rows` data rows
+  with no ragged records. The count covers all rows, including rows that `--where`,
+  `--base` or `--cand` later leave out. A failed pair stops the runner before the
+  comparator with exit 2, and `summary.txt` names the cause and the run's stderr log.
+- Duplicate keys, missing or invalid metric values and repeat counts are judged by the
+  comparator on the selected rows only, so the same key may appear once per engine and
+  excluded rows may leave metrics empty.
+- If the producer already prints the `--round` column it is kept and every value must
+  equal the round ID. Otherwise the runner appends that column.
+- `--base`, `--cand`, `--where` and `--require` may be repeated. `--metric`, `--same`,
+  `--no-increase`, `--tolerance`, `--floor` and `--top` may be given once. All of them
+  pass to the comparator unchanged.
+- `--out` must not exist and nothing in it is overwritten. It holds
+  `raw/NNN-ROUND-SIDE.stdout.csv` and `.stderr.log` per run in run order, `base.csv` and
+  `cand.csv` with a `bench_wall_s` column holding each run's wall time, `compare.json`,
+  the comparator's stdout and stderr logs, `manifest.json` with argv, order, timings and
+  exit codes, and a short `summary.txt`. The runner checks that the `exit` field in
+  `compare.json` equals the comparator's exit code.
+
+Run the tests with `python3 -m unittest discover -s tests -p test_bench_run.py`.
+`RealComparatorTests` need `scripts/bench_compare.py` next to the runner.
