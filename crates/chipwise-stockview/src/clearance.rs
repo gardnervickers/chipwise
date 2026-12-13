@@ -45,6 +45,7 @@ pub struct StockDistance<'a> {
 struct Boundary {
     /// Where the mesh is kept: the snapshot's cache, or this source's own.
     cell: Arc<crate::BoundaryMesh>,
+    native: Option<crate::commit::NativeSections>,
     /// The model's box, holding all its material.
     model_bounds: Aabb3,
     /// The model holds no material, so there is no boundary.
@@ -210,6 +211,7 @@ fn source_with<'a>(
             cell: model
                 .cache()
                 .map_or_else(Default::default, |cache| cache.clearance.mesh.clone()),
+            native: model.cache().and_then(|cache| cache.sections.clone()),
             model_bounds: model.bounds(),
             empty,
             within: !empty
@@ -255,10 +257,13 @@ impl StockDistance<'_> {
         if self.boundary.empty {
             return Mesh::Empty;
         }
-        let built = self
-            .boundary
-            .cell
-            .get_or_init(|| self.model.get().boundary().map(|mesh| mesh.map(Arc::new)));
+        let built = self.boundary.cell.get_or_init(|| {
+            let build = || self.model.get().boundary();
+            match &self.boundary.native {
+                Some(native) => native.boundary(build),
+                None => build().map(|mesh| mesh.map(Arc::new)),
+            }
+        });
         match built {
             Ok(Some(mesh)) => Mesh::Built(mesh),
             Ok(None) => Mesh::Failed(StockError::Geometry(

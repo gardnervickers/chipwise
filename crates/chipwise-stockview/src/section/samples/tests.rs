@@ -276,3 +276,159 @@ fn one_lattice_can_serve_two_requested_pitches() {
     }
     assert_eq!(store.stats().hits, 2);
 }
+
+fn boundary(stock: &DexelStock) -> Arc<TriMesh> {
+    use crate::StockModel;
+    use chipwise_contact::{ContactBackend, DistanceSource};
+    let scenes = stock.clearance_scenes(ContactBackend::Scalar).unwrap();
+    scenes.source.nearest_boundary(p(10., 4., 9.)).unwrap();
+    stock
+        .cache()
+        .unwrap()
+        .clearance
+        .mesh
+        .get()
+        .unwrap()
+        .clone()
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn native_boundary_shares_only_live_geometry_across_different_histories() {
+    use crate::StockModel;
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let empty = store.stats().bytes;
+    let first = slot(&blank().with_section_store(&store), 4., 8.);
+    let skim = slot(&slot(&blank().with_section_store(&store), 4., 8.), 10., 10.);
+    assert_eq!(first.material_fingerprint(), skim.material_fingerprint());
+    assert_ne!(first.cutting_fingerprint(), skim.cutting_fingerprint());
+    let mesh = boundary(&first);
+    assert_eq!(store.stats().entries, 1);
+    assert!(store.stats().bytes > empty);
+    let other = boundary(&skim);
+    assert!(Arc::ptr_eq(&mesh, &other));
+    assert_eq!(store.stats().hits, 1);
+    assert!(!Arc::ptr_eq(
+        &first.cache().unwrap().clearance,
+        &skim.cache().unwrap().clearance
+    ));
+    let independent = slot(&slot(&blank(), 4., 8.), 10., 10.);
+    let fresh = independent.mesh().unwrap().unwrap();
+    assert_eq!(other.triangles(), fresh.triangles());
+    assert!(
+        other
+            .vertices()
+            .iter()
+            .map(|p| p.to_array().map(f64::to_bits))
+            .eq(fresh
+                .vertices()
+                .iter()
+                .map(|p| p.to_array().map(f64::to_bits)))
+    );
+    let read = |stock: &DexelStock| stock.section_near(&xy(10.), None, 0.1, 0.5).unwrap();
+    assert_eq!(read(&skim), read(&independent));
+    assert_ne!(read(&first), read(&skim));
+    let weak = Arc::downgrade(&mesh);
+    drop((first, skim, mesh, other));
+    assert!(weak.upgrade().is_none());
+    let hits = store.stats().hits;
+    let rebound = independent.with_section_store(&store);
+    let replacement = boundary(&rebound);
+    assert_eq!(store.stats().hits, hits);
+    assert!(Arc::ptr_eq(
+        &replacement,
+        &boundary(&rebound.fresh_query_view())
+    ));
+}
+
+#[test]
+fn box_changed_slot_and_second_owner_cannot_supply_a_boundary_hit() {
+    let a = SectionStore::new(128 * 1024).unwrap();
+    let b = SectionStore::new(128 * 1024).unwrap();
+    let stock = blank().with_section_store(&a);
+    let _box_mesh = boundary(&stock);
+    assert_eq!(a.stats().entries, 0);
+    let first = slot(&stock, 4., 8.);
+    let original = boundary(&first);
+    let moved = boundary(&slot(&stock, 12., 8.));
+    assert_ne!(original.vertices(), moved.vertices());
+    assert_eq!(a.stats().hits, 0);
+    let separate = boundary(&first.clone().with_section_store(&b));
+    assert!(!Arc::ptr_eq(&original, &separate));
+    assert_eq!(b.stats().hits, 0);
+    assert_eq!(a.stats().entries, 2);
+    assert_eq!(b.stats().entries, 1);
+}
+
+#[test]
+fn boundary_failure_is_local_and_concurrent_readers_agree_with_fresh() {
+    use crate::{StockError, StockModel};
+    use chipwise_geom::BoundaryBudget;
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let stock = slot(&blank(), 5., 7.).with_section_store(&store);
+    let source = stock.cache().unwrap().sections.as_ref().unwrap();
+    let failure = StockError::BoundaryBudget(BoundaryBudget::Triangles { limit: 1 });
+    assert_eq!(source.boundary(|| Err(failure.clone())), Err(failure));
+    assert_eq!(store.stats().entries, 0);
+
+    let oracle = slot(&blank(), 5., 7.).mesh().unwrap().unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let build = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let local = slot(&blank(), 5., 7.).with_section_store(&store);
+        barrier.wait();
+        pool.install(|| boundary(&local))
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| build(1));
+        let b = build(4);
+        (a.join().unwrap(), b)
+    });
+    assert_eq!(*a, oracle);
+    assert_eq!(*b, oracle);
+    assert_eq!(store.stats().entries, 1);
+    let other = boundary(&stock);
+    assert!(Arc::ptr_eq(&a, &other) || Arc::ptr_eq(&b, &other));
+    drop((store, a, b, other));
+    assert_eq!(*boundary(&stock.fresh_query_view()), oracle);
+}
+
+/// Measure one lazy boundary request with a known live owner, an expired
+/// owner or a fresh query view without a store. No planning or posting.
+#[test]
+#[ignore = "native boundary timing experiment"]
+fn boundary_cost() {
+    use std::time::Instant;
+    let first = slot(&blank(), 4., 8.);
+    let second = slot(&slot(&blank(), 4., 8.), 10., 10.);
+    let active = SectionStore::new(128 * 1024).unwrap();
+    let expired = SectionStore::new(128 * 1024).unwrap();
+    let held = boundary(&first.with_section_store(&active));
+    let mut times = [Vec::new(), Vec::new(), Vec::new()];
+    for round in 0..6 {
+        for pos in 0..3 {
+            let mode = (pos + round) % 3;
+            let view = match mode {
+                0 => second.fresh_query_view(),
+                1 => second.clone().with_section_store(&expired),
+                _ => second.clone().with_section_store(&active),
+            };
+            let start = Instant::now();
+            let mesh = boundary(&view);
+            times[mode].push(start.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(*mesh, *held);
+            assert_eq!(Arc::ptr_eq(&mesh, &held), mode == 2);
+        }
+    }
+    assert_eq!(active.stats().hits, 6);
+    assert_eq!(expired.stats().hits, 0);
+    assert_eq!(expired.stats().entries, 1);
+    for (mode, t) in ["fresh", "unavailable", "live"].into_iter().zip(&mut times) {
+        t.sort_by(f64::total_cmp);
+        eprintln!("{mode} median {:.4} ms", (t[2] + t[3]) / 2.);
+    }
+}
