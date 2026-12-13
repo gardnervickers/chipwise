@@ -6,7 +6,8 @@
 
 use chipwise_cam::traces::{TraceStats, reuse_enabled};
 use chipwise_dexel::stock::{
-    Checkpoint, CheckpointStore, CompiledPath, CompiledStore, ReplayTile, ReplayTileStore,
+    Checkpoint, CheckpointStore, CompiledPath, CompiledStore, LiveSweep, ReplayTile,
+    ReplayTileStore,
 };
 use chipwise_sim::verdict::{VerdictBlock, VerdictStore};
 use std::{
@@ -17,6 +18,10 @@ use std::{
 /// Bytes of tiles kept across revisions. Kept rays share their storage with
 /// the stocks the host holds, so this bounds what the store alone retains.
 const TILE_BYTES: usize = 1 << 30;
+// One inline weak slot and the four pinned Arc allocations, including
+// their inline values. The ray buffers and tile-name tables are released
+// with the last replay that owns them.
+const LIVE_SWEEP_BYTES: usize = 512;
 /// Bytes of judged blocks kept across revisions.
 const VERDICT_BYTES: usize = 256 << 20;
 
@@ -26,6 +31,7 @@ pub(super) struct Tiles {
     complete: Kept<ReplayTile>,
     prefixes: Kept<Checkpoint>,
     compiled: Kept<CompiledPath>,
+    live: Option<LiveSweep>,
 }
 
 impl Tiles {
@@ -140,9 +146,15 @@ impl<V> Kept<V> {
 
 impl Default for Tiles {
     fn default() -> Self {
+        let live = (reuse_enabled()
+            && std::env::var("CHIPWISE_LIVE_REPLAY_RAYS").as_deref() == Ok("1"))
+        .then(LiveSweep::default);
         Self {
-            complete: Kept::new(TILE_BYTES - (192 << 20)),
+            complete: Kept::new(
+                TILE_BYTES - (192 << 20) - LIVE_SWEEP_BYTES * usize::from(live.is_some()),
+            ),
             compiled: Kept::new(64 << 20),
+            live,
             prefixes: Kept::new(128 << 20),
         }
     }
@@ -180,6 +192,10 @@ impl CompiledStore for Kept<CompiledPath> {
 }
 
 impl ReplayTileStore for Tiles {
+    fn live_sweep(&self) -> Option<&LiveSweep> {
+        self.live.as_ref()
+    }
+
     fn compiled(&self) -> Option<&dyn CompiledStore> {
         self.compiled
             .0
