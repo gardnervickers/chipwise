@@ -17,7 +17,7 @@ use std::{
 
 use chipwise_camcore::pipeline::{PlanError, PlanErrorKind::Validation, Stage};
 use chipwise_chain::ValidatedToolpath;
-use chipwise_stockview::{CutTiles, StockSnapshot};
+use chipwise_stockview::{CutTiles, StockHandoff, StockSnapshot};
 use chipwise_toolpath::OpId;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -525,7 +525,7 @@ impl OperationCache {
             {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
                 let prepared = prepare(result, operation, coolant, None);
-                return (publish(prepared, stock), OperationPlanning::REUSED);
+                return (publish(prepared, stock, None), OperationPlanning::REUSED);
             }
         }
         if crate::timing::enabled() && key.is_some() {
@@ -604,7 +604,7 @@ impl OperationCache {
                 );
             }
             let prepared = prepare(result, operation, coolant, None);
-            return (publish(prepared, stock), OperationPlanning::REUSED);
+            return (publish(prepared, stock, None), OperationPlanning::REUSED);
         }
         if costly && let Some(local) = local {
             self.costly_checks.insert(local);
@@ -645,6 +645,7 @@ impl OperationCache {
             (_, super::ProviderReuse::Builtin) => Reads::new(),
             _ => Reads::exact(),
         };
+        let mut audited = None;
         let (result, restored, activity) = if let Some((cached, prepared)) = persisted {
             // A persisted path carries no record of its stock or setting reads.
             reads.opaque();
@@ -740,6 +741,12 @@ impl OperationCache {
                     OperationPlanning::planned(start.elapsed()),
                 );
             }
+            // Only this plan's own commit, on the stock it was planned on,
+            // reads the stock its audit cut. No cache keeps it.
+            audited = result
+                .as_mut()
+                .ok()
+                .and_then(|planned| planned.audited.take());
             let stamped = settings.stamped();
             let result = result.and_then(|planned| {
                 CachedOperation::new(planned, &inputs, plan_operation)
@@ -786,7 +793,7 @@ impl OperationCache {
         // edit of a stamped value may make it publish.
         let prepared = restored.map_or_else(|| prepare(result, operation, coolant, store), Ok);
         // Staged only now, after every read of the incoming stock above.
-        (publish(prepared, stock), activity)
+        (publish(prepared, stock, audited), activity)
     }
 }
 
@@ -857,8 +864,13 @@ pub(crate) type Published = (
 );
 
 /// Hand a prepared plan on, staging its path as the incoming stock of the
-/// next operation. Called once the plan has read all it will of the stock.
-fn publish(prepared: Result<Prepared, NextPlanError>, stock: &mut JobStock) -> Published {
+/// next operation with the stock its audit cut, if any. Called once the
+/// plan has read all it will of the stock.
+fn publish(
+    prepared: Result<Prepared, NextPlanError>,
+    stock: &mut JobStock,
+    audited: Option<StockHandoff>,
+) -> Published {
     let Prepared {
         planned,
         path,
@@ -873,7 +885,7 @@ fn publish(prepared: Result<Prepared, NextPlanError>, stock: &mut JobStock) -> P
     };
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty() && !planned.collisions_kept {
-        stock.stage(path.clone(), sweep, path_digest);
+        stock.stage(path.clone(), sweep, path_digest, audited);
     }
     (Ok(planned), Some(path))
 }

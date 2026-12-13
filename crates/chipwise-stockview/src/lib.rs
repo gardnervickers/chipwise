@@ -532,6 +532,14 @@ pub trait StockView: Send + Sync {
         None
     }
 
+    /// This stock as its model hands it to [StockSnapshot::commit_audited]
+    /// on the snapshot an audit cut it from. A view wrapping another hands
+    /// on the other's. `None`, the default, for a model that takes nothing
+    /// from an audit.
+    fn handoff(&self) -> Option<StockHandoff> {
+        None
+    }
+
     /// Whether a region is free of stock, as one three-valued answer.
     /// Anything but [Presence::Clear] leaves clearance unresolved, and a
     /// model without a certificate for a shape answers [Presence::Unknown].
@@ -730,6 +738,11 @@ pub trait StockModel: Send + Sync + Sized {
 
     /// The record of the commit that produced this snapshot.
     fn last_commit(&self) -> Option<&CommitRecord> {
+        None
+    }
+
+    /// [StockView::handoff].
+    fn handoff(&self) -> Option<StockHandoff> {
         None
     }
 
@@ -1101,5 +1114,31 @@ impl<M: StockModel> StockView for M {
 
     fn last_commit(&self) -> Option<&CommitRecord> {
         StockModel::last_commit(self)
+    }
+
+    fn handoff(&self) -> Option<StockHandoff> {
+        StockModel::handoff(self)
+    }
+}
+
+/// A stock an audit cut, as its model hands it to the commit of the motion
+/// it audited (see [StockSnapshot::commit_audited]). Only the model that
+/// made it can read it.
+#[derive(Clone)]
+pub struct StockHandoff(Arc<dyn std::any::Any + Send + Sync>);
+
+impl StockHandoff {
+    pub(crate) fn new(stock: impl std::any::Any + Send + Sync) -> Self {
+        Self(Arc::new(stock))
+    }
+
+    pub(crate) fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref()
+    }
+}
+
+impl std::fmt::Debug for StockHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StockHandoff")
     }
 }

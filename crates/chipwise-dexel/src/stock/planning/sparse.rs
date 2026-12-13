@@ -50,11 +50,7 @@ fn has_live_volume(ray: &Ray, area: f64) -> bool {
     })
 }
 
-pub(super) fn continue_rays(
-    predecessor: &PlanningStock,
-    totals: &mut ReplayTotals<'_>,
-    tiles: Option<&CutTiles>,
-) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
+fn remaining(predecessor: &PlanningStock) -> Remaining {
     let stock = &predecessor.stock;
     let grid = stock.grid;
     let live_rays = predecessor.sparse_remaining.as_ref().map_or_else(
@@ -71,10 +67,91 @@ pub(super) fn continue_rays(
         },
         |summary| summary.live_rays,
     );
-    let mut remaining = Remaining {
+    Remaining {
         live_rays,
         volume: OnceLock::new(),
+    }
+}
+
+/// Count what the changed rays of one axis removed and leave live, in the
+/// original ray order so every sum is the same however they were found.
+fn account(
+    totals: &mut ReplayTotals<'_>,
+    remaining: &mut Remaining,
+    axis: usize,
+    previous: &ReplayVec<Ray>,
+    changes: &[(usize, Ray)],
+) {
+    let area = ray_area(totals.grid, axis);
+    // Scan the changed histories in parallel, then add their counted
+    // intervals in the original ray order so every sum is unchanged.
+    let scanned: Vec<_> = changes
+        .par_iter()
+        .map(|(index, ray)| {
+            // Most changed rays gain one counted interval. Keep the
+            // first two inline so the common case does not allocate.
+            let mut counted = totals.counted(ray, false);
+            let head = [counted.next(), counted.next()];
+            let tail: Vec<_> = counted.collect();
+            (
+                has_live_volume(&previous[*index], area),
+                has_live_volume(ray, area),
+                head.into_iter().flatten().chain(tail),
+            )
+        })
+        .collect();
+    for ((index, _), (before, after, counted)) in changes.iter().zip(scanned) {
+        remaining.live_rays -= usize::from(before);
+        remaining.live_rays += usize::from(after);
+        totals.add_intervals(axis, *index, counted, false);
+    }
+}
+
+/// The rays of `audited`, a stock [PlanningStock::cut_from] proves is the
+/// predecessor cut by this continuation's first `covered` sweeps, cut by
+/// the rest of them, with this continuation's totals counted from every ray
+/// the predecessor had that these differ from.
+pub(super) fn adopt_rays(
+    predecessor: &PlanningStock,
+    audited: &PlanningStock,
+    covered: usize,
+    totals: &mut ReplayTotals<'_>,
+) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
+    let grid = predecessor.stock.grid;
+    let sweeps: &[RecordedSweep] = totals.sweeps;
+    let rest = &sweeps[covered..];
+    let offset = totals.offset + covered as u32;
+    let cut = |axis: usize| -> Result<ReplayVec<Ray>, String> {
+        let rays = &audited.stock.rays[axis];
+        Ok(if rest.is_empty() {
+            rays.clone()
+        } else {
+            rays.replace_sorted(changed_rays(grid, axis, rays, rest, offset, &[])?)
+        })
     };
+    let (x, (y, z)) = rayon::join(|| cut(0), || rayon::join(|| cut(1), || cut(2)));
+    let rays = [x?, y?, z?];
+    let mut remaining = remaining(predecessor);
+    for (axis, (previous, rays)) in predecessor.stock.rays.iter().zip(&rays).enumerate() {
+        let mut changes = Vec::new();
+        rays.visit_changed(
+            previous,
+            |a, b| Arc::ptr_eq(&a.0, &b.0),
+            |index, _, after| changes.push((index, after.clone())),
+        );
+        account(totals, &mut remaining, axis, previous, &changes);
+    }
+    Ok((rays, remaining))
+}
+
+pub(super) fn continue_rays(
+    predecessor: &PlanningStock,
+    totals: &mut ReplayTotals<'_>,
+    tiles: Option<&CutTiles>,
+) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
+    let stock = &predecessor.stock;
+    let grid = stock.grid;
+    let mut remaining = remaining(predecessor);
 
     // Each worker reads the same predecessor and owns one projected grid.
     // Merge in original axis and ray order, independent of worker count.
@@ -106,29 +183,7 @@ pub(super) fn continue_rays(
     let [x, y, z] = [x?, y?, z?];
     let rays = [x, y, z].into_iter().enumerate().map(|(axis, changes)| {
         let previous = &stock.rays[axis];
-        let area = ray_area(grid, axis);
-        // Scan the changed histories in parallel, then add their counted
-        // intervals in the original ray order so every sum is unchanged.
-        let scanned: Vec<_> = changes
-            .par_iter()
-            .map(|(index, ray)| {
-                // Most changed rays gain one counted interval. Keep the
-                // first two inline so the common case does not allocate.
-                let mut counted = totals.counted(ray, false);
-                let head = [counted.next(), counted.next()];
-                let tail: Vec<_> = counted.collect();
-                (
-                    has_live_volume(&previous[*index], area),
-                    has_live_volume(ray, area),
-                    head.into_iter().flatten().chain(tail),
-                )
-            })
-            .collect();
-        for ((index, _), (before, after, counted)) in changes.iter().zip(scanned) {
-            remaining.live_rays -= usize::from(before);
-            remaining.live_rays += usize::from(after);
-            totals.add_intervals(axis, *index, counted, false);
-        }
+        account(totals, &mut remaining, axis, previous, &changes);
         previous.replace_sorted(changes)
     });
     let mut rays = rays.into_iter();
@@ -174,6 +229,204 @@ pub(super) fn changed_rays(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A continuation takes an audited stock's rays only when that stock is
+    /// its predecessor cut by exactly its sweeps, or its first moves'
+    /// sweeps, in order; it sweeps the rest on them. It then equals the
+    /// swept continuation in every ray, total, collision, fingerprint and
+    /// historical query, however the audit grouped and timed the moves. A
+    /// gap, a reordering, a retrace split from what it retraces, another
+    /// predecessor, another blank, another tool or an extra move is swept
+    /// instead, with the same result.
+    #[test]
+    fn audited_rays_are_taken_only_for_the_same_cuts_of_the_same_stock() {
+        let shape = StockShape::Box {
+            min: [-4.0; 3],
+            max: [4.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        let tool = |cutter: f64| {
+            BTreeMap::from([(
+                1,
+                vec![
+                    ProfileSlab {
+                        z: [0.0, 2.0],
+                        radius: SlabRadius::Linear {
+                            low: cutter,
+                            high: cutter,
+                        },
+                        component: Component::Cutter,
+                    },
+                    ProfileSlab {
+                        z: [2.0, 3.0],
+                        radius: SlabRadius::Linear {
+                            low: 1.0,
+                            high: 1.0,
+                        },
+                        component: Component::Holder,
+                    },
+                ],
+            )])
+        };
+        let slabs = tool(0.75);
+        let start = || sweep(&[], shape, &slabs, settings, None).unwrap().stock;
+        let (sin, cos) = chipwise_trig::sin_cos(0.3);
+        // Slots, a pass repeated, a rapid into stock, a tilting cut.
+        let cuts = [
+            ([-4.5, -1.0, 2.0], [4.5, -1.0, 2.0], [0.0, 0.0, 1.0], false),
+            ([-4.5, -1.0, 2.0], [4.5, -1.0, 2.0], [0.0, 0.0, 1.0], false),
+            ([2.0, -4.5, 1.0], [2.0, 4.5, 1.0], [0.0, 0.0, 1.0], false),
+            ([0.0, 0.0, 4.5], [0.0, 0.0, -2.0], [0.0, 0.0, 1.0], true),
+            ([-3.0, 2.0, 0.5], [-1.0, 2.0, 0.5], [sin, 0.0, cos], false),
+            ([0.0, 0.0, 6.0], [1.0, 0.0, 6.0], [0.0, 0.0, 1.0], true),
+            // Only in an audit that cut more than the commit.
+            ([-4.5, 1.5, 1.5], [4.5, 1.5, 1.5], [0.0, 0.0, 1.0], false),
+        ];
+        // The moves `order` names, timed from `t0` and tagged `op`.
+        let timed = |order: &[usize], t0: f64, op: usize| -> Vec<PoseMove> {
+            order
+                .iter()
+                .enumerate()
+                .map(|(i, &cut)| {
+                    let (from, to, axis, rapid) = cuts[cut];
+                    let t = t0 + 2.0 * i as f64;
+                    PoseMove {
+                        from: Pose {
+                            tip: from,
+                            axis: [0.0, 0.0, 1.0],
+                        },
+                        to: Pose { tip: to, axis },
+                        rapid,
+                        tool: Some(1),
+                        op: Some(op),
+                        line: i + 1,
+                        t0: t,
+                        t1: t + 1.5,
+                    }
+                })
+                .collect()
+        };
+        let all: Vec<usize> = (0..6).collect();
+        // `moves` committed to `base` in runs of the given lengths.
+        let audit = |base: &PlanningStock,
+                     moves: &[PoseMove],
+                     runs: &[usize],
+                     slabs: &BTreeMap<u32, Vec<ProfileSlab>>| {
+            let mut stock = None::<PlanningStock>;
+            let mut rest = moves;
+            for &run in runs {
+                let (head, tail) = rest.split_at(run);
+                let previous = stock.as_ref().unwrap_or(base);
+                let next =
+                    sweep_prepared_with_cutting_inset(head, shape, slabs, settings, previous, None)
+                        .unwrap();
+                stock = Some(next.stock);
+                rest = tail;
+            }
+            stock.unwrap()
+        };
+        let base = start();
+        let moves = timed(&all, 100.0, 7);
+        let fresh =
+            sweep_prepared_with_cutting_inset(&moves, shape, &slabs, settings, &base, Some(0.0))
+                .unwrap();
+        assert!(fresh.adopted == 0 && !fresh.collisions.is_empty() && fresh.removed_mm3 > 0.0);
+        let sweeps = fresh.stock.stock.sweeps.len();
+        let commit = |audited: &PlanningStock| {
+            sweep_prepared_from(
+                &moves,
+                shape,
+                &slabs,
+                settings,
+                &base,
+                Some(0.0),
+                None,
+                audited,
+            )
+            .unwrap()
+        };
+        let points = [
+            [0.0, -1.0, 1.9],
+            [2.0, 0.0, 0.8],
+            [0.0, 0.0, 0.0],
+            [-2.0, 2.0, 0.4],
+        ];
+        let same = |taken: &PlanningSweep, label: &str| {
+            let (a, b) = (&taken.stock, &fresh.stock);
+            for (axis, (a, b)) in a.stock.rays.iter().zip(&b.stock.rays).enumerate() {
+                assert!(a.iter().eq(b.iter()), "{label}: axis {axis} rays");
+            }
+            assert_eq!(
+                taken.removed_mm3.to_bits(),
+                fresh.removed_mm3.to_bits(),
+                "{label}"
+            );
+            assert_eq!(
+                format!("{:?}", taken.collisions),
+                format!("{:?}", fresh.collisions),
+                "{label}"
+            );
+            assert_eq!(
+                a.remaining_mm3().to_bits(),
+                b.remaining_mm3().to_bits(),
+                "{label}"
+            );
+            assert_eq!(a.is_empty(), b.is_empty(), "{label}");
+            assert_eq!(
+                a.material_fingerprint(),
+                b.material_fingerprint(),
+                "{label}"
+            );
+            assert_eq!(a.cutting_fingerprint(), b.cutting_fingerprint(), "{label}");
+            for time in [100.5, 101.0, 103.0, 107.0, 111.0, f64::INFINITY] {
+                for point in points {
+                    assert_eq!(a.contains(point, time), b.contains(point, time), "{label}");
+                }
+            }
+        };
+
+        // The audit's own timing, tags and grouping.
+        let audited = timed(&all, 0.0, 1);
+        for runs in [&[6][..], &[2, 4], &[2, 1, 3], &[2, 1, 1, 1, 1]] {
+            let taken = commit(&audit(&base, &audited, runs, &slabs));
+            assert_eq!(taken.adopted, sweeps, "runs {runs:?}");
+            same(&taken, &format!("runs {runs:?}"));
+        }
+        // An audit of the first moves; the rest are swept on its rays.
+        for (moves, runs) in [(1, &[1][..]), (3, &[3]), (4, &[2, 2])] {
+            let taken = commit(&audit(&base, &audited[..moves], runs, &slabs));
+            assert!(taken.adopted > 0 && taken.adopted < sweeps, "{moves} moves");
+            same(&taken, &format!("{moves} moves"));
+        }
+
+        let sibling = audit(&base, &timed(&[2], 0.0, 1), &[1], &slabs);
+        let gap = timed(&[0, 1, 3, 4, 5], 0.0, 1);
+        let order = timed(&[0, 2, 1, 3, 4, 5], 0.0, 1);
+        let extra = timed(&[0, 1, 2, 3, 4, 5, 6], 0.0, 1);
+        let refused = [
+            // One commit skips a cut that retraces one before it in the
+            // same commit; a commit of the retrace alone sweeps it.
+            ("retrace apart", audit(&base, &audited, &[1, 5], &slabs)),
+            ("gap", audit(&base, &gap, &[2, 3], &slabs)),
+            ("order", audit(&base, &order, &[6], &slabs)),
+            (
+                "sibling",
+                audit(&sibling, &timed(&all, 10.0, 1), &[6], &slabs),
+            ),
+            ("blank", audit(&start(), &audited, &[6], &slabs)),
+            ("tool", audit(&base, &audited, &[6], &tool(0.8))),
+            ("extra", audit(&base, &extra, &[7], &slabs)),
+            ("uncut", audit(&base, &[], &[0], &slabs)),
+        ];
+        for (label, audited) in &refused {
+            let swept = commit(audited);
+            assert_eq!(swept.adopted, 0, "{label}");
+            same(&swept, label);
+        }
+    }
 
     #[test]
     fn prepared_deltas_match_dense_intervals_and_collision_order() {

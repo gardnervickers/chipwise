@@ -19,6 +19,23 @@ pub(super) enum ReplayVec<T> {
     },
 }
 
+/// Shares every page and directory group; only a flat buffer is copied.
+impl<T: Clone> Clone for ReplayVec<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Flat(items) => Self::Flat(items.clone()),
+            Self::Shared { pages, len } => Self::Shared {
+                pages: pages.clone(),
+                len: *len,
+            },
+            Self::Indexed { groups, len } => Self::Indexed {
+                groups: groups.clone(),
+                len: *len,
+            },
+        }
+    }
+}
+
 impl<T> From<Vec<T>> for ReplayVec<T> {
     fn from(value: Vec<T>) -> Self {
         Self::Flat(value)

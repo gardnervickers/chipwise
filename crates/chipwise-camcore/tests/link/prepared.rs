@@ -282,6 +282,8 @@ fn preview_reports_each_blocked_travel_and_replays_subsequent_cut() {
     let preview = preview(&pattern, &stock, &flat(1., 4.), None).unwrap();
     assert_eq!(preview.path.spans.len(), 4);
     assert_eq!(preview.collisions.len(), 2);
+    // A path with a contact stages no stock, so it hands none on.
+    assert!(preview.audited.is_none());
     for (index, hit) in preview.collisions.iter().enumerate() {
         let leg = &pattern.stream.legs[index];
         assert_eq!((hit.span, hit.item), (index, 0));
@@ -816,6 +818,86 @@ fn prepared_helix_ramp_is_audited_and_assembled_as_one_helix() {
             .verify_decoded_coverage(&reversed, STEP)
             .is_err()
     );
+}
+
+/// The preview hands on the stock its path's own commit makes: the
+/// incoming stock cut by every leg in order. Travel it found clear and a
+/// cut that removed nothing are swept with the next commit, in a run or
+/// with a single cut, and the travel after the last cut is left to the
+/// commit. Taking that stock gives the commit a fresh commit of the path
+/// gives. An offer the planner withdrew leaves nothing in it. Shown on a
+/// plate cut by lines and on a lane cut by one helix.
+#[test]
+fn prepared_preview_hands_on_the_stock_its_path_cuts() {
+    let travel = |from, to, chord| leg(from, to, MoveKind::Link, PreparedIntent::Travel, chord);
+    let cut = |from, to, chord| leg(from, to, MoveKind::Cut, PreparedIntent::Remove, chord);
+    let p = Point3::new;
+    let plate = box_stock(p(0.0, -1.0, 0.0), p(4.0, 1.0, 0.3));
+    let lines = vec![
+        travel(p(-3.0, 0.0, 2.0), p(-2.0, 0.0, 2.0), 1),
+        travel(p(-2.0, 0.0, 2.0), p(-2.0, 0.0, -0.25), 2),
+        cut(p(-2.0, 0.0, -0.25), p(2.0, 0.0, -0.25), 3),
+        // Back over what the last cut cleared: it removes nothing.
+        cut(p(2.0, 0.0, -0.25), p(1.0, 0.0, -0.25), 4),
+        cut(p(1.0, 0.0, -0.25), p(1.0, 0.6, -0.25), 5),
+        travel(p(1.0, 0.6, -0.25), p(1.0, 0.6, 2.0), 6),
+        travel(p(1.0, 0.6, 2.0), p(3.5, -2.0, 2.0), 7),
+        travel(p(3.5, -2.0, 2.0), p(3.5, -2.0, -0.25), 8),
+        cut(p(3.5, -2.0, -0.25), p(3.5, 2.0, -0.25), 9),
+        travel(p(3.5, 2.0, -0.25), p(3.5, 2.0, 2.0), 10),
+    ];
+    let tool = flat(1.0, 4.0);
+    let mut tools = ToolTable::new();
+    tools.insert(ToolId("cutter".into()), tool.clone());
+    let options = CommitOptions {
+        budget: BUDGET.scaled_to(STEP).unwrap(),
+        ..CommitOptions::default()
+    };
+    let (lane, _, _) = lane();
+    let mut withdrawn = pattern(lines.clone());
+    withdrawn.refused_offer = vec![
+        travel(p(-3.0, 0.0, 2.0), p(-3.0, 1.0, 2.0), 1),
+        travel(p(-3.0, 1.0, 2.0), p(3.0, 1.0, 2.0), 2),
+        travel(p(3.0, 1.0, 2.0), p(3.0, 0.0, -0.25), 3),
+    ];
+    for (label, stock, prepared) in [
+        ("lines", &plate, pattern(lines)),
+        ("withdrawn offer", &plate, withdrawn),
+        ("helix", &lane, pattern(vec![helix_ramp()])),
+    ] {
+        let preview = preview(&prepared, stock, &tool, None).unwrap();
+        assert!(preview.collisions.is_empty(), "{label}");
+        let audited = preview.audited.expect(label);
+        let path = &preview.path;
+        let (fresh, contacts) = stock.commit_with_contacts(path, &tools, options).unwrap();
+        let (taken, taken_contacts, covered) = stock
+            .commit_with_contacts_from(path, &tools, options, None, &audited)
+            .unwrap();
+        assert!(covered > 0, "{label}");
+        assert_eq!(
+            format!("{taken_contacts:?}"),
+            format!("{contacts:?}"),
+            "{label}"
+        );
+        assert_eq!(
+            format!("{:?}", taken.history()),
+            format!("{:?}", fresh.history()),
+            "{label}"
+        );
+        assert_eq!(
+            taken.time_s().to_bits(),
+            fresh.time_s().to_bits(),
+            "{label}"
+        );
+        assert_eq!(
+            taken.remaining_mm3().to_bits(),
+            fresh.remaining_mm3().to_bits(),
+            "{label}"
+        );
+        assert!(fresh.remaining_mm3() < stock.remaining_mm3(), "{label}");
+        assert_eq!(taken.material_fingerprint(), fresh.material_fingerprint());
+        assert_eq!(taken.cutting_fingerprint(), fresh.cutting_fingerprint());
+    }
 }
 
 #[test]

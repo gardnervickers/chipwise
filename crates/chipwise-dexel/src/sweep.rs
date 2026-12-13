@@ -97,6 +97,21 @@ impl Sweep {
     /// Exact ray-solver inputs for a translated slab or a turn.
     pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
+        self.replay_geometry(&mut |bytes| hash.update(bytes));
+    }
+
+    /// Whether the ray solver reads the same from both sweeps, bit for bit.
+    pub(crate) fn same_replay_geometry(&self, other: &Self) -> bool {
+        let bits = |sweep: &Self| {
+            let mut bytes = Vec::with_capacity(256);
+            sweep.replay_geometry(&mut |part| bytes.extend_from_slice(part));
+            bytes
+        };
+        bits(self) == bits(other)
+    }
+
+    /// Every ray-solver input, as bytes in a fixed order.
+    fn replay_geometry(&self, out: &mut impl FnMut(&[u8])) {
         let Self {
             start,
             delta,
@@ -107,9 +122,9 @@ impl Sweep {
             min,
             max,
         } = self;
-        hash.update([u8::from(turn.is_some())]);
+        out(&[u8::from(turn.is_some())]);
         if let Some(turn) = turn {
-            turn.hash_geometry(hash);
+            turn.geometry(out);
         }
         for number in start
             .iter()
@@ -119,25 +134,25 @@ impl Sweep {
             .chain(max)
             .chain([&slab.low, &slab.high])
         {
-            hash.update(number.to_bits().to_le_bytes());
+            out(&number.to_bits().to_le_bytes());
         }
         match *radius {
             Radius::Linear { at_low, slope } => {
-                hash.update([0]);
+                out(&[0]);
                 for value in [at_low, slope] {
-                    hash.update(value.to_bits().to_le_bytes());
+                    out(&value.to_bits().to_le_bytes());
                 }
             }
             Radius::Sphere { radius, center } => {
-                hash.update([1]);
+                out(&[1]);
                 for value in [radius, center] {
-                    hash.update(value.to_bits().to_le_bytes());
+                    out(&value.to_bits().to_le_bytes());
                 }
             }
             Radius::Circular(arc) => {
-                hash.update([2]);
+                out(&[2]);
                 for value in arc.parameters() {
-                    hash.update(value.to_bits().to_le_bytes());
+                    out(&value.to_bits().to_le_bytes());
                 }
             }
         }

@@ -25,8 +25,8 @@ use chipwise_stockview::{
     CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
     FrozenSourceLog, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence,
     ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockBlank, StockDistance,
-    StockError, StockReadTiles, StockScenes, StockSnapshot, StockView, SweptAnswer, SweptQuery,
-    ToolTable, Toolpath,
+    StockError, StockHandoff, StockReadTiles, StockScenes, StockSnapshot, StockView, SweptAnswer,
+    SweptQuery, ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -1318,6 +1318,12 @@ impl StockView for Recorder<'_> {
             0,
         );
         record
+    }
+
+    // Not a question a planner asks: only the commit of the plan's own
+    // path reads it, and that commit's result does not depend on it.
+    fn handoff(&self) -> Option<StockHandoff> {
+        self.inner().handoff()
     }
 
     /// A sweep's final answer, not the boxes it asked on the way: a box

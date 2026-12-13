@@ -9,7 +9,8 @@ use std::sync::Arc;
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
-    CommitOptions, Component, DexelStock, StockSnapshot, ToolTable, Toolpath, conformance,
+    CommitOptions, Component, DexelStock, StockBlank, StockSnapshot, StockView, ToolTable,
+    Toolpath, conformance,
 };
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId};
 
@@ -211,4 +212,15 @@ fn an_application_can_keep_a_voxel_stock_for_a_job() {
         (contact.tip.x - 12.0).abs() < 1e-9 && contact.tip.y > 8.0,
         "{contact:?}"
     );
+
+    // It hands nothing on from an audit, and takes nothing from another
+    // model's audited stock: its commit is its own.
+    assert!(cut.handoff().is_none());
+    let dexels = DexelStock::new(StockBlank::Box(blank()), Default::default()).unwrap();
+    let audited = StockView::handoff(&dexels).unwrap();
+    let (taken, contacts) = stock
+        .commit_audited(&slot, &endmill(), CommitOptions::default(), None, &audited)
+        .unwrap();
+    assert!(contacts.is_empty(), "{contacts:?}");
+    assert_eq!(voxels(&taken), voxels(&cut));
 }

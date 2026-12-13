@@ -6,12 +6,12 @@ mod support;
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, DexelStock, StockBlank, StockError, StockSnapshot, StockView,
-    ToolTable, Toolpath, lowered,
+    AnalyticStock, CommitOptions, DexelStock, StockBlank, StockContact, StockError, StockHandoff,
+    StockSnapshot, StockView, ToolTable, Toolpath, lowered,
 };
-use chipwise_toolpath::{MoveKind, Span};
+use chipwise_toolpath::{Feed, Move, MoveKind, Span};
 use support::*;
 
 const PITCH: f64 = 0.14;
@@ -219,4 +219,224 @@ fn the_exact_blank_measures_itself_and_cannot_be_cut() {
     ));
     assert!(DexelStock::behind(stock.as_ref()).is_none());
     assert!(DexelStock::behind(stock.fresh_view().as_ref()).is_none());
+}
+
+/// A ramped pocket, its legs at `rate` mm/min, ending with a rapid into
+/// the stock: the legs of a prepared audit.
+fn ramped_legs(rate: f64) -> Vec<Move> {
+    let helix = |from: Point3, to: Point3| Move {
+        curve: Curve3::helix(from, to, p(10.0, 10.0, from.z), Unit3::Z, 0, 1e-9).unwrap(),
+        kind: MoveKind::Ramp,
+        feed: Feed::PerMinute(rate),
+        tag: Default::default(),
+    };
+    let rapid = |from, to| Move {
+        feed: Feed::Rapid,
+        ..movement(from, to, MoveKind::Rapid, rate)
+    };
+    let floor = [
+        p(12.0, 10.0, 7.0),
+        p(14.0, 10.0, 7.0),
+        p(14.0, 14.0, 7.0),
+        p(6.0, 14.0, 7.0),
+        p(6.0, 6.0, 7.0),
+        p(14.0, 6.0, 7.0),
+    ];
+    let mut legs = vec![
+        rapid(p(12.0, 10.0, 13.0), p(12.0, 10.0, 10.5)),
+        helix(p(12.0, 10.0, 10.5), p(12.0, 10.0, 8.5)),
+        helix(p(12.0, 10.0, 8.5), p(12.0, 10.0, 7.0)),
+    ];
+    legs.extend(
+        floor
+            .windows(2)
+            .map(|pair| movement(pair[0], pair[1], MoveKind::Cut, rate)),
+    );
+    legs.extend([
+        rapid(p(14.0, 6.0, 7.0), p(14.0, 6.0, 13.0)),
+        rapid(p(14.0, 6.0, 13.0), p(3.0, 3.0, 13.0)),
+        rapid(p(3.0, 3.0, 13.0), p(3.0, 3.0, 8.0)),
+        movement(p(3.0, 3.0, 8.0), p(3.0, 17.0, 8.0), MoveKind::Cut, rate),
+    ]);
+    legs
+}
+
+/// An audit commits a path a run of legs at a time, at the path's own
+/// feeds. Its last stock, handed on, gives the commit of the whole path at
+/// other feeds the snapshot a fresh commit gives: material, ray histories,
+/// record, contacts, history and clock. Stock cut by other motion, by
+/// another tool or budget, or from another blank of the same size, is swept
+/// instead, to the same result. Shown on a box and on a round bar.
+#[test]
+fn an_audited_stock_is_taken_only_for_the_path_it_cut() {
+    let size = bounds(Point3::ZERO, p(20.0, 20.0, 10.0));
+    let bar = StockBlank::Cylinder {
+        start: p(10.0, 10.0, 0.0),
+        end: p(10.0, 10.0, 10.0),
+        radius: 10.0,
+    };
+    let tools = table(&[("flat", flat(3.0, 8.0))]);
+    let options = CommitOptions::default();
+    let whole = |legs: Vec<Move>| {
+        path(
+            "pocket",
+            "flat",
+            vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: legs,
+            }],
+        )
+    };
+    // `legs` committed to `base` in runs of the given lengths.
+    let audit = |base: &DexelStock,
+                 legs: &[Move],
+                 runs: &[usize],
+                 tools: &ToolTable,
+                 options: CommitOptions| {
+        let mut stock: Arc<dyn StockView> = Arc::new(base.clone());
+        let mut rest = legs;
+        for &run in runs {
+            let (head, tail) = rest.split_at(run);
+            stock = stock
+                .commit_prepared(&whole(head.to_vec()), tools, options)
+                .unwrap();
+            rest = tail;
+        }
+        stock.handoff().unwrap()
+    };
+    let points: Vec<Point3> = (0..=20)
+        .flat_map(|i| {
+            (0..=10).map(move |k| p(3.0 + 0.6 * f64::from(i), 3.0, 6.5 + 0.2 * f64::from(k)))
+        })
+        .chain((0..=20).map(|i| p(10.0 + 0.2 * f64::from(i), 10.0, 8.0)))
+        .collect();
+    for blank in [StockBlank::Box(size), bar] {
+        let base = DexelStock::new(blank, settings(0.25)).unwrap();
+        let committed = whole(ramped_legs(1000.0));
+        let (fresh, contacts) = base
+            .commit_with_contacts(&committed, &tools, options)
+            .unwrap();
+        assert!(!contacts.is_empty(), "{blank:?}");
+        let same = |(taken, taken_contacts): &(DexelStock, Vec<StockContact>), label: &str| {
+            let label = format!("{blank:?} {label}");
+            assert_eq!(
+                format!("{taken_contacts:?}"),
+                format!("{contacts:?}"),
+                "{label}"
+            );
+            assert_eq!(
+                format!("{:?}", taken.history()),
+                format!("{:?}", fresh.history()),
+                "{label}"
+            );
+            assert_eq!(
+                taken.time_s().to_bits(),
+                fresh.time_s().to_bits(),
+                "{label}"
+            );
+            assert_eq!(
+                taken.remaining_mm3().to_bits(),
+                fresh.remaining_mm3().to_bits(),
+                "{label}"
+            );
+            assert_eq!(
+                taken.material_fingerprint(),
+                fresh.material_fingerprint(),
+                "{label}"
+            );
+            assert_eq!(
+                taken.cutting_fingerprint(),
+                fresh.cutting_fingerprint(),
+                "{label}"
+            );
+            let [start, end] = fresh.last_commit().unwrap().time_s;
+            for step in 0..=16 {
+                let time = start + (end - start) * f64::from(step) / 16.0;
+                assert_eq!(
+                    format!("{:?}", taken.occupied_at_batch(&points, time)),
+                    format!("{:?}", fresh.occupied_at_batch(&points, time)),
+                    "{label} at {time}"
+                );
+            }
+        };
+        let commit = |handoff: StockHandoff| {
+            let (next, contacts, taken) = base
+                .commit_with_contacts_from(&committed, &tools, options, None, &handoff)
+                .unwrap();
+            (taken, (next, contacts))
+        };
+
+        let legs = ramped_legs(600.0);
+        let (all, result) = commit(audit(&base, &legs, &[12], &tools, options));
+        same(&result, "whole");
+        for runs in [&[1; 12][..], &[3, 5, 1, 3], &[1, 2, 9]] {
+            let (taken, result) = commit(audit(&base, &legs, runs, &tools, options));
+            assert_eq!(taken, all, "{blank:?} runs {runs:?}");
+            same(&result, &format!("runs {runs:?}"));
+        }
+        // An audit of the first legs leaves the rest to sweep. The first
+        // leg alone is a rapid in the air above the stock: no sweep of it
+        // is taken, and the commit sweeps every leg.
+        let (taken, result) = commit(audit(&base, &legs, &[1], &tools, options));
+        assert_eq!(taken, 0, "{blank:?} air");
+        same(&result, "air");
+        for first in [2, 3, 11] {
+            let (taken, result) = commit(audit(&base, &legs, &[first], &tools, options));
+            assert!(taken > 0 && taken < all, "{blank:?} {first} legs");
+            same(&result, &format!("{first} legs"));
+        }
+
+        let mut moved = legs.clone();
+        moved[4] = movement(
+            p(14.0, 10.0, 7.0),
+            p(14.0, 14.01, 7.0),
+            MoveKind::Cut,
+            600.0,
+        );
+        moved[5] = movement(p(14.0, 14.01, 7.0), p(6.0, 14.0, 7.0), MoveKind::Cut, 600.0);
+        let mut gap = legs.clone();
+        gap.remove(8);
+        let mut longer = legs.clone();
+        longer.push(movement(
+            p(3.0, 17.0, 8.0),
+            p(17.0, 17.0, 8.0),
+            MoveKind::Cut,
+            600.0,
+        ));
+        let other = DexelStock::new(blank, settings(0.25)).unwrap();
+        let shape = DexelStock::new(
+            if matches!(blank, StockBlank::Box(_)) {
+                bar
+            } else {
+                StockBlank::Box(size)
+            },
+            settings(0.25),
+        )
+        .unwrap();
+        let sibling = base
+            .commit(&whole(legs[11..].to_vec()), &tools, options)
+            .unwrap();
+        let finer = CommitOptions {
+            budget: ToleranceBudget::roughing()
+                .scaled_to(ToleranceBudget::roughing().total() / 4.0)
+                .unwrap(),
+            ..options
+        };
+        let wider = table(&[("flat", flat(3.1, 8.0))]);
+        let refused = [
+            ("moved", audit(&base, &moved, &[12], &tools, options)),
+            ("gap", audit(&base, &gap, &[8, 3], &tools, options)),
+            ("blank", audit(&other, &legs, &[12], &tools, options)),
+            ("shape", audit(&shape, &legs, &[12], &tools, options)),
+            ("sibling", audit(&sibling, &legs, &[12], &tools, options)),
+            ("budget", audit(&base, &legs, &[12], &tools, finer)),
+            ("tool", audit(&base, &legs, &[12], &wider, options)),
+            ("extra", audit(&base, &longer, &[13], &tools, options)),
+        ];
+        for (label, handoff) in refused {
+            let (taken, result) = commit(handoff);
+            assert_eq!(taken, 0, "{blank:?} {label}");
+            same(&result, label);
+        }
+    }
 }

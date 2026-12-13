@@ -479,6 +479,10 @@ pub struct PlannedOperation {
     /// has none.
     #[serde(skip)]
     pub(crate) coolant_off: Option<spindle::Missing>,
+    /// The stock the plan's audit cut, for the commit of its own path on
+    /// the stock it was planned on. Taken out before the plan is kept.
+    #[serde(skip)]
+    pub(crate) audited: Option<chipwise_stockview::StockHandoff>,
 }
 
 /// What planning decided that differs from what a toolpath's settings asked

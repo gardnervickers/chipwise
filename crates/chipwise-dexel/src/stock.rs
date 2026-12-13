@@ -1015,6 +1015,20 @@ struct RecordedSweep {
     rotary: bool,
 }
 
+impl RecordedSweep {
+    /// Whether both are the same sweep of the same move, bit for bit in
+    /// everything the ray solver and the replay's totals read.
+    fn same(&self, other: &Self) -> bool {
+        self.sweep.same_replay_geometry(&other.sweep)
+            && self.motion == other.motion
+            && self.f0.to_bits() == other.f0.to_bits()
+            && self.f1.to_bits() == other.f1.to_bits()
+            && self.component == other.component
+            && self.collision == other.collision
+            && self.rotary == other.rotary
+    }
+}
+
 struct Tile {
     begin: [usize; 2],
     end: [usize; 2],
@@ -1486,6 +1500,85 @@ enum SweepBins<'a> {
     },
 }
 
+/// Transverse rows one commit caches on one axis, over all its sweeps.
+const MAX_CACHED_ROWS: usize = 4_000_000;
+/// Broad tile references one commit's sweeps may make on one axis.
+const MAX_SWEEP_REFERENCES: usize = 64_000_000;
+
+/// A sweep's grid cells: the first, the last, and the axis of a band.
+type Footprint = ([usize; 3], [usize; 3], Option<usize>);
+
+fn footprints(grid: Grid, sweeps: &[RecordedSweep]) -> Vec<Footprint> {
+    sweeps
+        .iter()
+        .map(|record| {
+            let swept = record.sweep;
+            (
+                grid.coord_index(swept.min),
+                grid.coord_index(swept.max),
+                swept.planar_axis(),
+            )
+        })
+        .collect()
+}
+
+type CachedRows = Option<(usize, usize, std::ops::RangeInclusive<usize>)>;
+
+/// The transverse ray intersection is identical for every spindle
+/// coordinate within a horizontal cylindrical band, so [sweep_tiles] solves
+/// each radial row once across all tiles. These are the rows it caches for
+/// each sweep on `axis`, and whether the budget a commit spends over all its
+/// sweeps left out a sweep that would otherwise have had them.
+fn cached_rows(axis: usize, footprints: &[Footprint]) -> (Vec<CachedRows>, bool) {
+    let (u, v) = axes(axis);
+    let mut row_budget = MAX_CACHED_ROWS;
+    let mut spent = false;
+    let rows = footprints
+        .iter()
+        .map(|&(min, max, spindle)| {
+            spindle
+                .filter(|&spindle| spindle != axis)
+                .and_then(|spindle| {
+                    let across = if spindle == v { u } else { v };
+                    let count = max[across] - min[across] + 1;
+                    // The cache is only useful when a band spans multiple axial tiles.
+                    if max[spindle] - min[spindle] < TILE {
+                        return None;
+                    }
+                    if count > row_budget {
+                        spent = true;
+                        return None;
+                    }
+                    row_budget -= count;
+                    Some((spindle, across, min[across]..=max[across]))
+                })
+        })
+        .collect();
+    (rows, spent)
+}
+
+/// The broad tile references [sweep_tiles] counts for a sweep on `axis`.
+fn broad_references(axis: usize, min: [usize; 3], max: [usize; 3]) -> usize {
+    let (u, v) = axes(axis);
+    let [a, b] = [u, v].map(|axis| max[axis] / TILE - min[axis] / TILE + 1);
+    a * b
+}
+
+/// Whether one commit of `sweeps` solves each of them as a commit of any
+/// run of them does: [sweep_tiles] spends its row cache and its reference
+/// limit over a whole commit, and here neither runs out.
+fn solved_alike_in_runs(grid: Grid, sweeps: &[RecordedSweep]) -> bool {
+    let footprints = footprints(grid, sweeps);
+    (0..3).all(|axis| {
+        !cached_rows(axis, &footprints).1
+            && footprints
+                .iter()
+                .map(|&(min, max, _)| broad_references(axis, min, max))
+                .sum::<usize>()
+                <= MAX_SWEEP_REFERENCES
+    })
+}
+
 // Both full snapshots and prepared replay deltas use these exact same bins
 // and per-ray solvers. A continued tile without a sweep keeps no local copy.
 #[allow(clippy::too_many_arguments)]
@@ -1539,38 +1632,8 @@ fn sweep_tiles(
         (0..ntu * ntv).map(tile_at).collect()
     };
     let mut active_tiles = BTreeMap::new();
-    let footprints: Vec<_> = sweeps
-        .iter()
-        .map(|record| {
-            let swept = record.sweep;
-            (
-                grid.coord_index(swept.min),
-                grid.coord_index(swept.max),
-                swept.planar_axis(),
-            )
-        })
-        .collect();
-    // The transverse ray intersection is identical for every spindle
-    // coordinate within a horizontal cylindrical band. Cache each radial
-    // row once across all tiles, using the original intersection solver.
-    const MAX_CACHED_ROWS: usize = 4_000_000;
-    let mut row_budget = MAX_CACHED_ROWS;
-    let mut rows_to_prepare = Vec::with_capacity(sweeps.len());
-    for &(min, max, spindle) in &footprints {
-        let rows = spindle
-            .filter(|&spindle| spindle != axis)
-            .and_then(|spindle| {
-                let across = if spindle == v { u } else { v };
-                let count = max[across] - min[across] + 1;
-                // The cache is only useful when a band spans multiple axial tiles.
-                if count > row_budget || max[spindle] - min[spindle] < TILE {
-                    return None;
-                }
-                row_budget -= count;
-                Some((spindle, across, min[across]..=max[across]))
-            });
-        rows_to_prepare.push(rows);
-    }
+    let footprints = footprints(grid, sweeps);
+    let (rows_to_prepare, _) = cached_rows(axis, &footprints);
     let coordinates = [u, v].map(|axis| {
         (0..grid.dims[axis])
             .map(|index| grid.coordinate(axis, index))
@@ -1582,12 +1645,11 @@ fn sweep_tiles(
         if index % 128 == 0 {
             check_canceled(canceled)?;
         }
-        let broad = [u, v].map(|axis| min[axis] / TILE..max[axis] / TILE + 1);
-        references += broad[0].len() * broad[1].len();
-        if references > 64_000_000 {
-            return Err(
-                "Program needs more than 64000000 sweep references in one dexel axis".into(),
-            );
+        references += broad_references(axis, min, max);
+        if references > MAX_SWEEP_REFERENCES {
+            return Err(format!(
+                "Program needs more than {MAX_SWEEP_REFERENCES} sweep references in one dexel axis"
+            ));
         }
         // The broad bin includes cells whose centers can lie outside the
         // sweep bounds. Trim them once before adding the sweep to tiles.

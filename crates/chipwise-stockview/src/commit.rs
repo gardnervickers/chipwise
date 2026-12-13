@@ -174,10 +174,13 @@ impl StockTimingSummary {
     }
 }
 
-fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
+fn timing() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let enabled = *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some());
-    let start = enabled.then(Instant::now);
+    *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
+}
+
+fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
+    let start = timing().then(Instant::now);
     let result = work();
     if let Some(start) = start {
         let elapsed = start.elapsed();
@@ -500,6 +503,36 @@ impl DexelStock {
         self.contacts_after(path, tools, options, Some(tiles))
     }
 
+    /// [Self::commit_with_contacts_reusing], or [Self::commit_with_contacts]
+    /// without `tiles`, taking the material from `audited` where that is
+    /// this stock cut by exactly the sweeps this commit makes, in order and
+    /// in commits that solve each of them as this one would (see
+    /// [planning::sweep_prepared_from]), or by its first moves' sweeps,
+    /// and then sweeping only the rest. The result is the same: material,
+    /// ray histories, record, contacts, clock and fingerprints are this
+    /// commit's own. The count is of the sweeps taken instead of swept.
+    pub fn commit_with_contacts_from(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: Option<&CutTiles>,
+        audited: &crate::StockHandoff,
+    ) -> Result<(Self, Vec<StockContact>, usize)> {
+        let mut adopted = 0;
+        let audited = audited
+            .get::<Arc<State>>()
+            .map(|state| (&state.sim, &mut adopted));
+        let (next, contacts) = self.contacts_with(path, tools, options, tiles, audited)?;
+        if timing() {
+            eprintln!(
+                "chipwise-stockview timing: {} audited stock gave {adopted} sweeps",
+                path.op.0
+            );
+        }
+        Ok((next, contacts, adopted))
+    }
+
     fn contacts_after(
         &self,
         path: &Toolpath,
@@ -507,7 +540,18 @@ impl DexelStock {
         options: CommitOptions,
         tiles: Option<&CutTiles>,
     ) -> Result<(Self, Vec<StockContact>)> {
-        let (next, replay) = self.apply_with_replay(path, tools, options, true, tiles)?;
+        self.contacts_with(path, tools, options, tiles, None)
+    }
+
+    fn contacts_with(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: Option<&CutTiles>,
+        audited: Option<(&PlanningStock, &mut usize)>,
+    ) -> Result<(Self, Vec<StockContact>)> {
+        let (next, replay) = self.apply_with_replay(path, tools, options, true, tiles, audited)?;
         let mut contacts = Vec::new();
         for hit in &next
             .last_commit()
@@ -655,7 +699,7 @@ impl DexelStock {
     ) -> Result<(Self, Replay)> {
         // Sweep only the rays the path reaches. The full pass gives the same
         // stock and totals, and costs a pass over every ray of the stock.
-        self.apply_with_replay(path, tools, options, true, None)
+        self.apply_with_replay(path, tools, options, true, None, None)
     }
 
     /// A shoulder whose role differs from its adjacent side must stay
@@ -726,6 +770,8 @@ impl DexelStock {
         options: CommitOptions,
         prepared: bool,
         tiles: Option<&CutTiles>,
+        // A stock to take the material from, and how many sweeps it gave.
+        audited: Option<(&PlanningStock, &mut usize)>,
     ) -> Result<(Self, Replay)> {
         let op = self.history.as_ref().map_or(0, |h| h.index + 1);
         let assembly = tools
@@ -774,7 +820,20 @@ impl DexelStock {
             self.check_shoulders(path, assembly, &poses, &slabs, cutting_inset)?;
             let result = timed("sweep", || {
                 let shape = shape(self.state.blank);
-                if let Some(tiles) = tiles {
+                if let Some((audited, adopted)) = audited {
+                    let result = planning::sweep_prepared_from(
+                        &poses,
+                        shape,
+                        &slabs,
+                        self.state.settings,
+                        &self.state.sim,
+                        cutting_inset,
+                        tiles,
+                        audited,
+                    );
+                    *adopted = result.as_ref().map_or(0, |result| result.adopted);
+                    result
+                } else if let Some(tiles) = tiles {
                     planning::sweep_prepared_reusing(
                         &poses,
                         shape,
@@ -1074,12 +1133,17 @@ impl StockModel for DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<Arc<dyn crate::StockView>> {
-        self.apply_with_replay(path, tools, options, true, None)
+        self.apply_with_replay(path, tools, options, true, None, None)
             .map(|(next, _)| Arc::new(next) as Arc<dyn crate::StockView>)
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {
         DexelStock::last_commit(self)
+    }
+
+    fn handoff(&self) -> Option<crate::StockHandoff> {
+        // The material and its history; a commit reads nothing else of it.
+        Some(crate::StockHandoff::new(self.state.clone()))
     }
 }
 
