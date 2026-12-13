@@ -2713,14 +2713,21 @@ impl<'a> Checks<'a, '_, '_> {
                               clear: &dyn Fn(f64, f64) -> Result<Option<bool>, PlanError>|
              -> Result<(), PlanError> {
                 let fraction = self.first_unverified(curve, clear)?;
-                found.push(PathCollision {
-                    span: first + offset,
+                let at = curve.pose(fraction).tip;
+                // The refusal a strict link gives this cut, kept where it applies.
+                let mut refusal = self.error(
+                    at,
+                    PlanErrorKind::CollisionUnresolved,
+                    "Could not verify shank and holder clearance from remaining stock here.",
+                );
+                refusal.link_refusal = Some(LinkRefusal::CutStockClearance);
+                found.push(PathCollision::refused(
+                    first + offset,
                     item,
                     fraction,
-                    at: curve.pose(fraction).tip,
-                    text: "Could not verify shank and holder clearance from remaining stock here."
-                        .into(),
-                });
+                    at,
+                    &refusal,
+                ));
                 Ok(())
             };
             match span {

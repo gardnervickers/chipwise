@@ -270,10 +270,7 @@ fn facing_clipped_where_every_pass_starts_is_held_with_its_collisions() {
         .find(|op| op["id"] == id)
         .unwrap();
     assert!(
-        outcome["status"] == "refused"
-            || outcome["errors"]
-                .as_array()
-                .is_some_and(|errors| !errors.is_empty()),
+        outcome["status"] == "refused" || outcome.holds_collision(),
         "{outcome:?}"
     );
 }

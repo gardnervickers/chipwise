@@ -295,7 +295,34 @@ fn preview_reports_each_blocked_travel_and_replays_subsequent_cut() {
             hit.text,
             "Cutter collides with remaining stock during travel."
         );
+        // The contact is typed: what met what, at its own station.
+        let finding = hit.finding();
+        assert_eq!(finding.code.as_str(), "plan.stock_contact");
+        assert_eq!(finding.class, chipwise_finding::Class::Collision);
+        assert_eq!(finding.tool_part, Some(chipwise_finding::ToolPart::Cutter));
+        assert_eq!(finding.body, Some(chipwise_finding::Body::Stock));
+        let at = finding.at.unwrap();
+        assert_eq!(at.frame, chipwise_finding::Frame::Part);
+        assert_eq!(at.xyz, hit.at.to_array());
+        let station = chipwise_finding::Span {
+            span: index as u32,
+            index: 0,
+        };
+        assert_eq!(finding.source, Some(station));
+        assert_eq!(finding.move_fraction.unwrap().get(), hit.fraction);
+        assert!(finding.observed.is_some());
+        assert!(finding.blocks_post());
     }
+    // The second leg retraces the first, so both pass every point between
+    // them. Each contact keeps its own identity.
+    let [out, back] = [0, 1].map(|index| preview.collisions[index].finding());
+    assert_ne!(out.id(), back.id());
+    let same_place = chipwise_finding::Finding {
+        at: out.at,
+        move_fraction: out.move_fraction,
+        ..back.clone()
+    };
+    assert_ne!(out.id(), same_place.id());
     assert!(
         preview
             .first_refusal
@@ -430,6 +457,19 @@ fn preview_rechecks_accepted_motion_when_the_final_axis_changes() {
     .unwrap();
     assert_eq!(preview.collisions.len(), 1);
     assert_eq!(preview.collisions[0].text, "Cutter cannot clear a fixture.");
+    // The refusal for this contact supplies its cause.
+    let finding = preview.collisions[0].finding();
+    assert_eq!(finding.code.as_str(), "plan.assembly_contact");
+    assert_eq!(finding.class, chipwise_finding::Class::Collision);
+    assert_eq!(finding.tool_part, Some(chipwise_finding::ToolPart::Cutter));
+    assert!(matches!(
+        finding.body,
+        Some(chipwise_finding::Body::Fixture(_))
+    ));
+    assert_eq!(
+        finding.detail.as_deref(),
+        Some("Cutter cannot clear a fixture.")
+    );
 }
 
 #[test]

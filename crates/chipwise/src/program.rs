@@ -218,9 +218,9 @@ pub(crate) fn collisions<'a>(
     outcomes: &'a [OperationOutcome],
     setup_id: &'a str,
 ) -> impl Iterator<Item = &'a OperationOutcome> + 'a {
-    outcomes.iter().filter(move |outcome| {
-        outcome["setup"] == setup_id && outcome.collision_errors().next().is_some()
-    })
+    outcomes
+        .iter()
+        .filter(move |outcome| outcome["setup"] == setup_id && outcome.holds_collision())
 }
 
 /// An enabled operation in this setup has a path retained for collision review.

@@ -107,6 +107,11 @@ pub struct HoldTarget {
     pub fixture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<u64>,
+    /// The contacts a toolpath keeps, behind the one hold for its
+    /// collisions: each by its finding id, as in
+    /// [Plan::retained_contacts](crate::Plan::retained_contacts).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
 }
 
 impl From<&serde_json::Value> for HoldTarget {
@@ -115,6 +120,12 @@ impl From<&serde_json::Value> for HoldTarget {
             op: target["op"].as_str().map(str::to_owned),
             fixture: target["fixture"].as_str().map(str::to_owned),
             problem: target["problem"].as_u64(),
+            findings: target["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
         }
     }
 }

@@ -311,6 +311,11 @@ pub struct OperationOutcome {
     /// Replay findings are reported separately for emitted motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning_finding: Option<chipwise_finding::Finding>,
+    /// Each contact kept on the published path, at its part-frame witness
+    /// and on the published move it was found on. Every projection of a
+    /// contact is made from this record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retained_contacts: Vec<chipwise_finding::Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     adaptive_gaps: Vec<engine::AdaptiveGap>,
     /// Runtime metadata is excluded from the canonical plan bytes.
@@ -350,6 +355,24 @@ fn planning_finding(
     Some(finding)
 }
 
+/// Merge a batch of contacts in encounter order. A planning check and
+/// the stock replay may report the same station with different wording.
+fn retain_contacts(
+    kept: &mut Vec<chipwise_finding::Finding>,
+    contacts: impl Iterator<Item = chipwise_finding::Finding>,
+    setup: &str,
+    op: &str,
+) {
+    let mut seen: HashSet<_> = kept.iter().map(chipwise_finding::Finding::id).collect();
+    for mut contact in contacts {
+        contact.setup = Some(setup.to_owned());
+        contact.op = Some(op.to_owned());
+        if seen.insert(contact.id()) {
+            kept.push(contact);
+        }
+    }
+}
+
 /// Disabling an unplannable suggestion changes its inclusion in the job.
 /// Capture the planning result first, while a refusal and a user-disabled
 /// operation are still distinguishable.
@@ -376,13 +399,28 @@ impl OperationOutcome {
             .filter_map(Value::as_str)
     }
 
-    /// Collision findings on a planned operation. Each blocks posting.
+    /// Collisions the planner cut out of the path it kept, and the cuts it
+    /// left out with them, on a planned operation. Each blocks posting.
     pub fn collision_errors(&self) -> impl Iterator<Item = &Value> {
         self.value["errors"]
             .as_array()
             .into_iter()
             .filter(move |_| self.value["status"] == "planned")
             .flatten()
+    }
+
+    /// The contacts kept on the published path, in the order they were
+    /// found. Each blocks posting and has its own identity: its witness in
+    /// the part frame, its published move and the place on it, and what met
+    /// what.
+    pub fn retained_contacts(&self) -> &[chipwise_finding::Finding] {
+        &self.retained_contacts
+    }
+
+    /// Whether the published path is held for collision review: it keeps a
+    /// contact, or a collision was cut out of it.
+    pub fn holds_collision(&self) -> bool {
+        !self.retained_contacts.is_empty() || self.collision_errors().next().is_some()
     }
 
     /// Trimmed or lifted stretches of the published cutting path.
@@ -637,6 +675,9 @@ pub struct PlanBuilt<'a> {
     /// The operation's outcome so far: its status, and its reason,
     /// diagnostic and errors when it has them.
     pub outcome: &'a Value,
+    /// The contacts kept on `path`, as [OperationOutcome::retained_contacts]
+    /// will give them unless a later check adds to them.
+    pub contacts: &'a [chipwise_finding::Finding],
     pub pass: usize,
 }
 
@@ -1697,6 +1738,7 @@ fn plan_job(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let mut adaptive_gaps = Vec::new();
+            let mut contacts = Vec::new();
             let mut no_material = false;
             let mut lengthened_operation = None;
             let planned = match registry.planner_for(operation) {
@@ -1894,18 +1936,14 @@ fn plan_job(
                                 if let Some(diagnostic) = &result.preview_diagnostic {
                                     outcome["diagnostic"] = diagnostic.clone();
                                 }
-                                if !result.collisions.is_empty() {
-                                    let to_setup = plan::setup_transform(setup)?;
-                                    let contacts = result
-                                        .collisions
-                                        .iter()
-                                        .map(|hit| path_collision_json(hit, &to_setup));
-                                    if let Some(errors) = outcome["errors"].as_array_mut() {
-                                        errors.extend(contacts);
-                                    } else {
-                                        outcome["errors"] = Value::Array(contacts.collect());
-                                    }
-                                }
+                                // The contacts kept on the path, on the spans
+                                // it is published with.
+                                retain_contacts(
+                                    &mut contacts,
+                                    result.collisions.iter().map(|hit| hit.finding()),
+                                    &setup_id,
+                                    &id,
+                                );
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
@@ -2141,6 +2179,7 @@ fn plan_job(
                             setup,
                             path: Some(&path),
                             outcome: &outcome,
+                            contacts: &contacts,
                             pass,
                         });
                     }
@@ -2162,6 +2201,7 @@ fn plan_job(
                     setup,
                     path: None,
                     outcome: &outcome,
+                    contacts: &[],
                     pass,
                 });
             }
@@ -2209,6 +2249,7 @@ fn plan_job(
             operation_outcomes.push(OperationOutcome {
                 planning_finding: finding,
                 value: outcome,
+                retained_contacts: contacts,
                 adaptive_gaps,
                 planning,
             });
@@ -2257,6 +2298,7 @@ fn plan_job(
             operation_outcomes.push(OperationOutcome {
                 planning_finding: planning_finding(&outcome, None),
                 value: outcome,
+                retained_contacts: Vec::new(),
                 adaptive_gaps: Vec::new(),
                 planning: None,
             });
@@ -2287,35 +2329,22 @@ fn plan_job(
                 outcome.value["stockOmission"] = json!(
                     "Simulation shows this cut. Because it collides with stock, later toolpaths ignore its stock removal."
                 );
-                let setup = geometry["setups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|setup| setup["id"] == operation.setup)
-                    .ok_or("Stock replay operation has no setup")?;
-                let to_setup = plan::setup_transform(setup)?;
-                let errors = outcome
-                    .value
-                    .as_object_mut()
-                    .expect("operation outcome")
-                    .entry("errors")
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                    .expect("operation errors");
-                errors.extend(contacts.into_iter().map(|hit| {
-                    let mut error = path_collision_json(
-                        &chipwise_camcore::pipeline::PathCollision {
-                            span: hit.span,
-                            item: hit.item,
-                            fraction: hit.fraction,
-                            at: hit.tip,
-                            text: format!("{:?} collided with remaining stock.", hit.component),
-                        },
-                        &to_setup,
-                    );
-                    error["motionKind"] = json!(hit.kind);
-                    error
-                }));
+                // The replay ran the published path, so each contact names
+                // one of its moves.
+                let path = programs
+                    .iter()
+                    .filter(|program| program.setup == operation.setup)
+                    .flat_map(|program| program.toolpaths.iter())
+                    .find(|path| path.op.0 == id)
+                    .ok_or("Stock replay operation has no toolpath")?;
+                retain_contacts(
+                    &mut outcome.retained_contacts,
+                    contacts
+                        .iter()
+                        .map(|hit| engine::stock::contact_finding(path, hit)),
+                    &operation.setup,
+                    &id,
+                );
                 continue;
             }
             engine::stock::SweepFailure::Invalid(refusal) => engine::NextPlanError::Stock {
@@ -2333,6 +2362,7 @@ fn plan_job(
             fields.shift_remove("wall_leftovers");
         }
         outcome.adaptive_gaps.clear();
+        outcome.retained_contacts.clear();
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
@@ -2548,7 +2578,8 @@ fn plan_job(
         blockers.push(blocker);
     }
     for outcome in &operation_outcomes {
-        let count = outcome.collision_errors().count();
+        let contacts = outcome.retained_contacts();
+        let count = outcome.collision_errors().count() + contacts.len();
         if count == 0 {
             continue;
         }
@@ -2566,9 +2597,15 @@ fn plan_job(
             text.push_str(advice);
         }
         blocking_reasons.push(text.clone());
+        // One blocker for the operation, naming each contact it keeps. What
+        // was cut out or left out of the path is no contact on it.
+        let mut target = json!({"op":outcome["id"], "setup":outcome["setup"]});
+        if !contacts.is_empty() {
+            let findings: Vec<_> = contacts.iter().map(chipwise_finding::Finding::id).collect();
+            target["findings"] = json!(findings);
+        }
         blockers.push(json!({
-            "kind":"collision", "severity":"error", "text":text,
-            "target":{"op":outcome["id"], "setup":outcome["setup"]},
+            "kind":"collision", "severity":"error", "text":text, "target":target,
         }));
     }
     let export = ExportEligibility {
@@ -3905,22 +3942,20 @@ fn connect_indexes(
         if let Some(insertion) = insertion
             && let Some(outcome) = outcomes.iter_mut().find(|outcome| outcome["id"] == id)
         {
-            for error in outcome
-                .value
-                .get_mut("errors")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(span) = error["span"].as_u64() {
-                    let moved = usize::try_from(span)
-                        .ok()
-                        .and_then(|span| insertion.published_span(span))
-                        .ok_or_else(|| {
-                            format!("{id}: a finding names span {span}, which the toolpath does not have")
-                        })?;
-                    error["span"] = json!(moved);
-                }
+            for contact in &mut outcome.retained_contacts {
+                let Some(source) = &mut contact.source else {
+                    continue;
+                };
+                let span = source.span;
+                source.span = usize::try_from(span)
+                    .ok()
+                    .and_then(|span| insertion.published_span(span))
+                    .and_then(|span| u32::try_from(span).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "{id}: a finding names span {span}, which the toolpath does not have"
+                        )
+                    })?;
             }
         }
         // An operation can already start with its own reposition.
@@ -3936,20 +3971,6 @@ fn connect_indexes(
         }
     }
     Ok(())
-}
-
-fn path_collision_json(
-    hit: &chipwise_camcore::pipeline::PathCollision,
-    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
-) -> Value {
-    json!({
-        "code": "collision",
-        "text": hit.text,
-        "at": {"frame": "setup", "xyz": to_setup(hit.at.to_array()).map(plan::r)},
-        "span": hit.span,
-        "item": hit.item,
-        "moveFraction": hit.fraction,
-    })
 }
 
 /// Collisions the planner cut out of a path it kept, as the workbench's
@@ -4480,6 +4501,92 @@ mod suggest_setups_tests {
         assert_eq!(refused, unsupported);
         assert!(finish_planning(&mut outcome("disabled"), None, false).is_none());
         assert!(finish_planning(&mut outcome("skipped"), None, false).is_none());
+    }
+
+    /// An outcome keeps each contact once, under its setup and operation,
+    /// and nothing of it anywhere else. The same contact in another setup
+    /// is another finding at the same part-frame witness, and the record
+    /// survives the plan's own bytes.
+    #[test]
+    fn an_outcome_keeps_each_contact_once_at_its_own_station() {
+        use chipwise_camcore::pipeline::{PathCollision, PlanError, PlanErrorKind, Stage};
+        use chipwise_finding::{Body, Frame, ToolPart};
+        use chipwise_geom::Point3;
+        use chipwise_stockview::Component;
+        let at = Point3::new(1.5, -2.25, 3.125);
+        let holder = |span, item, fraction, text: &str| {
+            PathCollision::new(
+                span,
+                item,
+                fraction,
+                at,
+                text,
+                PathCollision::stock_contact(Component::Holder),
+            )
+        };
+        let keep = |setup: &str, hits: &[PathCollision]| {
+            let mut outcome: OperationOutcome = serde_json::from_value(json!({
+                "id":"cut", "setup":setup, "name":"Pocket", "status":"planned",
+            }))
+            .unwrap();
+            retain_contacts(
+                &mut outcome.retained_contacts,
+                hits.iter().map(|hit| hit.finding()),
+                setup,
+                "cut",
+            );
+            outcome
+        };
+        // Out and back through one point, the second worded two ways, and
+        // a refusal's own cause at the first station.
+        let refusal = PlanError::new(
+            &chipwise_toolpath::OpId("cut".into()),
+            Stage::Clearance,
+            Some(at),
+            PlanErrorKind::CollisionUnresolved,
+            "Cutting clearance could not be certified.",
+        );
+        let hits = [
+            holder(2, 0, 0.25, "Holder collides with remaining stock."),
+            holder(2, 1, 0.75, "Holder collides with remaining stock."),
+            holder(2, 1, 0.75, "The holder meets the stock."),
+            PathCollision::refused(2, 0, 0.25, at, &refusal),
+        ];
+        let top = keep("top", &hits);
+        let contacts = top.retained_contacts();
+        assert_eq!(contacts.len(), 3, "{contacts:?}");
+        assert!(top.holds_collision());
+        assert!(top.get("errors").is_none());
+        let ids: HashSet<_> = contacts.iter().map(chipwise_finding::Finding::id).collect();
+        assert_eq!(ids.len(), 3);
+        for contact in contacts {
+            assert_eq!(contact.setup.as_deref(), Some("top"));
+            assert_eq!(contact.op.as_deref(), Some("cut"));
+            let witness = contact.at.unwrap();
+            assert_eq!((witness.frame, witness.xyz), (Frame::Part, at.to_array()));
+            assert_eq!(contact.source.unwrap().span, 2);
+            assert!(contact.blocks_post());
+        }
+        assert_eq!(contacts[0].tool_part, Some(ToolPart::Holder));
+        assert_eq!(contacts[0].body, Some(Body::Stock));
+        assert_eq!(contacts[2].code.as_str(), "plan.clearance");
+        assert_eq!(contacts[2].class, chipwise_finding::Class::Inconclusive);
+
+        // The same contacts in another setup: the same part-frame witness
+        // and station, and an identity of their own.
+        let bottom = keep("bottom", &hits);
+        for (above, below) in contacts.iter().zip(bottom.retained_contacts()) {
+            assert_ne!(above.id(), below.id());
+            assert_eq!(above.at, below.at);
+            assert_eq!(above.source, below.source);
+            assert_eq!(above.move_fraction, below.move_fraction);
+        }
+
+        // The plan's bytes carry the typed record and read it back whole.
+        let bytes = serde_json::to_vec(&top).unwrap();
+        let read: OperationOutcome = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(read, top);
+        assert_eq!(read.retained_contacts(), contacts);
     }
 
     /// The flip coupon has a pocket on each side, so it calls for a top

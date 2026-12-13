@@ -343,6 +343,25 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
             )
             .unwrap()
     };
+    // The hole's refusal names the fixture its stroke meets. The kept
+    // contact carries the station on that plunge, independently of depth advice.
+    let fixture_contact = |result: &crate::OperationOutcome| {
+        let contact = &result.retained_contacts()[0];
+        assert_eq!(contact.code.as_str(), "plan.hole_fixture_collision");
+        assert_eq!(contact.class, chipwise_finding::Class::Collision);
+        assert!(
+            matches!(contact.body, Some(chipwise_finding::Body::Fixture(_))),
+            "{contact:?}"
+        );
+        assert!(contact.source.is_some() && contact.blocks_post());
+        assert_eq!(
+            contact.cycle_stroke.unwrap().phase,
+            chipwise_finding::CyclePhase::Plunge
+        );
+        assert!(contact.move_fraction.is_some());
+        assert_eq!(contact.at.unwrap().frame, chipwise_finding::Frame::Part);
+        assert!(contact.text().contains("fixture"), "{contact:?}");
+    };
     let close = plan(job.clone());
     let result = close
         .operation_outcomes
@@ -350,14 +369,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         .find(|row| row["id"] == id)
         .unwrap();
     assert_eq!(result["status"], "planned", "{result:?}");
-    assert!(result["errors"][0]["span"].is_number());
-    assert!(
-        result["errors"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("fixture"),
-        "{result:?}"
-    );
+    fixture_contact(result);
     let location = &result["diagnostic"]["at"];
     assert_eq!(location["frame"], "setup", "{result:?}");
     let tip_z = location["xyz"][2].as_f64().unwrap();
@@ -385,14 +397,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         .find(|row| row["id"] == id)
         .unwrap();
     assert_eq!(result["status"], "planned", "{result:?}");
-    assert!(result["errors"][0]["span"].is_number());
-    assert!(
-        result["errors"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("fixture"),
-        "{result:?}"
-    );
+    fixture_contact(result);
     assert_eq!(&result["diagnostic"]["at"], location);
     assert_eq!(result["diagnostic"]["code"], "breakthrough_fixture");
     assert!(result["diagnostic"]["raiseMm"].is_null(), "{result:?}");

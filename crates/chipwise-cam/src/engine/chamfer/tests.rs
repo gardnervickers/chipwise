@@ -776,13 +776,7 @@ fn chamfer_with(
                     return Err(refusal(op).into());
                 }
                 return Ok(PlannedOperation {
-                    collisions: vec![PathCollision {
-                        span: 0,
-                        item: 0,
-                        fraction: 0.4,
-                        at,
-                        text: "Holder cannot clear the part.".into(),
-                    }],
+                    collisions: vec![PathCollision::refused(0, 0, 0.4, at, &refusal(op))],
                     collision_refusal: Some(Box::new(refusal(op))),
                     ..PlannedOperation::with_path(path(op), 0.)
                 });

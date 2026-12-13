@@ -95,6 +95,10 @@ pub enum PlanErrorKind {
         fixture: String,
         /// Contact witness on the fixture in the part frame.
         contact_at: Point3,
+        /// The tip's station along the full plunge at the witnessed pose.
+        fraction: f64,
+        /// Programmed end of the plunge, used to advise on depth.
+        bottom: Point3,
         /// Axial withdrawal that would place the entire assembly above this fixture.
         lift_mm: Option<f64>,
     },
@@ -366,6 +370,13 @@ impl PlanError {
             frame: Frame::Part,
             xyz: point.to_array(),
         });
+        if let K::HoleFixtureCollision { fraction, .. } = self.kind {
+            finding.move_fraction = chipwise_finding::MoveFraction::new(fraction);
+            finding.cycle_stroke = Some(chipwise_finding::CycleStroke {
+                phase: chipwise_finding::CyclePhase::Plunge,
+                visit: None,
+            });
+        }
         if self.link_refusal == Some(LinkRefusal::CutStockClearance) {
             finding.body = Some(Body::Stock);
         }

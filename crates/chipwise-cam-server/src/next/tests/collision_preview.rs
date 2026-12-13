@@ -15,7 +15,7 @@ fn station(x: f64) -> Point3 {
     Point3::new(x, 12.7, 25.6)
 }
 
-struct Crossing(ToolId);
+struct Crossing(ToolId, f64);
 
 impl Pattern for Crossing {
     fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
@@ -42,7 +42,7 @@ impl Pattern for Crossing {
                     turn: None,
                     kind,
                     intent,
-                    feed: Feed::PerMinute(600.),
+                    feed: Feed::PerMinute(self.1),
                     source: PreparedSource {
                         level: 0,
                         pass: 0,
@@ -60,7 +60,7 @@ impl Pattern for Crossing {
     }
 }
 
-struct CrossingPlanner;
+struct CrossingPlanner(f64);
 
 impl NextPlanner for CrossingPlanner {
     fn plan(
@@ -69,7 +69,7 @@ impl NextPlanner for CrossingPlanner {
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         FacingPlanner.plan(input, &|op, links| {
-            let crossing = Crossing(ToolId("em6".into()));
+            let crossing = Crossing(ToolId("em6".into()), self.0);
             chain(
                 &OpInput {
                     tool: crossing.0.clone(),
@@ -87,7 +87,7 @@ impl NextPlanner for CrossingPlanner {
 #[tokio::test]
 async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_posting() {
     let mut registry = NextRegistry::default();
-    registry.register(FACING, CrossingPlanner);
+    registry.register(FACING, CrossingPlanner(600.));
     let server = App::open_with_registry(None, Some(registry)).unwrap();
     let app = crate::api::router_for(server.clone());
     let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
@@ -117,6 +117,20 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         0. < first && first < second && second < op["playbackTime"].as_f64().unwrap(),
         "{op}"
     );
+    // Each contact is a finding of its own, at its part-frame witness on
+    // its own move of this operation.
+    let ids: Vec<&Value> = errors.iter().map(|error| &error["finding"]).collect();
+    assert!(ids[0].is_string() && ids[0] != ids[1], "{op}");
+    for error in errors {
+        let evidence = &error["findingEvidence"];
+        assert_eq!(evidence["id"], error["finding"], "{error}");
+        assert_eq!(evidence["op"], id, "{error}");
+        assert_eq!(evidence["setup"], setup_id, "{error}");
+        assert_eq!(evidence["at"]["frame"], "part", "{error}");
+        assert_eq!(evidence["severity"], "error", "{error}");
+        assert_eq!(evidence["source"]["span"], error["span"], "{error}");
+        assert_eq!(evidence["moveFraction"], error["moveFraction"], "{error}");
+    }
 
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
@@ -192,13 +206,18 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         let dx = segments["to"][x].as_f64().unwrap() - segments["from"][x].as_f64().unwrap();
         assert_eq!(dx.signum(), direction, "wrong playback segment at {time}");
     }
-    assert!(
-        snapshot["readiness"]["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|b| b["kind"] == "collision" && b["target"]["op"] == id)
-    );
+    // One blocker for the toolpath, naming both of its contacts. A replay
+    // problem on the same toolpath is numbered; this one is the planner's.
+    let blockers: Vec<_> = snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| {
+            b["kind"] == "collision" && b["target"]["op"] == id && b["target"]["problem"].is_null()
+        })
+        .collect();
+    assert_eq!(blockers.len(), 1, "{}", snapshot["readiness"]);
+    assert_eq!(blockers[0]["target"]["findings"], json!(ids));
     wait_for_current_verification(&app, &job).await;
     let posted = call(
         &app,
@@ -210,6 +229,20 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
     .await;
     assert_eq!(posted["export"]["eligible"], false);
     assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
+    // The hold that keeps the program back is the same one blocker, with
+    // the same two contacts behind it.
+    let held: Vec<_> = posted["export"]["heldBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["kind"] == "collision"
+                && row["target"]["op"] == id
+                && row["target"]["problem"].is_null()
+        })
+        .collect();
+    assert_eq!(held.len(), 1, "{posted}");
+    assert_eq!(held[0]["target"]["findings"], json!(ids), "{posted}");
 }
 
 // A straight cut along X a little below the cube's top, from air beyond
@@ -334,12 +367,25 @@ async fn custom_chains_keep_a_colliding_cut_for_playback_and_block_posting() {
         let errors = op["errors"].as_array().unwrap_or_else(|| panic!("{op}"));
         assert!(!errors.is_empty(), "{op}");
         let playback = op["playbackTime"].as_f64().unwrap();
+        let mut found = std::collections::BTreeSet::new();
         for error in errors {
             assert_eq!(error["code"], "collision", "{error}");
             assert_eq!(error["text"].as_str().unwrap().lines().count(), 1);
             assert_eq!(error["at"]["frame"], "setup");
             let t = error["t"].as_f64().unwrap();
             assert!(0. < t && t < playback, "{error} {op}");
+            // Each is a typed finding of its own on this operation's path.
+            let evidence: chipwise_finding::FindingEvidence =
+                serde_json::from_value(error["findingEvidence"].clone())
+                    .unwrap_or_else(|e| panic!("Missing contact evidence ({e}): {error}"));
+            let finding = &evidence.finding;
+            assert_eq!(finding.id(), evidence.id);
+            assert_eq!(finding.op.as_deref(), Some(id.as_str()));
+            assert_eq!(finding.at.unwrap().frame, chipwise_finding::Frame::Part);
+            assert!(finding.source.is_some() && finding.move_fraction.is_some());
+            assert!(finding.code.as_str().starts_with("plan."), "{error}");
+            assert!(finding.blocks_post());
+            assert!(found.insert(evidence.id), "{error}");
         }
         // The whole cut is kept: it runs from air to air at its level.
         let path = planned
@@ -487,12 +533,25 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
         .expect("stock replay identified the rapid");
     assert_eq!(hit["at"]["frame"], "setup");
     assert!(hit["t"].as_f64().unwrap() > 0.);
+    // What the stock replay found is typed like any other contact the
+    // path keeps, and the toolpath's blocker names it.
+    let contact = &hit["findingEvidence"];
+    assert_eq!(contact["id"], hit["finding"], "{hit}");
+    assert_eq!(contact["code"], "plan.stock_contact", "{hit}");
+    assert_eq!(contact["class"], "collision", "{hit}");
+    assert_eq!(contact["body"]["kind"], "stock", "{hit}");
+    assert_eq!(contact["at"]["frame"], "part", "{hit}");
+    assert_eq!(contact["op"], *id, "{hit}");
     assert!(
         snapshot["readiness"]["blockers"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|b| b["kind"] == "collision" && b["target"]["op"] == *id)
+            .any(|b| b["kind"] == "collision"
+                && b["target"]["op"] == *id
+                && b["target"]["findings"]
+                    .as_array()
+                    .is_some_and(|findings| findings.contains(&hit["finding"])))
     );
     wait_for_current_verification(&app, &job).await;
     // The playback now carries what the check found, on its own clock.
@@ -618,4 +677,66 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
         sheet["findings"].as_array().unwrap().contains(evidence),
         "{sheet}"
     );
+}
+
+/// Recompute the witness from published motion, independently of playback's
+/// nearest-point search. Each travel leg traverses the other in reverse.
+#[tokio::test]
+async fn a_feed_edit_retimes_both_contacts_without_changing_their_identity() {
+    async fn inspect(feed: f64) -> Vec<(String, f64)> {
+        let mut registry = NextRegistry::default();
+        registry.register(FACING, CrossingPlanner(feed));
+        let server = App::open_with_registry(None, Some(registry)).unwrap();
+        let app = crate::api::router_for(server.clone());
+        let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
+        let setup = &snapshot["setups"][0];
+        let row = setup["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["kind"] == FACING)
+            .unwrap();
+        let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+        let planned = session.lock().unwrap().require_plan().unwrap();
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|s| &s.toolpaths)
+            .find(|path| row["id"] == path.op.0)
+            .unwrap();
+        let errors = row["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2);
+        let mut contacts = Vec::new();
+        for (error, direction) in errors.iter().zip([1., -1.]) {
+            let evidence: chipwise_finding::FindingEvidence =
+                serde_json::from_value(error["findingEvidence"].clone())
+                    .unwrap_or_else(|e| panic!("Missing contact evidence ({e}): {error}"));
+            let finding = &evidence.finding;
+            assert_eq!(finding.id(), evidence.id);
+            assert!(finding.blocks_post());
+            assert_eq!(finding.setup.as_deref(), setup["id"].as_str());
+            assert_eq!(finding.op.as_deref(), Some(path.op.0.as_str()));
+            let source = finding.source.unwrap();
+            let Span::ConstantAxis { moves, .. } = &path.spans[source.span as usize] else {
+                panic!("contact refers to a non-motion span");
+            };
+            let curve = &moves[source.index as usize].curve;
+            let start = curve.start();
+            let delta = curve.end() - start;
+            assert_eq!(delta.x.signum(), direction);
+            let point = start + delta * finding.move_fraction.unwrap().get();
+            let at = finding.at.unwrap();
+            assert_eq!(at.frame, chipwise_finding::Frame::Part);
+            assert!(point.distance(Point3::from_array(at.xyz)) < 1e-9);
+            contacts.push((evidence.id, error["t"].as_f64().unwrap()));
+        }
+        assert_ne!(contacts[0].0, contacts[1].0);
+        contacts
+    }
+    let slow = inspect(150.).await;
+    let fast = inspect(600.).await;
+    for ((slow_id, later), (fast_id, earlier)) in slow.into_iter().zip(fast) {
+        assert_eq!(slow_id, fast_id);
+        assert!(later > earlier, "{later} <= {earlier}");
+    }
 }

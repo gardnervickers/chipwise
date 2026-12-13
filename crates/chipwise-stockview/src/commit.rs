@@ -98,6 +98,9 @@ pub struct StockContact {
     pub kind: MoveKind,
     pub span: usize,
     pub item: usize,
+    /// Zero-based visit to this point in this phase (`kind`) of the hole.
+    /// A replay that collapses repeated pecks must leave it unknown.
+    pub cycle_visit: Option<u32>,
     /// Fraction of the source item's replay duration at first contact.
     pub fraction: f64,
     /// Programmed tip at the contact time, in the part frame.
@@ -525,6 +528,7 @@ impl DexelStock {
                 kind: motion.kind,
                 span: motion.span,
                 item: motion.item,
+                cycle_visit: None,
                 fraction: ((hit.t - start) / duration).clamp(0.0, 1.0),
                 tip: Point3::from_array(pose.from.tip).lerp(Point3::from_array(pose.to.tip), along),
                 component: hit.component,
@@ -1154,6 +1158,7 @@ impl Lowered {
                     kind: motion.kind,
                     span: motion.span,
                     item: motion.item,
+                    cycle_visit: None,
                     fraction: ((hit.t - start) / duration).clamp(0.0, 1.0),
                     tip: motion.from.tip.lerp(motion.to.tip, along),
                     component: hit.component,

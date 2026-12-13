@@ -13,6 +13,7 @@ use crate::link::StandardLinker;
 use super::{
     FixedAxisCurve, Linked, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
     Stage,
+    prepared::{part_gouge, part_gouge_unverified},
     resolve::{confirmed_body_collision, linear_move, pose, resolve_passes, sweep_options},
     validation_options,
 };
@@ -62,14 +63,33 @@ pub fn preview_linked_cuts(
         let mut audit = |item: usize, curve: &dyn PoseCurve| -> Result<(), PlanError> {
             env.cancellation.check(&job.op, Stage::Clearance)?;
             let location = |fraction| curve.pose(fraction).tip;
-            let mut record = |fraction, text| {
-                collisions.push(PathCollision {
+            let mut record = |fraction, text: String, mut cause: chipwise_finding::Finding| {
+                if matches!(motion, Span::Cycle { .. }) {
+                    cause.cycle_stroke = Some(chipwise_finding::CycleStroke {
+                        phase: chipwise_finding::CyclePhase::Plunge,
+                        visit: None,
+                    });
+                }
+                collisions.push(PathCollision::new(
                     span,
                     item,
                     fraction,
-                    at: location(fraction),
+                    location(fraction),
                     text,
-                })
+                    cause,
+                ))
+            };
+            // The cause the refusal of this contact would carry.
+            let refused = |fraction, text: &str, contact: Option<Contact>| {
+                let mut error = PlanError::new(
+                    &job.op,
+                    Stage::Clearance,
+                    Some(location(fraction)),
+                    PlanErrorKind::CollisionUnresolved,
+                    text,
+                );
+                error.assembly_contact = contact.map(Box::new);
+                error.finding()
             };
             let options = sweep_options(env);
             let query_error =
@@ -83,13 +103,13 @@ pub fn preview_linked_cuts(
                         || "Tool assembly has insufficient clearance.".into(),
                         assembly_collision_text,
                     );
-                    record(s, text);
+                    let cause = refused(s, &text, report.worst);
+                    record(s, text, cause);
                 }
                 SweepStatus::Unknown { s_range: [a, b] } => {
-                    record(
-                        a.midpoint(b),
-                        "Cutting clearance could not be certified.".into(),
-                    );
+                    let text = "Cutting clearance could not be certified.";
+                    let s = a.midpoint(b);
+                    record(s, text.into(), refused(s, text, None));
                 }
             }
             let gouge = swept_gouge(
@@ -104,11 +124,16 @@ pub fn preview_linked_cuts(
             .map_err(query_error)?;
             match gouge.status {
                 SweepStatus::Clear => (),
-                SweepStatus::Violation { s, .. } => record(s, "Cutter gouges the part.".into()),
+                SweepStatus::Violation { s, report } => record(
+                    s,
+                    "Cutter gouges the part.".into(),
+                    part_gouge(report.depth.max(0.0)),
+                ),
                 SweepStatus::Unknown { s_range: [a, b] } => {
                     record(
                         a.midpoint(b),
                         "Cutter contact could not be certified.".into(),
+                        part_gouge_unverified(),
                     );
                 }
             }
@@ -135,7 +160,9 @@ pub fn preview_linked_cuts(
                     {
                         return Err(PlanError::machine(&job.op, Stage::Clearance, hit));
                     }
-                    record(fraction, format!("{hit}."));
+                    let text = format!("{hit}.");
+                    let cause = PlanError::machine(&job.op, Stage::Clearance, hit).finding();
+                    record(fraction, text, cause);
                 }
             }
             Ok(())

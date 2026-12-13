@@ -429,7 +429,7 @@ is a separate property and comes from `GET /api/next/kinds`.
 
 ## Canonical replay and posting
 
-The workbench lowers canonical toolpaths through the `xyz` kinematics
+The workbench lowers canonical toolpaths through the job's machine
 profile, posts each setup with the job's post and default options, and
 replays the decoded NC in the simulator (`/sim` manifest `source: "posted"`).
 A setup that cannot be lowered or posted replays its lowered motion
@@ -457,6 +457,19 @@ that move from 0 to 1. Two visits to the same point can therefore have
 different IDs. A fingerprinted region uses its fingerprint in place of
 the sample, move and participants. Wording, program line, playback time
 and measured severity do not identify a finding.
+
+For a current toolpath, each retained contact in its errors has a
+`finding` ID and `findingEvidence`. Use the evidence for the original
+part-frame witness. The row's `at` is rounded for display in the setup
+frame, and `t`, when available, is a playback time in seconds. A feed
+change can move the playback time without changing the contact ID.
+For a hole, `cycleStroke.phase` distinguishes plunge, retract, rapid and
+link motion, and optional `visit` counts visits to that point in the same
+phase from zero. If the replay collapses pecks and the witness could
+belong to several visits, the row omits `t`.
+One collision hold covers the affected operation. Its `target.findings`
+lists the IDs of the contacts retained on that path. A removed segment
+has no station on the published path.
 
 Each decision's `reasons` lists distinct messages for display.
 `export.blockedReasons` keeps one line per hold in decision order and adds

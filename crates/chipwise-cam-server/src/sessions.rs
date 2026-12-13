@@ -2625,7 +2625,14 @@ impl Session {
         if state.rev != rev || !state.working {
             return;
         }
-        let result = presentation::built_result(&state.draft, built.kind, built.outcome);
+        let result = presentation::built_result(
+            &state.draft,
+            built.kind,
+            built.outcome,
+            built.contacts,
+            built.path.map(|path| &**path),
+            frame,
+        );
         if state.built.rev != rev {
             state.built = BuiltPaths {
                 rev,

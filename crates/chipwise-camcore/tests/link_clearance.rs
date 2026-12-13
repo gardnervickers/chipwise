@@ -139,6 +139,115 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
     assert_eq!(blocked.location, Some(holes[0].1.top));
 }
 
+/// The second of two grouped holes meets a clamp. At the bottom the
+/// assembly ends at Z14, so only the interior of the plunge can reach the
+/// higher clamp. The lower one catches the tip at bottom before a dwell.
+#[test]
+fn hole_preview_keeps_the_witness_on_the_blocked_plunge() {
+    use chipwise_finding::{Body, CyclePhase, Frame};
+    let part = box_mesh(Point3::new(-8., -4., -5.), Point3::new(8., 4., -3.));
+    let stock = stock_under_work();
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let pattern = Poses(Vec::new());
+    let job = operation(&chart, &pattern);
+    let linker = StandardLinker::new(LinkOptions::default(), Some(&stock));
+    for (kind, tip_z, fraction) in [(CycleKind::Drill, 17., 0.5), (CycleKind::Dwell, 2., 1.)] {
+        let fixture = box_mesh(
+            Point3::new(4.5, -0.5, tip_z + 0.5),
+            Point3::new(5.5, 0.5, tip_z + 1.5),
+        );
+        let mut scene = ClearanceScene::new();
+        scene.add_part("part", &part, 0., 0.).unwrap();
+        scene
+            .add_mesh("clamp", ObstacleKind::Fixture, &fixture, 0.)
+            .unwrap();
+        let env = PlanEnv {
+            part: &part,
+            part_bvh: &Bvh::new(&part),
+            scene: &scene,
+            pose_obstacles: None,
+            assembly: &tool(),
+            admissible: &Admissible::All,
+            tolerance: ToleranceBudget::finishing(),
+            stock: Some(&stock),
+            cancellation: Default::default(),
+            progress: None,
+        };
+        let cycle = HoleCycle {
+            kind,
+            feed: Feed::PerMinute(100.),
+            dwell_s: (kind == CycleKind::Dwell).then_some(0.5),
+            peck: None,
+            reentry: None,
+            lift: None,
+            shift: None,
+            shift_angle: None,
+            pitch: None,
+        };
+        let holes = [-5., 5.].map(|x| {
+            (
+                cycle,
+                HoleTarget {
+                    top: Point3::new(x, 0., 32.),
+                    depth: 30.,
+                    retract: 4.,
+                },
+            )
+        });
+        let mut blocked = Vec::new();
+        let path = linker
+            .preview_cycles(Unit3::Z, &holes, None, &job, &env, &mut blocked)
+            .unwrap();
+        let [(span, item, error)] = blocked.as_slice() else {
+            panic!("{blocked:?}")
+        };
+        assert!(matches!(&path[*span], Span::Cycle { holes, .. } if holes.len() == 2));
+        assert_eq!(*item, 1);
+        let f = error.finding();
+        assert_eq!(f.at.unwrap().frame, Frame::Part);
+        assert_eq!(f.at.unwrap().xyz, [5., 0., tip_z]);
+        assert_eq!(f.move_fraction.unwrap().get(), fraction);
+        assert_eq!(f.cycle_stroke.unwrap().phase, CyclePhase::Plunge);
+        assert_eq!(f.body, Some(Body::Fixture("clamp".into())));
+        assert!(f.blocks_post());
+        let strict = linker
+            .link_cycles(Unit3::Z, &holes, None, &job, &env)
+            .unwrap_err();
+        assert_eq!(strict.finding(), f);
+        assert!(
+            matches!(error.kind, PlanErrorKind::HoleFixtureCollision { bottom, .. } if bottom.z == 2.)
+        );
+
+        // The same interior obstruction on a rapid approach still refuses
+        // the whole path. Its witness does not belong to the hole stroke.
+        if kind == CycleKind::Drill {
+            let approach = HoleTarget {
+                top: Point3::new(5., 0., 2.),
+                depth: 1.,
+                retract: 30.,
+            };
+            let mut contacts = Vec::new();
+            let rapid = linker
+                .preview_cycles(
+                    Unit3::Z,
+                    &[(cycle, approach)],
+                    None,
+                    &job,
+                    &env,
+                    &mut contacts,
+                )
+                .unwrap_err()
+                .finding();
+            assert!(contacts.is_empty());
+            assert_eq!(rapid.at, f.at);
+            assert_eq!(rapid.body, f.body);
+            assert!(rapid.cycle_stroke.is_none());
+            assert!(rapid.blocks_post());
+        }
+    }
+}
+
 #[test]
 fn linked_table_table_covers_start_orientation_change_and_end() {
     let machine = profiles::named("xyzac-table-table").unwrap();

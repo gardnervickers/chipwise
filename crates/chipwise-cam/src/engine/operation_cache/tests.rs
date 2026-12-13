@@ -995,15 +995,16 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
         }),
         ("a collision past the last span", |planned| {
             let span = planned.path.as_ref().unwrap().spans.len();
-            planned
-                .collisions
-                .push(chipwise_camcore::pipeline::PathCollision {
-                    span,
-                    item: 0,
-                    fraction: 0.0,
-                    at: Point3::ZERO,
-                    text: "stored".into(),
-                });
+            use chipwise_camcore::pipeline::PathCollision;
+            let cause = PathCollision::stock_contact(chipwise_stockview::Component::Holder);
+            planned.collisions.push(PathCollision::new(
+                span,
+                0,
+                0.0,
+                Point3::ZERO,
+                "stored",
+                cause,
+            ));
         }),
     ];
     for (case, edit) in cases {
@@ -2016,14 +2017,42 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
         if fault == "test_collision" {
             test.assert_paths(&plan, &[first, second, third]);
             assert_eq!(outcome["status"], "planned");
-            let error = &outcome["errors"][0];
-            assert_eq!(error["at"]["frame"], "setup");
-            assert_eq!(error["motionKind"], "rapid");
+            // The contact is kept typed, and nowhere else.
+            assert!(outcome.get("errors").is_none(), "{outcome:?}");
+            assert!(outcome.holds_collision());
+            let contact = &outcome.retained_contacts()[0];
+            assert_eq!(contact.code.as_str(), "plan.stock_contact");
+            assert_eq!(contact.class, chipwise_finding::Class::Collision);
+            assert_eq!(contact.tool_part, Some(chipwise_finding::ToolPart::Cutter));
+            assert_eq!(contact.body, Some(chipwise_finding::Body::Stock));
+            assert_eq!(contact.op.as_deref(), Some(second));
+            assert_eq!(contact.setup.as_deref(), outcome["setup"].as_str());
+            assert!(contact.blocks_post());
             // After the spindle start and coolant events.
-            assert_eq!(error["span"], 2);
-            assert_eq!(error["item"], 0);
-            assert!((0.0..1.0).contains(&error["moveFraction"].as_f64().unwrap()));
-            assert_eq!(error["text"], "Cutter collided with remaining stock.");
+            let source = contact.source.unwrap();
+            assert_eq!((source.span, source.index), (2, 0));
+            let path = plan
+                .programs
+                .iter()
+                .flat_map(|program| program.toolpaths.iter())
+                .find(|path| path.op.0 == second)
+                .unwrap();
+            let Span::ConstantAxis { moves, .. } = &path.spans[2] else {
+                panic!("the contact is on a fixed-axis span");
+            };
+            assert_eq!(moves[0].kind, chipwise_toolpath::MoveKind::Rapid);
+            // The station is where the witness stands on that rapid.
+            let fraction = contact.move_fraction.unwrap().get();
+            assert!((0.0..1.0).contains(&fraction));
+            let at = contact.at.unwrap();
+            assert_eq!(at.frame, chipwise_finding::Frame::Part);
+            let curve = moves[0].curve;
+            let station = curve.point_at(curve.length() * fraction);
+            assert!(station.distance(Point3::from_array(at.xyz)) < 1e-9);
+            assert_eq!(
+                contact.detail.as_deref(),
+                Some("Cutter collided with remaining stock.")
+            );
             assert!(
                 outcome["stockOmission"]
                     .as_str()
@@ -2031,6 +2060,11 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                     .contains("Simulation")
             );
             assert!(!plan.export.eligible);
+            let kept: Vec<_> = outcome
+                .retained_contacts()
+                .iter()
+                .map(chipwise_finding::Finding::id)
+                .collect();
             assert!(
                 plan.readiness["blockers"]
                     .as_array()
@@ -2041,8 +2075,21 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                         && b["text"]
                             .as_str()
                             .unwrap()
-                            .contains("ignore its stock removal"))
+                            .contains("ignore its stock removal")
+                        // The one blocker names each contact it stands for.
+                        && b["target"]["findings"] == json!(kept)
+                )
             );
+            // Planned again, the path and its commit are reused, and the
+            // contact is the same one.
+            let again = test.plan_final(&mut cache, &edited);
+            test.assert_calls(&[]);
+            let reused = again
+                .operation_outcomes
+                .iter()
+                .find(|outcome| outcome["id"] == second)
+                .unwrap();
+            assert_eq!(reused.retained_contacts(), outcome.retained_contacts());
         } else {
             test.assert_paths(&plan, &[first, third]);
             assert!(outcome.get("stockOmission").is_none());
@@ -2200,9 +2247,10 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
         1
     );
     assert!(
-        final_plan.operation_outcomes.iter().any(|outcome| {
-            outcome["id"] == third && outcome.collision_errors().next().is_some()
-        })
+        final_plan
+            .operation_outcomes
+            .iter()
+            .any(|outcome| { outcome["id"] == third && !outcome.retained_contacts().is_empty() })
     );
 }
 

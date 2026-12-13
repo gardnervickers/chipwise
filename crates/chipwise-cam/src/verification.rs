@@ -2,6 +2,19 @@
 pub use crate::problems::{stock_region_message, stock_review};
 use serde_json::Value;
 
+/// A cycle's canonical motion intent, shared by stock reports and playback.
+pub fn cycle_phase(kind: chipwise_toolpath::MoveKind) -> Option<chipwise_finding::CyclePhase> {
+    use chipwise_finding::CyclePhase;
+    use chipwise_toolpath::MoveKind;
+    Some(match kind {
+        MoveKind::Rapid => CyclePhase::Rapid,
+        MoveKind::Link => CyclePhase::Link,
+        MoveKind::Plunge => CyclePhase::Plunge,
+        MoveKind::Retract => CyclePhase::Retract,
+        _ => return None,
+    })
+}
+
 /// Describe residual stock associated with an interrupted cutting path.
 pub fn fixture_leftover_message(fixture: &str) -> String {
     format!("Material left around fixture '{fixture}' where cutting was trimmed.")

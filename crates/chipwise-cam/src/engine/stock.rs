@@ -640,6 +640,99 @@ fn within_allowance(
     )
 }
 
+/// The replayed tip is this near a move it stands on, in millimetres.
+const ON_MOVE_MM: f64 = 1e-6;
+
+/// A replay contact as a finding on `path`, the published path replayed: its
+/// witness in the part frame, the move the replay was running, where on
+/// that move the tool stood, and which part of the tool met the stock.
+pub(crate) fn contact_finding(path: &Toolpath, contact: &StockContact) -> Finding {
+    use chipwise_finding::{At, Frame, MoveFraction};
+    let span = path.spans.get(contact.span);
+    let station = span.and_then(|span| station(span, contact));
+    let cycle_stroke = match span {
+        Some(Span::Cycle { holes, .. }) if contact.item < holes.len() => {
+            crate::verification::cycle_phase(contact.kind).map(|phase| {
+                chipwise_finding::CycleStroke {
+                    phase,
+                    visit: contact.cycle_visit,
+                }
+            })
+        }
+        _ => None,
+    };
+    let source = u32::try_from(contact.span)
+        .ok()
+        .zip(u32::try_from(contact.item).ok())
+        .map(|(span, index)| chipwise_finding::Span { span, index });
+    Finding {
+        at: Some(At {
+            frame: Frame::Part,
+            xyz: station.map_or(contact.tip, |(_, at)| at).to_array(),
+        }),
+        source,
+        cycle_stroke,
+        move_fraction: station.and_then(|(fraction, _)| MoveFraction::new(fraction)),
+        detail: Some(format!(
+            "{:?} collided with remaining stock.",
+            contact.component
+        )),
+        ..chipwise_camcore::pipeline::PathCollision::stock_contact(contact.component)
+    }
+}
+
+/// Where on its own move the replay had the tool at a contact: the fraction
+/// of the move's curve and the point of the move there. The replay runs a
+/// move as chords and a hole as several strokes, so the fraction of its
+/// time is not a place on the move. The replayed tip is, where it stands on
+/// the move; the time only tells the turns of a helix apart. `None` for a
+/// tip off the move, as on a hole's approach above its stroke, and for a
+/// spline, whose parameter the replay does not keep.
+fn station(span: &Span, contact: &StockContact) -> Option<(f64, Point3)> {
+    let tip = contact.tip;
+    let on_line = |from: Point3, to: Point3| {
+        let along = to - from;
+        let fraction = ((tip - from).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+        let at = from.lerp(to, fraction);
+        (fraction.is_finite() && at.distance(tip) <= ON_MOVE_MM).then_some((fraction, at))
+    };
+    match span {
+        Span::ConstantAxis { moves, .. } => match moves.get(contact.item)?.curve {
+            Curve3::Line { from, to } => on_line(from, to),
+            curve => {
+                let fraction = chipwise_camcore::pipeline::PathCollision::replay_fraction(
+                    &curve,
+                    tip,
+                    contact.fraction,
+                );
+                fraction
+                    .is_finite()
+                    .then(|| (fraction, curve.point_at(curve.length() * fraction)))
+            }
+        },
+        Span::Simultaneous { samples, .. } => {
+            let from = samples.get(contact.item.checked_sub(1)?)?;
+            on_line(from.tip, samples.get(contact.item)?.tip)
+        }
+        Span::Cycle { axis, holes, cycle } => {
+            use chipwise_toolpath::{CycleKind, MoveKind};
+            let hole = holes.get(contact.item)?;
+            let bottom = hole.top - axis.get() * hole.depth;
+            // The stock model may collapse pecks and feed/rapid withdrawals.
+            // Only identify a fraction where one canonical stroke is known.
+            match (contact.kind, cycle.kind) {
+                (MoveKind::Plunge, _) if cycle.peck.is_none() => on_line(hole.top, bottom),
+                (MoveKind::Retract, CycleKind::Drill | CycleKind::Dwell) => {
+                    on_line(bottom, hole.top + axis.get() * hole.retract)
+                }
+                _ => None,
+            }
+        }
+        Span::Reposition { from, to, .. } => on_line(from.tip, to.tip),
+        Span::Spline { .. } | Span::Event(_) => None,
+    }
+}
+
 /// The pitch the job tolerance asks for. The farthest transverse projection
 /// onto a native ray is pitch / sqrt(2): keep that sampling distance within
 /// tolerance, and use at least 128 cells along the longest side when the
@@ -1124,6 +1217,202 @@ mod entry_tests {
         // Most of the block is still there, and the faced layer is not.
         assert!(inside > 300_000, "{inside}");
         assert!(!cut.occupied(Point3::new(20.0, 15.0, 19.0)).unwrap().inside);
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    use chipwise_finding::{Body, Frame, ToolPart};
+    use chipwise_geom::Unit3;
+    use chipwise_toolpath::{CycleKind, HoleCycle, HoleTarget, Move, MoveKind, OpId, ToolId};
+
+    fn path(spans: Vec<Span>) -> Toolpath {
+        Toolpath {
+            op: OpId("cut".into()),
+            tool: ToolId("mill".into()),
+            spans,
+            tolerance: Default::default(),
+        }
+    }
+
+    fn fixed(curves: impl IntoIterator<Item = Curve3>) -> Span {
+        let moves = curves.into_iter().map(|curve| Move {
+            curve,
+            kind: MoveKind::Link,
+            feed: Feed::PerMinute(100.0),
+            tag: Default::default(),
+        });
+        Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: moves.collect(),
+        }
+    }
+
+    /// The holder meeting stock on move `item` of `span`, `time` of the way
+    /// through the replay of that move, with the replayed tip at `tip`.
+    fn contact(span: usize, item: usize, time: f64, tip: Point3) -> StockContact {
+        StockContact {
+            cycle_visit: None,
+            kind: MoveKind::Link,
+            span,
+            item,
+            fraction: time,
+            tip,
+            component: Component::Holder,
+        }
+    }
+
+    fn station(finding: &Finding) -> Option<f64> {
+        finding.move_fraction.map(|fraction| fraction.get())
+    }
+
+    fn witness(finding: &Finding) -> Point3 {
+        let at = finding.at.unwrap();
+        assert_eq!(at.frame, Frame::Part);
+        Point3::from_array(at.xyz)
+    }
+
+    /// A line out and the same line back pass every point twice. A contact
+    /// at one point on each is two contacts, each at its own station, and
+    /// the same contact however it is worded.
+    #[test]
+    fn contacts_at_one_point_on_two_moves_keep_their_own_stations() {
+        let (near, far) = (Point3::new(0.0, 0.0, 5.0), Point3::new(10.0, 0.0, 5.0));
+        let out_and_back = path(vec![fixed([
+            Curve3::Line {
+                from: near,
+                to: far,
+            },
+            Curve3::Line {
+                from: far,
+                to: near,
+            },
+        ])]);
+        let tip = Point3::new(4.0, 0.0, 5.0);
+        let out = contact_finding(&out_and_back, &contact(0, 0, 0.4, tip));
+        let back = contact_finding(&out_and_back, &contact(0, 1, 0.6, tip));
+        for (finding, item, fraction) in [(&out, 0, 0.4), (&back, 1, 0.6)] {
+            assert_eq!(finding.code.as_str(), "plan.stock_contact");
+            assert_eq!(finding.class, Class::Collision);
+            assert_eq!(finding.tool_part, Some(ToolPart::Holder));
+            assert_eq!(finding.body, Some(Body::Stock));
+            assert_eq!(finding.source.map(|s| (s.span, s.index)), Some((0, item)));
+            assert!((station(finding).unwrap() - fraction).abs() < 1e-12);
+            assert!(witness(finding).distance(tip) < 1e-12);
+            assert!(finding.blocks_post());
+        }
+        assert_ne!(out.id(), back.id());
+        let reworded = Finding {
+            detail: Some("The holder met the stock.".into()),
+            ..out.clone()
+        };
+        assert_eq!(reworded.id(), out.id());
+        // A move the path does not have gives no station, only the witness.
+        let lost = contact_finding(&out_and_back, &contact(3, 0, 0.4, tip));
+        assert_eq!(station(&lost), None);
+        assert_eq!(witness(&lost), tip);
+    }
+
+    /// The replay reports how far through its own run of a move it was. On
+    /// a hole that run has an approach, a plunge and a retract, and on an
+    /// arc it follows chords, so the station is read from where the tip
+    /// stood, and is left out where the tip was not on the move.
+    #[test]
+    fn a_station_is_where_the_tip_stood_and_never_the_time_of_the_replay() {
+        // A quarter turn of radius 10 replayed as one chord: half way along
+        // the chord is half way round the arc, whatever the clock said.
+        let arc = Curve3::Arc {
+            from: Point3::new(10.0, 0.0, 0.0),
+            to: Point3::new(0.0, 10.0, 0.0),
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+        };
+        let turned = path(vec![fixed([arc])]);
+        let on_chord = Point3::new(5.0, 5.0, 0.0);
+        for time in [0.3, 0.5, 0.7] {
+            let finding = contact_finding(&turned, &contact(0, 0, time, on_chord));
+            assert!((station(&finding).unwrap() - 0.5).abs() < 1e-9, "{time}");
+            // The witness is the arc's own point there, not the chord's.
+            let at = witness(&finding);
+            assert!((at.length() - 10.0).abs() < 1e-9, "{at}");
+            assert!((at.x - at.y).abs() < 1e-9, "{at}");
+        }
+
+        // A hole 10 mm deep from Z0, returning to Z5. Most of the way
+        // through its replay the tool is half way down the stroke.
+        let hole = HoleTarget {
+            top: Point3::ZERO,
+            depth: 10.0,
+            retract: 5.0,
+        };
+        let cycle = HoleCycle {
+            kind: CycleKind::Drill,
+            feed: Feed::PerMinute(100.0),
+            dwell_s: None,
+            peck: None,
+            reentry: None,
+            lift: None,
+            shift: None,
+            shift_angle: None,
+            pitch: None,
+        };
+        let drilled = path(vec![Span::Cycle {
+            axis: Unit3::Z,
+            cycle,
+            holes: vec![hole],
+        }]);
+        let half_way = Point3::new(0.0, 0.0, -5.0);
+        let mut hit = contact(0, 0, 0.9, half_way);
+        hit.kind = MoveKind::Plunge;
+        let plunge = contact_finding(&drilled, &hit);
+        hit.kind = MoveKind::Retract;
+        let retract = contact_finding(&drilled, &hit);
+        assert_ne!(
+            plunge.id(),
+            retract.id(),
+            "opposite visits to the same point"
+        );
+        assert!((station(&plunge).unwrap() - 0.5).abs() < 1e-12);
+        assert_eq!(witness(&plunge), half_way);
+        assert!((station(&retract).unwrap() - 1.0 / 3.0).abs() < 1e-12);
+        hit.fraction = 0.1;
+        assert_eq!(retract.id(), contact_finding(&drilled, &hit).id());
+
+        // The native stock sweep collapses pecks. Its one long plunge
+        // cannot identify which shorter stroke crossed this point.
+        let pecked = |feed| {
+            path(vec![Span::Cycle {
+                axis: Unit3::Z,
+                cycle: HoleCycle {
+                    kind: CycleKind::Peck,
+                    peck: Some(6.0),
+                    reentry: Some(2.0),
+                    feed: Feed::PerMinute(feed),
+                    ..cycle
+                },
+                holes: vec![hole],
+            }])
+        };
+        let peck = contact_finding(&pecked(100.), &hit);
+        assert_eq!(station(&peck), None);
+        assert_eq!(peck.cycle_stroke.unwrap().visit, None);
+        hit.cycle_visit = Some(0);
+        let first = contact_finding(&pecked(100.), &hit);
+        hit.cycle_visit = Some(1);
+        let second = contact_finding(&pecked(100.), &hit);
+        assert_ne!(first.id(), second.id());
+        assert_eq!(second.id(), contact_finding(&pecked(400.), &hit).id());
+        let wire = serde_json::to_string(&second).unwrap();
+        assert_eq!(serde_json::from_str::<Finding>(&wire).unwrap(), second);
+        // On the approach the tool is above the stroke: the hole is named
+        // and the witness kept, with no place on the stroke made up.
+        let above = Point3::new(0.0, 0.0, 2.0);
+        let approach = contact_finding(&drilled, &contact(0, 0, 0.1, above));
+        assert_eq!(station(&approach), None);
+        assert_eq!(witness(&approach), above);
+        assert_eq!(approach.source.map(|s| (s.span, s.index)), Some((0, 0)));
+        assert_ne!(approach.id(), plunge.id());
     }
 }
 

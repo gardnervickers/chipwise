@@ -1,35 +1,30 @@
-//! Planner findings use canonical source indices. Locate them on the same
-//! lowered-motion clock that plays a setup containing a retained collision.
+//! A kept contact names a move of its published toolpath. Locate it on the
+//! same lowered-motion clock that plays a setup containing a retained
+//! collision.
 
 use std::collections::BTreeMap;
 
+use chipwise_finding::{CyclePhase, Finding, Frame};
 use chipwise_geom::Point3;
 use chipwise_kinematics::{Joints, Lowered, LoweredItem, TcpMove};
-use chipwise_toolpath::{MoveKind, Span, Toolpath};
+use chipwise_toolpath::{Span, Toolpath};
 use serde_json::Value;
 
 use super::{MotionSummary, OperationMotionSummary};
-use crate::geometry::Frame;
 
 type Source = (u32, u32);
-
-fn source(error: &Value) -> Option<Source> {
-    Some((
-        error["span"].as_u64()?.try_into().ok()?,
-        error["item"].as_u64()?.try_into().ok()?,
-    ))
-}
 
 #[derive(Default)]
 pub(super) struct CollisionClock(BTreeMap<Source, Vec<Segment>>);
 
+/// One lowered move of a tracked source move, in the part frame.
 struct Segment {
     t0: f64,
     dt: f64,
     from: Point3,
     to: Point3,
-    kind: MoveKind,
     fixed: bool,
+    phase: Option<CyclePhase>,
 }
 
 impl Segment {
@@ -39,68 +34,93 @@ impl Segment {
 }
 
 impl OperationMotionSummary {
-    pub(super) fn collision_time(&self, error: &Value) -> Option<f64> {
+    /// Seconds from the toolpath's start to a stretch the planner cut out
+    /// of it, which is placed by its share of the path's feed time.
+    pub(super) fn trim_time(&self, error: &Value) -> Option<f64> {
         let start = self.first_move_start?;
-        let Some(key) = source(error) else {
-            // Older outcomes place a trim by overall feed time.
-            return Some((self.last_move_end - start) * error["fraction"].as_f64()?);
-        };
-        let segments = self.collision_moves.0.get(&key)?;
+        Some((self.last_move_end - start) * error["fraction"].as_f64()?)
+    }
+
+    /// Seconds from the toolpath's start to a kept contact: when playback
+    /// reaches the contact's station on the move it names.
+    pub(super) fn contact_time(&self, contact: &Finding) -> Option<f64> {
+        let start = self.first_move_start?;
+        let source = contact.source?;
+        let segments = self.collision_moves.0.get(&(source.span, source.index))?;
         let first = segments.first()?;
-        let fraction = error["moveFraction"].as_f64()?.clamp(0., 1.);
-        if first.fixed {
+        if let Some(fraction) = contact.move_fraction.filter(|_| first.fixed) {
             // Fixed arcs are subdivided at equal fractions of their sweep.
-            let position = fraction * segments.len() as f64;
+            let position = fraction.get() * segments.len() as f64;
             let index = (position as usize).min(segments.len() - 1);
             return Some(segments[index].time(position - index as f64) - start);
         }
 
-        // Cycles, splines and simultaneous moves may expand into unequal
-        // linear segments. Resolve the witnessed tip on this source item.
-        // For a repeated point, prefer the matching phase of the cycle
-        // and the time nearest the original source progress.
-        let at: [f64; 3] = serde_json::from_value(error["at"]["xyz"].clone()).ok()?;
-        let at = Point3::from_array(at);
-        let hint = first.t0 + fraction * (segments.last()?.time(1.) - first.t0);
-        let kind: Option<MoveKind> = serde_json::from_value(error["motionKind"].clone()).ok();
-        let mut best: Option<((f64, bool, f64), f64)> = None;
+        // A cycle can cross the same point repeatedly in either direction.
+        // Count only visits in the reported phase that reach the witness.
+        let at = contact.at.filter(|at| at.frame == Frame::Part)?;
+        let at = Point3::from_array(at.xyz);
+        let mut best: Option<(f64, f64)> = None;
+        let mut visits = 0;
+        let mut unique = None;
         for segment in segments {
+            if contact
+                .cycle_stroke
+                .is_some_and(|stroke| segment.phase != Some(stroke.phase))
+            {
+                continue;
+            }
             let delta = segment.to - segment.from;
             let f = if delta.length_squared() > 0. {
-                (at - segment.from).dot(delta) / delta.length_squared()
+                ((at - segment.from).dot(delta) / delta.length_squared()).clamp(0., 1.)
             } else {
-                (hint - segment.t0) / segment.dt
+                0.
+            };
+            let separation = at.distance(segment.from + f * delta);
+            if segment.phase.is_some() {
+                if !separation.is_finite() || separation > 1e-6 {
+                    continue;
+                }
+                let time = segment.time(f) - start;
+                if unique == Some(time) {
+                    continue; // The shared endpoint of adjoining moves.
+                }
+                if let Some(visit) = contact.cycle_stroke.and_then(|stroke| stroke.visit) {
+                    if visits == visit {
+                        return Some(time);
+                    }
+                } else if unique.is_some() {
+                    return None;
+                }
+                unique = Some(time);
+                visits += 1;
+                continue;
             }
-            .clamp(0., 1.);
-            let time = segment.time(f);
-            let distance = at.distance(segment.from + f * delta);
-            let mismatch = kind.is_some_and(|kind| kind != segment.kind);
-            // The witness is published to four decimal places in mm.
-            let rank = ((distance * 1e4).round(), mismatch, (time - hint).abs());
-            if best.is_none_or(|(previous, _)| rank < previous) {
-                best = Some((rank, time));
+            let distance = (separation * 1e6).round();
+            if best.is_none_or(|(nearest, _)| distance < nearest) {
+                best = Some((distance, segment.time(f)));
             }
         }
-        Some(best?.1 - start)
+        if contact
+            .cycle_stroke
+            .is_some_and(|stroke| stroke.visit.is_some())
+        {
+            return None;
+        }
+        unique.or_else(|| best.map(|(_, time)| time - start))
     }
 }
 
 impl CollisionClock {
-    pub(super) fn track(&mut self, error: &Value) {
-        if let Some(source) = source(error) {
-            self.0.entry(source).or_default();
+    pub(super) fn track(&mut self, contact: &Finding) {
+        if let Some(source) = contact.source {
+            self.0.entry((source.span, source.index)).or_default();
         }
     }
 }
 
 /// Only record the segments needed for a marked source. Synthesized start
 /// motion can share its source indices with the first authored move.
-pub(super) fn record(
-    summaries: &mut MotionSummary,
-    lowered: &Lowered,
-    paths: &[Toolpath],
-    frame: Frame,
-) {
+pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[Toolpath]) {
     let mut add = |movement: &TcpMove, item: &LoweredItem| {
         let id = &lowered.ops[movement.op].0;
         let Some(op) = summaries.operations.get_mut(id) else {
@@ -120,14 +140,18 @@ pub(super) fn record(
         if !authored {
             return;
         }
-        let work = |[x, y, z, ..]: Joints| Point3::from_array(frame.work([x, y, z]));
+        // The tip in the part frame, as a contact's witness is.
+        let tip = |[x, y, z, ..]: Joints| Point3::new(x, y, z);
         segments.push(Segment {
             t0: movement.start_s,
             dt: movement.achievable_duration_s(),
-            from: work(movement.from),
-            to: work(movement.to),
-            kind: movement.semantic,
+            from: tip(movement.from),
+            to: tip(movement.to),
             fixed: matches!(source, Span::ConstantAxis { .. }),
+            phase: match source {
+                Span::Cycle { .. } => chipwise_cam::verification::cycle_phase(movement.semantic),
+                _ => None,
+            },
         });
     };
     for item in &lowered.items {
@@ -143,44 +167,173 @@ pub(super) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_finding::{At, Class, Code, MoveFraction, Severity};
     use serde_json::json;
 
-    #[test]
-    fn collision_time_uses_achievable_segments_and_distinguishes_a_retraced_hole() {
-        let segment = |t0, dt, x0, x1, kind, fixed| Segment {
+    fn segment(t0: f64, dt: f64, x0: f64, x1: f64, fixed: bool) -> Segment {
+        Segment {
             t0,
             dt,
             from: Point3::new(x0, 0., 0.),
             to: Point3::new(x1, 0., 0.),
-            kind,
             fixed,
+            phase: (!fixed).then_some(if x1 > x0 {
+                CyclePhase::Plunge
+            } else {
+                CyclePhase::Retract
+            }),
+        }
+    }
+
+    /// A cut out and back along X, each way in two chords, then a hole
+    /// whose retract retraces its plunge. `slow` stretches every move.
+    fn summary(slow: f64) -> OperationMotionSummary {
+        let segment = |t0: f64, dt: f64, x0, x1, fixed| {
+            segment(10. + (t0 - 10.) * slow, dt * slow, x0, x1, fixed)
         };
-        let summary = OperationMotionSummary {
+        OperationMotionSummary {
             first_move_start: Some(10.),
-            last_move_end: 40.,
+            last_move_end: 10. + 30. * slow,
             collision_moves: CollisionClock(BTreeMap::from([
                 (
                     (4, 0),
                     vec![
-                        segment(14., 2., 0., 1., MoveKind::Cut, true),
-                        segment(16., 8., 1., 2., MoveKind::Cut, true),
+                        segment(14., 2., 0., 1., true),
+                        segment(16., 8., 1., 2., true),
                     ],
                 ),
+                ((4, 1), vec![segment(24., 4., 2., 0., true)]),
                 (
                     (5, 3),
                     vec![
-                        segment(24., 10., 0., 12., MoveKind::Plunge, false),
-                        segment(34., 2., 12., 0., MoveKind::Retract, false),
+                        segment(28., 10., 0., 12., false),
+                        segment(38., 2., 12., 0., false),
                     ],
                 ),
             ])),
             ..Default::default()
-        };
-        assert_eq!(
-            summary.collision_time(&json!({"span":4,"item":0,"moveFraction":0.75})),
-            Some(10.)
-        );
-        assert_eq!(summary.collision_time(&json!({"span":5,"item":3,"moveFraction":0.9,"at":{"xyz":[6.,0.,0.]},"motionKind":"plunge"})),Some(19.));
-        assert_eq!(summary.collision_time(&json!({"fraction":0.5})), Some(15.));
+        }
+    }
+
+    fn contact(span: u32, index: u32, fraction: Option<f64>, x: f64) -> Finding {
+        Finding {
+            setup: Some("top".into()),
+            op: Some("cut".into()),
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: [x, 0., 0.],
+            }),
+            source: Some(chipwise_finding::Span { span, index }),
+            move_fraction: fraction.and_then(MoveFraction::new),
+            ..Finding::new(
+                Code::scoped("plan", "stock_contact"),
+                Class::Collision,
+                Severity::Error,
+            )
+        }
+    }
+
+    #[test]
+    fn a_contact_is_timed_at_its_station_on_the_achievable_segments() {
+        let clock = summary(1.);
+        // Three quarters of the way along a move lowered as two chords:
+        // half way along the second, slower one.
+        let out = contact(4, 0, Some(0.75), 1.5);
+        assert_eq!(clock.contact_time(&out), Some(10.));
+        // The way back passes the same point. It is another station, and
+        // another contact, at another time.
+        let back = contact(4, 1, Some(0.25), 1.5);
+        assert_eq!(out.at, back.at);
+        assert_ne!(out.id(), back.id());
+        assert_eq!(clock.contact_time(&back), Some(15.));
+        // Without stroke evidence this point alone cannot distinguish visits.
+        let mut hole = contact(5, 3, Some(0.5), 6.);
+        assert_eq!(clock.contact_time(&hole), None, "either visit is possible");
+        hole.cycle_stroke = Some(chipwise_finding::CycleStroke {
+            phase: CyclePhase::Plunge,
+            visit: None,
+        });
+        assert_eq!(clock.contact_time(&hole), Some(23.));
+        hole.cycle_stroke.as_mut().unwrap().phase = CyclePhase::Retract;
+        assert_eq!(clock.contact_time(&hole), Some(29.));
+        // A witness with no station on a fixed move is found the same way.
+        assert_eq!(clock.contact_time(&contact(4, 0, None, 1.5)), Some(10.));
+        // No clock for a move that was not lowered, or a contact with
+        // neither a station nor a part-frame witness.
+        assert_eq!(clock.contact_time(&contact(9, 0, Some(0.5), 1.)), None);
+        let mut elsewhere = contact(5, 3, None, 6.);
+        elsewhere.at.as_mut().unwrap().frame = Frame::Setup;
+        assert_eq!(clock.contact_time(&elsewhere), None);
+        // A stretch cut out of the path is placed by its share of feed time.
+        assert_eq!(clock.trim_time(&json!({"fraction":0.5})), Some(15.));
+        assert_eq!(clock.trim_time(&json!({"span":4,"item":0})), None);
+    }
+
+    /// The same contacts on a slower clock: each keeps its identity and its
+    /// station, and only its time moves.
+    #[test]
+    fn a_change_of_timebase_moves_the_time_and_not_the_contact() {
+        let (fast, slow) = (summary(1.), summary(3.));
+        for found in [
+            contact(4, 0, Some(0.75), 1.5),
+            contact(4, 1, Some(0.25), 1.5),
+            Finding {
+                cycle_stroke: Some(chipwise_finding::CycleStroke {
+                    phase: CyclePhase::Retract,
+                    visit: None,
+                }),
+                ..contact(5, 3, Some(0.5), 6.)
+            },
+        ] {
+            let before = found.id();
+            let (early, late) = (
+                fast.contact_time(&found).unwrap(),
+                slow.contact_time(&found).unwrap(),
+            );
+            assert!((late - 3. * early).abs() < 1e-9, "{early} {late}");
+            assert_eq!(found.id(), before);
+        }
+    }
+
+    #[test]
+    fn pecks_revisit_the_same_point_and_only_known_visits_get_a_time() {
+        // Two pecks from X0 into the part, with a rapid re-entry to X3.
+        // X3.5 lies on both plunges and on both withdrawals.
+        for feed_time in [1., 3.] {
+            let mut clock = summary(1.);
+            let mut reentry = segment(14. + 4. * feed_time, 1., 0., 3., false);
+            reentry.phase = Some(CyclePhase::Rapid);
+            clock.collision_moves.0.insert(
+                (5, 3),
+                vec![
+                    segment(10., 4. * feed_time, 0., 4., false),
+                    segment(10. + 4. * feed_time, 4., 4., 0., false),
+                    reentry,
+                    segment(15. + 4. * feed_time, 5. * feed_time, 3., 8., false),
+                    segment(15. + 9. * feed_time, 8., 8., 0., false),
+                ],
+            );
+            for (phase, first, second) in [
+                (CyclePhase::Plunge, 3.5 * feed_time, 5. + 4.5 * feed_time),
+                (
+                    CyclePhase::Retract,
+                    4. * feed_time + 0.5,
+                    9.5 + 9. * feed_time,
+                ),
+            ] {
+                let found = |visit, x| Finding {
+                    cycle_stroke: Some(chipwise_finding::CycleStroke { phase, visit }),
+                    ..contact(5, 3, None, x)
+                };
+                let time = |visit| clock.contact_time(&found(visit, 3.5));
+                assert_eq!(time(None), None);
+                assert_eq!(time(Some(0)), Some(first));
+                assert_eq!(time(Some(1)), Some(second));
+                assert_eq!(time(Some(2)), None);
+                assert_ne!(found(Some(0), 3.5).id(), found(Some(1), 3.5).id());
+                assert!(clock.contact_time(&found(None, 7.)).is_some());
+                assert_eq!(clock.contact_time(&found(None, 9.)), None);
+            }
+        }
     }
 }

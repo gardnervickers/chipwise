@@ -214,7 +214,8 @@ fn stale(code: Code, setup: &str) -> Finding {
 
 /// Retained paths independently block release. Keep the detailed reason
 /// for each covered operation. A numbered problem or fixture alone cannot
-/// stand in for an outcome without an operation ID.
+/// stand in for an outcome without an operation ID. Either way an
+/// operation is held once, and its hold names each contact its path keeps.
 fn fill_collision_holds<'a>(
     holds: &mut Vec<HeldBy>,
     outcomes: impl Iterator<Item = &'a chipwise_cam::OperationOutcome>,
@@ -241,6 +242,11 @@ fn fill_collision_holds<'a>(
                 kind: "collision".into(),
                 target: HoldTarget {
                     op: op.map(str::to_owned),
+                    findings: outcome
+                        .retained_contacts()
+                        .iter()
+                        .map(Finding::id)
+                        .collect(),
                     ..Default::default()
                 },
             },
@@ -518,5 +524,70 @@ mod tests {
         fill_collision_holds(&mut holds, collisions(&outcomes, "side"));
         assert_eq!(holds.len(), 2);
         assert_eq!(holds[1].cause, blocker("collision", None, None).cause);
+    }
+
+    /// The one hold for a toolpath's collisions names each contact its path
+    /// keeps and nothing else. A cut left out of the path, or a corner it
+    /// could not reach, is no contact.
+    #[test]
+    fn a_collision_hold_names_each_kept_contact_and_no_leftover() {
+        use chipwise_finding::{MoveFraction, Span};
+        use serde_json::json;
+        // Out and back through one point: two stations, two contacts.
+        let contact = |index, fraction| Finding {
+            setup: Some("top".into()),
+            op: Some("a".into()),
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: [1.0, 2.0, 3.0],
+            }),
+            source: Some(Span { span: 2, index }),
+            move_fraction: MoveFraction::new(fraction),
+            ..Finding::new(
+                Code::scoped("plan", "stock_contact"),
+                Class::Collision,
+                Severity::Error,
+            )
+        };
+        let contacts = [contact(0, 0.25), contact(1, 0.75)];
+        let leftovers = json!([{"code":"left_out", "text":"A cut was left out"}]);
+        let outcome = |id: &str, contacts: &[Finding]| -> chipwise_cam::OperationOutcome {
+            serde_json::from_value(json!({
+                "setup":"top", "id":id, "name":"Pocket", "status":"planned",
+                "retained_contacts":contacts, "errors":leftovers,
+                "wall_leftovers":[{"name":"corner"}],
+            }))
+            .unwrap()
+        };
+        let held = |outcome: chipwise_cam::OperationOutcome| {
+            let mut holds = Vec::new();
+            fill_collision_holds(&mut holds, collisions(&[outcome], "top"));
+            let [held] = holds.as_slice() else {
+                panic!("one hold for the operation, got {holds:?}");
+            };
+            held.clone()
+        };
+
+        let kept = held(outcome("a", &contacts));
+        let HoldCause::Blocker { kind, target } = &kept.cause else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(kind, "collision");
+        assert_eq!(target.op.as_deref(), Some("a"));
+        assert_eq!(target.findings, contacts.each_ref().map(Finding::id));
+        assert_ne!(target.findings[0], target.findings[1]);
+        // A host reads the links back as they were written.
+        let value = serde_json::to_value(&kept).unwrap();
+        assert_eq!(value["target"]["findings"], json!(target.findings));
+        assert_eq!(&HoldTarget::from(&value["target"]), target);
+
+        // Only leftovers: the path is still held, with no contact to name.
+        let left = held(outcome("b", &[]));
+        let HoldCause::Blocker { target, .. } = &left.cause else {
+            panic!("{left:?}");
+        };
+        assert!(target.findings.is_empty());
+        let value = serde_json::to_value(&left).unwrap();
+        assert!(value["target"].get("findings").is_none(), "{value}");
     }
 }
