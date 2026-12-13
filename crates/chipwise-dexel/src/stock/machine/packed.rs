@@ -176,4 +176,117 @@ mod tests {
             assert!(expected.same(&got));
         }
     }
+
+    fn shift() -> (Layer, RecordedSweep) {
+        let layer = Layer {
+            low: 0.,
+            high: 1.,
+            max_radius: 1.,
+            component: Component::Cutter,
+            radius: Radius::Linear {
+                at_low: 1.,
+                slope: 0.,
+            },
+        };
+        (
+            layer,
+            RecordedSweep {
+                sweep: Sweep::translated([[0.; 3], [1., 0., 0.], [0., 0., 1.]], layer),
+                motion: 11,
+                f0: 0.,
+                f1: 1.,
+                component: layer.component,
+                collision: false,
+                rotary: true,
+            },
+        )
+    }
+
+    #[test]
+    fn encountering_a_turn_keeps_the_original_batch() {
+        use crate::sweep::{Outer, Turn};
+        let (layer, record) = shift();
+        let [turn, _] = Turn::halves(
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 0., 1.],
+            0.2,
+            [2., 3.],
+            1.,
+            Outer::Top,
+        );
+        let turned = RecordedSweep {
+            sweep: Sweep::turned(turn, layer),
+            ..record
+        };
+        let records = [record, turned, record];
+        assert!(Packed::new(&records, 11, &[vec![layer]]).is_none());
+        assert!(
+            records
+                .iter()
+                .zip([record, turned, record])
+                .all(|(a, b)| a.same(&b))
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn motion_limit_applies_to_the_local_index() {
+        let (layer, mut record) = shift();
+        record.motion += u32::MAX as usize;
+        let tools = [vec![layer]];
+        let packed = Packed::new(&[record], 11, &tools).unwrap();
+        let mut out = Vec::new();
+        packed.append(&mut out, 11).unwrap();
+        assert!(record.same(&out[0]));
+        assert!(Packed::new(&out, 10, &tools).is_none());
+        assert!(record.same(&out[0]));
+    }
+
+    #[test]
+    fn exhausting_fraction_ids_never_publishes_a_prefix() {
+        struct Refuse;
+        impl CompiledStore for Refuse {
+            fn lookup(&self, _: &[u8; 32]) -> Option<Arc<CompiledPath>> {
+                None
+            }
+            fn insert(&self, _: [u8; 32], _: Arc<CompiledPath>) {
+                panic!("unrepresentable batch was cached")
+            }
+        }
+        let (layer, record) = shift();
+        let tools = [vec![layer]];
+        let capacity = usize::from(u16::MAX) + 1;
+        let make = |i: usize| RecordedSweep {
+            f0: i as f64 / (capacity + 1) as f64,
+            f1: (i + 1) as f64 / (capacity + 1) as f64,
+            ..record
+        };
+        let mut compiler = SweepCompiler {
+            sweeps: Vec::new(),
+            tools: &tools,
+            grid: Grid::with_pitch([0.; 3], [2.; 3], 1.).unwrap(),
+            compiled: Some(&Refuse),
+        };
+        let count = MAX_PATH_BYTES / size_of::<RecordedSweep>() + 1;
+        compiler
+            .toolpath(
+                11,
+                || Some([7; 32]),
+                |compiler| {
+                    compiler.sweeps.reserve(count);
+                    compiler.sweeps.extend((0..capacity).map(make));
+                    let packed = Packed::new(&compiler.sweeps, 11, &tools).unwrap();
+                    assert_eq!(packed.fractions.len(), capacity);
+                    assert_eq!(packed.shifts.last().unwrap().fractions, u16::MAX);
+                    compiler.sweeps.resize(count, make(capacity));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(compiler.sweeps.len(), count);
+        for (i, actual) in compiler.sweeps.iter().enumerate() {
+            assert!(actual.same(&make(i.min(capacity))));
+        }
+    }
 }
