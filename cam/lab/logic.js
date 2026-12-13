@@ -96,9 +96,13 @@ export function axisTicks(timeline, spacingMm) {
 }
 
 // A same-named gate testing a different metric cannot be compared numerically.
+export function boundSymbol(bound) {
+  return bound === 'at_most' ? '≤' : bound === 'at_least' ? '≥' : '';
+}
+
 export function gateDiff(gate, baselineReport) {
   if (!baselineReport) return {state:'missing'};
-  const previous = baselineReport.gates.find(({name,metric}) => name === gate.name && metric === gate.metric);
+  const previous = baselineReport.gates.find(({name,metric,bound}) => name === gate.name && metric === gate.metric && bound === gate.bound);
   if (!previous) return {state:'new'};
   if (!Number.isFinite(gate.value) || !Number.isFinite(previous.value)) {
     return {state:'unavailable',previousPass:previous.pass};

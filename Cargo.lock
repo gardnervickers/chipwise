@@ -375,6 +375,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",

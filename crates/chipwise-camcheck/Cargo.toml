@@ -8,6 +8,7 @@ description = "Oracle harness for coupons, metrics, thresholds, and mutation tes
 [dependencies]
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-dexel = { path = "../chipwise-dexel" }
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

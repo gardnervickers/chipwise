@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scrubberEnd, scrubberTime } from '../lib/simulation.js';
 import {
-  AXIS_COLOR, MOVE_STYLES, axisTicks, caseFromHash, caseHash, dataSource, gateDiff, moveClass,
+  AXIS_COLOR, MOVE_STYLES, axisTicks, caseFromHash, caseHash, dataSource, boundSymbol, gateDiff, moveClass,
   mutationProof, playbackAt,
 } from '../logic.js';
 
@@ -72,11 +72,14 @@ test('the Lab slider reaches the exact endpoint and final move after range seria
   assert.equal(playbackAt(timeline,11).index,0);
 });
 
-test('gate deltas match both name and metric and preserve missing states', () => {
-  const gate = { name: 'gouge', metric: 'gouge_max_mm', value: 0.25, pass: false };
+test('gate deltas match name, metric and direction and preserve missing states', () => {
+  const gate = { name: 'gouge', metric: 'gouge_max_mm', bound: 'at_most', value: 0.25, pass: false };
   const baseline = { gates: [{ ...gate, value: 0.125, pass: true }] };
   assert.deepEqual(gateDiff(gate, baseline), { state: 'compared', delta: 0.125, previousPass: true });
   assert.deepEqual(gateDiff({ ...gate, value: 0.125 }, baseline), { state: 'compared', delta: 0, previousPass: true });
+  assert.equal(boundSymbol(gate.bound), '≤');
+  assert.equal(boundSymbol('at_least'), '≥');
+  assert.deepEqual(gateDiff({ ...gate, bound: 'at_least' }, baseline), { state: 'new' });
   assert.deepEqual(gateDiff(gate, null), { state: 'missing' });
   assert.deepEqual(gateDiff({ ...gate, metric: 'gouge_volume_mm3' }, baseline), { state: 'new' });
   assert.deepEqual(gateDiff({ ...gate, value: null }, baseline), { state: 'unavailable', previousPass: true });
