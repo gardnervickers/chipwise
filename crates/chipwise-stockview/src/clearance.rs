@@ -44,7 +44,7 @@ pub struct StockDistance<'a> {
 #[derive(Clone)]
 struct Boundary {
     /// Where the mesh is kept: the snapshot's cache, or this source's own.
-    cell: Arc<crate::ClearanceCache>,
+    cell: Arc<crate::BoundaryMesh>,
     /// The model's box, holding all its material.
     model_bounds: Aabb3,
     /// The model holds no material, so there is no boundary.
@@ -209,7 +209,7 @@ fn source_with<'a>(
         boundary: Boundary {
             cell: model
                 .cache()
-                .map_or_else(Default::default, |cache| cache.clearance.clone()),
+                .map_or_else(Default::default, |cache| cache.clearance.mesh.clone()),
             model_bounds: model.bounds(),
             empty,
             within: !empty
@@ -258,7 +258,6 @@ impl StockDistance<'_> {
         let built = self
             .boundary
             .cell
-            .mesh
             .get_or_init(|| self.model.get().boundary().map(|mesh| mesh.map(Arc::new)));
         match built {
             Ok(Some(mesh)) => Mesh::Built(mesh),
@@ -765,5 +764,73 @@ mod lazy_tests {
                 .map(|hit| hit.point),
             Some(hit.point)
         );
+    }
+
+    #[test]
+    fn cached_scenes_release_an_unused_analytic_boundary() {
+        use crate::{AnalyticStock, StockView};
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(3., 2., 1.),
+            }),
+            0.01,
+        )
+        .unwrap();
+        let cache = Arc::downgrade(&stock.cache().unwrap().clearance);
+        stock.clearance_scenes(ContactBackend::Scalar).unwrap();
+        assert!(stock.cache().unwrap().clearance.mesh.get().is_none());
+        drop(stock);
+        assert!(cache.upgrade().is_none());
+    }
+
+    #[test]
+    fn cached_scenes_release_the_mesh_after_the_last_shared_view() {
+        use crate::StockView;
+        let stock = DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(8., 6., 4.),
+            }),
+            DexelSettings {
+                spacing: Some(0.25),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let view = stock.with_clearance_cache_from(&stock).unwrap();
+        let point = Point3::new(4., 3., 3.9);
+        let hit = |stock: &DexelStock, backend| {
+            stock
+                .clearance_scenes(backend)
+                .unwrap()
+                .source
+                .nearest_boundary(point)
+                .unwrap()
+                .point
+        };
+        let expected = hit(&stock, ContactBackend::Scalar);
+        let cache = &stock.cache().unwrap().clearance;
+        let mesh = Arc::downgrade(
+            cache
+                .mesh
+                .get()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap(),
+        );
+        let cache = Arc::downgrade(cache);
+        assert!(Arc::ptr_eq(
+            &stock.clearance_scenes(ContactBackend::Scalar).unwrap(),
+            &view.clearance_scenes(ContactBackend::Scalar).unwrap()
+        ));
+        drop(stock);
+        assert_eq!(hit(&view, ContactBackend::Simd), expected);
+        assert!(mesh.upgrade().is_some());
+        drop(view);
+        assert!(cache.upgrade().is_none());
+        assert!(mesh.upgrade().is_none());
     }
 }
