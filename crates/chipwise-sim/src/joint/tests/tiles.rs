@@ -24,6 +24,121 @@ fn kept_tiles_judge_edited_programs_as_a_fresh_replay_does() {
     assert!(serial == parallel, "thread count changed the replay");
 }
 
+#[test]
+fn target_samples_survive_tolerance_changes_but_require_the_same_mesh_and_grid() {
+    use std::sync::atomic::Ordering;
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let memo = Store::default();
+    let part = target_with_internal_cavity();
+    let run = |part: &PartMesh, shape, finish_tolerance| {
+        let settings = Settings {
+            spacing: Some(0.25),
+            finish_tolerance,
+        };
+        let actual = simulate_with_tiles(
+            &machine,
+            &[],
+            shape,
+            &[],
+            Some(part),
+            settings,
+            None,
+            None,
+            &NEVER_CANCELED,
+            Some(&memo),
+            Some(&memo),
+        )
+        .unwrap();
+        let fresh = simulate_with_transfer_and_removal_until(
+            &machine,
+            &[],
+            shape,
+            &[],
+            Some(part),
+            settings,
+            None,
+            None,
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+        let report =
+            |s: &Simulation| serde_json::to_vec(&(&s.summary, &s.regions, &s.collisions)).unwrap();
+        assert_eq!(report(&actual), report(&fresh));
+        (
+            actual.summary.leftover_max_mm,
+            memo.block_counts.take(),
+            memo.distance_hits.swap(0, Ordering::Relaxed),
+        )
+    };
+    // At 0.25 mm pitch the deepest centre in a 2 mm cavity is 0.875
+    // mm from its nearest wall. Equality is inside the finish tolerance.
+    let limit = 0.875_f64;
+    assert_eq!(run(&part, SHAPE, limit), (0., Nothing, 0));
+    let (max, blocks, hits) = run(&part, SHAPE, limit.next_down());
+    assert_eq!(max, limit);
+    assert_eq!(blocks, Nothing);
+    assert!(hits > 0);
+    assert_eq!(run(&part, SHAPE, limit.next_down()), (limit, All, 0));
+    let changed = target_with_cavity_from(3.);
+    assert_eq!(part.bounds(), changed.bounds());
+    assert_eq!(run(&changed, SHAPE, limit.next_down()), (0., Nothing, 0));
+    let shifted = StockShape::Box {
+        min: [0.125, 0., 0.],
+        max: [6.125, 4., 4.],
+    };
+    let (_, blocks, hits) = run(&part, shifted, limit.next_down());
+    assert_eq!((blocks, hits), (Nothing, 0));
+}
+
+#[test]
+fn cancellation_on_a_distance_hit_publishes_no_partial_verdict() {
+    use std::sync::atomic::Ordering;
+    struct Interrupt<'a>(&'a Store, &'a AtomicBool);
+    impl VerdictStore for Interrupt<'_> {
+        fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
+            let result = VerdictStore::lookup(self.0, key);
+            if result
+                .as_ref()
+                .is_some_and(|block| block.is_opportunistic())
+            {
+                self.1.store(true, Ordering::Relaxed);
+            }
+            result
+        }
+        fn insert(&self, _: [u8; 32], _: Arc<VerdictBlock>) {
+            panic!("interrupted judgement published an entry");
+        }
+    }
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let memo = Store::default();
+    let part = target_with_internal_cavity();
+    let judge = |finish_tolerance, stop: &AtomicBool, store: &dyn VerdictStore| {
+        simulate_with_tiles(
+            &machine,
+            &[],
+            SHAPE,
+            &[],
+            Some(&part),
+            Settings {
+                spacing: Some(0.25),
+                finish_tolerance,
+            },
+            None,
+            None,
+            stop,
+            Some(&memo),
+            Some(store),
+        )
+    };
+    judge(1., &NEVER_CANCELED, &memo).unwrap();
+    let stop = AtomicBool::new(false);
+    assert!(judge(0., &stop, &Interrupt(&memo, &stop)).is_err());
+    assert!(stop.load(Ordering::Relaxed));
+    let retry = judge(0., &NEVER_CANCELED, &memo).unwrap();
+    assert_eq!(retry.summary.leftover_max_mm, 0.875);
+    assert_eq!(memo.block_counts.take(), Nothing);
+}
+
 /// Lookups that found and missed an entry.
 #[derive(Default)]
 struct Counts {
@@ -76,6 +191,7 @@ struct Store {
     compiled_counts: Counts,
     tile_counts: Counts,
     block_counts: Counts,
+    distance_hits: std::sync::atomic::AtomicUsize,
 }
 impl CheckpointStore for Store {
     fn lookup(&self, key: &[u8; 32]) -> Option<Arc<Checkpoint>> {
@@ -115,7 +231,13 @@ impl ReplayTileStore for Store {
 impl VerdictStore for Store {
     fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
         let blocks = self.blocks.lock().unwrap();
-        self.block_counts.count(blocks.get(key).cloned())
+        let found = blocks.get(key).cloned();
+        if found.as_ref().is_some_and(|block| block.is_opportunistic()) {
+            self.distance_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return found;
+        }
+        self.block_counts.count(found)
     }
     fn insert(&self, key: [u8; 32], block: Arc<VerdictBlock>) {
         self.blocks.lock().unwrap().insert(key, block);

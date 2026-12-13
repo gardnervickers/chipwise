@@ -34,6 +34,7 @@ use classes::Classes;
 use metrics::Samples;
 
 mod classes;
+mod distances;
 mod metrics;
 mod surface_gouge;
 
@@ -402,6 +403,7 @@ impl Simulation {
         }
         // A judgement that stops keeps nothing.
         if let Some(store) = verdicts {
+            check_canceled(canceled)?;
             for (key, block) in judged {
                 store.insert(key, block);
             }
@@ -438,7 +440,7 @@ impl Simulation {
     /// What every block name of this judgement starts with: the part, the
     /// tolerance and the removal authorization. `None` when the stock's
     /// tiles are not named or the authorization has no key.
-    fn verdict_prefix(&self, part: Option<&PartMesh>, tolerance: f64) -> Option<[u8; 32]> {
+    fn verdict_prefix(&self, part: Option<[u8; 32]>, tolerance: f64) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         self.tile_order(0, [0, 0])?;
         let mut hash = Sha256::new();
@@ -446,7 +448,7 @@ impl Simulation {
         match part {
             Some(part) => {
                 hash.update([1]);
-                hash.update(part.surface_fingerprint());
+                hash.update(part);
             }
             None => hash.update([0]),
         }
@@ -965,7 +967,11 @@ impl Simulation {
             .transpose()?
             .unwrap_or_default();
         profile_phase("part crossings", started);
-        let prefix = verdicts.and_then(|_| self.verdict_prefix(part, tolerance));
+        let surface = verdicts.and_then(|_| part.map(PartMesh::surface_fingerprint));
+        let prefix = verdicts.and_then(|_| self.verdict_prefix(surface, tolerance));
+        let target = prefix
+            .and(surface)
+            .map(|surface| distances::Target::new(grid, surface));
         let large = grid.count() > DENSE_CLASS_LIMIT;
         if large && (prefix.is_none() || part.is_none()) {
             if let Some(part) = part {
@@ -1044,17 +1050,28 @@ impl Simulation {
                 } else {
                     let mut samples = Samples::default();
                     let interior = part.is_some() && self.stock_interior(begin, end, &crossings);
+                    let mut reader = distances::Reader::default();
                     let runs =
                         classes::RunGrid::block(begin, end, canceled, interior, |indices| {
                             let column = indices[0] + grid.dims[0] * indices[1];
-                            self.classify_cell(
+                            let point = grid.point(indices);
+                            self.classify_cell_with(
                                 indices,
-                                grid.point(indices),
+                                point,
                                 part.map(|part| (part, crossings[column].as_slice())),
                                 tolerance,
                                 &mut samples,
+                                |part| match (&target, verdicts) {
+                                    (Some(target), Some(store)) => {
+                                        reader.distance(target, store, begin, indices, part, point)
+                                    }
+                                    _ => part.distance(point),
+                                },
                             )
                         })?;
+                    if let Some(target) = &target {
+                        reader.stage(target, begin);
+                    }
                     (Arc::new(VerdictBlock(Block::Cells { runs, samples })), key)
                 };
                 let Block::Cells { runs, .. } = &judged.0 else {
@@ -1104,10 +1121,15 @@ impl Simulation {
         profile_phase("region grouping", started);
         self.part_columns = crossings;
         self.summarize_regions();
-        Ok(blocks
-            .into_iter()
-            .filter_map(|(judged, key)| Some((key?, judged)))
-            .collect())
+        // Publish cheaper partial results first so a tight store favours
+        // the complete verdicts. The caller waits for surface checks too.
+        let mut pending = target.map(distances::Target::finish).unwrap_or_default();
+        pending.extend(
+            blocks
+                .into_iter()
+                .filter_map(|(judged, key)| Some((key?, judged))),
+        );
+        Ok(pending)
     }
 
     // When both transverse votes are stock at every centre, material()
@@ -1160,6 +1182,20 @@ impl Simulation {
         tolerance: f64,
         samples: &mut Samples,
     ) -> Cell {
+        self.classify_cell_with(indices, point, target, tolerance, samples, |part| {
+            part.distance(point)
+        })
+    }
+
+    fn classify_cell_with(
+        &self,
+        indices: [usize; 3],
+        point: Point,
+        target: Option<(&PartMesh, &[f64])>,
+        tolerance: f64,
+        samples: &mut Samples,
+        distance_at: impl FnOnce(&PartMesh) -> f64,
+    ) -> Cell {
         let (inside, ordinary, beyond, removal) = match self.material(point, indices) {
             Material::Air => return Cell::default(),
             Material::Stock => (false, STOCK, LEFTOVER, None),
@@ -1178,7 +1214,7 @@ impl Simulation {
             let allowed = removal.map_or(f64::INFINITY, |removal| {
                 self.authorized_distance(removal, point)
             });
-            let distance = part.distance(point);
+            let distance = distance_at(part);
             if allowed <= tolerance {
                 if distance > tolerance {
                     samples.observe_authorized_gouge(distance);
@@ -1430,10 +1466,12 @@ struct Cell {
     distance: f32,
 }
 
-/// A cache entry for a block of cells or a tile of surface probes.
+/// A cached cell verdict, surface probe tile or sparse block of exact
+/// target distances. A distance alone carries no stock or release decision.
 pub struct VerdictBlock(Block);
 
 enum Block {
+    Distances(distances::Distances),
     Cells {
         runs: classes::RunGrid,
         samples: Samples,
@@ -1442,9 +1480,17 @@ enum Block {
 }
 
 impl VerdictBlock {
+    /// Optional hint for bounded stores. Keep these entries in spare
+    /// space and evict them before complete judgements. Ignoring this
+    /// hint affects reuse only. Every lookup still requires the exact key.
+    pub fn is_opportunistic(&self) -> bool {
+        matches!(self.0, Block::Distances(_))
+    }
+
     pub fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             + match &self.0 {
+                Block::Distances(samples) => samples.bytes(),
                 Block::Cells { runs, .. } => runs.bytes(),
                 Block::Surface(points) => size_of_val(points.as_ref()),
             }
@@ -1454,7 +1500,8 @@ impl VerdictBlock {
 /// A block judged by this judgement, under its name.
 type Judged = ([u8; 32], Arc<VerdictBlock>);
 
-/// A process-local, bounded store of judged blocks, keyed by their names.
+/// A process-local, bounded store of verdicts and exact target samples.
+/// Each kind has its own key space and shares the same byte budget.
 /// A lookup must return only a block previously inserted under that key.
 pub trait VerdictStore: Sync {
     fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>>;

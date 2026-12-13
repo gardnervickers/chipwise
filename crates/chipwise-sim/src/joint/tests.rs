@@ -28,12 +28,16 @@ fn tools() -> BTreeMap<u32, Tool> {
 }
 
 fn target_with_internal_cavity() -> PartMesh {
+    target_with_cavity_from(2.0)
+}
+
+fn target_with_cavity_from(min_x: f64) -> PartMesh {
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
     let mut faces = Vec::new();
     for (shell, (lo, hi)) in [
         ([0.0; 3], [6.0, 4.0, 4.0]),
-        ([2.0, 1.0, 1.0], [4.0, 3.0, 3.0]),
+        ([min_x, 1.0, 1.0], [4.0, 3.0, 3.0]),
     ]
     .into_iter()
     .enumerate()
