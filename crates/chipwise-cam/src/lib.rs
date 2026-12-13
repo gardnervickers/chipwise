@@ -2918,6 +2918,10 @@ fn normalize_geometry(
             authored.remove(&old_deburr_id);
         }
         for (index, mut geometry) in templates.iter().cloned().enumerate() {
+            // Kept for an operation the user adds; never one of its own.
+            if geometry["on_request"] == true {
+                continue;
+            }
             if geometry["auto_deburr"] == true {
                 if geometry["target_filter"] == "edgeSelection" {
                     continue;
@@ -3031,6 +3035,16 @@ fn normalize_geometry(
                     Some(operation_targets::SurfaceTargets::new(part, &turned.setup)),
                 ),
                 _ => (templates.as_slice(), None),
+            };
+            // A selected facing needs the index chart's top, even if the
+            // setup's own top has no stock and supplied no facing template.
+            let indexed_facing;
+            let resolve_in = match &turned {
+                Some(Ok(index)) if selected && operation.kind == spec::OpKind::Facing => {
+                    indexed_facing = plan::indexed_facing(part, &index.setup)?;
+                    indexed_facing.as_slice()
+                }
+                _ => resolve_in,
             };
             let surface = index_surface.as_ref().unwrap_or(&surface);
             let mut geometry = match if let Some(Err(refusal)) = &turned {
