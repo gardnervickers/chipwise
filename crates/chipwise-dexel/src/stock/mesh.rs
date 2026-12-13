@@ -19,25 +19,6 @@ fn is_solid(class: u8) -> bool {
     matches!(class, STOCK | LEFTOVER)
 }
 
-// Count the triangles emitted by the same six tetrahedra before allocating
-// any slab geometry. One or three inside corners emit one triangle, two
-// inside corners emit two. All corners on the same side emit nothing.
-const TRIANGLE_COUNTS: [u8; 256] = {
-    let mut counts = [0; 256];
-    let mut mask = 0;
-    while mask < counts.len() {
-        let mut i = 0;
-        while i < CUBES.len() {
-            let [a, b, c, d] = CUBES[i];
-            let n = ((mask >> a) & 1) + ((mask >> b) & 1) + ((mask >> c) & 1) + ((mask >> d) & 1);
-            counts[mask] += [0, 1, 2, 1, 0][n];
-            i += 1;
-        }
-        mask += 1;
-    }
-    counts
-};
-
 // Adjacent cells in X share a column of four samples. The right
 // column supplies the odd corners, then becomes the next cell's even
 // corners. Keep the full classes for the color of each crossing.
@@ -73,6 +54,61 @@ fn row_cells(
     })
 }
 
+// All six tetrahedra share the 0-7 diagonal. When the ends agree,
+// each opposite ring vertex adds one triangle in each of two tetrahedra.
+// Otherwise every tetrahedron emits one triangle, plus a second at each
+// change around the ring. In a closed ring, twice the number of 1-to-0
+// steps counts all changes. Each bit is one independent cube.
+fn triangle_count(words: [u64; 8]) -> usize {
+    let cross = words[0] ^ words[7];
+    let different = CUBES.map(|[_, i, _, _]| words[i] ^ words[0]);
+    let mut count = 6 * cross.count_ones();
+    for i in 0..6 {
+        count += 2 * (different[i] & !(cross & different[(i + 1) % 6])).count_ones();
+    }
+    count as usize
+}
+
+fn layer_triangles(
+    grid: Grid,
+    class_at: &(impl Fn(usize) -> u8 + Sync),
+    layers: Range<usize>,
+) -> usize {
+    let [nx, ny, nz] = grid.dims;
+    layers
+        .into_par_iter()
+        .map(|z| {
+            let mut count = 0;
+            for x in (0..=nx).step_by(64) {
+                // Sample right corners once per row. The left corners
+                // include one neighbour from the preceding word, even
+                // for the closing air column at an exact word boundary.
+                let pair = |y: usize, z: usize| {
+                    if y == ny || z == 0 || z > nz {
+                        return [0; 2];
+                    }
+                    let offset = ((z - 1) * ny + y) * nx + x;
+                    let carry = u64::from(x > 0 && is_solid(class_at(offset - 1)));
+                    let mut right = 0;
+                    for i in 0..(nx - x).min(64) {
+                        right |= u64::from(is_solid(class_at(offset + i))) << i;
+                    }
+                    [(right << 1) | carry, right]
+                };
+                let mut last = [[0; 2]; 2];
+                for y in 0..=ny {
+                    let next = [pair(y, z), pair(y, z + 1)];
+                    let [[a, b], [e, f]] = last;
+                    let [[c, d], [g, h]] = next;
+                    count += triangle_count([a, b, c, d, e, f, g, h]);
+                    last = next;
+                }
+            }
+            count
+        })
+        .sum()
+}
+
 /// Check a run of native layers against its remaining triangle budget.
 /// The caller holds the same immutable sample planes used for contouring.
 pub(super) fn layers_fit(
@@ -86,19 +122,7 @@ pub(super) fn layers_fit(
     if (nx + 1) * (ny + 1) * layers.len() <= limit / (2 * CUBES.len()) {
         return true;
     }
-    layers
-        .into_par_iter()
-        .map(|z| {
-            let mut total = 0;
-            for y in 0..=ny {
-                for (_, mask, _) in row_cells(grid, class_at, y, z) {
-                    total += usize::from(TRIANGLE_COUNTS[mask]);
-                }
-            }
-            total
-        })
-        .sum::<usize>()
-        <= limit
+    layer_triangles(grid, class_at, layers) <= limit
 }
 
 pub(super) fn contour(grid: Grid, classes: &[u8], canceled: &AtomicBool) -> Option<StockMesh> {
@@ -371,6 +395,68 @@ impl Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_triangle_counts_match_emission_at_word_and_slab_edges() {
+        let canceled = AtomicBool::new(false);
+        for nx in [63, 64, 65, 127, 128, 129] {
+            let grid = Grid::new([0.; 3], [nx as f64, 3., 5.], 1.).unwrap();
+            let labels = [AIR, STOCK, GOUGE, LEFTOVER, COLLISION];
+            let classes: Vec<_> = (0..grid.count())
+                .map(|i| {
+                    let [x, y, z] = grid.xyz(i);
+                    if x + 1 == nx || (x == 63 && y == 1) {
+                        STOCK
+                    } else {
+                        labels[(x + 3 * y + 2 * z) % labels.len()]
+                    }
+                })
+                .collect();
+            for layers in [0usize..1, 1..4, 4..6, 0..6] {
+                // A partial native patch has no samples outside these planes.
+                let lo = layers.start.saturating_sub(1usize) * nx * 3;
+                let hi = layers.end.min(5) * nx * 3;
+                let read = |i: usize| classes[lo..hi][i - lo];
+                let actual = contour_layers(grid, &read, &canceled, usize::MAX, layers.clone())
+                    .unwrap()
+                    .triangle_count();
+                assert_eq!(layer_triangles(grid, &read, layers.clone()), actual);
+                assert!(layers_fit(grid, &read, layers.clone(), actual));
+                assert!(!layers_fit(grid, &read, layers, actual - 1));
+            }
+        }
+    }
+
+    #[test]
+    fn solid_words_keep_the_closing_air_column() {
+        let canceled = AtomicBool::new(false);
+        for nx in [64usize, 128] {
+            let grid = Grid::new([0.; 3], [nx as f64, 3., 5.], 1.).unwrap();
+            let solid = |i| {
+                assert!(i < grid.count());
+                STOCK
+            };
+            // Each face cube emits eight triangles. The four edge cubes
+            // around a cross section emit 8+8+4+4. At a cap each pair of
+            // opposite edges gives 8+4 per step and the corners 6+2+2+2.
+            let cap = 8 * (nx - 1) * 2 + 12 * (nx - 1 + 2) + 12;
+            let middle = 16 * (nx - 1 + 2) + 24;
+            for (layers, expected) in [
+                (0..1, cap),
+                (2..3, middle),
+                (5..6, cap),
+                (0..6, 2 * cap + 4 * middle),
+            ] {
+                let actual = contour_layers(grid, &solid, &canceled, usize::MAX, layers.clone())
+                    .unwrap()
+                    .triangle_count();
+                assert_eq!(actual, expected);
+                assert_eq!(layer_triangles(grid, &solid, layers.clone()), expected);
+                assert!(layers_fit(grid, &solid, layers.clone(), expected));
+                assert!(!layers_fit(grid, &solid, layers, expected - 1));
+            }
+        }
+    }
 
     #[test]
     fn layer_budget_matches_emission_at_every_cube_mask_and_slab_boundary() {
