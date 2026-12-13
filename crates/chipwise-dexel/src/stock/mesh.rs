@@ -15,6 +15,92 @@ const CUBES: [[usize; 4]; 6] = [
     [0, 4, 5, 7],
 ];
 
+fn is_solid(class: u8) -> bool {
+    matches!(class, STOCK | LEFTOVER)
+}
+
+// Count the triangles emitted by the same six tetrahedra before allocating
+// any slab geometry. One or three inside corners emit one triangle, two
+// inside corners emit two. All corners on the same side emit nothing.
+const TRIANGLE_COUNTS: [u8; 256] = {
+    let mut counts = [0; 256];
+    let mut mask = 0;
+    while mask < counts.len() {
+        let mut i = 0;
+        while i < CUBES.len() {
+            let [a, b, c, d] = CUBES[i];
+            let n = ((mask >> a) & 1) + ((mask >> b) & 1) + ((mask >> c) & 1) + ((mask >> d) & 1);
+            counts[mask] += [0, 1, 2, 1, 0][n];
+            i += 1;
+        }
+        mask += 1;
+    }
+    counts
+};
+
+// Adjacent cells in X share a column of four samples. The right
+// column supplies the odd corners, then becomes the next cell's even
+// corners. Keep the full classes for the color of each crossing.
+fn row_cells(
+    grid: Grid,
+    class_at: &impl Fn(usize) -> u8,
+    y: usize,
+    z: usize,
+) -> impl Iterator<Item = (usize, usize, [u8; 8])> + '_ {
+    let [nx, ny, nz] = grid.dims;
+    let mut left = [AIR; 4];
+    let mut even = 0;
+    (0..=nx).map(move |x| {
+        let right: [u8; 4] = std::array::from_fn(|i| {
+            let y = y + (i & 1);
+            let z = z + (i >> 1);
+            if x == nx || y == 0 || y > ny || z == 0 || z > nz {
+                AIR
+            } else {
+                class_at(grid.index([x, y - 1, z - 1]))
+            }
+        });
+        let [a, b, c, d] = left;
+        let [e, f, g, h] = right;
+        let odd = (usize::from(is_solid(e)) << 1)
+            | (usize::from(is_solid(f)) << 3)
+            | (usize::from(is_solid(g)) << 5)
+            | (usize::from(is_solid(h)) << 7);
+        let mask = even | odd;
+        even = odd >> 1;
+        left = right;
+        (x, mask, [a, e, b, f, c, g, d, h])
+    })
+}
+
+/// Check a run of native layers against its remaining triangle budget.
+/// The caller holds the same immutable sample planes used for contouring.
+pub(super) fn layers_fit(
+    grid: Grid,
+    class_at: &(impl Fn(usize) -> u8 + Sync),
+    layers: Range<usize>,
+    limit: usize,
+) -> bool {
+    let [nx, ny, _] = grid.dims;
+    // Small runs cannot exhaust the budget even at two triangles per tetrahedron.
+    if (nx + 1) * (ny + 1) * layers.len() <= limit / (2 * CUBES.len()) {
+        return true;
+    }
+    layers
+        .into_par_iter()
+        .map(|z| {
+            let mut total = 0;
+            for y in 0..=ny {
+                for (_, mask, _) in row_cells(grid, class_at, y, z) {
+                    total += usize::from(TRIANGLE_COUNTS[mask]);
+                }
+            }
+            total
+        })
+        .sum::<usize>()
+        <= limit
+}
+
 pub(super) fn contour(grid: Grid, classes: &[u8], canceled: &AtomicBool) -> Option<StockMesh> {
     contour_bounded(grid, classes, canceled, usize::MAX)
 }
@@ -28,8 +114,8 @@ pub(super) fn contour_bounded(
     contour_with(grid, |index| classes[index], canceled, max_triangles)
 }
 
-/// Contour the cells whose class is not air into a mesh, with the class of
-/// each triangle. `None` when cancelled or past `max_triangles`.
+/// Contour a fixed lattice of sample classes. Shared corners can be read
+/// once for adjacent cells. `None` when cancelled or past `max_triangles`.
 ///
 /// Slabs of cell layers are contoured in parallel and joined in order, so
 /// the mesh is the one a single pass through every cell would give: the
@@ -82,7 +168,11 @@ pub(super) fn contour_layers(
     for z in layers {
         check_canceled(canceled).ok()?;
         for y in 0..=grid.dims[1] {
-            for x in 0..=grid.dims[0] {
+            for (x, mask, cell) in row_cells(grid, class_at, y, z) {
+                if mask == 0 || mask == 255 {
+                    continue;
+                }
+                let solid = cell.map(is_solid);
                 let points: [[usize; 3]; 8] = std::array::from_fn(|corner| {
                     [
                         x + (corner & 1),
@@ -90,17 +180,6 @@ pub(super) fn contour_layers(
                         z + ((corner >> 2) & 1),
                     ]
                 });
-                let cell = points.map(|p| {
-                    if (0..3).any(|axis| p[axis] == 0 || p[axis] > grid.dims[axis]) {
-                        AIR
-                    } else {
-                        class_at(grid.index(p.map(|value| value - 1)))
-                    }
-                });
-                let solid = cell.map(|class| class == STOCK || class == LEFTOVER);
-                if solid.iter().all(|&class| class == solid[0]) {
-                    continue;
-                }
                 let positions = points.map(|p| {
                     std::array::from_fn(|axis| {
                         grid.min[axis] + (p[axis] as f64 - 0.5) * grid.pitch[axis]
@@ -294,6 +373,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layer_budget_matches_emission_at_every_cube_mask_and_slab_boundary() {
+        let grid = Grid::new([0.; 3], [2.; 3], 1.).unwrap();
+        let canceled = AtomicBool::new(false);
+        for mask in 0..256 {
+            let classes: [u8; 8] = std::array::from_fn(|i| match (mask & (1 << i) != 0, i % 2) {
+                (true, 0) => STOCK,
+                (true, _) => LEFTOVER,
+                (false, 0) => AIR,
+                (false, _) => GOUGE,
+            });
+            let read = |i| classes[i];
+            let (_, observed, corners) = row_cells(grid, &read, 1, 1).nth(1).unwrap();
+            assert_eq!(observed, mask);
+            assert_eq!(corners, classes);
+            for layers in [0..1, 1..2, 2..3, 0..3] {
+                let actual = contour_layers(grid, &read, &canceled, usize::MAX, layers.clone())
+                    .unwrap()
+                    .triangle_count();
+                assert!(
+                    layers_fit(grid, &read, layers.clone(), actual),
+                    "mask {mask} {layers:?}"
+                );
+                if actual > 0 {
+                    assert!(
+                        !layers_fit(grid, &read, layers.clone(), actual - 1),
+                        "mask {mask} {layers:?}"
+                    );
+                }
+            }
+        }
+        assert!(layers_fit(
+            grid,
+            &|_| panic!("a run guaranteed to fit needs no reads"),
+            0..3,
+            27 * 12
+        ));
+    }
+
+    #[test]
     fn indexed_mesh_closes_holes_and_outer_boundary() {
         let grid = Grid::new([0.0; 3], [4.0; 3], 1.0).unwrap();
         let mut cells = vec![STOCK; grid.count()];
@@ -352,6 +470,26 @@ mod tests {
                     })
                     .collect();
                 let class_at = |index: usize| cells[index];
+                // Independent eight-corner lookup, including the padded
+                // exterior. Colors matter even when solidity agrees.
+                for z in 0..=dims[2] {
+                    for y in 0..=dims[1] {
+                        for (x, mask, corners) in row_cells(grid, &class_at, y, z) {
+                            let expected = std::array::from_fn(|i| {
+                                let p = [x + (i & 1), y + ((i >> 1) & 1), z + ((i >> 2) & 1)];
+                                if (0..3).any(|axis| p[axis] == 0 || p[axis] > dims[axis]) {
+                                    AIR
+                                } else {
+                                    cells[grid.index(p.map(|value| value - 1))]
+                                }
+                            });
+                            assert_eq!(corners, expected);
+                            for (i, c) in expected.into_iter().enumerate() {
+                                assert_eq!(mask & (1 << i) != 0, c == STOCK || c == LEFTOVER);
+                            }
+                        }
+                    }
+                }
                 let canceled = AtomicBool::new(false);
                 let whole = contour_in_slabs(grid, &class_at, &canceled, usize::MAX, 1).unwrap();
                 for slabs in [2, 3, 5, dims[2] + 1, 64] {
@@ -371,6 +509,8 @@ mod tests {
                 }
                 if let Some(limit) = whole.1.len().checked_sub(1) {
                     meshed += 1;
+                    assert!(!layers_fit(grid, &class_at, 0..dims[2] + 1, limit));
+                    assert!(layers_fit(grid, &class_at, 0..dims[2] + 1, limit + 1));
                     assert!(contour_in_slabs(grid, &class_at, &canceled, limit, 3).is_none());
                     assert!(contour_in_slabs(grid, &class_at, &canceled, limit + 1, 3).is_some());
                 }
