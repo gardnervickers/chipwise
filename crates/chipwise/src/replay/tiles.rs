@@ -170,7 +170,12 @@ impl CompiledStore for Kept<CompiledPath> {
     }
     fn insert(&self, key: [u8; 32], value: Arc<CompiledPath>) {
         let bytes = value.estimated_bytes();
-        Kept::insert(self, key, value, bytes, Priority::Complete)
+        let priority = if value.is_opportunistic() {
+            Priority::Opportunistic
+        } else {
+            Priority::Complete
+        };
+        Kept::insert(self, key, value, bytes, priority)
     }
 }
 
@@ -223,6 +228,8 @@ impl VerdictStore for Verdicts {
 mod tests {
     use super::*;
     use Priority::{Complete, Opportunistic};
+
+    mod compiled;
 
     fn insert(store: &Kept<u8>, key: u8, size: usize, priority: Priority) {
         store.insert([key; 32], Arc::new(key), size, priority);

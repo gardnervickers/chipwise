@@ -73,11 +73,27 @@ pub struct SweepCompiler<'a> {
 
 /// A single path's compiled layers. Motion indices are local to the
 /// path. Times, lines and operation numbers always come from the caller.
-pub struct CompiledPath(Box<[RecordedSweep]>);
+pub struct CompiledPath(Data);
+mod packed;
+const MAX_PATH_BYTES: usize = 64 << 20;
+enum Data {
+    Plain(Box<[RecordedSweep]>),
+    Packed(packed::Packed),
+}
 
 impl CompiledPath {
+    /// Optional storage hint. Oversized paths can use spare space without
+    /// displacing ordinary compiled paths. Both require the same exact key.
+    pub fn is_opportunistic(&self) -> bool {
+        matches!(self.0, Data::Packed(_))
+    }
+
     pub fn estimated_bytes(&self) -> usize {
-        size_of::<Self>() + size_of_val(self.0.as_ref())
+        size_of::<Self>()
+            + match &self.0 {
+                Data::Plain(r) => size_of_val(&**r),
+                Data::Packed(p) => p.bytes(),
+            }
     }
 }
 
@@ -153,16 +169,21 @@ impl SweepCompiler<'_> {
         }
         let key = hash.finalize().into();
         if let Some(hit) = store.lookup(&key) {
-            check_batch(self.sweeps.len(), &hit.0, first)?;
-            self.sweeps.extend(hit.0.iter().map(|record| RecordedSweep {
-                motion: record.motion + first,
-                ..*record
-            }));
+            let records = match &hit.0 {
+                Data::Packed(p) => return p.append(&mut self.sweeps, first),
+                Data::Plain(r) => r,
+            };
+            check_batch(self.sweeps.len(), records, first)?;
+            self.sweeps
+                .extend(records.iter().map(|record| RecordedSweep {
+                    motion: record.motion + first,
+                    ..*record
+                }));
         } else {
             let start = self.sweeps.len();
             build(self)?;
             let records = &self.sweeps[start..];
-            if size_of_val(records) <= 64 << 20 {
+            if size_of_val(records) <= MAX_PATH_BYTES {
                 let local = records
                     .iter()
                     .map(|record| RecordedSweep {
@@ -170,7 +191,9 @@ impl SweepCompiler<'_> {
                         ..*record
                     })
                     .collect();
-                store.insert(key, Arc::new(CompiledPath(local)));
+                store.insert(key, Arc::new(CompiledPath(Data::Plain(local))));
+            } else if let Some(p) = packed::Packed::new(records, first, self.tools) {
+                store.insert(key, Arc::new(CompiledPath(Data::Packed(p))));
             }
         }
         Ok(())

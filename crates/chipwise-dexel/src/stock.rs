@@ -1178,8 +1178,18 @@ impl SweepError {
 // A batch can straddle the limit. Report the first record that would
 // overflow it, accounting for a cached batch's path-local move indices.
 fn check_batch(used: usize, records: &[RecordedSweep], first: usize) -> Result<(), SweepError> {
-    if let Some(record) = records.get(MAX_SWEEPS - used) {
-        return Err(SweepError::budget(first + record.motion));
+    check_batch_motion(MAX_SWEEPS - used, first, |i| {
+        records.get(i).map(|r| r.motion)
+    })
+}
+
+fn check_batch_motion(
+    remaining: usize,
+    first: usize,
+    motion_at: impl FnOnce(usize) -> Option<usize>,
+) -> Result<(), SweepError> {
+    if let Some(motion) = motion_at(remaining) {
+        return Err(SweepError::budget(first + motion));
     }
     Ok(())
 }
