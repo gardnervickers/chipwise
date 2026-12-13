@@ -220,6 +220,7 @@ const LOST_CUTS: &str = "lowering returned no cutting moves";
 const SOLVER_AXES_LOST: &str = "canonical cutting axes do not match the cylindrical solver";
 const LOWERED_SOLVER_AXES_LOST: &str = "lowered cutting axes do not match the cylindrical solver";
 const FIXED_AXIS_IGNORED: &str = "cutting axes depart from the requested Fixed axis";
+const LOWERED_FIXED_AXIS_LOST: &str = "lowered cutting axes depart from the requested Fixed axis";
 const LEAD_LEAN_IGNORED: &str = "planner returned cuts without evaluating LeadLean";
 
 // Keep a guide policy's real requests and distinguish a bypass from legal
@@ -565,6 +566,16 @@ impl<'scene> Probe<'scene> {
                     && !self.has_lowered_solver_axes(&lowered)
                 {
                     Some(LOWERED_SOLVER_AXES_LOST)
+                } else if self.axis_case == AxisMode::Fixed
+                    && !has_lowered_fixed_cuts(
+                        self.machine,
+                        &seated,
+                        &lowered,
+                        lowered_cut,
+                        self.axis,
+                    )
+                {
+                    Some(LOWERED_FIXED_AXIS_LOST)
                 } else {
                     None
                 };
@@ -698,6 +709,29 @@ fn has_fixed_cuts(path: &Toolpath, expected: Unit3) -> bool {
         }),
         Span::Reposition { .. } | Span::Event(_) => true,
     })
+}
+
+/// Whether every lowered move of the cutting kind holds `expected` at both
+/// ends, sign included, as the machine's forward kinematics read its joints
+/// through the mounting the motion was lowered for. The canonical axis is
+/// the chart's own; this is the axis the machine then holds.
+fn has_lowered_fixed_cuts(
+    machine: &MachineModel,
+    seated: &Setup,
+    path: &Lowered,
+    cut: MoveKind,
+    expected: Unit3,
+) -> bool {
+    let kinematics = machine
+        .kinematics(seated)
+        .expect("kinematics for the successfully lowered setup");
+    path.moves()
+        .filter(|motion| motion.semantic == cut)
+        .flat_map(|motion| [motion.from, motion.to])
+        .all(|joints| {
+            Unit3::new(Vec3::from_array(kinematics.forward(joints).axis))
+                .is_some_and(|axis| axis.angle_to(&expected) < 1e-6)
+        })
 }
 
 fn has_cylindrical_solver_axes(path: &Toolpath, strategy: Strategy) -> bool {
@@ -1159,6 +1193,66 @@ fn removed_motion_and_an_empty_region_never_satisfy_each_other() {
              selected region.)"
         )
     );
+}
+
+/// A lowered Fixed cut is held to the signed axis asked for, read through
+/// the machine rather than from the canonical path. On the A table a cut at
+/// A0 holds the spindle axis, and one turned 18 degrees holds the axis that
+/// turn gives: 18 degrees from the spindle and square to the rotary. Neither
+/// holds the other's axis, the tilt's mirror or a reversed axis, and one end
+/// off the axis is enough. Moves that do not cut are not held to it.
+#[test]
+fn lowered_fixed_cuts_hold_the_signed_axis_through_the_machine() {
+    use chipwise_kinematics::{Joints, LoweredItem, MoveFlags, Source, TcpMotion, TcpMove};
+    use chipwise_toolpath::Feed;
+
+    let machine = profiles::named(XYZA).unwrap();
+    let setup = Setup::default();
+    let kinematics = machine.kinematics(&setup).unwrap();
+    let turned = |a: f64| -> Joints { [1.0, 2.0, 3.0, a, 0.0, 0.0] };
+    let axis_at =
+        |a: f64| Unit3::new(Vec3::from_array(kinematics.forward(turned(a)).axis)).unwrap();
+    let (upright, tilted) = (axis_at(0.0), axis_at(18.0));
+    assert!(upright.get().distance(Vec3::Z) < 1e-12, "{upright:?}");
+    let cos = tilted.get().dot(upright.get());
+    assert!((cos - 18.0_f64.to_radians().cos()).abs() < 1e-12, "{cos}");
+    assert!(tilted.get().dot(Vec3::X).abs() < 1e-12, "{tilted:?}");
+    let mirror = Unit3::new(tilted.get() * Vec3::new(1.0, -1.0, 1.0)).unwrap();
+
+    let stroke = |kind: MoveKind, from: f64, to: f64| Lowered {
+        items: vec![LoweredItem::Move(TcpMove {
+            motion: TcpMotion::Linear,
+            semantic: kind,
+            from: turned(from),
+            to: turned(to),
+            feed: Feed::PerMinute(240.0),
+            spindle_rpm: None,
+            start_s: 0.0,
+            duration_s: 0.0,
+            achievable_duration_s: None,
+            tool: 0,
+            op: 0,
+            source: Source { span: 0, index: 0 },
+            tag: None,
+            flags: MoveFlags::default(),
+        })],
+        ..Lowered::default()
+    };
+    let holds = |lowered: &Lowered, axis: Unit3| {
+        has_lowered_fixed_cuts(&machine, &setup, lowered, MoveKind::Cut, axis)
+    };
+    let level = stroke(MoveKind::Cut, 0.0, 0.0);
+    let indexed = stroke(MoveKind::Cut, 18.0, 18.0);
+    assert!(holds(&level, upright) && holds(&indexed, tilted));
+    for wrong in [tilted, mirror, -upright] {
+        assert!(!holds(&level, wrong), "A0 against {wrong:?}");
+    }
+    for wrong in [upright, mirror, -tilted] {
+        assert!(!holds(&indexed, wrong), "A18 against {wrong:?}");
+    }
+    let turning = stroke(MoveKind::Cut, 0.0, 18.0);
+    assert!(!holds(&turning, upright) && !holds(&turning, tilted));
+    assert!(holds(&stroke(MoveKind::Rapid, 18.0, 18.0), upright));
 }
 
 /// The strategies that plan only on a planar stock-section chart.

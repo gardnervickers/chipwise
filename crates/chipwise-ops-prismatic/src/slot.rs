@@ -9,7 +9,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point2, Point3, PointIn, Vec2, plane2d::Seg2};
+use chipwise_geom::{Point2, Point3, PointIn, Unit3, UnitIn, Vec2, plane2d::Seg2};
 use chipwise_toolpath::MoveKind;
 use serde::Deserialize;
 
@@ -182,25 +182,23 @@ impl Pattern for Slotting {
         let Some(stock) = ctx.stock else {
             return Err(invalid("Slotting requires an incoming stock model."));
         };
-        let enclosure = stock
-            .material_bounds()
-            .filter(|bounds| !bounds.is_empty())
-            .ok_or_else(|| invalid("The stock enclosure is empty."))?;
-        let inverse = frame.inverse();
-        let corners = [enclosure.min.x, enclosure.max.x]
-            .into_iter()
-            .flat_map(|x| {
-                [enclosure.min.y, enclosure.max.y]
-                    .into_iter()
-                    .flat_map(move |y| {
-                        [enclosure.min.z, enclosure.max.z].map(|z| {
-                            inverse
-                                .apply_point(PointIn::new(Point3::new(x, y, z)))
-                                .into_inner()
-                        })
-                    })
-            });
-        let stock_corners: Vec<_> = corners.collect();
+        let extent = |direction| {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
+            let axis = frame.apply_unit(UnitIn::new(direction)).into_inner();
+            crate::stock_extent(stock, origin, axis)
+                .map_err(|err| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        None,
+                        PlanErrorKind::CollisionUnresolved,
+                        format!("Could not measure slot stock: {err}"),
+                    )
+                })?
+                .ok_or_else(|| invalid("The stock enclosure is empty."))
+        };
+        let [_, stock_top] = extent(Unit3::Z)?;
         let options = self.options;
         let slot = self.slot;
         let radius = ctx.cutter.profile().max_radius();
@@ -268,8 +266,16 @@ impl Pattern for Slotting {
         }
         let full_width = 2.0 * finish <= tolerance;
         let finish = if full_width { 0.0 } else { finish };
-        let profile = Profile::new(slot, radius, radial_allowance, &stock_corners, tolerance)
-            .ok_or_else(|| {
+        let along = if slot.ends.contains(&SlotEnd::Open) {
+            let axis = Unit3::new((slot.b - slot.a).extend(0.0)).ok_or_else(|| {
+                at_slot("The slot has no tool-centre travel between its ends.".into())
+            })?;
+            extent(axis)?
+        } else {
+            [0.0; 2]
+        };
+        let profile =
+            Profile::new(slot, radius, radial_allowance, along, tolerance).ok_or_else(|| {
                 at_slot("The slot has no tool-centre travel between its ends.".into())
             })?;
         let has_end_walls = slot
@@ -278,10 +284,7 @@ impl Pattern for Slotting {
             .any(|end| matches!(end, SlotEnd::Square | SlotEnd::Filleted(_)));
         let tracks = track_offsets(finish, options, radius, has_end_walls)
             .ok_or_else(|| invalid("The slot stepover requires too many radial tracks."))?;
-        let top = stock_corners
-            .iter()
-            .map(|point| point.z)
-            .fold(slot.top, f64::max);
+        let top = stock_top.max(slot.top);
         let count = ((top - floor) / options.stepdown_mm).ceil();
         if count > MAX_LEVELS as f64 {
             return Err(invalid("The slot stepdown requires too many axial levels."));
@@ -398,12 +401,13 @@ impl Profile {
         mut slot: Slot,
         radius: f64,
         allowance: f64,
-        stock: &[Point3],
+        mut along: [f64; 2],
         tolerance: f64,
     ) -> Option<Self> {
         if slot.ends[1] == SlotEnd::Open && slot.ends[0] != SlotEnd::Open {
             std::mem::swap(&mut slot.a, &mut slot.b);
             slot.ends.swap(0, 1);
+            along = [-along[1], -along[0]];
         }
         let delta = slot.b - slot.a;
         let length = delta.length();
@@ -419,11 +423,9 @@ impl Profile {
                 SlotEnd::Round => *point,
                 SlotEnd::Square | SlotEnd::Filleted(_) => *point + inward * reach,
                 SlotEnd::Open => {
-                    let edge = stock
-                        .iter()
-                        .map(|p| (p.truncate() - *point).dot(inward))
-                        .fold(0.0, f64::min);
-                    *point + inward * (edge - radius - tolerance)
+                    let edge = if i == 0 { along[0] } else { -along[1] };
+                    let extra = (edge - point.dot(inward)).min(0.0);
+                    *point + inward * (extra - radius - tolerance)
                 }
             };
         }
@@ -621,7 +623,7 @@ mod tests {
                 floor: -11.0,
             };
             let finish = slot.width / 2.0 - radius - allowance;
-            Profile::new(slot, radius, allowance, &[], 1e-6)
+            Profile::new(slot, radius, allowance, [slot.a.x, slot.b.x], 1e-6)
                 .unwrap()
                 .leftovers(-11.0, finish)
         };
@@ -738,5 +740,75 @@ mod tests {
         assert_eq!(refusal(&cylinder, None, options), unsupported);
         assert_eq!(refusal(&cylinder, Some(&stock), no_stepdown), unsupported);
         assert_eq!(refusal(&cylinder, Some(&stock), options), unsupported);
+    }
+
+    #[test]
+    fn open_slot_uses_directional_stock_on_either_end() {
+        use chipwise_camcore::{chart::PlaneChart, pipeline::CancellationToken};
+        use chipwise_cutter::Cutter;
+        use chipwise_geom::{Rigid, Vec3, glam::DQuat, tolerance::ToleranceBudget};
+        use chipwise_stockview::{AnalyticStock, StockBlank};
+        use chipwise_toolpath::OpId;
+
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 4.0).unwrap();
+        let tolerance = ToleranceBudget::finishing();
+        let op = OpId("slot".into());
+        let cancellation = CancellationToken::default();
+        let origin = Point3::new(2., 0., -1.);
+        let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(turn, origin).unwrap());
+        let center = origin + turn * Vec3::X;
+        let stock = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: center - turn * (Vec3::Z * 4.),
+                end: center,
+                radius: 5.,
+            },
+            0.01,
+        )
+        .unwrap();
+        let ctx = PatternCtx {
+            op: &op,
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &tolerance,
+            stock: Some(&stock),
+            depth: -1.9,
+            cancellation: &cancellation,
+        };
+        for (ends, edge, sign) in [
+            ([SlotEnd::Open, SlotEnd::Round], -4., -1.),
+            ([SlotEnd::Round, SlotEnd::Open], 6., 1.),
+        ] {
+            let slot = Slot {
+                a: Point2::new(-3.0, 0.),
+                b: Point2::new(4.0, 0.),
+                ends,
+                width: 2.,
+                top: 0.,
+                floor: ctx.depth,
+            };
+            let options = SlotOptions {
+                stepdown_mm: 1.,
+                stepover_mm: 0.5,
+                rough_wall_allowance_mm: 0.,
+                radial_allowance_mm: 0.,
+                bottom_allowance_mm: 0.,
+                extra_clearance_mm: 0.,
+                chip_clearance: false,
+                ramp_angle_deg: DEFAULT_RAMP_ANGLE_DEG,
+            };
+            let passes = Slotting::new(slot, options).generate(&ctx).unwrap();
+            assert_eq!(passes.len(), 2);
+            let Pass::Chart { path, .. } = &passes[0] else {
+                panic!("expected a chart pass")
+            };
+            let entry = path.segments[0].from().x;
+            assert!(
+                (entry - edge - sign * (1. + tolerance.total())).abs() < 1e-9,
+                "{entry}"
+            );
+        }
     }
 }

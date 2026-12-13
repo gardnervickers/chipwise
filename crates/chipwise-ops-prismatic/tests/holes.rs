@@ -903,3 +903,38 @@ fn assert_program(text: &str, expected: &BTreeMap<&str, usize>) -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn automatic_cycle_plane_uses_directional_stock_and_fixture_heights() {
+    for height in [0.0, 1.4] {
+        let (mut case, mut specs) = build();
+        if height > 0.0 {
+            case.fixtures.push(
+                Fixture::box_from_bounds(
+                    "clamp",
+                    Point3::new(3.0, 1.0, 0.0),
+                    Point3::new(4.0, 3.0, height),
+                )
+                .unwrap(),
+            );
+        }
+        let turn = Rigid::from_rotation_translation(
+            DQuat::from_rotation_y(0.67) * DQuat::from_rotation_z(-0.31),
+            Vec3::new(4.0, -7.0, 1.25),
+        )
+        .unwrap();
+        let case = case.transformed(&turn).unwrap();
+        let spec = &mut specs[0];
+        spec.holes.initial_clearance_mm = None;
+        spec.holes.axis = map_axis(&turn, spec.holes.axis);
+        for hole in &mut spec.holes.holes {
+            hole.axis = map_axis(&turn, hole.axis);
+            hole.mouth = map_point(&turn, hole.mouth);
+        }
+        let (result, _) = plan(&case, spec, &analytic(&case), turn, true).unwrap();
+        let (axis, target) = cycle_target(&result.path.unwrap());
+        let home = target.top + axis.get() * target.retract;
+        let local = map_point(&turn.inverse(), home);
+        assert!((local.z - (height + INITIAL)).abs() < 1e-9, "{local:?}");
+    }
+}

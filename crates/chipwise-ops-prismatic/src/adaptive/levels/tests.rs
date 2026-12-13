@@ -768,3 +768,43 @@ fn reserve_a_bore_that_opens_into_an_adjacent_pocket() {
     assert!(protected(-5.0).signed_clearance(just_outside) < 0.0);
     assert!(protected(-7.0).signed_clearance(inside_bore) < 0.0);
 }
+
+#[test]
+fn regional_levels_follow_directional_stock_under_remounting() {
+    let part = Fixture::box_from_bounds("floor", Point3::ZERO, Point3::ONE)
+        .unwrap()
+        .mesh;
+    let family = PlanarLevels { part: &part };
+    let region = Region2::rectangle(Point2::ZERO, Point2::ONE).unwrap();
+    let op = OpId("regional".into());
+    let cancellation = CancellationToken::default();
+    let tool = tool();
+    for turn in [DQuat::IDENTITY, DQuat::from_rotation_x(FRAC_PI_4)] {
+        let origin = Point3::new(3., 4., -2.);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(turn, origin).unwrap());
+        let stock = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: origin,
+                end: origin + turn * (Vec3::Z * 3.5),
+                radius: 5.,
+            },
+            0.02,
+        )
+        .unwrap();
+        let mut ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+        ctx.region = Some(&region);
+        let levels = family.levels(&ctx, &PARAMS).unwrap();
+        assert_eq!(levels.len(), 3, "{levels:?}");
+        assert!((levels[0].top - 3.5).abs() < 1e-9);
+        assert!((levels[0].depth - 2.3).abs() < 1e-9);
+        // A loose enclosure must not turn a floor below the blank into a valid cut.
+        let below = RoughingParams {
+            floor: -1.,
+            ..PARAMS
+        };
+        assert_eq!(
+            family.levels(&ctx, &below).unwrap_err().kind,
+            PlanErrorKind::InvalidInput
+        );
+    }
+}

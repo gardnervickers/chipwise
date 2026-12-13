@@ -43,7 +43,7 @@ use chipwise_camcore::{
 };
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
+use chipwise_geom::{Point2, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath};
 use serde::{Deserialize, Serialize};
 
@@ -797,36 +797,27 @@ impl Holes {
             }
             return Ok(level);
         }
-        let upper = |bounds: Aabb3| {
-            let point = Point3::new(
-                if axis.x >= 0.0 {
-                    bounds.max.x
-                } else {
-                    bounds.min.x
-                },
-                if axis.y >= 0.0 {
-                    bounds.max.y
-                } else {
-                    bounds.min.y
-                },
-                if axis.z >= 0.0 {
-                    bounds.max.z
-                } else {
-                    bounds.min.z
-                },
-            );
-            (point - origin).dot(axis)
-        };
+        env.cancellation.check(&job.op, Stage::Pattern)?;
         let stock_height = env
             .stock
-            .and_then(|stock| stock.material_bounds())
-            .map(upper);
-        let part_height = env.part.vertices().iter().map(|p| (*p - origin).dot(axis));
+            .map(|stock| crate::stock_extent(stock, origin, self.axis))
+            .transpose()
+            .map_err(|err| stock_error(job, cuts[0].mouth, err))?
+            .flatten()
+            .map(|[_, high]| high);
+        let height = |p: &Point3| (*p - origin).dot(axis);
+        let part_height = env.part.vertices().iter().map(height);
         let obstacle_heights = env.scene.obstacles().filter_map(|obstacle| {
-            obstacle
-                .source
-                .bounds()
-                .map(|bounds| upper(bounds) + obstacle.required_clearance)
+            // The maximum of a linear projection over a triangle is at a
+            // vertex. Opaque sources retain their enclosing box.
+            let source = &obstacle.source;
+            let high = if let Some(mesh) = source.fingerprint_mesh() {
+                mesh.vertices().iter().map(height).reduce(f64::max)?
+            } else {
+                chipwise_stockview::StockBlank::Box(source.bounds()?)
+                    .support_from(origin, self.axis)
+            };
+            Some(high + obstacle.required_clearance)
         });
         let envelope = part_height
             .chain(stock_height)

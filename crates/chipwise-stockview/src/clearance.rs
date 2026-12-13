@@ -178,7 +178,10 @@ pub(crate) fn boundary_extent(
                 extent = Some(extent.map_or([at, at], |[low, high]| [low.min(at), high.max(at)]));
             }
         })
-        .map_err(|err| StockError::Geometry(err.to_string()))?;
+        .map_err(|err| match err {
+            ContactError::BoundaryBudget { budget, .. } => StockError::BoundaryBudget(budget),
+            other => StockError::Geometry(other.to_string()),
+        })?;
     Ok(extent)
 }
 
@@ -708,6 +711,10 @@ mod lazy_tests {
         assert!(source.contains(point));
         assert_eq!(source.nearest_boundary(point).unwrap().point, point);
         for source in [source.clone(), source.logged(SourceLog::default())] {
+            assert_eq!(
+                boundary_extent(&source, Unit3::Z),
+                Err(StockError::BoundaryBudget(budget))
+            );
             let result =
                 source.boundary_candidates(&blank, &mut |_| panic!("uncertified triangle"));
             assert_eq!(
