@@ -159,12 +159,61 @@ impl Sweep {
     }
 
     pub fn new(from: Pose, to: Pose, axis: Point, layer: Layer) -> Self {
-        let bottom = add(from.tip, scale(axis, layer.low));
-        let top = add(from.tip, scale(axis, layer.high));
-        let delta = sub(to.tip, from.tip);
+        Self::translated([from.tip, sub(to.tip, from.tip), axis], layer)
+    }
+
+    pub(crate) fn matches_layer(&self, layer: Layer) -> bool {
+        if self.slab.low.to_bits() != layer.low.to_bits()
+            || self.slab.high.to_bits() != layer.high.to_bits()
+        {
+            return false;
+        }
+        let same = match (self.radius, layer.radius) {
+            (
+                Radius::Linear {
+                    at_low: a,
+                    slope: b,
+                },
+                Radius::Linear {
+                    at_low: c,
+                    slope: d,
+                },
+            )
+            | (
+                Radius::Sphere {
+                    radius: a,
+                    center: b,
+                },
+                Radius::Sphere {
+                    radius: c,
+                    center: d,
+                },
+            ) => [a, b].map(f64::to_bits) == [c, d].map(f64::to_bits),
+            (Radius::Circular(a), Radius::Circular(b)) => {
+                a.parameters().map(f64::to_bits) == b.parameters().map(f64::to_bits)
+            }
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+        let other = Self::translated([self.start, self.delta, self.axis], layer);
+        self.min.map(f64::to_bits) == other.min.map(f64::to_bits)
+            && self.max.map(f64::to_bits) == other.max.map(f64::to_bits)
+    }
+
+    pub(crate) fn shift(&self) -> Option<[Point; 3]> {
+        self.turn
+            .is_none()
+            .then_some([self.start, self.delta, self.axis])
+    }
+
+    pub(crate) fn translated([start, delta, axis]: [Point; 3], layer: Layer) -> Self {
+        let bottom = add(start, scale(axis, layer.low));
+        let top = add(start, scale(axis, layer.high));
         let envelope = |i: usize| layer.max_radius * (1.0 - axis[i] * axis[i]).max(0.0).sqrt();
         Self {
-            start: from.tip,
+            start,
             delta,
             axis,
             slab: Range::new(layer.low, layer.high),
