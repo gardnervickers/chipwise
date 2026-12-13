@@ -776,6 +776,9 @@ impl Planner {
         mut self,
         builder: Arc<dyn chipwise_stockview::StockBuilder>,
     ) -> Self {
+        // Only native records are known to preserve the entire committed
+        // state in a fresh query view, including spindle and diagnostics.
+        self.operations.commits.disable_live();
         self.stock_builder = Some(builder);
         self
     }
@@ -795,10 +798,10 @@ impl Planner {
         };
         let operations =
             engine::operation_cache::OperationCache::with_limits(bytes, bytes - reserve);
-        let planner =
-            Self::with_operations(operations).with_stock_builder(Arc::new(engine::stock::Dexels {
-                sections: Some(store.clone()),
-            }));
+        let mut planner = Self::with_operations(operations);
+        planner.stock_builder = Some(Arc::new(engine::stock::Dexels {
+            sections: Some(store.clone()),
+        }));
         (planner, Some(store))
     }
 
@@ -1869,7 +1872,11 @@ fn plan_job(
                         cancellation: &cache.cancellation,
                     };
                     if cache.record_stock
-                        && let Some(snapshot) = engine::stock_record(&job_inputs(), &job_stock)
+                        && let Some(snapshot) = engine::stock_record(
+                            &job_inputs(),
+                            &job_stock,
+                            &mut cache.operations.commits,
+                        )
                     {
                         stock_before.insert(id.clone(), snapshot);
                     }
@@ -2836,7 +2843,7 @@ fn plan_job(
         export,
         effective_post_options,
         committed_stock: if final_stock {
-            job_stock.finish()
+            job_stock.finish(&mut cache.operations.commits)
         } else {
             None
         },

@@ -2677,3 +2677,155 @@ fn fresh_comparisons_belong_to_one_planner_even_on_the_same_thread() {
     assert!(bytes(&test.plan(&mut checked, &test.job)) == original);
     test.assert_calls(on_hit(&checked));
 }
+
+#[test]
+fn live_records_reuse_only_the_same_commit_chain() {
+    let test = Coupon::new();
+    let (mut planner, store) = Planner::with_native_sections(128 * 1024, 64 * 1024);
+    planner.set_stock_record(true);
+    planner.verify_read_reuse_for_test(true);
+    let cold = test.plan_final(&mut planner, &test.job);
+    let enabled = crate::traces::reuse_enabled();
+    assert_eq!(store.is_some(), enabled);
+    let commits = &mut planner.operations.commits;
+    assert_eq!(commits.len(), 0);
+    assert_eq!(commits.live.entries.len(), if enabled { 3 } else { 0 });
+    commits.misses.clear();
+
+    let warm = test.plan_final(&mut planner, &test.job);
+    assert_eq!(bytes(&warm), bytes(&cold));
+    let commits = &mut planner.operations.commits;
+    assert_eq!(commits.hits, if enabled { 3 } else { 0 });
+    assert!(commits.misses.is_empty());
+    assert!(commits.live.bytes > 0 || !enabled);
+    assert!(commits.bytes + commits.live.bytes <= commits.max_bytes as usize);
+    // The most recently recorded view expires, but the first is still live.
+    drop(warm);
+
+    // Same material, different cutting history. Only the prefix still matches.
+    let mut edited = test.job.clone();
+    operation(&mut edited, &test.ids[1])
+        .overrides
+        .insert("test_retrace".into(), json!(true));
+    let changed = test.plan_final(&mut planner, &edited);
+    let fresh = test.plan_final(&mut uncached(), &edited);
+    assert_eq!(bytes(&changed), bytes(&fresh));
+    let history = |plan: &Planned| {
+        serde_json::to_vec(&dexel(plan.committed_stock().unwrap()).history()).unwrap()
+    };
+    assert_eq!(history(&changed), history(&fresh));
+    assert_ne!(history(&changed), history(&cold));
+    let commits = &mut planner.operations.commits;
+    if enabled {
+        assert_eq!(commits.hits, 4);
+        assert_eq!(commits.misses, test.ids[1..]);
+    }
+    commits.misses.clear();
+    drop(cold);
+    drop(changed);
+    assert!(
+        commits
+            .live
+            .entries
+            .iter()
+            .all(|e| e.value.restore(e.key).is_none())
+    );
+    let retry = test.plan_final(&mut planner, &edited);
+    assert_eq!(history(&retry), history(&fresh));
+    if enabled {
+        assert_eq!(planner.operations.commits.misses, test.ids);
+    }
+}
+
+#[test]
+fn live_records_need_an_owner_and_yield_to_the_snapshot_budget() {
+    let test = Coupon::new();
+    let enabled = crate::traces::reuse_enabled();
+    let mut planner = Planner::with_stock_cache_bytes(128 * 1024);
+    planner.set_stock_record(true);
+    let first = test.plan_final(&mut planner, &test.job);
+    let cache = &mut planner.operations.commits;
+    if !enabled {
+        assert!(cache.live.entries.is_empty());
+        return;
+    }
+    let charge = cache.live.entries.front().unwrap().bytes;
+    assert!(charge > size_of::<Trace<StockKey, (), stock::LiveCommit>>());
+    assert_eq!(cache.live.bytes, 3 * charge);
+    let owner = first.committed_stock().unwrap();
+    assert_eq!(Arc::strong_count(owner), 1);
+    let weak = Arc::downgrade(owner);
+    drop(first);
+    assert!(weak.upgrade().is_none());
+
+    // Keep only the latest plan, with no lookup of expired older variants
+    // by changing the first cut every time.
+    for i in 0..=MAX_COMMIT_ENTRIES / 3 {
+        let mut job = test.job.clone();
+        operation(&mut job, &test.ids[0])
+            .overrides
+            .insert("test_retract".into(), json!(1.0 + i as f64));
+        let _ = test.plan_final(&mut planner, &job);
+    }
+    let cache = &mut planner.operations.commits;
+    assert_eq!(cache.live.entries.len(), MAX_COMMIT_ENTRIES);
+    assert_eq!(cache.live.bytes, MAX_COMMIT_ENTRIES * charge);
+    assert!(cache.live.entries.iter().all(|entry| !entry.value.live()));
+
+    // Simulate the strong cache growing to within one entry of the limit.
+    cache.bytes = cache.max_bytes as usize - charge;
+    cache.trim_live();
+    assert_eq!(cache.live.bytes, charge);
+    cache.bytes += 1;
+    cache.trim_live();
+    assert_eq!(cache.live.bytes, 0);
+    cache.bytes = 0;
+
+    for budget in [0, charge as u64 - 1, charge as u64] {
+        let mut planner = Planner::with_stock_cache_bytes(budget);
+        planner.set_stock_record(true);
+        let plan = test.plan_final(&mut planner, &test.job);
+        let cache = &planner.operations.commits;
+        assert_eq!(
+            cache.live.bytes,
+            if budget == charge as u64 { charge } else { 0 }
+        );
+        assert_eq!(cache.bytes, 0);
+        drop(plan);
+    }
+}
+
+#[test]
+fn live_records_respect_the_requested_views_and_builder() {
+    let test = Coupon::new();
+    for (record, keep, count) in [
+        (false, false, 0),
+        (false, true, 1),
+        (true, false, 2),
+        (true, true, 3),
+    ] {
+        let mut planner = Planner::with_stock_cache_bytes(128 * 1024);
+        planner.set_stock_record(record);
+        let run = |planner: &mut Planner| {
+            crate::plan_inner(&test.part, test.job.clone(), planner, &test.registry, keep).unwrap()
+        };
+        let first = run(&mut planner);
+        let second = run(&mut planner);
+        assert_eq!(bytes(&first), bytes(&second));
+        assert_eq!(
+            planner.operations.commits.hits,
+            if crate::traces::reuse_enabled() {
+                count
+            } else {
+                0
+            }
+        );
+        // Even a replacement with an equivalent builder must lose the
+        // native-only shortcut, including previously recorded entries.
+        planner = planner.with_stock_builder(Arc::new(Dexels::default()));
+        let third = run(&mut planner);
+        assert_eq!(bytes(&first), bytes(&third));
+        assert!(!planner.operations.commits.live.is_enabled());
+        assert!(planner.operations.commits.live.entries.is_empty());
+    }
+}

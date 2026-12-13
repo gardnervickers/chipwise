@@ -185,6 +185,68 @@ pub(super) struct Committed {
     view: Arc<std::sync::OnceLock<Arc<dyn StockSnapshot>>>,
 }
 
+impl Committed {
+    // Only called when returning this cut's final snapshot or its own
+    // independent recording. An uncut blank has no completed commit.
+    fn remember(&self, cache: &mut CommitCache, held: &Arc<dyn StockSnapshot>) {
+        let Some(key) = self.key else { return };
+        if self.commits == 0 {
+            return;
+        }
+        let coarse = match self.coarse.as_ref() {
+            Some(report) => match (report.resolution, report.limit) {
+                (Some(pitch), Some(requested)) => Some((pitch, requested)),
+                _ => return,
+            },
+            None => None,
+        };
+        cache.remember(
+            key,
+            LiveCommit {
+                stock: Arc::downgrade(held),
+                commits: self.commits,
+                coarse,
+                // Weak keeps the Arc header and inline allocation after expiry.
+                allocation: size_of_val(held.as_ref()) + 2 * size_of::<usize>(),
+            },
+        );
+    }
+}
+
+/// A native stock held by a plan, with the non-stock inputs needed to
+/// reconstruct its committed state. Never keep the plan or its query caches.
+pub(super) struct LiveCommit {
+    stock: std::sync::Weak<dyn StockSnapshot>,
+    commits: usize,
+    coarse: Option<(f64, f64)>,
+    allocation: usize,
+}
+
+impl LiveCommit {
+    pub(super) fn live(&self) -> bool {
+        self.stock.strong_count() > 0
+    }
+
+    pub(super) fn allocation(&self) -> usize {
+        self.allocation
+    }
+
+    pub(super) fn restore(&self, key: StockKey) -> Option<Committed> {
+        // Upgrade may race the last reader. Take a private query view
+        // of the same immutable native state, history, clock and spindle.
+        Some(Committed {
+            key: Some(key),
+            stock: self.stock.upgrade()?.fresh_view(),
+            commits: self.commits,
+            content: Arc::default(),
+            coarse: self
+                .coarse
+                .map(|(pitch, requested)| Arc::new(coarse_resolution(pitch, requested))),
+            view: Arc::default(),
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct StockKey {
     pub(super) paths: Key,
@@ -383,8 +445,10 @@ impl JobStock {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Option<Arc<dyn StockSnapshot>> {
-        self.committed.map(|stock| stock.stock)
+    pub(crate) fn finish(self, cache: &mut CommitCache) -> Option<Arc<dyn StockSnapshot>> {
+        let cut = self.committed?;
+        cut.remember(cache, &cut.stock);
+        Some(cut.stock)
     }
 
     // Every plan that reaches this snapshot shares its mesh and scenes, which
@@ -457,10 +521,13 @@ impl JobStock {
     /// nothing the plan computes or reports.
     pub(crate) fn record(
         &self,
+        cache: &mut CommitCache,
         blank: impl FnOnce() -> Option<(StockBlank, f64)>,
     ) -> Option<Arc<dyn StockSnapshot>> {
         if let Some(cut) = &self.committed {
-            return Some(cut.stock.fresh_view());
+            let snapshot = cut.stock.fresh_view();
+            cut.remember(cache, &snapshot);
+            return Some(snapshot);
         }
         let built = match self.initial.get() {
             Some(built) => built,
@@ -989,15 +1056,19 @@ mod size_tests {
         let (bounds, blank) = long_blank(400.0);
         let builder = Arc::new(Counted(Default::default()));
         let stock = JobStock::shaped(bounds, 0.1, None, builder.clone());
-        assert!(stock.record(|| None).is_none(), "no blank to build from");
-        let record = stock.record(|| Some((blank, 0.1))).unwrap();
+        let mut commits = super::super::operation_cache::OperationCache::new(0).commits;
+        assert!(
+            stock.record(&mut commits, || None).is_none(),
+            "no blank to build from"
+        );
+        let record = stock.record(&mut commits, || Some((blank, 0.1))).unwrap();
         assert_eq!(stock.coarse(), None);
         let view = stock.initial_query_view(blank, 0.1).unwrap();
         assert!(stock.coarse().is_some());
         assert_eq!(dexel(&record).spacing(), dexel(&view).spacing());
         assert_eq!(builder.0.load(std::sync::atomic::Ordering::Relaxed), 1);
         // Once built, a record needs nothing more.
-        assert!(stock.record(|| unreachable!()).is_some());
+        assert!(stock.record(&mut commits, || unreachable!()).is_some());
     }
 
     /// Past twice the pitch asked for, the blank is refused with the
