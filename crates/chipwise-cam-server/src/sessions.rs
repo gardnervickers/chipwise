@@ -74,11 +74,11 @@ pub(crate) struct App {
     verifiers: Arc<Semaphore>,
     /// What replays have worked out, kept for the life of the process and
     /// shared by every job: each answer is keyed by what was asked.
-    replay_memo: Arc<chipwise::replay::ReplayMemo>,
+    pub(crate) replay_memo: Arc<chipwise::replay::ReplayMemo>,
     /// Playback work has its own lane, so the view never queues behind a
     /// verification that holds the verifier.
     players: Arc<Semaphore>,
-    simulations: Mutex<SimulationCache>,
+    simulations: Arc<Mutex<SimulationCache>>,
     pub(crate) event_log: Option<Arc<EventLog>>,
 }
 
@@ -91,6 +91,59 @@ struct SimulationCache {
     // corresponding entry from the completed-results cache.
     active: HashMap<SimulationKey, Weak<Simulations>>,
     retained: VecDeque<(SimulationKey, Weak<Planned>, Arc<Simulations>)>,
+    /// Job revisions an open preview goes back to when it is discarded,
+    /// with how many previews do. Their replays are kept beyond the bound.
+    pinned: HashMap<SimulationKey, usize>,
+}
+
+impl SimulationCache {
+    /// Every pinned entry, and the newest others within the bound.
+    fn trim(&mut self) {
+        let mut kept = 0;
+        let pinned = &self.pinned;
+        self.retained.retain(|(key, _, _)| {
+            if pinned.contains_key(key) {
+                return true;
+            }
+            kept += 1;
+            kept <= RETAINED_SIMULATION_JOBS
+        });
+        self.active.retain(|_, entry| entry.strong_count() != 0);
+    }
+
+    /// Make `key`'s replays the newest, if they are kept.
+    fn touch(&mut self, key: &SimulationKey) {
+        if let Some(index) = self
+            .retained
+            .iter()
+            .position(|(cached, _, _)| cached == key)
+        {
+            let entry = self.retained.remove(index).expect("retained entry");
+            self.retained.push_front(entry);
+        }
+    }
+}
+
+/// Keeps a job revision's replays while a preview of it is open, so
+/// discarding the preview shows the job again without replaying it.
+struct ReplayPin {
+    cache: Arc<Mutex<SimulationCache>>,
+    key: SimulationKey,
+}
+
+impl Drop for ReplayPin {
+    fn drop(&mut self) {
+        let Ok(mut cache) = self.cache.lock() else {
+            return;
+        };
+        if let Some(count) = cache.pinned.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                cache.pinned.remove(&self.key);
+            }
+        }
+        cache.trim();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,12 +293,29 @@ impl App {
             });
         cache.active.insert(key.clone(), Arc::downgrade(&result));
         // Keep the preceding revision's sweeps alive until this one can
-        // reuse them by content. The same global two-entry bound applies.
+        // reuse them by content. The same global two-entry bound applies,
+        // beside the revisions open previews go back to.
         cache.retained.retain(|(cached, _, _)| *cached != key);
         cache.retained.push_front((key, plan_key, result.clone()));
-        cache.retained.truncate(RETAINED_SIMULATION_JOBS);
-        cache.active.retain(|_, entry| entry.strong_count() != 0);
+        cache.trim();
         result
+    }
+
+    /// Keep the replays of job `id` at `rev` until the pin is dropped,
+    /// including those made after this.
+    fn pin_replays(&self, id: &str, rev: u64) -> ReplayPin {
+        let key = (id.to_owned(), rev);
+        *self
+            .simulations
+            .lock()
+            .expect("simulation cache")
+            .pinned
+            .entry(key.clone())
+            .or_default() += 1;
+        ReplayPin {
+            cache: self.simulations.clone(),
+            key,
+        }
     }
 
     /// Finished replays of this job revision, if any are still held.
@@ -308,7 +378,7 @@ impl App {
             verifiers: Arc::new(Semaphore::new(1)),
             replay_memo: Arc::default(),
             players: Arc::new(Semaphore::new(1)),
-            simulations: Mutex::default(),
+            simulations: Arc::default(),
             event_log,
         }))
     }
@@ -668,6 +738,7 @@ impl App {
                 base: base.id.clone(),
                 rev,
                 _job: base.clone(),
+                _replays: self.pin_replays(&base.id, rev),
             }),
         ));
         {
@@ -701,7 +772,19 @@ impl App {
             }
         };
         preview.close(&mut *preview.lock()?);
+        self.show_again(&preview);
         Ok(())
+    }
+
+    /// A preview that goes leaving its job as it was shows the job again:
+    /// the job's replays are the newest now, and stay once the preview's
+    /// pin goes.
+    pub(crate) fn show_again(&self, preview: &Session) {
+        if let Some(of) = &preview.preview
+            && let Ok(mut cache) = self.simulations.lock()
+        {
+            cache.touch(&(of.base.clone(), of.rev));
+        }
     }
 
     /// Drop a preview that was applied, and so closed.
@@ -1023,7 +1106,7 @@ impl App {
         let Ok(state) = job.lock() else {
             return false;
         };
-        if state.rev != rev || state.working || state.error.is_some() {
+        if state.rev != rev || state.working || state.error.is_some() || state.closed {
             return false;
         }
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
@@ -1347,7 +1430,7 @@ impl App {
         let Ok(mut state) = job.lock() else {
             return false;
         };
-        if state.rev != rev || state.working || state.error.is_some() {
+        if state.rev != rev || state.working || state.error.is_some() || state.closed {
             return false;
         }
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
@@ -1646,6 +1729,9 @@ pub(crate) struct PreviewOf {
     /// Keeps the job in memory while it has a preview, so applying never
     /// waits for the job to be read and planned again.
     _job: Arc<Session>,
+    /// Keeps the job's replays at `rev`, so discarding never waits for
+    /// the job to be played and replayed again.
+    _replays: ReplayPin,
 }
 
 /// A settled preview's plan of the draft being applied. The job takes it as
@@ -2649,6 +2735,7 @@ mod tests {
                 base: base.id.clone(),
                 rev: 1,
                 _job: base.clone(),
+                _replays: app.pin_replays(&base.id, 1),
             });
             open.insert(preview.id.clone(), Arc::new(preview));
         }
@@ -3763,6 +3850,76 @@ mod tests {
             &completed,
             &next.get(2, &setup.setup, &part, &plan).unwrap()
         ));
+    }
+
+    /// A job revision with a preview open keeps its replays however many
+    /// revisions the preview makes, beside the usual bound, which still
+    /// keeps each preceding revision for the next. Discarded, the preview
+    /// leaves them the newest; a pin taken before they are made keeps them
+    /// too, and two previews of one revision keep them until both go.
+    #[test]
+    fn a_previewed_revision_keeps_its_replays_until_the_preview_goes() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let plan = Arc::new(
+            Planner::default()
+                .plan_preview(
+                    &part,
+                    Planner::default()
+                        .with_suggested_setups(&part, chipwise_cam::Job::default())
+                        .unwrap(),
+                )
+                .unwrap(),
+        );
+        let replays = |id: &str, rev: u64| {
+            Arc::downgrade(&app.simulation_cache(id, rev, &VerificationRun::default(), &plan))
+        };
+        let kept = |id: &str, rev: u64, replays: &Weak<Simulations>| {
+            app.replayed(id, rev)
+                .is_some_and(|found| Weak::ptr_eq(&Arc::downgrade(&found), replays))
+        };
+        let preview = |id: &str, revs: std::ops::Range<u64>| {
+            for rev in revs {
+                replays(id, rev);
+            }
+        };
+
+        // Unpinned, a job's replays go once two newer ones are made.
+        let job = replays("job", 1);
+        preview("other", 1..3);
+        assert!(!kept("job", 1, &job));
+
+        let base = replays("base", 1);
+        let (first, second) = (app.pin_replays("base", 1), app.pin_replays("base", 1));
+        let early = app.pin_replays("planning", 1);
+        let planned = replays("planning", 1);
+        preview("preview", 2..9);
+        assert!(kept("base", 1, &base));
+        assert!(kept("planning", 1, &planned));
+        assert!(app.replayed("preview", 8).is_some());
+        assert!(
+            app.replayed("preview", 7).is_some(),
+            "the preceding revision"
+        );
+        assert!(app.replayed("preview", 6).is_none());
+
+        drop(first);
+        assert!(kept("base", 1, &base), "another preview still pins it");
+        // The second is discarded: the job shows again, and its replays stay.
+        app.simulations.lock().unwrap().touch(&("base".into(), 1));
+        drop(second);
+        assert!(kept("base", 1, &base));
+        assert!(app.replayed("preview", 8).is_some());
+        assert!(app.replayed("preview", 7).is_none());
+
+        // A preview that goes without showing its job again leaves the bound.
+        drop(early);
+        assert!(!kept("planning", 1, &planned));
+        preview("next", 1..3);
+        assert!(!kept("base", 1, &base));
     }
 
     #[test]

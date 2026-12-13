@@ -41,6 +41,26 @@ export function elapsed(plan, now = Date.now()) {
   return seconds >= SLOW_SECONDS ? clock(seconds) : '';
 }
 
+// Each toolpath's place in the plan being made, for its row, in `order`:
+// 'calc' while the planner makes it, 'built' once made and new or come out
+// different, 'loading' or 'queued' when it has nothing to show meanwhile.
+// A toolpath made again just as it was is not news and has no place. One
+// that has a result to show (`kept`) keeps its row as it was until the
+// planner is on it or its new path is in: the planner passing it says
+// nothing yet of what it made. `made(id)` says the planner is past it;
+// `now` and `before` map toolpaths to their prints in this plan, as far as
+// they are in, and in the plan shown.
+export function rowStates(order, {current = null, loading = false, made, kept, now, before}) {
+  const state = new Map();
+  for (const id of order) {
+    const known = now.has(id);
+    if (known && now.get(id) === before?.get(id)) continue;
+    if (kept(id) && !known && id !== current) continue;
+    state.set(id, known || made(id) ? 'built' : loading ? 'loading' : id === current ? 'calc' : 'queued');
+  }
+  return state;
+}
+
 // A toolpath row's words for its place in the plan.
 export function rowText(state, took = '') {
   if (state === 'calc') return took ? `Calculating… ${took}` : 'Calculating…';

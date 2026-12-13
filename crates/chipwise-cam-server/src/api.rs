@@ -792,11 +792,13 @@ async fn built_toolpaths(
         .iter()
         .any(|(_, _, path, result, _)| path.is_some() && result.get("time").is_none());
     if untimed && let (Some(base), Some(part)) = (base, part) {
+        let memo = app.replay_memo.clone();
         paths = tokio::task::spawn_blocking(move || {
             for (_, _, path, result, setup) in &mut paths {
                 if let (Some(path), Some(setup)) = (path, setup)
                     && result.get("time").is_none()
-                    && let Some(times) = presentation::built_times(&part, &base, setup, path)
+                    && let Some(times) =
+                        presentation::built_times(&part, &base, setup, path, Some(&memo))
                     && let (Some(result), Some(times)) = (result.as_object_mut(), times.as_object())
                 {
                     result.extend(times.clone());

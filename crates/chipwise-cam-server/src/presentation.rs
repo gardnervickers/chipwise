@@ -1860,11 +1860,13 @@ impl OperationMotionSummary {
 /// `time` (machine seconds with its tool change) and `playbackTime` of one
 /// toolpath made while its plan is still being made, lowered alone in its
 /// setup on `base`. Links to its neighbours come with the published plan.
+/// With `memo`, a path made again as it was is not lowered again.
 pub(crate) fn built_times(
     part: &Part,
     base: &Planned,
     setup: &str,
     path: &chipwise_cam::ValidatedToolpath,
+    memo: Option<&chipwise::replay::ReplayMemo>,
 ) -> Option<Value> {
     let planned = base.with_toolpaths(BTreeMap::from([(
         setup.to_owned(),
@@ -1876,7 +1878,7 @@ pub(crate) fn built_times(
         .flatten()
         .find(|item| item["id"] == planned.job.machine)
         .unwrap_or(&Value::Null);
-    let summary = operation_motion_summary(part, &planned, profile, None);
+    let summary = operation_motion_summary(part, &planned, profile, memo);
     let motion = summary.operations.get(&path.op.0)?;
     // Lowering a path in isolation always ends the setup. Charge that
     // extra withdrawal only to the last enabled path on the outline.
@@ -2666,16 +2668,33 @@ mod tests {
             .unwrap_or(&Value::Null);
         let whole = operation_motion_summary(&part, &planned, profile, None);
         let expected = whole.operations.get(&first.op.0).unwrap();
-        let built = built_times(&part, &planned, &program.setup, first).unwrap();
-        assert!(
-            (built["time"].as_f64().unwrap() - expected.seconds()).abs() < 1e-6,
-            "{built}"
-        );
+        let memo = chipwise::replay::ReplayMemo::default();
+        let built = built_times(&part, &planned, &program.setup, first, Some(&memo)).unwrap();
         let playback = expected.last_move_end - expected.first_move_start.unwrap_or_default();
-        assert!(
-            (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
-            "{built}"
-        );
+        for built in [
+            &built,
+            &built_times(&part, &planned, &program.setup, first, None).unwrap(),
+        ] {
+            assert!(
+                (built["time"].as_f64().unwrap() - expected.seconds()).abs() < 1e-6,
+                "{built}"
+            );
+            assert!(
+                (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
+                "{built}"
+            );
+        }
+        // Made again as it was, in the next revision's plan, the path takes
+        // the times of its first lowering instead of being lowered again.
+        if memo.is_enabled() {
+            let (reused, lowered) = memo.lowering_counts();
+            assert!(lowered > 0);
+            let again = built_times(&part, &planned, &program.setup, first, Some(&memo)).unwrap();
+            assert_eq!(again, built);
+            let (now_reused, now_lowered) = memo.lowering_counts();
+            assert_eq!(now_lowered, lowered, "nothing was lowered again");
+            assert!(now_reused > reused);
+        }
 
         // The same path alone really does end the setup. Its published
         // and provisional times must both include the shutdown withdrawal.
@@ -2697,7 +2716,9 @@ mod tests {
         let summary = operation_motion_summary(&part, &single, profile, None);
         let last = &summary.operations[&first.op.0];
         assert!(last.setup_withdrawal > 0.);
-        let solo = built_times(&part, &single, &program.setup, first).unwrap();
+        // What the memo keeps is the lowering, not the time: the last path
+        // of its setup still keeps the withdrawal.
+        let solo = built_times(&part, &single, &program.setup, first, Some(&memo)).unwrap();
         assert!((solo["time"].as_f64().unwrap() - last.seconds()).abs() < 1e-6);
         let span = last.last_move_end - last.first_move_start.unwrap();
         assert!((solo["playbackTime"].as_f64().unwrap() - span).abs() < 1e-6);

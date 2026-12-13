@@ -150,6 +150,7 @@ async fn apply(
         if same(&draft, state.editable_draft())? {
             previewed.close(&mut previewed_state);
             drop(previewed_state);
+            app.show_again(&previewed);
             app.forget_preview(&previewed.id);
             return Ok(Json(json!({
                 "rev":state.rev, "job":base.client_snapshot(&mut state, "edit"), "changed":null,

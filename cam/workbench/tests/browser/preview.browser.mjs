@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { applyPreview, assertBaseUntouched, discardPreview, documentOf, expectOk, inputsOf, jobWhen, previewStarted, readJob, shownPreview } from './preview.mjs';
+import { applyPreview, assertBaseUntouched, discardPreview, documentOf, expectOk, inputsOf, jobWhen, previewFoot, previewStarted, readJob, shownPreview } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -140,6 +140,109 @@ test('edits to a toolpath preview until Apply, Discard keeps the job, and one Un
   }
 });
 
+// Where a preview's commands stand, read from the page: the properties pane,
+// its foot, the foot's label and buttons in order, the pane's body, the
+// timeline and the window.
+const layout = (page) => page.evaluate(() => {
+  const box = (el) => el ? el.getBoundingClientRect().toJSON() : null;
+  const pane = document.querySelector('aside.right');
+  const foot = pane.querySelector('[role="group"][aria-label="Preview"]');
+  const body = pane.querySelector('.pbody');
+  const last = body?.lastElementChild;
+  return {pane:box(pane), foot:box(foot), parts:[...foot.children].map(box), body:box(body), last:box(last),
+    timeline:box(document.querySelector('footer.timeline')), height:innerHeight, width:innerWidth};
+});
+
+// The foot fills the pane's width at its bottom, inside the window, below
+// the pane's body: Preview at the left, then Discard and Apply at the right.
+function flush(l, what) {
+  const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
+  assert.ok(near(l.foot.bottom, l.pane.bottom) && near(l.foot.right, l.pane.right) && near(l.foot.left, l.pane.left), `${what}: the foot is flush with the pane's bottom, ${JSON.stringify(l)}`);
+  assert.ok(l.foot.top >= 0 && l.foot.bottom <= l.height + 0.5 && l.foot.right <= l.width + 0.5, `${what}: the foot is in the window`);
+  const [tag, discard, apply] = l.parts;
+  assert.ok(tag.right <= discard.left && discard.right <= apply.left, `${what}: Preview, Discard, Apply in order`);
+  assert.ok(l.foot.right - apply.right <= 16 && discard.left - tag.right > apply.left - discard.right, `${what}: Discard and Apply at the right`);
+  if (l.body) assert.ok(l.body.bottom <= l.foot.top + 0.5, `${what}: the body ends above the foot`);
+}
+
+test('a preview\'s Discard and Apply stand once, at the foot of the properties pane, whatever it shows and at any width', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op:face} = await cube(page, {kind:'facing', name:'Coupon face'});
+    // Short enough that the toolpath's inspector scrolls.
+    await page.setViewportSize({width:1400, height:400});
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon face/}).click();
+    await set(page.getByLabel('Spindle', {exact:true}), Math.round(face.params.rpm.value * 0.9));
+    const preview = await previewStarted(page);
+    const pane = page.getByRole('complementary', {name:'Properties'});
+    const foot = previewFoot(page);
+    const S = (key) => page.evaluate((k) => window.__workbench.S[k] ?? null, key);
+    // One Discard and one Apply on the page, both in the foot: none in the top bar.
+    const once = async (what) => {
+      for (const name of ['Discard', 'Apply']) {
+        assert.equal(await page.getByRole('button', {name, exact:true}).count(), 1, `${what}: one ${name}`);
+        assert.equal(await foot.getByRole('button', {name, exact:true}).count(), 1, `${what}: ${name} in the foot`);
+      }
+    };
+
+    // A long inspector scrolls above the foot, to its end.
+    await once('toolpath');
+    await page.locator('aside.right .pbody details:not([open]) > summary').evaluateAll((all) => all.forEach((s) => s.click()));
+    const tall = await page.locator('aside.right .pbody').evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollHeight > el.clientHeight; });
+    assert.ok(tall, 'the inspector is longer than the pane');
+    let l = await layout(page);
+    flush(l, 'toolpath');
+    assert.ok(l.last.bottom <= l.foot.top + 0.5, 'the inspector\'s end shows above the foot');
+
+    // Another pane: the add pane.
+    await page.locator('.addrow').first().click();
+    await pane.getByRole('heading', {name:/Add a toolpath/}).waitFor();
+    await once('adding');
+    flush(await layout(page), 'adding');
+    await pane.getByRole('button', {name:'Close', exact:true}).click();
+
+    // Nothing open: the pane keeps only the foot, and nothing is selected for it.
+    await page.getByRole('button', {name:/Coupon face/}).click();
+    await pane.getByRole('button', {name:/^Close/}).click();
+    await page.waitForFunction(() => !window.__workbench.S.selected);
+    await page.waitForTimeout(300);
+    assert.equal(await S('selected'), null, 'no toolpath is opened for the foot');
+    assert.equal(await pane.locator('.phead').count(), 0);
+    await once('nothing open');
+    flush(await layout(page), 'nothing open');
+
+    // Narrow, nothing open: only the foot, over the view's lower right, clear of the timeline.
+    await page.setViewportSize({width:700, height:600});
+    l = await layout(page);
+    flush(l, 'narrow, nothing open');
+    assert.ok(Math.abs(l.pane.height - l.foot.height) <= 2, 'narrow, the pane is only its foot');
+    assert.ok(l.foot.bottom <= l.timeline.top + 0.5, 'narrow, the foot leaves the timeline clear');
+    await once('narrow, nothing open');
+
+    // Narrow, a toolpath open: at the foot of the pane over the view.
+    await page.getByRole('button', {name:/Coupon face/}).click();
+    await pane.getByRole('tab', {name:'Tool', exact:true}).waitFor();
+    flush(await layout(page), 'narrow, toolpath');
+    await once('narrow, toolpath');
+
+    // By keyboard: Tab goes from Discard to Apply; Enter on Discard ends the preview.
+    const discard = foot.getByRole('button', {name:'Discard', exact:true});
+    await discard.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Apply');
+    await page.keyboard.press('Shift+Tab');
+    const discarding = page.waitForResponse((r) => r.request().method() === 'DELETE' && new URL(r.url()).pathname === `/api/jobs/${preview.jobId}/preview`);
+    await page.keyboard.press('Enter');
+    await expectOk(await discarding);
+    await page.waitForFunction(() => !window.__workbench.S.preview);
+    assert.equal(await foot.count(), 0, 'no foot without a preview');
+    assert.equal(await S('selected'), face.id, 'the toolpath stays open');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Apply refuses a preview whose job changed elsewhere, keeping that change', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {
@@ -168,7 +271,7 @@ test('Apply refuses a preview whose job changed elsewhere, keeping that change',
     const elsewhere = await documentOf(page, url, jobId);
 
     const applying = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/jobs/${jobId}/preview/apply`);
-    await page.getByRole('button', {name:'Apply', exact:true}).click();
+    await previewFoot(page).getByRole('button', {name:'Apply', exact:true}).click();
     assert.equal((await applying).status(), 409, 'Apply refuses a preview of an older job');
     if (await shownPreview(page)) await discardPreview(page, url, preview);
     const kept = await documentOf(page, url, jobId);

@@ -1,5 +1,6 @@
 // The workbench's shell: the top bar, the job browser, the 3D view with the
-// timeline under it, and the properties of what is open. Every pane draws
+// timeline under it, and the properties of what is open, with a preview's
+// Discard and Apply at their foot. Every pane draws
 // from the state in app/state.ts; `version` changes when it does.
 import { useState } from 'preact/hooks';
 import { S, startSig, toast, version } from '../app/state.ts';
@@ -7,6 +8,7 @@ import { compareModel, create } from '../app/session.ts';
 import { TopBar } from './TopBar.tsx';
 import { Browser } from './Browser.tsx';
 import { Properties, propertiesOpen } from './Properties.tsx';
+import { PreviewFoot } from './PreviewFoot.tsx';
 import { Timeline } from './Timeline.tsx';
 import { Toast, ViewOverlays } from './ViewOverlays.tsx';
 import { Menus } from './Menus.tsx';
@@ -20,7 +22,9 @@ const isStep = (f: File | undefined) => /\.(step|stp)$/i.test(f?.name ?? '');
 export function App() {
   version.value;
   const [dropping, setDropping] = useState(false);
-  const right = propertiesOpen();
+  const open = propertiesOpen();
+  // A preview keeps the pane for its foot, with nothing open in it too.
+  const right = open || Boolean(S.preview);
   const left = S.leftOpen !== false;
   // A STEP dropped on an open job is a newer version of its model; with no
   // job open, it opens.
@@ -41,7 +45,7 @@ export function App() {
       else toast('Drop a .step file to bring in a new version of the model');
     },
   };
-  return <div id="app" class={cx(!right && 'no-right', !left && !S.drawer?.open && 'no-left', S.drawer?.open && 'drawing', dropping && 'dropping')} {...drop}>
+  return <div id="app" class={cx(!right && 'no-right', right && !open && 'foot-only', !left && !S.drawer?.open && 'no-left', S.drawer?.open && 'drawing', dropping && 'dropping')} {...drop}>
     <TopBar />
     <aside class="left" aria-label="Job: machine, setups and toolpaths"><Browser /></aside>
     <main class="view">
@@ -49,7 +53,7 @@ export function App() {
       <ViewOverlays />
     </main>
     <footer class="timeline"><Timeline /></footer>
-    <aside class="right" aria-label="Properties">{right && <Properties />}</aside>
+    <aside class="right" aria-label="Properties">{open && <Properties />}<PreviewFoot /></aside>
     <KindCard />
     <Menus />
     <Shop />

@@ -14,17 +14,15 @@ export function pathPrint(op) {
   return `${p.length}:${h >>> 0}`;
 }
 
-// The first toolpath, in cutting order, whose path is new or differs from
-// the plan before. `order` is the toolpath ids in cutting order; `before`
-// and `after` map ids to prints. Null when nothing changed, or when there
-// was no plan before to compare with.
-export function firstChanged(order, before, after) {
-  if (!before?.size) return null;
-  for (const id of order) {
-    if (!after.has(id)) continue;
-    if (before.get(id) !== after.get(id)) return id;
-  }
-  return null;
+// The first toolpath on the clock that does not cut as it did in the plan
+// before: its path is new or differs, or one before it changed, moved,
+// came or went, so it starts from other stock. `order` is the toolpath ids
+// on the clock; `before` and `after` are plans, each {order, prints}. Null
+// when nothing changed, or when there was no plan before to compare with.
+export function firstChange(order, before, after) {
+  if (!before?.order?.length || !after?.order) return null;
+  const same = unchangedPrefix(before, after);
+  return order.find((id) => !same.has(id)) ?? null;
 }
 
 // The toolpaths a simulation of an earlier plan still plays truly: the
@@ -44,6 +42,22 @@ export function unchangedPrefix(before, after) {
     same.add(id);
   }
   return same;
+}
+
+// The setups, of `setups` in cutting order, whose simulation of the
+// toolpaths made so far would show something the one on screen does not:
+// a made toolpath it does not already play truly. `made` lists the made
+// toolpaths, `setupOf(id)` names a toolpath's setup and `played(setup)` is
+// the set its simulation on screen plays truly. A toolpath made again just
+// as it was, after others made just as they were, plays on from the last
+// simulation, which already shows the stock it leaves.
+export function setupsToSimulate(setups, made, setupOf, played) {
+  const wanted = new Set();
+  for (const id of made) {
+    const setup = setupOf(id);
+    if (setup != null && !wanted.has(setup) && !played(setup).has(id)) wanted.add(setup);
+  }
+  return setups.filter((id) => wanted.has(id));
 }
 
 // Whether a sign of planning for `rev` is news. A plan the page has already
