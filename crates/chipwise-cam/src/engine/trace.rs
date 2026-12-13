@@ -41,7 +41,7 @@ pub(super) fn engraved_path(
     Ok(PlannedOperation {
         fixture_leftovers,
         authorized_removal: removal,
-        ..PlannedOperation::with_path(path, op.allowance)
+        ..PlannedOperation::linked(path, op.allowance)
     })
 }
 

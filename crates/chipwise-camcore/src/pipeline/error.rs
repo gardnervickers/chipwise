@@ -193,6 +193,29 @@ pub enum LinkRefusal {
     WearLeadIn,
     /// Compensation could not be cancelled on a checked straight move.
     WearLeadOut,
+    /// A link, lead or exit would enter a zone set to be kept clear.
+    AvoidZone,
+    /// No final retract lifts the tool clear at the end of the last piece.
+    FinalRetract,
+}
+
+/// Names, within [plan_code::SCOPE], of the [PlanError::finding] codes a
+/// host decides on. Rewording a message never changes them.
+pub mod plan_code {
+    /// The scope of every planner finding.
+    pub const SCOPE: &str = "plan";
+    /// No entry reaches the piece, for a reason the linker could not name.
+    pub const ENTRY_BLOCKED: &str = "entry_blocked";
+    /// The shank or holder meets stock where the piece starts.
+    pub const ENTRY_HOLDER: &str = "entry_holder";
+    /// The tool cannot be lifted out of the end of the previous piece.
+    pub const ENTRY_WITHDRAWAL: &str = "entry_withdrawal";
+    /// A cutting piece was not certified clear of stock above the flutes.
+    pub const STOCK_CLEARANCE: &str = "stock_clearance";
+    /// The motion would enter a zone set to be kept clear.
+    pub const AVOID_ZONE: &str = "avoid_zone";
+    /// No final retract lifts the tool clear.
+    pub const FINAL_RETRACT: &str = "final_retract";
 }
 
 /// An operation failure with the stage, part-frame location and a readable reason.
@@ -282,10 +305,16 @@ impl PlanError {
                 Some(hit) if hit.unresolved => ("machine_clearance", Class::Inconclusive),
                 Some(_) => ("machine_collision", Class::Collision),
                 None if self.assembly_contact.is_some() => ("assembly_contact", Class::Collision),
-                None if self.link_refusal == Some(LinkRefusal::CutStockClearance) => {
-                    ("stock_clearance", Class::Inconclusive)
-                }
-                None => ("clearance", Class::Inconclusive),
+                None => match self.link_refusal {
+                    Some(LinkRefusal::CutStockClearance) => {
+                        (plan_code::STOCK_CLEARANCE, Class::Inconclusive)
+                    }
+                    Some(LinkRefusal::AvoidZone) => (plan_code::AVOID_ZONE, Class::Inconclusive),
+                    Some(LinkRefusal::FinalRetract) => {
+                        (plan_code::FINAL_RETRACT, Class::Inconclusive)
+                    }
+                    _ => ("clearance", Class::Inconclusive),
+                },
             },
             K::HolePartCollision => ("hole_part_collision", Class::Gouge),
             K::HoleFixtureCollision { .. } => ("hole_fixture_collision", Class::Collision),
@@ -294,12 +323,12 @@ impl PlanError {
                     Some(LinkRefusal::Entry {
                         block: Some(EntryBlock::Holder),
                         ..
-                    }) => "entry_holder",
+                    }) => plan_code::ENTRY_HOLDER,
                     Some(LinkRefusal::Entry {
                         block: Some(EntryBlock::Withdrawal),
                         ..
-                    }) => "entry_withdrawal",
-                    _ => "entry_blocked",
+                    }) => plan_code::ENTRY_WITHDRAWAL,
+                    _ => plan_code::ENTRY_BLOCKED,
                 };
                 (code, Class::Unreachable)
             }
@@ -320,7 +349,8 @@ impl PlanError {
             K::FinishStockUnresolved => ("finish_stock_unresolved", Class::Inconclusive),
             K::Validation => ("validation", Class::Unsupported),
         };
-        let mut finding = Finding::new(Code::scoped("plan", name), class, Severity::Error);
+        let mut finding =
+            Finding::new(Code::scoped(plan_code::SCOPE, name), class, Severity::Error);
         finding.op = Some(self.op.0.clone());
         finding.detail = Some(self.message.clone());
         if let Some(budget) = self.boundary_budget() {

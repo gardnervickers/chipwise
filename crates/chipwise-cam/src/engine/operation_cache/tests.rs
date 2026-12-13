@@ -858,17 +858,37 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
         );
     }
 
-    let comment = Span::Event(MachineEvent::Comment("stored".into()));
+    // A stored path keeps the cuts its linker left out, unplaced as well as
+    // placed, through the store's own words; its comments say nothing.
+    let comment = Span::Event(MachineEvent::Comment(
+        "Cut left out at 1 2 3: No admissible entry reaches this piece.".into(),
+    ));
+    let why = "No admissible entry reaches this piece.";
+    let omitted = vec![
+        crate::problems::tests::no_entry(Some([0.0; 3]), None, Some(2.5), why),
+        crate::problems::tests::no_entry(None, None, None, why),
+    ];
     *store.entries.lock().unwrap() = stored.clone();
     store.edit(&op, |planned| {
         planned.spindle_rpm = None;
-        planned.path.as_mut().unwrap().spans = vec![comment.clone()];
+        planned.path.as_mut().unwrap().spans = vec![Span::Event(MachineEvent::Comment(
+            "Cut left out at 1 2 3: No admissible entry reaches this piece.".into(),
+        ))];
+        planned.omitted = vec![
+            crate::problems::tests::no_entry(Some([0.0; 3]), None, Some(2.5), why),
+            crate::problems::tests::no_entry(None, None, None, why),
+        ];
     });
     let (reused, writes) = restart();
     assert!(replanned(&reused).is_empty() && writes.is_empty());
     test.assert_paths(&reused, &[op.as_str()]);
-    let path = &reused.programs[0].toolpaths[0];
-    assert_eq!(path.spans, [comment]);
+    let program = &reused.programs[0];
+    assert_eq!(program.toolpaths[0].spans, [comment]);
+    assert_eq!(program.omitted[&op], omitted);
+    let rows = program.skipped_cuts(None);
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0]["xyzPart"], serde_json::json!([0.0, 0.0, 0.0]));
+    assert!(rows[1].get("xyzPart").is_none(), "{}", rows[1]);
 }
 
 /// The last path each operation was shown with while it was planned.

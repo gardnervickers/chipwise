@@ -188,6 +188,7 @@ fn plan_coupon(
     };
     pool.install(|| pipeline::plan(&job, &mut env, linker))
         .unwrap()
+        .path
 }
 
 fn assert_standard_gates(
@@ -503,6 +504,7 @@ fn check_wrapped_trace(radius: f64, linker: &dyn Linker) {
         pool(threads)
             .install(|| pipeline::plan(&job, env, linker))
             .unwrap()
+            .path
     };
     let path = run(1, &mut env);
     assert_eq!(

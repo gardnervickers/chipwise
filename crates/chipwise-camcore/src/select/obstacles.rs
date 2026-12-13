@@ -292,7 +292,7 @@ pub(crate) struct AvoidHit<'a> {
 impl AvoidHit<'_> {
     pub(crate) fn error(&self, job: &OpInput<'_>, stage: Stage, pass: Option<u32>) -> PlanError {
         let motion = pass.map_or_else(|| "The tool".into(), |id| format!("Pass {id}"));
-        PlanError::new(
+        let mut error = PlanError::new(
             &job.op,
             stage,
             Some(self.at),
@@ -302,7 +302,11 @@ impl AvoidHit<'_> {
                 self.name,
                 crate::pipeline::point_text(self.at.to_array())
             ),
-        )
+        );
+        if stage == Stage::Linking {
+            error.link_refusal = Some(crate::pipeline::LinkRefusal::AvoidZone);
+        }
+        error
     }
 }
 

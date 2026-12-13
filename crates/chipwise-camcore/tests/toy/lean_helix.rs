@@ -109,7 +109,8 @@ fn plan_lean_helix(frame: Rigid<Part, Part>, standard: bool) -> HelixPlan {
     };
     let path = thread_pool
         .install(|| pipeline::plan(&job, &mut env, linker))
-        .unwrap();
+        .unwrap()
+        .path;
     assert_eq!(path.tolerance, resolved.tolerance);
     assert_eq!(resolved.passes.len(), 1, "the seam split the guide");
     let pass = &resolved.passes[0];

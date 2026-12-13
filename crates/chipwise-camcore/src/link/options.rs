@@ -375,8 +375,8 @@ pub struct ScheduleOptions {
     pub allow_partial_coverage: bool,
     /// Leave out a piece that cannot be entered, linked or cleared, after
     /// any retry against the stock its accepted predecessors leave, and
-    /// record where it starts with a [`LEFT_OUT_NOTE`](super::LEFT_OUT_NOTE)
-    /// comment. Later pieces are still checked against the material the
+    /// report it as an [`OmittedCut`](crate::pipeline::OmittedCut) of the
+    /// linked path. Later pieces are still checked against the material the
     /// omission leaves. When every piece is left out, linking refuses with
     /// the first, whose `left_out` lists them all. Default is false.
     pub skip_unlinkable: bool,

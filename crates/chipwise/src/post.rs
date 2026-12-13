@@ -455,6 +455,7 @@ mod tests {
             toolpaths: [path("face"), path("pocket")].into_iter().collect(),
             allowances: Default::default(),
             authorized_removal: Default::default(),
+            omitted: Default::default(),
             rotary_indexes: Default::default(),
             incoming_stock: Default::default(),
             stock_before: Default::default(),

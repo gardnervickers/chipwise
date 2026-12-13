@@ -488,6 +488,7 @@ fn contour_arcs_and_intent_survive_planning_in_three_part_orientations() {
                 .unwrap()
                 .install(|| plan(&job, &mut env(&part, &bvh, &scene, &assembly), linker))
                 .unwrap()
+                .path
         };
         let path = run(1, &DirectRetractLinker);
         assert_eq!(
@@ -581,7 +582,8 @@ fn tabs_preserve_plateau_material_and_exact_linear_and_helical_ramps() {
         &mut env(&part, &bvh, &scene, &assembly),
         &DirectRetractLinker,
     )
-    .unwrap();
+    .unwrap()
+    .path;
     let moves = pass_moves(&path, 0);
     let mut s = 0.0;
     let mut ramp_lengths = [Vec::new(), Vec::new()];
@@ -715,7 +717,7 @@ fn periodic_contours_include_the_seam_and_certify_the_linearization() {
             previous_t = t;
         }
         assert_close(previous_t, 1.0, 1e-9);
-        let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+        let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
         path.validate(&gates::validate_options(&assembly, BUDGET))
             .unwrap();
         gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
@@ -1059,7 +1061,9 @@ fn midpoint_fixture_is_caught_in_resolution_and_in_both_linkers() {
     assert_eq!(pieces.len(), 2);
     assert_eq!(pieces[0].split_after, Some(SplitReason::SweepCollision));
     assert_eq!(pieces[1].split_before, Some(SplitReason::SweepCollision));
-    let path = plan(&trim, &mut blocked, &DirectRetractLinker).unwrap();
+    let path = plan(&trim, &mut blocked, &DirectRetractLinker)
+        .unwrap()
+        .path;
     gates::gouge_limit(&path, &blocked_scene, &assembly, BUDGET).unwrap();
     gates::collision_clear(&path, &blocked_scene, &assembly, BUDGET).unwrap();
 }
@@ -1152,7 +1156,7 @@ fn fitting_is_opt_in_and_reports_its_deviation_for_located_ball_tips() {
             .eq(located.samples.iter().map(|sample| sample.s))
     );
     assert_eq!(lines.tolerance.used(ToleranceStage::Fitting), 0.0);
-    let line_path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let line_path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     let line_moves = pass_moves(&line_path, 0);
     assert_eq!(line_moves.len(), located.samples.len() - 1);
     for (movement, pair) in line_moves.iter().zip(located.samples.windows(2)) {
@@ -1170,7 +1174,7 @@ fn fitting_is_opt_in_and_reports_its_deviation_for_located_ball_tips() {
     assert_eq!(fitted.passes.len(), lines.passes.len());
     let used = fitted.tolerance.used(ToleranceStage::Fitting);
     assert!(used > 0.0 && used <= BUDGET.share(ToleranceStage::Fitting));
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     let moves = pass_moves(&path, 0);
     assert!(moves.len() < lines.passes[0].samples.len() - 1);
     let fitted_curves = moves
@@ -1391,7 +1395,7 @@ impl Linker for Trusting {
         _: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         panic!("a piece the pipeline must refuse reached a custom linker");
     }
 }
@@ -1622,7 +1626,7 @@ impl Linker for Forwarding<'_> {
         _: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         panic!("the pipeline offers these passes through link_resolved");
     }
 
@@ -1631,7 +1635,7 @@ impl Linker for Forwarding<'_> {
         passes: chipwise_camcore::pipeline::ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         let selected = job.with_selection(self.selection);
         self.inner.link_resolved(passes, &selected.as_input(), env)
     }
@@ -1785,7 +1789,7 @@ impl Linker for OnPart<'_> {
         _: &[ResolvedPass],
         _: &OpInput<'_>,
         _: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         panic!("the pipeline offers these passes through link_resolved");
     }
 
@@ -1794,7 +1798,7 @@ impl Linker for OnPart<'_> {
         passes: chipwise_camcore::pipeline::ResolvedPasses<'_, '_>,
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
-    ) -> Result<Vec<Span>, PlanError> {
+    ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
         let mut moved = PlanEnv {
             part: self.part,
             part_bvh: self.bvh,
@@ -2061,7 +2065,7 @@ fn pass_evidence_checks_only_the_changed_scene_on_forwarding() {
             _: &[ResolvedPass],
             _: &OpInput<'_>,
             _: &mut PlanEnv<'_>,
-        ) -> Result<Vec<Span>, PlanError> {
+        ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
             panic!("expected checked pieces")
         }
 
@@ -2070,7 +2074,7 @@ fn pass_evidence_checks_only_the_changed_scene_on_forwarding() {
             passes: chipwise_camcore::pipeline::ResolvedPasses<'_, '_>,
             job: &OpInput<'_>,
             env: &mut PlanEnv<'_>,
-        ) -> Result<Vec<Span>, PlanError> {
+        ) -> Result<chipwise_camcore::pipeline::Linked<Vec<Span>>, PlanError> {
             let mut next = PlanEnv {
                 scene: self.0,
                 part: env.part,

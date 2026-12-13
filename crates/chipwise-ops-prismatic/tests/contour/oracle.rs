@@ -240,7 +240,7 @@ fn plan_pattern(
         run.machine,
         elapsed.as_secs_f64() * 1e3
     );
-    result.map(|path| (path, elapsed))
+    result.map(|linked| (linked.path, elapsed))
 }
 
 pub fn cuts(path: &Toolpath) -> impl Iterator<Item = &Move> {

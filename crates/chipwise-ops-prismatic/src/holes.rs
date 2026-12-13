@@ -37,7 +37,8 @@ use chipwise_camcore::{
     link::StandardLinker,
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{
-        self, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHit, PoseObstacles, Projection, Stage,
+        self, OmittedCut, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHit, PoseObstacles,
+        Projection, Stage,
     },
     select::{AvoidGeometry, Selection},
 };
@@ -240,6 +241,8 @@ pub struct HolePlan {
     pub path: Option<Toolpath>,
     /// Hole notes in input order.
     pub notes: Vec<HoleNote>,
+    /// Cuts the linker left out of the interpolated holes.
+    pub omitted: Vec<OmittedCut>,
 }
 
 struct Cut {
@@ -406,6 +409,7 @@ impl Holes {
         let mut result = HolePlan {
             path: None,
             notes: Vec::new(),
+            omitted: Vec::new(),
         };
         let Some(first) = self.holes.first() else {
             return Ok(result);
@@ -688,11 +692,9 @@ impl Holes {
                 ..job.clone()
             };
             let selected = milling.with_selection(&selection);
-            Some(pipeline::plan(
-                &selected.as_input(),
-                env,
-                &linker.with_local_stock(),
-            )?)
+            let linked = pipeline::plan(&selected.as_input(), env, &linker.with_local_stock())?;
+            result.omitted = linked.omitted;
+            Some(linked.path)
         };
         let mut cycles = Vec::new();
         for cut in &cuts {

@@ -159,6 +159,8 @@ pub struct Draft<'scene> {
     pub fixture_leftovers: Vec<String>,
     /// Collision responses taken on each resolved pass, by pass ID.
     pub avoidance: Vec<pipeline::Avoidance>,
+    /// Cuts the linker left out of `path`.
+    pub omitted: Vec<pipeline::OmittedCut>,
     /// Part and fixtures with the operation's allowance applied to the part.
     pub scene: ClearanceScene<'scene>,
     limits: ValidateOptions,
@@ -171,6 +173,7 @@ pub struct Planned<'scene> {
     path: ValidatedToolpath,
     fixture_leftovers: Vec<String>,
     avoidance: Vec<pipeline::Avoidance>,
+    omitted: Vec<pipeline::OmittedCut>,
     scene: ClearanceScene<'scene>,
 }
 
@@ -190,6 +193,7 @@ impl<'scene> Draft<'scene> {
             path,
             fixture_leftovers,
             avoidance,
+            omitted,
             scene,
             limits,
         } = self;
@@ -217,6 +221,7 @@ impl<'scene> Draft<'scene> {
             path,
             fixture_leftovers,
             avoidance,
+            omitted,
             scene,
         })
     }
@@ -242,6 +247,11 @@ impl<'scene> Planned<'scene> {
     /// startup carries no pass, so these name the same passes as the draft.
     pub fn avoidance(&self) -> &[pipeline::Avoidance] {
         &self.avoidance
+    }
+
+    /// Cuts the linker left out of the path.
+    pub fn omitted(&self) -> &[pipeline::OmittedCut] {
+        &self.omitted
     }
 
     /// Part and fixtures with the operation's allowance applied to the part.
@@ -296,7 +306,7 @@ pub fn draft_and_link_with_backend<'scene>(
     };
     // The limits the pipeline validates the path to.
     let limits = pipeline::operation_limits(input.tolerance, input.assembly);
-    let ((path, fixture_leftovers, avoidance), scene, _) = with_environment(
+    let ((linked, fixture_leftovers, avoidance), scene, _) = with_environment(
         operation,
         input,
         backend,
@@ -304,17 +314,19 @@ pub fn draft_and_link_with_backend<'scene>(
         |job, env, linker| {
             if job.pattern.prepared_posted_step().is_some() {
                 pipeline::plan_with_options(job, env, linker, &options)
-                    .map(|path| (path, Vec::new(), Vec::new()))
+                    .map(|linked| (linked, Vec::new(), Vec::new()))
             } else {
-                pipeline::resolve_and_link(job, env, linker, &options)
-                    .map(|(path, resolved)| (path, resolved.fixture_leftovers, resolved.avoidance))
+                pipeline::resolve_and_link(job, env, linker, &options).map(|(linked, resolved)| {
+                    (linked, resolved.fixture_leftovers, resolved.avoidance)
+                })
             }
         },
     )?;
     Ok(Draft {
-        path,
+        path: linked.path,
         fixture_leftovers,
         avoidance,
+        omitted: linked.omitted,
         scene,
         limits,
     })
@@ -768,6 +780,7 @@ mod draft_tests {
             path,
             fixture_leftovers: vec!["clamp".into()],
             avoidance: Vec::new(),
+            omitted: Vec::new(),
             scene: ClearanceScene::new(),
             limits,
         }

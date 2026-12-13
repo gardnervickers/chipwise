@@ -11,7 +11,7 @@ use chipwise_chain::{ClearancePolicy, RunMode};
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use chipwise_camcore::pipeline::{self, OpInput};
+use chipwise_camcore::pipeline::{self, Linked, OpInput};
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
 use chipwise_contact::{
     ToolPose,
@@ -158,7 +158,7 @@ pub(crate) fn preview_linked_cuts(
     .map_err(|failure| plan_error(operation, failure))?;
     Ok(PlannedOperation {
         collisions,
-        ..PlannedOperation::with_path(path, operation.allowance)
+        ..PlannedOperation::linked(path, operation.allowance)
     })
 }
 
@@ -183,7 +183,7 @@ pub(crate) fn preview_authorized_cuts(
     Ok(PlannedOperation {
         collisions,
         authorized_removal: removal,
-        ..PlannedOperation::with_path(path, operation.allowance)
+        ..PlannedOperation::linked(path, operation.allowance)
     })
 }
 
@@ -202,7 +202,7 @@ pub(crate) fn plan_roughing(
         backend,
         |op, env, linker| {
             let (path, resolved) = pipeline::resolve_and_link(op, env, linker, &options)?;
-            let mut planned = PlannedOperation::with_path(path, op.allowance);
+            let mut planned = PlannedOperation::linked(path, op.allowance);
             planned.fixture_leftovers = resolved.fixture_leftovers;
             planned.avoidance = resolved.avoidance;
             let deepest = resolved
@@ -252,7 +252,7 @@ pub(crate) fn plan_finishing(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
     trim_setup_fixtures: bool,
-) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
+) -> Result<(Linked<Toolpath>, pipeline::ResolvedOperation), NextPlanError> {
     let prefix = input.link_options.runtime.entry_probe.is_some()
         && operation
             .chart
@@ -283,7 +283,7 @@ pub(crate) fn plan_with_authorized_removal(
     backend: ContactBackend,
 ) -> Result<
     (
-        Toolpath,
+        Linked<Toolpath>,
         Vec<String>,
         chipwise_geom::removal::RemovalVolumes,
     ),
@@ -309,7 +309,7 @@ pub(crate) fn plan_resolved(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
-) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
+) -> Result<(Linked<Toolpath>, pipeline::ResolvedOperation), NextPlanError> {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
         ..chipwise_chain::planning_options(&input.link_options)
@@ -346,7 +346,7 @@ pub(crate) fn plan_carried(
             Ok(PlannedOperation {
                 fixture_leftovers: resolved.fixture_leftovers,
                 avoidance: resolved.avoidance,
-                ..PlannedOperation::with_path(path, op.allowance)
+                ..PlannedOperation::linked(path, op.allowance)
             })
         },
     )
@@ -1078,7 +1078,7 @@ pub(crate) fn plan_rotary_rough(
                     })?;
             }
             let path = passes.link(op, env, linker, resolved.tolerance)?;
-            let mut planned = PlannedOperation::with_path(path, op.allowance);
+            let mut planned = PlannedOperation::linked(path, op.allowance);
             planned.fixture_leftovers = resolved.fixture_leftovers;
             planned.avoidance = resolved.avoidance;
             Ok(planned)

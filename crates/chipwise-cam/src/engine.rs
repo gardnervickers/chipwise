@@ -439,6 +439,9 @@ pub struct PlannedOperation {
     /// Stretches where a collision tilted, lifted or trimmed the path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) avoidance: Vec<chipwise_camcore::pipeline::Avoidance>,
+    /// Cuts the linker left out of the path, with why and where.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) omitted: Vec<chipwise_camcore::pipeline::OmittedCut>,
     /// Keep a corrective action available when the path can be inspected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preview_diagnostic: Option<Value>,
@@ -542,6 +545,17 @@ impl PlannedOperation {
             path: Some(path),
             allowance,
             ..Self::default()
+        }
+    }
+
+    /// A linked path with the cuts the linker left out of it.
+    pub(crate) fn linked(
+        linked: chipwise_camcore::pipeline::Linked<Toolpath>,
+        allowance: f64,
+    ) -> Self {
+        Self {
+            omitted: linked.omitted,
+            ..Self::with_path(linked.path, allowance)
         }
     }
 }
@@ -1269,7 +1283,7 @@ pub(crate) fn run(
                         )?;
                         planner.observe_finishing_passes(operation.id(), &resolved.passes);
                         let trimmed = resolved.trimmed;
-                        let mut planned = PlannedOperation::with_path(path, op.allowance);
+                        let mut planned = PlannedOperation::linked(path, op.allowance);
                         planned.fixture_leftovers = resolved.fixture_leftovers;
                         planned.avoidance = resolved.avoidance;
                         planned.execution = Some(OperationExecution {
@@ -1284,7 +1298,7 @@ pub(crate) fn run(
                         Ok(PlannedOperation {
                             fixture_leftovers: resolved.fixture_leftovers,
                             avoidance: resolved.avoidance,
-                            ..PlannedOperation::with_path(path, op.allowance)
+                            ..PlannedOperation::linked(path, op.allowance)
                         })
                     }
                     Chain::Standard => {
@@ -1293,6 +1307,7 @@ pub(crate) fn run(
                         Ok(PlannedOperation {
                             fixture_leftovers: draft.fixture_leftovers,
                             avoidance: draft.avoidance,
+                            omitted: draft.omitted,
                             ..PlannedOperation::with_path(draft.path, op.allowance)
                         })
                     }

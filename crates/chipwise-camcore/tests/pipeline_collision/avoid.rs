@@ -1,9 +1,7 @@
 use chipwise_camcore::{
     axis::ObstacleKind as DecisionObstacle,
-    link::{
-        EntryStyle, LeadStyle, LinkOptions, PARTIAL_COVERAGE_NOTE, StandardLinker, StockLinking,
-    },
-    pipeline::{DirectRetractLinker, Linker, Projection},
+    link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker, StockLinking},
+    pipeline::{DirectRetractLinker, LinkRefusal, Linker, Omission, Projection},
     select::{Avoid, AvoidGeometry, Selection},
 };
 use chipwise_contact::gouge;
@@ -107,7 +105,7 @@ fn both_linkers_retract_over_a_volume_that_blocks_the_cutting_chord() {
         None,
     );
     for linker in [&DirectRetractLinker as &dyn Linker, &standard] {
-        let spans = linker.link(&result.passes, &job, &mut env).unwrap();
+        let spans = linker.link(&result.passes, &job, &mut env).unwrap().path;
         let mut found_crossing = false;
         for span in spans {
             let Span::ConstantAxis { axis, moves } = span else {
@@ -190,6 +188,9 @@ fn both_linkers_name_the_zone_when_the_selected_approach_is_blocked() {
         assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
         assert!(failure.message.contains("bridge over part"), "{failure}");
         assert!(failure.location.is_some_and(|at| at.z > 0.05));
+        // The zone is named by type too, whatever the words say.
+        assert_eq!(failure.link_refusal, Some(LinkRefusal::AvoidZone));
+        assert_eq!(failure.finding().code.as_str(), "plan.avoid_zone");
     }
 }
 
@@ -292,9 +293,18 @@ fn finishing_omits_a_protected_face_entry_and_reports_partial_coverage() {
             .unwrap();
         assert_eq!(report.pieces.len(), 1);
         assert_eq!(report.pieces[0].pass_id, 1);
+        // The band is reported as typed evidence, not as a comment.
         assert!(
-            matches!(&spans[0], Span::Event(MachineEvent::Comment(note)) if note.starts_with(PARTIAL_COVERAGE_NOTE))
+            !spans
+                .iter()
+                .any(|span| matches!(span, Span::Event(MachineEvent::Comment(_)))),
+            "{spans:?}"
         );
+        let [band] = report.omitted.as_slice() else {
+            panic!("{:?}", report.omitted)
+        };
+        assert_eq!(band.scope, Omission::Band { left: 1, of: 2 });
+        assert!(band.at().is_some(), "{band:?}");
         let refused = linker
             .link(&passes[..1], &selected.as_input(), &mut env)
             .unwrap_err();

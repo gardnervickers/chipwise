@@ -271,7 +271,8 @@ fn target_face_selection_keeps_only_slope_contact_and_checks_the_whole_part() {
     }
     let spans = DirectRetractLinker
         .link(&resolved.passes, &selected_job, &mut env)
-        .unwrap();
+        .unwrap()
+        .path;
     let mut cutting_length = 0.0;
     for span in spans {
         let Span::ConstantAxis { axis, moves } = span else {

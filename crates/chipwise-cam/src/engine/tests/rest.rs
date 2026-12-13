@@ -274,7 +274,7 @@ fn plan_coupon_with(
     let start = Instant::now();
     let cpu_start = super::stock_timing::plan_thread_cpu();
     let process_start = super::stock_timing::plan_process_cpu();
-    let (path, stats) = pipeline::plan_with_stats(
+    let (linked, stats) = pipeline::plan_with_stats(
         &job.with_selection(selected).as_input(),
         &mut env,
         &linker,
@@ -284,6 +284,7 @@ fn plan_coupon_with(
         },
     )
     .unwrap();
+    let path = linked.path;
     let elapsed = start.elapsed().as_secs_f64();
     let cpu = cpu_start
         .zip(super::stock_timing::plan_thread_cpu())

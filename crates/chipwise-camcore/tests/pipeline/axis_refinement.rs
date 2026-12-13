@@ -413,7 +413,7 @@ fn a_sharp_feed_lean_corner_splits_and_links() {
     assert!(before.axis.angle_to(&lean_axis(Vec3::X, 0.1)) < 1.0e-12);
     assert!(after.axis.angle_to(&lean_axis(Vec3::Y, 0.1)) < 1.0e-12);
 
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     path.validate(&ValidateOptions {
         axis_lever: assembly.reach(),
         ..ValidateOptions::default()

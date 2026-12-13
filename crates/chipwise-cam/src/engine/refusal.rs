@@ -325,7 +325,12 @@ impl NextPlanError {
                         diagnostic["stockAboveTipMm"] = json!(height);
                     }
                 }
-                Some(LinkRefusal::CutStockClearance) | None => {}
+                Some(
+                    LinkRefusal::CutStockClearance
+                    | LinkRefusal::AvoidZone
+                    | LinkRefusal::FinalRetract,
+                )
+                | None => {}
             }
         }
         if let Self::Pipeline { source, .. } = self

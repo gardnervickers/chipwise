@@ -1,6 +1,6 @@
 //! In-memory clearance evidence for resolving, editing and relinking passes.
 use super::{
-    Linker, OpInput, Owed, PlanEnv, PlanError, PlanOptions, PlanStats, ResolvedOperation,
+    Linked, Linker, OpInput, Owed, PlanEnv, PlanError, PlanOptions, PlanStats, ResolvedOperation,
     ResolvedPass, ResolvedPasses, SplitReason, finish_plan, linker, resolution_shortcuts,
     resolve_with_options, stats,
 };
@@ -341,7 +341,7 @@ impl<'a> CheckedPasses<'a> {
         env: &mut PlanEnv<'e>,
         linker: &dyn Linker,
         tolerance: ToleranceUse,
-    ) -> Result<Toolpath, PlanError> {
+    ) -> Result<Linked<Toolpath>, PlanError> {
         stats::log_timings(&job.op, "link", |stats| {
             self.link_inner(job, env, linker, tolerance, stats)
         })
@@ -355,7 +355,7 @@ impl<'a> CheckedPasses<'a> {
         env: &mut PlanEnv<'e>,
         linker: &dyn Linker,
         tolerance: ToleranceUse,
-    ) -> Result<(Toolpath, PlanStats), PlanError> {
+    ) -> Result<(Linked<Toolpath>, PlanStats), PlanError> {
         let mut stats = PlanStats::default();
         let path = self.link_inner(job, env, linker, tolerance, Some(&mut stats))?;
         Ok((path, stats))
@@ -368,7 +368,7 @@ impl<'a> CheckedPasses<'a> {
         linker: &dyn Linker,
         tolerance: ToleranceUse,
         stats: Option<&mut PlanStats>,
-    ) -> Result<Toolpath, PlanError> {
+    ) -> Result<Linked<Toolpath>, PlanError> {
         let live = Scope::of(job, env);
         finish_plan(job, env, tolerance, stats, |env| {
             self.recheck(job, env, live)?;

@@ -292,7 +292,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
             .unwrap_or_else(|err| panic!("{}: {err}", case.id));
     let seconds = start.elapsed().as_secs_f64();
     let spindle = operation.path.spans[0].clone();
-    operation.path = path;
+    operation.path = path.path;
     operation.path.spans.insert(0, spindle);
     (operation, seconds, leftovers)
 }

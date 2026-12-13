@@ -114,6 +114,7 @@ fn plan_case(
         &mut env,
         &StandardLinker::new(link_options(), Some(&stock)),
     )
+    .map(|linked| linked.path)
 }
 
 fn plan_deterministic(

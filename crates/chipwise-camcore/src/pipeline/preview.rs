@@ -11,7 +11,8 @@ use chipwise_toolpath::{Span, Toolpath};
 use crate::link::StandardLinker;
 
 use super::{
-    FixedAxisCurve, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions, Stage,
+    FixedAxisCurve, Linked, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
+    Stage,
     resolve::{confirmed_body_collision, linear_move, pose, resolve_passes, sweep_options},
     validation_options,
 };
@@ -24,7 +25,7 @@ pub fn preview_linked_cuts(
     env: &PlanEnv<'_>,
     linker: &StandardLinker<'_>,
     options: &PlanOptions,
-) -> Result<(Toolpath, Vec<PathCollision>), PlanError> {
+) -> Result<(Linked<Toolpath>, Vec<PathCollision>), PlanError> {
     let resolved = resolve_passes(job, env, options, true, None)?;
     // The linker locates where a cut cannot be certified clear of the stock
     // it met; the sweeps below cover the fixed scene and the machine.
@@ -189,7 +190,13 @@ pub fn preview_linked_cuts(
             "The linked path did not reproduce the clearance refusal.",
         ));
     }
-    Ok((path, collisions))
+    Ok((
+        Linked {
+            path,
+            omitted: report.omitted,
+        },
+        collisions,
+    ))
 }
 
 pub(super) fn assembly_collision_text(hit: &Contact) -> String {

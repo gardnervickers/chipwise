@@ -534,6 +534,7 @@ fn linked(
         &StandardLinker::new(LinkOptions::default(), stock),
     )
     .unwrap()
+    .path
 }
 
 fn operation<'a>(chart: &'a PlaneChart, pattern: &'a Poses) -> OpInput<'a> {

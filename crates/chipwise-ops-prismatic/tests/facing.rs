@@ -137,6 +137,7 @@ fn build(
         &StandardLinker::new(link_options(params.direction), Some(stock)),
         &PlanOptions::for_setup(),
     )
+    .map(|linked| linked.path)
 }
 
 fn cuts(path: &Toolpath) -> impl Iterator<Item = (usize, usize, &Move, Unit3)> {

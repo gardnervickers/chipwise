@@ -370,7 +370,7 @@ pub(in crate::engine) fn plan_measured(
         load.trim()
     );
     eprintln!("{} PlanWork {:?}", op.op.0, stats.work);
-    Ok(PlannedOperation::with_path(path, op.allowance))
+    Ok(PlannedOperation::linked(path, op.allowance))
 }
 
 #[test]

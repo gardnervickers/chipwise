@@ -101,7 +101,7 @@ shares its derived region across passes at the same nominal chart level.
 ```rust,ignore
 let selected = job.with_selection(&selection);
 let input = selected.as_input();
-let path = chipwise_camcore::pipeline::plan(&input, &mut env, &linker)?;
+let linked = chipwise_camcore::pipeline::plan(&input, &mut env, &linker)?;
 ```
 
 A target can name part faces by their mesh `FaceId`. The framework supplies
@@ -794,8 +794,14 @@ use chipwise_camcore::{
 
 env.stock = Some(stock);
 let linker = StandardLinker::new(LinkOptions::default(), Some(stock));
-let path = pipeline::plan(&job, &mut env, &linker)?;
+let linked = pipeline::plan(&job, &mut env, &linker)?;
 ```
+
+Linking returns `Linked { path, omitted }`. Each `OmittedCut` is a piece
+left out, or a band's partial coverage with its counts, with the refusal's
+`Finding`: its stable `plan.*` code, operation, part-frame witness when the
+refusal had one, and measurements. A host decides from these fields; the
+path carries no comment about them.
 
 In this example, `stock` is a borrowed `StockView`. Pass the snapshot directly
 to both slots. `PlanEnv::stock` makes it available to patterns and provides a

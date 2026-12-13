@@ -300,7 +300,7 @@ fn flexible_policy_projects_relocates_and_records_angular_error() {
         assert!(sample.contact.is_some());
     }
     assert_checked_fixed_path(
-        &plan(&job, &mut env, &DirectRetractLinker).unwrap(),
+        &plan(&job, &mut env, &DirectRetractLinker).unwrap().path,
         &scene,
         &assembly,
     );
@@ -345,7 +345,7 @@ fn step_transition_is_excluded_from_cutting_and_joined_by_a_checked_link() {
         upper.split_before
     );
 
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     assert_checked_fixed_path(&path, &scene, &cutter);
     let cuts: Vec<_> = path
         .spans
@@ -413,7 +413,7 @@ fn fixture_trim_returns_clear_pieces_and_fail_reports_collision_location() {
             assert_checked_line(&scene, &assembly, tool_pose(&pair[0]), tool_pose(&pair[1]));
         }
     }
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     assert_checked_fixed_path(&path, &scene, &assembly);
     let bytes = serde_json::to_vec(&result).unwrap();
     assert_eq!(
@@ -457,13 +457,15 @@ fn a_trimmed_row_is_carried_to_the_rows_below_that_reach_its_material() {
 
     job.collision_response = CollisionResponse::Trim;
     let trimmed = resolve(&job, &env).unwrap();
-    let (path, carried) = ResolvedOperation::carried(
+    let (linked, carried) = ResolvedOperation::carried(
         &job,
         &mut env,
         &DirectRetractLinker,
         &PlanOptions::default(),
     )
     .unwrap();
+    assert!(linked.omitted.is_empty());
+    let path = linked.path;
     let extents = |resolved: &ResolvedOperation, id: u32| -> Vec<[f64; 2]> {
         resolved
             .passes
@@ -791,7 +793,7 @@ fn explicit_poses_keep_supplied_geometry_and_check_between_sample_clearance() {
         let mut env = env(&bvh, &scene, &assembly, &admissible);
         let resolved = resolve(&job, &env).unwrap();
         assert_checked_fixed_path(
-            &plan(&job, &mut env, &DirectRetractLinker).unwrap(),
+            &plan(&job, &mut env, &DirectRetractLinker).unwrap().path,
             &scene,
             &assembly,
         );
@@ -876,7 +878,7 @@ fn progress_is_monotone_and_cancellation_stops_before_generation() {
     let progress = Progress::default();
     let mut env = env(&bvh, &scene, &assembly, &Admissible::All);
     env.progress = Some(&progress);
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     assert!(!path.spans.is_empty());
     let entries = progress.0.lock().unwrap();
     assert_eq!(entries.first(), Some(&(0.0, Stage::Pattern)));
@@ -913,7 +915,7 @@ fn direct_linker_checks_clearance_for_orientation_changes() {
         op(&chart, &pattern, &SolverAxes),
         env(&bvh, &scene, &assembly, &Admissible::All),
     );
-    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap();
+    let path = plan(&job, &mut env, &DirectRetractLinker).unwrap().path;
     let reposition: Vec<_> = path
         .spans
         .iter()
