@@ -79,3 +79,31 @@ batch capacity and overflow without partial append. The host uses a real
 180,000-span path, new clock and motion base, a fresh uncached sweep,
 then deliberately fills a small store to test rejection and eviction
 order. No provider method, release rule or physical validation is involved.
+
+## Matched parent rerun
+
+Compared exact parent 0bba6b8f1 and 80b40fad3, candidate first, one
+pair. Both binaries used the settings above and the same extra print of
+the result of retained_bytes and posted text length on a replay posting
+miss. No admission logging or store size change in either binary. Both
+measured 88,438,221 bytes for the edited post with 3,249,401 bytes of
+text, and both reported MATCH. The separate admission probe above showed
+64,998,888 bytes free after ordinary entries at admission, leaving
+4,769,592 after packing. The 58 MiB pressure control had 58,707,432 free.
+
+| Milliseconds | Parent | Packed |
+| --- | ---: | ---: |
+| Initial compile | 837 | 910 |
+| Feed compile | 817 | 55 |
+| Feed plan | 202 | 204 |
+| Feed verification | 1370 | 606 |
+| Feed post | 453 | 465 |
+| Feed through post | 2024 | 1275 |
+| Fresh edited compile | 840 | 911 |
+
+Through post the feed edit saved 749 ms in this pair. Initial and fresh
+through post cost 210 and 79 ms more respectively. No-op cost 16 ms more.
+Maximum resident bytes were 6,530,695,168 and 6,624,542,720. No claim
+of a general cold or no-op improvement. The landing checks also exercise
+analytic turns, u32 local motion overflow and dictionary exhaustion
+through the actual compiler, preserving all original records on refusal.
