@@ -175,6 +175,15 @@ details > summary:hover { color: var(--text); }
 .pill.bad { color: var(--bad); } .pill.bad i { background: var(--bad); }
 .pill.busy i { background: none; border: 1.6px solid var(--accent); border-top-color: transparent; animation: spin .8s linear infinite; }
 .recheck { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.topbar.previewing { box-shadow: inset 0 -2px 0 var(--accent); }
+.previewbar { display: flex; align-items: center; gap: 6px; flex: none; }
+.previewtag { color: var(--accent); font-size: 12.5px; font-weight: 600; padding: 0 4px 0 2px; white-space: nowrap; }
+.previewbar .btn.primary[aria-disabled="true"] { opacity: .45; cursor: default; }
+@media (max-width: 760px) {
+  .topbar { gap: 6px; padding: 0 8px; }
+  .topbar .filebtn { max-width: 22vw; }
+  .previewing .filebtn, .previewing .sep { display: none; }
+}
 .tools { display: flex; align-items: center; gap: 2px; }
 
 /* ---------- panel heads (browser and properties) ---------- */
@@ -271,6 +280,7 @@ details > summary:hover { color: var(--text); }
 .tabs > button.changed::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .tabs > button.warn { color: var(--amber-ink); }
 .tabs > button.warn::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
+.tabs > button.need::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; border: 1.5px solid var(--accent); box-sizing: border-box; }
 .fields { display: grid; gap: 7px; min-width: 0; }
 .fld { display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 1fr); align-items: center; gap: 4px 10px; min-width: 0; position: relative; }
 .fld > label, .fld > .flabel { color: var(--text-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -290,6 +300,9 @@ details > summary:hover { color: var(--text); }
 .toolpick:hover:not(:disabled) { border-color: var(--accent); }
 .toolpick span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toolpick em { font-style: normal; color: var(--accent); font-size: 12px; font-weight: 600; }
+.toolpick.need { border-color: var(--accent); }
+.toolpick.need span { color: var(--text-3); }
+.toolpick.need em { background: var(--accent); color: var(--accent-ink); padding: 3px 10px; border-radius: var(--r); }
 .ftable { display: grid; grid-template-columns: minmax(0, 1fr) 96px 52px 26px; align-items: center; gap: 6px 6px; }
 .ftable > label { color: var(--text-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ftable .input { text-align: right; }

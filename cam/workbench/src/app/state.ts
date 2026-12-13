@@ -70,6 +70,7 @@ export interface State {
   armed: string | null;
   pendingX: string | null;
   bodies: any;
+  preview: Preview | null;
   [key: string]: any;
 }
 
@@ -106,7 +107,25 @@ export function jobState(jobId: string | null) {
     cutLive:null, geometryTab:null, planeTags:null, partNear:null, partShown:null,
     zeroPick:null, stockDrag:null, bottomDrag:null, snapHot:null, bodyHot:null,
     stockHot:null, heightGhost:null, heightHover:null, ctxMenu:null,
+    preview:null,
   };
+}
+
+// An edit of toolpaths made on a copy of the job, shown in its place until
+// Apply or Discard (app/preview.ts). `jobId` is the copy's, empty while it
+// is being made; `baseJob` is the job as it was when the copy was made.
+// `applying` is set from the Apply click until it is done or refused.
+// `steps` counts changes made in it and not undone, `undone` those undone.
+export interface Preview {
+  baseId: string;
+  baseRev: number;
+  jobId: string;
+  baseJob: Job;
+  state: 'forking' | 'open' | 'applied' | 'discarded' | 'failed';
+  applying: boolean;
+  steps: number;
+  undone: number;
+  labels: string[];
 }
 export const S: State = {manifest:null, ...jobState(null)};
 

@@ -201,26 +201,30 @@ test('Duplicate at angle opens each copy and applies the chosen angle to it alon
   const schema = S.manifest.kind('k').schema;
   schema.app_supported = [{chart:'tilted', axis:'fixed'}];
   t.after(() => { delete schema.app_supported; });
+  // The first angle is previewed: the copies after it are made in the
+  // preview, which holds the same operations under its own id.
   let job = {...snapshot('indexed', 1, false), rotaryAxes:['A']};
   const ops = () => job.setups[0].ops;
-  const publish = (operations, op) => {
+  const publish = (operations, op, id) => {
     job = {...job, rev:job.rev + 1, setups:[{...job.setups[0], ops:operations}]};
-    return {job, op};
+    return {job:{...job, jobId:id}, op};
   };
-  const sources = [];
-  t.mock.method(api, 'job', async () => job);
+  const sources = [], previews = [];
+  t.mock.method(api, 'job', async (id) => ({...job, jobId:id}));
+  t.mock.method(api, 'preview', async (id, rev) => { previews.push([id, rev]); return {jobId:'indexed~1', rev}; });
+  t.mock.method(api, 'discardPreview', async () => {});
   t.mock.method(api, 'axisPreview', async (_id, _op, {orientation}) => ({
     rev:job.rev, inTravel:true, orientation,
     dial:{direction:[1,0,0], point:[0,0,0], sign:1, table:true, travel:null},
   }));
-  t.mock.method(api, 'duplicateOp', async (_id, source) => {
-    sources.push(source);
+  t.mock.method(api, 'duplicateOp', async (id, source) => {
+    sources.push([id, source]);
     const copy = {...ops().find(op => op.id === source), id:'copy' + ops().length};
-    return publish([...ops(), copy], copy);
+    return publish([...ops(), copy], copy, id);
   });
-  t.mock.method(api, 'editOp', async (_id, target, patch) => {
+  t.mock.method(api, 'editOp', async (id, target, patch) => {
     const edited = {...ops().find(op => op.id === target), ...patch};
-    return publish(ops().map(op => op.id === target ? edited : op), edited);
+    return publish(ops().map(op => op.id === target ? edited : op), edited, id);
   });
   await attach('indexed');
   for (const angle of [90, 180, 270]) {
@@ -231,9 +235,16 @@ test('Duplicate at angle opens each copy and applies the chosen angle to it alon
     commitAngle(angle);
     await turn();
     assert.equal(ops().at(-1).orientation.a, angle);
+    // The dial stays on the copy, settled, though the first angle opened the preview.
+    assert.deepEqual([activeDial()?.op, activeDial()?.pending, activeDial()?.saved], [copy, null, angle]);
   }
-  assert.deepEqual(sources, ['hole','copy1','copy2']);
+  assert.deepEqual(sources, [['indexed', 'hole'], ['indexed~1', 'copy1'], ['indexed~1', 'copy2']]);
+  assert.deepEqual(previews, [['indexed', 2]]);
+  assert.equal(S.preview.steps, 5);
   assert.deepEqual(ops().map(op => op.orientation?.a ?? 0), [0,90,180,270]);
+  const {discardPreview} = await import('../src/app/preview.ts');
+  discardPreview();
+  assert.equal(S.jobId, 'indexed');
 });
 
 test('assembly product picks review lost body roles and ignore superseded comparisons and opens', async t => {

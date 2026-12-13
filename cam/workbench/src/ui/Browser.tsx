@@ -11,6 +11,10 @@ import { opIsExperimental } from '../../contracts/adder.js';
 import { S, clockSig, redraw, viewport, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
+import { clockState, lightOp, noteReorder, opConsequence } from '../app/feedback.ts';
+import { signed } from '../../contracts/feedback.js';
+import { needsLine } from '../../contracts/construct.js';
+import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
@@ -133,7 +137,9 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const plan = planning();
   const state = plan?.state.get(op.id);
   const shown = keptRow(op);
-  const off = shown.enabled === false;
+  // A draft is not switched off: it is waiting for its inputs.
+  const draft = Boolean(draftOf(op));
+  const off = shown.enabled === false && !draft;
   const selected = S.selected === op.id;
   const current = S.selected && !S.doc.ops.has(S.selected) ? null : S.current;
   const refused = !off && (shown.refusal || shown.status === 'refused' || shown.status === 'unavailable');
@@ -145,16 +151,23 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const rotaryCut = S.manifest?.kind(op.kind)?.schema?.app_supported?.some((cell: any) => cell.chart === 'cylinder');
   const indexed = op.orientation || op.readouts?.rotaryIndex || (home?.rotaryAxis?.zeroOnAxis && !home.threeAxis && !rotaryCut);
   const a = S.job!.rotaryAxes?.includes('A') && indexed ? indexA(op) : null;
+  // What changed for this toolpath since the job it is compared with.
+  const cq = opConsequence(op.id);
+  const changed = cq ? [cq.cuts === 'stopped' && 'No longer cuts', cq.cuts === 'started' && 'Now cuts',
+    cq.selection && 'Selection changed', cq.moved && 'Moved'].filter(Boolean).join(' · ') : '';
+  const said = changed && <span class={cx('cq', cq.cuts && 'cuts')} title={cq.cuts === 'stopped' ? shown.reason ?? undefined : undefined}>{changed}</span>;
   let sub;
-  if (state && !off) sub = <small>{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
-  else if (refused) sub = <small>{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
-  else if (errors) sub = <small>{errors === 1 ? shown.errors[0].text : `${errors} collisions`}</small>;
-  else if (shown.warning && !off) sub = <small title={shown.warning.text}>{shown.warning.text}</small>;
-  else sub = <small>{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
-  const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', state && !off ? state : null,
+  if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
+  else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
+  else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
+  else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : `${errors} collisions`}</small>;
+  else if (shown.warning && !off) sub = <small title={shown.warning.text}>{said}{shown.warning.text}</small>;
+  else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
+  const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
     !state && refused && 'warn', !state && errors && 'err', drag.over?.id === op.id && `drop-${drag.over!.after ? 'after' : 'before'}`, drag.id === op.id && 'dragging');
   return <button class={cls} aria-current={current === op.id} draggable title="Drag to change the order"
     onClick={() => select(op.id)}
+    onPointerEnter={() => lightOp(op.id)} onPointerLeave={() => lightOp(null)}
     onContextMenu={(e) => { e.preventDefault(); S.ctxMenu = {x:e.clientX, y:e.clientY, op:op.id}; redraw(); }}
     onDragStart={(e) => { drag.start(op.id, setup); e.dataTransfer!.effectAllowed = 'move'; e.dataTransfer!.setData('text/plain', op.id); }}
     onDragOver={(e) => {
@@ -167,7 +180,12 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     onDragEnd={() => drag.end()}>
     <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
     <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
-    <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}{off ? 'off' : time ? clock(time) : ''}</span>
+    <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}
+      {/* Until it is made again, a row shows its last time, dimmed. */}
+      {draft ? <span class="drafttag">Draft</span>
+        : <span class={cx(state && state !== 'built' && !off && 'was')}>{off ? 'off' : time ? clock(time) : ''}</span>}
+      {cq?.time && <span class="cq-d" title={`Was ${clock(cq.time.before)}`}>{signed(cq.time.after - cq.time.before)}</span>}
+    </span>
   </button>;
 }
 
@@ -187,7 +205,7 @@ function useDrag(): Drag {
       if (!id || !setup || !over) return;
       const order = S.job!.setups.find((s) => s.id === setup)!.ops.map((o) => o.id).filter((x) => x !== id);
       order.splice(order.indexOf(over.id) + (over.after ? 1 : 0), 0, id);
-      void enqueue('Reorder toolpaths', (job) => api.reorder(job, {setup, order}));
+      noteReorder(enqueue('Reorder toolpaths', (job) => api.reorder(job, {setup, order})));
     },
     end:() => setState({id:null, setup:null, over:null}),
   };
@@ -197,8 +215,10 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
   version.value;
   const shut = S.shut?.has(setup.id);
   const focused = S.focus === setup.id;
-  const time = S.timeline.setups.find((x: any) => x.id === setup.id);
-  const seconds = time ? time.t1 - time.t0 : setup.time;
+  // While its plan is made a setup shows its settled time before, dimmed;
+  // a subtotal is the job clock's to show, not a row's.
+  const time = S.timeline.setups.find((x: any) => x.id === setup.id), reading = time && clockState(setup.id);
+  const seconds = !time ? setup.time : reading.tag === 'so far' ? null : reading.total;
   const fold = (e: Event) => {
     e.stopPropagation();
     S.shut ??= new Set();
@@ -213,7 +233,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
       <button class="chev" onClick={fold} aria-label={shut ? 'Unfold' : 'Fold'} title={shut ? 'Unfold' : 'Fold'}><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg></button>
       <span class="sq">S{index + 1}</span>
       <span class="t"><b>Setup {index + 1}</b><small>{setupSub(setup)}</small></span>
-      <span class="num">{seconds ? clock(seconds) : ''}</span>
+      <span class={cx('num', reading?.tag === 'previous' && 'was')}>{seconds ? clock(seconds) : ''}</span>
       <button class="lock" onClick={(e) => { e.stopPropagation(); setFocus(focused ? null : setup.id); }} aria-pressed={focused} title={lock} aria-label={lock}>
         <svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="3.6" /><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2" /></svg>
       </button>
@@ -238,14 +258,14 @@ export function Browser() {
   useEffect(() => {
     list.current?.querySelector('.orow.on, .orow.playing')?.scrollIntoView({block:'nearest'});
   }, [on]);
-  const total = S.timeline.total;
+  const total = S.timeline.total, reading = clockState();
   const setupCreate: {label: string, choices: {value: string, label: string}[]} | undefined =
     S.manifest?.entity('setup').create;
   return <>
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
       <h2>Job</h2>
-      {total > 0 && <span class="num">{clock(total)}</span>}
+      {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag === 'so far' || reading.tag === 'previous' || reading.tag === 'partial') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
       {job && <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => openAdder(S.focus ?? viewport.active ?? job.setups[0]?.id)} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>}
     </div>
     {job && S.manifest && <>

@@ -1,0 +1,120 @@
+// A change to a toolpath is previewed in place. The first one makes a copy
+// of the job on the server, and the copy is shown instead of the job: read,
+// planned and played like any job, by its own id, keeping the view, the
+// selection and the playhead. Every further edit of toolpaths goes to the
+// copy. Apply makes all of it one change of the job, undone in one step;
+// Discard shows the job again as it was. Until then the job takes no write
+// and the copy takes only edits of toolpaths (api.ts).
+import { api } from '../api.ts';
+import { S, redraw, toast } from './state.ts';
+import { chain, closePreview, dropPreview, enqueue, holdPreview, refreshSoon, showJob } from './session.ts';
+import { applyHold } from './construct.ts';
+import { select } from './select.ts';
+import type { Preview } from './state.ts';
+
+// Whether `id` is the job open: the one shown, or the other side of its
+// preview. A reply for either still belongs on screen.
+export const isOpenJob = (id: string | null) => Boolean(id) && (id === S.jobId || id === S.preview?.baseId || id === S.preview?.jobId);
+
+// As enqueue, but an edit with no preview open makes one first.
+export function previewEdit(label: string, run: (id: string) => Promise<any>): Promise<any> {
+  if (!S.jobId || !S.job) return Promise.resolve();
+  // An edit made while Apply is under way is previewed again on what Apply made.
+  if (S.preview?.applying) return new Promise((resolve) => { void chain(async () => { resolve(previewEdit(label, run)); }); });
+  if (!S.preview) startPreview();
+  return enqueue(label, run);
+}
+
+function startPreview() {
+  const job = S.job!;
+  const p: Preview = {baseId:job.jobId, baseRev:job.rev, jobId:'', baseJob:job, state:'forking', applying:false, steps:0, undone:0, labels:[]};
+  S.preview = p;
+  if (S.menu === 'post') S.menu = null;
+  globalThis.addEventListener?.('beforeunload', holdPreview);
+  redraw();
+  void chain(() => fork(p));
+}
+
+// The copy is made once the edits sent before it are in the job.
+async function fork(p: Preview) {
+  let made: {jobId: string, rev: number} | null = null;
+  try {
+    for (let attempt = 0; !made; attempt++) {
+      const job = await api.job(p.baseId);
+      if (p.state !== 'forking') return;
+      try {
+        made = await api.preview(p.baseId, job.rev);
+        Object.assign(p, {baseJob:job, baseRev:job.rev});
+      } catch (error: any) {
+        // Another tab changed the job between the read and the copy.
+        if (error.status !== 409 || attempt) throw error;
+      }
+    }
+    if (p.state !== 'forking') { void api.discardPreview(made.jobId).catch(() => {}); return; }
+    api.setRevision(made.jobId, made.rev);
+    const copy = await api.job(made.jobId);
+    if (p.state !== 'forking') { void api.discardPreview(made.jobId).catch(() => {}); return; }
+    Object.assign(p, {jobId:made.jobId, state:'open'});
+    api.previewOpened(p.jobId, p.baseId);
+    showJob(copy, true);
+  } catch (error: any) {
+    if (made) void api.discardPreview(made.jobId).catch(() => {});
+    if (p.state !== 'forking') return;
+    closePreview(p, 'failed');
+    toast(`Could not preview the change: ${error.message}`, true, 9000);
+    redraw();
+  }
+}
+
+// After the edits sent before it. A preview with nothing left changed
+// leaves no change in the job. Apply is offered only while nothing holds it
+// (applyHold), and asks again once those edits are in: a draft still
+// lacking inputs, or geometry still being picked, keeps the preview open on
+// what holds it, so nothing is committed unfinished or lost.
+export function applyPreview() {
+  const p = S.preview;
+  if (!p || p.applying || p.state !== 'open' && p.state !== 'forking') return Promise.resolve();
+  p.applying = true;
+  redraw();
+  return chain(async () => {
+    if (p.state !== 'open') return;
+    if (held()) { p.applying = false; redraw(); return; }
+    if (!p.steps) { dropPreview(p, true); return; }
+    let result;
+    try {
+      // The copy's newest revision: an edit's answer may not have carried it.
+      const copy = await api.job(p.jobId);
+      result = await api.applyPreview(p.baseId, p.baseRev, {jobId:p.jobId, rev:copy.rev});
+    } catch (error: any) {
+      if (p.state !== 'open') return;
+      p.applying = false;
+      toast(error.status === 409 ? 'The job changed since this preview was made, so the preview was not applied.' : error.message, true, 9000);
+      redraw();
+      return;
+    }
+    if (p.state !== 'open') return;
+    // The plan shown is the job's now if the copy's newest plan was in.
+    const same = S.published === S.job?.rev;
+    const job = result?.job ?? await api.job(p.baseId).catch(() => null);
+    closePreview(p, 'applied');
+    showJob(job ?? p.baseJob, Boolean(job) && same);
+    if (!job) refreshSoon(0);
+  });
+}
+
+function held() {
+  const hold = applyHold();
+  if (hold) showHold(hold);
+  return Boolean(hold);
+}
+
+// What holds Apply, opened and said.
+export function showHold(hold: {why: string, op?: string}) {
+  if (hold.op && S.selected !== hold.op && S.doc?.ops.has(hold.op)) select(hold.op);
+  toast(`Not applied yet. ${hold.why}.`, false, 6000);
+}
+
+export function discardPreview() {
+  const p = S.preview;
+  if (p && !p.applying) dropPreview(p, false);
+}

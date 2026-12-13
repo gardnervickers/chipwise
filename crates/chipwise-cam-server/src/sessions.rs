@@ -46,6 +46,11 @@ const RETAINED_EVENTS: usize = 32;
 const EDIT_SETTLE: Duration = Duration::from_millis(150);
 const RETAINED_POSTS: usize = 8;
 const RETAINED_SIMULATION_JOBS: usize = 2;
+/// Operation previews kept in memory: a tab that was closed leaves its
+/// preview behind, and nothing can reopen a preview once it is dropped.
+const RETAINED_PREVIEWS: usize = 4;
+/// How long a preview nothing has read or edited is kept.
+const PREVIEW_IDLE: Duration = Duration::from_secs(30 * 60);
 
 pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
@@ -221,11 +226,13 @@ impl App {
             .unwrap_or_else(|| {
                 let mut simulations =
                     Simulations::new(run.canceled.clone(), self.replay_memo.clone());
+                // The same immutable plan replays the same in any job: an
+                // applied preview's replays are the job's.
                 if self.reuse_plans
                     && let Some((_, _, previous)) = cache
                         .retained
                         .iter()
-                        .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
+                        .find(|(_, prior, _)| prior.ptr_eq(&plan_key))
                 {
                     simulations.reuse_completed(previous, plan);
                 }
@@ -585,19 +592,124 @@ impl App {
     /// Drop the least recently used jobs past [RETAINED_JOBS] that nothing
     /// is using: no request, plan or verification holds them. Only a job
     /// the workspace saved goes, since [App::find] reopens it from there.
+    /// Previews, which are never saved, are counted and dropped apart:
+    /// past [RETAINED_PREVIEWS], or once idle for [PREVIEW_IDLE]. A page
+    /// following a preview's events holds it; a closed tab's stream ends.
     fn evict_idle(&self, jobs: &mut HashMap<String, Arc<Session>>) {
-        if self.workspace.is_none() || jobs.len() <= RETAINED_JOBS {
+        // The jobs of one kind, and those nothing holds, used longest ago first.
+        fn idle(
+            jobs: &HashMap<String, Arc<Session>>,
+            preview: bool,
+        ) -> (usize, Vec<(Instant, String)>) {
+            let kind = jobs
+                .iter()
+                .filter(|(_, job)| job.preview.is_some() == preview);
+            let mut idle: Vec<_> = kind
+                .clone()
+                .filter(|(_, job)| {
+                    Arc::strong_count(job) == 1 && !(preview && job.channel.receiver_count() > 0)
+                })
+                .map(|(id, job)| (job.last_used(), id.clone()))
+                .collect();
+            idle.sort();
+            (kind.count(), idle)
+        }
+        let (previews, idle_previews) = idle(jobs, true);
+        let mut excess = previews.saturating_sub(RETAINED_PREVIEWS);
+        for (used, id) in idle_previews {
+            if excess > 0 || used.elapsed() > PREVIEW_IDLE {
+                excess = excess.saturating_sub(1);
+                jobs.remove(&id);
+            }
+        }
+        let (saved, idle_saved) = idle(jobs, false);
+        if self.workspace.is_none() || saved <= RETAINED_JOBS {
             return;
         }
-        let mut idle: Vec<_> = jobs
-            .iter()
-            .filter(|(_, job)| Arc::strong_count(job) == 1)
-            .map(|(id, job)| (job.last_used(), id.clone()))
-            .collect();
-        idle.sort();
-        let excess = jobs.len() - RETAINED_JOBS;
-        for (_, id) in idle.into_iter().take(excess) {
+        for (_, id) in idle_saved.into_iter().take(saved - RETAINED_JOBS) {
             jobs.remove(&id);
+        }
+    }
+
+    /// Open an operation preview of `base` at revision `rev`: a job of its
+    /// own, seeded with the base's draft, part, plan and verification, that
+    /// is read and edited through the usual job routes. It is never saved,
+    /// listed, offered as earlier edits or posted. Applying it brings its
+    /// draft back to the base as one revision.
+    pub(crate) fn open_preview(
+        self: &Arc<Self>,
+        base: &Arc<Session>,
+        rev: u64,
+    ) -> Result<Arc<Session>, ApiError> {
+        if base.preview.is_some() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "A preview cannot be previewed",
+            ));
+        }
+        let id = Uuid::new_v4().to_string();
+        let state = {
+            let state = base.lock()?;
+            crate::api::check_rev(&state, Some(rev))?;
+            state.read_part()?;
+            state.preview(&id)
+        };
+        let (working, verify) = (
+            state.working,
+            state.current_plan().is_some()
+                && state.verification.is_none()
+                && state.verification_error.is_none(),
+        );
+        let preview = Arc::new(Session::with_state(
+            id.clone(),
+            state,
+            self.event_log.clone(),
+            Some(PreviewOf {
+                base: base.id.clone(),
+                rev,
+                _job: base.clone(),
+            }),
+        ));
+        {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            jobs.insert(id, preview.clone());
+            self.evict_idle(&mut jobs);
+        }
+        base.record(rev, "preview_opened", || json!({"preview":preview.id}));
+        // A base still planning hands over its draft, not a plan for it.
+        if working {
+            self.start_plan(&preview, rev, None, "preview");
+        } else if verify {
+            self.start_verification(&preview, rev);
+        }
+        Ok(preview)
+    }
+
+    /// Close a preview and drop it. Its plan and checks stop.
+    pub(crate) fn discard_preview(&self, id: &str) -> Result<(), ApiError> {
+        let preview = {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            match jobs.get(id) {
+                Some(job) if job.preview.is_some() => jobs.remove(id).expect("listed preview"),
+                Some(_) => {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "Only a preview can be discarded",
+                    ));
+                }
+                None => return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown preview")),
+            }
+        };
+        preview.close(&mut *preview.lock()?);
+        Ok(())
+    }
+
+    /// Drop a preview that was applied, and so closed.
+    pub(crate) fn forget_preview(&self, id: &str) {
+        if let Ok(mut jobs) = self.jobs.lock()
+            && jobs.get(id).is_some_and(|job| job.preview.is_some())
+        {
+            jobs.remove(id);
         }
     }
 
@@ -628,7 +740,7 @@ impl App {
         }
         let jobs: Vec<_> = self.jobs.lock().ok()?.values().cloned().collect();
         jobs.iter()
-            .filter(|job| job.id != than)
+            .filter(|job| job.id != than && job.preview.is_none())
             .filter_map(|job| {
                 let state = job.lock().ok()?;
                 (state.rev > 1 && state.draft.engine.step.sha256 == sha)
@@ -670,6 +782,14 @@ impl App {
             })
             .take(limit)
             .collect()
+    }
+
+    /// Save a job's draft to the workspace. A preview is never saved.
+    pub(crate) fn save(&self, job: &Session, rev: u64, draft: &Draft) -> Result<(), ApiError> {
+        if job.preview.is_some() {
+            return Ok(());
+        }
+        self.persist(&job.id, rev, draft)
     }
 
     pub fn persist(&self, id: &str, rev: u64, draft: &Draft) -> Result<(), ApiError> {
@@ -1150,7 +1270,7 @@ impl App {
         state.part = Some(part.clone());
         state.draft.reconcile(&plan);
         if let Some(summary) = motion_summary {
-            state.motion_summary = summary;
+            state.motion_summary = Arc::new(summary);
             // Compare against the same prepared engine fields next time, excluding calculated
             // values and treating the newly resolved automatic setups as the current inputs.
             state.input = state
@@ -1181,6 +1301,13 @@ impl App {
         }
         state.reused_plan = reused || reused_import || reused_disk;
         job.record_outcomes(&state, &plan);
+        // An adopted plan published as it was keeps the verification made of
+        // it for this same draft; a plan made again is verified again.
+        let checked = state
+            .checked
+            .take()
+            .filter(|(checked, _)| Arc::ptr_eq(checked, &plan))
+            .map(|(_, report)| report);
         state.plan = Some(plan);
         state.built = BuiltPaths::default();
         state.stop_partial();
@@ -1197,6 +1324,16 @@ impl App {
             &mut state,
             json!({"type":"rev", "rev":rev, "state":"ready"}),
         );
+        if let Some(mut report) = checked {
+            report["rev"] = json!(rev);
+            if report["deviationMesh"].is_string() {
+                report["deviationMesh"] = json!(job.deviation_url(rev));
+            }
+            state.verification = Some(report);
+            state.verification_pct = 100;
+            job.record(rev, "verification_completed", || json!({"adopted":true}));
+            job.event(&mut state, json!({"type":"verify", "rev":rev, "pct":100}));
+        }
         log_timing(rev, "publish plan", started);
         // The edit snapshot and ready event describe the same published plan.
         // Capture it while holding the lock, before any verifier can start.
@@ -1340,7 +1477,7 @@ impl App {
         let result = result.and_then(|mut verification| {
             if let Some(reviews) = state.retain_stock_reviews(&verification) {
                 let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
-                if let Err(error) = self.persist(&job.id, rev, &state.draft) {
+                if let Err(error) = self.save(job, rev, &state.draft) {
                     state.draft.stock_reviews = previous;
                     return Err(format!("Could not save stock reviews: {}", error.message));
                 }
@@ -1497,6 +1634,29 @@ pub(crate) struct Session {
     viewed: watch::Sender<bool>,
     /// When a request last found this job, to evict the idlest first.
     used: Mutex<Instant>,
+    /// The job this one previews an operation edit of.
+    pub(crate) preview: Option<PreviewOf>,
+}
+
+/// The job a preview was opened on, and its revision then. The preview
+/// applies only while the job is still at that revision.
+pub(crate) struct PreviewOf {
+    pub base: String,
+    pub rev: u64,
+    /// Keeps the job in memory while it has a preview, so applying never
+    /// waits for the job to be read and planned again.
+    _job: Arc<Session>,
+}
+
+/// A settled preview's plan of the draft being applied. The job takes it as
+/// its prior plan, so the same input is published again, not planned again.
+pub(crate) struct SettledPlan {
+    plan: Arc<Planned>,
+    input: Option<PreparedInput>,
+    motion_summary: Arc<presentation::MotionSummary>,
+    operation_previews: HashMap<String, Arc<OperationPreviewGates>>,
+    /// The finished verification of this plan and draft, if any.
+    verification: Option<Value>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -1522,7 +1682,7 @@ pub(crate) struct JobState {
     plan_revision: Option<u64>,
     reused_plan: bool,
     row_store: presentation::RowStore,
-    motion_summary: presentation::MotionSummary,
+    motion_summary: Arc<presentation::MotionSummary>,
     input: Option<PreparedInput>,
     plan_cache_keys: Option<(PlanKeys, OrderedInputs)>,
     pub working: bool,
@@ -1550,6 +1710,11 @@ pub(crate) struct JobState {
     /// Toolpaths of the revision being planned, as each operation finishes.
     pub(crate) built: BuiltPaths,
     partial: Option<PartialSimulation>,
+    /// A preview that was applied or discarded: it takes no more edits.
+    pub(crate) closed: bool,
+    /// The verification of an adopted plan, published with it if planning
+    /// this revision publishes that same plan.
+    checked: Option<(Arc<Planned>, Value)>,
 }
 
 /// Each operation's toolpath as soon as the planner has it, so a client can
@@ -1650,6 +1815,100 @@ impl JobState {
         operation: &str,
     ) -> Arc<OperationPreviewGates> {
         Arc::clone(self.operation_previews.entry(operation.into()).or_default())
+    }
+
+    /// The state a preview `id` of this job starts from: the same draft,
+    /// part and published plan, with its verification when it is current.
+    /// The preview's history, posts and planning work are its own.
+    fn preview(&self, id: &str) -> JobState {
+        let rev = self.rev;
+        let mut verification = self.verification.clone();
+        // The report's deviation mesh is read from the preview's own replay.
+        if let Some(mesh) = verification
+            .as_mut()
+            .map(|report| &mut report["deviationMesh"])
+            .filter(|mesh| mesh.is_string())
+        {
+            *mesh = json!(format!("/api/jobs/{id}/verify/stock?rev={rev}"));
+        }
+        let mut events = VecDeque::from([match (&self.error, self.working) {
+            (_, true) => json!({"type":"rev", "rev":rev, "state":"planning"}),
+            (Some(message), false) => {
+                json!({"type":"rev", "rev":rev, "state":"error", "message":message})
+            }
+            (None, false) => json!({"type":"rev", "rev":rev, "state":"ready"}),
+        }]);
+        if verification.is_some() {
+            events.push_back(json!({"type":"verify", "rev":rev, "pct":100}));
+        }
+        JobState {
+            rev,
+            draft: self.draft.clone(),
+            part: self.part.clone(),
+            read_error: None,
+            analyzed: self.analyzed.clone(),
+            plan: self.plan.clone(),
+            outline: self.outline.as_ref().map(|outline| Outline {
+                draft: outline.draft.clone(),
+                planned: outline.planned.clone(),
+            }),
+            operation_previews: self.operation_previews.clone(),
+            plan_revision: self.plan_revision,
+            reused_plan: self.reused_plan,
+            row_store: Default::default(),
+            motion_summary: self.motion_summary.clone(),
+            input: self.input.clone(),
+            plan_cache_keys: None,
+            working: self.working,
+            settling: false,
+            focus: self.focus.clone(),
+            cancellation: CancellationToken::default(),
+            error: self.error.clone(),
+            error_operation: self.error_operation.clone(),
+            verification_pct: if verification.is_some() { 100 } else { 0 },
+            verification,
+            verification_error: self.verification_error.clone(),
+            verifying: false,
+            verification_run: VerificationRun::default(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
+            posts: VecDeque::new(),
+            latest_post: None,
+            events,
+            last_poll: None,
+            built: BuiltPaths::default(),
+            partial: None,
+            closed: false,
+            checked: None,
+        }
+    }
+
+    /// This revision's published plan, if planning it finished without error.
+    pub(crate) fn settled_plan(&self) -> Option<SettledPlan> {
+        if self.working || self.error.is_some() {
+            return None;
+        }
+        Some(SettledPlan {
+            plan: self.plan.clone()?,
+            input: self.input.clone(),
+            motion_summary: self.motion_summary.clone(),
+            operation_previews: self.operation_previews.clone(),
+            verification: self.verification.clone(),
+        })
+    }
+
+    /// Take a plan another job made of this revision's draft as the prior
+    /// plan. Planning publishes it again when the inputs match, and plans
+    /// as usual when they do not. Its verification is kept only with it.
+    pub(crate) fn adopt(&mut self, settled: SettledPlan) {
+        self.checked = settled
+            .verification
+            .map(|report| (settled.plan.clone(), report));
+        self.plan = Some(settled.plan);
+        self.input = settled.input;
+        self.motion_summary = settled.motion_summary;
+        self.operation_previews = settled.operation_previews;
+        self.plan_revision = Some(self.rev);
     }
 
     /// The job's part, or why there is none: its STEP is still being read,
@@ -1954,53 +2213,77 @@ impl Session {
     }
 
     fn new(id: String, rev: u64, draft: Draft, event_log: Option<Arc<EventLog>>) -> Self {
-        let (channel, _) = broadcast::channel(RETAINED_EVENTS);
         let events = VecDeque::from([
             json!({"type":"rev", "rev":rev, "state":"planning"}),
             json!({"type":"phase", "rev":rev, "phase":"reading", "pct":0}),
         ]);
+        let state = JobState {
+            rev,
+            draft,
+            events,
+            last_poll: None,
+            built: BuiltPaths::default(),
+            partial: None,
+            working: true,
+            settling: false,
+            focus: None,
+            cancellation: CancellationToken::default(),
+            verifying: false,
+            verification_run: VerificationRun::default(),
+            part: None,
+            analyzed: None,
+            plan: None,
+            outline: None,
+            operation_previews: HashMap::new(),
+            plan_revision: None,
+            reused_plan: false,
+            row_store: Default::default(),
+            motion_summary: Arc::default(),
+            input: None,
+            plan_cache_keys: None,
+            error: None,
+            read_error: None,
+            error_operation: None,
+            verification: None,
+            verification_error: None,
+            verification_pct: 0,
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
+            posts: VecDeque::new(),
+            latest_post: None,
+            closed: false,
+            checked: None,
+        };
+        Self::with_state(id, state, event_log, None)
+    }
+
+    fn with_state(
+        id: String,
+        state: JobState,
+        event_log: Option<Arc<EventLog>>,
+        preview: Option<PreviewOf>,
+    ) -> Self {
         Self {
             id,
-            channel,
+            channel: broadcast::channel(RETAINED_EVENTS).0,
             event_log,
             viewed: watch::Sender::new(false),
             used: Mutex::new(Instant::now()),
-            inner: Mutex::new(JobState {
-                rev,
-                draft,
-                events,
-                last_poll: None,
-                built: BuiltPaths::default(),
-                partial: None,
-                working: true,
-                settling: false,
-                focus: None,
-                cancellation: CancellationToken::default(),
-                verifying: false,
-                verification_run: VerificationRun::default(),
-                part: None,
-                analyzed: None,
-                plan: None,
-                outline: None,
-                operation_previews: HashMap::new(),
-                plan_revision: None,
-                reused_plan: false,
-                row_store: Default::default(),
-                motion_summary: presentation::MotionSummary::default(),
-                input: None,
-                plan_cache_keys: None,
-                error: None,
-                read_error: None,
-                error_operation: None,
-                verification: None,
-                verification_error: None,
-                verification_pct: 0,
-                undo: VecDeque::new(),
-                redo: VecDeque::new(),
-                posts: VecDeque::new(),
-                latest_post: None,
-            }),
+            inner: Mutex::new(state),
+            preview,
         }
+    }
+
+    /// Close a preview: it takes no more edits, and its plan and checks stop.
+    pub(crate) fn close(&self, state: &mut JobState) {
+        if !state.closed {
+            self.record(state.rev, "preview_closed", || json!({}));
+        }
+        state.closed = true;
+        state.cancellation.cancel();
+        state.verification_run.supersede();
+        state.verifying = false;
+        state.stop_partial();
     }
 
     pub fn lock(&self) -> Result<MutexGuard<'_, JobState>, ApiError> {
@@ -2016,6 +2299,9 @@ impl Session {
     pub(crate) fn client_snapshot(&self, state: &mut JobState, via: &str) -> Value {
         let mut snapshot = state.snapshot(&self.id);
         snapshot["eventLogEnabled"] = json!(self.event_log.is_some());
+        if let Some(of) = &self.preview {
+            snapshot["preview"] = json!({"baseId":of.base, "baseRev":of.rev});
+        }
         if self.event_log.is_none() {
             return snapshot;
         }
@@ -2147,6 +2433,7 @@ impl Session {
         state.verification_run.supersede();
         state.verification_run = VerificationRun::default();
         state.stop_partial();
+        state.checked = None;
         state.rev = rev;
         // Until the first plan is published its outline stays on screen.
         match &mut state.outline {
@@ -2335,6 +2622,76 @@ mod tests {
         let mut open = jobs();
         memory.evict_idle(&mut open);
         assert_eq!(open.len(), RETAINED_JOBS + 3);
+    }
+
+    /// Previews are never saved, so they go apart from saved jobs: those of
+    /// closed tabs past the limit, oldest first, and any idle too long. A
+    /// page following a preview's events keeps it however old. A preview
+    /// keeps its job in memory, and the job goes once its previews have.
+    #[test]
+    fn closed_tabs_previews_go_and_a_preview_keeps_its_job() {
+        let session = |id: &str| {
+            std::thread::sleep(Duration::from_millis(2));
+            Session::new(id.into(), 1, Draft::new("part.step", &"0".repeat(64)), None)
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        let app = App::open(Some(workspace.path().into()), None, Some("off".into())).unwrap();
+        let base = Arc::new(session("base"));
+        let mut open: HashMap<String, Arc<Session>> =
+            HashMap::from([("base".into(), base.clone())]);
+        for n in 0..RETAINED_JOBS {
+            let id = format!("job-{n}");
+            open.insert(id.clone(), Arc::new(session(&id)));
+        }
+        for n in 0..RETAINED_PREVIEWS + 2 {
+            let mut preview = session(&format!("preview-{n}"));
+            preview.preview = Some(PreviewOf {
+                base: base.id.clone(),
+                rev: 1,
+                _job: base.clone(),
+            });
+            open.insert(preview.id.clone(), Arc::new(preview));
+        }
+        drop(base);
+        let stale = || {
+            Instant::now()
+                .checked_sub(PREVIEW_IDLE + Duration::from_secs(1))
+                .expect("a clock older than the idle limit")
+        };
+
+        // The oldest preview's page is open; two closed tabs' previews go.
+        let (_, page) = open["preview-0"].subscribe().unwrap();
+        app.evict_idle(&mut open);
+        for (id, kept) in [
+            ("preview-0", true),
+            ("preview-1", false),
+            ("preview-2", false),
+            ("preview-3", true),
+            ("preview-5", true),
+            // The oldest saved job has previews: the next oldest goes.
+            ("base", true),
+            ("job-0", false),
+            ("job-1", true),
+        ] {
+            assert_eq!(open.contains_key(id), kept, "{id}");
+        }
+
+        // Under the limit only previews idle too long go, unless followed.
+        *open["preview-0"].used.lock().unwrap() = stale();
+        *open["preview-3"].used.lock().unwrap() = stale();
+        app.evict_idle(&mut open);
+        assert!(open.contains_key("preview-0"));
+        assert!(!open.contains_key("preview-3"));
+        drop(page);
+        app.evict_idle(&mut open);
+        assert!(!open.contains_key("preview-0"));
+
+        // Once its previews are gone the job is an idle saved job again.
+        open.retain(|_, job| job.preview.is_none());
+        open.insert("job-new".into(), Arc::new(session("job-new")));
+        app.evict_idle(&mut open);
+        assert!(!open.contains_key("base"));
+        assert_eq!(open.len(), RETAINED_JOBS);
     }
 
     #[test]

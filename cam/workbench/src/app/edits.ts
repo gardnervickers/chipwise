@@ -1,19 +1,18 @@
 // Edits from the settings pane: a field's new value, and the actions on a
 // toolpath or setup (switch off, duplicate, change kind, tool direction...).
-import { api } from '../api.ts';
-import { changeKind, kindChoice, withoutCarriedTargets } from '../../contracts/proposals.js';
-import { chainsFor } from '../../contracts/chains.js';
+import { api, toolpathsOnly } from '../api.ts';
 import { setupSettingsBody } from '../../contracts/setup.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { setupValueProblem } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
+import { previewEdit } from './preview.ts';
 import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
 import { selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
-import { list, set } from '../lib/format.ts';
+import { set } from '../lib/format.ts';
 import { update } from './view.ts';
 import { activeDial, closeDial, dialAvailable, openDial } from './angle.ts';
 
@@ -56,7 +55,7 @@ export function edit(target: Target, field: any, value: any, reset = false) {
     if (reset || value?.source === 'calc') body = {reset:[field.key]};
     else if (widgetOf(field) === 'tool') body = {toolId:value};
     else body = {params:{[field.key]:value}};
-    void enqueue(`Change ${field.label}`, async (id) => {
+    void previewEdit(`Change ${field.label}`, async (id) => {
       const result = await api.editOp(id, op.id, body);
       if (result?.notice) toast(result.notice);
       return result;
@@ -93,61 +92,8 @@ export function edit(target: Target, field: any, value: any, reset = false) {
   }
 }
 
-// A toolpath becomes another kind, carrying over its tool, what it cuts and
-// every setting the new kind takes.
-export function switchKind(op: any, kind: string) {
-  const manifest = S.manifest!;
-  if (!kind || kind === kindChoice(manifest, op)) return;
-  const from = manifest.kind(kindChoice(manifest, op));
-  const to = manifest.kind(kind);
-  const schema = to?.schema?.targets ?? manifest.kind(to?.create?.kind)?.schema?.targets;
-  if (chainsFor(withPending(op)).some((chain: any) => !schema?.chainKinds?.includes(chain.closed ? 'closed' : 'open'))) {
-    toast('This method cannot use the selected edge chains. Remove them before changing methods.', true);
-    update();
-    return;
-  }
-  // Another method of the same command changes in place.
-  if (to?.command && to.command === from?.command) {
-    void enqueue(`Change to ${to.name}`, async (id) => {
-      let result;
-      try { result = await api.changeMethod(id, op.id, {command:to.command, method:to.method}); } catch (error: any) {
-        if (error.status !== 404) throw error;
-        return replaceKind(op, kind, id);
-      }
-      const labels = (result?.removed ?? []).map((key: string) => from.schema?.fields?.find((f: any) => f.key === key)?.label ?? key);
-      toast(`Now ${to.name}.${labels.length ? ` Back to defaults: ${list(labels)}.` : ''}`, false, 9000);
-      return result;
-    });
-    return;
-  }
-  void enqueue(`Change to ${manifest.kindLabel(kind)}`, (id) => replaceKind(op, kind, id));
-}
-
-// A toolpath replaced by one of another kind: added in its place with what
-// they share, then the old one removed, in one batch.
-async function replaceKind(op: any, kind: string, id: string) {
-  const setup = S.doc.opSetup.get(op.id);
-  const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, kind, S.features.get(setup));
-  const to = S.manifest!.kindLabel(kind);
-  let result, carried = kept, lost = '';
-  try { result = await api.commands(id, commands); } catch (error: any) {
-    // The new kind cannot reach what the old one cut: it keeps the kind
-    // and cuts what it would by default, rather than the change failing.
-    const bare = error.status === 422 && withoutCarriedTargets(commands);
-    if (!bare) throw error;
-    result = await api.commands(id, bare);
-    carried = kept.filter((k: string) => !/^what it/.test(k));
-    lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
-  }
-  const added = result?.op?.id;
-  if (added && S.jobId === id && S.selected === op.id) { S.selected = added; S.fresh = added; }
-  // Which way the tool points carries over where the new kind can tilt.
-  if (added && op.orientation) {
-    try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
-  }
-  toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
-  return result;
-}
+// A toolpath's kind changes in the change card (app/construct.ts): Replace
+// or Add after, carrying only what the operator ticks.
 
 // A direction given as an axis reads as the rotary angles it turns to.
 // Before the plan says, ask the machine once, outside the edit queue.
@@ -168,7 +114,7 @@ export function lookUpAngles(op: any) {
 // request is a pick ({face} or {edge}) or a whole orientation.
 export function orient(opId: string, request: any, label: string) {
   const body = request.kind ? {orientation:request} : request;
-  const edit = enqueue(label, async (id) => {
+  const edit = previewEdit(label, async (id) => {
     const preview = await api.axisPreview(id, opId, body);
     if (S.jobId !== id) return;
     if (!preview.inTravel) {
@@ -278,7 +224,7 @@ export function opAction(op: any, name: string, data: any = {}) {
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
-    if (data.value === 'setup' && o) void enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+    if (data.value === 'setup' && o) void previewEdit('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
     update();
   } else if (name === 'direction-flip' && op.orientation?.axis) {
     orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v: number) => -v + 0)}, 'Flip the tool direction');
@@ -300,8 +246,9 @@ export function opAction(op: any, name: string, data: any = {}) {
   } else if (name === 'patch') {
     const action = op.refusal?.actions?.[Number(data.index)];
     // A fix is an edit to the toolpath, or to its setup (such as the chuck).
-    if (action?.commands) void enqueue(action.label, (id) => api.commands(id, action.commands));
-    else if (action?.patch) void enqueue(action.label, (id) => api.editOp(id, op.id, action.patch));
+    // One to toolpaths alone is previewed.
+    if (action?.commands) void (toolpathsOnly(action.commands) ? previewEdit : enqueue)(action.label, (id) => api.commands(id, action.commands));
+    else if (action?.patch) void previewEdit(action.label, (id) => api.editOp(id, op.id, action.patch));
     else if (action?.setup) void enqueue(action.label, (id) => api.editSetup(id, action.setup.id, action.setup.patch));
   } else if (name === 'collision') {
     const stop = collisionStops().find((c) => c.op === op.id && c.index === Number(data.index));
