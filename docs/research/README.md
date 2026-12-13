@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [How early can a host show the new cuts?](2026-12-13-scheduled-cut-preview.md) (Dec 13 2026) | Timing and proposed boundary for provisional pass geometry |
 | [Cost of replaying speculative stock commits](2026-12-13-trial-commits.md) (Dec 13 2026) | Input decoding, cut tile hit costs and a rejected cache experiment |
 | [Finishing adjacent rays once in sparse planning](2026-12-13-sparse-ray-groups.md) (Dec 13 2026) | Trial commit costs, exact removal history and edit latency |
 | [Repeated endpoints in link clearance](2026-12-13-sweep-endpoints.md) (Dec 13 2026) | Local edit costs, sweep certificates and verified output |
