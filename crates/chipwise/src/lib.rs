@@ -52,5 +52,5 @@ pub use chipwise_finding::Finding;
 pub use error::Error;
 pub use job::{Document, Job, Part, Rev};
 pub use output::{HeldSetup, PostRequest, Posted, ProgramFile};
-pub use plan::{CancellationToken, Engine, EngineOptions, Plan, PlanControl, Progress};
+pub use plan::{CancellationToken, Engine, EngineOptions, Plan, PlanBuilt, PlanControl, Progress};
 pub use verify::{SimControl, Simulation, Verification};

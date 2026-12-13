@@ -6,7 +6,7 @@ use chipwise_cam::{Planned, Planner};
 use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
-pub use chipwise_cam::{CancellationToken, PlanWarning, PlanWarningCode, WarningTarget};
+pub use chipwise_cam::{CancellationToken, PlanBuilt, PlanWarning, PlanWarningCode, WarningTarget};
 
 use crate::{Document, Error, Rev, strategy::Registry};
 
@@ -59,6 +59,20 @@ pub struct PlanControl {
     /// Called synchronously before each operation while the planner is locked.
     /// Do not call [Engine::plan] on this engine from the callback.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+    /// Called synchronously under the planning lock with provisional paths
+    /// and refusals. Each event borrows data only for the duration of the
+    /// callback. Do not call or wait for another plan on this engine from
+    /// the callback. A later pass can replace a preview, and the call can
+    /// still fail or be canceled. Scope previews to this request (revision
+    /// numbers can coincide between documents), discard them on supersession
+    /// and replace them with the returned plan on success. Only a plan can
+    /// be verified.
+    ///
+    /// Paths use part coordinates. The setup record describes the parent
+    /// setup. Use the final [Plan::rotary_index] for an indexed pose.
+    /// Events need not cover every operation on every pass. Clear earlier
+    /// previews when a new pass starts.
+    pub preview: Option<Arc<dyn Fn(PlanBuilt<'_>) + Send + Sync>>,
     /// Keep the stock the last toolpath leaves, for [Plan::final_stock].
     /// It is one more stock snapshot held for as long as the plan is.
     pub keep_final_stock: bool,
@@ -67,6 +81,18 @@ pub struct PlanControl {
     /// shares what a cut left unchanged, so this costs about what each
     /// operation removed; heavy roughing approaches one stock per operation.
     pub record_stock: bool,
+}
+
+// The engine recovers poisoned planner locks. Even when a host callback
+// unwinds, release both callbacks before another request takes the lock.
+struct Request<'a>(&'a mut Planner);
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        self.0.set_progress(None);
+        self.0.set_built(None);
+        self.0.set_stock_record(false);
+    }
 }
 
 impl Engine {
@@ -90,6 +116,8 @@ impl Engine {
     /// against the stock the operations before it leave.
     pub fn plan(&self, document: &Document, control: &PlanControl) -> Result<Plan, Error> {
         let mut planner = self.planner.lock().unwrap_or_else(PoisonError::into_inner);
+        let request = Request(&mut planner);
+        let planner = &mut *request.0;
         planner.set_cancellation(control.cancel.clone());
         planner.set_progress(control.progress.clone().map(|report| {
             Box::new(move |progress: chipwise_cam::PlanProgress<'_>| {
@@ -101,6 +129,9 @@ impl Engine {
                 })
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
+        planner.set_built(control.preview.clone().map(|report| {
+            Box::new(move |built: PlanBuilt<'_>| report(built)) as Box<dyn Fn(PlanBuilt<'_>) + Send>
+        }));
         planner.set_stock_record(control.record_stock);
         let (part, mut job) = (document.part().inner(), document.job().clone());
         // A document may have been made from another engine's plan. Always
@@ -111,8 +142,6 @@ impl Engine {
         } else {
             planner.plan_with_stock_checks(part, job, &self.strategies)
         };
-        planner.set_progress(None);
-        planner.set_stock_record(false);
         planned
             .map(|planned| Plan {
                 snapshot: Arc::clone(document.snapshot()),
