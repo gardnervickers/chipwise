@@ -1,0 +1,78 @@
+// What a toolpath's Geometry tab selects, as its kind declares it
+// (schema.targets.geometry): which editor draws it, the main selection's
+// name, the choice that needs no pick if the kind has one, and what a click
+// in its features box takes. The editor names are the catalog's; each is
+// one workflow in ui/GeometryWorkflows.tsx. No kind id is read here.
+import type { Caps, ItemKind } from './geometryEdit.ts';
+
+export interface GeometrySpec {
+  editor: string, label: string,
+  scope?: {id: string, label: string},
+  featureMode?: string,
+}
+
+// The items each editor adds to its list, in its order; what the kind's
+// caps do not take is left out. Holes are picked in the features box only;
+// edges to break add chains and, where declared, the faces beside them.
+const FLOWS = {
+  area:['chain', 'faces'] as ItemKind[],
+  contour:['chain', 'faces'] as ItemKind[],
+  trace:['chain', 'faces'] as ItemKind[],
+  surface:['faces', 'chain'] as ItemKind[],
+  rotary:['chain', 'faces'] as ItemKind[],
+  holes:[] as ItemKind[],
+  chamfer:['chain', 'faces'] as ItemKind[],
+};
+export type EditorName = keyof typeof FLOWS;
+
+export function geometrySpec(t: any): GeometrySpec | null {
+  const g = t?.geometry;
+  return g && typeof g.editor === 'string' ? g : null;
+}
+
+// The editor a spec names, or null for one this workbench does not have.
+export function editorOf(spec: GeometrySpec | null): EditorName | null {
+  return spec && Object.hasOwn(FLOWS, spec.editor) ? spec.editor as EditorName : null;
+}
+
+export function addsOf(editor: EditorName | null, caps: Caps): ItemKind[] {
+  return editor ? FLOWS[editor].filter((kind) => kind === 'faces' ? caps.faces : caps.chains.length > 0) : [];
+}
+
+// Which of a selection's two choices reads as chosen: picking (picks made,
+// or an item or the features box taking clicks) or the kind's no-pick
+// scope. A draft has the scope only once it is chosen; a saved toolpath
+// with no picks runs on it. Never both, and an unchosen draft has neither.
+export function choiceState({draft, whole, explicit, inProgress, scope}:
+  {draft: boolean, whole: boolean, explicit: boolean, inProgress: boolean, scope: boolean}) {
+  const pick = explicit || inProgress;
+  return {pick, scope:scope && !pick && (!draft || whole)};
+}
+
+// Whether the kind takes anything picked on the part, so needs an editor.
+export function takesPicks(t: any) {
+  return Boolean(t?.featureKinds?.length || t?.faces?.length || t?.edges?.length || t?.chainKinds?.length);
+}
+
+// What a click in the features box takes, named as Fusion names its
+// selection types, with the option that widens one click.
+const MODES: Record<string, {label: string, same?: 'dia' | 'plane'}> = {
+  holes:{label:'Holes', same:'dia'}, pockets:{label:'Pockets', same:'plane'}, edges:{label:'Edges'}, faces:{label:'Faces'},
+};
+
+// The modes the features box offers: the spec's own first, then Pockets
+// where an edge pick can also take the kind's features.
+export function featureModes(spec: GeometrySpec | null, t: any): string[] {
+  const first = spec?.featureMode;
+  if (!first || !Object.hasOwn(MODES, first)) return [];
+  return [first, ...(first === 'edges' && t?.featureKinds?.length ? ['pockets'] : [])];
+}
+
+export const modeLabel = (mode: string) => MODES[mode]?.label ?? mode;
+export const modeWidens = (mode: string | null) => (mode && MODES[mode]?.same) || null;
+
+// The mode in use: the one chosen for this toolpath if it still offers it,
+// else its first.
+export function currentMode(modes: string[], chosen: string | null | undefined) {
+  return chosen && modes.includes(chosen) ? chosen : modes[0] ?? null;
+}

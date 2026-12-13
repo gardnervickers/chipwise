@@ -26,8 +26,9 @@ setViewport(new Proxy({active:'top', setups:new Map(), tool:{}, layers:{}, picki
 const TOOL = {key:'toolId', label:'Tool', widget:'tool', editable:true};
 S.manifest = new Manifest({
   toolpathKinds:[
-    {id:'face', name:'Face', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0}}},
-    {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:1}}},
+    {id:'face', name:'Face', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0,
+      geometry:{editor:'area', label:'Faces', scope:{id:'model', label:'Setup model'}}}}},
+    {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:{editor:'surface', label:'Surfaces'}}}},
   ],
   featureKinds:[{id:'pocket', label:'Pocket'}], entityKinds:{setup:{label:'Setup', fields:[]}},
 });
@@ -226,7 +227,7 @@ test('the whole part is an explicit choice: chosen first it rides on the tool, c
   await settle();
   assert.deepEqual([opOf(id).enabled, draftNeedsOf(opOf(id))], [false, {tool:false, geometry:true}]);
 
-  // A kind that needs picks takes no whole part.
+  // A kind that offers no scope takes none, whatever its minimum count.
   draftToolpath('top', 'swarf');
   await settle();
   const swarf = 'new2';

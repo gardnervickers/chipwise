@@ -1,15 +1,15 @@
 // Making toolpaths from explicit choices (contracts/construct.js). A kind
 // picked in the add pane becomes a draft in the preview: switched off, so
 // nothing is planned, open on its Tool and Geometry. The edit that gives it
-// its last input (a tool, geometry, or the whole part where its kind
-// allows) also switches it on, and one that takes an input away switches
+// its last input (a tool, geometry, or its kind's scope where it offers
+// one) also switches it on, and one that takes an input away switches
 // it off again (draftEdit, applied to every toolpath edit on its way to the
 // preview), so undo and redo step through inputs and planning together. A
 // kind picked for an existing toolpath opens the change card: Replace or
 // Add after, carrying only what is ticked. All of it goes through
 // previewEdit, and Apply waits for every draft to have its inputs.
 import { ApiError, api, shapeOpWrites } from '../api.ts';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath } from '../../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath, scopeOf } from '../../contracts/construct.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { previewEdit } from './preview.ts';
 import { S, redraw } from './state.ts';
@@ -19,8 +19,8 @@ import { update } from './view.ts';
 
 // The toolpaths made as drafts in a preview, by id, for as long as the
 // preview lasts: a draft whose add is undone and redone is a draft again,
-// and none outlives Apply, Discard or another job. `whole` is the whole
-// part chosen while it still lacked a tool; once it is switched on with no
+// and none outlives Apply, Discard or another job. `whole` is its kind's
+// scope chosen while it still lacked a tool; once it is switched on with no
 // picks, that is the choice, and an undo of it asks again.
 interface Draft {whole: boolean}
 const byPreview = new WeakMap<Preview, Map<string, Draft>>();
@@ -32,7 +32,7 @@ const draftsHere = (create = false) => {
 };
 const madeHere = (op: any) => (op && draftsHere()?.get(op.id)) || null;
 
-// Whether a toolpath made here runs over the whole part by choice.
+// Whether a toolpath made here runs over its kind's scope by choice.
 const wholeOf = (op: any, d: Draft) => d.whole || (op.enabled !== false && !explicitTargets(op.targets));
 
 // What a toolpath made here still needs. Nothing once it has its inputs.
@@ -41,7 +41,7 @@ export function draftNeedsOf(op: any): {tool: boolean, geometry: boolean} {
   return d ? draftNeeds(S.manifest, op, wholeOf(op, d)) : {tool:false, geometry:false};
 }
 
-// A draft: made here and still missing an input, or with the whole part
+// A draft: made here and still missing an input, or with its scope
 // chosen and its switch-on not yet in.
 export function draftOf(op: any): Draft | null {
   const d = madeHere(op);
@@ -129,7 +129,7 @@ export function draftToolpath(setup: string, kind: string, features: any[] = [],
   }).finally(() => S.pendingAdds.delete(key));
 }
 
-// The whole part chosen, or unchosen, for a draft whose kind may run on it.
+// Its kind's scope chosen, or unchosen, for a draft whose kind offers one.
 // With a tool already picked, choosing it is the last input: it switches
 // the draft on, one edit that one undo takes back.
 export function chooseWhole(op: any, on: boolean) {
@@ -137,7 +137,8 @@ export function chooseWhole(op: any, on: boolean) {
   if (!d || d.whole === on) return;
   d.whole = on;
   redraw();
-  if (on && !incomplete(draftNeedsOf(op))) void previewEdit(`Cut the whole part with ${op.name}`, (id) => api.editOp(id, op.id, {enabled:true}));
+  const {label} = scopeOf(S.manifest, op.kind);
+  if (on && !incomplete(draftNeedsOf(op))) void previewEdit(`${label} for ${op.name}`, (id) => api.editOp(id, op.id, {enabled:true}));
 }
 
 // ---------- another kind for a toolpath ----------
@@ -156,11 +157,13 @@ export function openChange(kind: string) {
 }
 export function closeChange() { S.change = null; redraw(); }
 
-// What could carry, from the toolpath as it is now.
+// What could carry, from the toolpath as it is now. A draft with no picks
+// and its scope not chosen has no scope to carry.
 export function offerFor(change: Change) {
   const op = S.doc?.ops.get(change.op);
   if (!op) return null;
-  return {op, offer:changeOffer(S.manifest, op, change.kind, S.features.get(S.doc.opSetup.get(op.id)) ?? [])};
+  const d = draftOf(op);
+  return {op, offer:changeOffer(S.manifest, op, change.kind, S.features.get(S.doc.opSetup.get(op.id)) ?? [], !d || d.whole)};
 }
 
 export function setCarry(patch: Carry) {

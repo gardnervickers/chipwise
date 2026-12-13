@@ -1,7 +1,7 @@
 // Building a toolpath from what the operator chose. A new toolpath, or one
 // made from another by a change of kind, is planned only once its inputs are
-// explicit: a tool picked, and geometry picked or the whole part chosen where
-// its kind may run without picks. Until then it is a draft, switched off.
+// explicit: a tool picked, and geometry picked or its kind's scope chosen
+// where it offers one. Until then it is a draft, switched off.
 // What carries from the toolpath it was made from is chosen item by item;
 // nothing is dropped or retried without saying so.
 //
@@ -24,13 +24,14 @@ export function explicitTargets(targets) {
   return typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains'].some((key) => Array.isArray(t[key]) && t[key].length > 0);
 }
 
-// How a kind takes its geometry: whether anything can be picked for it, and
-// whether it may run with no picks, over what it reaches by itself (the
-// schema's minCount of zero allows automatic targeting).
+// How a kind takes its geometry, as its schema declares it: whether it has a
+// selection (`targets.geometry`), and whether that offers an explicit choice
+// instead of picks (`geometry.scope`), by the catalog's id and label. What a
+// scope covers is the host's answer; nothing here reads into it.
 export function scopeOf(manifest, id) {
-  const t = schemaPart(manifest, id, 'targets');
-  const picks = Boolean(t && (t.featureKinds?.length || t.faces?.length || t.edges?.length));
-  return {picks, whole:!(t?.minCount > 0)};
+  const g = schemaPart(manifest, id, 'targets')?.geometry;
+  const s = g?.scope;
+  return {picks:Boolean(g), whole:Boolean(s), label:s?.label ?? '', ...(s ? {id:s.id} : {})};
 }
 
 const toolField = (manifest, id) => manifest.fields(baseOf(manifest, id)).find((f) => widgetOf(f) === 'tool' && f.editable !== false);
@@ -38,7 +39,7 @@ export const takesTool = (manifest, id) => Boolean(toolField(manifest, id));
 
 // What a toolpath still needs before it is planned: a tool, geometry, both
 // or neither. A tool the plan chose is no choice; `whole` is the operator's
-// choice of the whole part for a kind that may run without picks.
+// choice of its kind's scope instead of picks, where it has one.
 export function draftNeeds(manifest, op, whole = false) {
   const scope = scopeOf(manifest, op.kind);
   return {
@@ -65,8 +66,8 @@ export function geometryWords(targets) {
 // one that takes an input away switches it off, so one undo takes back
 // both and unfinished inputs never cut. A switch-on is refused while
 // inputs are missing; a switch-off of a complete one is the operator's.
-// `whole` is the whole part chosen for it and not yet sent; one switched on
-// with no picks runs over the whole part by that choice. Returns the edit
+// `whole` is its scope chosen and not yet sent; one switched on with no
+// picks runs over its scope by that choice. Returns the edit
 // to send, or {refused} with what is missing.
 export function draftEdit(manifest, op, body, whole = false) {
   const next = {...op};
@@ -129,12 +130,30 @@ export function newToolpath(manifest, job, setupId, choice, features = [], after
 
 const count = (name, n) => (n > 1 ? `${name} ×${n}` : name);
 
+// Each kind of pick in targets, how many, and whether a kind's targets have
+// any place for it: picks only with a selection, stock contours only where
+// the kind takes them. Chains are fitted to the kind before this; a host
+// filter (one id or a list, as the host reads it) is never reused here.
+const filters = (t) => (typeof t.filter === 'string' ? 1 : Array.isArray(t.filter) ? t.filter.length : 0);
+const places = (t) => [
+  ['features', 'Feature', t.features?.length, (k) => k.geometry && k.featureKinds?.length],
+  ['faces', 'Face set', faceSetsOf(t).length, (k) => k.geometry && k.faces?.length],
+  ['edges', 'Edge', t.edges?.length, (k) => k.geometry && k.edges?.length],
+  ['chains', 'Chain', t.chains?.length, () => true],
+  ['chainSource', 'Linked chains', typeof t.chainSource === 'string' ? 1 : 0, (k) => k.geometry && k.chainKinds?.length],
+  ['stockChains', 'Stock contour', t.stockChains?.length, (k) => k.stockContours],
+  ['filter', 'Geometry filter', filters(t), () => false],
+];
+// All of it, named, for geometry that does not carry.
+const named = (t) => places(t).filter(([, , n]) => n).map(([, name, n]) => count(name, n));
+
 // What could carry from `op` to a toolpath of kind `choice`, each item on its
-// own: the tool picked for it, its geometry (or its whole-part scope), its
-// tool direction, and the settings it set that mean the same thing in the
-// new kind. Items the new kind's schema leaves out are named, never dropped
-// quietly. Whether a carried item works is the host's answer on the change.
-export function changeOffer(manifest, op, choice, features = []) {
+// own: the tool picked for it, its geometry (or its scope, where `scoped`:
+// chosen rather than not yet picked), its tool direction, and the settings
+// it set that mean the same thing in the new kind. Items the new kind's
+// schema leaves out are named, never dropped quietly. Whether a carried item
+// works is the host's answer on the change.
+export function changeOffer(manifest, op, choice, features = [], scoped = true) {
   const kind = baseOf(manifest, choice);
   const spec = manifest.kind(kind);
   // Settings: those it set by hand that the new kind has under the same
@@ -152,24 +171,35 @@ export function changeOffer(manifest, op, choice, features = []) {
   const before = op.targets ?? {};
   let targets = structuredClone(before);
   const left = new Map();
+  const drop = (name, n = 1) => left.set(name, (left.get(name) ?? 0) + n);
   for (const feature of features) {
     if (!spec || !cutsFeature(targets, feature) || declares(manifest, spec, feature) !== false) continue;
     targets = withoutTarget(manifest, targets, feature);
-    const name = manifest.feature(feature.kind)?.label ?? feature.kind;
-    left.set(name, (left.get(name) ?? 0) + 1);
+    drop(manifest.feature(feature.kind)?.label ?? feature.kind);
   }
-  const chainKinds = schemaPart(manifest, choice, 'targets')?.chainKinds ?? [];
+  const t = schemaPart(manifest, choice, 'targets') ?? {};
+  const chainKinds = t.geometry ? t.chainKinds ?? [] : [];
   const chains = targets.chains ?? [];
   const fit = chains.filter((c) => chainKinds.includes(c.closed ? 'closed' : 'open'));
-  for (const c of chains) if (!fit.includes(c)) left.set(c.closed ? 'Closed chain' : 'Open chain', (left.get(c.closed ? 'Closed chain' : 'Open chain') ?? 0) + 1);
+  for (const c of chains) if (!fit.includes(c)) drop(c.closed ? 'Closed chain' : 'Open chain');
   if (fit.length) targets.chains = fit; else delete targets.chains;
+  for (const [key, name, n, takes] of places(targets)) if (n && !takes(t)) { drop(name, n); delete targets[key]; }
+  if (!targets.faces) delete targets.faceSetSizes;
   const dropped = [...left].map(([name, n]) => count(name, n));
-  const scope = scopeOf(manifest, choice);
+  const from = scopeOf(manifest, op.kind), to = scopeOf(manifest, choice);
   let geometry = null;
-  if (explicitTargets(before)) geometry = {targets:explicitTargets(targets) ? targets : null, dropped};
-  // With no picks it ran over the whole part; the new kind may too. Its
-  // other target settings (stock contours, say) go with that scope.
-  else if (scope.picks && scope.whole) geometry = {whole:true, targets:Object.keys(targets).length ? targets : null, dropped};
+  // A selection made by a host filter is neither shown nor reused here, nor
+  // is it a scope: none of it is offered, and all of it is named.
+  if (filters(before)) geometry = {targets:null, dropped:named(before)};
+  else if (explicitTargets(before)) geometry = explicitTargets(targets) ? {targets, dropped} : {targets:null, dropped:[...dropped, ...named(targets)]};
+  // With no picks it ran over its kind's scope, if that was chosen. It
+  // carries only to a kind with the same scope, with the target settings
+  // that went with it (stock contours, say); another scope is another
+  // choice, so nothing carries and the scope is named.
+  else if (scoped && from.whole) {
+    geometry = to.whole && to.id === from.id ? {whole:true, label:to.label, targets:Object.keys(targets).length ? targets : null, dropped}
+      : {targets:null, dropped:[from.label, ...named(before)]};
+  }
   // Tool direction carries where the new kind can tilt.
   const tilts = Boolean(schemaPart(manifest, choice, 'app_supported')?.some((c) => c.chart === 'tilted' && c.axis === 'fixed'));
   return {

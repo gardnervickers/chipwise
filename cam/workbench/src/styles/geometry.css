@@ -1,9 +1,19 @@
-/* The Geometry tab's "In this operation" list. Saved items are drawn blue
+/* A Geometry tab selection's list of face sets and chains. Saved items are drawn blue
    on the part and the item being picked orange; the swatches match, and
    their shape is the item's: a face set a square, an open chain a line, a
    closed chain a ring. */
 .geo { --geo-saved: var(--accent); --geo-draft: #ff9a3c; --geo-draft-bg: rgba(255, 154, 60, .10); --geo-draft-line: rgba(255, 154, 60, .55);
   display: grid; gap: 8px; min-width: 0; }
+/* A selection with nothing to list or add leaves no section behind. */
+.sec:empty { display: none; }
+/* A main selection's name over one row of choices: how to pick it, and
+   the kind's scope. Add sits in the row as one of its buttons. */
+.geo-sel { display: grid; gap: 6px; min-width: 0; }
+.geo-choice > .geo-add { flex: 1 1 auto; display: flex; min-width: 0; }
+.geo-choice > .geo-add > .btn { flex: 1; min-width: 0; height: 22px; padding: 0 9px; border: 0; border-radius: 4px; background: none; box-shadow: none;
+  color: var(--text-2); font-size: 12px; font-weight: 500; }
+.geo-choice > .geo-add > .btn:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.geo-choice > .geo-add > .btn[aria-pressed="true"] { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
 .geo-head { display: flex; align-items: center; gap: 8px; }
 .geo-head .label { flex: 1; }
 .geo-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
