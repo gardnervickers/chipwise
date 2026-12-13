@@ -403,8 +403,9 @@ fn facing_template(frame: &Frame, part_top: f64, faces: &HashMap<u64, &Value>) -
     })
 }
 
-/// A rotary index has its own tool axis, stock top and face selection.
-pub(crate) fn indexed_facing(part: &crate::Part, setup: &Value) -> Result<Option<Value>, String> {
+/// Resolve an explicit facing request in the operation's setup or index frame.
+/// The engine will intersect it with stock carried from earlier operations.
+pub(crate) fn authored_facing(part: &crate::Part, setup: &Value) -> Result<Option<Value>, String> {
     let frame = setup_frame(setup)?;
     let top = part_extent(
         &frame.rows,
@@ -2692,12 +2693,10 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let mut outside_profile = None;
         let second = (Some(*name) == opposite).then_some(second_floor).flatten();
         let mut opposite_profile = false;
-        let part = part_in(frame);
-        let (part_top, part_bottom) = (part.1[2], part.0[2]);
-        let mut facing = facing_template(frame, part_top, &faces);
         if *name == rough_from || second.is_some() {
-            // Only a side that is roughed suggests facing it.
-            ops.extend(facing.take());
+            let part = part_in(frame);
+            let (part_top, part_bottom) = (part.1[2], part.0[2]);
+            ops.extend(facing_template(frame, part_top, &faces));
             if let Some(m) = mesh
                 && (*name == rough_from || second.is_some())
             {
@@ -3085,13 +3084,6 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             .collect();
         if !exterior_edge_ids.is_empty() {
             setup.insert("outer_top_edge_ids".into(), json!(exterior_edge_ids));
-        }
-        // On any other side the facing is not suggested. It comes last, so
-        // the suggestions keep their places, and resolves a facing the user
-        // adds there.
-        if let Some(mut facing) = facing {
-            facing["on_request"] = json!(true);
-            ops.push(facing);
         }
         setup.insert("operations".into(), json!(ops));
         setups.push(Value::Object(setup));

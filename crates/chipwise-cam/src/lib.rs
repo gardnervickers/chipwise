@@ -2840,7 +2840,8 @@ fn normalize_geometry(
         // Round bar on a rotary: floors that are coaxial cylinders are cut
         // as wrapped pockets, after the stock is roughed.
         let mut templates = templates;
-        if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
+        let rotary_bar = setup_index == 0 && rotary_plan::carries_bar(job, part)?;
+        if rotary_bar {
             // Turning the bar reaches its surfaces; a three-axis surface
             // pass from above would run into its grooves and pockets.
             templates.retain(|op| {
@@ -2918,10 +2919,6 @@ fn normalize_geometry(
             authored.remove(&old_deburr_id);
         }
         for (index, mut geometry) in templates.iter().cloned().enumerate() {
-            // Kept for an operation the user adds; never one of its own.
-            if geometry["on_request"] == true {
-                continue;
-            }
             if geometry["auto_deburr"] == true {
                 if geometry["target_filter"] == "edgeSelection" {
                     continue;
@@ -3036,15 +3033,24 @@ fn normalize_geometry(
                 ),
                 _ => (templates.as_slice(), None),
             };
-            // A selected facing needs the index chart's top, even if the
-            // setup's own top has no stock and supplied no facing template.
-            let indexed_facing;
-            let resolve_in = match &turned {
-                Some(Ok(index)) if selected && operation.kind == spec::OpKind::Facing => {
-                    indexed_facing = plan::indexed_facing(part, &index.setup)?;
-                    indexed_facing.as_slice()
+            // A facing can be authored without a roughing suggestion. An
+            // index changes the tool axis even when the setup has a facing.
+            // Preserve the separate turning policy for round bar.
+            let requested;
+            let resolve_in = if selected && operation.kind == spec::OpKind::Facing && !rotary_bar {
+                match &turned {
+                    Some(Ok(index)) => {
+                        requested = plan::authored_facing(part, &index.setup)?;
+                        requested.as_slice()
+                    }
+                    None if facing.is_none() => {
+                        requested = plan::authored_facing(part, document)?;
+                        requested.as_slice()
+                    }
+                    _ => resolve_in,
                 }
-                _ => resolve_in,
+            } else {
+                resolve_in
             };
             let surface = index_surface.as_ref().unwrap_or(&surface);
             let mut geometry = match if let Some(Err(refusal)) = &turned {
