@@ -68,3 +68,11 @@ fallback through the public engine. [Drafted-pocket acceptance tests](../../crat
 ```sh
 cargo test --profile quick -p chipwise --test roughing_taper
 ```
+
+## Independent checks
+
+[Posted comparisons and reproduction commands](depth-width/posted-acceptance.md)
+cover the two mold depths, other-tool and other-part controls, and localized
+stock differences. Both 6 mm mold jobs retained the original 44 cut heights
+and posted motion. The measured improvement applies to the wide circular
+draft. The unchanged exterior engagement finding is tracked in [#605](https://github.com/gardnervickers/chipwise/issues/605).
