@@ -70,8 +70,7 @@ pub(crate) struct Turn {
 impl Turn {
     /// Everything the wedge solver reads, including the selected crossing
     /// and whether the near or far side of the rim bounds the sweep.
-    pub(super) fn hash_geometry(self, hash: &mut sha2::Sha256) {
-        use sha2::Digest;
+    pub(super) fn geometry(self, out: &mut impl FnMut(&[u8])) {
         let Self {
             centre,
             line,
@@ -93,9 +92,9 @@ impl Turn {
             .chain(ahead_last)
             .chain([angle, inner, outer, radius])
         {
-            hash.update(value.to_bits().to_le_bytes());
+            out(&value.to_bits().to_le_bytes());
         }
-        hash.update([reach as u8, half as u8]);
+        out(&[reach as u8, half as u8]);
     }
 
     /// Both halves of the wedge a layer of `radius` sweeps between

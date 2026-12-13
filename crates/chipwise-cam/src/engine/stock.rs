@@ -20,7 +20,7 @@ use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
     AnalyticStock, Built, CommitOptions, Component, CutTiles, DexelSettings, DexelStock, Region,
-    StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot, ToolTable,
+    StockBlank, StockBuilder, StockContact, StockHandoff, StockModel, StockSnapshot, ToolTable,
 };
 use chipwise_toolpath::{Feed, MachineEvent, Span, Toolpath, ValidateOptions};
 use serde::Serialize;
@@ -156,10 +156,19 @@ pub(crate) struct JobStock {
     recorded_blank: OnceCell<Result<Reported, Finding>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
-    pending: Option<(ValidatedToolpath, Arc<Sweep>, Option<Key>)>,
+    pending: Option<Pending>,
     blank_key: Option<StockKey>,
     committed: Option<Committed>,
 }
+
+/// A path staged to commit: its sweep, its digest when known, and the stock
+/// its audit cut from the stock it was planned on.
+type Pending = (
+    ValidatedToolpath,
+    Arc<Sweep>,
+    Option<Key>,
+    Option<StockHandoff>,
+);
 
 #[derive(Clone)]
 pub(super) struct Committed {
@@ -320,19 +329,22 @@ impl JobStock {
     }
 
     /// Stage a finalized path to commit before the next operation reads the
-    /// stock, with the canonical path digest when already available.
+    /// stock, with the canonical path digest when already available and the
+    /// stock its audit cut from this one, which the commit may take its
+    /// material from (see [StockSnapshot::commit_audited]).
     pub(super) fn stage(
         &mut self,
         path: ValidatedToolpath,
         sweep: Arc<Sweep>,
         path_digest: Option<Key>,
+        audited: Option<StockHandoff>,
     ) {
         debug_assert!(self.pending.is_none());
-        self.pending = Some((path, sweep, path_digest));
+        self.pending = Some((path, sweep, path_digest, audited));
     }
 
     pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, SweepFailure)> {
-        let Some((path, sweep, path_digest)) = self.pending.take() else {
+        let Some((path, sweep, path_digest, audited)) = self.pending.take() else {
             return Ok(());
         };
         let key = self.key().and_then(|before| {
@@ -345,7 +357,7 @@ impl JobStock {
         let commits = self.committed.as_ref().map_or(0, |state| state.commits) + 1;
         let tiles = cache.tiles();
         let run = || {
-            self.commit_with(&path, &sweep, tiles.as_deref())
+            self.commit_with(&path, &sweep, tiles.as_deref(), audited.as_ref())
                 .map(|(stock, coarse)| Committed {
                     key,
                     stock,
@@ -546,16 +558,18 @@ impl JobStock {
     }
 
     pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<Reported, SweepFailure> {
-        self.commit_with(path, sweep, None)
+        self.commit_with(path, sweep, None, None)
     }
 
     /// [Self::commit], taking from `tiles` the ray tiles an earlier commit
-    /// already cut the same way.
+    /// already cut the same way, and from `audited` what the stock model
+    /// proves an audit of this path already cut from this stock.
     fn commit_with(
         &self,
         path: &Toolpath,
         sweep: &Sweep,
         tiles: Option<&CutTiles>,
+        audited: Option<&StockHandoff>,
     ) -> Result<Reported, SweepFailure> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
@@ -575,9 +589,12 @@ impl JobStock {
             budget: sweep.budget,
             ..CommitOptions::default()
         };
-        let (next, contacts) = match tiles {
-            Some(tiles) => incoming.commit_reusing(&fixed, &tools, options, tiles),
-            None => incoming.commit_with_contacts(&fixed, &tools, options),
+        let (next, contacts) = match (audited, tiles) {
+            (Some(audited), tiles) => {
+                incoming.commit_audited(&fixed, &tools, options, tiles, audited)
+            }
+            (None, Some(tiles)) => incoming.commit_reusing(&fixed, &tools, options, tiles),
+            (None, None) => incoming.commit_with_contacts(&fixed, &tools, options),
         }
         .map_err(|error| SweepFailure::Invalid(error.finding()))?;
         let tolerance = sweep.budget.total();
@@ -1419,3 +1436,7 @@ mod contact_tests {
 #[cfg(test)]
 #[path = "stock_allowance_tests.rs"]
 mod allowance_tests;
+
+#[cfg(test)]
+#[path = "stock_audited_tests.rs"]
+mod audited_tests;

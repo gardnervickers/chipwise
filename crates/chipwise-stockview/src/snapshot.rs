@@ -20,7 +20,7 @@ use chipwise_toolpath::Toolpath;
 
 use crate::{
     CommitOptions, CutTiles, DexelSettings, DexelStock, EngagementDensity, EngagementSample,
-    Result, StockBlank, StockContact, StockError, StockView, ToolTable,
+    Result, StockBlank, StockContact, StockError, StockHandoff, StockView, ToolTable,
 };
 
 /// Start a standalone box replay at a requested pitch. Read the actual
@@ -144,6 +144,26 @@ pub trait StockSnapshot: StockView {
         _tiles: &CutTiles,
     ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
         self.commit_with_contacts(path, tools, options)
+    }
+
+    /// [Self::commit_reusing], or [Self::commit_with_contacts] without
+    /// `tiles`, given `audited`: a stock an audit of `path` cut from this
+    /// one, as its model handed it on ([StockView::handoff]). A model may
+    /// take the material from it where it proves that stock is this one
+    /// cut by exactly what this commit cuts. An accelerator: the result is
+    /// the same, and the default ignores `audited`.
+    fn commit_audited(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: Option<&CutTiles>,
+        _audited: &StockHandoff,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        match tiles {
+            Some(tiles) => self.commit_reusing(path, tools, options, tiles),
+            None => self.commit_with_contacts(path, tools, options),
+        }
     }
 
     /// The same material with empty query caches, for a reader that should
@@ -307,6 +327,19 @@ impl StockSnapshot for DexelStock {
         tiles: &CutTiles,
     ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
         let (next, contacts) = self.commit_with_contacts_reusing(path, tools, options, tiles)?;
+        Ok((Arc::new(next), contacts))
+    }
+
+    fn commit_audited(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: Option<&CutTiles>,
+        audited: &StockHandoff,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        let (next, contacts, _) =
+            self.commit_with_contacts_from(path, tools, options, tiles, audited)?;
         Ok((Arc::new(next), contacts))
     }
 

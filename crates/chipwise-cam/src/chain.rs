@@ -135,6 +135,7 @@ pub(crate) fn preview_prepared(
     Ok(PlannedOperation {
         collisions: preview.collisions,
         collision_refusal: preview.first_refusal,
+        audited: preview.audited,
         ..PlannedOperation::with_path(preview.path, operation.allowance)
     })
 }

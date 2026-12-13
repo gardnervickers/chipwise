@@ -14,8 +14,8 @@ use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_finding::{At, Body, Class, Code, Finding, Frame, MoveFraction, Severity, ToolPart};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
-    CommitOptions, Component, Presence, Region, StockTimingSummary, StockView, ToolTable,
-    swept_stock_probe,
+    CommitOptions, Component, Presence, Region, StockHandoff, StockTimingSummary, StockView,
+    ToolTable, swept_stock_probe,
 };
 use chipwise_toolpath::{OpId, ToolId, Toolpath};
 use rayon::prelude::*;
@@ -187,6 +187,12 @@ pub struct PreparedPreview {
     pub collisions: Vec<PathCollision>,
     /// Original diagnostic for the first contact, including tool geometry.
     pub first_refusal: Option<Box<PlanError>>,
+    /// The audit's stock, for the commit of `path` on the incoming stock
+    /// (see [chipwise_stockview::StockSnapshot::commit_audited]): that
+    /// stock cut by the path's legs in order, from the first, as far as
+    /// the audit cut them all. `None` when it left one out or met a
+    /// contact.
+    pub audited: Option<StockHandoff>,
 }
 
 /// Audit final prepared motion for inspection. Tentative links must still
@@ -330,6 +336,7 @@ fn finish_path(
         stock_timings,
         collisions,
         first_refusal,
+        audited,
     } = run;
     for leg in &stream.legs {
         report.levels.entry(leg.source.level).or_default();
@@ -357,6 +364,7 @@ fn finish_path(
         path,
         collisions,
         first_refusal,
+        audited,
     })
 }
 
@@ -374,6 +382,19 @@ fn same_leg(a: &PreparedLeg, b: &PreparedLeg) -> bool {
 /// Legs whose fixed-scene clearance is certified together before the
 /// chronological stock walk. Bounds the work done past a failing leg.
 const SCENE_BATCH: usize = 256;
+
+/// What the walk's stock takes of legs it has cleared.
+enum Taken {
+    /// The stock after them, and after the legs not taken before them.
+    Cut(Arc<dyn StockView>),
+    /// The stock after them alone: the legs not taken before them are left
+    /// out of it.
+    Alone(Arc<dyn StockView>),
+    /// They remove nothing from the stock and meet nothing in it.
+    Nothing,
+    /// The stock does not take what they did: a contact, or travel that cut.
+    Untaken,
+}
 
 /// Inputs to the chronological audit that may be shared with its thread.
 struct AuditScope<'a> {
@@ -396,6 +417,8 @@ struct AuditRun {
     verdict: Result<(), PlanError>,
     report: PreparedAudit,
     stock_timings: Option<BTreeMap<u32, StockTimingSummary>>,
+    /// See [PreparedPreview::audited].
+    audited: Option<StockHandoff>,
 }
 
 /// The audit as the planner sees it while generating: one walk over the
@@ -429,6 +452,7 @@ impl<'a> Judge<'a> {
                 verdict: Ok(()),
                 report: PreparedAudit::default(),
                 stock_timings: scope.timing.then(BTreeMap::new),
+                audited: None,
             },
             accepted: Vec::new(),
             accepted_axis: None,
@@ -458,6 +482,8 @@ impl<'a> Judge<'a> {
         };
         let before = (walk.successor.clone(), walk.index);
         let report = (mode == AuditMode::Offer).then(|| self.run.report.clone());
+        let untaken =
+            (mode == AuditMode::Offer).then(|| (walk.unswept.clone(), walk.whole, walk.axis));
         let result = walk.audit(scope, axis, legs, &mut self.run, mode);
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
         match result {
@@ -478,6 +504,10 @@ impl<'a> Judge<'a> {
                     (walk.successor, walk.index) = before;
                     self.run.report = report;
                 }
+                // Nothing of a refused offer stays in the stock.
+                if let Some(untaken) = untaken {
+                    (walk.unswept, walk.whole, walk.axis) = untaken;
+                }
                 Err((leg, error))
             }
         }
@@ -493,6 +523,10 @@ impl<'a> Judge<'a> {
                     LEVEL_CERTIFIED.swap(0, std::sync::atomic::Ordering::Relaxed),
                     walk.levels.values().filter(|level| level.is_some()).count(),
                 );
+            }
+            // A path with a contact stages no stock, and a refused one none.
+            if verdict.is_ok() && self.run.collisions.is_empty() && walk.whole {
+                self.run.audited = walk.successor.as_ref().and_then(|stock| stock.handoff());
             }
             walk.retire();
         }
@@ -563,6 +597,11 @@ impl<'a> AuditScope<'a> {
             tools,
             commit,
             successor: None,
+            unswept: Vec::new(),
+            // A stock model that takes nothing from an audit gets nothing
+            // swept for one.
+            whole: self.incoming.handoff().is_some(),
+            axis: None,
             retired: Retired::spawn(),
             index: 0,
             batched: 0,
@@ -635,6 +674,15 @@ struct Walk<'a> {
     tools: ToolTable,
     commit: CommitOptions,
     successor: Option<Arc<dyn StockView>>,
+    /// Legs walked since the last commit that removed nothing from the
+    /// stock and met nothing in it. The next commit sweeps them first, as
+    /// the commit of the whole path does, so the stock stays the incoming
+    /// stock cut by every leg walked before them, in order.
+    unswept: Vec<PreparedLeg>,
+    /// Whether that holds: no leg's commit has been left out.
+    whole: bool,
+    /// The tool axis of every leg walked, while it is one.
+    axis: Option<Unit3>,
     retired: Retired,
     index: usize,
     /// Moves committed to the stock in runs, for the timing report.
@@ -673,14 +721,14 @@ impl Walk<'_> {
                 });
             }
         }
-        let levels = &self.levels;
         let cross_check = std::env::var_os("CHIPWISE_CAM_LEVEL_CERT_CHECK").is_some();
-        let (checker, sweep) = (&self.checker, self.sweep);
         // The fixed scene and machine bodies do not depend on the evolving
         // stock. Certify each batch in parallel, then walk the stock in order
         // so the first failing leg and its witness are unchanged.
         for chunk in legs.chunks(SCENE_BATCH) {
             scope.cancellation.check(scope.op, Stage::Linking)?;
+            let levels = &self.levels;
+            let (checker, sweep) = (&self.checker, self.sweep);
             let fixed: Vec<_> = chunk
                 .par_iter()
                 .map(|leg| -> Result<LegFindings, Witness> {
@@ -759,7 +807,7 @@ impl Walk<'_> {
                     })
                     .count();
                 if run_len > 1
-                    && let Some(next) = self.commit_run(scope, axis, &rest[..run_len])
+                    && let Some(taken) = self.commit_run(scope, axis, &rest[..run_len])
                 {
                     for leg in &rest[..run_len] {
                         let row = run.report.levels.entry(leg.source.level).or_default();
@@ -768,11 +816,7 @@ impl Walk<'_> {
                     }
                     self.index += run_len;
                     self.batched += run_len;
-                    if let Some(next) = next
-                        && let Some(old) = self.successor.replace(next)
-                    {
-                        self.retired.drop_later(old);
-                    }
+                    self.take(axis, &rest[..run_len], taken);
                     fixed.nth(run_len - 1);
                     rest = &rest[run_len..];
                     continue;
@@ -785,11 +829,11 @@ impl Walk<'_> {
                 let row = run.report.levels.entry(leg.source.level).or_default();
                 row.audited += 1;
                 let result = fixed.and_then(|mut findings| {
-                    let next = self.leg(scope, axis, leg, &curve(leg), &mut findings, run)?;
-                    Ok((next, findings))
+                    let taken = self.leg(scope, axis, leg, &curve(leg), &mut findings, run)?;
+                    Ok((taken, findings))
                 });
                 let row = run.report.levels.entry(leg.source.level).or_default();
-                let (next, findings) = match result {
+                let (taken, findings) = match result {
                     Ok(result) => result,
                     Err(witness) => {
                         scope.cancellation.check(scope.op, Stage::Linking)?;
@@ -834,14 +878,71 @@ impl Walk<'_> {
                     }
                     run.collisions[start..].sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
                 }
-                if next.is_some() {
-                    if let Some(old) = std::mem::replace(&mut self.successor, next) {
-                        self.retired.drop_later(old);
-                    }
-                }
+                self.take(axis, std::slice::from_ref(leg), taken);
             }
         }
         Ok(())
+    }
+
+    /// Advance the stock past `legs`, walked on `axis`, by what it took.
+    fn take(&mut self, axis: Unit3, legs: &[PreparedLeg], taken: Taken) {
+        let next = match taken {
+            Taken::Cut(next) => {
+                self.unswept.clear();
+                Some(next)
+            }
+            Taken::Alone(next) => {
+                self.whole = false;
+                Some(next)
+            }
+            Taken::Nothing => {
+                self.unswept.extend_from_slice(legs);
+                None
+            }
+            Taken::Untaken => {
+                self.whole = false;
+                None
+            }
+        };
+        if self.axis.replace(axis).is_some_and(|before| before != axis) {
+            self.whole = false;
+        }
+        if !self.whole {
+            // Nothing is handed on, so nothing more is swept for it.
+            self.unswept.clear();
+        }
+        if let Some(next) = next
+            && let Some(old) = self.successor.replace(next)
+        {
+            self.retired.drop_later(old);
+        }
+    }
+
+    /// The legs not taken yet, to sweep before legs on `axis`.
+    fn unswept_on(&self, axis: Unit3) -> Option<&[PreparedLeg]> {
+        (!self.unswept.is_empty() && self.axis == Some(axis)).then_some(&self.unswept[..])
+    }
+
+    /// Commit `legs` on `stock` as one stream, unless the commit meets it.
+    fn commit_clean(
+        &self,
+        scope: &AuditScope<'_>,
+        stock: &dyn StockView,
+        axis: Unit3,
+        legs: Vec<PreparedLeg>,
+    ) -> Option<Arc<dyn StockView>> {
+        let stream = PreparedStream {
+            op: scope.op.clone(),
+            tool: scope.tool.clone(),
+            axis,
+            legs,
+        }
+        .assemble(scope.op, scope.tool)
+        .ok()?;
+        let next = stock
+            .commit_prepared(&stream, &self.tools, self.commit)
+            .ok()?;
+        next.last_commit()?.collisions.is_empty().then_some(next)
     }
 
     /// Replay a run of removing moves into the stock with one commit.
@@ -852,13 +953,13 @@ impl Walk<'_> {
     /// as it stands before the run (which only shrinks during it), and the
     /// replay reports no collision. Otherwise it returns `None` and the
     /// caller walks the moves one at a time, which attributes any finding.
-    /// `Some(None)` is a clean run that removed nothing.
+    /// The legs not taken yet are swept first in the same commit.
     fn commit_run(
         &self,
         scope: &AuditScope<'_>,
         axis: Unit3,
         legs: &[PreparedLeg],
-    ) -> Option<Option<Arc<dyn StockView>>> {
+    ) -> Option<Taken> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         if !legs.iter().all(|leg| {
             let curve = FixedAxisCurve::new(leg.curve(), axis);
@@ -866,22 +967,27 @@ impl Walk<'_> {
         }) {
             return None;
         }
-        let stream = PreparedStream {
-            op: scope.op.clone(),
-            tool: scope.tool.clone(),
-            axis,
-            legs: legs.to_vec(),
+        let removed = |next: &Arc<dyn StockView>| {
+            next.last_commit()
+                .is_some_and(|actual| actual.removed_mm3 > 0.0)
+        };
+        if let Some(unswept) = self.unswept_on(axis)
+            && let Some(next) = self.commit_clean(scope, stock, axis, [unswept, legs].concat())
+        {
+            return Some(if removed(&next) {
+                Taken::Cut(next)
+            } else {
+                Taken::Nothing
+            });
         }
-        .assemble(scope.op, scope.tool)
-        .ok()?;
-        let next = stock
-            .commit_prepared(&stream, &self.tools, self.commit)
-            .ok()?;
-        let actual = next.last_commit()?;
-        if !actual.collisions.is_empty() {
-            return None;
-        }
-        Some((actual.removed_mm3 > 0.0).then_some(next))
+        // Without the legs not taken yet, if any, as the walk is without them.
+        let next = self.commit_clean(scope, stock, axis, legs.to_vec())?;
+        Some(match (removed(&next), self.unswept.is_empty()) {
+            (true, true) => Taken::Cut(next),
+            (true, false) => Taken::Alone(next),
+            (false, true) => Taken::Nothing,
+            (false, false) => Taken::Untaken,
+        })
     }
 
     fn leg(
@@ -892,7 +998,7 @@ impl Walk<'_> {
         curve: &FixedAxisCurve,
         findings: &mut LegFindings,
         run: &mut AuditRun,
-    ) -> Result<Option<Arc<dyn StockView>>, Witness> {
+    ) -> Result<Taken, Witness> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
         let mut check = || {
@@ -987,7 +1093,7 @@ impl Walk<'_> {
             // sampling error into stock, and neither proves clear what the
             // replay's swept tool meets (#531).
             if travel && travel_box_clear(stock, scope.assembly, leg, axis, self.commit.budget) {
-                return Ok(None);
+                return Ok(Taken::Nothing);
             }
             // The same one-move span that stream assembly emits for this leg.
             let single = PreparedStream {
@@ -1039,7 +1145,25 @@ impl Walk<'_> {
             // collisions. Its provisional removals must never enter the stock
             // used by the next move. Likewise a shank/holder replay collision
             // can remove non-cutting stock, making that successor unusable.
-            Ok((!travel && !replay_collision && actual.removed_mm3 > 0.0).then_some(next))
+            Ok(if replay_collision || travel && actual.removed_mm3 > 0.0 {
+                Taken::Untaken
+            } else if actual.removed_mm3 > 0.0 {
+                // The legs not taken yet go first, as the walk is without them.
+                match self.unswept_on(axis) {
+                    None if self.unswept.is_empty() => Taken::Cut(next),
+                    None => Taken::Alone(next),
+                    Some(unswept) => self
+                        .commit_clean(
+                            scope,
+                            stock,
+                            axis,
+                            [unswept, std::slice::from_ref(leg)].concat(),
+                        )
+                        .map_or(Taken::Alone(next), Taken::Cut),
+                }
+            } else {
+                Taken::Nothing
+            })
         };
         let result = if let Some(timings) = run.stock_timings.as_mut() {
             timings.entry(leg.source.level).or_default().measure(check)

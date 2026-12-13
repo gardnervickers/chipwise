@@ -174,6 +174,9 @@ pub struct PlanningSweep {
     pub stock: PlanningStock,
     pub collisions: Vec<Collision>,
     pub removed_mm3: f64,
+    /// How many of the sweeps' rays were taken from an audited stock
+    /// instead of swept (see [sweep_prepared_from]).
+    pub adopted: usize,
 }
 
 /// Sweep profile slabs with the native pose interpolation and ray kernel.
@@ -211,6 +214,7 @@ pub fn sweep_with_cutting_inset(
         previous,
         cutting_inset_mm,
         None,
+        None,
     )
 }
 
@@ -233,6 +237,7 @@ pub fn sweep_prepared_with_cutting_inset(
         Some(previous),
         cutting_inset_mm,
         Some(None),
+        None,
     )
 }
 
@@ -257,6 +262,41 @@ pub fn sweep_prepared_reusing(
         Some(previous),
         cutting_inset_mm,
         Some(Some(tiles)),
+        None,
+    )
+}
+
+/// [sweep_prepared_reusing], or [sweep_prepared_with_cutting_inset]
+/// without `tiles`, taking rays from `audited` instead of sweeping them
+/// when `audited` is `previous` cut by exactly the sweeps of these moves'
+/// first moves, in this order, and by nothing else, in commits whose
+/// budgets solve each sweep as this one commit would. Only the sweeps after
+/// those are solved, on `audited`'s rays. A ray's history then holds the
+/// same removals, numbered by the same sweeps, as the sweep would leave.
+/// Everything else, the recorded moves and their timing, the motion block,
+/// the totals and the collisions, is this continuation's own. Otherwise all
+/// the rays are swept.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_prepared_from(
+    moves: &[PoseMove],
+    shape: StockShape,
+    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
+    settings: Settings,
+    previous: &PlanningStock,
+    cutting_inset_mm: Option<f64>,
+    tiles: Option<&CutTiles>,
+    audited: &PlanningStock,
+) -> Result<PlanningSweep, String> {
+    sweep_continuation(
+        moves,
+        shape,
+        None,
+        slabs,
+        settings,
+        Some(previous),
+        cutting_inset_mm,
+        Some(tiles),
+        Some(audited),
     )
 }
 
@@ -271,6 +311,7 @@ pub fn mesh_blank(mesh: &PartMesh, settings: Settings) -> Result<PlanningStock, 
         Some(mesh),
         &BTreeMap::new(),
         settings,
+        None,
         None,
         None,
         None,
@@ -289,6 +330,8 @@ fn sweep_continuation(
     cutting_inset_mm: Option<f64>,
     // Present for a sparse continuation, with any tiles it may reuse.
     prepared: Option<Option<&CutTiles>>,
+    // A stock a sparse continuation may take its rays from.
+    audited: Option<&PlanningStock>,
 ) -> Result<PlanningSweep, String> {
     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
         return Err("Planning cutting inset must be finite and nonnegative".into());
@@ -378,10 +421,20 @@ fn sweep_continuation(
         collisions: BTreeMap::new(),
         reach: BTreeMap::new(),
     };
+    let mut adopted = 0;
     let (rays, sparse_remaining) = if let Some(tiles) = prepared {
         let predecessor =
             planning_predecessor.ok_or("Prepared replay requires predecessor stock")?;
-        let (rays, summary) = sparse::continue_rays(predecessor, &mut totals, tiles)?;
+        let taken = audited
+            .and_then(|audited| Some((audited, audited.cut_from(predecessor, &sweeps)?)))
+            .filter(|&(_, covered)| covered > 0 && super::solved_alike_in_runs(grid, &sweeps));
+        let (rays, summary) = match taken {
+            Some((audited, covered)) => {
+                adopted = covered;
+                sparse::adopt_rays(predecessor, audited, covered, &mut totals)?
+            }
+            None => sparse::continue_rays(predecessor, &mut totals, tiles)?,
+        };
         (rays, Some(summary))
     } else {
         // The axes read the same immutable input but own disjoint ray grids.
@@ -531,6 +584,7 @@ fn sweep_continuation(
         stock: PlanningStock {
             stock,
             geometry,
+            root: planning_predecessor.map_or_else(Arc::default, |p| p.root.clone()),
             box_blank,
             uncut_box,
             sparse_remaining,
@@ -551,6 +605,7 @@ fn sweep_continuation(
         },
         removed_mm3,
         collisions,
+        adopted,
     })
 }
 
@@ -665,6 +720,10 @@ fn recorded(movement: &PoseMove) -> RecordedMove {
 pub struct PlanningStock {
     stock: SweptStock,
     geometry: Option<Arc<MotionBlock>>,
+    /// Shared by every stock continued from one blank, and by no other.
+    /// With the motion blocks it names the stock a continuation started
+    /// from (see [Self::cut_from]).
+    root: Arc<Root>,
     box_blank: bool,
     uncut_box: bool,
     sparse_remaining: Option<sparse::Remaining>,
@@ -690,6 +749,10 @@ struct MotionBlock {
     cutting_fingerprint: OnceLock<[u8; 32]>,
 }
 
+/// The identity of a blank, by the address of its shared allocation.
+#[derive(Default)]
+struct Root;
+
 impl Drop for MotionBlock {
     fn drop(&mut self) {
         let mut previous = self.previous.take();
@@ -700,6 +763,52 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// How many of `sweeps`, the sweeps of a continuation of `previous`
+    /// numbered from its moves, cut `previous` into this stock and nothing
+    /// else: a first run of them that is all a first run of the moves
+    /// sweeps. This stock descends from `previous`'s blank through motion
+    /// blocks of exactly those moves to `previous`'s own, and the sweeps it
+    /// appended are that run, bit for bit and in order. Stocks of one blank
+    /// and one chain of motion blocks hold the same rays, so this stock
+    /// holds the rays that run leaves on `previous`, each sweep solved as
+    /// here. `None` for any other stock.
+    fn cut_from(&self, previous: &PlanningStock, sweeps: &[RecordedSweep]) -> Option<usize> {
+        let (offset, motion) = (previous.stock.sweeps.len(), previous.stock.moves.len());
+        let covered = self.stock.sweeps.len().checked_sub(offset)?;
+        let moves = self.stock.moves.len().checked_sub(motion)?;
+        if !Arc::ptr_eq(&self.root, &previous.root)
+            || self.stock.grid.dims != previous.stock.grid.dims
+            || covered > sweeps.len()
+            // Those sweeps are all the first moves sweep: a move's last
+            // turn can be recorded after the next move begins.
+            || sweeps[..covered].iter().any(|sweep| sweep.motion >= moves)
+            || sweeps[covered..].iter().any(|sweep| sweep.motion < moves)
+        {
+            return None;
+        }
+        let mut block = self.geometry.as_ref();
+        let mut counted = 0;
+        while counted < moves {
+            counted += block?.moves.len();
+            block = block?.previous.as_ref();
+        }
+        let same_start = match (block, previous.geometry.as_ref()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        (counted == moves
+            && same_start
+            && sweeps[..covered].iter().enumerate().all(|(index, sweep)| {
+                let sweep = RecordedSweep {
+                    motion: sweep.motion + motion,
+                    ..*sweep
+                };
+                sweep.same(&self.stock.sweeps[offset + index])
+            }))
+        .then_some(covered)
+    }
+
     /// Ask the next continuation for its changed ray projections. A concurrent
     /// continuation that already started may return no delta; rebuild then.
     pub fn track_plane_tiles(&self) {
