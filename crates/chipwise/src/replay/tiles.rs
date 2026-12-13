@@ -229,6 +229,66 @@ mod tests {
     }
 
     #[test]
+    fn native_host_evicts_real_distance_samples_before_older_verdicts() {
+        use chipwise_dexel::{
+            part::PartMesh,
+            stock::{NEVER_CANCELED, Settings, StockShape},
+        };
+        use chipwise_kinematics::{IDENTITY, Xyz};
+        use chipwise_sim::verdict::simulate_with_tiles;
+
+        let part = PartMesh::new(
+            vec![[0., 0., -1.], [1., 0., -1.], [0., 1., -1.]],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        let verdicts = Verdicts::default();
+        simulate_with_tiles(
+            &Xyz::new(IDENTITY).unwrap(),
+            &[],
+            StockShape::Box {
+                min: [0.; 3],
+                max: [8., 4., 4.],
+            },
+            &[],
+            Some(&part),
+            Settings {
+                spacing: Some(0.25),
+                ..Settings::default()
+            },
+            None,
+            None,
+            &NEVER_CANCELED,
+            Some(&Tiles::default()),
+            Some(&verdicts),
+        )
+        .unwrap();
+        let store = verdicts.0.lock().unwrap();
+        if !reuse_enabled() {
+            assert!(store.entries.is_empty());
+            return;
+        }
+        let mut full = store
+            .entries
+            .iter()
+            .filter(|(_, (block, _, _))| !block.is_opportunistic());
+        let (a, (first, _, size_a)) = full.next().unwrap();
+        let (b, (second, _, size_b)) = full.next().unwrap();
+        let (k, (sample, _, size_k)) = store
+            .entries
+            .iter()
+            .find(|(_, (block, _, _))| block.is_opportunistic())
+            .unwrap();
+        let limited = Verdicts::new(*size_a + (*size_b).max(*size_k));
+        VerdictStore::insert(&limited, *a, first.clone());
+        VerdictStore::insert(&limited, *k, sample.clone());
+        assert!(limited.lookup(k).is_some());
+        VerdictStore::insert(&limited, *b, second.clone());
+        assert!(limited.lookup(k).is_none());
+        assert!(limited.lookup(a).is_some() && limited.lookup(b).is_some());
+    }
+
+    #[test]
     fn samples_use_only_spare_space_and_reject_oversize_without_eviction() {
         let store = Kept::new(10);
         insert(&store, 1, 6, Complete);

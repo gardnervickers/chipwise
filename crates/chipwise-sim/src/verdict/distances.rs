@@ -134,6 +134,66 @@ impl Reader {
 mod tests {
     use super::*;
 
+    struct Store(Option<Judged>);
+    impl VerdictStore for Store {
+        fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
+            self.0
+                .as_ref()
+                .filter(|(saved, _)| saved == key)
+                .map(|(_, block)| block.clone())
+        }
+        fn insert(&self, _: [u8; 32], _: Arc<VerdictBlock>) {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn concurrent_staging_fills_only_the_available_space() {
+        let grid = Grid::new([0.; 3], [64., 16., 16.], 1.).unwrap();
+        let part = PartMesh::new(
+            vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        let target = Target::new(grid, part.surface_fingerprint());
+        // Leave room for exactly one entry with a single centre.
+        let charge =
+            size_of::<Judged>() + size_of::<VerdictBlock>() + size_of::<u16>() + size_of::<f64>();
+        target.pending.lock().unwrap().bytes = PENDING_BYTES - charge;
+        let begins = [0, 1, 2, 3].map(|i| [i * REPLAY_TILE, 0, 0]);
+        let ready = std::sync::Barrier::new(begins.len());
+        let read = |begin, store: &Store| {
+            let mut reader = Reader::default();
+            let point = grid.point(begin);
+            let actual = reader.distance(&target, store, begin, begin, &part, point);
+            assert_eq!(actual.to_bits(), part.distance(point).to_bits());
+            reader
+        };
+        std::thread::scope(|scope| {
+            let (target, ready, read) = (&target, &ready, &read);
+            for begin in &begins {
+                scope.spawn(move || {
+                    ready.wait();
+                    read(*begin, &Store(None)).stage(target, *begin);
+                });
+            }
+        });
+        let mut pending = target.pending.lock().unwrap();
+        assert_eq!(pending.bytes, PENDING_BYTES);
+        assert_eq!(pending.entries.len(), 1);
+        let store = Store(pending.entries.pop());
+        drop(pending);
+        let mut hits = 0;
+        for begin in begins {
+            let reader = read(begin, &store);
+            hits += usize::from(reader.cached.is_some());
+            reader.stage(&target, begin);
+        }
+        assert_eq!(hits, 1);
+        assert_eq!(target.pending.lock().unwrap().bytes, PENDING_BYTES);
+        assert!(target.finish().is_empty());
+    }
+
     #[test]
     fn missing_cells_are_computed_between_exact_sparse_samples() {
         let grid = Grid::new([0.; 3], [16.; 3], 1.).unwrap();
@@ -145,18 +205,6 @@ mod tests {
         let target = Target::new(grid, part.surface_fingerprint());
         let begin = [0; 3];
         let end = [REPLAY_TILE - 1; 3];
-        struct Store(Option<Judged>);
-        impl VerdictStore for Store {
-            fn lookup(&self, key: &[u8; 32]) -> Option<Arc<VerdictBlock>> {
-                self.0
-                    .as_ref()
-                    .filter(|(saved, _)| saved == key)
-                    .map(|(_, block)| block.clone())
-            }
-            fn insert(&self, _: [u8; 32], _: Arc<VerdictBlock>) {
-                unreachable!()
-            }
-        }
         let sample = |reader: &mut Reader, store: &Store, at| {
             let point = grid.point(at);
             let distance = reader.distance(&target, store, begin, at, &part, point);
