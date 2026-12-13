@@ -3,10 +3,8 @@
 //! shared with its neighbour. The compressed and coarse lattices have
 //! different coordinates and budgets and are rebuilt on their own grids.
 use super::super::tiles::TileStore;
-use super::{
-    Grid, MAX_TRIANGLES, NEVER_CANCELED, Ray, StockMesh, SweptStock, UNCUT, contour,
-    sampled_classes,
-};
+use super::{Grid, MAX_TRIANGLES, Ray, StockMesh, SweptStock, UNCUT, contour, sampled_classes};
+use contour::ContourError;
 use rayon::prelude::*;
 use std::sync::{
     Arc, OnceLock,
@@ -135,30 +133,45 @@ impl NativePatches {
             .count()
     }
 
-    pub(super) fn mesh(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<StockMesh> {
-        let attempt = self.contour_missing(sim);
-        // Publish after parallel work, independently of any concurrent
-        // count request. Neither computation waits for the other's workers.
-        let _ = self.meshed.set(attempt.as_ref().map(|(_, count)| *count));
+    #[cfg(test)]
+    fn mesh(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<StockMesh> {
+        self.mesh_until(sim, budget, &|| false).ok()
+    }
+
+    pub(super) fn mesh_until(
+        &self,
+        sim: &SweptStock,
+        budget: &Arc<PatchBudget>,
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Result<StockMesh, ContourError> {
+        let attempt = self.contour_missing(sim, stopped);
+        // A stopped run says nothing about the triangle budget.
+        if stopped() || matches!(attempt, Err(ContourError::Stopped)) {
+            return Err(ContourError::Stopped);
+        }
+        let _ = self
+            .meshed
+            .set(attempt.as_ref().ok().map(|(_, count)| *count));
         let fresh = attempt?.0;
         let slabs = fresh.iter().enumerate().map(|(index, slab)| {
             slab.as_ref()
                 .or_else(|| self.slabs.get(index).map(|cached| &cached.slab))
                 .expect("each missing slab was built")
         });
-        let mesh = contour::join(sim.grid, slabs.collect(), MAX_TRIANGLES)?;
+        let mesh =
+            contour::join(sim.grid, slabs.collect(), MAX_TRIANGLES).ok_or(ContourError::Budget)?;
         self.publish(fresh, budget);
-        Some(mesh)
+        Ok(mesh)
     }
 
-    /// The triangle count of [Self::mesh], or `None` exactly when it fails,
-    /// without joining the slabs. Missing slabs are kept as [Self::mesh]
+    /// The uninterrupted triangle count, or `None` when over budget,
+    /// without joining the slabs. Missing slabs are kept as [Self::mesh_until]
     /// keeps them, so a later mesh only joins.
     pub(super) fn triangles(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<usize> {
         if let Some(count) = self.meshed.get() {
             return *count;
         }
-        let (fresh, triangles) = self.contour_missing(sim)?;
+        let (fresh, triangles) = self.contour_missing(sim, &|| false).ok()?;
         self.publish(fresh, budget);
         Some(triangles)
     }
@@ -172,9 +185,13 @@ impl NativePatches {
         }
     }
 
-    /// The slabs not yet kept, and the triangles of every slab. `None` when
+    /// The slabs not yet kept, and the triangles of every slab. Budget failure when
     /// they exceed the budget that [contour::join] applies to the same sum.
-    fn contour_missing(&self, sim: &SweptStock) -> Option<(Vec<Option<contour::Slab>>, usize)> {
+    fn contour_missing(
+        &self,
+        sim: &SweptStock,
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Result<(Vec<Option<contour::Slab>>, usize), ContourError> {
         let grid = sim.grid;
         let [nx, ny, nz] = grid.dims;
         let layers = nz + 1;
@@ -192,10 +209,13 @@ impl NativePatches {
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                     left.checked_sub(slab.triangle_count())
                 })
-                .ok()
+                .map_err(|_| ContourError::Budget)
         };
         let mut cursor = 0;
         while cursor < count {
+            if stopped() {
+                return Err(ContourError::Stopped);
+            }
             if let Some(retained) = self.slabs.get(cursor) {
                 charge(&retained.slab)?;
                 cursor += 1;
@@ -214,6 +234,9 @@ impl NativePatches {
                 let native = [(0..nx).collect(), (0..ny).collect(), (z0..end).collect()];
                 sampled_classes(sim, [nx, ny, end - z0], Some(&native))
             };
+            if stopped() {
+                return Err(ContourError::Stopped);
+            }
             let offset = z0 * nx * ny;
             // Reject a run that cannot fit before building its vertex maps.
             // Retain the normal per-slab charge for all runs that do fit.
@@ -221,7 +244,7 @@ impl NativePatches {
             let available = remaining.load(Ordering::Relaxed);
             let class_at = |index: usize| sample[index - offset];
             if !contour::layers_fit(grid, &class_at, range, available) {
-                return None;
+                return Err(ContourError::Budget);
             }
             fresh[begin..cursor]
                 .par_iter_mut()
@@ -229,25 +252,72 @@ impl NativePatches {
                 .try_for_each(|(i, slot)| {
                     let start = (begin + i) * LAYERS_PER_PATCH;
                     let range = start..(start + LAYERS_PER_PATCH).min(layers);
-                    let slab = contour::contour_layers(
+                    let slab = contour::contour_layers_until(
                         grid,
                         &class_at,
-                        &NEVER_CANCELED,
+                        stopped,
                         remaining.load(Ordering::Relaxed),
                         range,
                     )?;
                     charge(&slab)?;
                     *slot = Some(slab);
-                    Some(())
+                    Ok(())
                 })?;
         }
-        Some((fresh, MAX_TRIANGLES - remaining.into_inner()))
+        Ok((fresh, MAX_TRIANGLES - remaining.into_inner()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupt_inside_a_slab_then_retry_against_fresh_geometry() {
+        let stock = super::super::tests::sparse_box(16.0);
+        let sim = &stock.stock;
+        let patches = NativePatches::new(sim.grid);
+        let budget = Arc::<PatchBudget>::default();
+        // On a single worker the first two polls bracket sampling.
+        // Interrupt on the second layer, after emitting the first.
+        let calls = AtomicUsize::new(0);
+        let result = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| {
+                patches.mesh_until(sim, &budget, &|| calls.fetch_add(1, Ordering::Relaxed) == 3)
+            });
+        assert!(matches!(result, Err(ContourError::Stopped)));
+        assert!(patches.meshed.get().is_none());
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+        let retry = patches.mesh(sim, &budget).unwrap();
+        let fresh =
+            super::super::sampled_contour(sim, sim.grid, None, super::super::MAX_VOXELS).unwrap();
+        assert_eq!(retry, fresh);
+        assert_eq!(patches.triangles(sim, &budget), Some(fresh.1.len()));
+    }
+
+    #[test]
+    fn stop_after_budget_rejection_leaves_no_negative_result() {
+        // The six faces alone exceed the native cap. Preflight rejects
+        // them before any slab is built. Stop before publishing that fact.
+        let stock = super::super::tests::sparse_box(210.0);
+        let sim = &stock.stock;
+        let patches = NativePatches::new(sim.grid);
+        let budget = Arc::<PatchBudget>::default();
+        let calls = AtomicUsize::new(0);
+        let result =
+            patches.mesh_until(sim, &budget, &|| calls.fetch_add(1, Ordering::Relaxed) >= 2);
+        assert!(matches!(result, Err(ContourError::Stopped)));
+        assert!(patches.meshed.get().is_none());
+        assert!(matches!(
+            patches.mesh_until(sim, &budget, &|| false),
+            Err(ContourError::Budget)
+        ));
+        assert_eq!(patches.meshed.get(), Some(&None));
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn patch_budget_releases_on_last_owner_and_keeps_mesh_exact_when_full() {

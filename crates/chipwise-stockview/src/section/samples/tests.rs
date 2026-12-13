@@ -363,6 +363,64 @@ fn changed_slot_and_second_owner_cannot_supply_a_boundary_hit() {
 }
 
 #[test]
+fn interrupted_native_section_build_preserves_retry_and_racing_publication() {
+    use crate::{SourceLog, StockModel};
+    use chipwise_contact::{ContactError, DistanceSource};
+    use std::sync::{Barrier, atomic::AtomicBool};
+    let oracle = slot(&blank(), 5., 7.).mesh().unwrap().unwrap();
+    let point = p(10., 4., 9.);
+    for race in [false, true] {
+        let store = SectionStore::new(128 * 1024).unwrap();
+        let stock = slot(&blank(), 5., 7.).with_section_store(&store);
+        let cache = stock.cache().unwrap();
+        let native = cache.sections.as_ref().unwrap();
+        let canceled = AtomicBool::new(false);
+        // Pause after the shared lookup misses. The hit path must not mask
+        // cancellation, even if another snapshot publishes while we stop.
+        let gate = Barrier::new(2);
+        let published = std::thread::scope(|scope| {
+            let interrupted = scope.spawn(|| {
+                native.boundary(|| {
+                    gate.wait();
+                    gate.wait();
+                    stock.mesh_until(&canceled)
+                })
+            });
+            gate.wait();
+            let mesh = race.then(|| boundary(&slot(&blank(), 5., 7.).with_section_store(&store)));
+            canceled.store(true, std::sync::atomic::Ordering::Relaxed);
+            gate.wait();
+            assert!(interrupted.join().unwrap().is_break());
+            mesh
+        });
+        assert!(cache.clearance.mesh.get().is_none());
+        assert_eq!(store.stats().entries, usize::from(race));
+        let log = SourceLog::default();
+        let reader = stock.logged_distance_source(log.clone()).unwrap();
+        assert!(matches!(
+            reader.nearest_boundary_until(point, &canceled),
+            Err(ContactError::Stopped { .. })
+        ));
+        assert!(log.freeze().is_none());
+        assert!(cache.clearance.mesh.get().is_none());
+        let retry = stock.logged_distance_source(SourceLog::default()).unwrap();
+        assert!(
+            retry
+                .nearest_boundary_until(point, &AtomicBool::new(false))
+                .unwrap()
+                .is_some()
+        );
+        let complete = boundary(&stock);
+        assert_eq!(*complete, oracle);
+        if let Some(published) = published {
+            assert!(Arc::ptr_eq(&published, &complete));
+        }
+        assert_eq!(store.stats().entries, 1);
+        assert_eq!(store.stats().hits, u64::from(race));
+    }
+}
+
+#[test]
 fn boundary_failure_is_local_and_concurrent_readers_agree_with_fresh() {
     use crate::{StockError, StockModel};
     use chipwise_geom::BoundaryBudget;
@@ -370,7 +428,13 @@ fn boundary_failure_is_local_and_concurrent_readers_agree_with_fresh() {
     let stock = slot(&blank(), 5., 7.).with_section_store(&store);
     let source = stock.cache().unwrap().sections.as_ref().unwrap();
     let failure = StockError::BoundaryBudget(BoundaryBudget::Triangles { limit: 1 });
-    assert_eq!(source.boundary(|| Err(failure.clone())), Err(failure));
+    assert_eq!(
+        source
+            .boundary(|| std::ops::ControlFlow::Continue(Err(failure.clone())))
+            .continue_value()
+            .unwrap(),
+        Err(failure)
+    );
     assert_eq!(store.stats().entries, 0);
 
     let oracle = slot(&blank(), 5., 7.).mesh().unwrap().unwrap();

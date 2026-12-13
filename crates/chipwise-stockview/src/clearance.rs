@@ -3,7 +3,10 @@ mod probe_sweep;
 mod reads;
 mod sweep;
 
-use std::sync::Arc;
+use std::{
+    ops::ControlFlow,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 pub use probe_sweep::swept_stock_probe;
 pub use reads::{FrozenSourceLog, SourceLog, SourceRead};
@@ -80,6 +83,46 @@ impl OccupancySource<'_> {
     }
 }
 
+impl crate::BoundaryMesh {
+    /// Share cold builds between interruptible readers. Only publication
+    /// uses the common cell. Neither interruption nor a panic poisons it.
+    fn interruptible(
+        &self,
+        stopped: impl Fn() -> bool,
+        build: impl FnOnce() -> Option<Result<Option<Arc<TriMesh>>>>,
+    ) -> Option<&Result<Option<Arc<TriMesh>>>> {
+        use std::sync::TryLockError;
+        let _guard = loop {
+            if stopped() {
+                return None;
+            }
+            if let Some(ready) = self.get() {
+                return Some(ready);
+            }
+            match self.building.try_lock() {
+                Ok(guard) => break Some(guard),
+                Err(TryLockError::Poisoned(error)) => break Some(error.into_inner()),
+                // A Rayon worker may be inside the owner's parallel contour.
+                // Waiting for its parent would prevent the parent finishing.
+                Err(TryLockError::WouldBlock) if rayon::current_thread_index().is_some() => {
+                    break None;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+            }
+        };
+        if let Some(ready) = self.get() {
+            return Some(ready);
+        }
+        let candidate = build()?;
+        if stopped() {
+            return None;
+        }
+        Some(self.ready.get_or_init(|| candidate))
+    }
+}
+
 impl StockDistance<'_> {
     /// Upper projection of an analytic cylinder along an axis through `origin`.
     ///
@@ -132,7 +175,7 @@ pub(crate) trait Occupied: Send + Sync {
     fn material(&self, point: Point3) -> bool;
     fn material_batch(&self, points: &[Point3], inside: &mut [bool]);
     fn radius(&self, point: Point3, limit: f64) -> f64;
-    fn boundary(&self) -> Result<Option<TriMesh>>;
+    fn boundary(&self, canceled: Option<&AtomicBool>) -> ControlFlow<(), Result<Option<TriMesh>>>;
 }
 
 impl<M: StockModel> Occupied for M {
@@ -148,8 +191,11 @@ impl<M: StockModel> Occupied for M {
         self.exterior_radius(point, limit)
     }
 
-    fn boundary(&self) -> Result<Option<TriMesh>> {
-        self.mesh()
+    fn boundary(&self, canceled: Option<&AtomicBool>) -> ControlFlow<(), Result<Option<TriMesh>>> {
+        match canceled {
+            Some(flag) => self.mesh_until(flag),
+            None => ControlFlow::Continue(self.mesh()),
+        }
     }
 }
 
@@ -255,23 +301,48 @@ fn round_enclosure(
 impl StockDistance<'_> {
     /// The boundary mesh, built the first time a question needs it.
     fn mesh(&self) -> Mesh<'_> {
+        self.mesh_until(None).expect("no cancellation")
+    }
+
+    fn mesh_until(&self, canceled: Option<&AtomicBool>) -> Option<Mesh<'_>> {
         if self.boundary.empty {
-            return Mesh::Empty;
+            return Some(Mesh::Empty);
         }
-        let built = self.boundary.cell.get_or_init(|| {
-            let build = || self.model.get().boundary();
+        let cell = &self.boundary.cell;
+        let build = || {
+            let build = || self.model.get().boundary(canceled);
             match &self.boundary.native {
                 Some(native) => native.boundary(build),
-                None => build().map(|mesh| mesh.map(Arc::new)),
+                None => build().map_continue(|result| result.map(|mesh| mesh.map(Arc::new))),
             }
-        });
-        match built {
+        };
+        let built = if let Some(ready) = cell.get() {
+            ready
+        } else if canceled.is_some() || rayon::current_thread_index().is_some() {
+            // Never wait on the ordinary initializer inside its own pool.
+            // A stolen second query may be running on the first query's stack.
+            cell.interruptible(
+                || canceled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                || build().continue_value(),
+            )?
+        } else {
+            // Serialize ordinary OS callers separately. A token-aware reader
+            // can still publish without waiting on a long ordinary build.
+            cell.ordinary.get_or_init(|| {
+                if cell.get().is_none() {
+                    let candidate = build().continue_value().expect("no cancellation");
+                    let _ = cell.ready.set(candidate);
+                }
+            });
+            cell.get().expect("completed ordinary build")
+        };
+        Some(match built {
             Ok(Some(mesh)) => Mesh::Built(mesh),
             Ok(None) => Mesh::Failed(StockError::Geometry(
                 "Stock has material without a voxel-centre boundary".into(),
             )),
             Err(error) => Mesh::Failed(error.clone()),
-        }
+        })
     }
 
     /// The box round the model's material and its boundary, or `None` when
@@ -307,7 +378,7 @@ impl StockDistance<'_> {
         if stopped() {
             return Err(stop());
         }
-        let mesh = self.mesh();
+        let mesh = self.mesh_until(canceled).ok_or_else(stop)?;
         let nearest = match &mesh {
             Mesh::Built(mesh) => {
                 // The completed mesh belongs to the snapshot. A stopped
@@ -685,6 +756,184 @@ mod lazy_tests {
     use crate::{DexelSettings, DexelStock, StockModel};
 
     #[test]
+    fn waiting_reader_can_stop_and_nested_rayon_reader_can_complete() {
+        let cell = crate::BoundaryMesh::default();
+        let owner = cell.building.lock().unwrap();
+        let polls = std::cell::Cell::new(0);
+        let stopped = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 1
+        };
+        assert!(
+            cell.interruptible(stopped, || panic!("waiter built a surface"))
+                .is_none()
+        );
+        assert!(cell.get().is_none());
+        // Simulate an owner that needs this worker in order to finish.
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| {
+                let result = cell.interruptible(|| false, || Some(Ok(None)));
+                assert!(matches!(result, Some(Ok(None))));
+            });
+        drop(owner);
+        assert!(matches!(cell.get(), Some(Ok(None))));
+    }
+
+    struct Provider<F> {
+        empty: bool,
+        build: F,
+    }
+
+    impl<F: Fn() -> Result<Option<TriMesh>> + Send + Sync> StockModel for Provider<F> {
+        fn bounds(&self) -> Aabb3 {
+            Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(2., 2., 2.),
+            }
+        }
+        fn is_empty(&self) -> bool {
+            self.empty
+        }
+        fn pitch(&self) -> f64 {
+            1.
+        }
+        fn contains(&self, _: Point3) -> bool {
+            unreachable!()
+        }
+        fn height(&self, _: Point3, _: Unit3) -> Result<Option<f64>> {
+            unreachable!()
+        }
+        fn mesh(&self) -> Result<Option<TriMesh>> {
+            (self.build)()
+        }
+    }
+
+    #[test]
+    fn default_provider_separates_empty_failure_and_late_interruption() {
+        use std::sync::atomic::Ordering;
+        let flag = AtomicBool::new(false);
+        let point = Point3::new(1., 1., 0.25);
+        let empty = Provider {
+            empty: true,
+            build: || panic!("empty provider needs no mesh"),
+        };
+        let reader = source(&empty).unwrap();
+        assert!(
+            reader
+                .nearest_boundary_until(point, &flag)
+                .unwrap()
+                .is_none()
+        );
+        flag.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            reader.nearest_boundary_until(point, &flag),
+            Err(ContactError::Stopped { .. })
+        ));
+        assert!(empty.mesh_until(&flag).is_break());
+        flag.store(false, Ordering::Relaxed);
+        let interrupt = AtomicBool::new(true);
+        let provider = Provider {
+            empty: false,
+            build: || {
+                if interrupt.swap(false, Ordering::Relaxed) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                Err(StockError::Geometry("unsupported surface".into()))
+            },
+        };
+        let log = SourceLog::default();
+        let reader = source(&provider).unwrap();
+        assert!(matches!(
+            reader
+                .clone()
+                .logged(log.clone())
+                .nearest_boundary_until(point, &flag),
+            Err(ContactError::Stopped { .. })
+        ));
+        assert!(log.freeze().is_none());
+        assert!(reader.boundary.cell.get().is_none());
+        let retry = AtomicBool::new(false);
+        assert_eq!(
+            reader
+                .nearest_boundary_until(point, &retry)
+                .unwrap()
+                .unwrap()
+                .point,
+            point
+        );
+        assert!(matches!(
+            reader.boundary.cell.get(),
+            Some(Err(StockError::Geometry(_)))
+        ));
+    }
+
+    #[test]
+    fn stopped_builder_cannot_displace_a_racing_readers_surface() {
+        use std::sync::{Barrier, atomic::Ordering};
+        let gate = Barrier::new(2);
+        let first = AtomicBool::new(true);
+        let canceled = AtomicBool::new(false);
+        let cube = || {
+            box_mesh(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(2., 2., 2.),
+            })
+            .map(Some)
+        };
+        let provider = Provider {
+            empty: false,
+            build: || {
+                if first.swap(false, Ordering::Relaxed) {
+                    gate.wait();
+                    gate.wait();
+                }
+                cube()
+            },
+        };
+        let point = Point3::new(1., 1., 0.25);
+        let source = source(&provider).unwrap();
+        let log = SourceLog::default();
+        let reader = source.clone().logged(log.clone());
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| reader.nearest_boundary_until(point, &canceled));
+            gate.wait();
+            canceled.store(true, Ordering::Relaxed);
+            let answer = source.nearest_boundary(point);
+            let published = source.boundary.cell.get().cloned();
+            gate.wait();
+            assert!(matches!(
+                task.join().unwrap(),
+                Err(ContactError::Stopped { .. })
+            ));
+            assert!(log.freeze().is_none());
+            assert_eq!(answer.unwrap().point, Point3::new(1., 1., 0.));
+            let before = published.unwrap().unwrap().unwrap();
+            let after = source
+                .boundary
+                .cell
+                .get()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            assert!(Arc::ptr_eq(&before, after));
+            let retry = source
+                .nearest_boundary_until(point, &AtomicBool::new(false))
+                .unwrap()
+                .unwrap();
+            let fresh = super::source(&provider)
+                .unwrap()
+                .nearest_boundary(point)
+                .unwrap();
+            assert_eq!(retry.point, fresh.point);
+        });
+    }
+
+    #[test]
     fn frozen_source_budget_covers_batches_and_preserves_the_replay_prefix() {
         let stock = |width| {
             DexelStock::new(
@@ -749,7 +998,10 @@ mod lazy_tests {
         let cache = &stock.cache().unwrap().clearance.mesh;
         assert!(cache.get().is_none());
         let budget = BoundaryBudget::Triangles { limit: 7 };
-        cache.set(Err(StockError::BoundaryBudget(budget))).unwrap();
+        cache
+            .ready
+            .set(Err(StockError::BoundaryBudget(budget)))
+            .unwrap();
         let point = Point3::new(4.0, 3.0, 2.0);
 
         assert_eq!(source.bounds(), Some(blank));

@@ -22,19 +22,44 @@ const MAX_TRIANGLES: usize = 2_000_000;
 /// had too many changed slices to compress within the lattice budget.
 /// Removed stock never becomes uncut again, so a later snapshot's changed
 /// slices include an earlier one's, and it has too many as well.
-pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, BoundaryBudget> {
-    mesh_within(
-        &stock.stock,
+pub(super) fn mesh_until(
+    stock: &super::PlanningStock,
+    stopped: &(impl Fn() -> bool + Sync),
+) -> Option<Result<StockMesh, BoundaryBudget>> {
+    let sim = &stock.stock;
+    if let Some(rectangle) = retained_box(sim) {
+        return Some(Ok(contour_box(sim.grid, rectangle)));
+    }
+    let result = if fits_lattice_budget(sim.grid.dims, MAX_VOXELS) {
+        match stock
+            .native_patches
+            .get_or_init(|| NativePatches::new(sim.grid))
+            .mesh_until(sim, &stock.native_patch_budget, stopped)
+        {
+            Ok(mesh) => Ok(mesh),
+            Err(contour::ContourError::Stopped) => return None,
+            Err(contour::ContourError::Budget) => Err(BoundaryBudget::Triangles {
+                limit: MAX_TRIANGLES,
+            }),
+        }
+    } else {
+        sampled_contour(sim, sim.grid, None, MAX_VOXELS)
+    };
+    if stopped() {
+        return None;
+    }
+    Some(with_fallback(
+        sim,
         stock.box_blank,
         &stock.uncompressible,
         MAX_VOXELS,
-        Some((&stock.native_patches, &stock.native_patch_budget)),
-    )
+        result,
+    ))
 }
 
-/// The number of triangles in [mesh] when it is the contour of the native
-/// lattice, or `None` when [mesh] would be empty, the faced box, a compressed
-/// or coarse contour, or an error. The checks follow [mesh_within] in order.
+/// The triangle count when [super::PlanningStock::mesh] produces the
+/// native contour. Empty, faced box, compressed and coarse meshes and
+/// failed builds have no native count. Follow [mesh_until] in order.
 ///
 /// That contour is one pass through the cells in a fixed order. Each cell's
 /// triangles, their vertex coordinates and their order are fixed by the
@@ -56,32 +81,13 @@ pub(super) fn native_triangles(stock: &super::PlanningStock) -> Option<usize> {
         .filter(|&count| count > 0)
 }
 
-fn mesh_within(
+fn with_fallback(
     sim: &SweptStock,
     box_blank: bool,
     uncompressible: &AtomicBool,
     budget: usize,
-    native: Option<(
-        &std::sync::OnceLock<NativePatches>,
-        &std::sync::Arc<PatchBudget>,
-    )>,
+    native_mesh: Result<StockMesh, BoundaryBudget>,
 ) -> Result<StockMesh, BoundaryBudget> {
-    if let Some(rectangle) = retained_box(sim) {
-        return Ok(contour_box(sim.grid, rectangle));
-    }
-
-    let native_mesh = if let Some((native, retention)) =
-        native.filter(|_| fits_lattice_budget(sim.grid.dims, budget))
-    {
-        native
-            .get_or_init(|| NativePatches::new(sim.grid))
-            .mesh(sim, retention)
-            .ok_or(BoundaryBudget::Triangles {
-                limit: MAX_TRIANGLES,
-            })
-    } else {
-        sampled_contour(sim, sim.grid, None, budget)
-    };
     native_mesh
         .or_else(|error| {
             if !box_blank || uncompressible.load(Ordering::Relaxed) {
@@ -611,6 +617,24 @@ fn contour_box(grid: Grid, rectangle: [Range<usize>; 3]) -> StockMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn mesh_within(
+        sim: &SweptStock,
+        box_blank: bool,
+        uncompressible: &AtomicBool,
+        budget: usize,
+    ) -> Result<StockMesh, BoundaryBudget> {
+        if let Some(rectangle) = retained_box(sim) {
+            return Ok(contour_box(sim.grid, rectangle));
+        }
+        with_fallback(
+            sim,
+            box_blank,
+            uncompressible,
+            budget,
+            sampled_contour(sim, sim.grid, None, budget),
+        )
+    }
+
     use crate::stock::{Archive, Interval, Material};
     use crate::stock::{
         PoseMove, Settings, StockShape,
@@ -871,15 +895,15 @@ mod tests {
         let budget = before - 1;
         let fresh = || AtomicBool::new(false);
         let flag = fresh();
-        let first_mesh = mesh_within(&first.stock, true, &flag, budget, None).unwrap();
+        let first_mesh = mesh_within(&first.stock, true, &flag, budget).unwrap();
         assert!(flag.load(Ordering::Relaxed), "too many slices to compress");
         assert_eq!(
             first_mesh,
             coarse_bound(&first.stock, MAX_TRIANGLES).unwrap()
         );
         // The flag skips the attempt and gives the mesh trying would give.
-        let tried = mesh_within(&second.stock, true, &fresh(), budget, None).unwrap();
-        let skipped = mesh_within(&second.stock, true, &flag, budget, None).unwrap();
+        let tried = mesh_within(&second.stock, true, &fresh(), budget).unwrap();
+        let skipped = mesh_within(&second.stock, true, &flag, budget).unwrap();
         assert_eq!(skipped, tried);
         // A snapshot cut from a flagged one starts flagged.
         assert!(!first.uncompressible.load(Ordering::Relaxed));
@@ -887,7 +911,7 @@ mod tests {
         assert!(slotted(&first, size).uncompressible.load(Ordering::Relaxed));
         // Within budget the compressed mesh is still made.
         let roomy = fresh();
-        let compressed = mesh_within(&second.stock, true, &roomy, after, None).unwrap();
+        let compressed = mesh_within(&second.stock, true, &roomy, after).unwrap();
         assert!(!roomy.load(Ordering::Relaxed));
         assert_ne!(compressed, tried);
     }
@@ -902,7 +926,7 @@ mod tests {
         let threshold: usize = retained.iter().map(Vec::len).product();
         assert!(threshold < a.stock.grid.count());
         let contour = |stock: &PlanningStock, budget| {
-            mesh_within(&stock.stock, true, &stock.uncompressible, budget, None).unwrap()
+            mesh_within(&stock.stock, true, &stock.uncompressible, budget).unwrap()
         };
         // At the exact lattice limit both histories compress. One sample
         // below it only the first has learned to skip compression.
@@ -1134,14 +1158,8 @@ mod tests {
             }],
         )]);
         let check = |stock: &PlanningStock| {
-            let fresh = mesh_within(
-                &stock.stock,
-                true,
-                &AtomicBool::new(false),
-                MAX_VOXELS,
-                None,
-            )
-            .unwrap();
+            let fresh =
+                mesh_within(&stock.stock, true, &AtomicBool::new(false), MAX_VOXELS).unwrap();
             let cached = stock.mesh().unwrap();
             assert!(
                 cached
