@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Building and revising a job from a blank STEP](2026-12-12-operation-construction.md) (Dec 12 2026) | Manual inputs, incremental results, comparing settings and trying another method (#579, #3, #4) |
 | [Indexed and continuous lobe roughing and finishing](2026-12-12-saddle-lobe.md) (Dec 12 2026) | Rough and finish time and penetration against the strict zero-penetration screen and an exploratory ±10 µm screen, swept-cutter gate expectations (#378) |
 | [Finishing limits found by the saddle and lobe benchmarks](2026-12-12-finishing-solver-limits.md) (Dec 12 2026) | Ramp dips within the Contact share, mesh chord penetration, dexel and lowering caps, held indexed rapids (#378) |
 | [Geometry-driven feed proposals](2026-12-11-geometry-search.md) (Dec 11 2026) | Diagonal passes, prior art and unseen surfaces (#413, #412) |
