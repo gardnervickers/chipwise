@@ -238,7 +238,15 @@ impl SourceLog {
         log.batch_bytes = batch_total;
     }
 
-    /// Snapshot all completed reads, or return None if their budget was exceeded.
+    pub(super) fn invalidate(&self) {
+        let mut log = self.0.lock().expect("stock source log");
+        log.limit = None;
+        log.entries = Vec::new();
+        log.batch_bytes = 0;
+        log.tiles = None;
+    }
+
+    /// Snapshot completed reads unless over budget or interrupted.
     pub fn freeze(&self) -> Option<FrozenSourceLog> {
         let log = self.0.lock().expect("stock source log");
         log.limit?;

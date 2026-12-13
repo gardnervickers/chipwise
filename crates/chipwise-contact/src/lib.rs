@@ -25,7 +25,7 @@ pub use clearance::{
     ObstacleKind, PolylineMove, PoseCurve, PoseReport, SweepOptions, SweepStatus, SweptClearance,
     SweptGouge, SweptReport, accessibility, accessibility_poses, clearance, clearance_batch,
     clearance_with_options, gouge, gouge_batch, hemisphere, swept_clearance, swept_clearance_batch,
-    swept_clearance_status, swept_gouge, swept_gouge_batch,
+    swept_clearance_status, swept_clearance_status_until, swept_gouge, swept_gouge_batch,
 };
 
 // WP-10

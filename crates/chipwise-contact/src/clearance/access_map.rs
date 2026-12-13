@@ -538,6 +538,7 @@ impl PointQuery<'_, '_> {
         let tolerance = self.query.options.tolerance;
         let mode = Query::Access(self.ball);
         let separation = Separation {
+            canceled: None,
             threshold_only: false,
             stop_below_cutoff: false,
             axial: None,

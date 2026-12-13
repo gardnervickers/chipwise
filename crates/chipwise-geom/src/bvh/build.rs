@@ -53,7 +53,11 @@ pub(super) fn build_node(
     leaf_size: usize,
     depth: usize,
     parallel: bool,
-) {
+    stopped: &(impl Fn() -> bool + Sync),
+) -> Option<()> {
+    if primitives.len() >= 1024 && stopped() {
+        return None;
+    }
     let mut bounds = Aabb3::empty();
     let mut centers = Aabb3::empty();
     for p in primitives.iter() {
@@ -70,7 +74,7 @@ pub(super) fn build_node(
         },
     });
     if primitives.len() <= leaf_size {
-        return;
+        return Some(());
     }
     let sizes = centers.max - centers.min;
     // The depth guard bounds stack depth on strongly unbalanced SAH inputs.
@@ -113,8 +117,8 @@ pub(super) fn build_node(
     let (left, right) = primitives.split_at_mut(pivot);
     const PARALLEL_MIN: usize = 4_096;
     if parallel && left.len() >= PARALLEL_MIN && right.len() >= PARALLEL_MIN {
-        let (_, mut right_nodes) = rayon::join(
-            || build_node(nodes, left, start, leaf_size, depth + 1, parallel),
+        let (left_done, right_nodes) = rayon::join(
+            || build_node(nodes, left, start, leaf_size, depth + 1, parallel, stopped),
             || {
                 let mut subtree = Vec::new();
                 build_node(
@@ -124,10 +128,13 @@ pub(super) fn build_node(
                     leaf_size,
                     depth + 1,
                     parallel,
-                );
-                subtree
+                    stopped,
+                )?;
+                Some(subtree)
             },
         );
+        left_done?;
+        let mut right_nodes = right_nodes?;
         let offset = nodes.len();
         nodes[index].children = Children::Branch { right: offset };
         // The right subtree was built with local node offsets. The primitive
@@ -140,10 +147,19 @@ pub(super) fn build_node(
         }
         nodes.append(&mut right_nodes);
     } else {
-        build_node(nodes, left, start, leaf_size, depth + 1, parallel);
+        build_node(nodes, left, start, leaf_size, depth + 1, parallel, stopped)?;
         nodes[index].children = Children::Branch { right: nodes.len() };
-        build_node(nodes, right, start + pivot, leaf_size, depth + 1, parallel);
+        build_node(
+            nodes,
+            right,
+            start + pivot,
+            leaf_size,
+            depth + 1,
+            parallel,
+            stopped,
+        )?;
     }
+    Some(())
 }
 
 // Build-time boxes are finite and use the inverted empty sentinel. Union

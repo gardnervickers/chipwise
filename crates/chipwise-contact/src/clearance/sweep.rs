@@ -415,8 +415,20 @@ pub fn swept_clearance_status(
     curve: &dyn PoseCurve,
     options: SweepOptions,
 ) -> Result<SweptClearance, ContactError> {
+    swept_clearance_status_until(scene, assembly, curve, options, None)
+}
+
+/// Like [swept_clearance_status], allowing a mesh sweep to stop during a
+/// nearest boundary query. Box proofs do not poll the flag.
+pub fn swept_clearance_status_until(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+    canceled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<SweptClearance, ContactError> {
     let solids = prepare_assembly(assembly)?;
-    sweep_collision_with(
+    sweep_collision_until(
         scene,
         &solids,
         radius(assembly.profile()),
@@ -426,6 +438,7 @@ pub fn swept_clearance_status(
             stop_at_margin_witness: true,
             ..ClearanceOptions::default()
         },
+        canceled,
     )
 }
 
@@ -454,8 +467,20 @@ pub(super) fn sweep_collision_with(
     options: SweepOptions,
     query: ClearanceOptions,
 ) -> Result<SweptClearance, ContactError> {
+    sweep_collision_until(scene, solids, radius, curve, options, query, None)
+}
+
+fn sweep_collision_until(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    radius: f64,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+    query: ClearanceOptions,
+    canceled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<SweptClearance, ContactError> {
     sweep(curve, options, radius, |pose, cartesian| {
-        let evaluated = evaluate(
+        let evaluated = super::pose_query::evaluate_until(
             scene,
             solids,
             pose,
@@ -463,6 +488,7 @@ pub(super) fn sweep_collision_with(
             Query::Collision(query),
             Some(options.required_margin),
             cartesian,
+            canceled,
         )?;
         Ok((
             evaluated.clearance.min_margin,

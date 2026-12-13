@@ -354,6 +354,20 @@ pub(super) fn evaluate(
     motion_margin: Option<f64>,
     cartesian: bool,
 ) -> Result<Evaluated, ContactError> {
+    evaluate_until(scene, tool, pose, tol, mode, motion_margin, cartesian, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_until(
+    scene: &ClearanceScene<'_>,
+    tool: &Prepared,
+    pose: ToolPose,
+    tol: f64,
+    mode: Query,
+    motion_margin: Option<f64>,
+    cartesian: bool,
+    canceled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Evaluated, ContactError> {
     #[cfg(test)]
     super::profile::count_pose();
     validate_pose(pose, tol)?;
@@ -379,6 +393,7 @@ pub(super) fn evaluate(
             .then(|| obstacle.axial_cache.get(source, &placed))
             .flatten();
         let separation = Separation {
+            canceled,
             threshold_only: false,
             stop_below_cutoff: false,
             axial: axial.as_ref(),

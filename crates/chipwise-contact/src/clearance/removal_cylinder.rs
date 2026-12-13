@@ -157,6 +157,7 @@ fn checked_column(
             motion: false,
         },
         Separation {
+            canceled: None,
             threshold_only: false,
             stop_below_cutoff: false,
             simd,
