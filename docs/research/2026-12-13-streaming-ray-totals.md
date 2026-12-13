@@ -103,3 +103,43 @@ predates several changes. The matched
 contrast here isolates the optional section store on the newer prototype.
 Both modes include streaming. Timers perturb these measurements.
 The pocket still spends about 44 ms checking its 115 trial commits.
+
+## Fragmented stock stress check
+
+On 31ce994a2 with the streaming delta, the
+[wide clear test](../../crates/chipwise-dexel/src/stock/planning/sparse.rs)
+removes the first half of every millimetre along X or Z. For timing,
+increase the cube side from 8 to 32 mm at 0.25 mm pitch. Each of
+16,384 axial rays keeps 32 live intervals. Each transverse grid keeps
+8,192 live rays. Clearing all 16,384 remaining cubic millimetres leaves
+zero live rays. As a second case replace the full clear with
+`pass(side, 0.5, 1)`, which removes 512 cubic millimetres and leaves
+32,256 live rays. Check the adjusted live counts, nonempty status and
+remaining volume against dense replay. Both cases matched dense removed
+volume bits, collision absence and every ray on both axes.
+
+In a temporary quick-profile build retain the staged account from
+31ce994a2 alongside the streamed one. Select once per axis via a
+relaxed flag set before each call, with only this test running. Time
+the complete sweep_prepared_with_cutting_inset call on the same
+predecessor, excluding setup, validation and result destruction. Discard
+one warmup pair and alternate order for ten pairs per axis. Run with
+RAYON_NUM_THREADS set to each worker count. Compare paired milliseconds
+by worker count and axis with scripts/bench_compare.py.
+
+| Host | Workers | Full clear X staged / streamed | Full clear Z staged / streamed | One band X staged / streamed | One band Z staged / streamed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M4 Max | 1 | 15.94 / 10.95 | 15.60 / 10.78 | 8.24 / 7.57 | 8.20 / 7.69 |
+| M4 Max | 2 | 8.88 / 6.17 | 8.78 / 6.19 | 4.61 / 4.32 | 4.51 / 4.28 |
+| M4 Max | 8 | 4.12 / 2.89 | 3.99 / 2.97 | 1.98 / 1.94 | 1.95 / 1.91 |
+| Ryzen 5950X | 1 | 31.64 / 17.36 | 30.21 / 17.14 | 12.67 / 11.63 | 12.64 / 11.73 |
+| Ryzen 5950X | 8 | 6.90 / 5.59 | 7.14 / 5.36 | 3.02 / 2.99 | 2.87 / 3.01 |
+
+The Ryzen single-band Z cut at eight workers regressed by a paired
+0.15 ms (5.2%). Repeating with 40 pairs per axis at eight, four and
+eight workers gave X / Z paired penalties of 0.090 / 0.087 ms,
+0.036 / 0.027 ms and 0.113 / 0.122 ms. The direction persisted at
+eight workers, though the repeats were within 3–4.1%. This is a real
+tradeoff when many old intervals survive a small change. The full
+clear improved in all configurations. Neither stress case establishes
+performance for arbitrarily long or uneven histories.
