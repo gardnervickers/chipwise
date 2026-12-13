@@ -8,7 +8,9 @@
 // when nothing changed, or {draft, error?} while the entry is incomplete.
 import { num } from '../src/lib/format.ts';
 
-const SOURCES = [['whole','Whole part'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
+// A boundary is a limit on top of the toolpath's own picks, stock and
+// placement, so its empty choice is no limit, never a scope.
+const SOURCES = [['none','None'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
 const CUTTER = [['center','Centre stays inside'],['inside','Cutter stays inside'],['on','Centre follows the line'],['outside','Cutter stays outside']];
 const RECT = [['minX','Min X'],['maxX','Max X'],['minY','Min Y'],['maxY','Max Y']];
 
@@ -27,10 +29,12 @@ const fromBounds = (b) => b ? {minX:b.min[0], maxX:b.max[0], minY:b.min[1], maxY
 
 const boundary = {
   editor:true,
+  sources:SOURCES,
+  cutters:CUTTER,
   parts(state, ctx) {
     const saved = state.value;
     const source = saved?.source ?? {};
-    return {mode:source.kind ?? 'whole', cutter:saved?.mode ?? 'center', offset:saved?.offset ?? 0,
+    return {mode:source.kind ?? 'none', cutter:saved?.mode ?? 'center', offset:saved?.offset ?? 0,
       ...(source.kind === 'rectangle' ? source : fromBounds(ctx.bounds))};
   },
   read(changed, state, ctx) {
@@ -38,7 +42,7 @@ const boundary = {
     // Parts the old mode did not show start from the saved value or the part.
     const parts = {...this.parts(state, ctx), ...changed};
     const saved = state.value;
-    if (parts.mode === 'whole') return saved == null ? {same:true} : {reset:true};
+    if (parts.mode === 'none') return saved == null ? {same:true} : {reset:true};
     const offset = number(parts.offset);
     if (!Number.isFinite(offset)) return {draft:parts, error:'Enter an offset, or 0.'};
     let source = {kind:parts.mode};

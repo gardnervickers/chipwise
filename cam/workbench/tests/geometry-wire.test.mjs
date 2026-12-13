@@ -8,7 +8,7 @@ import { Manifest } from '../contracts/manifest.js';
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden', activeElement:null};
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts');
-const { click, featuresBox, hover, onPickStep, pickBox, pickChip, removeLastPick, targetsOf, untarget } = await import('../src/app/picking.ts');
+const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/proposals.js');
 const geo = await import('../src/app/geometry.ts');
 const { applyDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
@@ -219,10 +219,11 @@ test('a draft waits while another tab is open and takes clicks again on return',
   assert.deepEqual(op.targets, {});
 });
 
-test('the features box shows only where the list cannot hold its picks, and keeps picks it holds', () => {
+test('the features box shows where the kind declares what a click in it takes, and keeps picks it holds', () => {
   const op = open();
   const t = S.manifest.kind('trace').schema.targets;
   t.edges = ['edge'];
+  t.geometry = {editor:'trace', label:'Curves'};
   // Chains in the list draw edges: no second, empty edge box.
   assert.equal(featuresBox(op), false);
   op.targets = {edges:['edge-4']};
@@ -231,12 +232,40 @@ test('the features box shows only where the list cannot hold its picks, and keep
   assert.equal(featuresBox(op), true);
   op.targets = {faces:['face-1']};
   assert.equal(featuresBox(op), false, 'faces are the list’s face sets');
-  delete t.chainKinds;
-  assert.equal(featuresBox(op), true, 'edges with no chains to draw them');
-  t.chainKinds = ['open'];
+  t.geometry.featureMode = 'edges';
+  assert.equal(featuresBox(op), true, 'edges declared for the box');
+  assert.equal(pickMode(op), 'edges');
   delete t.edges;
   t.featureKinds = ['plane'];
+  delete t.geometry.featureMode;
+  assert.equal(featuresBox(op), false, 'features alone do not open a box the kind does not declare');
+  t.geometry.featureMode = 'pockets';
   assert.equal(featuresBox(op), true);
+});
+
+test('Same plane faces widens a click only in the mode that offers it, even while still switched on', () => {
+  const op = open();
+  S.ladder = null;
+  const t = S.manifest.kind('trace').schema.targets;
+  Object.assign(t, {featureKinds:['plane'], geometry:{editor:'trace', label:'Curves', featureMode:'pockets'}});
+  // Both floors lie at Z 0.
+  view.faceVertices = () => [[0, 0, 0]];
+  S.samePlane = true;
+  S.cutLive = op.id;
+  try {
+    view.under = 'face-1';
+    click(pointer(5, 5));
+    assert.deepEqual(new Set(targetsOf(op).faces), new Set(['face-1', 'face-3']), 'Pockets takes the floor at the same height');
+    S.pending.clear();
+    op.targets = {};
+    // A mode with no plane option ignores the switch left on.
+    t.geometry.featureMode = 'holes';
+    click(pointer(5, 5));
+    assert.deepEqual(targetsOf(op).faces, ['face-1']);
+  } finally {
+    S.samePlane = false;
+    delete view.faceVertices;
+  }
 });
 
 test('a features-box click never takes a face set’s face again or off, and new faces make one new set', () => {

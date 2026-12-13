@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Draft, client_param, engine_catalog};
 
+mod geometry;
+
 pub fn libraries() -> &'static Value {
     static LIBRARIES: OnceLock<Value> = OnceLock::new();
     LIBRARIES.get_or_init(|| {
@@ -387,6 +389,7 @@ pub fn operation_schema(choice: &Value) -> Value {
     targets["chainPlacement"] = json!(spec::targets::chain_placement(strategy.native_kind));
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     targets["stockContours"] = json!(spec::targets::stock_contours(strategy.native_kind));
+    targets["geometry"] = geometry::field(strategy.native_kind);
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind),
         "taps":spec::targets::taps(strategy.native_kind),

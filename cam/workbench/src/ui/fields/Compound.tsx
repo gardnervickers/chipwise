@@ -24,8 +24,6 @@ export interface CompoundCtx {
 }
 
 const RECT: [string, string][] = [['minX', 'Min X'], ['maxX', 'Max X'], ['minY', 'Min Y'], ['maxY', 'Max Y']];
-const SOURCES: [string, string][] = [['whole', 'Whole part'], ['silhouette', 'Silhouette of the part'], ['rectangle', 'Rectangle'], ['edgeLoop', 'Edge loop']];
-const CUTTER: [string, string][] = [['center', 'Centre stays inside'], ['inside', 'Cutter stays inside'], ['on', 'Centre follows the line'], ['outside', 'Cutter stays outside']];
 const RETRACTION: [string, string][] = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
 const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
 const SELECTION = 'selection';
@@ -86,14 +84,14 @@ function Boundary({c}: {c: CompoundCtx}) {
   const control = compound.boundary;
   const p = partsOf(c, control);
   const saved = c.state.value?.source;
-  const sources = SOURCES.filter(([k]) => k !== 'edgeLoop' || saved?.kind === 'edgeLoop')
+  const sources = control.sources.filter(([k]) => k !== 'edgeLoop' || saved?.kind === 'edgeLoop')
     .map(([k, l]) => [k, k === 'edgeLoop' ? `${l} · ${saved.edges?.length ?? 0} edges` : l] as [string, string]);
   const stockContours = c.kind?.schema?.targets?.stockContours;
-  const cutter = stockContours ? CUTTER.filter(([key]) => key !== 'on') : CUTTER;
+  const cutter = stockContours ? control.cutters.filter(([key]) => key !== 'on') : control.cutters;
   return <div class="fields">
-    <PartSelect c={c} control={control} part="mode" label="Cut inside" list={sources} />
+    <PartSelect c={c} control={control} part="mode" label="Limit" list={sources} />
     {p.mode === 'rectangle' && RECT.map(([k, l]) => <Part key={k} c={c} control={control} part={k} label={l} />)}
-    {p.mode !== 'whole' && <>
+    {p.mode !== 'none' && <>
       <PartSelect c={c} control={control} part="cutter" label="At the boundary" list={cutter} />
       <Part c={c} control={control} part="offset" label="Offset, + outward" />
     </>}

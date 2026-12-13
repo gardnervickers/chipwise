@@ -132,7 +132,7 @@ test('same plane uses the selected direction for floor height as well as eligibi
   const level = (id, y, z) => ({...face(id, [0,1,0], 'upright'), vertices:[[0,y,z], [1,y,z+1]]});
   const op = picker([level('first', 2, 5), level('peer', 2, 9), level('deeper', 1, 5)],
     {kind:'tool_axis', axis:[0,1,0]});
-  S.manifest.kind('floor').schema.targets.featureKinds = ['pocket'];
+  Object.assign(S.manifest.kind('floor').schema.targets, {featureKinds:['pocket'], geometry:{editor:'area', label:'Floors', featureMode:'pockets'}});
   S.samePlane = true;
   click(pointer);
   assert.deepEqual(targetsOf(op), {faces:['first','peer']});

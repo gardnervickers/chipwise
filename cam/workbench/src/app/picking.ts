@@ -14,6 +14,7 @@ import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
+import { currentMode, featureModes, geometrySpec, modeWidens } from '../lib/geometryFlow.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
@@ -41,7 +42,7 @@ export function targetsOf(op: any) { return S.pending.get(op.id)?.targets ?? op.
 // Picking runs while a selection box on the Geometry tab is switched on:
 // the features box (S.cutLive), the stock contours box, another pick list
 // (S.live), or the face set or chain being drawn in the tab's list. None is
-// on as the tab opens: each starts from its own box or Add geometry.
+// on as the tab opens: each starts from its own box or Add.
 export function pickBox(op: any) {
   if (!op || S.geometryTab !== op.id) return null;
   if (activeChain(op)) return 'stock';
@@ -50,14 +51,16 @@ export function pickBox(op: any) {
   return geometryLive(op) ? 'geometry' : null;
 }
 
-// The Select type a click on the part takes for this toolpath: the one
-// chosen on it, else its first (Edges for a chamfer, as in the Cut box).
-export function pickMode(op: any) {
-  if (S.pickType?.op === op.id) return S.pickType.value;
+// The Select types of the features box, as the kind declares them.
+export function featureModesOf(op: any) {
   const t = S.manifest!.kind(op.kind)?.schema?.targets;
-  if (t?.edges?.length && t.featureKinds?.some((k: string) => /chamfer/.test(k))) return 'edges';
-  if (t?.faces?.length && t.featureKinds?.includes('any')) return 'faces';
-  return t?.featureKinds?.length ? 'pockets' : t?.faces?.length ? 'faces' : null;
+  return featureModes(geometrySpec(t), t);
+}
+
+// The Select type a click in the features box takes for this toolpath: the
+// one chosen on it, else the kind's first.
+export function pickMode(op: any) {
+  return currentMode(featureModesOf(op), S.pickType?.op === op.id ? S.pickType.value : null);
 }
 
 // With the Geometry tab open the view shows the bare part and what the
@@ -76,7 +79,7 @@ export function syncPicking() {
 }
 
 // Opening the Geometry tab lists what the toolpath has; nothing takes
-// clicks until a box is switched on or Add geometry starts an item.
+// clicks until a box is switched on or Add starts an item.
 export function onPickStep(op: any) {
   S.geometryTab = op?.id ?? null;
   // Leaving the Geometry tab ends any picking; a draft waits for the tab.
@@ -237,12 +240,11 @@ export function featurePicks(op: any) {
   return picksOf(S.manifest, S.features.get(setup), {...targetsOf(op), faces:[]}, geoOf(setup));
 }
 
-// Whether the Geometry tab shows the features box: for a kind that takes
-// recognized features, or edges with no chains in the list to draw them,
-// and wherever it still holds picks, so they stay listed and removable.
+// Whether the Geometry tab shows the features box: for a kind that declares
+// what a click in it takes, and wherever it still holds picks, so they stay
+// listed and removable.
 export function featuresBox(op: any) {
-  const t = S.manifest!.kind(op.kind)?.schema?.targets;
-  return Boolean(t?.featureKinds?.length || t?.edges?.length && !t.chainKinds?.length || featurePicks(op).length);
+  return featureModesOf(op).length > 0 || featurePicks(op).length > 0;
 }
 
 // A rejected selection can leave an indexed operation without its frame.
@@ -524,14 +526,16 @@ function togglePick(op: any, feature: any, single = false) {
   const held = new Set((before.faces ?? []).map(faceKey));
   if (S.manifest!.feature(feature.kind)?.address === 'faces' && (feature.faces ?? []).every((f: any) => held.has(faceKey(f)))) return;
   let next = withTarget(S.manifest, before, feature);
+  // Each option widens a click only in the mode that offers it.
+  const widens = modeWidens(pickMode(op));
   // Same diameter: every other hole of its size along the tool, as Fusion's
   // Select same diameter. Off, a click takes the one hole under it.
-  if (S.sameDia && !single) {
+  if (S.sameDia && widens === 'dia' && !single) {
     const offers = ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, before, feature) ?? [];
     for (const other of (offers[0]?.features ?? []).filter((f: any) => takes(op, f))) next = withTarget(S.manifest, next, other);
   }
   // Same plane faces: the pockets whose floors share this one's height come too.
-  if (S.samePlane && pickMode(op) !== 'faces') {
+  if (S.samePlane && widens === 'plane') {
     const setup = S.doc.opSetup.get(op.id);
     for (const other of samePlane(op, feature)) {
       if (!pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) next = withTarget(S.manifest, next, other);

@@ -111,7 +111,8 @@ const toolName = (id: string) => {
 };
 
 // One item that can carry: ticked to copy it to the new toolpath. One the
-// new kind cannot take is shown off, saying why.
+// new kind cannot take is shown off, naming what stays behind. Geometry
+// with no picks reads as its kind's scope.
 function Carry({on, set, label, value, off, why, note}: {on?: boolean, set: (on: boolean) => void, label: string, value: string, off?: boolean, why?: string, note?: string}) {
   const c = S.change as Change;
   return <div class={cx('carry', off && 'off')}>
@@ -137,8 +138,8 @@ function ChangeCard({change}: {change: Change}) {
     <h3>{to}</h3>
     {op.toolSource === 'override' && <Carry on={carry.tool} set={(tool) => setCarry({tool})} label="Tool"
       value={offer.tool ? toolName(offer.tool) : ''} off={!offer.tool} why={`${to} takes no tool`} />}
-    {g && <Carry on={carry.geometry} set={(geometry) => setCarry({geometry})} label="Geometry" value={g.whole ? 'Whole part' : geometryWords(g.targets)}
-      off={!g.whole && !g.targets} why={`${to} can't cut ${g.dropped.join(', ')}`} note={g.dropped.length ? `Leaves out ${g.dropped.join(', ')}` : ''} />}
+    {g && <Carry on={carry.geometry} set={(geometry) => setCarry({geometry})} label="Geometry" value={g.whole ? g.label : geometryWords(g.targets)}
+      off={!g.whole && !g.targets} why={`Not in ${to}: ${g.dropped.join(', ')}`} note={g.dropped.length ? `Leaves out ${g.dropped.join(', ')}` : ''} />}
     {op.orientation && <Carry on={carry.direction} set={(direction) => setCarry({direction})} label="Tool direction" value="From the toolpath"
       off={!offer.direction} why={`${to} cuts along setup Z`} />}
     {(s.kept.length > 0 || s.reset.length > 0) && <Carry on={carry.settings} set={(settings) => setCarry({settings})} label="Settings"

@@ -1,8 +1,9 @@
-// The Geometry tab's "In this operation" list: the face sets and edge
-// chains a toolpath cuts, each lit on the part while pointed at, opened by
-// its name or taken away on its own. Add geometry starts one new item, of a
-// kind the toolpath takes; it is picked on the part in its own colour, under
-// the list, and joins the toolpath only when added. Controlled: the state
+// One selection of the Geometry tab, under the name its workflow gives it:
+// the face sets and edge chains a toolpath cuts, each lit on the part while
+// pointed at, opened by its name or taken away on its own. Add starts one
+// new item, of a kind the workflow offers; it is picked on the part in its
+// own colour, under the list, and joins the toolpath only when added. Saved
+// items stay listed even where the workflow adds none. Controlled: the state
 // and every transition live in lib/geometryEdit.ts, and the app picks,
 // saves and draws.
 import '../styles/geometry.css';
@@ -11,7 +12,7 @@ import { useId, useRef, useState } from 'preact/hooks';
 import { addChoices, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   misplaced, offsetDraft, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   undoPick, withClosure,
-  type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
+  type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type ItemKind, type Items, type Known, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { IconButton, NumberBox, cx } from './kit.tsx';
 
@@ -21,6 +22,9 @@ export interface GeometryHover {faces?: FaceId[], chain?: Chain, closing?: boole
 
 export interface GeometryEditorProps {
   targets: any, items: Items, caps: Caps, editor: Editor, known?: Known,
+  // The kinds of item the selection adds, in order; with `addHere` false
+  // its Add sits in the selection's head instead (AddGeometry).
+  adds: ItemKind[], addHere?: boolean,
   // Toolpaths whose chains this one can use (contracts/chains.js chainSources).
   sources?: {id: string, label: string}[],
   // The closed route Auto close would take for the open draft, or null.
@@ -46,18 +50,20 @@ export function GeometryEditor(p: GeometryEditorProps) {
   const setDraft = (next: Draft | null) => p.onEditor({...editor, draft:next});
   const edit = (row: Row) => { p.onHover(null); setDraft(startDraft(items, row.kind, row.index, known)); };
   const editing = (row: Row) => draft?.kind === row.kind && draft.index === row.index;
-  const choices = addChoices(caps).map((kind) => [kind, kind === 'faces' ? 'Faces' : 'Edges'] as [Draft['kind'], string]);
+  const choices = p.addHere === false ? [] : addOptions(p.adds, caps);
+  const chains = p.adds.includes('chain') && caps.chains.length > 0;
   const openSaved = rows.some((r) => r.kind === 'chain' && !r.chain!.closed);
   const copy = Boolean(items.link && items.chains.length);
   const fromFeature = items.origin === 'own' && hasChainSource(targets);
   const reset = Boolean(items.link) || items.origin !== 'feature' && items.chains.length > 1;
   const save = (next: any) => p.onTargets({targets:next});
-  return <section class="geo" aria-labelledby={head}>
-    <div class="geo-head">
-      <span class="label" id={head}>In this operation</span>
-      {rows.length > 0 && <IconButton icon="eye" small label={editor.hideSaved ? 'Show existing' : 'Hide existing'} pressed={editor.hideSaved}
-        onClick={() => p.onEditor({...editor, hideSaved:!editor.hideSaved})} />}
-    </div>
+  if (!rows.length && !draft && !choices.length && !items.link && !p.children) return null;
+  return <section class="geo">
+    {rows.length > 0 && <div class="geo-head">
+      <span class="grow" />
+      <IconButton icon="eye" small label={editor.hideSaved ? 'Show existing' : 'Hide existing'} pressed={editor.hideSaved}
+        onClick={() => p.onEditor({...editor, hideSaved:!editor.hideSaved})} />
+    </div>}
     {(rows.length > 0 || p.children) && <ul class="geo-items">
       {rows.map((row) => editing(row)
         ? <DraftRow key={`${row.kind}${row.index}`} {...p} draft={draft!} row={row} />
@@ -68,7 +74,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
     </ul>}
     {draft && !rows.some(editing) && <DraftRow {...p} draft={draft} row={null} />}
     {!draft && choices.length > 0 && <AddGeometry choices={choices} disabled={busy} onPick={(kind) => setDraft(startDraft(items, kind))} />}
-    {caps.chains.length > 0 && (sources.length > 0 || items.link) && <div class="fld">
+    {(chains && sources.length > 0 || items.link) && <div class="fld">
       <label for={`${head}-from`}>Chains from</label>
       <select id={`${head}-from`} class="input" value={items.link ?? ''} disabled={busy}
         onChange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (v || items.link) save(linkChains(targets, v)); }}>
@@ -79,7 +85,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
     </div>}
     {(copy || fromFeature || reset) && <div class="acts">
       {copy && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(copyChains(targets, items))}>Make local copy</button>}
-      {fromFeature && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>Use feature geometry</button>}
+      {fromFeature && chains && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>Use feature geometry</button>}
       {reset && <button type="button" class="btn small quiet" disabled={busy} onClick={() => p.onTargets({targets:null})}>Reset to automatic</button>}
     </div>}
     {openSaved && caps.closures.length > 0 && <div class="fld">
@@ -188,16 +194,29 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   </Tag>;
 }
 
-// One button that opens the kinds of geometry this toolpath takes.
-function AddGeometry({choices, disabled, onPick}: {choices: [Draft['kind'], string][], disabled: boolean, onPick: (kind: Draft['kind']) => void}) {
+// The kinds of item a selection adds that the toolpath takes, named.
+export function addOptions(adds: ItemKind[], caps: Caps) {
+  return adds.filter((kind) => addChoices(caps).includes(kind)).map((kind) => [kind, kind === 'faces' ? 'Faces' : 'Edges'] as [ItemKind, string]);
+}
+
+// Add: the one kind of item the selection takes, or a menu of them; the
+// menu never chooses for you. `pressed` where it is a choice in a row.
+interface AddProps {choices: [ItemKind, string][], disabled: boolean, pressed?: boolean, onPick: (kind: ItemKind) => void}
+export function AddGeometry(p: AddProps) {
+  if (p.choices.length === 1) return <div class="geo-add"><button type="button" class="btn small" aria-pressed={p.pressed} disabled={p.disabled}
+    onClick={() => p.onPick(p.choices[0][0])}>Add</button></div>;
+  return <AddMenu {...p} />;
+}
+
+function AddMenu({choices, disabled, pressed, onPick}: AddProps) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
   const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
   const close = (refocus: boolean) => { setOpen(false); if (refocus) (menu.current?.previousElementSibling as HTMLElement | null)?.focus(); };
   return <div class="geo-add" onFocusOut={(e: FocusEvent) => { if (open && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setOpen(false); }}>
-    <button type="button" class="btn small" aria-haspopup="menu" aria-expanded={open} aria-controls={id} disabled={disabled}
-      onClick={() => { setOpen(!open); if (!open) requestAnimationFrame(() => items()[0]?.focus()); }}>Add geometry</button>
+    <button type="button" class="btn small" aria-haspopup="menu" aria-expanded={open} aria-controls={id} aria-pressed={pressed} disabled={disabled}
+      onClick={() => { setOpen(!open); if (!open) requestAnimationFrame(() => items()[0]?.focus()); }}>Add</button>
     {open && <div ref={menu} id={id} class="geo-menu" role="menu" onKeyDown={(e) => {
       const list = items(), at = list.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }

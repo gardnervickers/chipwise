@@ -10,13 +10,15 @@ import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js
 import { RUNG_WORDS } from '../../contracts/ladder.js';
 import { planEdgePick, type EdgePick } from '../lib/chainRoute.ts';
 import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, startDraft, undoPick,
-  type Caps, type Chain, type Draft, type Editor, type FaceId, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
+  type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
-import { withPending } from './edits.ts';
+import { opAction, withPending } from './edits.ts';
+import { chooseWhole } from './construct.ts';
 import { canvasPoint, facesOf, hideLens, ladderOf, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
+import { editorOf, geometrySpec, takesPicks } from '../lib/geometryFlow.ts';
 import { update } from './view.ts';
 import type { Job } from '../types.ts';
 
@@ -29,6 +31,32 @@ export const geometrySaving = (op: any) => S.geoSave?.op === op.id;
 // An indexed toolpath (its own tool direction) takes no side or offset.
 export function geometryCaps(op: any): Caps {
   return capsOf(S.manifest!.kind(op.kind)?.schema?.targets, withPending(op).orientation != null);
+}
+
+// What the Geometry tab selects for this toolpath, as its kind declares it.
+// `editor` is null for a spec this workbench has no editor for.
+export function geometryWorkflow(op: any) {
+  const t = S.manifest!.kind(op.kind)?.schema?.targets;
+  const spec = geometrySpec(t);
+  return {t, spec, editor:editorOf(spec), takes:takesPicks(t)};
+}
+
+// Picking chosen for the main selection: a draft's scope is unchosen, then
+// the features box, or a new item of `kind`, takes clicks.
+export function choosePicking(op: any, kind?: ItemKind) {
+  chooseWhole(op, false);
+  if (!kind) { opAction(op, 'live-field', {key:''}); return; }
+  const current = geometryEditor(op);
+  if (!current.draft && !geometrySaving(op)) setGeometryEditor(op, {...current, draft:startDraft(geometryItems(op), kind)});
+}
+
+// The kind's no-pick scope chosen: whatever was being picked stops, so an
+// item half picked is never read as the scope.
+export function chooseScope(op: any) {
+  cancelGeometry(op);
+  if (S.cutLive === op.id) S.cutLive = null;
+  chooseWhole(op, true);
+  update();
 }
 
 // The items as the host holds them, with edits still on their way.

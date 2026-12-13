@@ -1,0 +1,92 @@
+// Each toolpath's Geometry tab is the workflow its kind declares
+// (schema.targets.geometry), on the cube: a contour lists its chains under
+// its own heading with Add, and a hole kind is picked in its features box
+// only, with no Add, its Same diameter option shown only while it picks.
+// Labels come from the served manifest; none is assumed here.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { expectOk } from './preview.mjs';
+
+const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
+const url = process.env.CHIPWISE_WB_URL;
+
+test('a guide and a hole kind each show their own selection', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
+  try {
+    const page = await browser.newPage({viewport:{width:1512, height:982}});
+    page.setDefaultTimeout(5000);
+    page.on('pageerror', (error) => console.error(error));
+    const jobs = new URL('/api/jobs', url).href;
+    const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
+    const {jobId} = await (await expectOk(await page.request.post(jobs, {multipart:{
+      file:{name:'cube-mm.step', mimeType:'application/step', buffer},
+    }}))).json();
+    const job = `${jobs}/${jobId}`;
+    for (let i = 0; i < 90; i++) {
+      const current = await (await page.request.get(job)).json();
+      if (current.file?.modelBounds || current.file?.bounds) break;
+      assert.ok(!current.readError, current.readError);
+      await page.waitForTimeout(100);
+    }
+    await expectOk(await page.request.post(`${job}/commands`, {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
+      {action:'setup', body:{side:'top'}},
+      {action:'add', body:{kind:'contour', setup:'top', name:'Guide'}},
+      {action:'add', body:{kind:'drill', setup:'top', name:'Holes op'}},
+    ]}}));
+    await page.goto(`${url}#job=${jobId}`);
+    const spec = (kind) => page.evaluate((k) => window.__workbench.S.manifest.kind(k).schema.targets.geometry, kind);
+    const open = async (name) => {
+      await page.getByRole('button', {name}).click();
+      await page.getByRole('tab', {name:/Geometry/}).click();
+    };
+    const pane = page.locator('.pbody');
+
+    const pressed = async (row) => row.locator('button[aria-pressed="true"]').allTextContents();
+
+    const guide = await spec('contour');
+    assert.ok(guide?.label, 'the contour kind declares its selection');
+    await open(/Guide/);
+    const guideRow = pane.getByRole('group', {name:guide.label, exact:true});
+    await guideRow.waitFor();
+    assert.equal(await pane.getByRole('alert').count(), 0);
+    assert.equal(await pane.getByRole('button', {name:'Add', exact:true}).count(), 1, 'one Add, in the head');
+    // Several kinds of item: Add asks which, and picks nothing by itself.
+    await guideRow.getByRole('button', {name:'Add', exact:true}).click();
+    await pane.getByRole('menuitem', {name:'Edges'}).waitFor();
+    assert.equal(await pane.locator('.geo .draft').count(), 0);
+    await page.keyboard.press('Escape');
+
+    const holes = await spec('drill');
+    assert.ok(holes?.label && holes.featureMode === 'holes', 'the drill kind picks holes in its features box');
+    await open(/Holes op/);
+    const row = pane.getByRole('group', {name:holes.label, exact:true});
+    await row.waitFor();
+    assert.equal(await pane.getByRole('alert').count(), 0);
+    assert.equal(await pane.getByRole('button', {name:'Add', exact:true}).count(), 0, 'no chain or face set builder');
+    assert.equal(await pane.locator('.geo').count(), 0, 'no empty item list');
+    assert.equal(await pane.getByText('Same diameter').count(), 0, 'its option waits until it picks');
+    // A saved toolpath with no picks reads as running on its scope, if the kind has one.
+    const scope = await page.evaluate(() => {
+      const {S} = window.__workbench;
+      const t = S.manifest.kind('drill').schema.targets;
+      return t.minCount > 0 ? null : t.geometry.scope?.label ?? null;
+    });
+    assert.deepEqual(await pressed(row), scope ? [scope] : []);
+    await row.getByRole('button', {name:'Select', exact:true}).click();
+    await pane.locator('.pick.live').waitFor();
+    assert.deepEqual(await pressed(row), ['Select'], 'picking reads as chosen, never the scope with it');
+    await pane.getByText('Same diameter').waitFor();
+    if (scope) {
+      await row.getByRole('button', {name:scope, exact:true}).click();
+      await pane.locator('.pick.live').waitFor({state:'detached'});
+      assert.deepEqual(await pressed(row), [scope]);
+    }
+  } finally {
+    await browser.close();
+  }
+});
