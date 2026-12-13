@@ -2,7 +2,7 @@
 
 import pytest
 
-from scripts.check import CAM_FAST_STEP, acceptance_command, fast_plan, rust_input
+from scripts.check import CAM_FAST_STEP, RUST_INVENTORY_TESTS, acceptance_command, fast_plan, rust_input
 
 
 @pytest.fixture
@@ -112,6 +112,32 @@ def test_unrelated_feeds_change_selects_rust_and_python_with_native_prerequisite
     plan = plan_for("crates/chipwise-feeds/src/lib.rs", metadata)
     assert {"Python tests", "Build native feeds executable", "Rust tests"} <= plan.keys()
     assert CAM_FAST_STEP not in plan
+
+
+@pytest.mark.parametrize("path", [
+    "crates/chipwise-cam/tests/spec_capabilities.rs",
+    "crates/chipwise-cam-server/src/next/tests/wrapped.rs",
+    "scripts/release-oracles.txt",
+    "scripts/slow-tests.txt",
+])
+def test_rust_sources_and_test_lists_select_the_inventory_tests(path, metadata):
+    # A renamed or re-marked Rust test can leave a list naming a test that is gone.
+    plan = plan_for(path, metadata)
+    assert plan["Rust test inventories"] == RUST_INVENTORY_TESTS
+    assert "Python tests" not in plan
+
+
+@pytest.mark.parametrize("path", [
+    "crates/chipwise-report/tests/fixtures/manifold/job.json",
+    "crates/chipwise-camcheck/README.md",
+])
+def test_rust_inputs_that_hold_no_tests_leave_the_inventories_alone(path, metadata):
+    assert "Rust test inventories" not in plan_for(path, metadata)
+
+
+def test_the_full_python_tests_include_the_inventories(metadata):
+    plan = plan_for("scripts/rust_tests.py", metadata)
+    assert "Python tests" in plan and "Rust test inventories" not in plan
 
 
 def test_packaging_and_dependency_inputs_select_their_own_checks(metadata):

@@ -72,41 +72,30 @@ MARKERS = ("UPDATE_GOLDEN", ".allow.json", "check_golden(")
 # a kind-list test that goes on to wait for a job's plan is left to the gate.
 KIND_MARKERS = re.compile(r"\bspecs\(\)|\.kinds\(\)|/api/next/kinds|toolpathKinds")
 PLANS_A_JOB = re.compile(r"\.plan\(")
-TEST_ATTR = re.compile(r"#\[(?:tokio::)?test(?:\([^)]*\))?\]")
-TEST_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 BRACE = re.compile(r"[{}]")
 
 
 def test_names(source):
-    """Names of the test functions in one Rust source."""
-    names = []
-    for match in TEST_ATTR.finditer(source):
-        rest = source[match.end():]
-        # Skip further attributes (#[ignore], #[cfg(...)]) up to the fn.
-        function = TEST_FN.search(rest)
-        if function and "#[ignore" not in rest[:function.start()]:
-            names.append(function.group(1))
-    return names
+    """Names of the test functions in one Rust source that are not #[ignore]d."""
+    return [name for name, ignored, _ in rust_tests.test_declarations(source) if ignored is None]
 
 
 def test_bodies(source):
     """(name, body) of the test functions in one Rust source."""
     tests = []
-    attributes = list(TEST_ATTR.finditer(source))
-    for match, following in zip(attributes, [*attributes[1:], None]):
-        # A body never runs past the next test, whatever its braces do.
-        rest = source[match.end():following.start() if following else len(source)]
-        function = TEST_FN.search(rest)
-        if not function or "#[ignore" in rest[:function.start()]:
+    declarations = list(rust_tests.test_declarations(source))
+    for (name, ignored, (_, end)), following in zip(declarations, [*declarations[1:], None]):
+        if ignored is not None:
             continue
-        body = rest[function.end():]
+        # A body never runs past the next test, whatever its braces do.
+        body = source[end:following[2][0] if following else len(source)]
         depth = 0
         for brace in BRACE.finditer(body):
             depth += 1 if brace.group() == "{" else -1
             if depth == 0:
                 body = body[:brace.end()]
                 break
-        tests.append((function.group(1), body))
+        tests.append((name, body))
     return tests
 
 
