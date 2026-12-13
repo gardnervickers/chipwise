@@ -261,9 +261,9 @@ impl Schedule {
             .and_then(|branch| branch.axial_limit.as_ref());
         if let Some(leg) = legs.iter().position(|leg| {
             let axial_clear = axial_limit.is_none_or(|limit| {
-                // Only the ordinary lower continuation may use its
-                // existing authority outside the taper. The selected
-                // schedule must match every canonical sweep there.
+                // Ordinary lower levels use their usual checks for sweeps
+                // wholly outside the taper. Compare additionally matches
+                // exterior sweeps against its level-first reference.
                 let outside = axial_scope.is_some_and(|scope| {
                     leg.turn.is_none()
                         && !sweep_bounds(

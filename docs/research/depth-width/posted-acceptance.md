@@ -130,7 +130,11 @@ strict trial comprised five pieces totaling 0.009044 mm² on the two
 
 ## Reproduction
 
-Use independent disposable original and candidate checkouts. Generate STEP
+Use independent disposable checkouts at `9da9ea59d` and `955fd066a`.
+Copy the driver and generators from the latter to both checkouts. The
+boolean override below applies to that historical comparison. For the
+current three-way choice, use the [traversal benchmark](traversal-acceptance.md).
+Generate STEP
 inputs once, then use those same bytes in both arms. Other STEP inputs
 are already tracked.
 

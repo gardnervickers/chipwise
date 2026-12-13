@@ -29,6 +29,37 @@ For example, keep the same pocket, cutter and stock allowance. A fixed setup per
 | How will this machine express motion? | [Kinematics](../crates/chipwise-kinematics) and [posts](../crates/chipwise-post) | Select actual joint solutions and preserve winding, events and source intervals through coordinate conversion and output rounding. The controller owns real-time interpolation. |
 | What can the host release? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Bind evidence to the current inputs and posted motion. Preserve the affected operation, contact and location through replay. Presentation supplies wording. |
 
+## Adaptive pocket traversal
+
+Choose **Adaptive Wavefront → Passes → Pocket traversal** per operation.
+The [setting](../crates/chipwise-cam/src/engine/spec/adaptive.rs) is
+`traversal` in a native job. It governs cutting order inside a qualifying
+drafted pocket. Assign separate operations to features that need different
+choices, as in the [mixed mold example](research/depth-width/mixed-features.md).
+
+| Choice | Value | Planning behavior |
+| --- | --- | --- |
+| Level first | `levelFirst` | Default. Clear the scheduled levels in descending order. |
+| Depth first | `depthFirst` | Try a bulk cut and climb the remaining walls. Commit the first independently qualified order. |
+| Compare | `compare` | Also plan the ordinary order from the same stock and require a modeled time win and a favorable sampled stock comparison. |
+
+The [planner](../cam/spikes/s5-front/src/native.rs) can reorder a continuous,
+nested pocket over part of its height. For direct depth-first cuts, it checks
+the reachable targets of the reordered levels against the actual stock up to
+the blank top. The [coverage test](../cam/spikes/s5-front/src/native/taper.rs)
+allows the job tolerance at the scheduled floors and edges. It evaluates
+the roughing staircase, which can leave steps along a sloping surface.
+The original lower levels then use the resulting stock. A failed attempt
+rolls back its motion and stock. Ordinary leveling handles ineligible work
+and regions with no certified alternative. A requested traversal therefore
+does not guarantee a particular depth of cut or a cycle-time improvement.
+
+[Posted comparisons](research/depth-width/traversal-acceptance.md) separate
+planning latency from machining time and final replay. All choices share
+the operation's tool, load settings and downstream verification.
+The [edit and undo check](research/depth-width/roughing_traversal_reuse.rs)
+compares warm plans with fresh ones after the incoming stock changes.
+
 ## Three useful ways to challenge a change
 
 - **Replace one stage.** [Strategy substitution](../crates/chipwise/tests/strategies.rs) changes traversal. [A cone chart](../crates/chipwise/tests/strategy_frame.rs) changes the surface and axis policy. Both use the ordinary release path. The [finishing experiments](../crates/chipwise/examples/saddle/README.md) compare candidates under a common quality target.
