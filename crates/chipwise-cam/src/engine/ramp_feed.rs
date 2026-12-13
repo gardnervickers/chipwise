@@ -56,6 +56,30 @@ pub fn entry_ramp_feed<'a>(
     .map_or(fallback, |ramp| ramp.path_feed_mm_min)
 }
 
+/// The rates of a toolpath that cuts, leads, links and retracts at one
+/// feed, enters at its own plunge and ramp rates, and runs at one speed.
+#[derive(Clone, Copy)]
+pub(super) struct Rates {
+    pub(super) feed: f64,
+    pub(super) plunge: f64,
+    pub(super) ramp: f64,
+    pub(super) rpm: f64,
+}
+
+impl Rates {
+    fn feeds(self) -> MoveFeeds {
+        MoveFeeds {
+            cut: self.feed,
+            lead: self.feed,
+            plunge: self.plunge,
+            ramp: self.ramp,
+            link: self.feed,
+            retract: self.feed,
+            rapid: None,
+        }
+    }
+}
+
 /// Facing and flat finishing use one cutting rate for ordinary transfers.
 /// Keep the authored rates separate from the ramp derived from the cutter.
 /// Explicit per-pass rates require ordinary setting tracking.
@@ -65,14 +89,11 @@ pub(super) fn planar(
     per_pass: bool,
     checked_rates: impl FnOnce() -> Result<(f64, f64, f64), super::NextPlanError>,
 ) -> Result<(MoveFeeds, f64, Option<TimingLog>), super::NextPlanError> {
-    let rates = move |op: PlanOperation<'_>, cut, plunge, rpm| MoveFeeds {
-        cut,
-        lead: cut,
+    let rates = move |op: PlanOperation<'_>, feed, plunge, rpm| Rates {
+        feed,
         plunge,
-        ramp: entry_ramp_feed(op.calculated(), Some(rpm), plunge, cut, machine, 3.0),
-        link: cut,
-        retract: cut,
-        rapid: None,
+        ramp: entry_ramp_feed(op.calculated(), Some(rpm), plunge, feed, machine, 3.0),
+        rpm,
     };
     let resolve = move |op: PlanOperation<'_>| {
         let positive = |param: &Param<f64>| {
@@ -84,38 +105,66 @@ pub(super) fn planar(
             param.decode(value).filter(|v| *v > 0.0)
         };
         let rpm = positive(&SPINDLE_RPM)?;
-        Some((rates(op, positive(&FEED)?, positive(&PLUNGE)?, rpm), rpm))
+        Some(rates(op, positive(&FEED)?, positive(&PLUNGE)?, rpm))
     };
-    if !per_pass
-        && op.stamping()
-        && let Some((feeds, rpm)) = resolve(op.read_for_questions())
-    {
-        use MoveKind::{Cut, Lead, Link, Plunge, Ramp, Retract};
-        op.stamp(
-            &[Cut, Lead, Link, Retract],
-            Arc::new(move |op| Some(resolve(op)?.0.cut)),
-        );
-        // The linker raises proved air links to machine feed. A link
-        // that could not be proved keeps the ordinary cutting rate.
-        if feeds.link < machine {
-            op.stamp(
-                &[Link],
-                Arc::new(move |op| Some(machine.max(resolve(op)?.0.link))),
-            );
-        }
-        op.stamp(&[Plunge], Arc::new(move |op| Some(resolve(op)?.0.plunge)));
-        op.stamp(&[Ramp], Arc::new(move |op| Some(resolve(op)?.0.ramp)));
-        op.stamp_spindle_speed(Arc::new(move |op| Some(resolve(op)?.1)));
-        let log = TimingLog::new(feeds);
-        let checks = log.clone();
-        op.ask(Arc::new(move |op| {
-            resolve(op).is_some_and(|(feeds, _)| checks.holds(feeds))
-        }));
-        return Ok((feeds, rpm, Some(log)));
+    let checked = || -> Result<Rates, super::NextPlanError> {
+        let (feed, plunge, rpm) = checked_rates()?;
+        Ok(rates(op, feed, plunge, rpm))
+    };
+    if per_pass {
+        let rates = checked()?;
+        return Ok((rates.feeds(), rates.rpm, None));
     }
-    // Keep the strategy-specific validation and diagnostics.
-    let (feed, plunge, rpm) = checked_rates()?;
-    Ok((rates(op, feed, plunge, rpm), rpm, None))
+    stamped(op, machine, resolve, checked)
+}
+
+/// [Rates] a planner only writes out and chooses links with. When the plan
+/// may stamp, each rate is stamped by the kinds of move it sets, and the
+/// plan stands while every link choice made with the rates comes out the
+/// same with the rates `resolve` gives. Otherwise, or where `resolve` finds
+/// no rates, `checked` reads them as ordinary settings, with the planner's
+/// own validation and diagnostics. `resolve` must agree with `checked`
+/// wherever it gives rates.
+pub(super) fn stamped(
+    op: PlanOperation<'_>,
+    machine: f64,
+    resolve: impl Fn(PlanOperation<'_>) -> Option<Rates> + Copy + Send + Sync + 'static,
+    checked: impl FnOnce() -> Result<Rates, super::NextPlanError>,
+) -> Result<(MoveFeeds, f64, Option<TimingLog>), super::NextPlanError> {
+    let Some(rates) = op
+        .stamping()
+        .then(|| resolve(op.read_for_questions()))
+        .flatten()
+    else {
+        let rates = checked()?;
+        return Ok((rates.feeds(), rates.rpm, None));
+    };
+    use MoveKind::{Cut, Lead, Link, Plunge, Ramp, Retract};
+    op.stamp(
+        &[Cut, Lead, Link, Retract],
+        Arc::new(move |op| Some(resolve(op)?.feed)),
+    );
+    // The linker raises proved air links to machine feed. A link that
+    // could not be proved keeps the ordinary cutting rate.
+    if rates.feed < machine {
+        op.stamp(
+            &[Link],
+            Arc::new(move |op| Some(machine.max(resolve(op)?.feed))),
+        );
+    }
+    op.stamp(&[Plunge], Arc::new(move |op| Some(resolve(op)?.plunge)));
+    // Below a feed height set on the toolpath, the chain feeds a rapid's
+    // descent as a link at the plunge rate.
+    op.stamp(&[Link], Arc::new(move |op| Some(resolve(op)?.plunge)));
+    op.stamp(&[Ramp], Arc::new(move |op| Some(resolve(op)?.ramp)));
+    op.stamp_spindle_speed(Arc::new(move |op| Some(resolve(op)?.rpm)));
+    let feeds = rates.feeds();
+    let log = TimingLog::new(feeds);
+    let checks = log.clone();
+    op.ask(Arc::new(move |op| {
+        resolve(op).is_some_and(|rates| checks.holds(rates.feeds()))
+    }));
+    Ok((feeds, rates.rpm, Some(log)))
 }
 
 #[cfg(test)]

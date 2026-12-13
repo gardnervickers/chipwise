@@ -96,7 +96,7 @@ impl NextPlanner for Planner {
             .overrides()
             .get(CUT_DIRECTION.key())
             .filter(|value| !value.is_null())
-            .or_else(|| CUT_DIRECTION.get_resolved(&cut["params"]));
+            .or_else(|| CUT_DIRECTION.get_resolved(operation.calculated_params()));
         let direction = match CUT_DIRECTION.decode(cut_direction) {
             None if cut_direction.is_none_or(Value::is_null) => SwarfDirection::Climb,
             Some("climb") => SwarfDirection::Climb,

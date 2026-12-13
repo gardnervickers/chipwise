@@ -136,7 +136,7 @@ impl NextPlanner for RestPlanner {
             })
             .map_err(|error| invalid(error.to_string()))?;
         let depth = FLOOR_Z
-            .decode(FLOOR_Z.get_resolved(&cut["params"]))
+            .decode(FLOOR_Z.get_resolved(op.calculated_params()))
             .or(number(&FLOOR_Z)?)
             .unwrap_or(bounds.min.z);
         let feed = size(&FEED, f64::NAN).map_err(|error| {

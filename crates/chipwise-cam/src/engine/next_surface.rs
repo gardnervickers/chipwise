@@ -3,7 +3,7 @@
 use chipwise_camcore::{
     link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
+    pipeline::{CollisionResponse, OpInput, PlanError, Projection},
     select::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     },
@@ -116,47 +116,19 @@ impl NextPlanner for FinishingPlanner {
                 ));
             }
         };
-        let wanted = |param: &Param<f64>| {
-            operation
-                .overrides()
-                .get(param.key())
-                .map(|value| {
-                    param
-                        .decode(Some(value))
-                        .ok_or_else(|| error(format!("{} must be a number", param.key())))
-                })
-                .transpose()
-        };
-        let positive = |param: &Param<f64>| {
-            wanted(param)?
-                .or_else(|| param.decode(param.get(cut)))
-                .filter(|&value| value > 0.0)
-                .ok_or_else(|| error(format!("{} must be positive", param.key())))
-        };
-        let feed = positive(&FEED)?;
-        let plunge = positive(&PLUNGE)?;
-        let rpm = positive(&SPINDLE_RPM)?;
-        let ramp_angle = ramp_angle_deg(
-            operation
-                .overrides()
-                .get(RAMP_ANGLE.key())
-                .or_else(|| RAMP_ANGLE.get(cut)),
-        )
-        .map_err(error)?
-        .unwrap_or(FINISH_ENTRY_RAMP_DEG);
-        // A ramp feed set on the toolpath wins; otherwise entries at the
-        // ramp angle take the slot-based ramp feed.
-        let ramp = match wanted(&RAMP)?.filter(|&value| value > 0.0) {
-            Some(ramp) => ramp,
-            None => super::ramp_feed::entry_ramp_feed(
-                cut,
-                Some(rpm),
-                plunge,
-                feed,
-                input.machine.max_feed_mm_min,
-                ramp_angle,
-            ),
-        };
+        let wanted = |param: &Param<f64>| authored_number(operation, param).map_err(error);
+        let positive = |param: &Param<f64>| positive_number(operation, param).map_err(error);
+        let machine = input.machine.max_feed_mm_min;
+        // The rates are only written out and compared in link choices, so a
+        // feed edit reuses the plan while those choices hold.
+        let (feeds, rpm, timing_log) = super::ramp_feed::stamped(
+            operation,
+            machine,
+            move |op| finish_rates(op, machine).ok(),
+            || finish_rates(operation, machine).map_err(error),
+        )?;
+        let feed = feeds.cut;
+        let ramp_angle = entry_ramp_angle(operation).map_err(error)?;
         let allowance = wanted(&STOCK_TO_LEAVE)?
             .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
             .unwrap_or(0.0);
@@ -183,7 +155,7 @@ impl NextPlanner for FinishingPlanner {
             .map_err(|err| error(err.to_string()))?;
         let axis = resolved.policy();
         let depth = FLOOR_Z
-            .decode(FLOOR_Z.get_resolved(&cut["params"]))
+            .decode(FLOOR_Z.get_resolved(operation.calculated_params()))
             .or(wanted(&FLOOR_Z)?)
             .or_else(|| geometry["floor_z"].as_f64())
             .or_else(|| geometry["bottom_z"].as_f64())
@@ -196,15 +168,6 @@ impl NextPlanner for FinishingPlanner {
                     .map_or((depth, f64::MAX), |(min, max)| (min.max(depth), max)),
             );
         }
-        let feeds = MoveFeeds {
-            cut: feed,
-            lead: feed,
-            plunge,
-            ramp,
-            link: feed,
-            retract: feed,
-            rapid: None,
-        };
         // A surface finish keeps the passes it can enter and
         // reports the pieces it cannot, rather than refusing the whole
         // surface over one corner the roughing did not reach. The suggested
@@ -224,6 +187,9 @@ impl NextPlanner for FinishingPlanner {
             // A piece it cannot connect is left out and reported, not the
             // whole finish refused.
             options.schedule.skip_unlinkable = partial_coverage;
+            // Every band, probe and tuning plan records its link choices
+            // in the one log the stamped rates are checked against.
+            options.runtime.timing_log = timing_log.clone();
             set_entry_ramp_angle(&mut options.entry.styles, ramp_angle.to_radians());
             let job = OpInput {
                 op: OpId(operation.id().to_owned()),
@@ -290,7 +256,8 @@ impl NextPlanner for FinishingPlanner {
                 == Some("zigzag")
             {
                 CuttingDirection::Zigzag
-            } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(&cut["params"]))
+            } else if CUT_DIRECTION
+                .decode(CUT_DIRECTION.get_resolved(operation.calculated_params()))
                 == Some("conventional")
             {
                 CuttingDirection::Conventional
@@ -645,6 +612,67 @@ impl NextPlanner for FinishingPlanner {
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
+}
+
+/// A number set on the toolpath, which must be one.
+fn authored_number(
+    op: super::PlanOperation<'_>,
+    param: &Param<f64>,
+) -> Result<Option<f64>, String> {
+    op.overrides()
+        .get(param.key())
+        .map(|value| {
+            param
+                .decode(Some(value))
+                .ok_or_else(|| format!("{} must be a number", param.key()))
+        })
+        .transpose()
+}
+
+/// The toolpath's number, else the cutting data's, which must be positive.
+fn positive_number(op: super::PlanOperation<'_>, param: &Param<f64>) -> Result<f64, String> {
+    authored_number(op, param)?
+        .or_else(|| param.decode(param.get(op.calculated())))
+        .filter(|&value| value > 0.0)
+        .ok_or_else(|| format!("{} must be positive", param.key()))
+}
+
+fn entry_ramp_angle(op: super::PlanOperation<'_>) -> Result<f64, String> {
+    let angle = ramp_angle_deg(
+        op.overrides()
+            .get(RAMP_ANGLE.key())
+            .or_else(|| RAMP_ANGLE.get(op.calculated())),
+    )?;
+    Ok(angle.unwrap_or(FINISH_ENTRY_RAMP_DEG))
+}
+
+/// A surface finish's rates. A positive ramp feed set on the toolpath wins;
+/// otherwise entries at the ramp angle take the slot-based ramp feed.
+fn finish_rates(
+    op: super::PlanOperation<'_>,
+    machine: f64,
+) -> Result<super::ramp_feed::Rates, String> {
+    let feed = positive_number(op, &FEED)?;
+    let plunge = positive_number(op, &PLUNGE)?;
+    let rpm = positive_number(op, &SPINDLE_RPM)?;
+    let angle = entry_ramp_angle(op)?;
+    let ramp = match authored_number(op, &RAMP)?.filter(|&value| value > 0.0) {
+        Some(ramp) => ramp,
+        None => super::ramp_feed::entry_ramp_feed(
+            op.calculated(),
+            Some(rpm),
+            plunge,
+            feed,
+            machine,
+            angle,
+        ),
+    };
+    Ok(super::ramp_feed::Rates {
+        feed,
+        plunge,
+        ramp,
+        rpm,
+    })
 }
 
 /// The planning error behind a finishing failure, when planning raised it.
@@ -1121,10 +1149,13 @@ pub(super) fn bounds_in_chart(
 mod params_tests;
 
 #[cfg(test)]
+mod reuse_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
-    use crate::{Job, OperationPlanningSource, Planner, analyse_step, engine::NextRegistry};
+    use crate::analyse_step;
 
     thread_local! {
         pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
@@ -1770,82 +1801,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// On the dome coupon, so the one surface finish plans in seconds. That
-    /// the mold's own finish generates is checked by its integration test.
-    #[test]
-    fn a_faced_dome_generates_its_surface_finish_and_reuses_it() {
-        let part =
-            analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
-        let mut job = Planner::default()
-            .plan_preview_with_registry(
-                &part,
-                crate::Planner::default()
-                    .with_suggested_setups(&part, Job::default())
-                    .unwrap(),
-                &NextRegistry::default(),
-            )
-            .unwrap()
-            .job;
-        use super::super::spec::OpKind;
-        // The suggested finish is parallel. Use that same setup and target
-        // for the authored steep/shallow operation whose reuse we check.
-        let suggested = job
-            .operations
-            .iter()
-            .find(|operation| operation.kind == OpKind::ParallelFinish)
-            .expect("the job should include a surface finish");
-        let setup = suggested.setup.clone();
-        let targets = suggested.targets.clone().unwrap_or_default();
-        for operation in &mut job.operations {
-            operation.enabled &= operation.kind == OpKind::Facing;
-        }
-        let surface = job
-            .add_operation(
-                "steepShallow",
-                &setup,
-                targets,
-                None,
-                serde_json::Map::new(),
-            )
-            .unwrap();
-        let mut planner = Planner::default();
-        let cold = planner.plan_preview(&part, job.clone()).unwrap();
-
-        // The surface finish is one steep-and-shallow pass, and it keeps the
-        // rows and levels it can enter.
-        let published: Vec<_> = cold
-            .programs
-            .iter()
-            .flat_map(|setup| &setup.toolpaths)
-            .map(|path| path.op.0.as_str())
-            .filter(|id| *id == surface)
-            .collect();
-        assert_eq!(published.len(), 1, "{published:?}");
-
-        let warm = planner.plan_preview(&part, job).unwrap();
-        let activity: Vec<_> = warm
-            .operation_outcomes
-            .iter()
-            .filter_map(|outcome| outcome.planning)
-            .collect();
-        // This fixture's facing and finishing paths fit in the bounded cache.
-        let planned = cold
-            .operation_outcomes
-            .iter()
-            .filter(|outcome| outcome.planning.is_some())
-            .count();
-        assert!(planned >= 2, "{planned}");
-        assert_eq!(activity.len(), planned);
-        assert!(
-            activity
-                .iter()
-                .all(|item| item.source == OperationPlanningSource::Reused)
-        );
-        assert_eq!(
-            serde_json::to_vec(&cold).unwrap(),
-            serde_json::to_vec(&warm).unwrap()
-        );
     }
 }
