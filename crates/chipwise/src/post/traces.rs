@@ -50,13 +50,22 @@ impl Export {
 // One lock covers both limits. A single oversized program can borrow the
 // remaining space, but only the complete posts participate in replay LRU.
 struct Checked {
+    max_bytes: usize,
     full: TraceStore<Key, (), Arc<tcp::Posted>>,
     export: Option<(Key, Arc<Export>)>,
 }
 
 impl Checked {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            full: TraceStore::new(4, max_bytes),
+            export: None,
+        }
+    }
+
     fn remember(&mut self, key: Key, posted: &Arc<tcp::Posted>, bytes: usize) {
-        if bytes <= CHECKED_BYTES {
+        if bytes <= self.max_bytes {
             self.full.insert(key, (), Arc::clone(posted), bytes);
             if self.export.as_ref().is_some_and(|(stored, export)| {
                 *stored == key || !self.full.can_fit_without_eviction(export.bytes())
@@ -64,7 +73,10 @@ impl Checked {
                 self.export = None;
             }
         } else if self.full.can_fit_without_eviction(posted.text.len())
-            && self.export.as_ref().is_none_or(|(stored, _)| *stored != key)
+            && self
+                .export
+                .as_ref()
+                .is_none_or(|(stored, _)| *stored != key)
         {
             let export = Export {
                 text: posted.text.clone(),
@@ -93,10 +105,7 @@ fn checked_key(lowering: &Lowering, input: &chain::PostInput<'_>) -> Option<Key>
 impl Default for PostingTraces {
     fn default() -> Self {
         Self {
-            checked: Mutex::new(Checked {
-                full: TraceStore::new(4, CHECKED_BYTES),
-                export: None,
-            }),
+            checked: Mutex::new(Checked::new(CHECKED_BYTES)),
             stretches: Mutex::new(TraceStore::new(1024, 64 * 1024 * 1024)),
             candidates: Mutex::new(TraceStore::new(64, 8 * 1024 * 1024)),
             verified_blocks: AtomicUsize::default(),

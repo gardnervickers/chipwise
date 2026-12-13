@@ -232,3 +232,93 @@ fn checked_export_rebuilds_for_new_headers_names_and_motion() {
         .collect();
     check(&edited, &original, None);
 }
+
+#[test]
+fn a_projection_hit_cannot_release_instructions_that_differ_from_replay() {
+    use crate::post::{self, PostHeader};
+    let doc = coupon();
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&doc, &PlanControl::default()).unwrap();
+    let verification = engine.verify(&doc, &plan, &SimControl::default()).unwrap();
+    let planned = plan.planned();
+    let program = &planned.programs[0];
+    let part = doc.part().inner();
+    let names = planned
+        .job
+        .operations
+        .iter()
+        .filter(|op| !op.name.is_empty())
+        .map(|op| (op.id.clone(), op.name.clone()))
+        .collect();
+    let header = || PostHeader {
+        number: post::program_number(planned.effective_post_options.program_number, 0).unwrap(),
+        comment: None,
+        operation_names: &names,
+    };
+    let dialect = post::lookup(&planned.job.postprocessor).unwrap();
+    let options = tcp::Options {
+        g28: true,
+        ..Default::default()
+    };
+    let mut request = PostRequest::default();
+    request.options = Some(options.clone());
+    let resolved = post::resolved_options(planned, options).unwrap();
+    let empty = Engine::new(EngineOptions::default());
+    let expected = empty
+        .evaluate_post(&doc, &plan, &verification, &request)
+        .unwrap();
+    assert!(expected.files.is_empty());
+    let decision = &expected.decisions[0];
+    assert!(decision.program_identity.is_some() && decision.replayed_identity.is_some());
+    assert_ne!(decision.program_identity, decision.replayed_identity);
+
+    // Give the built-in post enough room for text but not its readback.
+    let store = &engine.replay.postings;
+    let fresh = post::post_setup_reusing(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &resolved,
+        header(),
+        None,
+    )
+    .unwrap();
+    *store.checked.lock().unwrap() = Checked::new(fresh.text.len() + 1024);
+    let ((checked, _), _) = post::post_lowered_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &resolved,
+        header(),
+        None,
+        None,
+        None,
+        |lowering, input| store.post(lowering, input),
+    )
+    .unwrap();
+    assert_eq!(checked.text, fresh.text);
+    assert!(retained_bytes(&checked) > fresh.text.len() + 1024);
+    if engine.replay.is_enabled() {
+        let projection = store
+            .checked
+            .lock()
+            .unwrap()
+            .export
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+        let replayed = verification.setups()[0].replay().lowering.as_ref();
+        let hit = post::export_setup(part, planned, program, &resolved, header(), replayed, store)
+            .unwrap();
+        assert!(Arc::ptr_eq(&projection, &hit));
+    }
+    let before = store.stats();
+    let actual = engine
+        .evaluate_post(&doc, &plan, &verification, &request)
+        .unwrap();
+    assert_eq!(before, store.stats(), "no fallback to a full lookup");
+    assert_eq!(actual, expected);
+}

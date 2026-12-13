@@ -42,7 +42,11 @@ New header, operation name and motion cases compare with fresh posting
 while presenting an old lowering. An injected oversized charge exercises
 the extra record with real checked output. The test also removes all
 physical lines, checks count and byte boundaries, and verifies the reference
-count of the full program.
+count of the full program. A second check sets the actual checked budget
+to the changed program text length plus 1,024 bytes. The built-in post
+then stores only the G28 projection. The test verifies an Arc hit on that
+record and an identical hold without a file against the empty engine's
+decision on the original verification.
 
 Acceptance alone cannot flip a hold under the current release policy.
 Only errors block, and errors cannot be accepted. With identical candidate
