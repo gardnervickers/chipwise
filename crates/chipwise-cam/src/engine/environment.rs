@@ -27,6 +27,18 @@ pub struct ProgramGeometry {
 }
 
 impl ProgramGeometry {
+    /// The loaded machine and cycle policy used for this job's lowering.
+    pub fn machine(job: &Job) -> Result<MachineModel, String> {
+        let catalog = job.machine_definition()?;
+        let mut machine = crate::catalogs::job_machine_model(job)?;
+        let canned_cycles = catalog
+            .additional_fields
+            .get("canned_cycles")
+            .and_then(|value| value.as_bool());
+        machine.set_cycle_options(job.rigid_tapping(), canned_cycles);
+        Ok(machine)
+    }
+
     pub fn new(part: &Part, job: &Job) -> Result<Self, String> {
         Self::with_mesh(part, job, || mesh_from_step(part, super::uses_swarf(job)))
     }
@@ -52,13 +64,7 @@ impl ProgramGeometry {
             }),
         };
         let stock = AnalyticStock::new(blank, tolerance.total()).map_err(|e| e.to_string())?;
-        let catalog = job.machine_definition()?;
-        let mut machine = crate::catalogs::job_machine_model(job)?;
-        let canned_cycles = catalog
-            .additional_fields
-            .get("canned_cycles")
-            .and_then(|value| value.as_bool());
-        machine.set_cycle_options(job.rigid_tapping(), canned_cycles);
+        let machine = Self::machine(job)?;
         Ok(Self {
             part: mesh()?,
             stock,

@@ -258,11 +258,21 @@ mod tests {
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
         let part = analyse_step(flip).unwrap();
         let mut draft = Draft::new("flip.step", "");
-        draft.add_setup("top", None).unwrap();
-        draft.add_setup("bottom", None).unwrap();
         let mut planner = Planner::default();
-        let job = draft.prepare(&part).unwrap();
-        let before = planner.plan_preview(&part, job.clone()).unwrap();
+        let mut job = planner
+            .outline(
+                &part,
+                draft.prepare_for_plan(&part).unwrap(),
+                chipwise_cam::engine::NextRegistry::production(),
+            )
+            .unwrap()
+            .job;
+        job.prefs.keep_operation_order = true;
+        for op in &mut job.operations {
+            op.enabled = op.kind == targets::FACING;
+        }
+        draft.engine = job.clone();
+        let before = planner.plan_preview(&part, job).unwrap();
         let [first, second] = [0, 1].map(|i| before.programs[i].setup.clone());
         let report = |planned: &Planned| {
             verify(
@@ -278,24 +288,55 @@ mod tests {
         };
         let original = report(&before);
 
-        // Switch off the first setup's last toolpath. The second setup
-        // receives different stock, so its evidence changes.
+        // Turn only the first setup's facing passes. The second setup
+        // receives stock from a different program but emits identical NC.
         let mut changed = before.job.clone();
-        let last = changed
+        let top = changed
             .operations
             .iter_mut()
-            .rev()
             .find(|op| op.setup == first && op.enabled)
-            .expect("the first setup has a toolpath");
-        last.enabled = false;
+            .unwrap();
+        top.overrides.insert("pass_angle_deg".into(), json!(90.));
         let after = planner.plan_preview(&part, changed).unwrap();
         let replayed = report(&after);
+        assert!(replayed["programs"][&first].is_string());
         assert_ne!(original["programs"][&first], replayed["programs"][&first]);
+        assert_eq!(original["programs"][&second], replayed["programs"][&second]);
         assert!(replayed["evidence"][&second].is_string(), "{replayed}");
         assert_ne!(original["evidence"][&second], replayed["evidence"][&second]);
 
         // Same plan, same keys: nothing stale is reported as new.
         assert_eq!(report(&before)["evidence"], original["evidence"]);
+
+        // The second key must not stand on its own if the first goes
+        // missing, even if the revision and both programs still match.
+        assert_eq!(
+            original["replays"][&second]["coverage"]["transferred"],
+            true
+        );
+        let mut missing = original;
+        missing["evidence"].as_object_mut().unwrap().remove(&first);
+        let view = snapshot(&part, &before, &draft, &missing, ONE_SHOT_REV);
+        let posted = output::post(
+            &part,
+            &before,
+            &view,
+            &json!({"fileName":"flip"}),
+            ONE_SHOT_REV,
+            "",
+            Some(&missing),
+            &|_| None,
+        )
+        .unwrap();
+        assert!(posted.files.is_empty());
+        for id in [first, second] {
+            assert!(
+                posted
+                    .decisions
+                    .iter()
+                    .any(|d| d.setup == id && d.awaits_verification())
+            );
+        }
     }
 
     /// From #133: a toolpath that cannot be lowered is an error on that

@@ -28,7 +28,9 @@
 //! same answer whichever way the program leaves Chipwise.
 
 mod decision;
+mod identity;
 pub use decision::*;
+pub use identity::ReplayKeys;
 
 use chipwise_cam::{NO_TOOLPATHS, Planned};
 use chipwise_finding::{Finding, Severity};

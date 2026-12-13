@@ -28,7 +28,7 @@ pub fn leaves_part_unfinished(issue: &Value) -> bool {
 
 /// A hole of the part that is meant to carry a thread: its size and where
 /// it is, in the model frame.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ThreadedHole {
     pub feature: String,
     pub faces: Vec<usize>,
