@@ -482,7 +482,7 @@ pub struct SweptStatus {
     /// The swept assembly was proved clear of the stock. False covers both
     /// a sweep that meets stock and one that could not be proved.
     pub clear: bool,
-    /// Contact evaluations a mesh sweep spent. `None` for box certificates.
+    /// Pose samples charged to a mesh sweep's budget. `None` for box certificates.
     pub evaluations: Option<usize>,
 }
 

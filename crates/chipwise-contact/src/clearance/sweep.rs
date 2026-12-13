@@ -361,7 +361,7 @@ pub struct SweptReport<R> {
     /// Smallest sampled witness margin, in mm.
     #[serde(with = "extended")]
     pub min_sampled: f64,
-    /// Number of pose evaluations.
+    /// Number of pose samples charged to the budget, including repeated endpoints.
     pub evaluations: usize,
 }
 
@@ -783,7 +783,8 @@ fn sweep_impl<R>(
     mut sample: impl FnMut(ToolPose) -> Result<(f64, R, Certificate), ContactError>,
     check_legacy: bool,
 ) -> Result<Option<SweptReport<R>>, ContactError> {
-    let mut samples = Vec::new();
+    let mut samples: Vec<Sample> = Vec::new();
+    let mut first_pose = None;
     let mut min_sampled = f64::INFINITY;
     let mut initial_lower = f64::NEG_INFINITY;
     for s in [0.0, 1.0] {
@@ -797,7 +798,24 @@ fn sweep_impl<R>(
                 evaluations: samples.len(),
             }));
         }
-        let (upper, report, certificate) = sample(curve.pose(s))?;
+        let pose = curve.pose(s);
+        // On this fixed snapshot the first certificate still applies at
+        // an identical pose. A violation would already have returned.
+        // Keep both parameter samples and the full travel bound, even
+        // for a path returning to its start.
+        let key = (
+            pose.tip.to_array().map(f64::to_bits),
+            pose.axis.get().to_array().map(f64::to_bits),
+        );
+        if first_pose == Some(key) {
+            samples.push(Sample {
+                s,
+                certificate: samples[0].certificate.clone(),
+            });
+            continue;
+        }
+        first_pose = Some(key);
+        let (upper, report, certificate) = sample(pose)?;
         min_sampled = min_sampled.min(upper);
         if s == 0.0 {
             initial_lower = one_endpoint_lower(&certificate, travel_bound(curve, 0.0, 1.0)?);
@@ -885,4 +903,132 @@ fn sweep_impl<R>(
         min_sampled,
         evaluations: samples.len(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn classify(poses: &[ToolPose], budget: usize) -> (SweptReport<()>, usize) {
+        let path = PolylineMove::with_radius(poses, 1.0).unwrap();
+        let options = SweepOptions {
+            max_evaluations: budget,
+            ..SweepOptions::default()
+        };
+        let mut calls = 0;
+        let result = sweep_impl(
+            &path,
+            options,
+            |pose| {
+                calls += 1;
+                let margin = 0.5 - pose.tip.x;
+                Ok((
+                    margin,
+                    (),
+                    Certificate {
+                        continuous_lower: margin,
+                        legacy_lower_range: [margin; 2],
+                        open_probes: Vec::new(),
+                    },
+                ))
+            },
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        (result, calls)
+    }
+
+    const START: ToolPose = ToolPose {
+        tip: Point3::ZERO,
+        axis: Unit3::Z,
+    };
+
+    #[test]
+    fn repeated_pose_still_consumes_both_endpoint_samples() {
+        let (report, calls) = classify(&[START, START], 2);
+        assert!(matches!(report.status, SweepStatus::Clear));
+        assert_eq!((report.evaluations, calls), (2, 1));
+        let (limited, calls) = classify(&[START, START], 1);
+        assert!(matches!(limited.status, SweepStatus::Unknown { .. }));
+        assert_eq!((limited.evaluations, calls), (1, 1));
+    }
+
+    #[test]
+    fn returning_to_start_does_not_certify_the_interior() {
+        let middle = ToolPose {
+            tip: Point3::X,
+            ..START
+        };
+        let path = [START, middle, START];
+        let (limited, calls) = classify(&path, 2);
+        assert!(matches!(limited.status, SweepStatus::Unknown { .. }));
+        assert_eq!((limited.evaluations, calls), (2, 1));
+        let (report, calls) = classify(&path, 3);
+        assert!(matches!(
+            report.status,
+            SweepStatus::Violation { s: 0.5, .. }
+        ));
+        assert_eq!((report.evaluations, calls), (3, 2));
+    }
+
+    #[test]
+    fn endpoint_identity_includes_axis_and_signed_zero() {
+        for end in [
+            ToolPose {
+                axis: Unit3::X,
+                ..START
+            },
+            ToolPose {
+                tip: Point3::new(-0.0, 0.0, 0.0),
+                ..START
+            },
+            ToolPose {
+                tip: Point3::X * f64::EPSILON,
+                ..START
+            },
+        ] {
+            assert_eq!(classify(&[START, end], 2).1, 2);
+        }
+    }
+
+    #[test]
+    fn repeated_endpoint_preserves_open_probes_and_rechecks_on_fallback() {
+        let path = LinearMove::with_radius(START, START, 1.0).unwrap();
+        for inside in [false, true] {
+            let mut passes = Vec::new();
+            let report = sweep(&path, SweepOptions::default(), 1.0, |_, cartesian| {
+                passes.push(cartesian);
+                // The fast pass cannot certify the legacy lower bound.
+                // The fallback must evaluate the open probe independently.
+                let open_probes = if cartesian {
+                    Vec::new()
+                } else {
+                    vec![super::super::narrow::OpenProbe {
+                        inside,
+                        outside_radius: 0.0,
+                        unsigned: 0.25,
+                        threshold: 0.0,
+                    }]
+                };
+                Ok((
+                    1.0,
+                    (),
+                    Certificate {
+                        continuous_lower: 1.0,
+                        legacy_lower_range: [-0.5, 1.0],
+                        open_probes,
+                    },
+                ))
+            })
+            .unwrap();
+            assert_eq!(passes, [true, false]);
+            assert_eq!(report.evaluations, 2);
+            if inside {
+                assert!(matches!(report.status, SweepStatus::Unknown { .. }));
+            } else {
+                assert!(matches!(report.status, SweepStatus::Clear));
+            }
+        }
+    }
 }

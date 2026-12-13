@@ -210,3 +210,36 @@ fn logged_scenes_record_the_questions_their_clearance_queries_ask() {
     assert!(!log.reads().is_empty());
     assert!(log.holds(&stock.distance_source().unwrap()));
 }
+
+#[test]
+fn stationary_sweep_records_one_pose_and_refuses_a_filled_hole() {
+    use chipwise_contact::{LinearMove, SweepOptions, SweepStatus, swept_clearance_status};
+
+    let stock = slotted_and_drilled();
+    let tool = flat(0.1, 3.0);
+    let pose = ToolPose {
+        tip: p(1.0, 1.0, 3.0),
+        axis: Unit3::Z,
+    };
+    let path = LinearMove::new(pose, pose, &tool).unwrap();
+    let query = |max_evaluations| {
+        let log = SourceLog::default();
+        let scenes = stock
+            .logged_clearance_scenes(ContactBackend::Simd, log.clone())
+            .unwrap();
+        let options = SweepOptions {
+            max_evaluations,
+            ..SweepOptions::default()
+        };
+        let report = swept_clearance_status(&scenes.solid, &tool, &path, options).unwrap();
+        (report.status, log)
+    };
+    let (limited, first) = query(1);
+    assert!(matches!(limited, SweepStatus::Unknown { .. }));
+    let (status, complete) = query(2);
+    assert!(matches!(status, SweepStatus::Clear));
+    assert!(!complete.reads().is_empty());
+    assert_eq!(complete.reads(), first.reads());
+    assert!(complete.holds(&stock.distance_source().unwrap()));
+    assert!(!complete.holds(&slotted().distance_source().unwrap()));
+}
