@@ -4,7 +4,7 @@
 use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::verify_read_reuse_for_test,
+    engine::{NextRegistry, verify_read_reuse_for_test},
 };
 use serde_json::{Value, json};
 
@@ -98,48 +98,72 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
     assert_eq!(replanned, [id.clone(), id.replace("-spot-", "-holes-")]);
 }
 
-/// Roughing edits on the flip coupon with Adaptive Wavefront. Its plan is
-/// not keyed by the coolant, which publishing reads, nor by its spindle
+/// Roughing edits on the flip coupon with Adaptive Wavefront, planned with
+/// the toolpaths of its setup that are not themselves roughing. Its plan
+/// is not keyed by the coolant, which publishing reads, nor by its spindle
 /// speed and feeds, which it stamps by move kind. It chooses its links
-/// with the actual rates. An edit must preserve both those choices and
-/// the grouping of equal feeds. At a fifth of the feed the cut and ramp
-/// rates can coincide. Every reuse is checked against a fresh plan,
-/// and every result against a plan made with every store off.
+/// with the actual rates, and an edit must preserve both those choices and
+/// the grouping of equal feeds. Its one arrival has nothing before it, so
+/// no cut feed reorders its ways (crossovers are checked on `Choice` and
+/// in the operation cache); a cut at the entry rate joins two rates the
+/// plan kept apart. Every reuse is checked against a fresh plan, and every
+/// result against a plan made with every store off.
 #[test]
 fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
     let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
     let registry = wavefront::registry();
-    let mut planner = Planner::default();
-    let job = Planner::default()
+    let suggested = Planner::default()
         .with_suggested_setups(&part, Job::default())
         .unwrap();
-    let cold = planner
-        .plan_preview_with_registry(&part, job, registry)
-        .unwrap();
-    let roughing = cold
-        .job
+    // Name the suggested toolpaths without planning any.
+    let mut job = Planner::default()
+        .plan_preview_with_registry(&part, suggested, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let roughing = job
         .operations
         .iter()
         .find(|op| op.kind == OpKind::Roughing && op.enabled)
         .unwrap();
-    let id = roughing.id.clone();
+    let (id, setup) = (roughing.id.clone(), roughing.setup.clone());
+    for op in &mut job.operations {
+        op.enabled &= op.setup == setup && (op.id == id || op.kind != OpKind::Roughing);
+    }
+    let mut planner = Planner::default();
+    let cold = planner
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    let planned = replanned(&cold);
+    let after = planned.iter().skip_while(|op| **op != id).count();
+    assert!(after > 1, "no toolpath follows roughing: {planned:?}");
+    let roughing = cold.job.operations.iter().find(|op| op.id == id).unwrap();
     let cut = roughing.calculated.as_ref().unwrap();
-    let (feed, rpm) = (
-        cut["feed_mm_min"].as_f64().unwrap(),
-        cut["spindle_rpm"].as_f64().unwrap(),
+    let number = |key: &str| cut[key].as_f64().unwrap();
+    let (feed, plunge, rpm) = (
+        number("feed_mm_min"),
+        number("plunge_mm_min"),
+        number("spindle_rpm"),
     );
-    for (key, value, replans) in [
-        ("coolant", json!("mist"), false),
-        ("spindle_rpm", json!(rpm * 0.9), false),
-        ("feed_mm_min", json!(feed * 0.9), false),
+    assert!(plunge < feed);
+    for (edits, replans) in [
+        (
+            vec![
+                ("coolant", json!("mist")),
+                ("spindle_rpm", json!(rpm * 0.9)),
+                ("feed_mm_min", json!(feed * 0.9)),
+            ],
+            false,
+        ),
         // Re-entering the displayed 5000 coincides with the travel
         // rate, even though the original calculated feed is just below it.
-        ("feed_mm_min", json!(feed.round()), false),
-        ("feed_mm_min", json!(feed), false),
-        ("feed_mm_min", json!(feed * 0.2), true),
+        (vec![("feed_mm_min", json!(feed.round()))], false),
+        // A cut at the entry rate joins two rates the plan kept apart.
+        (vec![("feed_mm_min", json!(plunge))], true),
     ] {
         let mut job = cold.job.clone();
-        set(&mut job, &id, key, value.clone());
+        for (key, value) in &edits {
+            set(&mut job, &id, key, value.clone());
+        }
         verify_read_reuse_for_test(true);
         let warm = planner.plan_preview_with_registry(&part, job.clone(), registry);
         verify_read_reuse_for_test(false);
@@ -149,17 +173,17 @@ fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
             .unwrap();
         assert!(
             serde_json::to_vec(&warm).unwrap() == serde_json::to_vec(&fresh).unwrap(),
-            "{key}: differs from a plan made with an empty cache"
+            "{edits:?}: differs from a plan made with an empty cache"
         );
         let expected: Vec<&str> = if replans { vec![&id] } else { Vec::new() };
-        assert_eq!(replanned(&warm), expected, "{key} {value}");
+        assert_eq!(replanned(&warm), expected, "{edits:?}");
         // Return the cache to the cold job for the next edit.
         let reverted = planner
             .plan_preview_with_registry(&part, cold.job.clone(), registry)
             .unwrap();
         assert!(
             replanned(&reverted).is_empty(),
-            "{key}: undo replanned roughing"
+            "{edits:?}: undo replanned roughing"
         );
         assert!(serde_json::to_vec(&reverted).unwrap() == serde_json::to_vec(&cold).unwrap());
     }

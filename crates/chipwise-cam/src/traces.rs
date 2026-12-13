@@ -165,19 +165,11 @@ impl<K: PartialEq, R, V> TraceStore<K, R, V> {
         None
     }
 
-    /// Keep the previous answer as well, subject to the same byte and
-    /// entry limits as every other trace. Used by the operation path store.
+    /// Keep the earlier answers as well, so undoing a run of edits finds
+    /// each of them. They are subject to the same byte and entry limits as
+    /// every other trace, least recently used first. Used by the operation
+    /// path store.
     pub(crate) fn insert_variant(&mut self, key: K, reads: R, value: V, bytes: usize) {
-        if let Some((index, _)) = self
-            .entries
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, entry)| entry.key == key)
-            .nth(1)
-        {
-            self.bytes -= self.entries.remove(index).expect("previous variant").bytes;
-        }
         self.append(key, reads, value, bytes);
     }
 
@@ -260,5 +252,40 @@ mod tests {
         // An oversized replacement also discards its previous result.
         store.insert(0, 7, 14, 5);
         assert!(store.get(&0, |_, _| true).is_none());
+    }
+
+    /// A key keeps every answer the byte budget holds, each found again by
+    /// the reads it was made with. Past the budget the answer used longest
+    /// ago goes first, under whichever key the new one is.
+    #[test]
+    fn a_key_keeps_its_answers_within_the_byte_budget() {
+        let mut store = TraceStore::new(usize::MAX, 4);
+        let found = |store: &mut TraceStore<u8, usize, usize>, key: u8, reads: usize| {
+            store
+                .matching(&key, |_| true, |kept, _| *kept == reads)
+                .copied()
+        };
+        for answer in 0..4 {
+            store.insert_variant(0, answer, 10 * answer, 1);
+        }
+        for answer in 0..4 {
+            assert_eq!(found(&mut store, 0, answer), Some(10 * answer));
+        }
+        // Use the first again: the second is now the one used longest ago.
+        assert_eq!(found(&mut store, 0, 0), Some(0));
+        store.insert_variant(0, 4, 40, 1);
+        assert_eq!(found(&mut store, 0, 1), None);
+        for answer in [0, 2, 3, 4] {
+            assert_eq!(found(&mut store, 0, answer), Some(10 * answer));
+        }
+        // Two bytes under another key take the place of the two used
+        // longest ago.
+        store.insert_variant(1, 0, 7, 2);
+        assert_eq!(found(&mut store, 0, 0), None);
+        assert_eq!(found(&mut store, 0, 2), None);
+        assert_eq!(found(&mut store, 0, 3), Some(30));
+        assert_eq!(found(&mut store, 0, 4), Some(40));
+        assert_eq!(found(&mut store, 1, 0), Some(7));
+        assert_eq!(store.bytes, 4);
     }
 }
