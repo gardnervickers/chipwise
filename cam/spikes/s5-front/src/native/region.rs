@@ -7,7 +7,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{BooleanOp, ChartPoint, OffsetOptions, Plane2dError, Point2, Region2};
 use chipwise_ops_prismatic::adaptive::{
-    AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams,
+    AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams, air_margin,
 };
 
 /// Levels and removable stock come from the picked region. Arrivals and
@@ -392,7 +392,7 @@ impl LevelFamily for RegionBound<'_> {
         // bounds grown by the air margin, a cutter radius and a pitch.
         let window = if self.rest {
             let pitch = ctx.tolerance.total().min(0.1);
-            let margin = radius + (radius * 0.5).max(4.0 * pitch);
+            let margin = air_margin(radius, pitch);
             let bounds = region.bounds().expanded(margin + radius + pitch);
             Some(Region2::rectangle(bounds.min, bounds.max).map_err(geometry)?)
         } else {
