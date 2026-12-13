@@ -153,3 +153,47 @@ fn warming_derived_tiles_preserves_replay_allocation_charges() {
     stock.mesh().unwrap();
     assert_eq!(charges(), initial);
 }
+
+/// Exercise the leaf encoding without carrying a digest over between
+/// iterations. Run on both revisions and compare the printed digests.
+#[test]
+#[ignore = "cold and warm material fingerprint measurements"]
+fn material_fingerprint_cost() {
+    use std::{hint::black_box, time::Instant};
+    let dense = sweep(
+        &[],
+        StockShape::Box {
+            min: [-16., -10., -6.],
+            max: [16., 10., 6.],
+        },
+        &BTreeMap::new(),
+        Settings {
+            spacing: Some(0.08),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap()
+    .stock;
+    for (label, stock) in [("dense", dense), ("cut", reach::tests::cut_box())] {
+        let expected = stock.material_fingerprint();
+        let mut cold = Vec::new();
+        let mut warm = Vec::new();
+        for _ in 0..31 {
+            let t = Instant::now();
+            let before = rebuild(black_box(&stock));
+            cold.push(t.elapsed());
+            assert_eq!(before, expected);
+            let t = Instant::now();
+            let after = black_box(&stock).material_fingerprint();
+            warm.push(t.elapsed());
+            assert_eq!(after, expected);
+        }
+        cold.sort();
+        warm.sort();
+        eprintln!(
+            "{label} {expected:02x?} rebuild {:?} cached {:?}",
+            cold[15], warm[15]
+        );
+    }
+}
