@@ -6,9 +6,9 @@
 //! retract. A pass no arrival reaches is skipped and reported.
 
 use chipwise_cam::engine::spec::heights::Retraction;
-use chipwise_geom::{Aabb2, Point2, Region2};
+use chipwise_geom::{Aabb2, Point2, Point3, Region2};
 use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
-use chipwise_stockview::{PlaneFrame, StockView};
+use chipwise_stockview::{PlaneFrame, Region, StockView};
 
 use crate::{
     polygon_flow::takes_skipped_load,
@@ -538,11 +538,80 @@ fn rim_landing(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> O
     Some(centre + outward * (radius + pitch + LINK_MARGIN - gap))
 }
 
+/// The centre of a helix orbit and how far from it the tool reaches on the
+/// way round, or `None` for an orbit with no finite point.
+fn footprint(orbit: &[Point], tool_radius: f64) -> Option<(Point, f64)> {
+    // The last point closes the turn on the first.
+    let (_, points) = orbit.split_last()?;
+    let n = points.len() as f64;
+    let centre = [
+        points.iter().map(|p| p[0]).sum::<f64>() / n,
+        points.iter().map(|p| p[1]).sum::<f64>() / n,
+    ];
+    let orbit = points
+        .iter()
+        .map(|p| (p[0] - centre[0]).hypot(p[1] - centre[1]))
+        .fold(0.0, f64::max);
+    let reach = orbit + tool_radius;
+    (centre.iter().all(|x| x.is_finite()) && reach.is_finite()).then_some((centre, reach))
+}
+
+/// The lowest chart depth in `[low, high]`, to within `pitch`, from which
+/// up to `high` `stock` proves a cylinder `reach` and a `pitch` round
+/// `centre` empty; `high` when it proves no part of it empty. `lift` puts
+/// a chart point at a depth in the part; on the adapter's planar,
+/// uniform-metric charts the column is straight and chart distances are
+/// the part's.
+pub(super) fn clear_above(
+    stock: &dyn StockView,
+    lift: impl Fn(Point, f64) -> Option<Point3>,
+    centre: Point,
+    reach: f64,
+    pitch: f64,
+    [low, high]: [f64; 2],
+) -> f64 {
+    let clear = |depth: f64| {
+        let (Some(start), Some(end)) = (lift(centre, depth), lift(centre, high)) else {
+            return false;
+        };
+        let column = Region::Cylinder {
+            start,
+            end,
+            radius: reach + pitch,
+        };
+        stock.proves_clear(&column, 0.0)
+    };
+    if !(low < high && low.is_finite() && high.is_finite() && pitch > 0.0) {
+        return high;
+    }
+    if clear(low) {
+        return low;
+    }
+    let (mut below, mut above) = (low, high);
+    while above - below > pitch {
+        let mid = 0.5 * (below + above);
+        // Too close for the floats to part: as near as can be told.
+        if !(below < mid && mid < above) {
+            break;
+        }
+        if clear(mid) {
+            above = mid;
+        } else {
+            below = mid;
+        }
+    }
+    above
+}
+
+/// `outside` gives a pass start's landing outside the stock. `clear_above`
+/// gives the lowest depth in a range from which up to its top the judge's
+/// stock proves a cylinder round a point empty, or that top.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
     level: &Level,
     judge: &mut J,
     outside: impl Fn(&J, Point) -> Option<Point>,
+    clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
@@ -565,19 +634,29 @@ pub(super) fn level<J: ?Sized>(
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             on_plan = false;
             let mut entered = false;
-            // Start just above this level where the levels above opened the
-            // pocket, else from above the blank. The higher start is tried
+            // Start just above the stock the helix can meet: where the live
+            // stock proves the tool's whole sweep round the orbit empty
+            // above some depth, a helix from higher up only cuts air at
+            // the ramp feed (#250). The arrival drops to that start at the
+            // travel feed, and the judge still decides it. Else start just
+            // above this level where the levels above opened the pocket,
+            // else from above the blank. Each higher start is tried
             // whenever the lower one is refused, its arrival as well as its
             // descent: stock the levels above left standing, too thin for
             // their sections to show, can block every way down to the lower
             // start, and the helix from above cuts it (#531).
-            let tops = [level.top, heights.blank_top];
-            for top in tops
-                .into_iter()
-                .enumerate()
-                .filter(|&(n, top)| n == 0 || top > tops[0])
-                .map(|(_, z)| z + LINK_MARGIN)
-            {
+            // An orbit with no footprint asks nothing; the helix refuses it.
+            let clear = footprint(&entry.orbit, level.tool_radius)
+                .map_or(level.top, |(centre, reach)| {
+                    clear_above(judge, centre, reach, [depth, level.top])
+                });
+            let mut tops: Vec<f64> = Vec::with_capacity(3);
+            for top in [clear.max(depth), level.top, heights.blank_top] {
+                if tops.last().is_none_or(|&last| top > last) {
+                    tops.push(top);
+                }
+            }
+            for top in tops.into_iter().map(|z| z + LINK_MARGIN) {
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
                 let choice = choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
@@ -845,6 +924,7 @@ mod tests {
                 &level,
                 &mut stock,
                 outside,
+                |_, _, _, [_, top]| top,
                 vec![vec![[-8.0, 8.0], prior], vec![start, end]],
                 vec![],
                 vec![None, Some(vec![prior, start])],
@@ -923,16 +1003,28 @@ mod tests {
     /// A pass spanning this level either trims the side away or
     /// leaves a separate strip on the far side of the slot.
     fn slot(blank: &dyn StockView, x: f64) -> std::sync::Arc<dyn StockView> {
+        let [from, to] = [-13.0, 13.0].map(|y| Point3::new(x, y, -5.0));
+        cut(blank, from, to, 4.0)
+    }
+
+    /// The stock after a flat cutter of `diameter` moves from `from` to
+    /// `to`, its shank as wide, clearing everything above its tip.
+    fn cut(
+        blank: &dyn StockView,
+        from: Point3,
+        to: Point3,
+        diameter: f64,
+    ) -> std::sync::Arc<dyn StockView> {
         use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
         use chipwise_geom::Curve3;
         use chipwise_stockview::{CommitOptions, ToolTable};
         use chipwise_toolpath::{Feed, Move, OpId, Span, ToolId, Toolpath};
-        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 6.0).unwrap();
+        let cutter = Cutter::new(CutterShape::Flat { diameter }, 6.0).unwrap();
         let tool = Assembly::new(
             cutter,
             AssemblyGeometry {
                 stickout: 8.0,
-                shank_diameter: 4.0,
+                shank_diameter: diameter,
                 neck: None,
                 gauge_length: None,
                 spindle_nose: None,
@@ -946,8 +1038,7 @@ mod tests {
             spans: vec![Span::ConstantAxis {
                 axis: Unit3::Z,
                 moves: vec![Move {
-                    curve: Curve3::line(Point3::new(x, -13.0, -5.0), Point3::new(x, 13.0, -5.0))
-                        .unwrap(),
+                    curve: Curve3::line(from, to).unwrap(),
                     kind: chipwise_toolpath::MoveKind::Cut,
                     feed: Feed::PerMinute(600.0),
                     tag: Default::default(),
@@ -1000,6 +1091,7 @@ mod tests {
             &level,
             &mut stock,
             outside,
+            |_, _, _, [_, top]| top,
             vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
             vec![],
             vec![],
@@ -1140,6 +1232,7 @@ mod tests {
                 &level,
                 &mut (),
                 |_, _| None,
+                |_, _, _, [_, top]| top,
                 vec![vec![orbit[0], [3.0, 0.0]]],
                 vec![HelixEntry {
                     before_pass: 0,
@@ -1180,6 +1273,118 @@ mod tests {
         assert_eq!(accepted, None);
         assert!(!starts.is_empty() && starts.iter().all(|&z| near(z, above_blank)));
         assert!(result.missed.contains(&orbit), "{:?}", result.missed);
+    }
+
+    /// `slab` with a disc of `diameter` round (8, 0) cleared down to `floor`.
+    fn opened(diameter: f64, floor: f64) -> std::sync::Arc<dyn StockView> {
+        let [from, to] = [-0.01, 0.01].map(|y| Point3::new(8.0, y, floor));
+        cut(&slab(), from, to, diameter)
+    }
+
+    fn clear(stock: &dyn StockView, reach: f64, range: [f64; 2]) -> f64 {
+        let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
+        clear_above(stock, lift, [8.0, 0.0], reach, 0.1, range)
+    }
+
+    /// #250: the stock proves a column empty only where nothing stands
+    /// within the tool's reach. A disc opened wider than the reach is clear
+    /// down to its floor, and one opened through the slab below the level
+    /// (a bore cut from the other side, #335) all the way down. Stock just
+    /// inside the reach, or an untouched slab, proves nothing.
+    #[test]
+    fn a_column_is_clear_down_to_the_stock_within_the_reach() {
+        let floor = clear(opened(10.0, -4.6).as_ref(), 3.0, [-5.0, 0.0]);
+        assert!((-4.7..=-4.45).contains(&floor), "{floor}");
+        assert_eq!(clear(opened(10.0, -7.0).as_ref(), 3.0, [-5.0, 0.0]), -5.0);
+        // A Ø6 opening leaves stock within 3.1 of the centre.
+        assert_eq!(clear(opened(6.0, -4.6).as_ref(), 3.0, [-5.0, 0.0]), 0.0);
+        assert_eq!(clear(&slab(), 3.0, [-5.0, 0.0]), 0.0);
+        // The proof reaches no lower than asked.
+        assert_eq!(clear(opened(10.0, -7.0).as_ref(), 3.0, [-2.0, 0.0]), -2.0);
+    }
+
+    /// #250: a helix whose sweep the live stock proves empty above some
+    /// depth starts just above that depth; the arrival drops to it at the
+    /// travel feed and the helix keeps its slope. Where the stock proves
+    /// nothing, or the judge refuses the way down to the lower start, it
+    /// starts at the level top as before. A malformed orbit is still
+    /// refused.
+    #[test]
+    fn a_helix_starts_just_above_the_stock_it_can_meet() {
+        let orbit: Vec<Point> = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]]
+            .iter()
+            .map(|[x, y]| [8.0 + x, *y])
+            .collect();
+        let level = Level {
+            tool_radius: 2.0,
+            ..level()
+        };
+        let top = level.top + LINK_MARGIN;
+        let drive = |stock: std::sync::Arc<dyn StockView>, orbit: &[Point], refuse_low: bool| {
+            let mut stock = stock;
+            let mut entry = None;
+            let result = super::level(
+                &level,
+                &mut stock,
+                |_, _| None,
+                |stock, centre, reach, range| {
+                    let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
+                    clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
+                },
+                vec![vec![orbit[0], [10.0, 0.0]]],
+                vec![HelixEntry {
+                    before_pass: 0,
+                    orbit: orbit.to_vec(),
+                }],
+                vec![],
+                &mut None,
+                heights(),
+                0,
+                &mut |_, _, path, _| {
+                    if let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) {
+                        if refuse_low && path[ramp - 1].z_chart_depth < top - 1e-6 {
+                            return Err(ramp - 1);
+                        }
+                        entry = Some((path[..ramp].to_vec(), path[ramp - 1..].to_vec()));
+                    }
+                    Ok(())
+                },
+            );
+            (result, entry)
+        };
+        let run = |stock: std::sync::Arc<dyn StockView>, refuse_low: bool| {
+            let (result, entry) = drive(stock, &orbit, refuse_low);
+            assert_eq!(result.unwrap().passes, 2);
+            entry.unwrap()
+        };
+        let rates = heights().rates;
+        let seconds = |path: &[PathPoint]| rates.path_seconds(None, path);
+        let (arrival, helix) = run(opened(10.0, -4.6), false);
+        let start = helix[0].z_chart_depth;
+        assert!((-4.65..=-4.4).contains(&start), "{start}");
+        assert!(
+            arrival.iter().any(|p| p.kind == MoveKind::Descent),
+            "{arrival:?}"
+        );
+        let slope = DEFAULT_RAMP_ANGLE.tan() + 1e-9;
+        assert!(helix.windows(2).all(|w| {
+            let run = (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+            w[0].z_chart_depth - w[1].z_chart_depth <= slope * run
+        }));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let (_, refused) = run(opened(10.0, -4.6), true);
+        assert!(near(refused[0].z_chart_depth, top));
+        let (_, full) = run(std::sync::Arc::new(slab()), false);
+        assert!(near(full[0].z_chart_depth, top));
+        assert!(drive(opened(10.0, -4.6), &orbit[..1], false).0.is_err());
+        // The helix comes down about 0.45 mm instead of 5.05, and with
+        // its lap on the floor takes under a fifth of the time.
+        assert!(
+            seconds(&helix) < 0.2 * seconds(&full),
+            "{} {}",
+            seconds(&helix),
+            seconds(&full)
+        );
     }
 
     /// A lift drops through what the level cut at the travel feed and only

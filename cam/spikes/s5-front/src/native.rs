@@ -437,6 +437,18 @@ impl LivePattern<'_> {
                             let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
                             drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
                         },
+                        |judge, centre, reach, range| {
+                            if ctx.cancellation.is_cancelled() {
+                                return range[1];
+                            }
+                            let stock = judge.stock();
+                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                            let lift = |[x, y]: crate::Point, depth| {
+                                let at = chipwise_geom::Point2::new(x, y);
+                                ctx.chart.lift(at, depth).ok().map(|lifted| lifted.point)
+                            };
+                            drive::clear_above(stock, lift, centre, reach, pitch, range)
+                        },
                         passes,
                         entries,
                         proposed,
