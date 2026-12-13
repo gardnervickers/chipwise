@@ -66,13 +66,10 @@ pub fn derived_parameters(
                 );
             }
             if calculated["pattern"].is_null() {
-                add(&fields::PATTERN, &json!("parallel"), "auto");
+                add(&fields::PATTERN, &json!("zigzag"), "auto");
             }
             if calculated["pass_angle_deg"].is_null() {
                 add(&fields::PASS_ANGLE, &json!(0), "auto");
-            }
-            if calculated["linking"].is_null() {
-                add(&fields::LINKING, &json!("zigzag"), "auto");
             }
         }
         CalculatedParams::Chamfer => add(&fields::CHAMFER_WIDTH, &geometry["width"], "auto"),

@@ -1096,11 +1096,26 @@ pub(crate) struct Thread {
     drill: Option<f64>,
     basis: chipwise_part_insight::ThreadBasis,
     confidence: chipwise_part_insight::Confidence,
-    left_hand: bool,
+    hand: Option<chipwise_part_insight::ThreadHand>,
     /// Only a candidate to pick: the hole merely has a tap drill's
     /// diameter. A Specify answer, a thread the STEP authors and a
     /// sample's known tap drill are not optional.
     pub(crate) optional: bool,
+}
+
+pub(crate) fn thread_hand(target: &Value) -> Option<chipwise_part_insight::ThreadHand> {
+    use chipwise_part_insight::ThreadHand;
+
+    match target.get("hand") {
+        Some(Value::String(hand)) if hand == "left" => Some(ThreadHand::Left),
+        Some(Value::String(hand)) if hand == "right" && target["left_hand"] != true => {
+            Some(ThreadHand::Right)
+        }
+        // Older targets serialized false for both right and unstated.
+        None | Some(Value::Null) if target["left_hand"] == true => Some(ThreadHand::Left),
+        None | Some(Value::Null) => None,
+        _ => Some(ThreadHand::Conflicting),
+    }
 }
 
 /// Resolve explicit Specify answers before using STEP annotations or diameter evidence.
@@ -1205,11 +1220,13 @@ pub(crate) fn threads(
             drill: standard_tap_drill(major, pitch),
             basis: ThreadBasis::AuthoredThread,
             confidence: Confidence::High,
-            left_hand: false,
+            hand: None,
             optional: false,
         };
         for id in affected {
-            found.insert(id.to_owned(), thread.clone());
+            let mut thread = thread.clone();
+            thread.hand = thread_hand(&analysis["recognized_threads"][id]);
+            found.insert(id.to_owned(), thread);
         }
     }
     for hole in holes {
@@ -1257,7 +1274,7 @@ pub(crate) fn threads(
                 drill: guess.tap_drill_diameter_mm,
                 basis: guess.basis,
                 confidence: guess.confidence,
-                left_hand: guess.left_hand,
+                hand: thread_hand(&analysis["recognized_threads"][id]),
                 optional: sample.is_none() && guess.basis != ThreadBasis::AuthoredThread,
             },
         );
@@ -1536,7 +1553,7 @@ fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<Pl
                     "through": hole.bottom == "through" && (length - full).abs() <= LEVEL_EPS,
                     "finished_thread_diameter": nominal,
                     "optional_thread": thread.optional,
-                    "left_hand": thread.left_hand,
+                    "hand": thread.hand,
                 });
                 if let Some(limit) = hole.tip_limit_z {
                     target["tip_limit_z"] = json!(limit);
@@ -2154,13 +2171,13 @@ fn edge_operations(
 
 const FINISH_SLOPE_SPLIT_DEG: f64 = 45.;
 
-fn finish_surface(
+fn parallel_finish_surface(
     analysis: &Value,
     mesh: &Value,
     triangles: &[Tri],
     frame: &Frame,
     part: (V3, V3),
-) -> Option<(f64, bool, Vec<u64>)> {
+) -> Option<(f64, Vec<u64>)> {
     let dedicated_faces: std::collections::HashSet<u64> = analysis["features"]
         .as_array()
         .into_iter()
@@ -2275,9 +2292,9 @@ fn finish_surface(
         }
     }
     targets.extend(shoulders);
-    floor
-        .is_finite()
-        .then_some((floor, steep && shallow, targets))
+    // Mixed slopes previously used separate rows and levels in one pass.
+    // Keep the automatic Parallel pass for surfaces within one slope band.
+    (floor.is_finite() && !(steep && shallow)).then_some((floor, targets))
 }
 
 /// Whether a point in a triangle's plane lies inside it, edges included.
@@ -2813,11 +2830,9 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                     }
                     let mut surface_finishes = Vec::new();
                     if *name == rough_from {
-                        if let Some((z, split, targets)) =
-                            triangles.as_deref().and_then(|triangles| {
-                                finish_surface(analysis, m, triangles, frame, part)
-                            })
-                        {
+                        if let Some((z, targets)) = triangles.as_deref().and_then(|triangles| {
+                            parallel_finish_surface(analysis, m, triangles, frame, part)
+                        }) {
                             let mut finish = roughing.clone();
                             finish["kind"] = json!(strategy_targets::PARALLEL_FINISH);
                             finish["floor_z"] = json!(r((z - error).max(floor)));
@@ -2833,33 +2848,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                             // Rows run along X; a cross finish turns them a
                             // quarter turn. Either reads as the plan's angle.
                             finish["pass_angle_deg"] = json!(0.);
-                            if split {
-                                // Steep and shallow surfaces take one pass:
-                                // levels on the steep band, rows on the rest.
-                                finish["kind"] = json!(strategy_targets::STEEP_SHALLOW_FINISH);
-                                // A corner-radius end mill fits smaller floor
-                                // blends than a ball of the same diameter.
-                                let tight_blend = all_features.iter().any(|feature| {
-                                    matches!(feature["family"].as_str(), Some("fillets" | "blends"))
-                                        && feature["record"]["radius"]
-                                            .as_f64()
-                                            .is_some_and(|r| r >= 1. && r <= 3.)
-                                        && upright(feature, &faces, &frame.rows)
-                                            .is_ok_and(|upright| !upright)
-                                });
-                                if tight_blend {
-                                    finish["prefer_corner_radius_tool"] = json!(true);
-                                }
-                                surface_finishes.push(finish);
-                            } else {
-                                surface_finishes.push(finish);
-                            }
+                            surface_finishes.push(finish);
                         }
                     }
-                    // The surface finish takes the risers at its shoulders
-                    // (finish_surface). A stepped-shoulder wall finish of
-                    // only those faces would cut them again, with a flat end
-                    // mill sized for the riser alone.
+                    // A surface finish also includes its shoulder risers.
+                    // Keep wall passes for shoulders outside that scope.
                     let surfaced: std::collections::BTreeSet<u64> = surface_finishes
                         .iter()
                         .flat_map(|finish| finish["target_faces"].as_array().into_iter().flatten())
@@ -2899,7 +2892,12 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         hole_ops.extend(drill_ops);
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
-            if options.tap_threads && thread["left_hand"] != true {
+            if options.tap_threads
+                && matches!(
+                    thread_hand(thread),
+                    None | Some(chipwise_part_insight::ThreadHand::Right)
+                )
+            {
                 thread["kind"] = json!(strategy_targets::TAP_KIND);
             }
         }
@@ -3197,7 +3195,7 @@ mod warning_tests {
             drill: Some(5.),
             basis: chipwise_part_insight::ThreadBasis::AuthoredThread,
             confidence: chipwise_part_insight::Confidence::High,
-            left_hand: false,
+            hand: None,
             optional: false,
         };
         // A 7 mm bore from Z0 to Z-5: wider than the thread's major.
@@ -3402,10 +3400,9 @@ mod seat_tests {
 mod finish_surface_tests {
     use super::*;
 
-    /// A sculpted face gets one finish, split into a shallow and a steep
-    /// band only when it has surface on both sides of 45 degrees.
+    /// The default Parallel pass covers sculpted faces within one slope band.
     #[test]
-    fn a_surface_is_split_only_when_it_is_both_steep_and_shallow() {
+    fn parallel_is_suggested_only_within_one_slope_band() {
         let stock = Bounds {
             min: [0., 0., 0.],
             max: [10., 10., 10.],
@@ -3425,19 +3422,16 @@ mod finish_surface_tests {
                 "features": [{"family": family, "faces": [0]}],
             });
             let mesh = json!({"faces": [[0, triangles.len()]]});
-            finish_surface(&analysis, &mesh, triangles, &frame, part)
+            parallel_finish_surface(&analysis, &mesh, triangles, &frame, part)
         };
         assert_eq!(
             surface("sphere", "fillets", &[level, shallow]),
-            Some((-2.5, false, vec![0]))
+            Some((-2.5, vec![0]))
         );
-        assert_eq!(
-            surface("sphere", "fillets", &[level, shallow, steep]),
-            Some((-4., true, vec![0]))
-        );
+        assert_eq!(surface("sphere", "fillets", &[level, shallow, steep]), None);
         assert_eq!(
             surface("freeform", "fillets", &[steep]),
-            Some((-4., false, vec![0]))
+            Some((-4., vec![0]))
         );
         // A flat face is the flat finish's, and a hole's faces are the
         // hole's: neither is a surface to finish.
@@ -3448,9 +3442,8 @@ mod finish_surface_tests {
         );
     }
 
-    /// A concave fillet lying across the tool, such as one between a slot
-    /// floor and its wall, has no other finish. A wall corner along the tool
-    /// is the wall finish's, and a convex round is the edge chamfer's.
+    /// The surface pass can finish a shallow concave fillet across the tool.
+    /// Wall corners and convex rounds have their own passes.
     #[test]
     fn only_a_concave_fillet_across_the_tool_is_a_surface_to_finish() {
         let stock = Bounds {
@@ -3460,16 +3453,16 @@ mod finish_surface_tests {
         let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
         let part = (stock.min, stock.max);
         let level = [[2., 2., 8.], [3., 2., 8.], [2., 3., 8.]];
-        let steep = [[2., 2., 8.], [3., 2., 6.], [2., 3., 8.]];
+        let shallow = [[2., 2., 8.], [3., 2., 7.5], [2., 3., 8.]];
         let fillet = |axis: [f64; 3], side: &str| {
             let analysis = json!({
                 "faces": [{"id": 0, "kind": "cylinder", "direction": axis}],
                 "features": [{"family": "fillets", "faces": [0], "record": {"side": side}}],
             });
             let mesh = json!({"faces": [[0, 2]]});
-            finish_surface(&analysis, &mesh, &[level, steep], &frame, part)
+            parallel_finish_surface(&analysis, &mesh, &[level, shallow], &frame, part)
         };
-        assert_eq!(fillet([1., 0., 0.], "concave"), Some((-4., true, vec![0])));
+        assert_eq!(fillet([1., 0., 0.], "concave"), Some((-2.5, vec![0])));
         assert_eq!(fillet([0., 0., 1.], "concave"), None);
         assert_eq!(fillet([1., 0., 0.], "convex"), None);
     }

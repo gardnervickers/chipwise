@@ -125,3 +125,78 @@ fn drill_and_roughing_fixtures_round_trip_byte_stable() {
         }
     }
 }
+
+#[test]
+fn withdrawn_methods_stay_readable_without_reinterpreting_the_cut() {
+    use spec::OpKind::*;
+    for kind in [RestRough, SteepShallowFinish, ScallopFinish, RotaryRough] {
+        let file = json!({
+            "setups": [{"id":"s","work_offset":"G54"}],
+            "operations": [
+                {"id":"old","setup":"s","kind":kind},
+                {"id":"next","setup":"s","kind":ParallelFinish}
+            ]
+        });
+        let job = read_job(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(job.operations[0].kind, kind);
+        assert!(
+            option_problem(&job.operations[0])
+                .unwrap()
+                .contains("withdrawn")
+        );
+        assert_eq!(option_problem(&job.operations[1]), None);
+    }
+}
+
+#[test]
+fn saved_and_edited_pins_obey_the_same_withdrawals_in_both_spellings() {
+    use spec::OpKind::*;
+    for (kind, setting, value) in [
+        (EdgeChamfer, &settings::CHAMFER_ANGLE, json!(60)),
+        (EdgeChamfer, &settings::CUT_DIRECTION, json!("climb")),
+        (Trace, &settings::LEAD_OVERLAP, json!(0)),
+        (Trace, &settings::CUT_DIRECTION, json!("conventional")),
+        (WaterlineFinish, &settings::CUT_DIRECTION, json!("climb")),
+        (Slot, &settings::STEPOVER, json!(0.4)),
+        (Spot, &settings::PECK, json!(2)),
+        (Roughing, &settings::RAMP_ANGLE, json!(9)),
+    ] {
+        for key in [setting.native, setting.client] {
+            let op: Operation = serde_json::from_value(json!({
+                "id":"a","setup":"s","kind":kind,"overrides":{(key):value}
+            }))
+            .unwrap();
+            let (command, method) = derive_method(&op).unwrap();
+            assert!(
+                validate_options(command, method.id, &op.overrides).is_err(),
+                "{kind} {key}"
+            );
+            assert!(
+                option_problem(&op).unwrap().contains("not supported"),
+                "{kind} {key}"
+            );
+        }
+    }
+    let valid: Operation = serde_json::from_value(json!({
+        "id":"a","setup":"s","kind":ParallelFinish,"overrides":{"stepover_mm":0.4}
+    }))
+    .unwrap();
+    assert_eq!(option_problem(&valid), None);
+}
+
+#[test]
+fn a_native_spelling_is_only_valid_on_the_setting_that_implements_it() {
+    use spec::OpKind::*;
+    let problem = |kind, key: &str, value| {
+        let mut op = Operation::new(kind);
+        op.overrides.insert(key.to_string(), json!(value));
+        option_problem(&op)
+    };
+    assert_eq!(problem(Facing, "pattern", "one-way"), None);
+    assert_eq!(problem(Roughing, "strategy", "adaptive"), None);
+    for old in ["offset", "zigzag", "one-way", "raster"] {
+        assert!(problem(Roughing, "strategy", old).is_some(), "{old}");
+    }
+    assert!(problem(Rest, "finish_strategy", "scallop").is_some());
+    assert!(problem(ParallelFinish, "cut_direction", "one-way").is_some());
+}

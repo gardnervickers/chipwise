@@ -43,8 +43,7 @@ impl FinishAllowance {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationPreferences {
-    /// Read from jobs of earlier builds so they load. Roughing has one
-    /// strategy now, so it chooses nothing.
+    /// A saved preference for another roughing strategy cannot select Adaptive.
     pub pocket_roughing: Option<String>,
     pub max_engagement_pct: Option<f64>,
     pub finish_allowance: FinishAllowance,
@@ -98,7 +97,7 @@ impl OperationPreferences {
             enum_value(
                 &json!(strategy),
                 "pocketRoughing",
-                &["adaptive", "offset", "zigzag"],
+                &["adaptive"],
             )?;
         }
         if let Some(direction) = &self.cut_direction {
@@ -246,6 +245,76 @@ impl Settings {
             }
         }
         Value::Object(self.tags)
+    }
+}
+
+/// The complete traversal for facing and flat-floor finishing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlanarPattern {
+    OneWay,
+    Alternating,
+    Offset { inside_out: bool },
+}
+
+impl PlanarPattern {
+    pub fn native(self) -> &'static str {
+        match self {
+            Self::OneWay => "parallel",
+            Self::Alternating => "zigzag",
+            Self::Offset { inside_out: true } => "offset",
+            Self::Offset { inside_out: false } => "offset-outside-in",
+        }
+    }
+
+    /// An explicit legacy linking value can select a row traversal. When
+    /// both fields are present they must express the same traversal.
+    pub fn resolve(
+        pattern: Option<&Value>,
+        linking: Option<&Value>,
+        allow_offsets: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        let pattern = match pattern.map(Value::as_str) {
+            None => None,
+            Some(Some("parallel" | "one-way")) => Some(Self::OneWay),
+            Some(Some("zigzag")) => Some(Self::Alternating),
+            Some(Some("offset")) if allow_offsets => Some(Self::Offset { inside_out: true }),
+            Some(Some("offset-outside-in")) if allow_offsets => {
+                Some(Self::Offset { inside_out: false })
+            }
+            _ if allow_offsets => {
+                return Err("Choose one-way, alternating or offset floor finishing.");
+            }
+            _ => return Err("Facing pattern must be zigzag or one-way."),
+        };
+        let linking = match linking.map(Value::as_str) {
+            None => None,
+            Some(Some("one-way" | "oneWay")) => Some(Self::OneWay),
+            Some(Some("zigzag")) => Some(Self::Alternating),
+            _ if allow_offsets => return Err("Floor linking must be one-way or zigzag."),
+            _ => return Err("Facing linking must be zigzag or one-way."),
+        };
+        if let (Some(pattern), Some(linking)) = (pattern, linking)
+            && pattern != linking
+        {
+            return Err(
+                "Pattern and linking select different traversals. Set the pattern and clear linking.",
+            );
+        }
+        Ok(pattern.or(linking))
+    }
+
+    pub fn floor_angle(self, wanted: Option<&Value>) -> Result<Option<f64>, &'static str> {
+        match (self, wanted) {
+            (_, None) => Ok(None),
+            (Self::Offset { .. }, Some(_)) => {
+                Err("Pass angle applies only to rows. Clear it to use an offset floor pattern.")
+            }
+            (_, Some(value)) => value
+                .as_f64()
+                .filter(|angle| angle.is_finite())
+                .map(Some)
+                .ok_or("Floor pass angle must be a finite number."),
+        }
     }
 }
 

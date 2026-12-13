@@ -13,10 +13,12 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::operation_settings::PlanarPattern;
+
 use super::PlanOperation;
 use super::spec::params::{
-    CUT_DIRECTION, FACE_OVERLAP, FACE_RUN_PAST, FACE_SKIM, FACE_SKIM_FEED, FEED, FLOOR_Z, LINKING,
-    PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+    CUT_DIRECTION, FACE_OVERLAP, FACE_RUN_PAST, FACE_SKIM, FACE_SKIM_FEED, FEED, FLOOR_Z,
+    PASS_ANGLE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
@@ -67,19 +69,15 @@ impl NextPlanner for Planner {
         let floor = FLOOR_Z
             .decode(FLOOR_Z.get_resolved(&op.params()))
             .map_or_else(|| number(&FLOOR_Z), Ok)?;
-        let pattern_direction = match PATTERN.decode(parameter(op, &PATTERN)) {
-            Some("zigzag") => LineDirection::Zigzag,
-            Some("parallel" | "one-way") => LineDirection::OneWay,
-            _ => return Err(invalid("Facing pattern must be zigzag or one-way.".into())),
+        let direction = match super::planar_pattern(op, false, PlanarPattern::Alternating)? {
+            PlanarPattern::Alternating => LineDirection::Zigzag,
+            PlanarPattern::OneWay => LineDirection::OneWay,
+            PlanarPattern::Offset { .. } => {
+                return Err(invalid("Facing pattern must be zigzag or one-way.".into()));
+            }
         };
-        let direction = match parameter(op, &LINKING) {
-            None => pattern_direction,
-            value => match LINKING.decode(value) {
-                Some("zigzag") => LineDirection::Zigzag,
-                Some("one-way" | "oneWay") => LineDirection::OneWay,
-                _ => return Err(invalid("Facing linking must be zigzag or one-way.".into())),
-            },
-        };
+        // Alternating rows cut in both directions. This setting still
+        // determines the traversal of any guard boundary pass.
         let cut_direction = match CUT_DIRECTION.decode(parameter(op, &CUT_DIRECTION)) {
             Some("climb") => CutDirection::Climb,
             Some("conventional") => CutDirection::Conventional,

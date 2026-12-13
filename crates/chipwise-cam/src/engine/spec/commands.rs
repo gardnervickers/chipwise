@@ -45,15 +45,13 @@ pub struct Method {
     /// The canonical workbench kind. `None` while the method has no planner.
     pub kind: Option<&'static str>,
     pub search: &'static [&'static str],
-    /// Kept out of the add-toolpath picker while it plans too slowly to
-    /// offer. Saved and suggested toolpaths of its kind still plan.
-    pub withheld: bool,
 }
 
 impl Method {
-    /// Whether the picker offers this method.
+    /// Whether ordinary authoring offers this method.
     pub fn available(&self) -> bool {
-        self.kind.is_some() && !self.withheld
+        self.strategy()
+            .is_some_and(|strategy| !super::picker::withdrawn_kind(strategy.native_kind))
     }
 
     /// The strategy that plans this method.
@@ -111,16 +109,6 @@ const fn method(
         label,
         kind: Some(kind),
         search,
-        withheld: false,
-    }
-}
-
-/// A method kept out of the picker until it plans in seconds.
-#[allow(dead_code)]
-const fn withheld(method: Method) -> Method {
-    Method {
-        withheld: true,
-        ..method
     }
 }
 
@@ -305,6 +293,11 @@ impl Recipe {
         })
     }
 
+    /// Whether every step is available to author.
+    pub fn available(&self) -> bool {
+        self.methods().all(Method::available)
+    }
+
     /// The workbench kind each step adds.
     pub fn kinds(&self) -> impl Iterator<Item = &'static str> {
         self.methods()
@@ -485,11 +478,12 @@ pub fn kind_for(command: CommandId, method: &str) -> Option<OpKind> {
 /// The workbench kind an operation's authored choice selects among the
 /// methods its dispatch kind can carry out: the hole cycle.
 pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
-    None::<&'static str>
-        .or_else(|| {
-            (op.overrides.get("hole_method").and_then(Value::as_str) == Some("bore"))
-                .then_some("bore")
-        })
+    let authored = match op.overrides.get("hole_method").and_then(Value::as_str) {
+        Some("bore") => Some("bore"),
+        Some("drill") => Some("drill"),
+        _ => None,
+    };
+    authored
         .or_else(|| {
             let cycles = super::native_spec(op.kind.as_str())?.display.hole_cycles?;
             let calculated = op.calculated.as_ref()?;
@@ -500,8 +494,12 @@ pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
         })
         .or_else(|| {
             let peck = op.overrides.get(settings::PECK.native)?.as_f64()?;
-            (peck > 0. && super::native_spec(op.kind.as_str())?.display.hole_cycles.is_some())
-                .then_some("peck")
+            (peck > 0.
+                && super::native_spec(op.kind.as_str())?
+                    .display
+                    .hole_cycles
+                    .is_some())
+            .then_some("peck")
         })
 }
 
@@ -554,7 +552,6 @@ mod tests {
                     assert!(!method.available());
                     continue;
                 };
-                assert_eq!(method.available(), !method.withheld, "{kind}");
                 assert!(
                     listed_client_kinds().any(|listed| listed == kind),
                     "{}:{} names unlisted kind {kind}",
@@ -672,6 +669,12 @@ mod tests {
             derive("holes", json!({"hole_method": "bore"})),
             Some(("machine_holes", "bore"))
         );
+        let drill = Operation {
+            calculated: Some(json!({"operation_kind": "bore"})),
+            overrides: json!({"hole_method": "drill"}).as_object().unwrap().clone(),
+            ..Operation::new(OpKind::Holes)
+        };
+        assert_eq!(derive_method(&drill).unwrap().1.id, "drill");
         assert_eq!(
             derive("drilling", json!({})),
             Some(("machine_holes", "drill"))
@@ -704,12 +707,12 @@ mod tests {
         .unwrap();
         assert_eq!(job.schema_version, SCHEMA_VERSION);
         let op = &job.operations[0];
-        assert_eq!(op.command, Some(CommandId::MachineHoles));
-        assert_eq!(op.method.as_deref(), Some("drill"));
+        assert_eq!(op.command, None);
+        assert_eq!(op.method, None);
         let written = serde_json::to_value(&job).unwrap();
         assert_eq!(written["schema_version"], SCHEMA_VERSION);
-        assert_eq!(written["operations"][0]["command"], "machine_holes");
-        assert_eq!(written["operations"][0]["method"], "drill");
+        assert!(written["operations"][0]["command"].is_null());
+        assert!(written["operations"][0]["method"].is_null());
     }
 
     #[test]
@@ -733,6 +736,34 @@ mod tests {
         })))
         .unwrap_err();
         assert!(matches!(error, JobFileError::Malformed(_)));
+    }
+
+    #[test]
+    fn an_explicit_hole_method_refuses_a_conflicting_pin_and_switches_cleanly() {
+        let job = read_job(&job_file(json!({
+            "id": "a", "setup": "s1", "command": "machine_holes", "method": "drill",
+            "overrides": {"hole_method": "bore"},
+        })))
+        .unwrap();
+        let mut op = job.operations[0].clone();
+        assert!(option_problem(&op).unwrap().contains("conflicts"));
+        change_method(&mut op, CommandId::MachineHoles, "bore");
+        assert_eq!(option_problem(&op), None);
+        assert!(!op.overrides.contains_key("hole_method"));
+
+        let mut job = job;
+        for (alias, pin) in [("drill", "bore"), ("bore", "drill")] {
+            let reason = job
+                .add_operation(
+                    alias,
+                    "s1",
+                    OperationTargets::default(),
+                    None,
+                    json!({"hole_method": pin}).as_object().unwrap().clone(),
+                )
+                .unwrap_err();
+            assert!(reason.contains("conflicts"), "{reason}");
+        }
     }
 
     #[test]

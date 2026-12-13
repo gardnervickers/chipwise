@@ -625,56 +625,6 @@ async fn bar_on_the_rotary(
     (server, app, job, snapshot, part)
 }
 
-/// A rotary rough given only faces that do not run around the A axis (an
-/// end face across the bar and a bore through it) refuses at once, naming
-/// none it could turn, instead of planning a deep full turn. Which faces
-/// are left out when some do run around it is in the planner's own test.
-#[tokio::test]
-async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
-    let (_server, app, job, snapshot, part) = bar_on_the_rotary("pm728vt").await;
-    let setup = snapshot["setups"][0]["id"].clone();
-    let faces = part.analysis["faces"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let face = |test: &dyn Fn(&Value) -> bool| {
-        faces
-            .iter()
-            .find(|face| test(face))
-            .and_then(|face| face["id"].as_u64())
-            .map(|id| format!("face-{id}"))
-            .expect("coupon face")
-    };
-    let bore = face(&|face: &Value| {
-        face["kind"] == "cylinder"
-            && face["radius"]
-                .as_f64()
-                .is_some_and(|r| (r - 2.).abs() < 1e-6)
-    });
-    let end = face(&|face: &Value| {
-        face["kind"] == "plane" && face["centroid"][0].as_f64().is_some_and(|x| x.abs() < 1e-6)
-    });
-    let added = call(
-        &app,
-        "POST",
-        &format!("{job}/ops"),
-        json!({"kind":targets::ROTARY_ROUGH,"setup":setup,"targets":{"faces":[end, bore]},
-            "toolId":"em6","rev":snapshot["rev"]}),
-        StatusCode::OK,
-    )
-    .await;
-    let id = added["op"]["id"].as_str().unwrap().to_owned();
-    let snapshot = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
-    let refused = op(&snapshot, &id);
-    assert_eq!(refused["status"], "refused", "{refused}");
-    assert!(
-        refused["reason"].as_str().is_some_and(|reason| {
-            reason.contains("None of the picked faces runs around the rotary axis")
-        }),
-        "{refused}"
-    );
-}
-
 /// A wrapped engraving round the bar at its end, on the bar's surface,
 /// cuts the default depth into the bar and plunges straight in there
 /// rather than spiralling down through air.

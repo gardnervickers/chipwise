@@ -29,6 +29,27 @@ For example, keep the same pocket, cutter and stock allowance. A fixed setup per
 | How will this machine express motion? | [Kinematics](../crates/chipwise-kinematics) and [posts](../crates/chipwise-post) | Select actual joint solutions and preserve winding, events and source intervals through coordinate conversion and output rounding. The controller owns real-time interpolation. |
 | What can the host release? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Bind evidence to the current inputs and posted motion. Preserve the affected operation, contact and location through replay. Presentation supplies wording. |
 
+## Authored machining choices
+
+The [method catalog](../crates/chipwise-cam/src/engine/spec/commands.rs) and
+[availability rules](../crates/chipwise-cam/src/engine/spec/picker.rs) define
+what a host can offer. The strategy registry also contains research implementations.
+Steep and shallow, Scallop finish, Rotary rough and standalone Rest roughing
+remain identifiable when opening a job. Replace or disable those operations
+before planning with the built-in strategies. The [portfolio audit](research/portfolio/README.md)
+records the machining evidence behind the withdrawals.
+
+An explicit process constrains tool selection. A drill must fit the selected
+holes. Helical boring needs room for an orbit after accounting for wall stock.
+For threading, distinguish a specified hand from a guess based on pilot diameter.
+An explicit hand must agree with the target, cutter and available cycle.
+
+Face and Flat finish use Pattern to specify traversal. A saved Linking value
+can supply the traversal when Pattern was absent. Conflicting pins require
+an edit. Choosing a fresh Pattern clears the old Linking choice. Pass angle
+applies to rows. Waterline's flat-area stepover controls the rows across
+detected flats, while axial spacing controls the levels on the walls.
+
 ## Adaptive pocket traversal
 
 Choose **Adaptive Wavefront → Passes → Pocket traversal** per operation.

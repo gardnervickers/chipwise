@@ -64,9 +64,7 @@ impl Holes {
             || self
                 .thread_mill
                 .is_some_and(|settings| settings.radial_passes == 0)
-            || self.bore_stop
-                && (!matches!(self.kind, HoleKind::Bore | HoleKind::Reaming)
-                    || self.dwell_s.is_some())
+            || self.bore_stop && (self.kind != HoleKind::Reaming || self.dwell_s.is_some())
         {
             return Err(invalid(
                 job,
@@ -292,7 +290,14 @@ impl Holes {
         {
             return Err(invalid_diameter());
         }
-        if matches!(self.kind, HoleKind::Counterbore | HoleKind::Bore) && !diameter_match {
+        if self.kind == HoleKind::Bore {
+            if diameter - tool <= tol {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "Helical boring requires a cutter smaller than the requested bore after wall allowance.",
+                ));
+            }
             if !matches!(env.assembly.cutter().shape(), CutterShape::Flat { .. })
                 || self.dwell_s.is_some()
                 || self.bore_stop
@@ -331,10 +336,13 @@ impl Holes {
             })?;
             return Ok((CutMode::Interpolate { orbits, pitch }, diameter / 2.0));
         }
+        if self.kind == HoleKind::Counterbore && !diameter_match {
+            return Err(invalid_diameter());
+        }
         let kind = match self.kind {
             HoleKind::Tapping => CycleKind::RigidTap,
-            HoleKind::Reaming | HoleKind::Bore if self.bore_stop => CycleKind::BoreStop,
-            HoleKind::Reaming | HoleKind::Bore => {
+            HoleKind::Reaming if self.bore_stop => CycleKind::BoreStop,
+            HoleKind::Reaming => {
                 if self.dwell_s.is_some() {
                     CycleKind::BoreDwell
                 } else {

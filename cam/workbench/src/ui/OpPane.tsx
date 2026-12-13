@@ -3,7 +3,6 @@
 // at a time, each tab's fields drawn from the kind's schema. What went wrong
 // sits under the tab, where it can grow without moving the fields under the
 // cursor. Every edit applies at once and undoes.
-import { chainsFor } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { compound } from '../../contracts/compound.js';
 import { widgetOf } from '../../contracts/fields.js';
@@ -151,7 +150,7 @@ export function OpPane({op: raw}: {op: any}) {
   // add-toolpath picker, the one place a toolpath's kind is picked.
   const strategy = manifest.kindLabel(kindChoice(manifest, op));
   const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
-  const {groups, values} = opGroups(op);
+  const {groups, values, chains, context} = opGroups(op);
   const setup = S.doc.opSetup.get(op.id);
   const cutsCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0)});
@@ -159,7 +158,6 @@ export function OpPane({op: raw}: {op: any}) {
   const changed = changedFrom(values);
   const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
   const what = 'features';
-  const chains = chainsFor(op);
   const cutLine = [cutsCount ? `${cutsCount} ${cutsCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   const onEdit = (field: any, value: any, reset?: boolean) => edit({type:'toolpath', op:raw}, field, value, reset);
   const widgets: FieldCtx['widgets'] = {tool:(f, s, {id, editable}) => <ToolPick op={op} editable={editable} id={id} />};
@@ -167,8 +165,7 @@ export function OpPane({op: raw}: {op: any}) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
   }
-  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true,
-    context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
+  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context,
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
   const passes = op.readouts?.contourPasses ?? op.readouts?.borePasses;

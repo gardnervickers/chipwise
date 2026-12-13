@@ -95,23 +95,12 @@ pub struct OpEdit {
     pub name: Option<String>,
     pub kind: Option<String>,
     pub targets: Option<Value>,
-    #[serde(deserialize_with = "saved_params")]
     pub params: Map<String, Value>,
     pub tool_id: Option<String>,
     pub duplicate_of: Option<String>,
     ordered: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub enabled_edited: bool,
-}
-
-/// Saved settings without the roughing strategy of earlier builds, which no
-/// longer chooses anything.
-fn saved_params<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Map<String, Value>, D::Error> {
-    let mut params = Map::deserialize(deserializer)?;
-    params.remove(fields::STRATEGY.client);
-    Ok(params)
 }
 
 /// Read a saved workbench draft of any supported job version. Its engine
@@ -721,6 +710,9 @@ impl Draft {
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
+                if spec::picker::withdrawn(kind) {
+                    return Err(spec::picker::WITHDRAWN_REASON.into());
+                }
                 let native_kind = native_kind(kind);
                 if !supports_kind(native_kind) {
                     return Err(chipwise_cam::unavailable_operation_reason(native_kind)
@@ -823,6 +815,9 @@ impl Draft {
                 let id = op_id.ok_or("missing operation ID")?;
                 let index = self.operation_index(id)?;
                 let mut op = self.engine.operations[index].clone();
+                if spec::picker::withdrawn_kind(op.kind) {
+                    return Err(spec::picker::WITHDRAWN_REASON.into());
+                }
                 validate_op_selections(&op, self.ops.get(id), Some(part))?;
                 let mut edit = self.ops.get(id).cloned().unwrap_or_default();
                 edit.duplicate_of = Some(id.into());
@@ -1063,9 +1058,12 @@ impl Draft {
         let label = authoring::command(command).label;
         let method = authoring::find_method(command, method_id)
             .ok_or_else(|| format!("{label} has no method {method_id:?}."))?;
+        if method.kind.is_some_and(spec::picker::withdrawn) {
+            return Err(spec::picker::WITHDRAWN_REASON.into());
+        }
         let kind = method
             .kind
-            .filter(|_| authoring::kind_for(command, method.id).is_some())
+            .filter(|_| method.available() && authoring::kind_for(command, method.id).is_some())
             .ok_or_else(|| format!("{} is not available yet.", method.label))?;
         let index = self.operation_index(id)?;
         let op = &mut self.engine.operations[index];
@@ -1149,13 +1147,14 @@ impl Draft {
                     "Supply only one boundary. Use reset to clear a previous setting.".into(),
                 );
             }
+            if uses_planar_pattern(op.kind)
+                && params.contains_key(fields::PATTERN.client)
+                && !params.contains_key(fields::LINKING.client)
+            {
+                reset_op_param(op, edit, fields::LINKING.client);
+            }
             for (stored, value) in params {
                 let key = client_param(stored);
-                // Roughing has one strategy now. A choice sent by an earlier
-                // client is ignored.
-                if key == fields::STRATEGY.client {
-                    continue;
-                }
                 if key != stored
                     && is_finish_setting(key)
                     && params.get(key).is_some_and(|other| {
@@ -1738,7 +1737,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
         }
     }
     for (field, options) in [
-        ("pocketRoughing", &["adaptive", "offset", "zigzag"][..]),
+        ("pocketRoughing", &["adaptive"][..]),
         ("cutDirection", &["climb", "conventional"][..]),
     ] {
         if let Some(value) = optional_text(&settings["prefs"], field)?
@@ -2270,6 +2269,10 @@ fn validate_op_selections(
         .map_or(Ok(()), |(_, reason)| Err(reason))
 }
 
+fn uses_planar_pattern(kind: OpKind) -> bool {
+    matches!(kind, OpKind::Facing | OpKind::FlatFinish)
+}
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     edit.params.retain(|stored, _| client_param(stored) != key);
     if key == fields::TOOL.client || key == fields::TOOL.native {
@@ -2282,11 +2285,15 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     {
         op.overrides.remove(fields::TABS.native);
     }
-    if is_finish_setting(key) {
-        op.overrides.retain(|native, _| client_param(native) != key);
-    } else if let Some(native) = native_param(op.kind.as_str(), key) {
-        op.overrides.remove(native);
+    if uses_planar_pattern(op.kind)
+        && (key == fields::PATTERN.client || key == fields::LINKING.client)
+    {
+        edit.params.remove(fields::LINKING.client);
+        op.overrides.remove(fields::LINKING.native);
     }
+    // A withdrawn option no longer has an active editor or native_param,
+    // but either spelling may still be pinned on the saved operation.
+    op.overrides.retain(|native, _| client_param(native) != key);
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
@@ -2312,6 +2319,12 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         // unsupported. Dropping one here could generate an unrestricted cut.
         if is_finish_setting(client_param(key)) {
             op.overrides.insert(key.clone(), value.clone());
+            continue;
+        }
+        // Saved Face and Flat finish jobs may still pin linking. The native
+        // resolver uses it to read a previous traversal or refuse a conflict.
+        if uses_planar_pattern(op.kind) && key == fields::LINKING.client {
+            op.overrides.insert(fields::LINKING.native.into(), value.clone());
             continue;
         }
         let Some(property) = native_param(op.kind.as_str(), key) else {

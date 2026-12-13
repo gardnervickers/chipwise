@@ -128,7 +128,7 @@ async fn parallel_finish_rows_run_one_way_or_zig_zag() {
 async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
     let manifest = get("/api/manifest").await;
     let kinds = manifest["toolpathKinds"].as_array().unwrap();
-    for id in ["parallel", "waterline", "scallop"] {
+    for id in ["parallel", "waterline"] {
         let kind = kinds.iter().find(|kind| kind["id"] == id).unwrap();
         let field = kind["schema"]["fields"]
             .as_array()

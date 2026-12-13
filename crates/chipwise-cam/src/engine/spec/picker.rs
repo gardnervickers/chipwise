@@ -3,7 +3,7 @@
 //! path, and whether it is still experimental. The workbench never names a
 //! kind, so all of this travels with the kind in the manifest.
 
-use super::adaptive;
+use super::{OpKind, adaptive};
 
 /// Where a toolpath sits in a job, in the order a machinist runs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ const TABLE: &[(&str, PickerInfo)] = &[
         info(
             Stage::FlatFinishing,
             "groove",
-            "Straight slots cut to width, widened in passes when the tool is narrower.",
+            "Open a full-width slot in shallow layers.",
             "Keyways and straight slots",
             None,
             "slot keyway groove",
@@ -445,35 +445,50 @@ const TABLE: &[(&str, PickerInfo)] = &[
 ];
 
 pub fn picker_info(client_id: &str) -> Option<&'static PickerInfo> {
+    if withdrawn(client_id) {
+        return None;
+    }
     TABLE
         .iter()
         .find(|(id, _)| *id == client_id)
         .map(|(_, info)| info)
 }
 
-/// Toolpaths taken out of the picker and its suggestions until they plan in
-/// seconds and succeed on ordinary parts (Gardner, 2026-12-09: an
-/// unacceptably slow toolpath comes out of the UI until it is fixed). Jobs
-/// that already hold one still load and plan it.
-const WITHDRAWN: &[&str] = &[REST_ROUGH];
-
-/// Rest roughing's client kind.
-pub const REST_ROUGH: &str = "restRough";
-
-/// Whether a toolpath is withdrawn from the picker and its suggestions.
-pub fn withdrawn(client_id: &str) -> bool {
-    WITHDRAWN.contains(&client_id)
+/// Toolpaths withdrawn from ordinary machining while their strategies remain
+/// available for research.
+pub const fn withdrawn_kind(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::RestRough
+            | OpKind::SteepShallowFinish
+            | OpKind::ScallopFinish
+            | OpKind::RotaryRough
+    )
 }
 
-/// The toolpath that cleans up one place another left material: rest
-/// roughing after a toolpath that clears stock (or when none is known),
-/// pencil after any other, since a finishing toolpath leaves only what its
-/// cutter could not reach into. `None` while that toolpath is withdrawn.
+pub const WITHDRAWN_REASON: &str = "This toolpath has been withdrawn from ordinary machining.";
+
+/// Whether a native or workbench spelling names a withdrawn toolpath.
+pub fn withdrawn(kind: &str) -> bool {
+    super::spec_for_client(kind)
+        .map(|strategy| strategy.native_kind)
+        .or_else(|| kind.parse().ok())
+        .is_some_and(withdrawn_kind)
+}
+
+/// Whether an authored method offers this exact kind as its new toolpath.
+pub fn offers_kind(kind: &str) -> bool {
+    super::commands::method_for_client(kind)
+        .is_some_and(|(_, method)| method.available() && method.kind == Some(kind))
+}
+
+/// Pencil can follow a finishing toolpath to clean up a local corner.
 pub fn follow_up(after: Option<&str>) -> Option<&'static str> {
-    let clearing =
-        after.is_none_or(|id| picker_info(id).is_some_and(|info| info.stage == Stage::Clearing));
-    let kind = if clearing { REST_ROUGH } else { "pencil" };
-    (!withdrawn(kind)).then_some(kind)
+    let after = after?;
+    (!withdrawn(after)
+        && picker_info(after).is_none_or(|info| info.stage != Stage::Clearing)
+        && offers_kind("pencil"))
+    .then_some("pencil")
 }
 
 /// Picker order: by stage, then by the order in the table above.
@@ -490,13 +505,41 @@ mod tests {
 
     #[test]
     fn stock_left_follows_finishing_with_pencil_and_clearing_with_nothing() {
-        assert!(withdrawn("restRough"));
         assert_eq!(follow_up(None), None);
         assert_eq!(follow_up(Some("adaptive")), None);
-        assert_eq!(follow_up(Some("restRough")), None);
         assert_eq!(follow_up(Some("slot")), Some("pencil"));
         assert_eq!(follow_up(Some("parallel")), Some("pencil"));
         assert!(picker_info("pencil").is_some());
+    }
+
+    #[test]
+    fn withdrawn_kinds_keep_their_strategy_and_lose_their_authoring_choices() {
+        for (client, native) in [
+            ("restRough", OpKind::RestRough),
+            ("steepShallow", OpKind::SteepShallowFinish),
+            ("scallop", OpKind::ScallopFinish),
+            ("rotary_rough", OpKind::RotaryRough),
+        ] {
+            let (_, method) = super::super::commands::method_for_client(client).unwrap();
+            assert_eq!(method.strategy().unwrap().native_kind, native);
+            assert!(!method.available());
+            assert!(withdrawn(client));
+            assert!(withdrawn(native.as_str()));
+            assert!(picker_info(client).is_none());
+            assert!(follow_up(Some(client)).is_none());
+        }
+        for client in [
+            "adaptive",
+            "rest",
+            "rotary_finish",
+            "parallel",
+            "wrapped_pocket",
+        ] {
+            let (_, method) = super::super::commands::method_for_client(client).unwrap();
+            assert!(method.available());
+            assert!(!withdrawn(client));
+            assert!(picker_info(client).is_some());
+        }
     }
 
     #[test]

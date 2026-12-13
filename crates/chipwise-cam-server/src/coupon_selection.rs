@@ -483,7 +483,7 @@ fn parallel_finish_keeps_picked_faces_and_authored_options() {
             Some(id),
             json!({
                 "enabled":true, "targets":targets,
-                "params":{"linking":"oneWay","cutDirection":"conventional"}
+                "params":{"pattern":"parallel","cutDirection":"conventional"}
             }),
         )
         .unwrap();
@@ -491,7 +491,7 @@ fn parallel_finish_keeps_picked_faces_and_authored_options() {
     let flat = op(&selected, id);
     assert_eq!(flat["targets"], targets);
     assert_eq!(flat["targetsAuthored"], true);
-    for (key, value) in [("linking", "oneWay"), ("cutDirection", "conventional")] {
+    for (key, value) in [("pattern", "parallel"), ("cutDirection", "conventional")] {
         assert_eq!(flat["params"][key]["value"], value, "{flat}");
         assert_eq!(flat["params"][key]["source"], "override", "{flat}");
     }

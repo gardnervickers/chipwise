@@ -63,21 +63,6 @@ async fn shaft_rotary_finish_rings_the_bar() {
 /// A cam: an eccentric lobe between two journals on the bar's axis.
 const LOBE: &[u8] = include_bytes!("../../../../../cam/samples/lobe.step");
 
-/// Rotary roughing of the cam's lobe from the 24 mm bar: levels of rings
-/// that ride up onto the lobe where it stands above a level.
-#[tokio::test]
-#[ignore = "STEP fixture and whole-stock posted replay"]
-async fn lobe_is_roughed_from_the_bar_in_levels() {
-    shaft_wrapped(
-        Some(LOBE),
-        ROTARY_ROUGH.as_str(),
-        9.0,
-        Some("em6"),
-        "rotary/lobe-rough",
-    )
-    .await;
-}
-
 /// The shaft sample with a groove all the way around it.
 const SHAFT_GROOVE: &[u8] = include_bytes!("../../../../../cam/samples/shaft-groove.step");
 
@@ -707,12 +692,10 @@ async fn shaft_default_plan_turns_the_bar() {
     );
 }
 
-/// The cam lobe on round bar on the PM728 opens to one setup that roughs
-/// the lobe from the bar in levels and finishes it turning, all generated
-/// and verified, and the program posts.
+/// The cam lobe on round bar retains a rotary finish in its automatic plan.
 #[tokio::test]
 #[ignore = "STEP fixture default plan"]
-async fn lobe_default_plan_roughs_and_finishes_turning() {
+async fn lobe_default_plan_omits_withdrawn_rotary_roughing() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let (job, _) = upload(&app, "lobe.step", LOBE, None).await;
@@ -752,59 +735,9 @@ async fn lobe_default_plan_roughs_and_finishes_turning() {
             .collect::<Vec<_>>()
     );
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
-    for op in ops {
-        assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
-    }
     let kinds: Vec<_> = ops.iter().map(|op| op["kind"].as_str().unwrap()).collect();
-    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH.as_str());
-    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH.as_str());
-    assert!(
-        rough.is_some() && finish.is_some() && rough < finish,
-        "{kinds:?}"
-    );
-    call(
-        &app,
-        "POST",
-        &format!("{job}/verify"),
-        json!({}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let verification = timeout(Duration::from_secs(300), async {
-        loop {
-            let value = call(
-                &app,
-                "GET",
-                &format!("{job}/verify"),
-                Value::Null,
-                StatusCode::OK,
-            )
-            .await;
-            if value["current"] == true {
-                break value;
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(
-        verification["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|issue| issue["severity"] != "error"),
-        "{verification}"
-    );
-    let posted = call(
-        &app,
-        "POST",
-        &format!("{job}/post"),
-        json!({"programNumber":4041,"split":"single"}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert!(kinds.contains(&ROTARY_FINISH.as_str()), "{kinds:?}");
+    assert!(!kinds.contains(&ROTARY_ROUGH.as_str()), "{kinds:?}");
 }
 
 /// A line drawn on the bar's cylinder is engraved wrapped around it: the

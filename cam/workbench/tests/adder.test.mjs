@@ -13,7 +13,7 @@ const manifest = new Manifest({
     {id:'c1', label:'Clear material', search:['rough', 'clear'], methods:[
       {id:'m1', label:'Clear', kind:'k1', search:['hsm'], available:true},
       {id:'m2', label:'Clear (new planner)', kind:'k2', search:['wave'], available:true},
-      {id:'m0', label:'Not built', kind:null, search:['nothing'], available:false},
+      {id:'m0', label:'Not offered', kind:'k0', search:['nothing'], available:false},
     ]},
     {id:'c2', label:'Machine holes', search:['hole', 'drill'], methods:[
       {id:'m3', label:'Helical bore', kind:'k3', search:['bore', 'helical'], available:true},
@@ -23,6 +23,7 @@ const manifest = new Manifest({
     {id:'c4', label:'Wrap', search:['wrap'], methods:[{id:'m6', label:'Wrapped', kind:'k6', search:[], available:true}]},
   ],
   toolpathKinds: [
+    {id:'k0', name:'Not offered', command:'c1', method:'m0', schema:{targets:targets(['f1'])}},
     {id:'k1', name:'Clear', command:'c1', method:'m1', schema:{targets:targets(['f1'])}, picker:{stage:'first', summary:'Pockets and bosses.', glyph:'trochoid', maturity:'stable', keywords:'rough hsm'}},
     {id:'k2', name:'Clear (new)', command:'c1', method:'m2', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'trochoid', maturity:'experimental'}},
     {id:'k3', name:'Bore', command:'c2', method:'m3', schema:{targets:targets(['f2'])}, picker:{stage:'second', summary:'Holes bigger than the tool.', goodFor:'Large holes', glyph:'helix', maturity:'stable'}},
@@ -47,6 +48,7 @@ test('fit counts come from the features no toolpath in the program targets yet',
   const {fits} = model();
   assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
   assert.equal(fitWords(manifest, fits.get('k3')), '1 hole');
+  assert.equal(fits.has('k0'), false);
   const cut = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', status:'generated', targets:{features:['p1']}}]}]};
   assert.equal(fitWords(manifest, adderModel({manifest, job:cut, setup:cut.setups[0], features}).fits.get('k1')), '1 pocket');
   // Only a toolpath in the program cuts what it targets: one that failed or
@@ -128,6 +130,7 @@ test("a tapping kind is off on a machine that doesn't tap rigidly, with one reas
 
 test('seat and thread chips only add matching holes on this axis, even after drilling', () => {
   const manifest = new Manifest({
+    commands:[{id:'holes', methods:['any', 'stepped', 'threaded'].map((kind) => ({id:kind, kind}))}],
     featureKinds:[{id:'hole', address:'features', generic:false}],
     toolpathKinds:['any', 'stepped', 'threaded'].map((id) => ({
       id, name:id, schema:{targets:{...targets(['hole']), holeKinds:[id]}},

@@ -152,7 +152,7 @@ pub enum HoleKind {
     ThreadMill,
     /// A counterbore with optional bottom dwell at tool diameter.
     Counterbore,
-    /// Finish at tool diameter or interpolate a larger hole.
+    /// Interpolate a hole larger than the cutter.
     Bore,
 }
 
@@ -177,7 +177,7 @@ pub struct Holes {
     pub chip_break_mm: Option<f64>,
     /// Dwell at the bottom, in seconds.
     pub dwell_s: Option<f64>,
-    /// Stop the spindle before withdrawing from a same-diameter bore (G86).
+    /// Stop the spindle before withdrawing from an axial reaming cycle (G86).
     pub bore_stop: bool,
     /// Tool or operation pitch, in millimetres per revolution.
     pub tap_pitch_mm: Option<f64>,

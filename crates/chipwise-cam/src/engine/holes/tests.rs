@@ -239,37 +239,32 @@ fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
 }
 
 #[test]
-fn only_rigid_tapping_and_thread_milling_run_a_tap() {
-    let thread_mill = crate::engine::spec::settings::TAP_MODE
-        .choices
-        .iter()
-        .find(|choice| choice.label == "Thread mill")
-        .unwrap()
-        .value;
-    let tap_on = |mode: Option<&str>, rigid: bool| {
+fn tap_never_substitutes_thread_milling() {
+    let tap = |mode: Option<&str>| {
         let mut operation = Operation::new(OpKind::Tap);
         if let Some(mode) = mode {
             operation
                 .overrides
                 .insert(params::TAP_MODE.key().into(), json!(mode));
         }
-        kind(PlanOperation::unrecorded(&operation), &json!({}), rigid)
+        kind(PlanOperation::unrecorded(&operation), &json!({}))
     };
-    let tap = |mode| tap_on(mode, true);
     assert_eq!(tap(None), Ok(HoleKind::Tapping));
-    // Without rigid tapping an unset mode thread-mills a thread mill; a tap stays a tap.
-    assert_eq!(tap_on(None, false), Ok(HoleKind::Tapping));
+    // A machine capability or the geometry of a selected tool cannot
+    // authorize changing an authored Tap into a milling operation.
     assert_eq!(
         kind(
             PlanOperation::unrecorded(&Operation::new(OpKind::Tap)),
-            &json!({"tooth_height": 0.5}),
-            false
+            &json!({"type":"thread_mill","tooth_height": 0.5}),
         ),
-        Ok(HoleKind::ThreadMill)
+        Ok(HoleKind::Tapping)
     );
-    assert_eq!(tap_on(Some("rigid"), false), Ok(HoleKind::Tapping));
     assert_eq!(tap(Some("rigid")), Ok(HoleKind::Tapping));
-    assert_eq!(tap(Some(thread_mill)), Ok(HoleKind::ThreadMill));
+    assert!(
+        tap(Some("threadMill"))
+            .unwrap_err()
+            .contains("Thread mill operation")
+    );
     for (mode, process) in [
         ("floating", "floating holder"),
         ("floating_holder", "floating holder"),
@@ -503,13 +498,241 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
             .iter()
             .all(|operation| operation.kind != OpKind::Tap)
     );
-    assert!(
-        fallback
-            .job
-            .operations
+    assert!(fallback.job.operations.iter().any(|operation| {
+        operation.kind == OpKind::Thread && operation.name.contains("M5×0.8")
+    }));
+}
+
+#[test]
+fn selected_thread_hands_must_agree_with_each_other_and_the_cutter() {
+    use ThreadHand::{Conflicting, Left, Right};
+    let resolve = |targets: &[ThreadHand], requested, tool, tap| {
+        resolve_thread_hand(targets.iter().copied(), requested, tool, tap)
+    };
+    for targets in [[Left, Right], [Right, Left], [Left, Conflicting]] {
+        assert!(resolve(&targets, None, None, false).is_err());
+    }
+    assert_eq!(resolve(&[Left], None, None, false), Ok(Left));
+    assert!(resolve(&[Left], None, None, true).is_err());
+    assert_eq!(resolve(&[], None, None, true), Ok(Right));
+    assert_eq!(resolve(&[], None, Some(Left), false), Ok(Left));
+    assert!(resolve(&[Right], None, Some(Left), false).is_err());
+    assert!(resolve(&[], Some(Right), Some(Left), true).is_err());
+}
+
+#[test]
+fn thread_hand_from_a_tap_catalog_alias_survives_projection() {
+    let mut left_tap = crate::catalogs::default_library()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "tap-m5")
+        .unwrap()
+        .clone();
+    left_tap["type"] = json!("tap_left_hand");
+    let mut job = Job::default();
+    job.tool_library.tools.push(left_tap);
+    let library = effective_tool_library(&job).unwrap();
+    let tap = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["id"] == "tap-m5")
+        .unwrap();
+    assert_eq!(tap["type"], "tap");
+    assert_eq!(tap["thread_hand"], "left");
+}
+
+#[test]
+fn thread_hand_respects_authored_targets_and_the_clockwise_tap_cycle() {
+    let mut part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/holes.step"
+    ))
+    .unwrap();
+    let feature = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["family"] == "holes" && f["record"]["diameter"] == 4.2)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let inferred = part.analysis["recognized_threads"][&feature].clone();
+    assert!(inferred["hand"].is_null());
+    let registry = NextRegistry::production();
+    for ((kind, target, requested, direction, error), mill_mode) in [
+        (OpKind::Thread, None, None, None, None),
+        (OpKind::Thread, None, Some("left"), None, None),
+        (
+            OpKind::Thread,
+            Some("unspecified"),
+            Some("left"),
+            None,
+            None,
+        ),
+        (
+            OpKind::Thread,
+            Some("right"),
+            Some("left"),
+            None,
+            Some("conflicts with the specified"),
+        ),
+        (
+            OpKind::Thread,
+            Some("left"),
+            Some("right"),
+            None,
+            Some("conflicts with the specified"),
+        ),
+        (OpKind::Thread, Some("left"), None, Some("bottom_up"), None),
+        (
+            OpKind::Tap,
+            None,
+            Some("left"),
+            None,
+            Some("requires a right-hand"),
+        ),
+        (
+            OpKind::Tap,
+            Some("left"),
+            None,
+            None,
+            Some("requires a right-hand"),
+        ),
+        (OpKind::Tap, Some("right"), Some("right"), None, None),
+    ]
+    .into_iter()
+    .map(|case| (case, false))
+    .chain([(
+        (OpKind::Tap, None, None, None, Some("Thread mill operation")),
+        true,
+    )]) {
+        let mut recognition = inferred.clone();
+        if let Some(hand) = target {
+            recognition["basis"] = json!("authored_thread");
+            if hand != "unspecified" {
+                recognition["hand"] = json!(hand);
+            }
+        }
+        part.analysis["recognized_threads"][&feature] = recognition;
+        let mut job = sample_job("holes");
+        job.rigid_tap = kind == OpKind::Tap && !mill_mode;
+        let mut planner = JobPlanner::default();
+        let job = planner.with_suggested_setups(&part, job).unwrap();
+        let mut job = planner.outline(&part, job, &registry).unwrap().job;
+        job.prefs.keep_operation_order = true;
+        for operation in &mut job.operations {
+            operation.enabled =
+                operation.kind == OpKind::Holes && operation.name == "Machine 1 × Ø4.2 mm";
+            if operation.enabled {
+                operation.order = Some(0);
+            }
+        }
+        let id = "5b0c7a52-6f1e-4c2d-9d3a-2e7f1a9c4b61";
+        let mut operation = Operation {
+            id: id.into(),
+            setup: "top".into(),
+            order: Some(1),
+            targets: Some(serde_json::from_value(json!({"features":[feature]})).unwrap()),
+            ..Operation::new(kind)
+        };
+        if mill_mode {
+            operation
+                .overrides
+                .insert(params::TAP_MODE.key().into(), json!("threadMill"));
+        }
+        if let Some(hand) = requested {
+            operation
+                .overrides
+                .insert("thread_hand".into(), json!(hand));
+        }
+        if let Some(direction) = direction {
+            operation
+                .overrides
+                .insert("thread_direction".into(), json!(direction));
+        }
+        job.operations.push(operation);
+        let planned = planner
+            .plan_preview_with_registry(&part, job, &registry)
+            .unwrap();
+        let outcome = planned
+            .operation_outcomes
             .iter()
-            .any(|operation| { operation.kind == OpKind::Thread && operation.name.contains("M5×0.8") })
-    );
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let program = planned
+            .programs
+            .iter()
+            .find(|program| program.setup == "top")
+            .unwrap();
+        let index = program.toolpaths.iter().position(|path| path.op.0 == id);
+        if let Some(error) = error {
+            assert_ne!(outcome["status"], "planned", "{outcome:?}");
+            assert!(
+                outcome["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(error)),
+                "{outcome:?}"
+            );
+            assert!(index.is_none());
+            continue;
+        }
+        assert_eq!(outcome["status"], "planned", "{outcome:?}");
+        let index = index.unwrap();
+        let resolved = planned.plan["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["id"] == "top")
+            .unwrap();
+        let (_, posted) = post_hole_job("thread-hand", &part, &planned, program, resolved);
+        let text = posted.program.text.lines().collect::<Vec<_>>();
+        let blocks = posted
+            .program
+            .move_lines
+            .iter()
+            .filter(|row| row.operation == index)
+            .filter_map(|row| row.lines)
+            .flat_map(|range| &text[range.first - 1..range.last]);
+        if kind == OpKind::Tap && !mill_mode {
+            assert!(
+                blocks
+                    .flat_map(|line| line.split_whitespace())
+                    .any(|word| word == "G33.1")
+            );
+        } else {
+            let left = target.filter(|hand| *hand != "unspecified").or(requested) == Some("left");
+            let top_down = direction.map_or(left, |direction| direction == "top_down");
+            let mut helices = program.toolpaths[index]
+                .spans
+                .iter()
+                .filter_map(|span| match span {
+                    Span::ConstantAxis { moves, .. } => Some(moves),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|movement| match movement.curve {
+                    chipwise_geom::Curve3::Helix {
+                        from, to, normal, ..
+                    } => Some((to.z - from.z, normal.get().z)),
+                    _ => None,
+                })
+                .peekable();
+            assert!(helices.peek().is_some());
+            assert!(
+                helices
+                    .all(|(rise, normal)| (rise < 0.) == top_down && (normal * rise < 0.) == left)
+            );
+            let word = if left == top_down { "G3" } else { "G2" };
+            assert!(
+                blocks
+                    .filter(|line| line.split_whitespace().any(|word| word.starts_with('Z')))
+                    .flat_map(|line| line.split_whitespace())
+                    .any(|actual| actual == word)
+            );
+        }
+    }
 }
 
 fn sample_job(name: &str) -> Job {
@@ -1120,18 +1343,18 @@ fn replay(
                 let q = Point2::new(x, y);
                 let is_thread = matches!(operation.kind.as_str(), "tap" | "thread");
                 let thread = &group["thread"];
-                let pilot_level = if operation.kind == OpKind::Holes && thread["optional_thread"] == false
-                {
-                    // The finished thread and the tap's one-pitch lead have
-                    // replaced the pilot wall above the tap tip. Measure the
-                    // remaining pilot just below it.
-                    Some(
-                        thread["bottom_z"].as_f64().unwrap()
-                            - 1.25 * thread["pitch"].as_f64().unwrap(),
-                    )
-                } else {
-                    None
-                };
+                let pilot_level =
+                    if operation.kind == OpKind::Holes && thread["optional_thread"] == false {
+                        // The finished thread and the tap's one-pitch lead have
+                        // replaced the pilot wall above the tap tip. Measure the
+                        // remaining pilot just below it.
+                        Some(
+                            thread["bottom_z"].as_f64().unwrap()
+                                - 1.25 * thread["pitch"].as_f64().unwrap(),
+                        )
+                    } else {
+                        None
+                    };
                 let levels: &[f64] = if is_thread { &[0.2, 0.5, 0.8] } else { &[0.5] };
                 for fraction in levels {
                     let bore_top = group["bore_top_z"].as_f64().unwrap_or(top);

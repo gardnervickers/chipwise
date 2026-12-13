@@ -26,6 +26,7 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, RPlane, Thread, ThreadMill, ThreadMillForm,
 };
+use chipwise_part_insight::ThreadHand;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
@@ -61,7 +62,59 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
-        let kind = kind(operation, tool, input.job().rigid_tapping()).map_err(invalid)?;
+        let kind = kind(operation, tool).map_err(invalid)?;
+        if kind == HoleKind::Bore
+            && operation
+                .overrides()
+                .get(params::STEPOVER.key())
+                .is_some_and(|v| !v.is_null())
+        {
+            return Err(invalid(
+                "Bore stepover is unsupported. Remove the stepover override.".into(),
+            ));
+        }
+        let threading = matches!(kind, HoleKind::Tapping | HoleKind::ThreadMill);
+        let requested_hand = if threading {
+            thread_choice(operation, &params::THREAD_HAND, "right", "left")
+                .map_err(invalid)?
+                .map(|left| {
+                    if left {
+                        ThreadHand::Left
+                    } else {
+                        ThreadHand::Right
+                    }
+                })
+        } else {
+            None
+        };
+        let tool_hand = if threading {
+            match tool["thread_hand"].as_str() {
+                Some("right") => Some(ThreadHand::Right),
+                Some("left") => Some(ThreadHand::Left),
+                None if tool["thread_hand"].is_null() => None,
+                _ => return Err(invalid("The tool needs a valid thread hand.".into())),
+            }
+        } else {
+            None
+        };
+        if kind == HoleKind::Tapping
+            && (requested_hand == Some(ThreadHand::Left) || tool_hand == Some(ThreadHand::Left))
+        {
+            return Err(invalid(
+                "This rigid tapping cycle requires a right-hand thread and tap.".into(),
+            ));
+        }
+        let requested_top_down = if kind == HoleKind::ThreadMill {
+            thread_choice(
+                operation,
+                &params::THREAD_DIRECTION,
+                "bottom_up",
+                "top_down",
+            )
+            .map_err(invalid)?
+        } else {
+            None
+        };
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
@@ -111,6 +164,7 @@ impl NextPlanner for Planner {
         let part_bottom = input.operation_setup["part_bounds"]["min"][2].as_f64();
         let features = hole_features(input.part);
         let mut candidates = Vec::new();
+        let mut incompatible = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
         let heights = heights::resolve_for(
@@ -132,6 +186,11 @@ impl NextPlanner for Planner {
             let Some(centers) = group["centers"].as_array() else {
                 continue;
             };
+            let hand = if threading {
+                crate::plan::thread_hand(group)
+            } else {
+                None
+            };
             let dimensions = Dimensions::read(
                 group,
                 operation,
@@ -144,15 +203,20 @@ impl NextPlanner for Planner {
                 heights.as_ref(),
             )
             .map_err(invalid)?;
-            if !dimensions
-                .tool_fits(
-                    operation,
-                    kind,
-                    tool_diameter,
-                    input.job().finish_tolerance_mm(),
-                )
-                .map_err(invalid)?
-            {
+            let tool_fits = if kind == HoleKind::Bore {
+                dimensions.diameter - 2.0 * radial_stock - tool_diameter
+                    > input.job().finish_tolerance_mm()
+            } else {
+                dimensions
+                    .tool_fits(
+                        operation,
+                        kind,
+                        tool_diameter,
+                        input.job().finish_tolerance_mm(),
+                    )
+                    .map_err(invalid)?
+            };
+            if !tool_fits && !matches!(kind, HoleKind::Drilling | HoleKind::Bore) {
                 continue;
             }
             // A picked spot drill that cannot cut a countersink seat whole
@@ -228,6 +292,9 @@ impl NextPlanner for Planner {
                     })
                     .flatten()
                     .unwrap_or_default();
+                if !tool_fits {
+                    incompatible.push((candidates.len(), mouth));
+                }
                 candidates.push((
                     Hole {
                         mouth,
@@ -248,7 +315,7 @@ impl NextPlanner for Planner {
                             / 2.0,
                         face_match,
                     ),
-                    group["left_hand"] == true,
+                    hand,
                     bore_volume,
                 ));
             }
@@ -434,31 +501,36 @@ impl NextPlanner for Planner {
                 })?
         };
         drop(selection_timer);
+        if let Some((_, mouth)) = incompatible.iter().find(|(index, _)| selected[*index]) {
+            return Err(NextPlanError::Strategy {
+                operation: operation.id().to_owned(),
+                stage: "Selection".into(),
+                location: Some(mouth.to_array()),
+                message: if kind == HoleKind::Bore {
+                    "Select a cutter smaller than every selected bore after wall allowance.".into()
+                } else {
+                    "The selected drill does not fit every selected hole. Use separate toolpaths for different drill sizes.".into()
+                },
+            });
+        }
         let selected: Vec<_> = candidates
             .into_iter()
             .zip(selected)
-            .filter_map(|((hole, _, left_hand, bore_volume), selected)| {
-                selected.then_some((hole, left_hand, bore_volume))
+            .filter_map(|((hole, _, hand, bore_volume), selected)| {
+                selected.then_some((hole, hand, bore_volume))
             })
             .collect();
-        let left_hand = selected.iter().any(|(_, left, _)| *left);
-        if left_hand {
-            if kind == HoleKind::Tapping {
-                return Err(invalid(
-                    "This rigid tapping cycle requires a right-hand thread.".into(),
-                ));
-            }
+        if threading {
+            let hand = resolve_thread_hand(
+                selected.iter().filter_map(|(_, hand, _)| *hand),
+                requested_hand,
+                tool_hand,
+                kind == HoleKind::Tapping,
+            )
+            .map_err(invalid)?;
             if let Some(settings) = &mut thread_mill {
-                if selected.iter().any(|(_, left, _)| !left)
-                    || parameter(operation, &params::THREAD_HAND).is_some_and(|value| {
-                        params::THREAD_HAND.decode(Some(value)) != Some("left")
-                    })
-                {
-                    return Err(invalid(
-                        "Select one thread hand per machining operation.".into(),
-                    ));
-                }
-                settings.left_hand = true;
+                settings.left_hand = hand == ThreadHand::Left;
+                settings.top_down = requested_top_down.unwrap_or(settings.left_hand);
             }
         }
         strategy.thread_mill = thread_mill;
@@ -818,37 +890,47 @@ pub(crate) fn breakthroughs(
     Some(drills)
 }
 
-fn kind(operation: PlanOperation<'_>, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
-    let tap_mode = || params::TAP_MODE.decode(operation.overrides().get(params::TAP_MODE.key()));
+fn kind(operation: PlanOperation<'_>, tool: &Value) -> Result<HoleKind, String> {
+    let tool_type = tool["type"].as_str();
+    let hole_method = crate::operation_targets::requested_hole_process(
+        operation.kind(),
+        operation.method(),
+        operation.overrides().get("hole_method"),
+    )?;
+    let drill = || -> Result<HoleKind, String> {
+        if tool_type == Some("drill") {
+            Ok(HoleKind::Drilling)
+        } else {
+            Err("Select a drill for this holemaking process.".into())
+        }
+    };
+    let bore = || -> Result<HoleKind, String> {
+        if tool_type == Some("end_mill") {
+            Ok(HoleKind::Bore)
+        } else if operation.kind() == OpKind::Counterbore && tool_type == Some("counterbore") {
+            Err("A piloted counterbore requires a verified pilot. Select a smaller flat end mill for the seat.".into())
+        } else {
+            Err("Select a flat end mill for helical boring.".into())
+        }
+    };
     Ok(match operation.kind() {
         OpKind::Spot => HoleKind::SpotDrill,
         OpKind::Thread => HoleKind::ThreadMill,
         // Only rigid tapping is implemented. Other holders never fall back to it.
-        OpKind::Tap => match tap_mode() {
-            Some("threadMill") => HoleKind::ThreadMill,
-            Some(mode @ ("floating" | "floating_holder" | "manual")) => {
-                return Err(format!(
-                    "{} is not supported. Choose rigid tapping or thread milling.",
-                    if mode == "manual" {
-                        "Manual tapping"
-                    } else {
-                        "Tapping in a floating holder"
-                    }
-                ));
-            }
-            // Unset on a machine that can't tap rigidly: planning chose a
-            // thread mill, unless a tap was picked (a thread mill has teeth).
-            None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
-            _ => HoleKind::Tapping,
-        },
-        OpKind::Counterbore => HoleKind::Counterbore,
-        OpKind::Reaming => HoleKind::Reaming,
-        OpKind::Bore => HoleKind::Bore,
-        OpKind::Drilling => HoleKind::Drilling,
-        OpKind::Holes if matches!(tool["type"].as_str(), Some("end_mill" | "boring_bar")) => {
-            HoleKind::Bore
+        OpKind::Tap => {
+            crate::job::validate_tap_mode(operation)?;
+            HoleKind::Tapping
         }
-        OpKind::Holes => HoleKind::Drilling,
+        OpKind::Counterbore | OpKind::Bore => bore()?,
+        OpKind::Reaming => HoleKind::Reaming,
+        OpKind::Drilling => drill()?,
+        OpKind::Holes => match hole_method {
+            Some("drill") => drill()?,
+            Some("bore") => bore()?,
+            Some(method) => return Err(format!("Unsupported hole process {method}.")),
+            None if tool_type == Some("drill") => drill()?,
+            None => bore()?,
+        },
         _ => return Err(format!("Unsupported hole operation {}", operation.kind())),
     })
 }
@@ -875,6 +957,76 @@ fn optional_number(
         .transpose()
 }
 
+fn thread_choice(
+    operation: PlanOperation<'_>,
+    param: &Param<str>,
+    normal: &str,
+    alternate: &str,
+) -> Result<Option<bool>, String> {
+    // Automatic settings shown with the job may come from the first region.
+    // Resolve defaults after selection using all the selected thread hands.
+    let overrides = operation.overrides();
+    let native = param.get(overrides).filter(|value| !value.is_null());
+    let client = param.get_client(overrides).filter(|value| !value.is_null());
+    if let (Some(native), Some(client)) = (native, client)
+        && native != client
+    {
+        return Err(format!("Conflicting values for {}.", param.key()));
+    }
+    let value = native
+        .or(client)
+        .or_else(|| {
+            let resolved = param.get(operation.params())?;
+            (resolved["source"] != "auto")
+                .then(|| resolved.get("value"))
+                .flatten()
+        })
+        .or_else(|| param.get(operation.calculated()));
+    match value
+        .filter(|value| !value.is_null())
+        .map(|value| param.decode(Some(value)))
+    {
+        None => Ok(None),
+        Some(Some(name)) if name == normal => Ok(Some(false)),
+        Some(Some(name)) if name == alternate => Ok(Some(true)),
+        _ => Err(format!(
+            "Supply {normal} or {alternate} for {}.",
+            param.key()
+        )),
+    }
+}
+
+fn resolve_thread_hand(
+    targets: impl Iterator<Item = ThreadHand>,
+    requested: Option<ThreadHand>,
+    tool: Option<ThreadHand>,
+    rigid_tap: bool,
+) -> Result<ThreadHand, String> {
+    let mut specified = None;
+    for hand in targets {
+        if hand == ThreadHand::Conflicting || specified.is_some_and(|previous| previous != hand) {
+            return Err(
+                "Select holes with one specified thread hand per machining operation.".into(),
+            );
+        }
+        specified = Some(hand);
+    }
+    let hand = specified
+        .or(requested)
+        .or(tool)
+        .unwrap_or(ThreadHand::Right);
+    if requested.is_some_and(|requested| requested != hand) {
+        return Err("The requested thread hand conflicts with the specified thread.".into());
+    }
+    if tool.is_some_and(|tool| tool != hand) {
+        return Err("The selected cutter's thread hand conflicts with the operation.".into());
+    }
+    if rigid_tap && hand != ThreadHand::Right {
+        return Err("This rigid tapping cycle requires a right-hand thread and tap.".into());
+    }
+    Ok(hand)
+}
+
 fn thread_mill_parameters(
     operation: PlanOperation<'_>,
     tool: &Value,
@@ -886,19 +1038,6 @@ fn thread_mill_parameters(
                 .ok_or_else(|| format!("Supply a whole number for {}.", param.key()))
         })
     };
-    let choice = |param: &Param<str>, default, alternate| {
-        let Some(value) = parameter(operation, param) else {
-            return Ok(false);
-        };
-        match param.decode(Some(value)) {
-            Some(name) if name == default => Ok(false),
-            Some(name) if name == alternate => Ok(true),
-            _ => Err(format!(
-                "Supply {default} or {alternate} for {}.",
-                param.key()
-            )),
-        }
-    };
     let form = match tool["thread_form"].as_str() {
         Some("single_point") => ThreadMillForm::SinglePoint,
         Some("multi_form") => ThreadMillForm::MultiForm,
@@ -909,8 +1048,8 @@ fn thread_mill_parameters(
     Ok(ThreadMill {
         radial_passes: passes(&params::RADIAL_PASSES, 1)?,
         spring_passes: passes(&params::THREAD_SPRING_PASSES, 0)?,
-        top_down: choice(&params::THREAD_DIRECTION, "bottom_up", "top_down")?,
-        left_hand: choice(&params::THREAD_HAND, "right", "left")?,
+        top_down: false,
+        left_hand: false,
         form,
     })
 }
@@ -932,22 +1071,35 @@ fn cycle_parameters(
             .to_ascii_lowercase()
     };
     let drill = kind == HoleKind::Drilling;
-    let drills = matches!(
-        kind,
-        HoleKind::SpotDrill | HoleKind::Drilling | HoleKind::Counterbore
-    );
-    let bores = matches!(kind, HoleKind::Reaming | HoleKind::Bore);
+    let drills = matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling);
+    let bores = kind == HoleKind::Reaming;
+    let peck_method = drill && operation.method() == Some("peck");
     let require =
         |value: Option<f64>, label| value.ok_or_else(|| format!("{cycle} requires {label}."));
     match name.as_str() {
+        "auto" if peck_method && dwell.is_none() && chip_break.is_none() => Ok((
+            Some(peck.ok_or("Peck drilling requires a positive peck distance.")?),
+            None,
+            None,
+            false,
+        )),
+        "auto" if peck_method => {
+            Err("Peck drilling does not use dwell or implicit chip-break lift.".into())
+        }
+        "auto"
+            if kind == HoleKind::Bore
+                && (peck.is_some() || chip_break.is_some() || dwell.is_some()) =>
+        {
+            Err("Helical boring does not use peck, chip-break lift or dwell.".into())
+        }
         "auto" => Ok((
             peck.filter(|_| drill && dwell.is_none()),
             chip_break,
             dwell,
             false,
         )),
-        "g81" | "drill" if drills => Ok((None, None, None, false)),
-        "g82" | "dwell" if drills => {
+        "g81" | "drill" if drills && !peck_method => Ok((None, None, None, false)),
+        "g82" | "dwell" if drills && !peck_method => {
             Ok((None, None, Some(require(dwell, "dwell seconds")?), false))
         }
         "g83" | "peck" if drill => Ok((Some(require(peck, "a peck distance")?), None, None, false)),
@@ -962,9 +1114,8 @@ fn cycle_parameters(
         "g89" | "bore_dwell" if bores => {
             Ok((None, None, Some(require(dwell, "dwell seconds")?), false))
         }
-        "g33.1" | "g84" | "rigid_tap" if matches!(kind, HoleKind::Tapping) => {
-            Ok((None, None, None, false))
-        }
+        "g84" if operation.kind() == OpKind::Tap => Err(crate::job::G84_MIGRATION.into()),
+        "g33.1" | "rigid_tap" if matches!(kind, HoleKind::Tapping) => Ok((None, None, None, false)),
         _ => Err(format!(
             "Cycle {cycle} does not apply to {}.",
             operation.kind()

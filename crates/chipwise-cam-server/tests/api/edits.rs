@@ -391,7 +391,7 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
 }
 
 #[tokio::test]
-async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
+async fn rest_kinds_keep_their_settings_and_pencil_reports_an_invalid_face() {
     let kinds = get("/api/operation-kinds").await;
     for id in ["rest", "restRough", "pencil"] {
         let entry = kinds
@@ -400,7 +400,7 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
             .iter()
             .find(|kind| kind["id"] == id)
             .unwrap();
-        assert_ne!(entry["available"], false);
+        assert_eq!(entry["available"] == false, id == "restRough");
         let fields = entry["editableParams"].as_array().unwrap();
         for key in [
             "restSource",
@@ -441,7 +441,6 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
     let fields = slot["editableParams"].as_array().unwrap();
     for key in [
         "stepdown",
-        "stepover",
         "leaveWalls",
         "leaveFloors",
         "floorZ",
@@ -449,7 +448,7 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
     ] {
         assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
     }
-    for key in ["radialEngagementPct", "cutDirection"] {
+    for key in ["radialEngagementPct", "cutDirection", "stepover"] {
         assert!(
             !fields.iter().any(|field| field == key),
             "{key}: {fields:?}"

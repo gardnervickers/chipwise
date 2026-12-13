@@ -83,7 +83,7 @@ fn scallop_uniform_spacing_fails_spherical_crest_gate() {
 const SCALLOP_FINISH: &str = "scallop_finish";
 
 #[test]
-fn production_registry_plans_an_authored_scallop_finish() {
+fn explicitly_registered_scallop_can_still_be_studied() {
     use crate::{
         Job, OperationTargets, Planner, SetupFixture, Stock, analyse_step,
         engine::{NextRegistry, environment::part_mesh},
@@ -141,8 +141,14 @@ fn production_registry_plans_an_authored_scallop_finish() {
             serde_json::from_value(json!({"max_cusp_height_mm": 0.05})).unwrap(),
         )
         .unwrap();
-    let planned = planner.plan_preview(&part, job).unwrap();
-    let registry = NextRegistry::production();
+    let mut registry = NextRegistry::with_builtin_strategies();
+    registry.register(
+        SCALLOP_FINISH,
+        crate::engine::next_surface::FinishingPlanner,
+    );
+    let planned = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
     assert!(registry.supports(SCALLOP_FINISH));
     let path = registry.plan_operation(&planned, &id).unwrap();
     assert!(path.cutting_length() > 25.0);
@@ -794,4 +800,76 @@ fn scallop_blade_lead_lean_posts_and_replays() {
         eprintln!("blade scallop achievable time by move kind: {by_kind:?}");
     }
     verified(report);
+}
+
+mod research_levels {
+    use crate::Planned;
+    include!("../../../../tests/support/level_share.rs");
+}
+
+#[test]
+fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
+    use crate::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
+    use serde_json::json;
+    let mut registry = NextRegistry::with_builtin_strategies();
+    registry.register(
+        crate::spec::OpKind::SteepShallowFinish.as_str(),
+        crate::engine::next_surface::FinishingPlanner,
+    );
+    let part = analyse_step(include_bytes!(
+        "../../../../../../cam/fixtures/coupons/dome.step"
+    ))
+    .unwrap();
+    // The suggested job, unplanned and switched off, with only the new finish
+    // on the dome coupon's cap: level at the apex and about 32° at the rim, so
+    // a 60° crossover leaves it all to the rows and a 30° one puts the rim on
+    // levels.
+    let mut job = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let shares: Vec<_> = [60.0, 30.0]
+        .into_iter()
+        .map(|crossover| {
+            let mut job = job.clone();
+            let id = job
+                .add_operation(
+                    "steepShallow",
+                    "top",
+                    OperationTargets {
+                        // Face 6 is the spherical cap.
+                        faces: vec![6],
+                        ..Default::default()
+                    },
+                    None,
+                    serde_json::from_value(json!({"crossover_slope_deg": crossover})).unwrap(),
+                )
+                .unwrap();
+            let planned = Planner::default()
+                .plan_preview_with_registry(&part, job, &registry)
+                .unwrap();
+            let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+            let outcome = outcomes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|outcome| outcome["id"] == id.as_str())
+                .unwrap();
+            assert_eq!(outcome["status"], "planned", "{outcome}");
+            research_levels::level_share(&planned, &id)
+        })
+        .collect();
+    assert!(
+        shares[0] < shares[1],
+        "level share at 60° and 30°: {shares:?}"
+    );
 }

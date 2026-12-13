@@ -86,15 +86,39 @@ fn floor_parameter_errors() {
             ),
             (
                 json!({"overrides": {"pattern": "unknown", "linking": "unknown"}}),
-                "test-op: Choose parallel, zigzag or offset floor finishing.",
+                "test-op: Choose one-way, alternating or offset floor finishing.",
             ),
             (
                 json!({"overrides": {"linking": "unknown", "pass_angle_deg": "bad"}}),
                 "test-op: Floor linking must be one-way or zigzag.",
             ),
             (
+                json!({"overrides": {"pattern": "zigzag", "linking": "one-way"}}),
+                "test-op: Pattern and linking select different traversals. Set the pattern and clear linking.",
+            ),
+            (
+                json!({"overrides": {"pattern": "offset", "linking": "one-way"}}),
+                "test-op: Pattern and linking select different traversals. Set the pattern and clear linking.",
+            ),
+            (
+                json!({"overrides": {"pattern": "offset-outside-in", "pass_angle_deg": 0.}}),
+                "test-op: Pass angle applies only to rows. Clear it to use an offset floor pattern.",
+            ),
+            (
+                json!({"overrides": {"cut_direction": []}}),
+                "test-op: Floor cutting direction must be climb or conventional.",
+            ),
+            (
+                json!({"overrides": {"pattern": 42}}),
+                "test-op: Choose one-way, alternating or offset floor finishing.",
+            ),
+            (
+                json!({"overrides": {"linking": false}}),
+                "test-op: Floor linking must be one-way or zigzag.",
+            ),
+            (
                 json!({"calculated": {"pass_angle_deg": "bad"}}),
-                "test-op: pass_angle_deg must be a finite number.",
+                "test-op: Floor pass angle must be a finite number.",
             ),
             (
                 json!({"overrides": {"slope_from_deg": 1., "boundary_cleanup": "bad"}}),
@@ -131,7 +155,6 @@ fn floor_parameter_errors() {
 #[test]
 fn floor_parameter_defaults_reach_the_chain() {
     let mut operation = floor_operation();
-    operation["overrides"] = json!({"pattern": 42, "linking": false, "cut_direction": []});
     operation["calculated"]["floor_skin_mm"] = json!("bad");
     let planned = plan_with_stub(
         &Planner,
@@ -147,6 +170,47 @@ fn floor_parameter_defaults_reach_the_chain() {
     )
     .unwrap();
     assert_eq!(planned.spindle_rpm, Some(1000.));
+}
+
+#[test]
+fn flat_floor_resolves_the_traversal_before_linking() {
+    for (params, overrides, stays_down) in [
+        (
+            json!({}),
+            json!({"pattern": "parallel", "pass_angle_deg": 45.}),
+            false,
+        ),
+        (
+            json!({}),
+            json!({"pattern": "zigzag", "linking": "zigzag"}),
+            true,
+        ),
+        (
+            json!({"pattern": {"value": "zigzag"}}),
+            json!({"linking": "oneWay"}),
+            false,
+        ),
+        (
+            json!({"pass_angle_deg": {"value": 90.}}),
+            json!({"pattern": "offset"}),
+            true,
+        ),
+    ] {
+        let mut operation = floor_operation();
+        operation["params"] = params;
+        operation["overrides"] = overrides;
+        plan_with_stub(
+            &Planner,
+            &json!({"floor_z": -3.}),
+            Some(&json!({"id": "test-tool", "type": "end_mill", "diameter": 1.})),
+            &operation,
+            &|_, links| {
+                assert_eq!(links.transfers.cutting_step_max_length > 0., stays_down);
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+    }
 }
 
 // A floor pass has no lead unless one is set. A set lead goes to the linker

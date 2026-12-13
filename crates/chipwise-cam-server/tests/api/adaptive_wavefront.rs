@@ -22,11 +22,9 @@ async fn adaptive_wavefront_is_the_one_roughing_toolpath() {
     assert_eq!(kind["name"], adaptive::LABEL, "{kind}");
     assert_eq!(kind["picker"]["name"], adaptive::LABEL, "{kind}");
     assert_eq!(kind["picker"]["maturity"], "stable", "{kind}");
-    // Its strategy is fixed, so it is not a setting anyone sees.
-    for field in kind["schema"]["fields"].as_array().unwrap() {
-        if field["key"] == "strategy" {
-            assert_eq!(field["tier"], "hidden", "{field}");
-        }
+    let fields = kind["schema"]["fields"].as_array().unwrap();
+    for key in ["strategy", "rampAngle", "cutDirection"] {
+        assert!(fields.iter().all(|field| field["key"] != key), "{kind}");
     }
 }
 

@@ -5,20 +5,19 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Job, OperationPlanningSource, Part, Planned, Planner, analyse_step,
+    Job, OperationPlanningSource, OperationTargets, Part, Planned, Planner, analyse_step,
     engine::{
         NextRegistry,
         spec::{
             OpKind,
-            params::{CROSSOVER_SLOPE, FEED, PLUNGE, RAMP, SPINDLE_RPM, STEPOVER},
+            params::{FEED, PLUNGE, RAMP, SPINDLE_RPM, STEPOVER},
         },
     },
 };
 use chipwise_toolpath::{Feed, MachineEvent, MoveKind, Span, Toolpath};
 
-/// The dome, finished by one added toolpath of `kind` on the faces and
-/// setup of the suggested surface finish, after the suggested facing when
-/// `faced`.
+/// The dome with an authored Parallel pass on its spherical cap, after the
+/// suggested facing when `faced`.
 struct Dome {
     part: Part,
     planner: Planner,
@@ -30,7 +29,7 @@ struct Dome {
 
 impl Dome {
     /// The dome and its first plan.
-    fn new(kind: &str, overrides: Value, faced: bool) -> (Self, Planned) {
+    fn new(overrides: Value, faced: bool) -> (Self, Planned) {
         let part = analyse_step(include_bytes!(
             "../../../../../cam/fixtures/coupons/dome.step"
         ))
@@ -46,13 +45,6 @@ impl Dome {
             .unwrap()
             .job;
         job.finish_tolerance_mm = 0.5;
-        let suggested = job
-            .operations
-            .iter()
-            .find(|operation| operation.kind == OpKind::ParallelFinish)
-            .expect("the job should include a surface finish");
-        let setup = suggested.setup.clone();
-        let targets = suggested.targets.clone().unwrap_or_default();
         for operation in &mut job.operations {
             operation.enabled &= faced && operation.kind == OpKind::Facing;
         }
@@ -67,7 +59,16 @@ impl Dome {
             unreachable!()
         };
         let finish = job
-            .add_operation(kind, &setup, targets, None, overrides)
+            .add_operation(
+                "parallel",
+                "top",
+                OperationTargets {
+                    faces: vec![6], // The coupon's spherical cap.
+                    ..Default::default()
+                },
+                None,
+                overrides,
+            )
             .unwrap();
         let mut planner = Planner::default();
         let cold = planner.plan_preview(&part, job).unwrap();
@@ -195,29 +196,6 @@ impl Dome {
             })
             .collect()
     }
-
-    /// Cut passes at one height, the steep band's levels, and across
-    /// heights, the shallow band's rows.
-    fn bands(&self, plan: &Planned) -> (usize, usize) {
-        let mut passes = std::collections::BTreeMap::<u32, (f64, f64)>::new();
-        for span in &self.path(plan).spans {
-            let Span::ConstantAxis { moves, .. } = span else {
-                continue;
-            };
-            for step in moves.iter().filter(|step| step.kind == MoveKind::Cut) {
-                let Some(pass) = step.tag.pass else { continue };
-                let range = passes.entry(pass).or_insert((f64::MAX, f64::MIN));
-                for z in [step.curve.start().z, step.curve.end().z] {
-                    *range = (range.0.min(z), range.1.max(z));
-                }
-            }
-        }
-        let levels = passes
-            .values()
-            .filter(|(low, high)| high - low < 1e-9)
-            .count();
-        (levels, passes.len() - levels)
-    }
 }
 
 fn bytes(plan: &Planned) -> Vec<u8> {
@@ -230,26 +208,19 @@ fn machine_feed(plan: &Planned) -> f64 {
         .unwrap()
 }
 
-/// A steep and shallow finish on the dome with both bands: levels down the
-/// cap's sides steeper than 17.5 degrees and rows over its top below 22.5.
-fn steep_and_shallow(feed: Option<f64>, faced: bool) -> (Dome, Planned) {
-    let mut overrides = json!({(CROSSOVER_SLOPE.key()): 20.0, (STEPOVER.key()): 3.0});
+fn parallel(feed: Option<f64>, faced: bool) -> (Dome, Planned) {
+    let mut overrides = json!({(STEPOVER.key()): 3.0});
     if let Some(feed) = feed {
         overrides[FEED.key()] = json!(feed);
     }
-    Dome::new("steepShallow", overrides, faced)
+    Dome::new(overrides, faced)
 }
 
-/// The rates a steep and shallow finish only writes out are stamped: an
-/// edit of the feed, plunge and spindle speed reuses both joined bands with
-/// the new rates written in, and plans what a fresh plan does. Every reuse
-/// is checked against a fresh plan of the finish, its contacts and omitted
-/// cuts included.
+/// An edit of feed, plunge and spindle speed reuses the finish with the new
+/// rates. Compare the result with a fresh plan, including contacts and omitted cuts.
 #[test]
 fn surface_finish_rates_are_written_into_the_plan_they_leave_unchanged() {
-    let (mut dome, cold) = steep_and_shallow(None, false);
-    let (levels, rows) = dome.bands(&cold);
-    assert!(levels > 0 && rows > 0, "{levels} levels, {rows} rows");
+    let (mut dome, cold) = parallel(None, false);
     let motion = dome.motion(&cold);
     let (feed, plunge, rpm) = (
         dome.rate(FEED.key()),
@@ -290,7 +261,7 @@ fn surface_finish_rates_are_written_into_the_plan_they_leave_unchanged() {
 /// again with the same motion.
 #[test]
 fn a_surface_finish_is_planned_again_when_its_rates_meet_or_part() {
-    let (mut dome, cold) = steep_and_shallow(None, false);
+    let (mut dome, cold) = parallel(None, false);
     let motion = dome.motion(&cold);
     let plunge = dome.rate(PLUNGE.key());
     let machine = machine_feed(&cold);
@@ -313,24 +284,26 @@ fn a_surface_finish_is_planned_again_when_its_rates_meet_or_part() {
     }
 }
 
-/// A feed edit plans a steep and shallow finish again only where a link
-/// choice made with the feed comes out differently. On the dome one does
-/// between 0.15 and 0.1 of the calculated feed: at 0.15 the plan is reused
-/// unmoved, at 0.1 it is planned again and moves. Undoing the edit and
-/// making it again plans nothing. A stepover edit plans again.
+/// A small feed edit leaves the one-way rows and their connections in place.
+/// At low feed the linker changes a connection. Undoing and redoing that
+/// edit reuses both plans. Changing stepover generates new rows.
 #[test]
 fn a_feed_edit_plans_a_surface_finish_again_only_across_a_link_choice() {
-    let (mut dome, cold) = steep_and_shallow(None, false);
+    let (mut dome, cold) = Dome::new(json!({(STEPOVER.key()): 3.0, "linking": "oneWay"}), false);
     let motion = dome.motion(&cold);
     let feed = dome.rate(FEED.key());
-    let (warm, replanned) = dome.replans(&dome.edited(&[(FEED.key(), json!(feed * 0.15))]));
+    let (warm, replanned) = dome.replans(&dome.edited(&[(FEED.key(), json!(feed * 0.95))]));
     assert!(!replanned);
     assert_eq!(dome.motion(&warm), motion);
 
-    let slow = dome.edited(&[(FEED.key(), json!(feed * 0.1))]);
-    let (crossed, replanned) = dome.replans(&slow);
-    assert!(replanned);
-    assert_ne!(dome.motion(&crossed), motion);
+    let (slow, crossed) = [0.1, 0.01, 0.001]
+        .into_iter()
+        .find_map(|ratio| {
+            let slow = dome.edited(&[(FEED.key(), json!(feed * ratio))]);
+            let (crossed, replanned) = dome.replans(&slow);
+            (replanned && dome.motion(&crossed) != motion).then_some((slow, crossed))
+        })
+        .expect("lower feed changes a link choice and the plan");
     let (warm, replanned) = dome.replans(&cold.job);
     assert!(!replanned);
     assert!(bytes(&warm) == bytes(&cold));
@@ -349,7 +322,7 @@ fn a_feed_edit_plans_a_surface_finish_again_only_across_a_link_choice() {
 /// and plans again, as a fresh plan does.
 #[test]
 fn a_surface_finish_reuses_its_rates_only_on_stock_its_plan_holds_for() {
-    let (mut dome, cold) = steep_and_shallow(None, true);
+    let (mut dome, cold) = parallel(None, true);
     let feed = dome.rate(FEED.key());
     let mut job = dome.edited(&[(FEED.key(), json!(feed * 0.9))]);
     let facing = job
@@ -388,7 +361,7 @@ fn a_surface_finish_reuses_its_rates_only_on_stock_its_plan_holds_for() {
 /// plunge rate.
 #[test]
 fn a_parallel_finish_reuses_its_plan_across_a_feed_edit_under_a_feed_height() {
-    let (mut parallel, cold) = Dome::new("parallel", json!({(STEPOVER.key()): 3.0}), false);
+    let (mut parallel, cold) = parallel(None, false);
     let machine = machine_feed(&cold);
     let (feed, plunge) = (parallel.rate(FEED.key()), parallel.rate(PLUNGE.key()));
     let (_, replanned) = parallel.replans(&parallel.edited(&[(FEED.key(), json!(feed * 0.9))]));
@@ -404,13 +377,13 @@ fn a_parallel_finish_reuses_its_plan_across_a_feed_edit_under_a_feed_height() {
     assert_eq!(parallel.rates(&warm, MoveKind::Link), [plunge, machine]);
 }
 
-/// A steep and shallow finish planned at a feed over the machine's limit
+/// A finish planned at a feed over the machine's limit
 /// keeps its links at the feed, so an edit below the limit, where the
 /// linker raises proved air links to it, plans again, as a fresh plan does.
 #[test]
 fn a_surface_finish_planned_over_the_machine_feed_is_planned_again_under_it() {
     let machine = 5000.0;
-    let (mut above, cold) = steep_and_shallow(Some(1.2 * machine), false);
+    let (mut above, cold) = parallel(Some(1.2 * machine), false);
     assert_eq!(machine_feed(&cold), machine);
     assert_eq!(above.rates(&cold, MoveKind::Link), [1.2 * machine]);
     let job = above.edited(&[(FEED.key(), json!(0.9 * machine))]);

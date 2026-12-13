@@ -1062,8 +1062,8 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
-        "left_hand": {
-          "type": "boolean"
+        "hand": {
+          "enum": ["right", "left", "conflicting"]
         },
         "note": {
           "type": "string"

@@ -335,12 +335,10 @@ pub(crate) fn assert_floor_generated(op: &Value) {
         op["playbackTime"].as_f64().unwrap(),
     );
     assert!(cutting > 0.0, "{op}");
-    if op["params"]["linking"]["value"] == "zigzag"
-        || matches!(
-            op["params"]["pattern"]["value"].as_str(),
-            Some("offset" | "offset-outside-in")
-        )
-    {
+    if matches!(
+        op["params"]["pattern"]["value"].as_str(),
+        Some("zigzag" | "offset" | "offset-outside-in")
+    ) {
         assert!(ramps < 0.75 * cutting, "{op}");
     }
 }

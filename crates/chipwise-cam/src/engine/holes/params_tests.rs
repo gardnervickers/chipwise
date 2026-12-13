@@ -139,7 +139,7 @@ fn hole_errors(label: &str, tool_type: &str, cases: &[(Value, &str)]) {
 fn hole_parameter_errors() {
     hole_errors(
         "Drill",
-        "drill_tool",
+        "drill",
         &[
             (
                 json!({"overrides": {"selection": {"avoid": "bad"}, "spindle_rpm": "bad"}}),
@@ -285,12 +285,6 @@ fn reaming_parameter_errors() {
 
 #[test]
 fn tapping_parameter_errors() {
-    let thread_mill = spec::settings::TAP_MODE
-        .choices
-        .iter()
-        .find(|choice| choice.label == "Thread mill")
-        .unwrap()
-        .value;
     hole_errors(
         "Tap",
         "tap_tool",
@@ -308,16 +302,28 @@ fn tapping_parameter_errors() {
                 "test-op: Supply a finite tap_lead_mm.",
             ),
             (
-                json!({"overrides": {"tap_mode": "unknown", "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
-                "test-op: Supply a finite pitch_mm.",
+                json!({"overrides": {"tap_mode": "unknown"}}),
+                "test-op: Unsupported Tap mode. Choose rigid tapping or add a Thread mill operation.",
             ),
             (
-                json!({"overrides": {"tap_mode": 42, "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
-                "test-op: Supply a finite pitch_mm.",
+                json!({"overrides": {"tap_mode": 42}}),
+                "test-op: Unsupported Tap mode. Choose rigid tapping or add a Thread mill operation.",
             ),
             (
-                json!({"overrides": {"tap_mode": thread_mill, "cycle": "G84", "radial_passes": "bad", "pitch_mm": "bad"}}),
-                "test-op: Supply a whole number for radial_passes.",
+                json!({"overrides": {"tap_mode": "threadMill"}}),
+                "test-op: Unsupported Tap mode. Choose rigid tapping or add a Thread mill operation.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": "G84"}}),
+                "test-op: LinuxCNC G84 uses a floating holder. Change the cycle to G33.1 for rigid tapping.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": "rigid", "cycle": "g84"}}),
+                "test-op: LinuxCNC G84 uses a floating holder. Change the cycle to G33.1 for rigid tapping.",
+            ),
+            (
+                json!({"overrides": {"tap_mode": "rigid", "tapMode": "G84"}}),
+                "test-op: LinuxCNC G84 uses a floating holder. Change the cycle to G33.1 for rigid tapping.",
             ),
         ],
     );
@@ -394,6 +400,10 @@ fn thread_milling_parameter_errors() {
                 "test-op: Supply right or left for thread_hand.",
             ),
             (
+                json!({"overrides": {"thread_hand": "right", "threadHand": "left"}}),
+                "test-op: Conflicting values for thread_hand.",
+            ),
+            (
                 json!({"overrides": {"pitch_mm": "bad"}}),
                 "test-op: Supply a finite pitch_mm.",
             ),
@@ -409,11 +419,17 @@ fn thread_milling_parameter_errors() {
 fn counterbore_parameter_errors() {
     hole_errors(
         "Counterbore",
-        "counterbore_tool",
-        &[(
-            json!({"overrides": {"cycle": "G82", "dwell": 0}}),
-            "test-op: \"G82\" requires dwell seconds.",
-        )],
+        "end_mill",
+        &[
+            (
+                json!({"overrides": {"cycle": "G82", "dwell": 0}}),
+                "test-op: Cycle \"G82\" does not apply to counterbore.",
+            ),
+            (
+                json!({"overrides": {"dwell": 0.1}}),
+                "test-op: Helical boring does not use peck, chip-break lift or dwell.",
+            ),
+        ],
     );
 }
 
@@ -423,6 +439,14 @@ fn boring_parameter_errors() {
         "Helical bore",
         "end_mill",
         &[
+            (
+                json!({"overrides": {"stepover_mm": 0.5}}),
+                "test-op: Bore stepover is unsupported. Remove the stepover override.",
+            ),
+            (
+                json!({"overrides": {"cycle": "G85"}}),
+                "test-op: Cycle \"G85\" does not apply to bore.",
+            ),
             (
                 json!({"overrides": {"helix_pitch_mm": "bad"}}),
                 "test-op: Supply a finite helix_pitch_mm.",
@@ -443,7 +467,7 @@ fn boring_parameter_errors() {
 fn inferred_hole_kind_parameter_errors() {
     hole_errors(
         "Drill or bore holes",
-        "drill_tool",
+        "drill",
         &[(
             json!({"overrides": {"cycle": "G86"}}),
             "test-op: Cycle \"G86\" does not apply to holes.",
@@ -452,9 +476,37 @@ fn inferred_hole_kind_parameter_errors() {
     hole_errors(
         "Drill or bore holes",
         "end_mill",
+        &[
+            (
+                json!({"overrides": {"cycle": "G81"}}),
+                "test-op: Cycle \"G81\" does not apply to holes.",
+            ),
+            (
+                json!({"overrides": {"hole_method": "drill"}}),
+                "test-op: Select a drill for this holemaking process.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn drill_refuses_a_group_with_an_incompatible_selected_center() {
+    let geometry = |x, diameter| {
+        json!({
+            "centers": [[x, 2.]], "diameter": diameter, "top_z": 0., "bottom_z": -4.
+        })
+    };
+    assert_parameter_errors(
+        &Planner,
+        &json!({"regions": [geometry(2., 3.), geometry(6., 4.)]}),
+        Some(&json!({"id": "drill", "diameter": 3., "type": "drill"})),
+        &json!({
+            "kind": "drilling",
+            "calculated": {"feed_mm_min": 100., "spindle_rpm": 1000.}
+        }),
         &[(
-            json!({"overrides": {"cycle": "G81"}}),
-            "test-op: Cycle \"G81\" does not apply to holes.",
+            json!({}),
+            "test-op (Selection): The selected drill does not fit every selected hole. Use separate toolpaths for different drill sizes. at [6, 2, 0] mm",
         )],
     );
 }

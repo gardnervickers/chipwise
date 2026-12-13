@@ -255,6 +255,15 @@ pub enum ThreadBasis {
     AuthoredThread,
 }
 
+/// Hand stated by the model independently of the thread's size provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    Right,
+    Left,
+    Conflicting,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThreadGuess {
     pub designation: String,
@@ -268,8 +277,8 @@ pub struct ThreadGuess {
     pub tap_drill_diameter_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_depth_mm: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub left_hand: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<ThreadHand>,
     pub note: String,
 }
 

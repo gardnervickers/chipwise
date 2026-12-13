@@ -17,11 +17,6 @@ const PANEL: SettingOverride = SettingOverride {
     ..SettingOverride::EMPTY
 };
 
-const HIDDEN: SettingOverride = SettingOverride {
-    tier: Some(Tier::Hidden),
-    ..SettingOverride::EMPTY
-};
-
 // Order the fixed inspector slots independently of the engine catalog.
 pub(super) const COMMON: &[&Setting] = &[
     &SPINDLE_RPM,
@@ -53,7 +48,6 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &FLOOR_Z,
     &PATTERN,
     &PASS_ANGLE,
-    &LINKING,
     &CUT_DIRECTION,
     &FACE_SKIM,
     &FACE_SKIM_FEED,
@@ -107,14 +101,12 @@ pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
     &BAND_END,
     &TOOL,
 ];
-// Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
-// angle, entry or rest source, so those are not offered.
+// Adaptive Wavefront uses fixed climb cuts and chooses the entry geometry.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP,
     &ENGAGEMENT,
     &STEPDOWN,
     &STEPOVER,
-    &CUT_DIRECTION,
     &ADAPTIVE_TRAVERSAL,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
@@ -133,7 +125,6 @@ pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &RAMP,
     &STAY_DOWN,
     &STEPDOWN,
-    &STEPOVER,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &FLOOR_Z,
@@ -167,7 +158,6 @@ pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
     &RA,
     &SLOPE_MIN,
     &SLOPE_MAX,
-    &CUT_DIRECTION,
     &RAMP_ANGLE,
     &LEAD_IN_RADIUS,
     &LEAD_IN_SWEEP,
@@ -234,7 +224,6 @@ pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STEPDOWN,
     &PATTERN,
     &PASS_ANGLE,
-    &LINKING,
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
@@ -321,9 +310,7 @@ pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
     &START_POINT,
     &TOOL,
 ];
-pub(super) const DRILL_FIELDS: &[&Setting] = &[
-    &CYCLE,
-    &PECK,
+const DRILL_STROKE_FIELDS: &[&Setting] = &[
     &DWELL,
     &DEPTH,
     &BREAKTHROUGH,
@@ -337,6 +324,8 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
     &FULL_DIAMETER_DEPTH,
     &TOOL,
 ];
+pub(super) const DRILL_FIELDS: &[&Setting] = fields!(&[&CYCLE, &PECK], DRILL_STROKE_FIELDS);
+pub(super) const SPOT_FIELDS: &[&Setting] = fields!(&[&CYCLE], DRILL_STROKE_FIELDS);
 // Tap taps; thread milling is its own entry in the picker.
 pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
@@ -352,19 +341,12 @@ pub(super) const THREAD_FIELDS: &[&Setting] = &[
 pub(super) const BORE_FIELDS: &[&Setting] = &[
     &DEPTH,
     &STEPDOWN,
-    &STEPOVER,
     &BORE_FINISH_ALLOWANCE,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &TOOL,
 ];
-pub(super) const CHAMFER_FIELDS: &[&Setting] = &[
-    &CHAMFER_WIDTH,
-    &CHAMFER_ANGLE,
-    &TIP_OFFSET,
-    &CUT_DIRECTION,
-    &TOOL,
-];
+pub(super) const CHAMFER_FIELDS: &[&Setting] = &[&CHAMFER_WIDTH, &TIP_OFFSET, &TOOL];
 
 const REST_INSPECTOR_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
@@ -409,16 +391,24 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
         },
     ),
     ("stepoverPct", ESSENTIAL),
-    ("pattern", STANDARD),
-    ("cutDirection", STANDARD),
+    (
+        "pattern",
+        SettingOverride {
+            default: Some(DefaultValue::Text("zigzag")),
+            ..STANDARD
+        },
+    ),
+    (
+        "cutDirection",
+        SettingOverride {
+            label: Some("One-way row or guard boundary direction"),
+            ..STANDARD
+        },
+    ),
 ];
 
 pub(super) const ROUGHING: &[(&str, SettingOverride)] = &[
-    // Kept so earlier jobs load, but never offered.
-    ("strategy", HIDDEN),
-    ("rampAngle", HIDDEN),
     ("radialEngagementPct", ESSENTIAL),
-    ("cutDirection", STANDARD),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
     // Rendered outside the fixed inspector rows when the operation can edit it.
@@ -503,8 +493,16 @@ pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
 ];
 
 pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
-    // Rendered for parallel or zig-zag fills with one-way linking.
-    ("boundaryCleanup", STANDARD),
+    (
+        "boundaryCleanup",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::Equals {
+                key: "pattern",
+                value: "parallel",
+            }),
+            ..STANDARD
+        },
+    ),
     ("cutOverHoles", STANDARD),
     (
         "pattern",
@@ -514,13 +512,29 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
         },
     ),
     (
+        "passAngle",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::In {
+                key: "pattern",
+                values: &["parallel", "zigzag"],
+            }),
+            ..STANDARD
+        },
+    ),
+    (
         "stepdown",
         SettingOverride {
             label: Some("Finishing stepdown limit"),
             ..STANDARD
         },
     ),
-    ("cutDirection", STANDARD),
+    (
+        "cutDirection",
+        SettingOverride {
+            label: Some("First cut and cleanup direction"),
+            ..STANDARD
+        },
+    ),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
 ];
@@ -537,14 +551,16 @@ const SURFACE_RAMP_ANGLE: (&str, SettingOverride) = (
     },
 );
 
+const SURFACE_FLOOR_Z: (&str, SettingOverride) = (
+    "floorZ",
+    SettingOverride {
+        label: Some("Finish depth limit Z"),
+        ..PANEL
+    },
+);
+
 pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
-    (
-        "floorZ",
-        SettingOverride {
-            label: Some("Finish depth limit Z"),
-            ..PANEL
-        },
-    ),
+    SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("stepdown", STANDARD),
@@ -553,14 +569,24 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     SURFACE_RAMP_ANGLE,
 ];
 
-pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+pub(super) const WATERLINE: &[(&str, SettingOverride)] = &[
+    SURFACE_FLOOR_Z,
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
+    ("stepdown", STANDARD),
+    ("ra", STANDARD),
+    SURFACE_RAMP_ANGLE,
     (
-        "floorZ",
+        "stepover",
         SettingOverride {
-            label: Some("Finish depth limit Z"),
-            ..PANEL
+            label: Some("Flat-area stepover"),
+            ..STANDARD
         },
     ),
+];
+
+pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+    SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("ra", STANDARD),
@@ -587,13 +613,7 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
 ];
 
 pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[
-    (
-        "floorZ",
-        SettingOverride {
-            label: Some("Finish depth limit Z"),
-            ..PANEL
-        },
-    ),
+    SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("ra", STANDARD),
@@ -629,7 +649,6 @@ pub(super) const PECK_DRILL: &[(&str, SettingOverride)] = &[
 
 pub(super) const SPOT: &[(&str, SettingOverride)] = &[
     ("depth", ESSENTIAL),
-    ("peck", STANDARD),
     (
         "cycle",
         SettingOverride {
@@ -653,8 +672,7 @@ pub(super) const BORE: &[(&str, SettingOverride)] = &[
     ("leaveFloors", STANDARD),
 ];
 
-pub(super) const CHAMFER: &[(&str, SettingOverride)] =
-    &[("tipOffset", ESSENTIAL), ("cutDirection", STANDARD)];
+pub(super) const CHAMFER: &[(&str, SettingOverride)] = &[("tipOffset", ESSENTIAL)];
 
 pub(super) const SWARF: &[(&str, SettingOverride)] =
     &[("leaveWalls", STANDARD), ("cutDirection", STANDARD)];

@@ -163,7 +163,7 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
   for (const command of manifest.data?.commands ?? []) {
     const rows = [];
     for (const method of command.methods ?? []) {
-      const kind = method.available !== false && manifest.kind(method.kind);
+      const kind = manifest.methodKind(method);
       if (!kind) continue;
       if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
       const avail = manifest.availability(kind.id);

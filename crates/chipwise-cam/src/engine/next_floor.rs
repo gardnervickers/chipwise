@@ -12,11 +12,12 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::flat_target_faces;
+use crate::operation_settings::PlanarPattern;
 
 use super::PlanOperation;
 use super::spec::params::{
     BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_SKIN, LEAVE_FLOORS,
-    LEAVE_WALLS, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+    LEAVE_WALLS, PASS_ANGLE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -90,37 +91,30 @@ impl NextPlanner for Planner {
         }
         let wall = allowance(&LEAVE_WALLS)?;
         let floor = allowance(&LEAVE_FLOORS)?;
-        let direction = match CUT_DIRECTION.decode(parameter(op, &CUT_DIRECTION)) {
-            None | Some("climb") => FloorDirection::Climb,
-            Some("conventional") => FloorDirection::Conventional,
+        let direction = match parameter(op, &CUT_DIRECTION).map(Value::as_str) {
+            None | Some(Some("climb")) => FloorDirection::Climb,
+            Some(Some("conventional")) => FloorDirection::Conventional,
             _ => {
                 return Err(error(
                     "Floor cutting direction must be climb or conventional.".into(),
                 ));
             }
         };
-        let pattern = match PATTERN.decode(parameter(op, &PATTERN)) {
-            Some("offset") => FloorPattern::Offset { inside_out: true },
-            Some("offset-outside-in") => FloorPattern::Offset { inside_out: false },
-            name @ (None | Some("parallel" | "zigzag")) => {
-                let zigzag = match LINKING.decode(parameter(op, &LINKING)) {
-                    None => name == Some("zigzag"),
-                    Some("zigzag") => true,
-                    Some("one-way" | "oneWay") => false,
-                    _ => return Err(error("Floor linking must be one-way or zigzag.".into())),
-                };
-                FloorPattern::Parallel {
-                    angle_rad: parameter(op, &PASS_ANGLE)
-                        .map(|_| number(&PASS_ANGLE, 0.0).map(f64::to_radians))
-                        .transpose()?,
-                    zigzag,
-                }
+        let traversal = super::planar_pattern(op, true, PlanarPattern::OneWay)?;
+        let pattern = match traversal {
+            PlanarPattern::Offset { inside_out } => {
+                traversal
+                    .floor_angle(PASS_ANGLE.get(op.overrides()))
+                    .map_err(|message| error(message.into()))?;
+                FloorPattern::Offset { inside_out }
             }
-            _ => {
-                return Err(error(
-                    "Choose parallel, zigzag or offset floor finishing.".into(),
-                ));
-            }
+            PlanarPattern::OneWay | PlanarPattern::Alternating => FloorPattern::Parallel {
+                angle_rad: traversal
+                    .floor_angle(parameter(op, &PASS_ANGLE))
+                    .map_err(|message| error(message.into()))?
+                    .map(f64::to_radians),
+                zigzag: traversal == PlanarPattern::Alternating,
+            },
         };
         let resolved = input.frame.clone().map_err(error)?;
         let chart = resolved.chart();

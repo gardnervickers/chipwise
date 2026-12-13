@@ -1,9 +1,9 @@
 // Proposals: ranked, applicable suggestions for a selection. A proposal's
 // commands are exactly the edit the workbench would make itself.
 //
-// machine-feature runs here until the server provider exists. It ranks kinds
-// by the spec's declared targets when the manifest carries them, otherwise by
-// what this job already uses on features of the same kind. No kind id is named.
+// The server's evaluated options replace these local estimates. Both draw
+// their candidates from authored methods, while the local ranking uses
+// manifest targets and how this job cuts similar features.
 
 import { get } from '../src/lib/format.ts';
 import { faceKey, keepFaceSets } from './picks.js';
@@ -68,19 +68,18 @@ export function machineFeature(manifest, job, features, feature, setupId) {
     }
   }
   const options = [];
-  for (const kind of manifest.kinds.values()) {
-    const {available, why} = manifest.availability(kind.id);
+  for (const kind of manifest.authoringKinds.values()) {
     const declared = declares(manifest, kind, feature);
     if (declared === false && Array.isArray(kind.targets)) continue;
     const score = declared ? 100 : usage.get(kind.id) ?? 0;
     options.push({
-      id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available, why, score,
+      id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available:true, score,
       commands:[{action:'add', body:{kind:kind.id, setup:setupId, targets:featureTargets(manifest, feature)}}],
     });
   }
-  options.sort((a, b) => (b.available-a.available) || (b.score-a.score) || a.label.localeCompare(b.label));
-  const suggested = options.filter((o) => o.score > 0 && o.available);
-  const others = options.filter((o) => !suggested.includes(o));
+  options.sort((a, b) => (b.score-a.score) || a.label.localeCompare(b.label));
+  const suggested = options.filter((o) => o.score > 0);
+  const others = options.filter((o) => o.score <= 0);
   return {suggested, others};
 }
 
@@ -110,8 +109,8 @@ export function featurePlans(manifest, job, features, feature, setupId) {
   }
   const plans = [];
   for (const {run, count, like} of runs.values()) {
-    const kinds = run.map((id) => manifest.kind(id));
-    if (kinds.some((k) => !k || manifest.availability(k.id).available === false || declares(manifest, k, feature) === false)) continue;
+    const kinds = run.map((id) => manifest.authoringKinds.get(id));
+    if (kinds.some((k) => !k || declares(manifest, k, feature) === false)) continue;
     plans.push({
       id:`plan:${run.join('+')}:${feature.id}`, provider:'plan', kinds:run, label:kinds.map((k) => k.name).join(' + '),
       available:true, score:200 + 1000 * like + count,

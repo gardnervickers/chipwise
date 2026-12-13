@@ -426,6 +426,31 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
         _ => tool.source.original_type.as_deref().unwrap_or("other"),
     };
     flat.insert("type".into(), json!(kind));
+    if matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill) {
+        let source = tool
+            .source
+            .original_type
+            .as_deref()
+            .map(|source| source.trim().to_ascii_lowercase().replace([' ', '-'], "_"));
+        let hand = match source.as_deref() {
+            Some("tap_left_hand") => Some("left"),
+            Some("tap_right_hand") => Some("right"),
+            _ => None,
+        };
+        let declared = row
+            .get("thread_hand")
+            .or_else(|| row["geometry"].get("thread_hand"));
+        if let Some(hand) = hand {
+            let hand = if declared.is_some_and(|value| !value.is_null() && value != hand) {
+                "conflicting"
+            } else {
+                hand
+            };
+            flat.insert("thread_hand".into(), json!(hand));
+        } else if let Some(declared) = declared {
+            flat.insert("thread_hand".into(), declared.clone());
+        }
+    }
     flat.insert("name".into(), json!(tool.name));
     if tool.material != "unknown" {
         flat.insert("tool_material".into(), json!(tool.material));

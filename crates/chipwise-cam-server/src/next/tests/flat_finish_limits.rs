@@ -45,7 +45,7 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
         &edit,
         json!({"rev":initial["rev"],"enabled":true,"toolId":"em12",
             "params":{"stepdown":0.6,"stepover":5.0,"leaveFloors":0.2,
-                "pattern":"parallel","linking":"oneWay"}}),
+                "pattern":"parallel"}}),
         StatusCode::OK,
     )
     .await;

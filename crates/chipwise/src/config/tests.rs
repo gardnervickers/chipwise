@@ -19,6 +19,102 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn planar_pattern_edits_replace_saved_linking() {
+    let part = example_part();
+    for kind in [OpKind::Facing, OpKind::FlatFinish] {
+        let mut draft = Draft::new("coupon.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        let mut op = Operation {
+            id: "cut".into(),
+            setup: "top".into(),
+            ..Operation::new(kind)
+        };
+        op.overrides.insert("linking".into(), json!("one-way"));
+        draft.engine.operations.push(op);
+        let edit = draft.ops.entry("cut".into()).or_default();
+        edit.params.insert("linking".into(), json!("oneWay"));
+
+        let prepared = draft.prepare(&part).unwrap();
+        assert_eq!(prepared.operations[0].overrides["linking"], "oneWay");
+
+        draft
+            .edit_op(Some(&part), "cut", &json!({"params":{"pattern":"zigzag"}}))
+            .unwrap();
+        let prepared = draft.prepare(&part).unwrap();
+        assert_eq!(prepared.operations[0].overrides["pattern"], "zigzag");
+        assert!(!prepared.operations[0].overrides.contains_key("linking"));
+        assert!(!draft.ops["cut"].params.contains_key("linking"));
+
+        draft
+            .edit_op(
+                Some(&part),
+                "cut",
+                &json!({"params":{"pattern":"parallel","linking":"oneWay"}}),
+            )
+            .unwrap();
+        let prepared = draft.prepare(&part).unwrap();
+        assert_eq!(prepared.operations[0].overrides["linking"], "oneWay");
+
+        draft
+            .edit_op(Some(&part), "cut", &json!({"reset":["pattern"]}))
+            .unwrap();
+        assert!(draft.prepare(&part).unwrap().operations.is_empty());
+    }
+}
+
+#[test]
+fn withdrawn_methods_cannot_be_added_copied_or_selected() {
+    let part = example_part();
+    let mut draft = Draft::new("coupon.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.engine.operations.push(Operation {
+        id: "face".into(),
+        setup: "top".into(),
+        ..Operation::new(OpKind::Facing)
+    });
+    let cases = [
+        ("restRough", OpKind::RestRough, "clear_material", "rest"),
+        (
+            "steepShallow",
+            OpKind::SteepShallowFinish,
+            "finish_faces",
+            "steep_shallow",
+        ),
+        ("scallop", OpKind::ScallopFinish, "finish_faces", "scallop"),
+        (
+            "rotary_rough",
+            OpKind::RotaryRough,
+            "clear_material",
+            "rotary_rough",
+        ),
+    ];
+    for (client, native, command, method) in cases {
+        for kind in [client, native.as_str()] {
+            let body = json!({"kind":kind, "setup":"top"});
+            let error = draft.edit("add", None, &body, None, &part).unwrap_err();
+            assert_eq!(error, spec::picker::WITHDRAWN_REASON);
+        }
+        let edit = json!({"command":command, "method":method});
+        let error = draft.change_method("face", &edit).unwrap_err();
+        assert_eq!(error, spec::picker::WITHDRAWN_REASON);
+        assert_eq!(draft.engine.operations.len(), 1);
+        assert_eq!(draft.engine.operations[0].kind, OpKind::Facing);
+
+        draft.engine.operations.push(Operation {
+            id: "saved".into(),
+            setup: "top".into(),
+            ..Operation::new(native)
+        });
+        let error = draft
+            .edit("duplicate", Some("saved"), &json!({}), None, &part)
+            .unwrap_err();
+        assert_eq!(error, spec::picker::WITHDRAWN_REASON);
+        assert_eq!(draft.engine.operations.len(), 2);
+        assert_eq!(draft.engine.operations.pop().unwrap().kind, native);
+    }
+}
+
+#[test]
 fn changing_products_reports_the_stock_pick_that_becomes_the_part() {
     use chipwise_cam::{analyse_step, analyse_step_product, bodies};
 
@@ -1394,7 +1490,7 @@ fn facing_offers_only_row_patterns() {
             .map(|choice| choice["value"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(patterns("facing"), ["parallel", "zigzag"]);
+    assert_eq!(patterns("facing"), ["zigzag", "parallel"]);
     assert_eq!(
         patterns("flat_finish"),
         ["parallel", "zigzag", "offset", "offset-outside-in"]
@@ -1884,4 +1980,21 @@ fn face_sets_follow_their_faces_onto_a_changed_model() {
         faces.iter().collect::<BTreeSet<_>>(),
         after.iter().collect::<BTreeSet<_>>()
     );
+}
+
+#[test]
+fn a_saved_workbench_pin_cannot_disappear_when_the_editor_is_removed() {
+    for (kind, key, value) in [
+        (OpKind::Roughing, "strategy", json!("zigzag")),
+        (OpKind::EdgeChamfer, "angle", json!(60.)),
+        (OpKind::Trace, "leadOverlap", json!(2.)),
+        (OpKind::WaterlineFinish, "cutDirection", json!("conventional")),
+    ] {
+        let mut op = Operation::new(kind);
+        let edit: OpEdit = serde_json::from_value(json!({"params": {(key):value}})).unwrap();
+        carry_refused_options(&mut op, &edit);
+        assert!(authoring::option_problem(&op).is_some(), "{kind} {key}");
+        reset_op_param(&mut op, &mut edit.clone(), key);
+        assert_eq!(authoring::option_problem(&op), None);
+    }
 }

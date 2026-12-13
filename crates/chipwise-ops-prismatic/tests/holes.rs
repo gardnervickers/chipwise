@@ -526,8 +526,8 @@ fn a_short_bore_cutter_reports_the_required_and_available_reach() {
 }
 
 #[test]
-fn a_bore_can_mix_same_size_cycles_and_interpolation() {
-    let (mut case, specs) = build();
+fn helical_bore_refuses_a_selected_hole_without_orbit_room() {
+    let (case, specs) = build();
     let mut spec = Cut {
         holes: specs[7].holes.clone(),
         ..specs[7]
@@ -536,35 +536,12 @@ fn a_bore_can_mix_same_size_cycles_and_interpolation() {
     same_size.diameter_mm = spec.holes.tool_diameter_mm;
     spec.holes.holes.push(same_size);
     let blank = analytic(&case);
-    let path = plan(&case, &spec, &blank, Rigid::identity(), true)
-        .unwrap()
-        .0
-        .path
-        .unwrap();
+    let error = plan(&case, &spec, &blank, Rigid::identity(), true).unwrap_err();
+    assert_eq!(error.location, Some(same_size.mouth));
     assert!(
-        path.spans
-            .iter()
-            .any(|span| matches!(span, Span::Cycle { cycle, .. }
-        if cycle.kind == CycleKind::Bore))
+        error.message.contains("smaller than the requested bore"),
+        "{error}"
     );
-    assert!(
-        path.spans
-            .iter()
-            .any(|span| matches!(span, Span::ConstantAxis { moves, .. }
-        if moves.iter().any(|movement| matches!(movement.curve, Curve3::Helix { .. }))))
-    );
-    case.operations.push(spec.operation(path));
-    let report = run_case_with_l4(&case, &run_options(), LINUXCNC).unwrap();
-    for name in ["collisions", "rapid_through_stock"] {
-        assert!(
-            report
-                .gates
-                .iter()
-                .find(|gate| gate.name == name)
-                .unwrap()
-                .pass
-        );
-    }
 }
 
 #[test]
@@ -765,7 +742,6 @@ fn feed_out_and_spindle_stop_map_to_the_requested_cycle() {
             .any(|span| matches!(span, Span::Cycle { cycle, .. }
         if cycle.kind == CycleKind::BoreDwell))
     );
-    spec.holes.kind = HoleKind::Bore;
     spec.holes.dwell_s = None;
     spec.holes.bore_stop = true;
     let path = plan(&case, &spec, &stock, Rigid::identity(), true)

@@ -13,6 +13,12 @@ export class Manifest {
     this.layers = data.layerTypes ?? [];
     this.setupRoute = data.setupRoute ?? [];
     this.operationRoute = data.operationRoute ?? [];
+    // An inspectable kind can be absent from the ordinary authoring commands.
+    this.authoringKinds = new Map();
+    for (const command of data.commands ?? []) for (const method of command.methods ?? []) {
+      const kind = this.methodKind(method);
+      if (kind && this.availability(kind.id).available) this.authoringKinds.set(kind.id, kind);
+    }
   }
 
   static async load() {
@@ -22,6 +28,10 @@ export class Manifest {
   kind(id) { return this.kinds.get(id); }
 
   kindLabel(id) { return this.kind(id)?.name ?? sentence(id); }
+
+  methodKind(method) {
+    return method.available === false ? undefined : this.kind(method.kind);
+  }
 
   // Availability is the server's answer for this build; a kind with no schema cannot be planned.
   availability(id) {

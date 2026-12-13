@@ -6,19 +6,13 @@ use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
-use chipwise_cam::spec::targets::{ROTARY_FINISH, ROTARY_ROUGH, WRAPPED_POCKET};
+use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
 
 const SHAFT: &[u8] = include_bytes!("../../../../../cam/samples/shaft.step");
-/// A cam: an eccentric lobe between two journals on the bar's axis.
-const LOBE: &[u8] = include_bytes!("../../../../../cam/samples/lobe.step");
 
 /// The shaft on round bar on the PM728, every suggested operation off.
 async fn shaft_on_the_rotary(app: &Router, saved: Option<&Value>) -> String {
-    on_the_rotary(app, "shaft.step", SHAFT, saved).await
-}
-
-async fn on_the_rotary(app: &Router, name: &str, step: &[u8], saved: Option<&Value>) -> String {
-    let job = submit_step(app, name, step, saved).await;
+    let job = submit_step(app, "shaft.step", SHAFT, saved).await;
     if saved.is_none() {
         wait_for_plan(app, &job).await;
         call(
@@ -210,79 +204,6 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     .await;
     let snapshot = wait_for_plan(&app, &job).await;
     assert_ne!(status(&snapshot, &op), "generated", "{snapshot}");
-}
-
-/// Rotary rough turns whole turns over the picked lobe's band; the band
-/// offsets move its ends along the axis and the saved job keeps them.
-#[tokio::test]
-#[ignore = "STEP fixture on the rotary"]
-async fn rotary_rough_band_offsets_move_its_ends() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let job = on_the_rotary(&app, "lobe.step", LOBE, None).await;
-    let lobe = cylinder_face(&server, &job, 9.);
-    let setup =
-        call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"].clone();
-    let added = call(
-        &app,
-        "POST",
-        &format!("{job}/ops"),
-        json!({"kind":ROTARY_ROUGH,"setup":setup,"targets":{"faces":[format!("face-{lobe}")]}}),
-        StatusCode::OK,
-    )
-    .await;
-    let op = added["op"]["id"].as_str().unwrap().to_owned();
-    for body in [
-        json!({"toolId":"em6"}),
-        json!({"params":{"bandStart":0.5,"bandEnd":-0.5}}),
-    ] {
-        call(
-            &app,
-            "PATCH",
-            &format!("{job}/ops/{op}"),
-            body,
-            StatusCode::OK,
-        )
-        .await;
-        let snapshot = wait_for_plan(&app, &job).await;
-        assert_eq!(status(&snapshot, &op), "generated", "{snapshot}");
-    }
-    let narrowed = cuts(&server, &job, &op);
-    call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{op}"),
-        json!({"reset":["bandStart","bandEnd"]}),
-        StatusCode::OK,
-    )
-    .await;
-    let snapshot = wait_for_plan(&app, &job).await;
-    assert_eq!(status(&snapshot, &op), "generated", "{snapshot}");
-    let whole = cuts(&server, &job, &op);
-    let ([low, high], [was_low, was_high]) = (axial_range(&narrowed), axial_range(&whole));
-    assert!((low - (was_low + 0.5)).abs() < 1e-6, "{low} from {was_low}");
-    assert!(
-        (high - (was_high - 0.5)).abs() < 1e-6,
-        "{high} from {was_high}"
-    );
-    // Whole turns either way.
-    assert!(widest_untouched(&narrowed) < 0.2);
-    let file = call(
-        &app,
-        "GET",
-        &format!("{job}/file"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    let saved = file["engine"]["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == op.as_str())
-        .unwrap();
-    assert_eq!(saved["command"], "clear_material", "{saved}");
-    assert_eq!(saved["method"], ROTARY_ROUGH, "{saved}");
 }
 
 /// Wrapped pocket and rotary finish save as commands with

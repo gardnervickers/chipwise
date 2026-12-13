@@ -1323,7 +1323,9 @@ fn plan_job(
         .map_err(|error| format!("setup geometry warnings: {error}"))?;
     let production_registry = registry.uses_builtin_strategies();
     let library = effective_tool_library(&job)?;
-    let tools = job::Library::new(&library)?.with_max_shank(max_shank(&job));
+    let tools = job::Library::new(&library)?
+        .with_max_shank(max_shank(&job))
+        .with_bore_tolerance(job.finish_tolerance_mm);
     let (mut outcomes, suggestions) = normalize_operations(
         &mut geometry,
         &mut job,
@@ -1674,7 +1676,13 @@ fn plan_job(
             // A saved option the method refuses stops only this operation.
             let option_problem = selection_issues
                 .is_empty()
-                .then(|| authoring::option_problem(operation))
+                .then(|| {
+                    if registry.has_replacement(operation.kind) {
+                        authoring::pinned_problem(operation)
+                    } else {
+                        authoring::option_problem(operation)
+                    }
+                })
                 .flatten();
             if let Some(reason) = &option_problem {
                 target["refusal"] = json!(reason);
@@ -2875,10 +2883,11 @@ fn normalize_geometry(
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
     for mut operation in std::mem::take(&mut job.operations) {
-        if operation.targets.is_some()
-            || operation.geometry.is_some()
-                && operation_targets::canonical_kind(operation.kind.as_str())
-                    .is_some_and(|kind| operation_targets::rest_kind(kind.as_str()))
+        if operation.kind != OpKind::Bore
+            && (operation.targets.is_some()
+                || operation.geometry.is_some()
+                    && operation_targets::canonical_kind(operation.kind.as_str())
+                        .is_some_and(|kind| operation_targets::rest_kind(kind.as_str())))
         {
             if let Some(kind) = operation_targets::canonical_kind(operation.kind.as_str()) {
                 operation.kind = kind;
@@ -3016,13 +3025,9 @@ fn normalize_geometry(
                     }
                 }
             }
-            // Surfaces off the centreline are roughed and finished turning,
-            // after the wrapped floors.
-            let mut surfaces = rotary_plan::turned_surfaces(job, part)?;
-            let finish = surfaces.split_off(surfaces.len().min(1));
-            let mut turned = surfaces;
-            turned.extend(rotary_plan::wrapped_floors(job, part)?);
-            turned.extend(finish);
+            // Finish surfaces off the centreline after the wrapped floors.
+            let mut turned = rotary_plan::wrapped_floors(job, part)?;
+            turned.extend(rotary_plan::turned_finish(job, part)?);
             // A prismatic outside is finished turning.
             turned.extend(rotary_plan::outer_finish(job, part)?);
             let at = templates
@@ -3190,7 +3195,14 @@ fn normalize_geometry(
         }
         let mut user_ids = authored
             .values()
-            .filter(|op| op.setup == id && (op.geometry.is_some() || op.targets.is_some()))
+            // Old suggestions may no longer have a template. Keep a withdrawn
+            // operation visible so the user can remove or replace it explicitly.
+            .filter(|op| {
+                op.setup == id
+                    && (op.geometry.is_some()
+                        || op.targets.is_some()
+                        || spec::picker::withdrawn_kind(op.kind))
+            })
             .map(|op| op.id.clone())
             .collect::<Vec<_>>();
         user_ids.sort();
@@ -3232,7 +3244,12 @@ fn normalize_geometry(
                 resolve_in
             };
             let surface = index_surface.as_ref().unwrap_or(&surface);
-            let mut geometry = match if let Some(Err(refusal)) = &turned {
+            let mut geometry = match if !selected
+                && operation.geometry.is_none()
+                && spec::picker::withdrawn_kind(operation.kind)
+            {
+                Err(spec::picker::WITHDRAWN_REASON.to_owned())
+            } else if let Some(Err(refusal)) = &turned {
                 Err(refusal.clone())
             } else if selected {
                 operation_targets::geometry(&operation, resolve_in, &surface)

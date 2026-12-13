@@ -555,6 +555,10 @@ fn facing_parameter_errors() {
                 "test-op: Facing linking must be zigzag or one-way.",
             ),
             (
+                json!({"overrides": {"pattern": "parallel", "linking": "zigzag"}}),
+                "test-op: Pattern and linking select different traversals. Set the pattern and clear linking.",
+            ),
+            (
                 json!({"overrides": {"cut_direction": "bad"}}),
                 "test-op: Facing cut direction must be climb or conventional.",
             ),

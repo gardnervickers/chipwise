@@ -1213,7 +1213,17 @@ fn operation_inputs_key(
         ),
         stock_key,
         &operation.id,
-        &operation.kind,
+        // Only shared hole dispatch changes process with the authored method.
+        // Stamping a unique method on save must preserve a preview cache hit.
+        (
+            &operation.kind,
+            match operation.kind {
+                crate::spec::OpKind::Holes | crate::spec::OpKind::Drilling => {
+                    operation.method.as_deref()
+                }
+                _ => None,
+            },
+        ),
         authored_setup,
         setup,
         (

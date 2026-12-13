@@ -696,16 +696,16 @@ pub(crate) fn wrapped_floors(job: &Job, part: &Part) -> Result<Vec<Value>, Strin
         .collect())
 }
 
-/// A rotary rough and a rotary finish template for the faces of a bar that
+/// A rotary finish template for the faces of a bar that
 /// wrap around the rotary off its centreline, such as a cam lobe: cylinders
 /// along the rotary that enclose it without sharing its axis. An axial hole
 /// does not enclose the axis, and coaxial floors are wrapped pockets.
-pub(crate) fn turned_surfaces(job: &Job, part: &Part) -> Result<Vec<Value>, String> {
+pub(crate) fn turned_finish(job: &Job, part: &Part) -> Result<Option<Value>, String> {
     let Some(bar) = bar_line(job, part)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if !carries_bar(job, part)? {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
     let faces: Vec<u64> = part.analysis["faces"]
@@ -731,22 +731,15 @@ pub(crate) fn turned_surfaces(job: &Job, part: &Part) -> Result<Vec<Value>, Stri
             .then_some(id)
         })
         .collect();
-    if faces.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok([targets::ROTARY_ROUGH, targets::ROTARY_FINISH]
-        .into_iter()
-        .map(|kind| {
-            json!({
-                "kind": kind,
-                "faces": faces,
-                "target_faces": faces,
-                "target_key": "rotary-surface",
-                // Turned surfaces go all the way round.
-                "rotary_extent": "full_turn",
-            })
+    Ok((!faces.is_empty()).then(|| {
+        json!({
+            "kind": targets::ROTARY_FINISH,
+            "faces": faces,
+            "target_faces": faces,
+            "target_key": "rotary-surface",
+            "rotary_extent": "full_turn",
         })
-        .collect())
+    }))
 }
 
 /// Whether the job is bar stock on a machine whose table rotary carries it,
@@ -969,9 +962,7 @@ mod three_axis_tests {
 
         let kinds = [
             OpKind::SwarfFinish,
-            OpKind::SteepShallowFinish,
             OpKind::Rest,
-            OpKind::RestRough,
             OpKind::Pencil,
         ];
         let part = analyse_step(include_bytes!(

@@ -1318,46 +1318,38 @@ fn calculate_cut(
         let planned_bore = operation
             .get(setting::BORE_FINISH_ALLOWANCE.native)
             .is_some();
-        let fit_tolerance = operation["bore_fit_tolerance_mm"].as_f64().unwrap_or(0.0);
-        let matched = planned_bore && (target - diameter).abs() <= fit_tolerance;
-        if matched {
-            // The hole strategy uses an axial cycle for a fitted cutter.
-            conversion_ratio = result.plunge_mm_min / result.feed_mm_min;
-        } else {
-            let contour_diameter_mm = if planned_bore {
-                let allowance = required_number(operation, setting::BORE_FINISH_ALLOWANCE.native)?;
-                let orbits = BoreOrbits::new(
-                    (target - diameter) / 2.0,
-                    diameter / 2.0,
-                    Some(allowance),
-                )
-                .ok_or(
+        if target <= diameter {
+            return Err("Helical boring requires a cutter smaller than the requested bore after wall allowance.".into());
+        }
+        let contour_diameter_mm = if planned_bore {
+            let allowance = required_number(operation, setting::BORE_FINISH_ALLOWANCE.native)?;
+            let orbits =
+                BoreOrbits::new((target - diameter) / 2.0, diameter / 2.0, Some(allowance)).ok_or(
                     "The bore finish allowance must be smaller than the tool-center orbit radius.",
                 )?;
-                diameter + 2.0 * orbits.smallest_radius()
-            } else {
-                // The standalone calculator also accepts the original
-                // engagement and boundary tolerance inputs.
-                let target = target - operation["boundary_tolerance_mm"].as_f64().unwrap_or(0.01);
-                target.min(diameter + 2.0 * stepover)
-            };
-            let conversion = planar_circular_feed(&PlanarFeedInput {
-                feed_mm_min: result.feed_mm_min,
-                input_reference: PlanarFeedReference::Contour,
-                contour_diameter_mm,
-                cutter_diameter_mm: diameter,
-                side: Side::Internal,
-                max_feed_mm_min: snapshot.machine.max_feed_mm_min,
-            })
-            .map_err(|error| error.to_string())?;
-            conversion_ratio = conversion.tool_center_feed_mm_min / result.feed_mm_min;
-            bore_ramp_feed =
-                planned_bore.then(|| result.plunge_mm_min.min(conversion.tool_center_feed_mm_min));
-            notes.push(format!(
-                "The bore feed accounts for its smallest tool-center orbit ({:.3} mm diameter).",
-                conversion.tool_center_diameter_mm
-            ));
-        }
+            diameter + 2.0 * orbits.smallest_radius()
+        } else {
+            // The standalone calculator also accepts the original
+            // engagement and boundary tolerance inputs.
+            let target = target - operation["boundary_tolerance_mm"].as_f64().unwrap_or(0.01);
+            target.min(diameter + 2.0 * stepover)
+        };
+        let conversion = planar_circular_feed(&PlanarFeedInput {
+            feed_mm_min: result.feed_mm_min,
+            input_reference: PlanarFeedReference::Contour,
+            contour_diameter_mm,
+            cutter_diameter_mm: diameter,
+            side: Side::Internal,
+            max_feed_mm_min: snapshot.machine.max_feed_mm_min,
+        })
+        .map_err(|error| error.to_string())?;
+        conversion_ratio = conversion.tool_center_feed_mm_min / result.feed_mm_min;
+        bore_ramp_feed =
+            planned_bore.then(|| result.plunge_mm_min.min(conversion.tool_center_feed_mm_min));
+        notes.push(format!(
+            "The bore feed accounts for its smallest tool-center orbit ({:.3} mm diameter).",
+            conversion.tool_center_diameter_mm
+        ));
     }
     let mut cut = summarize(
         kind,

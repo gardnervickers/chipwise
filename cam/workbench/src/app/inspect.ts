@@ -3,7 +3,7 @@
 // at a time. Opening a toolpath opens its first tab; a problem marks its tab
 // but never moves you.
 import { compound } from '../../contracts/compound.js';
-import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { shownFields, stateOf, widgetOf } from '../../contracts/fields.js';
 import { groupSteps, nextNeeding, problemStep } from '../../contracts/opsteps.js';
 import { chainsFor } from '../../contracts/chains.js';
 import { S, viewport } from './state.ts';
@@ -43,9 +43,11 @@ export function opGroups(op: any) {
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
   }
-  const visible = fields.filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
+  const chains = chainsFor(op);
+  const context = {kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
+  const visible = shownFields(fields, values, {context}).filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
-  return {groups:groupSteps(S.manifest!.operationRoute, visible), values};
+  return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};
 }
 
 // Whether the toolpath must still be told what to cut.

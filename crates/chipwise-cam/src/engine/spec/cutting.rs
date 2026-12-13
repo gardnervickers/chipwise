@@ -72,8 +72,7 @@ pub(super) const TAP: CuttingSpec = CuttingSpec::new(CutModel::Tapping, &["tap"]
 pub(super) const DRILLING: CuttingSpec = CuttingSpec::new(CutModel::Drilling, &["drill"]);
 pub(super) const REAMING: CuttingSpec = CuttingSpec::new(CutModel::Reaming, &["reamer"]);
 pub(super) const HOLES: CuttingSpec = CuttingSpec::new(CutModel::Holes, &["drill", "end_mill"]);
-pub(super) const COUNTERBORE: CuttingSpec =
-    CuttingSpec::new(CutModel::Bore, &["counterbore", "end_mill"]);
+pub(super) const COUNTERBORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, END_MILL);
 pub(super) const SLOT: CuttingSpec = CuttingSpec::new(CutModel::Slot, END_MILL);
 pub(super) const THREAD: CuttingSpec = CuttingSpec::new(CutModel::ThreadMill, &["thread_mill"]);
 pub(super) const WALL: CuttingSpec = CuttingSpec::new(CutModel::WallFinish, END_MILL);
@@ -102,4 +101,4 @@ pub(super) const ROTARY_FINISH: CuttingSpec = CuttingSpec::new(
 );
 pub(super) const WRAPPED_POCKET: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
-pub(super) const BORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, &["boring_bar", "end_mill"]);
+pub(super) const BORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, END_MILL);

@@ -12,7 +12,7 @@ use chipwise_camcore::{
 use crate::{Job, OperationPlanningSource, Planned, Planner, analyse_step};
 
 use super::super::{NextPlanError, NextRegistry, PlannedOperation, facing};
-use super::rest::{add_mold_rest, mold_draft_well_chain, mold_rest_prefix};
+use super::rest::{add_mold_rest, mold_draft_well_chain, mold_rest_prefix, rest_research_registry};
 use crate::chain;
 use chipwise_toolpath::Toolpath;
 use serde_json::json;
@@ -203,10 +203,12 @@ fn mold_rest_plan_timing(
     id: String,
     budget: f64,
 ) {
-    let registry = NextRegistry::production();
+    let registry = rest_research_registry();
     MEASURE_REST.set(true);
     let start = Instant::now();
-    let plan = Planner::default().plan_preview(part, job.clone()).unwrap();
+    let plan = Planner::default()
+        .plan_preview_with_registry(part, job.clone(), &registry)
+        .unwrap();
     let elapsed = start.elapsed().as_secs_f64();
     let prefix: Vec<_> = prefix
         .into_iter()
@@ -252,7 +254,9 @@ fn mold_rest_plan_timing(
         let operation_s = (0..2).fold(
             timing.map_or(f64::INFINITY, |timing| timing.time_ms / 1000.0),
             |fastest, _| {
-                let retry = Planner::default().plan_preview(part, job.clone()).unwrap();
+                let retry = Planner::default()
+                    .plan_preview_with_registry(part, job.clone(), &registry)
+                    .unwrap();
                 retry
                     .operation_outcomes
                     .iter()

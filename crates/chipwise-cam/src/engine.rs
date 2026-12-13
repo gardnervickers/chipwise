@@ -24,7 +24,9 @@ use chipwise_toolpath::Toolpath;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
+use crate::{
+    Bounds, Job, Operation, Part, Planned, Setup, Stock, chain, operation_settings::PlanarPattern,
+};
 
 mod adaptive_gap;
 pub(crate) mod chamfer;
@@ -75,6 +77,33 @@ use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
 };
 use stock::{JobStock, Sweep};
+
+fn planar_pattern(
+    operation: PlanOperation<'_>,
+    allow_offsets: bool,
+    default: PlanarPattern,
+) -> Result<PlanarPattern, NextPlanError> {
+    use spec::params::{LINKING, PATTERN};
+
+    let authored = PlanarPattern::resolve(
+        PATTERN.get(operation.overrides()),
+        LINKING.get(operation.overrides()),
+        allow_offsets,
+    )
+    .map_err(|message| input_error(operation, message))?;
+    if let Some(pattern) = authored {
+        return Ok(pattern);
+    }
+    PlanarPattern::resolve(
+        PATTERN
+            .get_resolved(&operation.params())
+            .or_else(|| PATTERN.get(operation.calculated())),
+        None,
+        allow_offsets,
+    )
+    .map(|pattern| pattern.unwrap_or(default))
+    .map_err(|message| input_error(operation, message))
+}
 
 /// Heights set on an operation, in its chart. Unset ones are the planner's.
 #[derive(Clone, Copy, Debug, Default)]
@@ -773,6 +802,13 @@ impl NextRegistry {
 
     pub(crate) fn uses_builtin_strategies(&self) -> bool {
         self.production
+    }
+
+    /// A replacement for this specific kind supplies its own implementation.
+    /// Registering a different kind must never re-enable a withdrawn built-in.
+    pub(crate) fn has_replacement(&self, kind: spec::OpKind) -> bool {
+        self.registration(kind.as_str())
+            .is_some_and(|entry| !matches!(entry.reuse, ProviderReuse::Builtin))
     }
 
     /// Register a planner for the native operation kind. Its path is recomputed

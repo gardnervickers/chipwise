@@ -64,6 +64,16 @@ pub fn derive_method_with(
 /// Fill an operation's command and method from its dispatch state, keeping
 /// a stored method that still fits its kind.
 pub fn stamp(op: &mut Operation, chosen: Option<&str>) {
+    if op.kind == spec::OpKind::Holes
+        && chosen.is_none_or(|kind| kind == "holes")
+        && op.command.is_none()
+        && op.method.is_none()
+        && op.overrides.get("hole_method").is_none_or(Value::is_null)
+    {
+        // An untyped hole group chooses a process from its geometry and
+        // tool catalog on each plan. The display fallback is only a label.
+        return;
+    }
     let kept = chosen.is_none()
         && op
             .command
@@ -188,7 +198,10 @@ fn derive_kinds(value: &mut Value) -> Result<(), JobFileError> {
         let id = op["id"].as_str().unwrap_or("");
         let invalid = |reason: String| JobFileError::Malformed(format!("operation {id}: {reason}"));
         if find_method(command, method).is_none() {
-            return Err(invalid(format!("{} has no method {method}", command.as_str())));
+            return Err(invalid(format!(
+                "{} has no method {method}",
+                command.as_str()
+            )));
         }
         let kind = kind_for(command, method)
             .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
@@ -212,8 +225,24 @@ pub fn upgrade(job: &mut Job) -> Result<(), JobFileError> {
 /// One plain line naming the first pinned option the operation's method
 /// refuses, or `None` when its options are valid.
 pub fn option_problem(op: &Operation) -> Option<String> {
+    if spec::picker::withdrawn_kind(op.kind) {
+        return Some(format!("{}: {}", op.kind, spec::picker::WITHDRAWN_REASON));
+    }
+    pinned_problem(op)
+}
+
+pub(crate) fn pinned_problem(op: &Operation) -> Option<String> {
+    if let Err(error) = crate::operation_targets::requested_hole_process(
+        op.kind,
+        op.method.as_deref(),
+        op.overrides.get("hole_method"),
+    ) {
+        return Some(error);
+    }
     let (command, method) = match (op.command, op.method.as_deref()) {
-        (Some(command), Some(method)) if fits(op.kind.as_str(), command, method) => (command, method),
+        (Some(command), Some(method)) if fits(op.kind.as_str(), command, method) => {
+            (command, method)
+        }
         _ => derive_method(op).map(|(command, method)| (command, method.id))?,
     };
     let error = value_problems(command, method, &op.overrides)
@@ -333,6 +362,23 @@ pub fn value_problems(
     check_options(command, method, overrides, false)
 }
 
+// A saved pin survives removal from the inspector. Reject it at both edit
+// and plan time, even if no active method now declares its spelling. Other
+// operations may still own the same setting, including a zero-valued pin.
+fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
+    use settings::*;
+    use spec::OpKind::*;
+    match kind {
+        EdgeChamfer => const { &[&CHAMFER_ANGLE, &CUT_DIRECTION] },
+        Trace => const { &[&LEAD_OVERLAP, &CUT_DIRECTION] },
+        WaterlineFinish => const { &[&CUT_DIRECTION] },
+        Spot => const { &[&PECK, &CHIP_BREAK] },
+        Slot | Bore | Holes | Counterbore => const { &[&STEPOVER] },
+        Roughing => const { &[&RAMP_ANGLE] },
+        _ => const { &[] },
+    }
+}
+
 fn check_options(
     command: CommandId,
     method: &str,
@@ -340,8 +386,21 @@ fn check_options(
     ownership: bool,
 ) -> Result<(), Vec<OptionError>> {
     let owned = owned_settings(command, method);
+    let withdrawn = kind_for(command, method)
+        .map(withdrawn_options)
+        .unwrap_or_default();
     let mut errors = Vec::new();
     for (key, value) in overrides {
+        if withdrawn.iter().any(|setting| names(setting, key)) {
+            errors.push(OptionError {
+                field: key.clone(),
+                reason: format!(
+                    "not supported by {}. Clear the override",
+                    method_label(command, method)
+                ),
+            });
+            continue;
+        }
         // Finishing selection limits are checked, and refused only for
         // their operation, by `finish_selection`, including inverted slopes
         // and containment bounds.
@@ -408,9 +467,6 @@ fn method_label(command: CommandId, method: &str) -> String {
     find_method(command, method).map_or_else(|| method.to_owned(), |method| method.label.into())
 }
 
-/// Engine spellings that a choice setting stores in place of its workbench value.
-const NATIVE_CHOICES: &[&str] = &["raster", "one-way"];
-
 fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
     if std::ptr::eq(setting, &settings::ADAPTIVE_TRAVERSAL) {
         return spec::adaptive::Traversal::parse(Some(value)).err();
@@ -432,9 +488,10 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
     match setting.kind {
         ValueKind::Text => None,
         ValueKind::Bool(message) => (!value.is_boolean()).then(|| message.into()),
-        ValueKind::Choice(choices) => (!value
-            .as_str()
-            .is_some_and(|text| choices.contains(&text) || NATIVE_CHOICES.contains(&text)))
+        ValueKind::Choice(choices) => (!value.as_str().is_some_and(|text| {
+            choices.contains(&text)
+                || (std::ptr::eq(setting, &settings::PATTERN) && text == "one-way")
+        }))
         .then(|| {
             setting.choice_error.map_or_else(
                 || format!("Choose one of {}.", choices.join(", ")),
@@ -552,6 +609,8 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     }
     op.command = Some(command);
     op.method = Some(method.id.into());
+    // A deliberate method change replaces the previous process pin.
+    op.overrides.remove("hole_method");
     let accepts = method
         .strategy()
         .or_else(|| spec::spec(op.kind.as_str()))

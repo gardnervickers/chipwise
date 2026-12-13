@@ -21,15 +21,15 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
         .edit(
             "PATCH",
             &format!("/ops/{id}"),
-            json!({"params":{"linking":"oneWay","cutDirection":"climb","stepover":5}}),
+            json!({"params":{"pattern":"parallel","cutDirection":"climb","stepover":5}}),
             1,
         )
         .await;
     let planned = job.plan(rev(&update)).await;
     let op = op_by_id(&planned, id);
     assert_eq!(op["status"], "generated", "{op}");
-    assert_eq!(op["params"]["pattern"]["value"], "zigzag");
-    assert_params(op, &json!({"linking":"oneWay","cutDirection":"climb"}));
+    assert_params(op, &json!({"pattern":"parallel","cutDirection":"climb"}));
+    assert!(op["params"].get("linking").is_none(), "{op}");
 
     let paths = get(&job.path("/toolpaths")).await;
     let path = paths["ops"]
@@ -922,8 +922,10 @@ async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     let floor_finish = operation("Finish floor Z-5");
     assert_eq!(top_finish["status"], "generated", "{top_finish}");
     assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
-    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
-    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
+    assert_eq!(top_finish["params"]["pattern"]["value"], "parallel");
+    assert_eq!(floor_finish["params"]["pattern"]["value"], "zigzag");
+    assert!(top_finish["params"].get("linking").is_none());
+    assert!(floor_finish["params"].get("linking").is_none());
 
     let post = async |revision| {
         let posted = json_request(
@@ -958,13 +960,13 @@ async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
         .edit(
             "PATCH",
             &format!("/ops/{id}"),
-            json!({"params":{"linking":"oneWay"}}),
+            json!({"params":{"pattern":"parallel"}}),
             rev(&plan),
         )
         .await;
     let explicit = job.plan(rev(&update)).await;
     let floor = op_by_id(&explicit, id);
-    assert_params(floor, &json!({"linking":"oneWay"}));
+    assert_params(floor, &json!({"pattern":"parallel"}));
     // A closed pocket has no opening to enter a one-way row from. The rows
     // were refused for that until the tool could drop beside the wall.
     assert_eq!(floor["status"], "generated", "{floor}");
@@ -972,12 +974,10 @@ async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -5.0, TOL, true);
 }
 
-/// The dish coupon's default job roughs its cavity with Wavefront Adaptive
-/// and finishes the cavity with one steep-and-shallow pass, split at the
-/// automatic 45°, that works below the top land and never runs along it.
-/// The posted program replays with no gouge, collision or rapid into stock.
+/// The mixed-slope dish gets Adaptive roughing and posts its cavity cuts
+/// below the top land with no gouge, collision or rapid into stock.
 #[tokio::test]
-async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land() {
+async fn a_dishs_default_job_roughs_the_cavity_without_a_surface_finish() {
     let job = Job::upload_step("dish.step", DISH).await;
     let plan = job.plan(1).await;
     let top = &plan["setups"][0];
@@ -994,11 +994,15 @@ async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land(
         assert_eq!(op["status"], "generated", "{op}");
         op
     };
-    kind("adaptive");
-    let surface = kind("steepShallow");
-    let split = &surface["params"]["crossoverSlope"];
-    assert_eq!(split["value"], 45.0, "{split}");
-    assert_eq!(split["source"], "auto", "{split}");
+    let rough = kind("adaptive");
+    assert!(
+        top["ops"].as_array().unwrap().iter().all(|op| !matches!(
+            op["kind"].as_str(),
+            Some("steepShallow" | "scallop" | "parallel" | "waterline" | "restRough")
+        )),
+        "{}",
+        top["ops"]
+    );
 
     let report = job.verify(rev(&plan)).await;
     let dangers: Vec<_> = report["problems"]
@@ -1027,17 +1031,14 @@ async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land(
         &MachineConfig::default(),
     );
     // The blank stands 1 mm over the plate, so the land is at Z-1: the
-    // 30 mm square less the dish's rim, of radius² 12² - 7.5² = 87.75. The
-    // shallow band alone, the dish within 12 sin 45° = 8.5 mm of its middle,
-    // is about 226 mm², which rows at any stepover under 4 mm cover with
-    // more than 50 mm of feed.
+    // 30 mm square less the dish's rim, of radius² 12² - 7.5² = 87.75.
     const TOL: f64 = 0.005;
     let land = land_at(DISH, top, -1.0, TOL);
     let area = 30.0 * 30.0 - std::f64::consts::PI * 87.75;
     assert!((land.area() - area).abs() < 0.01 * area, "{}", land.area());
-    let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
+    let feeds = posted_feed_moves(&posted, &program, rough["id"].as_str().unwrap());
     let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
-    assert!(below > 50.0, "{below} mm");
+    assert!(below > 0.0, "{below} mm");
 }
 
 #[tokio::test]

@@ -626,24 +626,18 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             // depths kept linked to a picked point, written to `pickKey`.
             {
                 use chipwise_cam::spec::settings::{
-                    CHAMFER_ANGLE, CHAMFER_WIDTH, CROSSOVER_SLOPE, CUT_OVER_HOLES, PASS_ANGLE,
-                    REACH_POINT, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_SLOPE,
-                    SLOPE_MAX, SLOPE_MIN, START_POINT, STICKOUT, TRACE_DEPTH, TRACE_DEPTH_TO,
+                    CHAMFER_WIDTH, CROSSOVER_SLOPE, CUT_OVER_HOLES, PASS_ANGLE, REACH_POINT,
+                    REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_SLOPE, SLOPE_MAX, SLOPE_MIN,
+                    START_POINT, STICKOUT, TRACE_DEPTH, TRACE_DEPTH_TO,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
                 } else if key == START_POINT.client {
                     // A closed pass can start at a point picked on an edge.
                     field["pick"] = json!("startPoint");
-                } else if [
-                    &SLOPE_MIN,
-                    &SLOPE_MAX,
-                    &REST_SLOPE,
-                    &CROSSOVER_SLOPE,
-                    &CHAMFER_ANGLE,
-                ]
-                .iter()
-                .any(|s| key == s.client)
+                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
+                    .iter()
+                    .any(|s| key == s.client)
                 {
                     field["pick"] = json!("faceSlope");
                 } else if key == REFERENCE_CORNER_RADIUS.client {
@@ -753,8 +747,6 @@ fn linking_rows(fields: &mut Vec<Value>) {
             .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
     });
-    // A control the toolpath keeps only so earlier jobs load, such as
-    // Adaptive Wavefront's ramp angle, stays hidden.
     for field in fields.iter_mut() {
         if linking.contains(&field["family"].as_str().unwrap_or_default())
             && field["tier"] != "hidden"
@@ -824,6 +816,10 @@ fn with_picker(mut kinds: Value) -> Value {
             kind["command"] = json!(command);
             kind["method"] = json!(method.id);
         }
+        // Only the kinds an authored method offers get picker cards.
+        if !picker::offers_kind(&id) {
+            continue;
+        }
         let Some(info) = picker::picker_info(&id) else {
             continue;
         };
@@ -866,9 +862,7 @@ fn authored_commands() -> Value {
                     "label": method.label,
                     "kind": method.kind,
                     "search": method.search,
-                    // A withdrawn toolpath stays out of the picker.
-                    "available": method.available()
-                        && !method.kind.is_some_and(picker::withdrawn),
+                    "available": method.available(),
                     "cycles": method.cycles().iter().map(|choice| json!({
                         "value": choice.value,
                         "label": choice.label,
@@ -883,6 +877,7 @@ fn authored_commands() -> Value {
 fn hole_recipes() -> Value {
     chipwise_cam::authoring::recipes()
         .iter()
+        .filter(|recipe| recipe.available())
         .map(|recipe| {
             json!({
                 "id": recipe.id,
@@ -936,6 +931,64 @@ pub(crate) fn manifest() -> &'static Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_fields_follow_the_available_controls() {
+        let kinds = manifest()["toolpathKinds"].as_array().unwrap();
+        let fields = |kind: &str| {
+            kinds
+                .iter()
+                .find(|entry| entry["id"] == kind)
+                .unwrap_or_else(|| panic!("missing toolpath {kind}"))["schema"]["fields"]
+                .as_array()
+                .unwrap()
+        };
+        for (kind, withdrawn) in [
+            ("chamfer", &["angle", "cutDirection"][..]),
+            ("trace", &["cutDirection", "leadOverlap"]),
+            ("waterline", &["cutDirection"]),
+            ("bore", &["stepover"]),
+            ("counterbore", &["stepover", "dwell"]),
+            ("spot", &["peck"]),
+            ("slot", &["stepover"]),
+            ("facing", &["linking"]),
+            ("flatFinish", &["linking"]),
+            (
+                chipwise_cam::spec::adaptive::KIND,
+                &["strategy", "cutDirection", "rampAngle"],
+            ),
+        ] {
+            for field in fields(kind) {
+                let key = field["key"].as_str().unwrap();
+                assert!(!withdrawn.contains(&key), "{kind} still exposes {key}");
+            }
+        }
+
+        let field = |kind: &str, key: &str| {
+            fields(kind)
+                .iter()
+                .find(|field| field["key"] == key)
+                .unwrap_or_else(|| panic!("{kind} must expose {key}"))
+        };
+        assert_eq!(
+            field("waterline", "stepover")["label"],
+            "Flat-area stepover"
+        );
+        assert_eq!(field("facing", "pattern")["default"], "zigzag");
+        assert_eq!(
+            field("flatFinish", "passAngle")["visibleWhen"],
+            json!({"key":"pattern","in":["parallel","zigzag"]})
+        );
+        assert_eq!(
+            field("flatFinish", "pattern")["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|choice| choice["value"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["parallel", "zigzag", "offset", "offset-outside-in"]
+        );
+    }
 
     /// Every toolpath field has a step from the route, and every kind shows
     /// at least one core field in its first step that has fields.
@@ -1005,6 +1058,37 @@ mod tests {
                 assert_eq!(kind["method"], method["id"]);
             }
         }
+    }
+
+    #[test]
+    fn picker_and_recipes_only_offer_available_authored_methods() {
+        let manifest = manifest();
+        let methods = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|command| command["methods"].as_array().unwrap());
+        let kinds = manifest["toolpathKinds"].as_array().unwrap();
+        for id in ["restRough", "steepShallow", "scallop", "rotary_rough"] {
+            let kind = kinds.iter().find(|kind| kind["id"] == id).unwrap();
+            assert!(kind["schema"].is_object(), "{id}");
+            assert_eq!(kind["available"], false, "{id}");
+            assert!(kind.get("picker").is_none(), "{id}");
+            let method = methods.clone().find(|method| method["kind"] == id).unwrap();
+            assert_eq!(method["available"], false, "{id}");
+        }
+        for recipe in manifest["recipes"].as_array().unwrap() {
+            for step in recipe["steps"].as_array().unwrap() {
+                assert!(methods.clone().any(|method| {
+                    method["kind"] == step["kind"] && method["available"] == true
+                }));
+            }
+        }
+        let drill = kinds.iter().find(|kind| kind["id"] == "drill").unwrap();
+        let fixed_drill = kinds.iter().find(|kind| kind["id"] == "drilling").unwrap();
+        assert!(drill["picker"].is_object());
+        assert!(fixed_drill["schema"].is_object());
+        assert!(fixed_drill.get("picker").is_none());
     }
 
     /// A toolpath that sets its top and bottom heights has no typed band of
@@ -1187,7 +1271,7 @@ mod tests {
     /// Every toolpath the picker lists says what it is for, and its stage is
     /// one the manifest lists.
     #[test]
-    fn every_toolpath_kind_has_picker_info() {
+    fn picker_info_matches_the_available_authored_methods() {
         let manifest = manifest();
         let stages: Vec<&str> = manifest["toolpathStages"]
             .as_array()
@@ -1195,7 +1279,20 @@ mod tests {
             .iter()
             .map(|stage| stage["id"].as_str().unwrap())
             .collect();
+        let offered: std::collections::BTreeSet<_> = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|command| command["methods"].as_array().unwrap())
+            .filter(|method| method["available"] == true)
+            .map(|method| method["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(offered.len(), 24);
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            if !offered.contains(kind["id"].as_str().unwrap()) {
+                assert!(kind.get("picker").is_none(), "{}", kind["id"]);
+                continue;
+            }
             let picker = &kind["picker"];
             assert!(picker.is_object(), "{} has no picker info", kind["id"]);
             assert!(stages.contains(&picker["stage"].as_str().unwrap()));

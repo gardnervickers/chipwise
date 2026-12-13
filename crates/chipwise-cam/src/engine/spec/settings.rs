@@ -57,9 +57,10 @@ macro_rules! options {
 const FLOOR_ENTRIES: &[SettingChoice] = options!(
     "auto" => "Automatic", "ramp" => "Ramp",
 );
-const PATTERNS: &[SettingChoice] = options!("parallel" => "Parallel", "zigzag" => "Zig-zag");
+const PATTERNS: &[SettingChoice] =
+    options!("zigzag" => "Alternating rows", "parallel" => "One-way rows");
 pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
-    "parallel" => "Parallel", "zigzag" => "Zig-zag",
+    "parallel" => "One-way rows", "zigzag" => "Alternating rows",
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
 );
 // Only implemented processes are offered. Saved floating or manual modes
@@ -67,27 +68,17 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
 const BAND_ENDS: &[SettingChoice] =
     options!("picked" => "Picked faces", "model" => "Part end", "stock" => "Stock end");
 const TAP_MODES: &[SettingChoice] =
-    options!("rigid" => "Rigid tapping (G33.1)", "threadMill" => "Thread mill");
+    options!("rigid" => "Rigid tapping (G33.1)");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
     options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline");
 const DRILL_CYCLES: &[SettingChoice] =
     options!("G81" => "G81", "G83" => "G83 peck", "G73" => "G73 chipbreak", "G82" => "G82 dwell");
-/// Spot drills and counterbores do not peck.
+/// Spot drills use a simple plunge with optional dwell.
 pub(super) const PLUNGE_CYCLES: &[SettingChoice] = options!("G81" => "G81", "G82" => "G82 dwell");
 /// A reamer feeds out of the finished bore.
 pub(super) const REAM_CYCLES: &[SettingChoice] =
     options!("G85" => "G85 feed out", "G89" => "G89 dwell, feed out");
 
-const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
-    VisibleWhen::In {
-        key: PATTERN.client,
-        values: &["parallel", "zigzag"],
-    },
-    VisibleWhen::In {
-        key: LINKING.client,
-        values: &["oneWay", "one-way"],
-    },
-]);
 // Centerline slot settings apply only to an open centerline pick.
 const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
 // An open chain's end takes its own extension once that is asked for.
@@ -142,7 +133,7 @@ settings! {
     LINK_ORDER = ("linkOrder", "link_order", "Order", None, Choice(&["nearest", "pattern"]), Some(Text("nearest")), Standard, choices = options!("nearest" => "Nearest first", "pattern" => "Pattern order"), family = SettingFamily::Links);
     CUT_DIRECTION = ("cutDirection", "cut_direction", "Cut direction", None, Choice(&["climb", "conventional"]), Some(Text("climb")), Essential, choices = options!("climb" => "Climb", "conventional" => "Conventional"));
     ENGAGEMENT = ("radialEngagementPct", "max_engagement_pct", "Radial engagement", Pct, Percent, None, Standard);
-    STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "adaptive_experimental", "adaptive_classic", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "adaptive_experimental" => "Adaptive", "adaptive_classic" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
+    STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "automatic"]), None, Hidden, choice_error = Some("Only Adaptive Wavefront is available for roughing."), choices = options!("adaptive" => "Adaptive", "automatic" => "Automatic"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
     FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp"]), Some(Text("auto")), Standard, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
@@ -190,7 +181,7 @@ settings! {
     FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
     FACE_RUN_PAST = ("runPast", "run_past_mm", "Pass extension", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Stock offset", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
-    BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
+    BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden);
 
     // Compound panel values are opaque in this scalar metadata.
     CONTAINMENT = ("containment", "containment", "Containment", None, ValueKind::Containment, None, Panel, family = SettingFamily::FinishLimits, widget = Some(Widget::Containment));
@@ -244,7 +235,7 @@ settings! {
     MIN_REST_VOLUME = ("minRestVolume", "minimum_rest_volume_mm3", "Minimum residue volume", Mm3, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
     REST_OVERLAP = ("restOverlap", "rest_overlap_mm", "Overlap", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
     STOCK_TO_LEAVE = ("stockToLeave", "stock_to_leave_mm", "Stock to leave", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
-    FINISH_STRATEGY = ("finishStrategy", "finish_strategy", "Finishing pattern", None, Choice(&["automatic", "parallel", "waterline", "scallop"]), Some(Text("automatic")), Standard, choices = options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline", "scallop" => "Scallop"), family = SettingFamily::Rest);
+    FINISH_STRATEGY = ("finishStrategy", "finish_strategy", "Finishing pattern", None, Choice(&["automatic", "parallel", "waterline"]), Some(Text("automatic")), Standard, choices = options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline"), family = SettingFamily::Rest);
     REST_SLOPE = ("restSlope", "rest_slope_deg", "Steep slope threshold", Deg, Slope, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
     OFFSET_PASSES = ("offsetPasses", "offset_passes", "Offsets per side", Passes, Whole { allows_zero: true }, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
 }
@@ -317,7 +308,7 @@ const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
 // a horizontal arc, a straight segment on its outer end and a vertical arc.
 // A zero size leaves that part out.
 settings! {
-    pub const LEADS: Leads;
+    pub(super) const LEAD_GEOMETRY: Leads;
     LEAD_IN_RADIUS = ("leadInRadius", "lead_in_radius_mm", "Lead-in radius", Mm, NonNegative, None, Advanced);
     LEAD_IN_SWEEP = ("leadInSweep", "lead_in_sweep_deg", "Lead-in sweep angle", Deg, Positive, Some(Number(90.0)), Advanced);
     LEAD_IN_LINE = ("leadInLine", "lead_in_line_mm", "Lead-in line length", Mm, NonNegative, Some(Number(0.0)), Advanced);
@@ -329,8 +320,15 @@ settings! {
     LEAD_OUT_LINE = ("leadOutLine", "lead_out_line_mm", "Lead-out line length", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
     LEAD_OUT_PERPENDICULAR = ("leadOutPerpendicular", "lead_out_perpendicular", "Perpendicular lead-out line", None, ValueKind::Bool("Choose whether the lead-out line is perpendicular."), Some(Bool(false)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
     LEAD_OUT_VERTICAL = ("leadOutVertical", "lead_out_vertical_radius_mm", "Vertical lead-out radius", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+}
+
+settings! {
+    Leads;
     LEAD_OVERLAP = ("leadOverlap", "lead_overlap_mm", "Finishing overlap", Mm, NonNegative, Some(Number(0.0)), Advanced);
 }
+
+pub const LEADS: &[&Setting] =
+    &super::join_settings::<{ LEAD_GEOMETRY.len() + 1 }>(&[LEAD_GEOMETRY, &[&LEAD_OVERLAP]]);
 
 const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];
 
@@ -388,7 +386,6 @@ pub(super) const DRILL_CYCLE: &[&Setting] = &[&TOOL, &CYCLE, &PECK, &CHIP_BREAK,
 pub(super) const BORE_CUT: &[&Setting] = &[
     &PLUNGE,
     &STEPDOWN,
-    &STEPOVER,
     &BORE_FINISH_ALLOWANCE,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,

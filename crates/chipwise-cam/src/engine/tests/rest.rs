@@ -399,7 +399,7 @@ fn mold_rest_chain_posts_replays_and_builds_setup_sheet() {
         .unwrap();
     let start = Instant::now();
     let planned = Planner::default()
-        .plan_with_final_stock(&part, job)
+        .plan_with_final_stock_with_registry(&part, job, &rest_research_registry())
         .unwrap();
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!(
@@ -734,10 +734,11 @@ pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     for setup in &mut job.setups {
         setup.fixture = Some(crate::SetupFixture::None);
     }
+    let first_id = super::add_mold_finish(&mut job, part, "waterline_finish");
     let first = job
         .operations
         .iter_mut()
-        .find(|op| op.kind == crate::spec::targets::STEEP_SHALLOW_FINISH)
+        .find(|op| op.id == first_id)
         .unwrap();
     first.overrides.extend([
         ("tool".into(), json!("bm6")),
@@ -767,12 +768,19 @@ pub(super) fn add_mold_rest(job: &mut Job, first: &str, kind: &str, tool: &str) 
     .unwrap()
 }
 
+pub(super) fn rest_research_registry() -> NextRegistry {
+    let mut registry = NextRegistry::with_builtin_strategies();
+    registry.register("rest_rough", super::super::rest::RestPlanner);
+    registry
+}
+
 /// Rest paths start the spindle at their own speed before they cut, as
 /// every other kind does (#115). Pencil plans through the same adapter.
 #[test]
 fn rest_kinds_start_the_spindle_before_cutting() {
     let part = crate::analyse_step(super::MOLD).unwrap();
     use crate::spec::OpKind;
+    let registry = rest_research_registry();
     for (kind, tool) in [(OpKind::Rest, "bm3"), (OpKind::RestRough, "em3")] {
         let kind = kind.as_str();
         let (mut job, prior) = mold_rest_prefix(&part);
@@ -782,7 +790,7 @@ fn rest_kinds_start_the_spindle_before_cutting() {
         op.overrides
             .insert("minimum_rest_volume_mm3".into(), json!(0.0));
         let planned = Planner::default()
-            .plan_with_final_stock(&part, job)
+            .plan_with_final_stock_with_registry(&part, job, &registry)
             .unwrap();
         let Some(path) = planned
             .programs

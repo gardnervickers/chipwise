@@ -23,8 +23,9 @@ const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
     (
         "mold",
         include_bytes!("../../../../../cam/samples/mold.step"),
-        0,
-        0,
+        // With no combined surface pass, the shoulder belongs to Wall finish.
+        1,
+        1,
     ),
 ];
 

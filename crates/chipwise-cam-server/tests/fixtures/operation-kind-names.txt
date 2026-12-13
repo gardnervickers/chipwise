@@ -54,8 +54,6 @@ native wall_finish
 native waterline_finish
 native wrapped_pocket
 native wrapped_trace
-setting angle
-setting angle_deg
 setting avoid
 setting bandEnd
 setting bandEndFrom
@@ -269,7 +267,6 @@ setting stickoutReach
 setting stickout_mm
 setting stockToLeave
 setting stock_to_leave_mm
-setting strategy
 setting surface_finish_ra
 setting tabCount
 setting tabHeight

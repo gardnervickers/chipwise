@@ -247,8 +247,7 @@ fn default_finishing_after_roughing_on_the_slots() {
     finishes_after_roughing("slots.step", SLOTS, 1, 1, 2, None);
 }
 
-// The dish: a land around a curved cavity, finished by its own flat
-// finish after the cavity's roughing and surface finish.
+// The dish's top land gets its own flat finish after roughing the cavity.
 #[test]
 fn default_finishing_after_roughing_on_the_dish() {
     finishes_after_roughing("dish.step", DISH, 1, 0, 0, None);

@@ -1,9 +1,10 @@
 //! Surface finishes on authored faces: the target silhouette builds where
-//! faces overlap in projection (#55, #103), and Steep and shallow splits its
-//! faces at the crossover slope.
+//! faces overlap in projection (#55, #103).
 
 use chipwise_cam::{Job, OperationTargets, Planned, Planner, analyse_step, engine::NextRegistry};
 use serde_json::json;
+
+include!("support/level_share.rs");
 
 /// Faces with any facet at least 6° up from upright, as a picker would
 /// gather "everything that faces up".
@@ -95,89 +96,6 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
             .filter_map(|note| note.as_str())
             .any(|note| note.contains("of the faces") || note.starts_with("Leaves ")),
         "{notes}"
-    );
-}
-
-/// Share of an operation's cut length that holds one height, as waterline
-/// levels do.
-fn level_share(planned: &Planned, id: &str) -> f64 {
-    let path = planned
-        .programs
-        .iter()
-        .flat_map(|setup| &setup.toolpaths)
-        .find(|path| path.op.0 == id)
-        .unwrap_or_else(|| panic!("{id} published"));
-    let (mut level, mut total) = (0.0, 0.0);
-    for span in &path.spans {
-        if let chipwise_toolpath::Span::ConstantAxis { moves, .. } = span {
-            for step in moves
-                .iter()
-                .filter(|step| step.kind == chipwise_toolpath::MoveKind::Cut)
-            {
-                let bounds = step.curve.bounds();
-                let length = step.curve.length();
-                total += length;
-                if bounds.max.z - bounds.min.z < 1e-6 {
-                    level += length;
-                }
-            }
-        }
-    }
-    level / total
-}
-
-#[test]
-fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
-    let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/dome.step")).unwrap();
-    // The suggested job, unplanned and switched off, with only the new finish
-    // on the dome coupon's cap: level at the apex and about 32° at the rim, so
-    // a 60° crossover leaves it all to the rows and a 30° one puts the rim on
-    // levels.
-    let mut job = Planner::default()
-        .plan_preview_with_registry(
-            &part,
-            chipwise_cam::Planner::default()
-                .with_suggested_setups(&part, Job::default())
-                .unwrap(),
-            &NextRegistry::default(),
-        )
-        .unwrap()
-        .job;
-    for operation in &mut job.operations {
-        operation.enabled = false;
-    }
-    let shares: Vec<_> = [60.0, 30.0]
-        .into_iter()
-        .map(|crossover| {
-            let mut job = job.clone();
-            let id = job
-                .add_operation(
-                    "steepShallow",
-                    "top",
-                    OperationTargets {
-                        // Face 6 is the spherical cap.
-                        faces: vec![6],
-                        ..Default::default()
-                    },
-                    None,
-                    serde_json::from_value(json!({"crossover_slope_deg": crossover})).unwrap(),
-                )
-                .unwrap();
-            let planned = Planner::default().plan_preview(&part, job).unwrap();
-            let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
-            let outcome = outcomes
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|outcome| outcome["id"] == id.as_str())
-                .unwrap();
-            assert_eq!(outcome["status"], "planned", "{outcome}");
-            level_share(&planned, &id)
-        })
-        .collect();
-    assert!(
-        shares[0] < shares[1],
-        "level share at 60° and 30°: {shares:?}"
     );
 }
 

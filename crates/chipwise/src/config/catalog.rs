@@ -256,7 +256,10 @@ pub fn operation_kinds() -> Vec<Value> {
                         choice[key] = values.clone();
                     }
                 }
-                if !NextRegistry::production().supports(kind) {
+                if spec::picker::withdrawn(kind) {
+                    choice["available"] = json!(false);
+                    choice["reason"] = json!(spec::picker::WITHDRAWN_REASON);
+                } else if !NextRegistry::production().supports(kind) {
                     choice["available"] = json!(false);
                     choice["reason"] = json!("No strategy available yet.");
                 }

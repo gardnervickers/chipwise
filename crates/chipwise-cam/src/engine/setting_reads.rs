@@ -353,7 +353,11 @@ pub struct PlanOperation<'a> {
 
 impl<'a> PlanOperation<'a> {
     pub(crate) fn new(operation: &'a Operation, reads: &'a SettingReads) -> Self {
-        Self { operation, reads, resolved_targets: None }
+        Self {
+            operation,
+            reads,
+            resolved_targets: None,
+        }
     }
 
     /// The operation outside a plan, where what is read is not kept.
@@ -376,6 +380,10 @@ impl<'a> PlanOperation<'a> {
 
     pub fn kind(self) -> OpKind {
         self.operation.kind
+    }
+
+    pub(crate) fn method(self) -> Option<&'a str> {
+        self.operation.method.as_deref()
     }
 
     pub fn setup(self) -> &'a str {

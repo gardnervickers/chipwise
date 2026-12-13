@@ -293,6 +293,48 @@ fn a_blind_drill_authorizes_its_modelled_point() {
     }
 }
 
+#[test]
+fn an_authored_peck_method_pecks_a_shallow_hole_without_a_cycle_override() {
+    use chipwise_toolpath::{CycleKind, Span};
+
+    let coupon = Coupon::open(STEP_HOLES);
+    let drill = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == OpKind::Holes && op.name.contains("Ø4.2 mm"))
+        .expect("suggested 4.2 mm hole");
+    let facing = coupon.suggestion("top", "facing");
+    // The suggested helper only selects IDs. Pin the method on the actual job.
+    let mut job = coupon.job(vec![suggested(&facing), suggested(&drill.id)]);
+    let op = job
+        .operations
+        .iter_mut()
+        .find(|op| op.id == drill.id)
+        .unwrap();
+    op.command = Some(chipwise_cam::authoring::CommandId::MachineHoles);
+    op.method = Some("peck".into());
+    let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
+    let result = outcome(&planned, &drill.id);
+    assert_eq!(result["status"], "planned", "{result}");
+    let cycles: Vec<_> = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .filter(|path| path.op.0 == drill.id)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            Span::Cycle { cycle, .. } => Some(cycle),
+            _ => None,
+        })
+        .collect();
+    let [cycle] = cycles.as_slice() else {
+        panic!("Expected one shallow peck cycle, got {cycles:?}");
+    };
+    assert_eq!(cycle.kind, CycleKind::Peck);
+    assert!(cycle.peck.is_some_and(|distance| distance > 0.));
+}
+
 // A vise sits on the table, so its base below a tall stock never meets the
 // machine's bed or saddle. The holes coupon on 32 mm of extra stock below
 // it (42 mm in all) in the default vise on the generic three-axis mill:

@@ -11,6 +11,7 @@ test('once timed, changes are the ones the job clock charges for', () => {
 // The open count reads which features the program targets, never the stock.
 const targets = (featureKinds, holeKinds) => ({featureKinds, faces:[], edges:[], ...(holeKinds ? {holeKinds} : {})});
 const manifest = new Manifest({
+  commands:[{methods:[{kind:'slotting'}, {kind:'drill'}, {kind:'thread'}]}],
   featureKinds:[{id:'slot', label:'Slot', address:'features', generic:false}, {id:'hole', label:'Hole', address:'features', generic:false}],
   toolpathKinds:[
     {id:'slotting', name:'Slot', schema:{targets:targets(['slot'])}},

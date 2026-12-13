@@ -10,7 +10,7 @@ use serde_json::Value;
 use specify_core::part::LoadedPart;
 
 use crate::features::{Recognized, numeric};
-use crate::{Confidence, ThreadBasis, ThreadGuess};
+use crate::{Confidence, ThreadBasis, ThreadGuess, ThreadHand};
 
 const DIAMETER_TOLERANCE_MM: f64 = 0.035;
 const MM_PER_INCH: f64 = 25.4;
@@ -246,7 +246,7 @@ pub fn recognize_thread_diameter(diameter: f64, depth: f64, through: bool) -> Op
             standard.drill
         }),
         thread_depth_mm: inferred_thread_depth(depth, standard.pitch, through),
-        left_hand: false,
+        hand: None,
         note: note.into(),
     })
 }
@@ -258,7 +258,22 @@ struct Authored {
     pitch: Option<f64>,
     drill: Option<f64>,
     depth: Option<f64>,
-    left_hand: bool,
+    hand: Option<ThreadHand>,
+}
+
+fn parse_hand(hand: &str) -> Option<ThreadHand> {
+    match hand.trim().to_ascii_lowercase().as_str() {
+        "rh" | "right" | "right-hand" | "right hand" => Some(ThreadHand::Right),
+        "lh" | "left" | "left-hand" | "left hand" => Some(ThreadHand::Left),
+        _ => None,
+    }
+}
+
+fn merge_hand(a: Option<ThreadHand>, b: Option<ThreadHand>) -> Option<ThreadHand> {
+    match (a, b) {
+        (Some(a), Some(b)) if a != b => Some(ThreadHand::Conflicting),
+        (a, b) => a.or(b),
+    }
 }
 
 fn pmi_faces(pmi: &PartPmi, root: FeatureId) -> BTreeSet<usize> {
@@ -318,11 +333,9 @@ impl Authored {
                     self.depth = self.depth.or(length);
                 }
                 "hand" | "thread hand" => {
-                    self.left_hand |= matches!(
-                        value,
-                        AttributeValue::Text(hand)
-                            if hand.eq_ignore_ascii_case("LH") || hand.eq_ignore_ascii_case("left")
-                    );
+                    if let AttributeValue::Text(hand) = value {
+                        self.hand = merge_hand(self.hand, parse_hand(hand));
+                    }
                 }
                 _ => {}
             }
@@ -360,7 +373,7 @@ impl Authored {
             thread_depth_mm: self
                 .depth
                 .or_else(|| inferred_thread_depth(depth, pitch?, through)),
-            left_hand: self.left_hand,
+            hand: self.hand,
             note: if confident {
                 "STEP PMI states an internal thread, pitch and thread depth."
             } else {
@@ -393,7 +406,10 @@ fn authored_pmi(loaded: &LoadedPart, notes: &[Value]) -> Vec<(BTreeSet<usize>, A
             let mut authored = Authored {
                 designation: thread.qualifier.clone(),
                 major: positive(thread.major_diameter.mm()),
-                left_hand: thread.hand == Hand::Left,
+                hand: Some(match thread.hand {
+                    Hand::Right => ThreadHand::Right,
+                    Hand::Left => ThreadHand::Left,
+                }),
                 ..Default::default()
             };
             for set in pmi.attributes.iter().filter(|set| {
@@ -432,12 +448,18 @@ fn face_callout(name: &str) -> Option<Authored> {
     let (designation, depth) = text.split_once('@').map_or((text, None), |(size, length)| {
         (size, length.trim().parse().ok().and_then(positive))
     });
+    let designation = designation.trim();
+    let (designation, hand) = designation
+        .rsplit_once(char::is_whitespace)
+        .and_then(|(size, suffix)| parse_hand(suffix).map(|hand| (size.trim(), Some(hand))))
+        .unwrap_or((designation, None));
     let (major, pitch) = thread_size(designation)?;
     Some(Authored {
-        designation: Some(designation.trim().into()),
+        designation: Some(designation.into()),
         major: Some(major),
         pitch: Some(pitch),
         depth,
+        hand,
         ..Default::default()
     })
 }
@@ -462,19 +484,23 @@ pub(crate) fn recognize(
             let diameter = numeric(raw, "diameter")?;
             let depth = numeric(raw, "depth")?;
             let through = raw["bottom"] == "through";
-            let matched = authored
+            let mut matched = authored
                 .iter()
-                .find(|(faces, _)| feature.faces.iter().any(|id| faces.contains(id)));
-            let face_name = || {
-                feature
-                    .faces
-                    .iter()
-                    .filter_map(|&id| loaded.face_names.get(id)?.as_deref())
-                    .find_map(face_callout)
-            };
-            let thread = matched
+                .filter(|(faces, _)| feature.faces.iter().any(|id| faces.contains(id)));
+            let mut face_names = feature
+                .faces
+                .iter()
+                .filter_map(|&id| loaded.face_names.get(id)?.as_deref())
+                .filter_map(face_callout);
+            let first_callout = face_names.next();
+            let mut thread = matched
+                .next()
                 .map(|(_, thread)| thread.resolve(diameter, depth, through))
-                .or_else(|| face_name().map(|thread| thread.resolve(diameter, depth, through)))
+                .or_else(|| {
+                    first_callout
+                        .as_ref()
+                        .map(|thread| thread.resolve(diameter, depth, through))
+                })
                 .or_else(|| {
                     feature
                         .faces
@@ -483,6 +509,15 @@ pub(crate) fn recognize(
                         .then(|| Authored::default().resolve(diameter, depth, through))
                 })
                 .or_else(|| recognize_thread_diameter(diameter, depth, through))?;
+            thread.hand = matched
+                .map(|(_, thread)| thread.hand)
+                .chain(
+                    first_callout
+                        .into_iter()
+                        .chain(face_names)
+                        .map(|thread| thread.hand),
+                )
+                .fold(thread.hand, merge_hand);
             Some((feature.id.clone(), thread))
         })
         .collect()
@@ -540,6 +575,9 @@ mod tests {
         assert_eq!(guess.pitch_mm, Some(0.8));
         assert_eq!(guess.major_diameter_mm, Some(5.));
         assert_eq!(guess.thread_depth_mm, Some(5.5));
+        assert_eq!(guess.hand, None);
+        let left = face_callout("Cosmetic thread: M5 x 0.8 LH @ 5.5").unwrap();
+        assert_eq!(left.resolve(5., 12., false).hand, Some(ThreadHand::Left));
     }
 
     #[test]
@@ -626,6 +664,7 @@ mod tests {
         assert_eq!(authored[0].major_diameter_mm, Some(5.));
         assert_eq!(authored[0].thread_depth_mm, Some(5.5));
         assert_eq!(authored[0].confidence, Confidence::High);
+        assert_eq!(authored[0].hand, Some(ThreadHand::Right));
         assert_eq!(
             guesses
                 .values()

@@ -1286,20 +1286,33 @@ mod tests {
                 assert!(first < second && second < 0.0);
             }
         }
-        for zigzag in [false, true] {
-            let mut passes = fill(
-                FloorPattern::Parallel {
-                    angle_rad: Some(0.0),
-                    zigzag,
-                },
-                FloorDirection::Conventional,
-            );
-            if zigzag {
-                assert!(passes.pop().unwrap().len() > 1, "final closed wall loop");
-            }
-            for (row, pass) in passes.iter().enumerate() {
-                assert!(matches!(pass.as_slice(), [Seg2::Line { .. }]));
-                assert_eq!(pass[0].to().x > pass[0].from().x, !zigzag || row % 2 == 0);
+        for (direction, climb) in [
+            (FloorDirection::Climb, true),
+            (FloorDirection::Conventional, false),
+        ] {
+            for zigzag in [false, true] {
+                let mut passes = fill(
+                    FloorPattern::Parallel {
+                        angle_rad: Some(0.0),
+                        zigzag,
+                    },
+                    direction,
+                );
+                if zigzag {
+                    let wall = passes.pop().unwrap();
+                    assert!(wall.len() > 1, "final closed wall loop");
+                    let signed_area: f64 = wall
+                        .iter()
+                        .map(|segment| segment.from().perp_dot(segment.to()) / 2.0)
+                        .sum();
+                    assert!((signed_area.abs() - region.area()).abs() < 1.0e-8);
+                    assert_eq!(signed_area.is_sign_positive(), climb);
+                }
+                for (row, pass) in passes.iter().enumerate() {
+                    assert!(matches!(pass.as_slice(), [Seg2::Line { .. }]));
+                    let forward = (row % 2 == 0 || !zigzag) != climb;
+                    assert_eq!(pass[0].to().x > pass[0].from().x, forward);
+                }
             }
         }
     }

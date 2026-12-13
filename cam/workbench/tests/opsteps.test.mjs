@@ -4,6 +4,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { groupSteps, nextNeeding, problemStep, stepLine } from '../contracts/opsteps.js';
+import { Manifest } from '../contracts/manifest.js';
+
+globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden'};
+globalThis.location ??= {origin:'http://127.0.0.1/'};
+const {opGroups} = await import('../src/app/inspect.ts');
+const {S} = await import('../src/app/state.ts');
 
 const route = [
   {id:'tool', label:'Tool'}, {id:'geometry', label:'Geometry', targets:true},
@@ -35,6 +41,21 @@ test('a folded step reads as one line, changed values included', () => {
   assert.equal(stepLine(groups[0], {}, {tool:'T7 · 12 mm flat', isTool:(f) => f.widget === 'tool'}), 'T7 · 12 mm flat');
   assert.equal(stepLine(groups[1], {}, {cuts:'3 features'}), '3 features');
   assert.equal(stepLine(groups[1], {}), 'As planned');
+});
+
+test('a pass angle appears in the fields and summary only for rows', () => {
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'floor-finish', schema:{fields:[
+    {key:'pattern', label:'Pattern', step:'passes', core:true, editable:true},
+    {key:'passAngle', label:'Pass angle', unit:'°', step:'passes', editable:true, visibleWhen:{key:'pattern', in:['parallel', 'zigzag']}},
+  ]}}]});
+  for (const pattern of ['parallel', 'zigzag', 'offset', 'offset-outside-in']) {
+    const params = {pattern, passAngle:{value:90, source:'override'}};
+    const {groups, values} = opGroups({kind:'floor-finish', params});
+    const passes = groups.find(({step}) => step.id === 'passes');
+    const rows = pattern === 'parallel' || pattern === 'zigzag';
+    assert.deepEqual(passes.more.map(({key}) => key), rows ? ['passAngle'] : []);
+    assert.equal(stepLine(passes, values), rows ? `${pattern} · Pass angle 90°` : pattern);
+  }
 });
 
 test('a problem belongs to the step that can fix it', () => {

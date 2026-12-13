@@ -18,9 +18,8 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use chipwise_cam::{CancellationToken, Part, Planned, Planner, engine::NextRegistry, spec::picker};
 use serde_json::{Value, json};
-
-use chipwise_cam::{CancellationToken, Part, Planned, Planner, engine::NextRegistry};
 
 use crate::{
     ApiError, JsonInput, draft::Draft, geometry, presentation::DiagnosticLabels, sessions::App,
@@ -411,6 +410,9 @@ pub(crate) fn feature_plans(
     let mut plans: Vec<Value> = runs
         .into_iter()
         .filter_map(|(run, count, like)| {
+            if !run.iter().all(|id| picker::offers_kind(id)) {
+                return None;
+            }
             let specs = run
                 .iter()
                 .map(|id| kinds.iter().find(|k| k["id"] == *id))
@@ -579,6 +581,9 @@ pub(crate) fn machine_feature(
         .flatten()
         .filter_map(|kind| {
             let id = kind["id"].as_str()?;
+            if !picker::offers_kind(id) {
+                return None;
+            }
             let declared = declares(manifest, kind, feature);
             if declared == Some(false) && kind["targets"].is_array() {
                 return None;
@@ -652,9 +657,7 @@ pub(crate) fn stock_left(
             .find(|(s, op)| s["id"] == setup && op["id"] == id)
             .map(|(_, op)| op)
     });
-    let Some(wanted) =
-        chipwise_cam::spec::picker::follow_up(source.and_then(|op| op["kind"].as_str()))
-    else {
+    let Some(wanted) = picker::follow_up(source.and_then(|op| op["kind"].as_str())) else {
         return Vec::new();
     };
     let Some(kind) = manifest["toolpathKinds"]
@@ -734,19 +737,19 @@ mod tests {
                 {"id":"f3","address":"edges","generic":true},
             ],
             "toolpathKinds": [
-                {"id":"k1","name":"Spiral"},
-                {"id":"k2","name":"Contour"},
-                {"id":"k3","name":"Wrapped","available":false,"reason":"Needs a rotary axis."},
-                {"id":"k4","name":"Other","targets":["f9"]},
-                {"id":"k5","name":"Declared","targets":["f1"]},
+                {"id":"parallel","name":"Spiral"},
+                {"id":"contour","name":"Contour"},
+                {"id":"wrapped_pocket","name":"Wrapped","available":false,"reason":"Needs a rotary axis."},
+                {"id":"trace","name":"Other","targets":["f9"]},
+                {"id":"drill","name":"Declared","targets":["f1"]},
             ],
         })
     }
 
     fn snapshot() -> Value {
         json!({"setups":[{"id":"s1","ops":[
-            {"id":"a","n":1,"name":"A","kind":"k1","targets":{"features":["h1"]}},
-            {"id":"b","n":2,"name":"B","kind":"k2","targets":{"faces":[3]},
+            {"id":"a","n":1,"name":"A","kind":"parallel","targets":{"features":["h1"]}},
+            {"id":"b","n":2,"name":"B","kind":"contour","targets":{"faces":[3]},
              "refusal":{"actions":[{"label":"Use a longer tool","patch":{"toolId":"t9"}},{"label":"Read more"}]}},
         ]}]})
     }
@@ -755,14 +758,14 @@ mod tests {
     fn plans_follow_the_runs_that_machine_features_of_the_same_kind() {
         let m = manifest();
         let snapshot = json!({"setups":[{"id":"s1","ops":[
-            {"id":"a","kind":"k2","targets":{"features":["h1","h2","h3"]}},
-            {"id":"b","kind":"k1","targets":{"features":["h1","h2"]}},
-            {"id":"c","kind":"k5","targets":{"features":["h3","h5"]}},
-            {"id":"d","kind":"k3","targets":{"features":["h3"]}},
-            {"id":"e","kind":"k1","enabled":false,"targets":{"features":["h3"]}},
-            {"id":"g","kind":"k1","targets":{"features":["h5"]}},
+            {"id":"a","kind":"contour","targets":{"features":["h1","h2","h3"]}},
+            {"id":"b","kind":"parallel","targets":{"features":["h1","h2"]}},
+            {"id":"c","kind":"drill","targets":{"features":["h3","h5"]}},
+            {"id":"d","kind":"wrapped_pocket","targets":{"features":["h3"]}},
+            {"id":"e","kind":"parallel","enabled":false,"targets":{"features":["h3"]}},
+            {"id":"g","kind":"parallel","targets":{"features":["h5"]}},
         ]},{"id":"s2","ops":[
-            {"id":"f","kind":"k5","targets":{"features":["h2"]}},
+            {"id":"f","kind":"drill","targets":{"features":["h2"]}},
         ]}]});
         let features = [
             json!({"id":"h1","kind":"f1","dia":5.0}),
@@ -789,8 +792,8 @@ mod tests {
         assert_eq!(
             plans[1]["commands"],
             json!([
-                {"action":"add","body":{"kind":"k2","setup":"s1","targets":{"features":["h4"]}}},
-                {"action":"add","body":{"kind":"k1","setup":"s1","targets":{"features":["h4"]}}},
+                {"action":"add","body":{"kind":"contour","setup":"s1","targets":{"features":["h4"]}}},
+                {"action":"add","body":{"kind":"parallel","setup":"s1","targets":{"features":["h4"]}}},
             ])
         );
         // A feature is not offered a plan from itself alone, nor a generic face.
@@ -831,13 +834,13 @@ mod tests {
         ];
         let out = machine_feature(&snapshot(), &features, &features[1], "s1", &manifest());
         let order: Vec<_> = out.iter().map(|p| p["kind"].as_str().unwrap()).collect();
-        assert_eq!(order, ["k5", "k1", "k2", "k3"]);
+        assert_eq!(order, ["drill", "parallel", "contour", "wrapped_pocket"]);
         assert_eq!(out[1]["suggested"], true);
         assert_eq!(out[2]["suggested"], false);
         assert_eq!(out[3]["available"], false);
         assert_eq!(
             out[1]["commands"],
-            json!([{"action":"add","body":{"kind":"k1","setup":"s1","targets":{"features":["h2"]}}}])
+            json!([{"action":"add","body":{"kind":"parallel","setup":"s1","targets":{"features":["h2"]}}}])
         );
     }
 
@@ -849,16 +852,16 @@ mod tests {
                 {"id":"f2","address":"faces"},
             ],
             "toolpathKinds": [
-                {"id":"k1","name":"Names f1","schema":{"targets":{"featureKinds":["f1"],"faces":[],"edges":[]}}},
-                {"id":"k2","name":"Faces only","schema":{"targets":{"featureKinds":[],"faces":["planarUp"],"edges":[]}}},
-                {"id":"k3","name":"Silent"},
+                {"id":"parallel","name":"Names f1","schema":{"targets":{"featureKinds":["f1"],"faces":[],"edges":[]}}},
+                {"id":"contour","name":"Faces only","schema":{"targets":{"featureKinds":[],"faces":["planarUp"],"edges":[]}}},
+                {"id":"wrapped_pocket","name":"Silent"},
             ],
         });
         let snap = json!({"setups":[]});
         let hole = json!({"id":"h1","kind":"f1","faces":[1]});
         let out = machine_feature(&snap, std::slice::from_ref(&hole), &hole, "s1", &m);
         let order: Vec<_> = out.iter().map(|p| p["kind"].as_str().unwrap()).collect();
-        assert_eq!(order[0], "k1");
+        assert_eq!(order[0], "parallel");
         assert_eq!(
             out.len(),
             3,
@@ -866,7 +869,7 @@ mod tests {
         );
         let face = json!({"id":"face-1","kind":"f2","faces":["face-1"]});
         let out = machine_feature(&snap, std::slice::from_ref(&face), &face, "s1", &m);
-        assert_eq!(out[0]["kind"], "k2");
+        assert_eq!(out[0]["kind"], "contour");
         assert_eq!(out[0]["suggested"], true);
     }
 
@@ -875,8 +878,8 @@ mod tests {
         // Pencil follows a finishing toolpath. Rest roughing, which would
         // follow one that clears stock, is withdrawn for now: nothing is
         // offered after one.
-        let rough = chipwise_cam::spec::picker::REST_ROUGH;
-        let pencil = chipwise_cam::spec::picker::follow_up(Some("k2")).unwrap();
+        let rough = "restRough";
+        let pencil = picker::follow_up(Some("contour")).unwrap();
         let manifest = json!({"toolpathKinds":[
             {"id":rough,"name":"Rest roughing"},
             {"id":pencil,"name":"Pencil"},
@@ -898,6 +901,49 @@ mod tests {
         assert!(stock_left(&snap, "s2", &left, &manifest).is_empty());
         assert!(stock_left(&snap, "s1", &json!({"xyz":[1.0]}), &manifest).is_empty());
         assert!(stock_left(&snap, "s1", &left, &json!({})).is_empty());
+    }
+
+    #[test]
+    fn only_authoring_kinds_are_proposed_even_when_saved_operations_use_other_kinds() {
+        let mut manifest = manifest();
+        let hidden = [
+            "drilling",
+            "restRough",
+            "steepShallow",
+            "scallop",
+            "rotary_rough",
+        ];
+        let new_kinds = hidden
+            .iter()
+            .map(|kind| json!({"id":kind,"name":kind,"available":true,"targets":["f1"]}));
+        manifest["toolpathKinds"]
+            .as_array_mut()
+            .unwrap()
+            .extend(new_kinds);
+        let features = [
+            json!({"id":"h1","kind":"f1"}),
+            json!({"id":"h2","kind":"f1"}),
+        ];
+        let suggestions = machine_feature(&snapshot(), &features, &features[0], "s1", &manifest);
+        assert_eq!(
+            suggestions.iter().filter(|p| p["kind"] == "drill").count(),
+            1
+        );
+        assert!(
+            suggestions
+                .iter()
+                .all(|p| !hidden.contains(&p["kind"].as_str().unwrap()))
+        );
+        for kind in hidden {
+            let saved = json!({"setups":[{"id":"s1","ops":[
+                {"kind":"drill","targets":{"features":["h1"]}},
+                {"kind":kind,"targets":{"features":["h1"]}},
+            ]}]});
+            assert!(
+                feature_plans(&saved, &features, &features[1], "s1", &manifest).is_empty(),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

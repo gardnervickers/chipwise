@@ -738,22 +738,13 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
     let part = analyse_step(MOLD).unwrap();
     let registry = NextRegistry::default();
     let mut planner = Planner::default();
-    let base = planner
-        .plan_preview_with_registry(
-            &part,
-            crate::Planner::default()
-                .with_suggested_setups(&part, Job::default())
-                .unwrap(),
-            &registry,
-        )
+    let mut job = crate::Planner::default()
+        .with_suggested_setups(&part, Job::default())
         .unwrap();
-    let id = &base
-        .job
-        .operations
-        .iter()
-        .find(|op| op.kind == spec::targets::STEEP_SHALLOW_FINISH)
-        .unwrap()
-        .id;
+    let id = add_mold_finish(&mut job, &part, "parallel_finish");
+    let base = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
 
     let upward = |id: u64| {
         part.analysis["faces"]
@@ -805,10 +796,9 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
         ),
     ] {
         let mut job = base.job.clone();
-        let operation = job.operations.iter_mut().find(|op| &op.id == id).unwrap();
+        let operation = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         operation.set_targets(targets);
-        assert!(operation.targets.is_none());
-        base.validate_target_edit(job.clone(), id, &part).unwrap();
+        base.validate_target_edit(job.clone(), &id, &part).unwrap();
         let selected = planner
             .plan_preview_with_registry(&part, job, &registry)
             .unwrap();
@@ -817,7 +807,7 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
             .unwrap()
             .iter()
             .flat_map(|setup| setup["operations"].as_array().unwrap())
-            .find(|target| target["id"] == *id)
+            .find(|target| target["id"] == id)
             .unwrap();
         expected.sort_unstable();
         expected.dedup();
