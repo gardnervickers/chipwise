@@ -2521,3 +2521,66 @@ fn native_sections_reserve_only_tile_bytes() {
             .is_some()
     );
 }
+
+#[test]
+fn interrupted_read_check_can_be_verified_again_without_replanning() {
+    struct Interrupt(crate::CancellationToken);
+    impl NextPlanner for Interrupt {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            input.chain.reads.cancel_on_replay(self.0.clone());
+            CountingPlanner::default().plan(input, chain)
+        }
+    }
+    let token = crate::CancellationToken::default();
+    let mut test = Coupon::new();
+    // Only the built-in registry can key plans by their stock questions.
+    test.registry = NextRegistry::with_builtin_strategies();
+    test.registry.register_recorded_strategy(
+        "facing",
+        Interrupt(token.clone()),
+        "cancel on replay",
+    );
+    for op in &mut test.job.operations {
+        op.enabled = test.ids.contains(&op.id);
+    }
+    let mut cache = Planner::default();
+    if !cache.operations.reads.is_enabled() {
+        return;
+    }
+    let cold = test.plan_final(&mut cache, &test.job);
+    assert_eq!(replanned(&cold), test.ids);
+    // The first path starts on blank stock. Force the two operations
+    // after it through the read logs on their committed snapshots.
+    assert_eq!(cache.operations.reads.entries.len(), 2);
+    let paths = &mut cache.operations.paths;
+    assert_eq!(paths.entries.len(), 3);
+    paths.entries.truncate(1);
+    paths.bytes = paths.entries[0].bytes;
+    let stats = cache.operations.reads.stats();
+    cache.set_cancellation(token.clone());
+    let stopped = crate::plan_inner(
+        &test.part,
+        test.job.clone(),
+        &mut cache,
+        &test.registry,
+        true,
+    );
+    assert_eq!(stopped.err().as_deref(), Some(crate::PLAN_CANCELED));
+    assert!(token.is_cancelled());
+    let interrupted = cache.operations.reads.stats();
+    assert_eq!(interrupted.hits, stats.hits);
+    assert_eq!(interrupted.verification_misses, stats.verification_misses);
+    assert!(cache.operations.costly_checks.is_empty());
+    cache.set_cancellation(Default::default());
+    let retry = test.plan_final(&mut cache, &test.job);
+    assert!(replanned(&retry).is_empty());
+    assert_eq!(cache.operations.reads.stats().hits, stats.hits + 2);
+    assert_eq!(
+        bytes(&retry),
+        bytes(&test.plan_final(&mut uncached(), &test.job))
+    );
+}

@@ -1800,6 +1800,7 @@ fn plan_job(
                             total,
                             pass,
                         });
+                        cache.check_canceled()?;
                     }
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
@@ -1838,6 +1839,7 @@ fn plan_job(
                         &mut job_stock,
                         &coolant_unavailable,
                     );
+                    cache.check_canceled()?;
                     // A holder or spindle nose that hits something can often be
                     // lifted over it with a longer automatically sized tool.
                     let mut lengthened: Option<Operation> = None;

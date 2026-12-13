@@ -1499,3 +1499,58 @@ fn swept_motions_are_kept_with_every_answer() {
     }
     assert!(Unkept(&line).owned().is_none());
 }
+
+#[test]
+fn cancellation_between_trial_reads_never_certifies_an_unchecked_suffix() {
+    use std::sync::atomic::AtomicUsize;
+    let token = CancellationToken::default();
+    let stop = token.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let marker = calls.clone();
+    let first = Evidence::Replay(Box::new(move |_| {
+        marker.fetch_add(1, Ordering::Relaxed);
+        stop.cancel();
+        true
+    }));
+    let marker = calls.clone();
+    let last = Evidence::Replay(Box::new(move |_| {
+        marker.fetch_add(10, Ordering::Relaxed);
+        false
+    }));
+    let trial = Evidence::Trial {
+        replay: Box::new(|_| Some(Some(Arc::new(block())))),
+        successor: 1,
+    };
+    let key = [1; 32];
+    let log = ReadLog {
+        records: vec![
+            vec![trial].into_boxed_slice(),
+            vec![first, last].into_boxed_slice(),
+        ]
+        .into(),
+        material_key: Some(key),
+        tiles: None,
+        bytes: 0,
+        plan_ms: None,
+    };
+    let stock = block();
+    assert_eq!(log.held_by_until(&stock, Some(key), &token), None);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(log.held_by_until(&stock, None, &token), None);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // A fresh request sees the mismatch, even with a matching material key.
+    assert_eq!(log.held_by(&stock, Some(key)), None);
+    assert_eq!(calls.load(Ordering::Relaxed), 12);
+}
+
+impl Reads {
+    pub(crate) fn cancel_on_replay(&self, token: CancellationToken) {
+        self.push_replay(
+            Box::new(move |_| {
+                token.cancel();
+                true
+            }),
+            0,
+        );
+    }
+}

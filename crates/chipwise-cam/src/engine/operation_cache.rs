@@ -566,7 +566,12 @@ impl OperationCache {
                     let held = (intact(result) && applies(result))
                         .then(|| stock.query_view())
                         .flatten()
-                        .and_then(|view| log.held_by(view.as_ref(), keyed(key, shape)));
+                        .and_then(|view| {
+                            log.held_by_until(view.as_ref(), keyed(key, shape), inputs.cancellation)
+                        });
+                    if inputs.cancellation.is_cancelled() {
+                        return None;
+                    }
                     costly |= log.costs_more_than_its_plan(start.elapsed().as_secs_f64() * 1000.0);
                     if timing.is_some() {
                         drop(timing);
@@ -587,9 +592,12 @@ impl OperationCache {
                             },
                         );
                     }
-                    held.is_some()
+                    Some(held.is_some())
                 })
             }) else {
+                if inputs.cancellation.is_cancelled() {
+                    break;
+                }
                 continue;
             };
             if costly && let Some(local) = local {
@@ -609,6 +617,16 @@ impl OperationCache {
             }
             let prepared = prepare(result, operation, coolant, None);
             return (publish(prepared, stock, None), OperationPlanning::REUSED);
+        }
+        if inputs.cancellation.is_cancelled() {
+            let error = NextPlanError::Input {
+                operation: operation.id.clone(),
+                message: crate::PLAN_CANCELED.into(),
+            };
+            return (
+                (Err(error), None),
+                OperationPlanning::planned(Default::default()),
+            );
         }
         if costly && let Some(local) = local {
             self.costly_checks.insert(local);
