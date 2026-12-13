@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/slot-open-narrow/flat2",
   "tier": "fast",
   "level": "l3",
@@ -157,6 +157,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -165,6 +166,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -173,6 +175,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -181,6 +184,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -189,6 +193,7 @@
     {
       "name": "leftover/mill-slot/slot-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -197,6 +202,7 @@
     {
       "name": "leftover/mill-slot/south-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -205,6 +211,7 @@
     {
       "name": "leftover/mill-slot/north-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -213,6 +220,7 @@
     {
       "name": "analytic/slot-end-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.071429,
       "limit": 0.171,
       "pass": true,
@@ -221,6 +229,7 @@
     {
       "name": "analytic/south-wall",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.088235,
       "limit": 0.171,
       "pass": true,
@@ -229,6 +238,7 @@
     {
       "name": "analytic/north-wall",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.088235,
       "limit": 0.171,
       "pass": true,
@@ -243,6 +253,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.46,
           "limit": 0.4,
           "pass": false,
@@ -260,6 +271,7 @@
         {
           "name": "analytic/south-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.441176,
           "limit": 0.171,
           "pass": false,
@@ -277,6 +289,7 @@
         {
           "name": "analytic/north-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.441176,
           "limit": 0.171,
           "pass": false,
@@ -319,6 +332,7 @@
         {
           "name": "leftover/mill-slot/slot-floor",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.410714,
           "limit": 0.4,
           "pass": false,
@@ -336,6 +350,7 @@
         {
           "name": "leftover/mill-slot/south-wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.342456,
           "limit": 0.4,
           "pass": false,
@@ -353,6 +368,7 @@
         {
           "name": "leftover/mill-slot/north-wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 1.342456,
           "limit": 0.4,
           "pass": false,
@@ -370,6 +386,7 @@
         {
           "name": "analytic/slot-end-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 1.5,
           "limit": 0.171,
           "pass": false,

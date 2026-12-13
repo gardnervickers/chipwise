@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/stepped-block/flat0.5",
   "tier": "fast",
   "level": "l3",
@@ -128,6 +128,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -136,6 +137,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.425,
       "pass": true,
@@ -144,6 +146,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -152,6 +155,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -160,6 +164,7 @@
     {
       "name": "leftover/finish-flats/ledge",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.425,
       "pass": true,
@@ -168,6 +173,7 @@
     {
       "name": "leftover/finish-flats/top",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.425,
       "pass": true,
@@ -176,6 +182,7 @@
     {
       "name": "ledge-height",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0575,
       "limit": 0.065,
       "pass": true,
@@ -184,6 +191,7 @@
     {
       "name": "boss-height",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.005,
       "limit": 0.065,
       "pass": true,
@@ -198,6 +206,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -246,6 +255,7 @@
         {
           "name": "leftover/finish-flats/ledge",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.78875,
           "limit": 0.425,
           "pass": false,
@@ -263,6 +273,7 @@
         {
           "name": "ledge-height",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.545,
           "limit": 0.065,
           "pass": false,

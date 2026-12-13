@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/turbine-blade/ball4",
   "tier": "full",
   "level": "l3",
@@ -5291,6 +5291,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -5299,6 +5300,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.26,
       "pass": true,
@@ -5307,6 +5309,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -5315,6 +5318,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -5323,6 +5327,7 @@
     {
       "name": "leftover/blade-finish/airfoil-pressure",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.148306,
       "limit": 0.26,
       "pass": true,
@@ -5331,6 +5336,7 @@
     {
       "name": "leftover/blade-finish/airfoil-suction",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.147788,
       "limit": 0.26,
       "pass": true,
@@ -5339,6 +5345,7 @@
     {
       "name": "leftover/blade-finish/leading-edge",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.148898,
       "limit": 0.26,
       "pass": true,
@@ -5347,6 +5354,7 @@
     {
       "name": "leftover/blade-finish/trailing-edge",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.149595,
       "limit": 0.26,
       "pass": true,
@@ -5355,6 +5363,7 @@
     {
       "name": "cusp/blade-finish/airfoil-pressure/height",
       "metric": "crest_height_mm",
+      "bound": "at_most",
       "value": 0.17839,
       "limit": 0.32,
       "pass": true,
@@ -5363,6 +5372,7 @@
     {
       "name": "cusp/blade-finish/airfoil-pressure/coverage",
       "metric": "coverage_fraction",
+      "bound": "at_least",
       "value": 1.0,
       "limit": 0.95,
       "pass": true,
@@ -5371,6 +5381,7 @@
     {
       "name": "cusp/blade-finish/airfoil-pressure/gap",
       "metric": "max_gap_mm",
+      "bound": "at_most",
       "value": 1.297115,
       "limit": 1.65,
       "pass": true,
@@ -5379,6 +5390,7 @@
     {
       "name": "cusp/blade-finish/airfoil-pressure/penetration",
       "metric": "signed_penetration_mm",
+      "bound": "at_least",
       "value": -0.015075,
       "limit": -0.1,
       "pass": true,
@@ -5387,6 +5399,7 @@
     {
       "name": "cusp/blade-finish/airfoil-suction/height",
       "metric": "crest_height_mm",
+      "bound": "at_most",
       "value": 0.176036,
       "limit": 0.32,
       "pass": true,
@@ -5395,6 +5408,7 @@
     {
       "name": "cusp/blade-finish/airfoil-suction/coverage",
       "metric": "coverage_fraction",
+      "bound": "at_least",
       "value": 1.0,
       "limit": 0.95,
       "pass": true,
@@ -5403,6 +5417,7 @@
     {
       "name": "cusp/blade-finish/airfoil-suction/gap",
       "metric": "max_gap_mm",
+      "bound": "at_most",
       "value": 1.297115,
       "limit": 1.65,
       "pass": true,
@@ -5411,6 +5426,7 @@
     {
       "name": "cusp/blade-finish/airfoil-suction/penetration",
       "metric": "signed_penetration_mm",
+      "bound": "at_least",
       "value": -0.00796,
       "limit": -0.1,
       "pass": true,
@@ -5419,6 +5435,7 @@
     {
       "name": "gouge/tolerance",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.1,
       "pass": true,
@@ -5427,6 +5444,7 @@
     {
       "name": "leftover-mean/blade-finish/airfoil-pressure",
       "metric": "leftover_mean_mm",
+      "bound": "at_most",
       "value": 0.068302,
       "limit": 0.28,
       "pass": true,
@@ -5435,6 +5453,7 @@
     {
       "name": "leftover-mean/blade-finish/airfoil-suction",
       "metric": "leftover_mean_mm",
+      "bound": "at_most",
       "value": 0.071524,
       "limit": 0.28,
       "pass": true,
@@ -5443,6 +5462,7 @@
     {
       "name": "leftover-mean/blade-finish/leading-edge",
       "metric": "leftover_mean_mm",
+      "bound": "at_most",
       "value": 0.07483,
       "limit": 0.28,
       "pass": true,
@@ -5451,6 +5471,7 @@
     {
       "name": "leftover-mean/blade-finish/trailing-edge",
       "metric": "leftover_mean_mm",
+      "bound": "at_most",
       "value": 0.071913,
       "limit": 0.28,
       "pass": true,
@@ -5465,6 +5486,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.724023,
           "limit": 0.26,
           "pass": false,
@@ -5482,6 +5504,7 @@
         {
           "name": "leftover/blade-finish/airfoil-suction",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.894484,
           "limit": 0.26,
           "pass": false,
@@ -5499,6 +5522,7 @@
         {
           "name": "leftover/blade-finish/leading-edge",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.592533,
           "limit": 0.26,
           "pass": false,
@@ -5516,6 +5540,7 @@
         {
           "name": "leftover/blade-finish/trailing-edge",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.888332,
           "limit": 0.26,
           "pass": false,
@@ -5533,6 +5558,7 @@
         {
           "name": "cusp/blade-finish/airfoil-pressure/penetration",
           "metric": "signed_penetration_mm",
+          "bound": "at_least",
           "value": -0.75,
           "limit": -0.1,
           "pass": false,
@@ -5550,6 +5576,7 @@
         {
           "name": "cusp/blade-finish/airfoil-suction/height",
           "metric": "crest_height_mm",
+          "bound": "at_most",
           "value": 0.75,
           "limit": 0.32,
           "pass": false,
@@ -5567,6 +5594,7 @@
         {
           "name": "gouge/tolerance",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.724023,
           "limit": 0.1,
           "pass": false,
@@ -5584,6 +5612,7 @@
         {
           "name": "leftover-mean/blade-finish/airfoil-suction",
           "metric": "leftover_mean_mm",
+          "bound": "at_most",
           "value": 0.756061,
           "limit": 0.28,
           "pass": false,
@@ -5626,6 +5655,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -10954,6 +10984,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -10962,6 +10993,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.26,
           "pass": true,
@@ -10970,6 +11002,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -10978,6 +11011,7 @@
         {
           "name": "rapid_through_stock",
           "metric": "rapid_through_stock_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -10986,6 +11020,7 @@
         {
           "name": "leftover/blade-finish/airfoil-pressure",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.148306,
           "limit": 0.26,
           "pass": true,
@@ -10994,6 +11029,7 @@
         {
           "name": "leftover/blade-finish/airfoil-suction",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.147788,
           "limit": 0.26,
           "pass": true,
@@ -11002,6 +11038,7 @@
         {
           "name": "leftover/blade-finish/leading-edge",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.148898,
           "limit": 0.26,
           "pass": true,
@@ -11010,6 +11047,7 @@
         {
           "name": "leftover/blade-finish/trailing-edge",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.149595,
           "limit": 0.26,
           "pass": true,
@@ -11018,6 +11056,7 @@
         {
           "name": "cusp/blade-finish/airfoil-pressure/height",
           "metric": "crest_height_mm",
+          "bound": "at_most",
           "value": 0.17839,
           "limit": 0.32,
           "pass": true,
@@ -11026,6 +11065,7 @@
         {
           "name": "cusp/blade-finish/airfoil-pressure/coverage",
           "metric": "coverage_fraction",
+          "bound": "at_least",
           "value": 1.0,
           "limit": 0.95,
           "pass": true,
@@ -11034,6 +11074,7 @@
         {
           "name": "cusp/blade-finish/airfoil-pressure/gap",
           "metric": "max_gap_mm",
+          "bound": "at_most",
           "value": 1.297115,
           "limit": 1.65,
           "pass": true,
@@ -11042,6 +11083,7 @@
         {
           "name": "cusp/blade-finish/airfoil-pressure/penetration",
           "metric": "signed_penetration_mm",
+          "bound": "at_least",
           "value": -0.015075,
           "limit": -0.1,
           "pass": true,
@@ -11050,6 +11092,7 @@
         {
           "name": "cusp/blade-finish/airfoil-suction/height",
           "metric": "crest_height_mm",
+          "bound": "at_most",
           "value": 0.176036,
           "limit": 0.32,
           "pass": true,
@@ -11058,6 +11101,7 @@
         {
           "name": "cusp/blade-finish/airfoil-suction/coverage",
           "metric": "coverage_fraction",
+          "bound": "at_least",
           "value": 1.0,
           "limit": 0.95,
           "pass": true,
@@ -11066,6 +11110,7 @@
         {
           "name": "cusp/blade-finish/airfoil-suction/gap",
           "metric": "max_gap_mm",
+          "bound": "at_most",
           "value": 1.297115,
           "limit": 1.65,
           "pass": true,
@@ -11074,6 +11119,7 @@
         {
           "name": "cusp/blade-finish/airfoil-suction/penetration",
           "metric": "signed_penetration_mm",
+          "bound": "at_least",
           "value": -0.00796,
           "limit": -0.1,
           "pass": true,
@@ -11082,6 +11128,7 @@
         {
           "name": "gouge/tolerance",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.1,
           "pass": true,
@@ -11090,6 +11137,7 @@
         {
           "name": "leftover-mean/blade-finish/airfoil-pressure",
           "metric": "leftover_mean_mm",
+          "bound": "at_most",
           "value": 0.068171,
           "limit": 0.28,
           "pass": true,
@@ -11098,6 +11146,7 @@
         {
           "name": "leftover-mean/blade-finish/airfoil-suction",
           "metric": "leftover_mean_mm",
+          "bound": "at_most",
           "value": 0.071683,
           "limit": 0.28,
           "pass": true,
@@ -11106,6 +11155,7 @@
         {
           "name": "leftover-mean/blade-finish/leading-edge",
           "metric": "leftover_mean_mm",
+          "bound": "at_most",
           "value": 0.07483,
           "limit": 0.28,
           "pass": true,
@@ -11114,6 +11164,7 @@
         {
           "name": "leftover-mean/blade-finish/trailing-edge",
           "metric": "leftover_mean_mm",
+          "bound": "at_most",
           "value": 0.071913,
           "limit": 0.28,
           "pass": true,
@@ -11122,6 +11173,7 @@
         {
           "name": "rigid/gate-verdicts",
           "metric": "changed_gate_verdicts",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -11130,6 +11182,7 @@
         {
           "name": "rigid/blade-finish/airfoil-pressure/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11138,6 +11191,7 @@
         {
           "name": "rigid/blade-finish/airfoil-pressure/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11146,6 +11200,7 @@
         {
           "name": "rigid/blade-finish/airfoil-pressure/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.000205,
           "limit": 0.16,
           "pass": true,
@@ -11154,6 +11209,7 @@
         {
           "name": "rigid/blade-finish/airfoil-pressure/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 316.009572,
           "pass": true,
@@ -11162,6 +11218,7 @@
         {
           "name": "rigid/blade-finish/airfoil-pressure/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.001018,
           "limit": 316.009572,
           "pass": true,
@@ -11170,6 +11227,7 @@
         {
           "name": "rigid/blade-finish/airfoil-suction/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11178,6 +11236,7 @@
         {
           "name": "rigid/blade-finish/airfoil-suction/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11186,6 +11245,7 @@
         {
           "name": "rigid/blade-finish/airfoil-suction/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.000273,
           "limit": 0.16,
           "pass": true,
@@ -11194,6 +11254,7 @@
         {
           "name": "rigid/blade-finish/airfoil-suction/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 320.218768,
           "pass": true,
@@ -11202,6 +11263,7 @@
         {
           "name": "rigid/blade-finish/airfoil-suction/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.002036,
           "limit": 320.218768,
           "pass": true,
@@ -11210,6 +11272,7 @@
         {
           "name": "rigid/blade-finish/leading-edge/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11218,6 +11281,7 @@
         {
           "name": "rigid/blade-finish/leading-edge/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11226,6 +11290,7 @@
         {
           "name": "rigid/blade-finish/leading-edge/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11234,6 +11299,7 @@
         {
           "name": "rigid/blade-finish/leading-edge/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 22.796036,
           "pass": true,
@@ -11242,6 +11308,7 @@
         {
           "name": "rigid/blade-finish/leading-edge/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.002545,
           "limit": 22.796036,
           "pass": true,
@@ -11250,6 +11317,7 @@
         {
           "name": "rigid/blade-finish/trailing-edge/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11258,6 +11326,7 @@
         {
           "name": "rigid/blade-finish/trailing-edge/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11266,6 +11335,7 @@
         {
           "name": "rigid/blade-finish/trailing-edge/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11274,6 +11344,7 @@
         {
           "name": "rigid/blade-finish/trailing-edge/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 16.279191,
           "pass": true,
@@ -11282,6 +11353,7 @@
         {
           "name": "rigid/blade-finish/trailing-edge/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.002545,
           "limit": 16.279191,
           "pass": true,
@@ -11290,6 +11362,7 @@
         {
           "name": "rigid/airfoil-pressure/cusp_max_mm",
           "metric": "cusp_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11298,6 +11371,7 @@
         {
           "name": "rigid/airfoil-pressure/cusp_mean_mm",
           "metric": "cusp_mean_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11306,6 +11380,7 @@
         {
           "name": "rigid/airfoil-suction/cusp_max_mm",
           "metric": "cusp_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -11314,6 +11389,7 @@
         {
           "name": "rigid/airfoil-suction/cusp_mean_mm",
           "metric": "cusp_mean_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,

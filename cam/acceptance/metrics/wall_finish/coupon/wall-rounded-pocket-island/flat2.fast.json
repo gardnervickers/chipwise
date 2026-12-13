@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/wall-rounded-pocket-island/flat2",
   "tier": "fast",
   "level": "l3",
@@ -187,6 +187,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -195,6 +196,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -203,6 +205,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -211,6 +214,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -219,6 +223,7 @@
     {
       "name": "leftover/finish-wall/pocket-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.009982,
       "limit": 0.4,
       "pass": true,
@@ -227,6 +232,7 @@
     {
       "name": "leftover/finish-wall/island-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -235,6 +241,7 @@
     {
       "name": "analytic/pocket-corner",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.009257,
       "limit": 0.171,
       "pass": true,
@@ -243,6 +250,7 @@
     {
       "name": "analytic/island-wall",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.051685,
       "limit": 0.171,
       "pass": true,
@@ -257,6 +265,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.51571,
           "limit": 0.4,
           "pass": false,
@@ -274,6 +283,7 @@
         {
           "name": "analytic/pocket-corner",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.540528,
           "limit": 0.171,
           "pass": false,
@@ -291,6 +301,7 @@
         {
           "name": "analytic/island-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.591011,
           "limit": 0.171,
           "pass": false,
@@ -355,6 +366,7 @@
         {
           "name": "leftover/finish-wall/pocket-wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.4494,
           "limit": 0.4,
           "pass": false,
@@ -372,6 +384,7 @@
         {
           "name": "leftover/finish-wall/island-wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.468501,
           "limit": 0.4,
           "pass": false,
@@ -389,6 +402,7 @@
         {
           "name": "analytic/pocket-corner",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.404477,
           "limit": 0.171,
           "pass": false,
@@ -406,6 +420,7 @@
         {
           "name": "analytic/island-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.48764,
           "limit": 0.171,
           "pass": false,

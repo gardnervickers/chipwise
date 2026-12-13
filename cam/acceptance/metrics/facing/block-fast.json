@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/facing/block",
   "tier": "fast",
   "level": "l4",
@@ -103,6 +103,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -111,6 +112,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.09,
       "pass": true,
@@ -119,6 +121,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -127,6 +130,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -135,6 +139,7 @@
     {
       "name": "leftover/facing/top",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.09,
       "pass": true,
@@ -143,6 +148,7 @@
     {
       "name": "air-entry",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -151,6 +157,7 @@
     {
       "name": "flatness",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.01,
       "pass": true,
@@ -159,6 +166,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.001,
       "pass": true,
@@ -167,6 +175,7 @@
     {
       "name": "l5/axis",
       "metric": "axis_lever_deviation_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.001,
       "pass": true,
@@ -175,6 +184,7 @@
     {
       "name": "l5/axis_angle",
       "metric": "axis_deviation_rad",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.00025,
       "pass": true,
@@ -183,6 +193,7 @@
     {
       "name": "l5/removed_volume_mm3",
       "metric": "removed_volume_mm3",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 1.73502,
       "pass": true,
@@ -191,6 +202,7 @@
     {
       "name": "l5/leftover_volume_mm3",
       "metric": "leftover_volume_mm3",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 1.73502,
       "pass": true,
@@ -199,6 +211,7 @@
     {
       "name": "l5/leftover_max_mm",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.081,
       "pass": true,
@@ -213,6 +226,7 @@
         {
           "name": "leftover/facing/top",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.237838,
           "limit": 0.09,
           "pass": false,
@@ -230,6 +244,7 @@
         {
           "name": "flatness",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.27,
           "limit": 0.01,
           "pass": false,
@@ -272,6 +287,7 @@
         {
           "name": "leftover/facing/top",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.237838,
           "limit": 0.09,
           "pass": false,
@@ -289,6 +305,7 @@
         {
           "name": "flatness",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.27,
           "limit": 0.01,
           "pass": false,
@@ -331,6 +348,7 @@
         {
           "name": "leftover/facing/top",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.277297,
           "limit": 0.09,
           "pass": false,
@@ -348,6 +366,7 @@
         {
           "name": "flatness",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.28,
           "limit": 0.01,
           "pass": false,
@@ -390,6 +409,7 @@
         {
           "name": "air-entry",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,

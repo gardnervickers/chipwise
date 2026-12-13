@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/floor-two-levels/flat1.8",
   "tier": "fast",
   "level": "l3",
@@ -204,6 +204,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -212,6 +213,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.395,
       "pass": true,
@@ -220,6 +222,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -228,6 +231,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -236,6 +240,7 @@
     {
       "name": "leftover/finish-floor/upper-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.395,
       "pass": true,
@@ -244,6 +249,7 @@
     {
       "name": "leftover/finish-floor/lower-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.01,
       "limit": 0.395,
       "pass": true,
@@ -252,6 +258,7 @@
     {
       "name": "analytic/upper-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.05,
       "limit": 0.161,
       "pass": true,
@@ -260,6 +267,7 @@
     {
       "name": "analytic/lower-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.08,
       "limit": 0.161,
       "pass": true,
@@ -274,6 +282,7 @@
         {
           "name": "analytic/lower-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.46,
           "limit": 0.161,
           "pass": false,
@@ -316,6 +325,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.45,
           "limit": 0.395,
           "pass": false,
@@ -333,6 +343,7 @@
         {
           "name": "analytic/upper-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.41,
           "limit": 0.161,
           "pass": false,
@@ -350,6 +361,7 @@
         {
           "name": "analytic/lower-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.44,
           "limit": 0.161,
           "pass": false,

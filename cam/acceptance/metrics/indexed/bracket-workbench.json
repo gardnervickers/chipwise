@@ -13,6 +13,7 @@
       {
         "name": "validation",
         "metric": "validation_error_count",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 0.0,
         "pass": true,
@@ -21,6 +22,7 @@
       {
         "name": "gouge",
         "metric": "gouge_max_mm",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 1.1,
         "pass": true,
@@ -29,6 +31,7 @@
       {
         "name": "collisions",
         "metric": "collision_count",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 0.0,
         "pass": true,
@@ -37,6 +40,7 @@
       {
         "name": "rapid_through_stock",
         "metric": "rapid_through_stock_count",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 0.0,
         "pass": true,
@@ -45,6 +49,7 @@
       {
         "name": "leftover/d45dfca9-82d8-4eb2-bae9-b243db89560a/top",
         "metric": "leftover_max_mm",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 1.1,
         "pass": true,
@@ -53,6 +58,7 @@
       {
         "name": "leftover/b7f5b086-518c-4b59-b878-f82a52f6c098/back",
         "metric": "leftover_max_mm",
+        "bound": "at_most",
         "value": 0.0,
         "limit": 1.1,
         "pass": true,

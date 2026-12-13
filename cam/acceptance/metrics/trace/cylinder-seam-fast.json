@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "trace/cylinder-seam",
   "tier": "fast",
   "level": "l4",
@@ -271,6 +271,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -279,6 +280,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -287,6 +289,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -295,6 +298,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -303,6 +307,7 @@
     {
       "name": "leftover/trace/groove",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.026974,
       "limit": 0.41,
       "pass": true,
@@ -311,6 +316,7 @@
     {
       "name": "groove_floor_radius_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.044444,
       "limit": 0.32,
       "pass": true,
@@ -319,6 +325,7 @@
     {
       "name": "groove_centre_position_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.163074,
       "limit": 0.41,
       "pass": true,
@@ -327,6 +334,7 @@
     {
       "name": "groove_lead_mm",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.001688,
       "limit": 0.41,
       "pass": true,
@@ -335,6 +343,7 @@
     {
       "name": "trace_depth/pass-0",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -343,6 +352,7 @@
     {
       "name": "trace_length/pass-0",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.032057,
       "limit": 0.05,
       "pass": true,
@@ -351,6 +361,7 @@
     {
       "name": "trace_depth/pass-1",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -359,6 +370,7 @@
     {
       "name": "trace_length/pass-1",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.045402,
       "limit": 0.05,
       "pass": true,
@@ -367,6 +379,7 @@
     {
       "name": "gouge/tolerance",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.05,
       "pass": true,
@@ -375,6 +388,7 @@
     {
       "name": "stock_removed",
       "metric": "observation",
+      "bound": "at_least",
       "value": 109.018051,
       "limit": 0.002916,
       "pass": true,
@@ -383,6 +397,7 @@
     {
       "name": "l5/tip",
       "metric": "tip_deviation_mm",
+      "bound": "at_most",
       "value": 6.1e-05,
       "limit": 0.005,
       "pass": true,
@@ -391,6 +406,7 @@
     {
       "name": "l5/axis",
       "metric": "axis_lever_deviation_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.005,
       "pass": true,
@@ -399,6 +415,7 @@
     {
       "name": "l5/axis_angle",
       "metric": "axis_deviation_rad",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.000769,
       "pass": true,
@@ -407,6 +424,7 @@
     {
       "name": "l5/removed_volume_mm3",
       "metric": "removed_volume_mm3",
+      "bound": "at_most",
       "value": 0.05108,
       "limit": 172.030181,
       "pass": true,
@@ -415,6 +433,7 @@
     {
       "name": "l5/leftover_volume_mm3",
       "metric": "leftover_volume_mm3",
+      "bound": "at_most",
       "value": 0.04515,
       "limit": 172.030181,
       "pass": true,
@@ -423,6 +442,7 @@
     {
       "name": "l5/leftover_max_mm",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.365,
       "pass": true,
