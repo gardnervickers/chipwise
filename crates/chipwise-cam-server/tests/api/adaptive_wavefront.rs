@@ -105,6 +105,112 @@ async fn adaptive_hole_and_entry_settings_edit_replan_and_reset() {
 }
 
 #[tokio::test]
+async fn adaptive_pocket_traversal_is_editable_in_passes() {
+    let manifest = get("/api/manifest").await;
+    for kind in manifest["toolpathKinds"].as_array().unwrap() {
+        let field = kind["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == adaptive::TRAVERSAL);
+        if kind["id"] != adaptive::KIND {
+            assert!(field.is_none(), "{kind}");
+            continue;
+        }
+        let field = field.expect("Adaptive Passes field");
+        assert_eq!(field["step"], "passes");
+        assert_eq!(field["tier"], "standard");
+        assert_eq!(field["editable"], true);
+        assert_eq!(field["type"], "choice");
+        assert_eq!(field["default"], "levelFirst");
+        assert_eq!(
+            field["choices"],
+            json!([
+                {"value":"levelFirst","label":"Level first"},
+                {"value":"depthFirst","label":"Depth first"},
+                {"value":"compare","label":"Compare"}
+            ]),
+        );
+    }
+}
+
+#[tokio::test]
+async fn adaptive_pocket_traversal_edits_replan_round_trip_and_reset() {
+    let job = Job::upload_step("pocket.step", POCKET).await;
+    let initial = job.planned(1).await;
+    let rough = roughing(&initial);
+    let id = rough["id"].as_str().unwrap();
+    let path = format!("/ops/{id}");
+    let key = adaptive::TRAVERSAL;
+    let toolpaths = job.path(&format!("/toolpaths?setup=top&ops={}", rough["n"]));
+    let default_path = get(&toolpaths).await;
+    assert!(default_path["ops"][0]["segments"].is_string());
+    assert_eq!(rough["params"][key]["value"], "levelFirst");
+    assert_ne!(rough["params"][key]["source"], "override");
+
+    let face_path = format!("/ops/{}", facing(&initial)["id"].as_str().unwrap());
+    for (tail, choice) in [
+        (&path, json!(true)),
+        (&path, json!("raster")),
+        (&face_path, json!("compare")),
+    ] {
+        json_request(
+            "PATCH",
+            &job.path(tail),
+            json!({"params":{(key):choice}}),
+            Some(1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+
+    let mut revision = 1;
+    for choice in ["levelFirst", "depthFirst", "compare"] {
+        let edit = job
+            .edit("PATCH", &path, json!({"params":{(key):choice}}), revision)
+            .await;
+        revision = rev(&edit);
+        let plan = job.plan(revision).await;
+        let rough = roughing(&plan);
+        assert_eq!(rough["params"][key]["value"], choice);
+        assert_eq!(rough["params"][key]["source"], "override");
+        assert_ne!(rough["planning"]["source"], "reused", "{choice}: {rough}");
+        if choice == "levelFirst" {
+            let explicit_path = get(&toolpaths).await;
+            for field in ["segments", "kinds"] {
+                assert!(
+                    explicit_path["ops"][0][field] == default_path["ops"][0][field],
+                    "explicit level-first changed {field}"
+                );
+            }
+        }
+    }
+
+    let saved = get(&job.path("/file")).await;
+    assert_eq!(saved["ops"][id]["params"][key], "compare");
+    let stale = json_request(
+        "POST",
+        &job.path("/verify"),
+        json!({}),
+        Some(1),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(stale["details"]["rev"], revision);
+    let reset = job
+        .edit("PATCH", &path, json!({"reset":[key]}), revision)
+        .await;
+    let reset = job.plan(rev(&reset)).await;
+    assert_eq!(roughing(&reset)["params"][key]["value"], "levelFirst");
+    assert_ne!(roughing(&reset)["params"][key]["source"], "override");
+
+    let restored = job.edit("PUT", "/file", saved, rev(&reset)).await;
+    let restored = job.plan(rev(&restored)).await;
+    assert_eq!(roughing(&restored)["params"][key]["value"], "compare");
+    assert_eq!(roughing(&restored)["params"][key]["source"], "override");
+}
+
+#[tokio::test]
 async fn adaptive_stepdown_changes_the_cutting_levels() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 

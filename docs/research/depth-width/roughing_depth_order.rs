@@ -509,8 +509,20 @@ fn measure(
         None,
         Default::default(),
     )?;
+    let traversal = std::env::var("CW_ROUGHING_TRAVERSAL").ok();
+    if let Some(mode) = &traversal {
+        if !matches!(mode.as_str(), "levelFirst" | "depthFirst" | "compare") {
+            return Err(format!("Unknown traversal mode {mode}").into());
+        }
+    }
     let opt_in = std::env::var_os("CW_ROUGHING_DEPTH_FIRST").is_some();
+    if traversal.is_some() && opt_in {
+        return Err("Set only one traversal override".into());
+    }
     let op = &mut job.operations[0];
+    if let Some(mode) = &traversal {
+        op.overrides.insert("traversal".into(), json!(mode));
+    }
     if opt_in {
         op.overrides.insert("depth_first_taper".into(), json!(true));
     }
@@ -530,11 +542,32 @@ fn measure(
     let start = Instant::now();
     let plan = engine.plan(&doc, &control)?;
     let planning_s = start.elapsed().as_secs_f64();
+    let omitted = plan
+        .planned()
+        .programs
+        .iter()
+        .flat_map(|p| p.omitted.values())
+        .flatten()
+        .count();
+    if std::env::var_os("CW_ROUGHING_PLAN_ONLY").is_some() {
+        println!(
+            "PLAN {}",
+            json!({
+                "case": name, "traversal": traversal, "depth_first_requested": opt_in,
+                "planning_s": planning_s, "omission_records": omitted,
+            })
+        );
+        return Ok(());
+    }
+    let start = Instant::now();
     let verified = engine.verify(&doc, &plan, &SimControl::default())?;
+    let verify_s = start.elapsed().as_secs_f64();
     let [sim] = verified.setups() else {
         return Err("Expected exactly one replayed setup".into());
     };
+    let start = Instant::now();
     let posted = engine.evaluate_post(&doc, &plan, &verified, &PostRequest::default())?;
+    let post_s = start.elapsed().as_secs_f64();
     let frame = setup_frame(plan.planned(), Some(sim.setup()))?;
     let s = sim.stock();
     let operation = &plan.job().operations[0];
@@ -636,13 +669,6 @@ fn measure(
             material.update(f64::NAN.to_le_bytes());
         }
     }
-    let omitted = plan
-        .planned()
-        .programs
-        .iter()
-        .flat_map(|p| p.omitted.values())
-        .flatten()
-        .count();
     let released: Vec<_> = posted
         .files
         .iter()
@@ -653,6 +679,13 @@ fn measure(
         .collect();
     let crop_capture = std::env::var_os("CW_ROUGHING_VOXELS_DIR")
         .map(|dir| std::path::PathBuf::from(dir).join(format!("{name}.csv")));
+    let global_capture = std::env::var_os("CW_ROUGHING_GLOBAL_VOXELS_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join(format!("{name}-global.csv")));
+    let whole_setup = Crop {
+        x: [f64::NEG_INFINITY, f64::INFINITY],
+        y: [f64::NEG_INFINITY, f64::INFINITY],
+        z: [f64::NEG_INFINITY, f64::INFINITY],
+    };
     let findings: Vec<_> = verified
         .findings()
         .map(|f| (f.text(), f.blocks_post()))
@@ -661,10 +694,11 @@ fn measure(
         "AUDIT {}",
         json!({
             "case": name, "tool": tool, "stepdown_override_mm": override_mm,
-        "depth_first_requested": opt_in, "cutting": cutting, "tools": tools,
+        "depth_first_requested": opt_in, "traversal": traversal, "cutting": cutting, "tools": tools,
         "tolerance_mm": plan.job().finish_tolerance_mm, "model_origin": frame.origin,
         "model_to_work_rows": frame.rows,
-            "planning_s": planning_s, "motion_s": sim.motion().total,
+            "planning_s": planning_s, "verify_s": verify_s, "post_s": post_s,
+            "motion_s": sim.motion().total,
             "blend_model_s": sim.replay().machine_total,
             "decoded_moves": sim.motion().moves.len(), "released_lines_sha256": released,
             "held": posted.held.len(), "findings": findings, "posted": sim.posted(),
@@ -677,6 +711,8 @@ fn measure(
             "cut_levels_mm_milli_with_travel_mm": cut_levels, "first_crop_cut_z_mm": crop_first_level,
             "gap_counts_area_max": gap_counts, "gap_witnesses": gaps,
             "crop": crop.map(|crop| region_metrics(sim, frame, crop, crop_capture.as_deref())).transpose()?,
+            "whole_setup": global_capture.as_deref()
+                .map(|path| region_metrics(sim, frame, whole_setup, Some(path))).transpose()?,
             "crop_depth_bands": depth_bands,
         })
     );
@@ -721,6 +757,12 @@ fn roughing_depth_order() -> Result<(), AnyError> {
         ("manifold-em6", MANIFOLD, "em6", None, None),
         ("deep-boss-em6", BOSS, "em6", None, None),
     ];
+    // Load these only when requested. The earliest comparison revision did
+    // not track these files and reproduces the study with generated inputs.
+    let tracked = [
+        ("wide-tracked", "wide-drafted-pocket.step"),
+        ("pinched-tracked", "pinched-drafted-pocket.step"),
+    ];
     let generated = [
         ("wide-draft", FRUSTUM_POCKET),
         ("pinched-draft", FRUSTUM_POCKET),
@@ -745,6 +787,11 @@ fn roughing_depth_order() -> Result<(), AnyError> {
     for case in order {
         if let Some((_, model, tool, step, crop)) = built_in.iter().find(|row| row.0 == case) {
             measure(case, model, tool, *step, *crop, path_step)?;
+        } else if let Some((_, filename)) = tracked.iter().find(|row| row.0 == case) {
+            let directory =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/fixtures/coupons");
+            let model = std::fs::read(directory.join(filename))?;
+            measure(case, &model, "em6", None, Some(FRUSTUM_POCKET), path_step)?;
         } else if let Some((_, crop)) = generated.iter().find(|row| row.0 == case) {
             let dir = directory
                 .as_ref()

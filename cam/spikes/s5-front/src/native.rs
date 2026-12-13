@@ -11,6 +11,7 @@ use chipwise_cam::engine::{
     AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
     PlanOperation, PlannedOperation,
 };
+use chipwise_cam::spec::adaptive::Traversal;
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
@@ -170,7 +171,7 @@ impl NextPlanner for NativeAdapter {
         // Failed trials can become admissible after a feed edit. Their
         // arrival choices stay in the reuse decision. Opt-in comparisons
         // also compare elapsed traversal at the resolved feed values.
-        let compared_at = recipe.depth_first_taper.then_some([
+        let compared_at = (recipe.traversal == Traversal::Compare).then_some([
             recipe.cut_feed,
             recipe.entry_feed,
             recipe.ramp_feed,
@@ -350,15 +351,26 @@ enum LevelAdmission<'a> {
     Core {
         target: &'a chipwise_geom::Region2,
         scoped: bool,
+        observe: bool,
     },
-    Wall(&'a chipwise_geom::Region2),
+    Wall {
+        target: &'a chipwise_geom::Region2,
+        observe: bool,
+    },
     Continuation(chipwise_geom::Aabb2),
 }
 
 impl<'a> LevelAdmission<'a> {
+    fn observe(&self) -> bool {
+        matches!(
+            self,
+            Self::Core { observe: true, .. } | Self::Wall { observe: true, .. }
+        )
+    }
+
     fn target(&self) -> Option<&'a chipwise_geom::Region2> {
         match self {
-            Self::Core { target, .. } | Self::Wall(target) => Some(target),
+            Self::Core { target, .. } | Self::Wall { target, .. } => Some(target),
             Self::Standard | Self::Continuation(_) => None,
         }
     }
@@ -430,32 +442,40 @@ impl LivePattern<'_> {
         while index < schedule.len() {
             let end = taper::base_after(&schedule, index).unwrap_or(index);
             let fine = &schedule[index..end];
-            let accepted =
-                if fine.is_empty() || heights.outside_only || !self.recipe.depth_first_taper {
-                    false
-                } else if let Some(trial) = clock.time(0, || {
-                    taper::candidate(
-                        &schedule[end],
-                        fine,
-                        ctx.cutter.profile().max_radius(),
-                        ctx.tolerance.total(),
-                    )
-                }) {
-                    self.prepare_taper(
-                        ctx,
-                        judge,
-                        index,
-                        &schedule[index..=end],
-                        trial,
-                        heights,
-                        model,
-                        &mut prepared,
-                        &mut progress,
-                        &mut clock,
-                    )?
+            let accepted = if fine.is_empty()
+                || heights.outside_only
+                || self.recipe.traversal == Traversal::LevelFirst
+            {
+                false
+            } else if let Some(trial) = clock.time(0, || {
+                taper::candidate(
+                    &schedule[end],
+                    fine,
+                    ctx.cutter.profile().max_radius(),
+                    ctx.tolerance.total(),
+                )
+            }) {
+                let prepare = if self.recipe.traversal == Traversal::Compare {
+                    Self::prepare_taper
                 } else {
-                    false
+                    Self::prepare_direct_taper
                 };
+                prepare(
+                    self,
+                    ctx,
+                    judge,
+                    index,
+                    &schedule[index..=end],
+                    trial,
+                    heights,
+                    model,
+                    &mut prepared,
+                    &mut progress,
+                    &mut clock,
+                )?
+            } else {
+                false
+            };
             if !accepted {
                 for (index, scheduled) in (index..=end).zip(&schedule[index..=end]) {
                     self.prepare_level(
@@ -710,6 +730,238 @@ impl LivePattern<'_> {
         Ok(kept)
     }
 
+    /// Keep the accepted chronological prefix directly, without constructing
+    /// another stream or replaying accepted offers.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_direct_taper(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        first: usize,
+        usual: &[inputs::Scheduled],
+        full: taper::TrialSlab,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &mut prepared::Schedule,
+        progress: &mut CutProgress,
+        clock: &mut StageClock,
+    ) -> Result<bool, PreparationError> {
+        let base = usual.last().expect("taper slab has a base");
+        let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+        let radius = ctx.cutter.profile().max_radius();
+        let reserve = radius + ctx.tolerance.total() + judge.stock().sampling_error();
+        let bounds = full.bounds.expanded(reserve);
+        // A base with disconnected work retains that work in its normal
+        // lower continuation. Only the single enclosed domain is reordered.
+        let deepest = full.scoped_at(usual, full.walls.len().saturating_sub(1));
+        let scoped = (full.walls.len() > 3)
+            .then(|| full.intermediate(usual))
+            .flatten();
+        let contains_only_pocket = base.section.centre_domain.components().len() == 1;
+        for trial in contains_only_pocket
+            .then_some(&full)
+            .into_iter()
+            .chain(deepest.as_ref())
+            .chain(scoped.as_ref())
+        {
+            let core = trial.core.as_ref().unwrap_or(base);
+            let mut branch = prepared.branch(Some(prepared::AxialLimit {
+                stepdown: self.recipe.params.stepdown,
+                radius,
+                flute: ctx.cutter.flute_length(),
+                tolerance: ctx.tolerance.total(),
+            }));
+            let mut candidate = progress.clone();
+            let kept = judge.try_group(&mut |judge| {
+                let planned = self.plan_taper_levels(
+                    ctx,
+                    judge,
+                    first,
+                    usual,
+                    trial,
+                    core,
+                    heights,
+                    model,
+                    &mut branch,
+                    &mut candidate,
+                    clock,
+                    bounds,
+                    Some(reserve),
+                );
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                if !matches!(planned, Ok(true)) {
+                    if timing {
+                        match planned {
+                            Err(error) => eprintln!(
+                                "adaptive taper direct slab {first}: {}",
+                                error.into_plan_error(ctx)
+                            ),
+                            Ok(_) => eprintln!(
+                                "adaptive taper direct slab {first}: refused core at {:.3}",
+                                core.level.depth
+                            ),
+                        }
+                    }
+                    return Ok(false);
+                }
+                if let Some(path) = drive::retract(candidate.tail, heights) {
+                    if branch
+                        .offer(
+                            judge,
+                            candidate.tail,
+                            &path,
+                            0,
+                            candidate.passes,
+                            &self.recipe.frame,
+                            model,
+                        )
+                        .is_err()
+                    {
+                        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                        return Ok(false);
+                    }
+                    candidate.tail = path.last().copied();
+                }
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                Ok(true)
+            })?;
+            if kept {
+                if timing {
+                    eprintln!(
+                        "adaptive taper slab {first} depth {:.3}: accepted depth-first",
+                        base.level.depth
+                    );
+                }
+                prepared.take_branch(branch);
+                *progress = candidate;
+                return Ok(true);
+            }
+        }
+        if timing {
+            eprintln!(
+                "adaptive taper direct slab {first} depth {:.3}: fallback",
+                base.level.depth
+            );
+        }
+        Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_taper_levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        first: usize,
+        usual: &[inputs::Scheduled],
+        trial: &taper::TrialSlab,
+        core: &inputs::Scheduled,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        branch: &mut prepared::Schedule,
+        candidate: &mut CutProgress,
+        clock: &mut StageClock,
+        bounds: chipwise_geom::Aabb2,
+        direct_reserve: Option<f64>,
+    ) -> Result<bool, PreparationError> {
+        if !self.prepare_level(
+            ctx,
+            judge,
+            first,
+            core,
+            heights,
+            model,
+            branch,
+            candidate,
+            clock,
+            LevelAdmission::Core {
+                target: &trial.floor_target,
+                scoped: trial.core.is_some(),
+                observe: direct_reserve.is_none(),
+            },
+        )? {
+            return Ok(false);
+        }
+        let mut cut_above = candidate.cut_above.clone();
+        if direct_reserve.is_some() && trial.first_remaining < usual.len() {
+            // The preceding ordinary section can see suspended stock
+            // outside the local core. Retain its full read enclosure when
+            // generating the unchanged lower levels on the live stock.
+            cut_above.extend(inputs::polylines(
+                &usual[trial.first_remaining - 1].section.stock,
+            )?);
+        }
+        for (offset, wall) in trial.walls.iter().enumerate() {
+            if !self.prepare_level(
+                ctx,
+                judge,
+                first + offset + 1,
+                wall,
+                heights,
+                model,
+                branch,
+                candidate,
+                clock,
+                LevelAdmission::Wall {
+                    target: &wall.section.removable,
+                    observe: direct_reserve.is_none(),
+                },
+            )? {
+                return Ok(false);
+            }
+        }
+        if let Some(reserve) = direct_reserve {
+            if !branch.removal_confined(&self.recipe.frame, bounds, reserve) {
+                return Ok(false);
+            }
+            // Certify the reordered interval. The original lower levels
+            // still cut their own targets in order on the resulting stock.
+            let targets = std::iter::once((core.level.depth, &trial.floor_target)).chain(
+                trial
+                    .walls
+                    .iter()
+                    .map(|wall| (wall.level.depth, &wall.section.removable)),
+            );
+            let mut budget = taper::COVERAGE_BOX_BUDGET;
+            for (depth, target) in targets {
+                if !clock.time(2, || {
+                    taper::target_clear(
+                        ctx,
+                        judge.stock(),
+                        target,
+                        depth,
+                        heights.blank_top,
+                        &mut budget,
+                    )
+                })? {
+                    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                        eprintln!(
+                            "adaptive taper direct slab {first}: unresolved target at {depth:.3}"
+                        );
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        candidate.cut_above = cut_above;
+        for (offset, scheduled) in usual.iter().enumerate().skip(trial.first_remaining) {
+            if !self.prepare_level(
+                ctx,
+                judge,
+                first + offset,
+                scheduled,
+                heights,
+                model,
+                branch,
+                candidate,
+                clock,
+                LevelAdmission::Continuation(bounds),
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn stage_taper(
         &self,
@@ -741,58 +993,21 @@ impl LivePattern<'_> {
         let mut material = None;
         judge.try_group(&mut |judge| {
             let result = (|| -> Result<bool, PreparationError> {
-                if !self.prepare_level(
+                self.plan_taper_levels(
                     ctx,
                     judge,
                     first,
+                    usual,
+                    trial,
                     core,
                     heights,
                     model,
                     &mut branch,
                     &mut candidate,
                     clock,
-                    LevelAdmission::Core {
-                        target: &trial.floor_target,
-                        scoped: trial.core.is_some(),
-                    },
-                )? {
-                    return Ok(false);
-                }
-                let cut_above = candidate.cut_above.clone();
-                for (offset, wall) in trial.walls.iter().enumerate() {
-                    if !self.prepare_level(
-                        ctx,
-                        judge,
-                        first + offset + 1,
-                        wall,
-                        heights,
-                        model,
-                        &mut branch,
-                        &mut candidate,
-                        clock,
-                        LevelAdmission::Wall(&wall.section.removable),
-                    )? {
-                        return Ok(false);
-                    }
-                }
-                candidate.cut_above = cut_above;
-                for (offset, scheduled) in usual.iter().enumerate().skip(trial.first_remaining) {
-                    if !self.prepare_level(
-                        ctx,
-                        judge,
-                        first + offset,
-                        scheduled,
-                        heights,
-                        model,
-                        &mut branch,
-                        &mut candidate,
-                        clock,
-                        LevelAdmission::Continuation(bounds),
-                    )? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                    bounds,
+                    None,
+                )
             })();
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             if matches!(result, Ok(true)) {
@@ -861,7 +1076,7 @@ impl LivePattern<'_> {
             LevelAdmission::Continuation(bounds) => Some(bounds),
             _ => None,
         };
-        let wall = matches!(admission, LevelAdmission::Wall(_));
+        let wall = matches!(admission, LevelAdmission::Wall { .. });
         let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
         let restricted = wall || local_core;
         let mut level = clock.time(1, || self.recipe.level(ctx, index, scheduled))?;
@@ -1015,9 +1230,10 @@ impl LivePattern<'_> {
             }
             if let Some(target) = coverage {
                 let covered = uncut.is_empty()
-                    && self
-                        .recipe
-                        .taper_coverage(ctx, judge, level.depth, target)?;
+                    && (!admission.observe()
+                        || self
+                            .recipe
+                            .taper_coverage(ctx, judge, level.depth, target)?);
                 if !covered {
                     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
                         eprintln!(

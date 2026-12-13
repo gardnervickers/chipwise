@@ -35,8 +35,38 @@ pub const RESERVE_HOLES: &str = "reserve_holes";
 /// Off unless set to `true`; off, the planner chooses each entry.
 pub const OUTSIDE_ONLY: &str = "outside_only";
 
-/// Opt in to comparing depth-first cuts and top-down refinement of a taper.
-pub const DEPTH_FIRST_TAPER: &str = "depth_first_taper";
+/// Operation setting: how Adaptive Wavefront traverses levels within a pocket.
+pub const TRAVERSAL: &str = "traversal";
+
+/// Traversal within a pocket, independent of the order of different cavities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Traversal {
+    #[default]
+    LevelFirst,
+    DepthFirst,
+    Compare,
+}
+
+impl Traversal {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LevelFirst => "levelFirst",
+            Self::DepthFirst => "depthFirst",
+            Self::Compare => "compare",
+        }
+    }
+
+    /// Read the authored or resolved choice. An unset choice is level first.
+    pub fn parse(value: Option<&serde_json::Value>) -> Result<Self, String> {
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        [Self::LevelFirst, Self::DepthFirst, Self::Compare]
+            .into_iter()
+            .find(|choice| value.as_str() == Some(choice.as_str()))
+            .ok_or_else(|| "Choose a supported pocket traversal.".into())
+    }
+}
 
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
@@ -128,6 +158,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn traversal_reads_the_three_exact_wire_values() {
+        use serde_json::json;
+
+        assert_eq!(Traversal::parse(None), Ok(Traversal::LevelFirst));
+        for (choice, value) in [
+            (Traversal::LevelFirst, "levelFirst"),
+            (Traversal::DepthFirst, "depthFirst"),
+            (Traversal::Compare, "compare"),
+        ] {
+            assert_eq!(Traversal::parse(Some(&json!(value))), Ok(choice));
+            assert_eq!(choice.as_str(), value);
+        }
+        for invalid in [
+            json!(null),
+            json!(true),
+            json!("depth_first"),
+            json!("raster"),
+        ] {
+            assert!(Traversal::parse(Some(&invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn the_largest_tool_for_a_pocket_leaves_the_minimum_clearing_width() {
         for span in [8.0, 13.4, 20.0, 60.0] {
             let diameter = largest_tool_for(span, 0.3);
@@ -153,5 +206,4 @@ mod tests {
         // A 2 mm bore with 0.3 mm on its wall fits no cutter of 1 mm.
         assert!(largest_tool_for_bore(2.0, 0.3) < 1.0);
     }
-
 }

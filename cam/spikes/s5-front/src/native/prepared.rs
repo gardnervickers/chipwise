@@ -118,6 +118,26 @@ impl Schedule {
         start == self.stream.legs.len()
     }
 
+    /// A reordered removal must stay inside the pocket envelope. The
+    /// ordinary continuation can then use its own rules on disjoint sweeps.
+    pub(super) fn removal_confined(
+        &self,
+        frame: &OperationFrame,
+        bounds: Aabb2,
+        reserve: f64,
+    ) -> bool {
+        self.stream
+            .legs
+            .iter()
+            .filter(|leg| leg.intent == PreparedIntent::Remove)
+            .all(|leg| {
+                let sweep = sweep_bounds(leg, frame, reserve);
+                leg.turn.is_none()
+                    && bounds.contains_point(sweep.min)
+                    && bounds.contains_point(sweep.max)
+            })
+    }
+
     /// The slab comparison is cropped to the pocket. Elsewhere, the same
     /// removing sweeps must occur. Every prepared adapter move is linear;
     /// an analytic turn would have to be enclosed by a different bound.
@@ -241,9 +261,9 @@ impl Schedule {
             .and_then(|branch| branch.axial_limit.as_ref());
         if let Some(leg) = legs.iter().position(|leg| {
             let axial_clear = axial_limit.is_none_or(|limit| {
-                // Only the ordinary lower continuation may use its
-                // existing authority outside the taper. The selected
-                // schedule must match every canonical sweep there.
+                // Ordinary lower levels use their usual checks for sweeps
+                // wholly outside the taper. Compare additionally matches
+                // exterior sweeps against its level-first reference.
                 let outside = axial_scope.is_some_and(|scope| {
                     leg.turn.is_none()
                         && !sweep_bounds(

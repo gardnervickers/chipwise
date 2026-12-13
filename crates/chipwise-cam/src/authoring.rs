@@ -412,6 +412,9 @@ fn method_label(command: CommandId, method: &str) -> String {
 const NATIVE_CHOICES: &[&str] = &["raster", "one-way"];
 
 fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
+    if std::ptr::eq(setting, &settings::ADAPTIVE_TRAVERSAL) {
+        return spec::adaptive::Traversal::parse(Some(value)).err();
+    }
     // Null pins the setting off where the setting allows it; compound
     // settings carry their own structure.
     if value.is_null() || setting.compound || !setting.server_validates {

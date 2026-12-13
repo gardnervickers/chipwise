@@ -1,7 +1,7 @@
 # Depth-first roughing in drafted pockets
 
-Adaptive roughing can compare alternate axial schedules when the operation sets
-`depth_first_taper` to true. The candidate needs one continuous, enclosed,
+This experiment used the original `depth_first_taper` switch at `955fd066a`.
+For the same comparison today, choose **Compare** in Adaptive traversal. The candidate needs one continuous, enclosed,
 nested tool-centre domain through the slab. The ordinary schedule handles
 terminating pockets, unsupported stock reads, and all refused trials.
 
