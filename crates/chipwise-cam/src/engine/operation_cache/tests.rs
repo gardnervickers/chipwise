@@ -2135,7 +2135,7 @@ fn a_plan_cached_under_one_stock_builder_is_not_reused_under_another() {
             blank: StockBlank,
             tolerance: f64,
         ) -> Result<Built, chipwise_finding::Finding> {
-            Dexels.build(blank, tolerance)
+            Dexels::default().build(blank, tolerance)
         }
     }
     let test = Coupon::new();
@@ -2204,7 +2204,7 @@ fn a_stock_model_that_shares_nothing_is_charged_its_whole_size() {
     let stock = AnalyticStock::new(blank, 0.01).unwrap();
     let bytes = StockSnapshot::estimated_bytes(&stock);
     assert!(bytes > 0);
-    let mut cache = CommitCache::new(1024);
+    let mut cache = CommitCache::new(1024, 1024);
     cache.retain_stock(&stock);
     cache.retain_stock(&stock);
     assert_eq!(cache.bytes, 2 * bytes);
@@ -2497,4 +2497,27 @@ fn a_local_stock_edit_reuses_the_untouched_tiles_of_later_commits() {
     );
     let after = tiles.stats();
     assert!(after.hits > before.hits, "{before:?} {after:?}");
+}
+
+#[test]
+fn native_sections_reserve_only_tile_bytes() {
+    let bytes = 65536;
+    let (planner, store) = Planner::with_native_sections(bytes, usize::MAX);
+    assert_eq!(planner.operations.commits.max_bytes, bytes);
+    assert!(planner.operations.commits.tiles().is_none());
+    assert_eq!(store.is_some(), crate::traces::reuse_enabled());
+    if let Some(store) = store {
+        assert!(store.stats().bytes <= bytes as usize);
+    }
+    let (planner, store) = Planner::with_native_sections(bytes, 0);
+    assert!(store.is_none());
+    assert_eq!(planner.operations.commits.max_bytes, bytes);
+    assert_eq!(
+        planner.operations.commits.tiles().is_some(),
+        Planner::with_stock_cache_bytes(bytes)
+            .operations
+            .commits
+            .tiles()
+            .is_some()
+    );
 }

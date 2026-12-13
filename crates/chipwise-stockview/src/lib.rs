@@ -39,6 +39,7 @@ pub use engagement::{
 };
 pub use probe::{Presence, ProbeResult, Region};
 pub use rest::RestRegion;
+pub use section::samples::{SectionStats, SectionStore};
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
 pub use snapshot::{Built, StockBuilder, StockSnapshot, box_snapshot, stock_refusal};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
@@ -785,6 +786,7 @@ pub trait StockModel: Send + Sync + Sized {
 /// Derived views kept with one snapshot. See [StockModel::cache].
 #[derive(Default)]
 pub struct StockCache {
+    sections: Option<commit::NativeSections>,
     plane_tiles: Option<section::tiles::Charts>,
     heights: Cached<HeightField>,
     drops: Cached<DropField>,
