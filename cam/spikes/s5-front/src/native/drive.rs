@@ -17,7 +17,7 @@ use crate::{
 };
 
 mod lead;
-pub(super) use lead::{side_lead, wall_band_clear};
+pub(super) use lead::{side_lead, wall_band_clear, wall_chord_in_domain};
 
 /// A floor route longer than a hop is tried first only when it is no
 /// slower than a retract; past that, retracting is quicker (#283).
@@ -276,6 +276,10 @@ fn arrivals(
         .collect()
 }
 
+fn same_xy(a: Point, b: Point) -> bool {
+    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= SAME_POINT_MM
+}
+
 /// The ways to bring the tool from `from` to `to` at `depth`.
 fn choose(
     from: Option<PathPoint>,
@@ -331,10 +335,7 @@ fn choose(
         // The route ends at the pass start to rounding; it is made to end
         // exactly there.
         .filter(|(route, from)| {
-            from.z_chart_depth == depth
-                && route.last().is_some_and(|end| {
-                    (end[0] - to[0]).abs().max((end[1] - to[1]).abs()) <= SAME_POINT_MM
-                })
+            from.z_chart_depth == depth && route.last().is_some_and(|end| same_xy(*end, to))
         })
         .map(|(route, _)| {
             let mut path: Vec<_> = route
@@ -653,12 +654,14 @@ pub(super) fn clear_above(
 /// stock proves a cylinder round a point empty, or that top.
 /// `read_footprint` reads the judge's stock at the level for outside-only
 /// entry ([stock_footprint]).
+/// `floor_lead` checks a cutting chord after travel to a pass is refused.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
     level: &Level,
     judge: &mut J,
     outside: impl Fn(&J, Point) -> Option<Point>,
     side_lead: impl Fn(&J, Point) -> Option<Point>,
+    floor_lead: impl Fn(&J, Point, Point) -> bool,
     clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
     read_footprint: impl Fn(&J) -> Option<Region2>,
     passes: Vec<Vec<Point>>,
@@ -820,7 +823,7 @@ pub(super) fn level<J: ?Sized>(
                 let mut shifted;
                 let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
                     && let Some(end) = route.last()
-                    && (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) <= SAME_POINT_MM
+                    && same_xy(*end, start)
                 {
                     shifted = route.to_vec();
                     *shifted.last_mut().unwrap() = to;
@@ -873,6 +876,45 @@ pub(super) fn level<J: ?Sized>(
                     }
                 }
                 heights.record(choice, &order, tried);
+            }
+            // A floor link can be blocked by a thin strip along the wall.
+            // Offer a direct fed chord only from the previous accepted cut
+            // at this depth. The planner must have kept its floor route,
+            // and the live proof must pass for the direct chord itself.
+            if !cut_ok
+                && refused_at.is_none()
+                && !arrived
+                && !heights.outside_only
+                && !heights.full_retraction()
+                && let Some((previous, route)) = tail.zip(stay_down)
+                && previous.z_chart_depth == depth
+                && route.last().is_some_and(|end| same_xy(*end, start))
+                && floor_lead(judge, previous.xy(), start)
+            {
+                let path: Vec<_> = std::iter::once(at(start, depth, MoveKind::Lead))
+                    .chain(
+                        piece[1..]
+                            .iter()
+                            .map(|&point| at(point, depth, MoveKind::Cut)),
+                    )
+                    .collect();
+                match offer(judge, *tail, &path, first_pass + accepted) {
+                    Ok(()) => {
+                        *tail = path.last().copied();
+                        cut_ok = true;
+                        if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+                            eprintln!(
+                                "wall floor lead accepted level={} from={:?} to={start:?}",
+                                level.level,
+                                previous.xy()
+                            );
+                        }
+                    }
+                    // Point zero is the lead itself. Any later refusal
+                    // belongs to the original pass and can be split.
+                    Err(refused) if refused > 0 => refused_at = Some(refused),
+                    Err(_) => {}
+                }
             }
             if cut_ok {
                 accepted += 1;
@@ -991,6 +1033,81 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_floor_lead_requires_its_planned_domain() {
+        let exterior = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]];
+        let exclusion = vec![[2.0, 1.0], [2.0, 3.0], [4.0, 3.0], [4.0, 1.0]];
+        let domain = [exterior, exclusion];
+        assert!(wall_chord_in_domain(&domain, [1.0, 0.5], [5.0, 0.5]));
+        assert!(!wall_chord_in_domain(&domain, [1.0, 2.0], [5.0, 2.0]));
+        assert!(!wall_chord_in_domain(&domain, [1.0, 0.5], [8.0, 0.5]));
+    }
+
+    #[test]
+    fn a_refused_same_floor_arrival_can_feed_along_a_proved_wall() {
+        use std::cell::Cell;
+
+        let level = level();
+        let from = [2.0, 0.0];
+        let to = [2.0, 3.0];
+        let end = [1.0, 4.0];
+        let mut outside = heights();
+        outside.outside_only = true;
+        let mut full = heights();
+        full.retraction = Some(Retraction::Full);
+        for (heights, route, proof, expected_queries, expected_passes) in [
+            (heights(), true, true, 1, 2),
+            (heights(), true, false, 1, 1),
+            (heights(), false, true, 0, 1),
+            (outside, true, true, 0, 1),
+            (full, true, true, 0, 1),
+        ] {
+            let mut accepted = Vec::<Vec<PathPoint>>::new();
+            let queries = Cell::new(0);
+            let driven = super::level(
+                &level,
+                &mut accepted,
+                |_, _| None,
+                |_, _| None,
+                |accepted, a, b| {
+                    assert_eq!(accepted.len(), 1);
+                    assert_eq!((a, b), (from, to));
+                    queries.set(queries.get() + 1);
+                    proof
+                },
+                |_, _, _, [_, top]| top,
+                |_| Some(Region2::default()),
+                vec![vec![[0.0, 0.0], from], vec![to, end]],
+                vec![],
+                vec![None, route.then(|| vec![[1.0, 2.0], to])],
+                &mut None,
+                heights,
+                0,
+                &mut |accepted, _, path, pass| {
+                    if pass == 1 && !path.first().is_some_and(|p| p.kind == MoveKind::Lead) {
+                        return Err(path
+                            .iter()
+                            .position(|p| p.xy() == to && p.z_chart_depth == level.depth)
+                            .unwrap());
+                    }
+                    accepted.push(path.to_vec());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(queries.get(), expected_queries);
+            assert_eq!(driven.passes, expected_passes);
+            assert_eq!(driven.missed.len(), 2 - expected_passes);
+            if expected_passes == 2 {
+                assert_eq!(accepted[1].len(), 2);
+                assert_eq!(accepted[1][0].kind, MoveKind::Lead);
+                assert_eq!(accepted[1][0].xy(), to);
+                assert_eq!(accepted[1][1].kind, MoveKind::Cut);
+                assert_eq!(accepted[1][1].xy(), end);
+            }
+        }
+    }
+
+    #[test]
     fn finishing_chord_proves_one_relative_band() {
         let mut level = level();
         level.tool_radius = 1.0;
@@ -1081,6 +1198,7 @@ mod tests {
                 &mut stock,
                 outside,
                 |_, _| None,
+                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![[-8.0, 8.0], prior], vec![start, end]],
@@ -1250,6 +1368,7 @@ mod tests {
             &mut stock,
             outside,
             |_, _| None,
+            |_, _, _| false,
             |_, _, _, [_, top]| top,
             |_| None,
             vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
@@ -1408,6 +1527,7 @@ mod tests {
                 &mut (),
                 |_, _| None,
                 |_, _| None,
+                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
@@ -1475,6 +1595,7 @@ mod tests {
                 &mut (),
                 |_, _| None,
                 |_, _| None,
+                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![orbit[0], [3.0, 0.0]]],
@@ -1572,6 +1693,7 @@ mod tests {
                 &mut stock,
                 |_, _| None,
                 |_, _| None,
+                |_, _, _| false,
                 |stock, centre, reach, range| {
                     let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
                     clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
@@ -1659,6 +1781,7 @@ mod tests {
             &mut stock,
             |stock, start| outside_start(stock.as_ref(), &frame, start, radius, 0.1),
             |_, _| None,
+            |_, _, _| false,
             |stock, centre, reach, range| {
                 if cancelled {
                     return range[1];

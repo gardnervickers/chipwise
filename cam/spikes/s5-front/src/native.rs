@@ -1153,6 +1153,7 @@ impl LivePattern<'_> {
             passes,
             entries,
             proposed,
+            wall_domain,
             gaps,
         } = plan;
         let gaps = gaps.into_iter().filter(|gap| {
@@ -1177,6 +1178,7 @@ impl LivePattern<'_> {
                 wall,
                 false,
                 axial_scope,
+                wall_domain.as_deref(),
             )
         })?;
         if (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
@@ -1319,6 +1321,7 @@ impl LivePattern<'_> {
                     ascending,
                     true,
                     None,
+                    None,
                 )
             });
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -1370,6 +1373,7 @@ impl LivePattern<'_> {
         wall: bool,
         finish: bool,
         axial_scope: Option<chipwise_geom::Aabb2>,
+        wall_domain: Option<&[Vec<crate::Point>]>,
     ) -> Result<drive::Driven, String> {
         let frame = inputs::landing_frame(ctx, level.depth)?;
         drive::level(
@@ -1399,6 +1403,21 @@ impl LivePattern<'_> {
                     self.recipe.params.stepdown.min(model.flute_length_mm),
                     || ctx.cancellation.is_cancelled(),
                 )
+            },
+            |judge, from, to| {
+                let Some(domain) = wall_domain else {
+                    return false;
+                };
+                let abandoned = || ctx.cancellation.is_cancelled();
+                if abandoned() || !drive::wall_chord_in_domain(domain, from, to) {
+                    return false;
+                }
+                let stock = judge.stock();
+                let max_axial = self.recipe.params.stepdown.min(model.flute_length_mm);
+                // Both sides of the same sweep are eligible. The prepared
+                // offer also checks axial load and audits the posted move.
+                drive::wall_band_clear(stock, &frame, from, to, level, max_axial, &abandoned)
+                    || drive::wall_band_clear(stock, &frame, to, from, level, max_axial, &abandoned)
             },
             |judge, centre, reach, range| {
                 if ctx.cancellation.is_cancelled() {

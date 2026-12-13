@@ -1,6 +1,6 @@
 //! Cutting lead from a cleared landing to a pass whose direct drop meets stock.
 
-use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, PointIn, Vec2};
+use chipwise_geom::{Aabb2, Aabb3, Contour2, Point2, Point3, PointIn, Region2, Seg2, Vec2};
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
 use crate::{
@@ -81,6 +81,34 @@ pub(in crate::native) fn side_lead(
         }
     }
     None
+}
+
+/// The shortcut has to remain in the exact centre domain the planner
+/// admitted, including any holes or excluded held stock.
+pub(in crate::native) fn wall_chord_in_domain(
+    domain: &[Vec<Point>],
+    from: Point,
+    to: Point,
+) -> bool {
+    let contours = domain.iter().map(|ring| {
+        let mut points: Vec<_> = ring.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+        points.dedup();
+        if points.first() == points.last() {
+            points.pop();
+        }
+        Contour2::from_bulges(&points, true, POSTED_TOLERANCE_MM)
+    });
+    let Ok(contours) = contours.collect::<Result<Vec<_>, _>>() else {
+        return false;
+    };
+    Region2::from_contours(contours, POSTED_TOLERANCE_MM)
+        .and_then(|domain| {
+            domain.segment_intervals(Seg2::Line {
+                from: Point2::from_array(from),
+                to: Point2::from_array(to),
+            })
+        })
+        .is_ok_and(|intervals| intervals.as_slice() == [0.0..1.0])
 }
 
 /// Prove a horizontal wall chord only sees stock in the permitted strip
