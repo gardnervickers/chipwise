@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Combining incremental planning changes](2026-12-13-planning-composition.md) (Dec 13 2026) | Cross-build stock, motion and release checks, and timing with and without an 8 MiB section reservation |
 | [How early can a host show the new cuts?](2026-12-13-scheduled-cut-preview.md) (Dec 13 2026) | Timing and proposed boundary for provisional pass geometry |
 | [Cost of replaying speculative stock commits](2026-12-13-trial-commits.md) (Dec 13 2026) | Input decoding, cut tile hit costs and a rejected cache experiment |
 | [Finishing adjacent rays once in sparse planning](2026-12-13-sparse-ray-groups.md) (Dec 13 2026) | Trial commit costs, exact removal history and edit latency |
