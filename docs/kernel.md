@@ -2,6 +2,22 @@
 
 A host should be able to change how a surface is swept without taking responsibility for machine motion, stock history or permission to post. The [indexed slicer client](../crates/chipwise/examples/slicer_client.rs) exercises that boundary. It changes facing direction and rotary index separately, then compares edited and fresh plans on two machines.
 
+## Axes are constraints
+
+**Define the machining problem once. The machine constrains which solutions are feasible and what they cost.** This principle applies to roughing, finishing and future strategies.
+
+Separate three questions when designing a strategy.
+
+- **Geometry.** What material should be removed or protected? What surface quality and stock allowance are required?
+- **Cutting physics.** Which cutter contacts, engagement and loads are acceptable for the tool and material?
+- **Machine.** Which paths can the actual joints, fixtures and controller realize? Account for reach, clearance, travel, winding and the permitted timing of orientation changes.
+
+Apply constraints during candidate generation as well as verification. Reject infeasible motion before comparing costs. Among feasible paths, cutting time, repositioning and rewinds can change the ranking. Use rigidity estimates only where a model or measurements support them.
+
+For example, keep the same pocket, cutter and stock allowance. A fixed setup permits one orientation. Indexing permits changes between cuts. Continuous motion permits changes during a cut within the machine's reachable range. A continuous-capable machine can still benefit from holding an index. Adding a degree of freedom does not oblige the planner to use it.
+
+**Design test.** Lock a rotary joint on the same machine, then allow it to move. The machining goal and meaning of the controls stay fixed. The feasible paths, their costs and even the ability to finish the job can change. A specialized solver should identify the constraint it exploits or demonstrate a measurable advantage at equal quality. Any machine satisfying the same assumptions should be eligible.
+
 ## Where a decision belongs
 
 | Question | Source | Contract |
