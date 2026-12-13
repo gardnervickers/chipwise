@@ -149,6 +149,8 @@ pub struct LevelPlan {
     pub(crate) entries: Vec<HelixEntry>,
     /// For each pass, the floor route the planner proposes to its start.
     pub(crate) proposed: Vec<Option<Vec<Point>>>,
+    /// Centre domain checked for a cutting arrival on a taper wall.
+    pub(crate) wall_domain: Option<Polylines>,
     pub(crate) gaps: Vec<LevelGap>,
 }
 

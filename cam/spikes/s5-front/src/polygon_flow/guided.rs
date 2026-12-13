@@ -77,6 +77,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
         let name = format!("kernel.{}.{:.3}.txt", level.level, level.depth);
         let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
     }
+    let wall_domain = cell.map(|_| input.domain.clone());
     let out = planned(input);
     let mut passes = Vec::new();
     let mut links = Vec::new();
@@ -182,6 +183,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
         passes,
         entries,
         proposed: links,
+        wall_domain,
         gaps,
     })
 }
