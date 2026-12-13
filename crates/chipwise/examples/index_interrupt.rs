@@ -1,5 +1,7 @@
 //! Measure supersession in a single planner. Run from the workspace root
-//! with an optional positive round count. No timing assertion belongs in CI.
+//! with an optional positive round count. Append --queued after the count
+//! to cancel a second caller waiting behind an uninterrupted index edit.
+//! No timing assertion belongs in CI.
 #[allow(dead_code)]
 mod slicer_client;
 use chipwise::{Engine, EngineOptions, Error, Part, PlanControl, PostRequest, SimControl};
@@ -23,6 +25,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .unwrap_or("1")
         .parse::<std::num::NonZeroUsize>()?;
+    let cases: &[(&str, u64)] = match std::env::args().nth(2).as_deref() {
+        Some("--queued") => &[("queued", 8)],
+        None => &[("side", 0), ("side", 25), ("side", 100), ("side", 200)],
+        Some(_) => return Err("expected --queued after round count".into()),
+    };
     println!("job,round,stage,delay_ms,actual_ms,canceled_ms,preview_ms,plan_ms,release_ms");
     for (name, profile) in [
         ("small-pocket.step", PROFILES[0]),
@@ -34,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         current.edit(|job| set_top_pass_angle(job, 45.));
         let fresh = run(&Engine::new(EngineOptions::default()), &current)?;
         for round in 0..rounds.get() {
-            for (stage, delay) in [("side", 0), ("side", 25), ("side", 100), ("side", 200)] {
+            for &(stage, delay) in cases {
                 let engine = Engine::new(EngineOptions::default());
                 let before = run(&engine, &base)?;
                 let mut stale = base.clone();
@@ -70,6 +77,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let started = rx
                         .recv_timeout(Duration::from_secs(60))
                         .expect("operation progress");
+                    if stage == "queued" {
+                        // Signal immediately before calling plan. A descheduled
+                        // thread can still observe cancellation before it waits.
+                        let (ready, entry) = mpsc::sync_channel(0);
+                        let mut waiting = control();
+                        waiting.progress = Some(Arc::new(|_| panic!("queued request started")));
+                        let waiting_cancel = waiting.cancel.clone();
+                        let (shared, unmodified) = (&engine, &base);
+                        let waiter = scope.spawn(move || {
+                            ready.send(()).unwrap();
+                            let result = shared.plan(unmodified, &waiting);
+                            (result, Instant::now())
+                        });
+                        entry.recv().unwrap();
+                        thread::sleep(Duration::from_millis(delay));
+                        let requested = Instant::now();
+                        waiting_cancel.cancel();
+                        let plan = engine.plan(&current, &next);
+                        let (abandoned, canceled) = waiter.join().unwrap();
+                        assert!(matches!(abandoned, Err(Error::Canceled)));
+                        let (finished, done) = task.join().unwrap();
+                        assert!(finished.is_ok() && done > requested);
+                        return (plan, requested, canceled, started);
+                    }
                     let requested = if delay == 0 {
                         started
                     } else {
