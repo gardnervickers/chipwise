@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Edit latency and the cost of checking a reused path](2026-12-12-edit-latency.md) (Dec 12 2026) | Native section reuse, interleaved edits and verified output (#293, #303) |
 | [Building and revising a job from a blank STEP](2026-12-12-operation-construction.md) (Dec 12 2026) | Manual inputs, incremental results, comparing settings and trying another method (#579, #3, #4) |
 | [Reusing a planned path's stock for its commit](2026-12-12-commit-reuse.md) (Dec 12 2026) | Where commit time goes on two roughing coupons, a parked reuse of audited rays, and what would pay (#76, #255, #251) |
 | [Indexed and continuous lobe roughing and finishing](2026-12-12-saddle-lobe.md) (Dec 12 2026) | Rough and finish time and penetration against the strict zero-penetration screen and an exploratory ±10 µm screen, swept-cutter gate expectations (#378) |
