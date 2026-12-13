@@ -1085,6 +1085,18 @@ pub(crate) fn run(
     stock: &JobStock,
     reads: &stock_reads::Reads,
 ) -> Result<PlannedOperation, NextPlanError> {
+    run_observed(planner, operation, geometry, inputs, stock, reads, None)
+}
+
+fn run_observed(
+    planner: &dyn NextPlanner,
+    operation: PlanOperation<'_>,
+    geometry: &Value,
+    inputs: JobInputs<'_>,
+    stock: &JobStock,
+    reads: &stock_reads::Reads,
+    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
         job,
@@ -1266,7 +1278,7 @@ pub(crate) fn run(
                 plan(input)
             })
         };
-        let attempt = |op: &OpInput<'_>, link_options| {
+        let attempt = |op: &OpInput<'_>, link_options, draft| {
             on_part(op, link_options, &|input| {
                 if op.pattern.prepared_posted_step().is_some() {
                     return chain::preview_prepared(op, input, inputs.contact_backend);
@@ -1306,8 +1318,12 @@ pub(crate) fn run(
                         })
                     }
                     Chain::Standard => {
-                        let draft =
-                            chain::draft_and_link_with_backend(op, input, inputs.contact_backend)?;
+                        let draft = chain::draft_and_link_with_backend(
+                            op,
+                            input,
+                            inputs.contact_backend,
+                            draft,
+                        )?;
                         Ok(PlannedOperation {
                             fixture_leftovers: draft.fixture_leftovers,
                             avoidance: draft.avoidance,
@@ -1318,7 +1334,9 @@ pub(crate) fn run(
                 }
             })
         };
-        let first = attempt(op, link_options.clone());
+        // Only the direct submission. Trimming, carrying and collision
+        // previews can explore alternatives that will never be selected.
+        let first = attempt(op, link_options.clone(), draft);
         let refusal = match &first {
             Err(NextPlanError::Pipeline { source, .. })
                 if source.kind == PlanErrorKind::CollisionUnresolved
@@ -1351,7 +1369,7 @@ pub(crate) fn run(
                 };
                 let mut link_options = link_options.clone();
                 link_options.schedule.skip_unlinkable = true;
-                match attempt(&trimming, link_options) {
+                match attempt(&trimming, link_options, None) {
                     Ok(mut kept) if kept.path.is_some() => {
                         kept.collision_refusal = Some(refusal.clone());
                         Some(Ok(kept))
@@ -1469,7 +1487,7 @@ pub(crate) fn run(
                 // clearance is left out and reported, not the whole toolpath.
                 let mut link_options = link_options.clone();
                 link_options.schedule.skip_unlinkable = true;
-                let retried = attempt(&trimming, link_options);
+                let retried = attempt(&trimming, link_options, None);
                 match retried {
                     Ok(mut kept)
                         if kept.path.is_some()

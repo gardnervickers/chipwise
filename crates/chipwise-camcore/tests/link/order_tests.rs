@@ -618,3 +618,56 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn draft_preserves_reversed_axes_and_boundaries_even_if_linking_fails() {
+    use crate::link::{CutClearance, Owed, StandardLinker};
+    let passes = [ring(0, false), ring(1, false)];
+    with_env(&plane(), |job, env| {
+        let mut options = LinkOptions::default();
+        options.schedule.allow_reverse = true;
+        options.schedule.winding_balance = Some(WindingBalance { axis: Unit3::Z });
+        let seen = std::sync::OnceLock::new();
+        let report = |pieces: &[ResolvedPass]| {
+            assert!(seen.set(pieces.to_vec()).is_ok());
+        };
+        let base = StandardLinker::new(options, None);
+        let linker = base.with_draft_geometry(&report);
+        let resolved = CutClearance::Resolved {
+            owed: Owed {
+                scene: false,
+                avoid: false,
+            },
+            shortcuts: false,
+        };
+        let mut probe = base.options().clone();
+        probe.runtime.entry_probe = Some(Default::default());
+        let _ = StandardLinker::new(probe, None)
+            .with_draft_geometry(&report)
+            .link_pieces(&passes, job, env, resolved);
+        let _ = linker
+            .with_local_stock()
+            .link_pieces(&passes, job, env, resolved);
+        let _ = linker.link_pieces(&passes, job, env, CutClearance::OnPreviewPath);
+        let _ = linker.link_pieces(&passes, job, env, CutClearance::Unchecked);
+        assert!(seen.get().is_none());
+        let result = linker.link_pieces(&passes, job, env, resolved);
+        let draft = seen.get().expect("ordered draft");
+        assert_eq!(draft.len(), 2);
+        for (i, p) in draft.iter().enumerate() {
+            assert_eq!(p.info.id, i as u32);
+            assert_eq!(p.samples.len(), 5);
+            for (j, s) in p.samples.iter().enumerate() {
+                let expected = &passes[i].samples[if i == 0 { j } else { 4 - j }];
+                assert_eq!((s.tip, s.axis), (expected.tip, expected.axis));
+            }
+        }
+        let refusal = result.err().expect("link refusal after scheduling");
+        let plain = base.link_pieces(&passes, job, env, resolved).err().unwrap();
+        assert_eq!(refusal.stage, Stage::Linking);
+        assert_eq!(
+            (refusal.kind, refusal.location),
+            (plain.kind, plain.location)
+        );
+    });
+}

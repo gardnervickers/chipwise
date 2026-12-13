@@ -683,6 +683,33 @@ pub struct PlanBuilt<'a> {
 
 type PlanBuiltFn = Box<dyn Fn(PlanBuilt) + Send>;
 
+/// Ordered cutting pieces before linking. For display only. Entries,
+/// connections, stock checks and machine clearance may still fail.
+/// A later attempt may omit, replace or refuse any piece.
+#[derive(Clone, Copy)]
+pub struct DraftGeometry<'a> {
+    /// Operation ID in this request.
+    pub operation: &'a str,
+    /// Native operation kind.
+    pub kind: &'a str,
+    /// Parent setup, as in [PlanBuilt]. The pieces use part coordinates.
+    pub setup: &'a Value,
+    /// Planning pass, as in [PlanProgress].
+    pub pass: usize,
+    /// Zero-based draft sequence for this operation in this pass.
+    pub attempt: usize,
+    /// Separate pieces in scheduled direction. Use each piece's analytic
+    /// curves when present, implicit lines otherwise, and its sample axes.
+    /// Never infer a connecting move between pieces.
+    pub pieces: &'a [chipwise_camcore::pipeline::ResolvedPass],
+}
+
+type DraftFn = Arc<dyn Fn(DraftGeometry<'_>) + Send + Sync>;
+
+// The strategy panic guard must never turn an observer unwind into a
+// machining refusal, or permit the interrupted operation to be cached.
+struct DraftPanic(Box<dyn std::any::Any + Send>);
+
 #[derive(Clone, Copy)]
 enum PlanScope {
     /// Setups, operations and tools without toolpaths.
@@ -700,6 +727,7 @@ pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
     built: Option<PlanBuiltFn>,
+    draft_geometry: Option<DraftFn>,
     cancellation: CancellationToken,
     operations: engine::operation_cache::OperationCache,
     setups: engine::resolved_setup::SetupTraces,
@@ -725,6 +753,7 @@ impl Planner {
             contact_backend: Default::default(),
             progress: None,
             built: None,
+            draft_geometry: None,
             cancellation: Default::default(),
             operations,
             setups: Default::default(),
@@ -808,6 +837,12 @@ impl Planner {
     /// Hands over each operation's toolpath as soon as it is planned. `None` stops it.
     pub fn set_built(&mut self, built: Option<PlanBuiltFn>) {
         self.built = built;
+    }
+
+    /// Observe scheduled geometry for direct standard submissions only.
+    /// Called synchronously. Later attempts and [PlanBuilt] replace it.
+    pub fn set_draft_geometry(&mut self, draft: Option<DraftFn>) {
+        self.draft_geometry = draft;
     }
 
     /// Stops the plans that follow once the token is canceled. They return
@@ -1831,6 +1866,32 @@ fn plan_job(
                     {
                         stock_before.insert(id.clone(), snapshot);
                     }
+                    let drafts = cache.draft_geometry.as_ref().and_then(|report| {
+                        let PlanScope::Paths { pass, .. } = scope else {
+                            return None;
+                        };
+                        let attempt = std::sync::atomic::AtomicUsize::new(0);
+                        let kind = operation.kind.as_str();
+                        let operation = &id;
+                        let setup = &*setup;
+                        Some(move |pieces: &[chipwise_camcore::pipeline::ResolvedPass]| {
+                            let event = DraftGeometry {
+                                operation,
+                                kind,
+                                setup,
+                                pass,
+                                pieces,
+                                attempt: attempt.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                            };
+                            if let Err(payload) =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    report(event)
+                                }))
+                            {
+                                std::panic::resume_unwind(Box::new(DraftPanic(payload)));
+                            }
+                        })
+                    });
                     let (mut publication, mut activity) = cache.operations.plan(
                         planner,
                         operation,
@@ -1838,6 +1899,9 @@ fn plan_job(
                         job_inputs(),
                         &mut job_stock,
                         &coolant_unavailable,
+                        drafts
+                            .as_ref()
+                            .map(|f| f as &chipwise_camcore::link::DraftObserver<'_>),
                     );
                     cache.check_canceled()?;
                     // A holder or spindle nose that hits something can often be
@@ -1874,6 +1938,7 @@ fn plan_job(
                             job_inputs(),
                             &mut job_stock,
                             &coolant_unavailable,
+                            None, // speculative lengthening
                         );
                         activity.time_ms += retry_activity.time_ms;
                         cache.check_canceled()?;

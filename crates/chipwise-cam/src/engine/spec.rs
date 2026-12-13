@@ -489,6 +489,9 @@ pub struct StrategySpec {
     pub overrides: &'static [(&'static str, SettingOverride)],
     pub settings: &'static [&'static Setting],
     pub chain: Chain,
+    /// The built-in planner submits its actual operation once to the
+    /// standard chain. Planners searching alternatives must leave this off.
+    pub(crate) direct_submission: bool,
     /// For a custom chain that resolves its passes and links them with the
     /// standard linker, the same chain keeping the cuts a collision refuses,
     /// each located. The built-in chains have their own.
@@ -539,6 +542,7 @@ impl StrategySpec {
             overrides: &[],
             settings,
             chain: Chain::Standard,
+            direct_submission: false,
             preview: None,
             seeds_rolling_stock: false,
             parameter_condition: &[],
@@ -682,6 +686,7 @@ pub(crate) const SWARF_CLIENT: &str = "swarf";
 static SPECS: &[StrategySpec] = &[
     StrategySpec {
         client_kinds: client_aliases!("facing" => ClientDisplay::named("Face stock")),
+        direct_submission: true,
         inspector_fields: client::FACING_FIELDS,
         overrides: client::FACING,
         coolant: CoolantLookup::OverridesFirst,
@@ -826,6 +831,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!(SWARF_CLIENT => ClientDisplay::named("Swarf flank finish")),
+        direct_submission: true,
         inspector_fields: client::SWARF_FIELDS,
         overrides: client::SWARF,
         app_supported: capabilities::SWARF_APP,
@@ -1408,6 +1414,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         client_kinds: client_aliases!(targets::WRAPPED_POCKET.as_str() => ClientDisplay::named("Wrapped pocket")),
+        direct_submission: true,
         inspector_fields: client::WRAPPED_POCKET_FIELDS,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,

@@ -114,8 +114,9 @@ pub(crate) fn draft_and_link_with_backend<'scene>(
     operation: &OpInput<'_>,
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
+    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
 ) -> Result<Draft<'scene>, NextPlanError> {
-    chipwise_chain::draft_and_link_with_backend(operation, input, backend)
+    chipwise_chain::draft_and_link_observed(operation, input, backend, draft)
         .map_err(|failure| plan_error(operation, failure))
 }
 
