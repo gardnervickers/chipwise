@@ -46,6 +46,11 @@ fn compare(label: &str, warm: &Outcome, fresh: &Outcome) {
             assert!(x.keys().eq(y.keys()));
             for (op, stock) in x {
                 assert_eq!(identity(stock), identity(&y[op]), "{label} before {op}");
+                assert_eq!(
+                    json!(stock.last_commit()),
+                    json!(y[op].last_commit()),
+                    "{label} preceding commit before {op}"
+                );
             }
         }
     }
@@ -64,10 +69,12 @@ fn compare(label: &str, warm: &Outcome, fresh: &Outcome) {
                     r.stock.regions,
                     r.stock.collisions,
                     r.motion.findings,
+                    r.ops,
+                    r.motion.total.to_bits(),
                     r.motion
                         .moves
                         .iter()
-                        .map(|m| (m.to, m.source))
+                        .map(|m| (m.to, m.source, m.op, m.t0.to_bits(), m.t1.to_bits()))
                         .collect::<Vec<_>>()
                 ])
             })
@@ -104,10 +111,24 @@ fn edits_match_fresh_motion_stock_and_release() {
         doc.edit(edit);
         doc
     };
+    let feed = |value| {
+        let mut doc = base.clone();
+        doc.edit(|job| {
+            let top = job
+                .operations
+                .iter_mut()
+                .find(|op| op.id == FACE_TOP)
+                .unwrap();
+            top.overrides.insert("feed_mm_min".into(), json!(value));
+        });
+        doc
+    };
     let cases = [
         ("baseline", base.clone()),
         ("refined", refined),
         ("original mesh", base.clone()),
+        ("feed", feed(600.0)),
+        ("retime", feed(660.0)),
         (
             "stock",
             changed(|j| {
@@ -183,6 +204,47 @@ fn edits_match_fresh_motion_stock_and_release() {
             assert_eq!(warm.posted.files.len(), 2, "{label}");
         }
         if let Some(old) = prev {
+            if label == "retime" {
+                // Planning stock uses fixed feeds. The posted replay must
+                // advance the side operation even on equal-revision siblings.
+                assert_eq!(old.plan.rev(), warm.plan.rev());
+                let preceding = |out: &Outcome| {
+                    let setup = out
+                        .plan
+                        .planned()
+                        .programs
+                        .iter()
+                        .find(|p| p.setup == ROTARY)
+                        .unwrap();
+                    let stock = &setup.stock_before[FACE_SIDE];
+                    (identity(stock), stock.last_commit().unwrap().time_s)
+                };
+                assert_eq!(preceding(&old), preceding(&warm));
+                let side_start = |out: &Outcome| {
+                    let setup = out
+                        .verification
+                        .setups()
+                        .iter()
+                        .find(|s| s.setup() == ROTARY)
+                        .unwrap();
+                    assert!(setup.posted());
+                    let side = setup
+                        .replay()
+                        .ops
+                        .iter()
+                        .position(|id| id == FACE_SIDE)
+                        .unwrap();
+                    setup
+                        .motion()
+                        .moves
+                        .iter()
+                        .find(|m| m.op == Some(side))
+                        .unwrap()
+                        .t0
+                };
+                assert!(side_start(&warm) < side_start(&old));
+                assert!(old.posted.files != warm.posted.files);
+            }
             if matches!(label, "refined" | "original mesh") {
                 assert!(old.plan.toolpaths(ROTARY) != warm.plan.toolpaths(ROTARY));
                 assert!(old.posted.files != warm.posted.files);
