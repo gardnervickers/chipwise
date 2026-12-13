@@ -203,38 +203,32 @@ fn assert_twins_cut_the_same_work(strategy: Strategy) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The rotary strategies with a twin test below, one each so they run
-/// side by side.
-const TWINNED: [Strategy; 4] = [
-    Strategy::WrappedPocket,
-    Strategy::WrappedTrace,
-    Strategy::RotaryRough,
-    Strategy::RotaryFinish,
-];
+// One twin test for each rotary strategy, so they run side by side, and the
+// list of the strategies they cover: a strategy cannot be listed without
+// its test.
+macro_rules! strategy_twins {
+    ($($test:ident => $strategy:ident,)+) => {
+        pub(super) const TWINNED: &[Strategy] = &[$(Strategy::$strategy),+];
+
+        $(
+            #[test]
+            fn $test() {
+                assert_twins_cut_the_same_work(Strategy::$strategy);
+            }
+        )+
+    };
+}
+
+strategy_twins! {
+    wrapped_pocket_twins_cut_the_same_work => WrappedPocket,
+    wrapped_trace_twins_cut_the_same_work => WrappedTrace,
+    rotary_rough_twins_cut_the_same_work => RotaryRough,
+    rotary_finish_twins_cut_the_same_work => RotaryFinish,
+}
 
 #[test]
 fn every_rotary_strategy_has_twins() {
     assert_eq!(TWINNED.to_vec(), in_domain(Domain::Rotary));
-}
-
-#[test]
-fn wrapped_pocket_twins_cut_the_same_work() {
-    assert_twins_cut_the_same_work(TWINNED[0]);
-}
-
-#[test]
-fn wrapped_trace_twins_cut_the_same_work() {
-    assert_twins_cut_the_same_work(TWINNED[1]);
-}
-
-#[test]
-fn rotary_rough_twins_cut_the_same_work() {
-    assert_twins_cut_the_same_work(TWINNED[2]);
-}
-
-#[test]
-fn rotary_finish_twins_cut_the_same_work() {
-    assert_twins_cut_the_same_work(TWINNED[3]);
 }
 
 /// Two twins that are not the same work, each on every rotary

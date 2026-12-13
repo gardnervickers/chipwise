@@ -1087,3 +1087,8 @@ fn modes_that_differ_need_a_claim_for_each_mode() {
 /// blank, chuck and wrap frame with its seam move together.
 #[path = "rotary/twins.rs"]
 mod twins;
+
+/// Whether `strategy` has a twin test of its own in `rotary/twins.rs`.
+pub(super) fn twinned(strategy: Strategy) -> bool {
+    twins::TWINNED.contains(&strategy)
+}

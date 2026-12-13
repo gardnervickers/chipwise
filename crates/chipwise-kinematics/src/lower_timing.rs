@@ -15,6 +15,24 @@ const POSITION_RESOLUTION: f64 = 0.0001;
 const MAX_TCP_SPANS: usize = 65_536;
 const EPSILON: f64 = 1e-9;
 
+/// The angular step and the chord error (curvature / (8 * spans²))
+/// both limit the spacing of the trace. Near an integer a few rounding
+/// errors in an equivalent frame can move one bound across the ceiling.
+/// Use the finer grid on both sides so the sampled slopes and their
+/// curvature padding agree. Check the unpadded demand against the work
+/// limit first: the roundoff allowance alone must never refuse a path.
+fn trace_spans(angle: f64, curvature: f64) -> Option<usize> {
+    if !angle.is_finite() || !curvature.is_finite() || curvature < 0.0 {
+        return None;
+    }
+    let required = (angle / ANGLE_TOLERANCE).max((curvature / (8.0 * POSITION_RESOLUTION)).sqrt());
+    if required > MAX_TCP_SPANS as f64 {
+        return None;
+    }
+    let padded = required * (1.0 + 32.0 * f64::EPSILON);
+    Some((padded.ceil() as usize).clamp(1, MAX_TCP_SPANS))
+}
+
 /// One straight, circular or helical TCP interpolation in program coordinates.
 pub struct TcpPath {
     from: Joints,
@@ -196,13 +214,7 @@ impl TcpPath {
             .map(|axis| self.axis_span(axis))
             .sum::<f64>()
             + self.arc.map_or(0.0, |arc| arc.sweep.abs());
-        let spans = (angle / ANGLE_TOLERANCE)
-            .max((bounds.curvature / (8.0 * POSITION_RESOLUTION)).sqrt())
-            .ceil();
-        if !spans.is_finite() || spans > MAX_TCP_SPANS as f64 {
-            return None;
-        }
-        let spans = (spans as usize).max(1);
+        let spans = trace_spans(angle, bounds.curvature)?;
         let step = (spans as f64).recip();
         let [offset_from, offset_to] = offsets;
         let at = |f| {
@@ -747,6 +759,23 @@ mod rate_tests {
             max_acceleration: Some(limit),
             ..Joint::new(name)
         }
+    }
+
+    #[test]
+    fn trace_grid_is_stable_and_conservative_at_both_subdivision_boundaries() {
+        let angle = std::f64::consts::FRAC_PI_2;
+        // A quadratic tip path whose bound alone requires 25 spans.
+        let curvature = 8.0 * POSITION_RESOLUTION * 25.0_f64.powi(2);
+        for scale in [1.0 - f64::EPSILON, 1.0, 1.0 + f64::EPSILON] {
+            assert_eq!(trace_spans(angle * scale, 0.0), Some(181));
+            assert_eq!(trace_spans(0.0, curvature * scale * scale), Some(26));
+        }
+        assert_eq!(trace_spans(0.0, 0.0), Some(1));
+        assert_eq!(trace_spans(angle * 0.999, curvature), Some(180));
+        let limit = ANGLE_TOLERANCE * MAX_TCP_SPANS as f64;
+        assert_eq!(trace_spans(limit, 0.0), Some(MAX_TCP_SPANS));
+        assert_eq!(trace_spans(limit.next_up(), 0.0), None);
+        assert_eq!(trace_spans(f64::NAN, 0.0), None);
     }
 
     #[test]

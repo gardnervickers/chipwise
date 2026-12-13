@@ -424,6 +424,86 @@ fn provider_capabilities_gate_reads_the_signed_axis_from_lowered_motion() {
     }
 }
 
+/// The cube is invariant under cycling X to Y to Z about its zero corner.
+/// The blank has unequal side and top stock and none under the cube.
+/// Turn the stock and requested direction with the model. Describing the
+/// mounting axes in that new frame undoes the turn at the machine.
+fn rotated_cube(base: &CellPlan) -> CellPlan {
+    let turn = |[x, y, z]: [f64; 3]| [z, x, y];
+    let mut document = base.document.clone();
+    let requested = turn(base.requested);
+    let stock = document
+        .job()
+        .stock
+        .bounds(document.part().bounds())
+        .unwrap();
+    document.edit(|job| {
+        let setup = &mut job.setups[0];
+        setup.axes.x.direction = turn(setup.axes.x.direction);
+        setup.axes.z.direction = turn(setup.axes.z.direction);
+        job.stock = Stock::Bounds {
+            min: turn(stock.min),
+            max: turn(stock.max),
+        };
+        if let Some(Orientation::ToolAxis { axis, .. }) = &mut job.operations[0].orientation {
+            *axis = turn(*axis);
+        }
+    });
+    let plan = Engine::new(EngineOptions::default())
+        .plan(&document, &PlanControl::default())
+        .unwrap();
+    CellPlan {
+        document,
+        plan,
+        requested,
+        id: base.id.clone(),
+        setup: base.setup.clone(),
+        place: format!("rotated {}", base.place),
+    }
+}
+
+fn instructions(cell: &CellPlan) -> String {
+    let planned = cell.plan.planned();
+    let [program] = planned.programs.as_slice() else {
+        panic!("expected one program on {}", cell.place)
+    };
+    let (posted, _) = chipwise::post::post_setup_for_replay(
+        cell.document.part().inner(),
+        planned,
+        program,
+        &BTreeMap::new(),
+        &Default::default(),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{}: {e:?}", cell.place));
+    chipwise::post::program_identity(&posted.text)
+}
+
+#[test]
+fn rotated_wavefront_cube_preserves_instructions_and_refusals() {
+    let cube = &COUPONS[0];
+    for &(chart, mode, machine, expect) in strategy::evidence::POLYGON_FLOW.claims {
+        let base = plan_cell(
+            &Engine::new(EngineOptions::default()),
+            OpKind::Roughing.as_str(),
+            cube,
+            (chart, mode, machine),
+        );
+        let twin = rotated_cube(&base);
+        for cell in [&base, &twin] {
+            assert_eq!(
+                observed(cell, cell.requested),
+                Observed::of(expect),
+                "{}",
+                cell.place
+            );
+        }
+        if matches!(expect, Expect::Pass) {
+            assert_eq!(instructions(&base), instructions(&twin), "{}", base.place);
+        }
+    }
+}
+
 /// A replacement that plans exactly as Wavefront does.
 struct Delegates;
 

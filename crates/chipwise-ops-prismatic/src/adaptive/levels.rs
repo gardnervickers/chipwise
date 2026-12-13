@@ -406,7 +406,7 @@ impl LevelFamily for PlanarLevels<'_> {
     ) -> Result<Vec<RoughingLevel>, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let stock = ctx.stock.ok_or_else(|| missing_stock(ctx))?;
-        let frame = plane_frame(ctx, 0.0)?.inverse();
+        let frame = plane_frame(ctx, 0.0)?;
         let floor = params.floor + params.bottom_allowance;
         if !floor.is_finite()
             || !params.stepdown.is_finite()
@@ -422,37 +422,19 @@ impl LevelFamily for PlanarLevels<'_> {
                 "Roughing needs a finite floor, nonnegative bottom allowance and positive stepdown.",
             ));
         }
-        let mut top = f64::NEG_INFINITY;
-        let mut bottom = f64::INFINITY;
-        let mut include = |point| {
-            let z = frame.apply_point(PointIn::new(point)).into_inner().z;
-            top = top.max(z);
-            bottom = bottom.min(z);
-        };
-        let stock_error =
-            |err| geometry_error(ctx, floor, format!("Reading the roughing stock: {err}"));
-        if ctx.region.is_some() {
-            // Local sections determine material at each cut. A conservative
-            // depth interval covers them without meshing the entire blank.
-            let bounds = stock
-                .material_bounds()
-                .ok_or_else(|| empty_stock(ctx, floor))?;
-            for x in [bounds.min.x, bounds.max.x] {
-                for y in [bounds.min.y, bounds.max.y] {
-                    for z in [bounds.min.z, bounds.max.z] {
-                        include(Point3::new(x, y, z));
-                    }
-                }
-            }
+        // A picked region still schedules from the incoming material.
+        // Its local sections decide where to cut at each scheduled level.
+        let [bottom, top] = if ctx.region.is_some() {
+            let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
+            let axis = frame
+                .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
+                .into_inner();
+            crate::stock_extent(stock, origin, axis)
         } else {
-            // The enclosure can include empty space after facing. Use the
-            // current material for the whole-blank schedule.
-            let [low, high] = stock
-                .material_extent_in(&frame.inverse(), Unit3::Z)
-                .map_err(stock_error)?
-                .ok_or_else(|| empty_stock(ctx, floor))?;
-            (bottom, top) = (low, high);
+            stock.material_extent_in(&frame, Unit3::Z)
         }
+        .map_err(|err| geometry_error(ctx, floor, format!("Reading the roughing stock: {err}")))?
+        .ok_or_else(|| empty_stock(ctx, floor))?;
         if !top.is_finite() || !bottom.is_finite() {
             return Err(geometry_error(
                 ctx,
