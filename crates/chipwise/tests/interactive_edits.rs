@@ -76,6 +76,9 @@ fn compare(label: &str, warm: &Outcome, fresh: &Outcome) {
     assert_eq!(replay(warm), replay(fresh), "{label} replay");
 }
 
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/small-pocket.step");
+const BLOCK: &[u8] = include_bytes!("../../../cam/fixtures/coupons/tall-block.step");
+
 fn job_for(name: &str, bytes: &[u8]) -> Document {
     document(
         &Part::from_step(bytes).unwrap(),
@@ -87,10 +90,15 @@ fn job_for(name: &str, bytes: &[u8]) -> Document {
 
 #[test]
 fn edits_match_fresh_motion_stock_and_release() {
-    let base = job_for(
-        "small-pocket.step",
-        include_bytes!("../../../cam/fixtures/coupons/small-pocket.step"),
-    );
+    let base = job_for("small-pocket.step", POCKET);
+    // A host can reimport the same source with a tighter mesh ceiling.
+    // Nothing in the saved job or revision number distinguishes these inputs.
+    let tighter = || Part::from_step_with_mesh_limit(POCKET, 0.0005).unwrap();
+    let refined = Document::new(tighter(), base.job().clone());
+    assert_eq!(base.rev(), refined.rev());
+    assert_eq!(base.part().bounds(), refined.part().bounds());
+    assert!(base.save() == refined.save());
+    assert!(base.part().inner().mesh != refined.part().inner().mesh);
     let changed = |edit: fn(&mut chipwise::Job)| {
         let mut doc = base.clone();
         doc.edit(edit);
@@ -98,6 +106,8 @@ fn edits_match_fresh_motion_stock_and_release() {
     };
     let cases = [
         ("baseline", base.clone()),
+        ("refined", refined),
+        ("original mesh", base.clone()),
         (
             "stock",
             changed(|j| {
@@ -124,13 +134,7 @@ fn edits_match_fresh_motion_stock_and_release() {
         ),
         ("machine", changed(|j| j.machine = PROFILES[1].into())),
         ("unsupported", changed(|j| j.machine = "xyz".into())),
-        (
-            "geometry",
-            job_for(
-                "tall-block.step",
-                include_bytes!("../../../cam/fixtures/coupons/tall-block.step"),
-            ),
-        ),
+        ("geometry", job_for("tall-block.step", BLOCK)),
         ("return", base),
     ];
     let mut options = EngineOptions::default();
@@ -151,7 +155,16 @@ fn edits_match_fresh_motion_stock_and_release() {
     let mut prev: Option<Outcome> = None;
     for (label, doc) in cases {
         let warm = run(&engine, &doc).unwrap();
-        let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+        // Rebuild the analysis as well as the engine. Cloning the authored
+        // job preserves all choices without load-time normalization.
+        let part = match label {
+            "refined" => tighter(),
+            "geometry" => Part::from_step(BLOCK).unwrap(),
+            _ => Part::from_step(POCKET).unwrap(),
+        };
+        let oracle = Document::new(part, doc.job().clone());
+        assert!(oracle.save() == doc.save(), "{label} changed authored job");
+        let fresh = run(&Engine::new(EngineOptions::default()), &oracle).unwrap();
         eprintln!(
             "{label} session {:?} fresh {:?} emitted {}",
             warm.timing,
@@ -170,6 +183,10 @@ fn edits_match_fresh_motion_stock_and_release() {
             assert_eq!(warm.posted.files.len(), 2, "{label}");
         }
         if let Some(old) = prev {
+            if matches!(label, "refined" | "original mesh") {
+                assert!(old.plan.toolpaths(ROTARY) != warm.plan.toolpaths(ROTARY));
+                assert!(old.posted.files != warm.posted.files);
+            }
             assert!(matches!(
                 engine.verify(&doc, &old.plan, &SimControl::default()),
                 Err(Error::Stale)
