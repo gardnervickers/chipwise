@@ -768,6 +768,10 @@ impl<'a> Library<'a> {
                             // enclosing pocket to finish the accessible side.
                             let limit = target["pocket_tool_diameter"].as_f64()?;
                             self.preferred(shapes, |tool| reaches(tool) && diameter(tool) <= limit)
+                                // A wider cutter never enters the pocket. One
+                                // that fits leaves the holder's clearance to
+                                // the planner, which names the stickout.
+                                .or_else(|| self.preferred(shapes, |tool| diameter(tool) <= limit))
                         })
                         .or_else(|| self.preferred(shapes, reaches))
                         .or_else(|| self.preferred(shapes, |_| true))
@@ -1108,11 +1112,20 @@ fn profile_calculation_target(
 pub(crate) fn flat_tool_limit(target: &Value) -> Option<f64> {
     // A projected span is a sizing hint. The strategy still computes the
     // actual reachable region, including open edges and gaps around walls.
+    // Separate walled-in floors can share a level, such as two narrow
+    // pockets far apart: the cutter must fit at least the widest of them.
     let span = target["flat_levels"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|level| {
+            if level["enclosed"] == true
+                && let Some(widest) = crate::operation_targets::roughing::level_patch_spans(level)
+                    .into_iter()
+                    .reduce(f64::max)
+            {
+                return Some(widest);
+            }
             let mut min = [f64::INFINITY; 2];
             let mut max = [f64::NEG_INFINITY; 2];
             for point in level["triangles"]
@@ -2258,6 +2271,44 @@ mod calculation_target_ties {
             "wide"
         );
     }
+
+    /// Two 8 mm wide pocket floors 45 mm apart share one level (#350): the
+    /// floor cutter fits the widest separate floor, not the span across
+    /// them. A wide shelf on the same level still takes a wide cutter.
+    #[test]
+    fn a_flat_finisher_fits_the_widest_separate_floor_on_a_level() {
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            [
+                json!([[x0, y0, -5.], [x1, y0, -5.], [x1, y1, -5.]]),
+                json!([[x0, y0, -5.], [x1, y1, -5.], [x0, y1, -5.]]),
+            ]
+        };
+        let level = |patches: &[[Value; 2]]| {
+            json!({"flat_levels": [{"z": -5., "triangles": patches.concat(), "enclosed": true}]})
+        };
+        let data = cutting::default_library();
+        let tools = Library::new(&data).unwrap();
+        let shapes = CuttingSpec::for_operation(crate::spec::OpKind::FlatFinish).tool_preferences;
+        let chosen = |target: &Value| diameter(tools.floor_finisher(target, shapes).unwrap());
+
+        let pockets = [rect(-15., -30.5, 15., -22.5), rect(-15., 22.5, 15., 30.5)];
+        let limit = flat_tool_limit(&level(&pockets)).unwrap();
+        assert!((limit - 7.94).abs() < 0.01, "{limit}");
+        let narrow = chosen(&level(&pockets));
+        assert!(narrow <= 7.94, "{narrow} mm cutter in an 8 mm floor");
+        // Open steps let the cutter overhang their edges: the span across
+        // the level stays the hint.
+        let mut open = level(&pockets);
+        open["flat_levels"][0]["enclosed"] = json!(false);
+        let limit = flat_tool_limit(&open).unwrap();
+        assert!((limit - 29.94).abs() < 0.01, "{limit}");
+
+        let mut shelf = pockets.to_vec();
+        shelf.push(rect(20., -10., 60., 10.));
+        let limit = flat_tool_limit(&level(&shelf)).unwrap();
+        assert!((limit - 19.94).abs() < 0.01, "{limit}");
+        assert!(chosen(&level(&shelf)) > narrow);
+    }
 }
 
 #[cfg(test)]
@@ -2605,6 +2656,41 @@ mod bore_tools {
             tool("counterbore", 15.0, 8.0, json!({"tool":"em12"})),
             "em12"
         );
+    }
+
+    /// A boss 1.5 mm from the wall of a 17 mm deep pocket with R2.5
+    /// corners (#350): no cutter fits the gap, and none that fits the
+    /// pocket has the stickout to reach the floor from the stock top. The
+    /// widest cutter that fits the pocket is chosen, never a longer one
+    /// that cannot enter it. A shallow pocket and an open wall keep theirs.
+    #[test]
+    fn an_island_finish_takes_a_cutter_that_fits_its_pocket_over_one_that_reaches() {
+        let library = cutting::default_library();
+        let library = Library::new(&library).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let tool = |geometry: Value| {
+            let (selected, _, _) = library
+                .select(
+                    &Operation::new(OpKind::WallFinish),
+                    &geometry,
+                    &json!({}),
+                    [-20., 0.],
+                    cutting::DEFAULT_MATERIAL,
+                    &machine,
+                    CoolantMode::Flood,
+                    0.0,
+                    0.0,
+                )
+                .unwrap();
+            id(selected).to_string()
+        };
+        let island = |top: f64, floor: f64| {
+            json!({"top_z": top, "floor_z": floor, "max_tool_diameter": 1.44,
+                "pocket_tool_diameter": 4.94})
+        };
+        assert_eq!(tool(island(-12., -18.)), "em4");
+        assert_eq!(tool(island(0., -4.)), "em4");
+        assert_eq!(tool(json!({"top_z": -12., "floor_z": -18.})), "em12");
     }
 }
 
