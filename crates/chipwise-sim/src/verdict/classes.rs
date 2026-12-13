@@ -154,6 +154,7 @@ impl RunGrid {
         begin: [usize; 3],
         end: [usize; 3],
         canceled: &AtomicBool,
+        interior: bool,
         mut cell: impl FnMut([usize; 3]) -> Cell,
     ) -> Result<Self, String> {
         let mut runs = Vec::new();
@@ -168,6 +169,16 @@ impl RunGrid {
                     row,
                     x: begin[0] as u16,
                 };
+                if interior {
+                    writer.push(
+                        end[0] as u16,
+                        Cell {
+                            class: STOCK,
+                            distance: 0.0,
+                        },
+                    );
+                    continue;
+                }
                 for x in begin[0]..end[0] {
                     writer.push((x + 1) as u16, cell([x, y, z]));
                 }
@@ -720,7 +731,7 @@ fn joined_blocks_preserve_face_adjacency_and_bfs_ties() {
             for x in [0, REPLAY_TILE] {
                 let begin = [x, y, z];
                 let end = begin.map(|i| (i + REPLAY_TILE).min(n));
-                let runs = RunGrid::block(begin, end, &NEVER_CANCELED, classify).unwrap();
+                let runs = RunGrid::block(begin, end, &NEVER_CANCELED, false, classify).unwrap();
                 blocks.push((
                     Arc::new(VerdictBlock(Block::Cells {
                         runs,

@@ -1158,3 +1158,118 @@ fn classification_timing() {
         );
     });
 }
+
+#[test]
+fn interior_blocks_require_both_stock_votes_and_unbroken_target_columns() {
+    let settings = Settings {
+        spacing: Some(0.25),
+        ..Settings::default()
+    };
+    let blank = simulate_poses(&[], SHAPE, &tools(), None, settings).unwrap();
+    let grid = blank.grid();
+    let part = target_with_internal_cavity();
+    let mut columns = part_crossings(grid, &part, &NEVER_CANCELED).unwrap();
+    let begin = [1, 1, 1];
+    let end = [7, 15, 15];
+    assert!(blank.stock_interior(begin, end, &columns));
+    for z in begin[2]..end[2] {
+        for y in begin[1]..end[1] {
+            for x in begin[0]..end[0] {
+                let xyz = [x, y, z];
+                let column = &columns[x + y * grid.dims[0]];
+                let cell = blank.classify_cell(
+                    xyz,
+                    grid.point(xyz),
+                    Some((&part, column)),
+                    0.0,
+                    &mut Samples::default(),
+                );
+                assert_eq!((cell.class, cell.distance), (STOCK, 0.0));
+            }
+        }
+    }
+    // Both ends of this column lie inside the solid. The middle is void.
+    assert!(!blank.stock_interior([10, 6, 1], [12, 8, 15], &columns));
+    let i = 6 + 14 * grid.dims[0];
+    let lo = grid.coordinate(2, 1);
+    let hi = grid.coordinate(2, 14);
+    for (line, expected) in [
+        (vec![lo, hi.next_up()], true),
+        (vec![lo, hi], false),
+        (vec![lo.next_up(), hi.next_up()], false),
+        (vec![lo, hi.next_up(), 5.], false),
+        (vec![], false),
+    ] {
+        columns[i] = line;
+        assert_eq!(blank.stock_interior(begin, end, &columns), expected);
+    }
+
+    let tool = cut([0., 0., 1.], [1., 1., 1.], [1., 3., 1.], 0, 0.);
+    let cut = simulate_poses(&[tool], SHAPE, &tools(), None, settings).unwrap();
+    columns[i] = vec![0., 4.];
+    assert!(blank.stock_interior(begin, end, &columns));
+    assert!(!cut.stock_interior(begin, end, &columns));
+}
+
+#[test]
+fn interior_blocks_preserve_majority_at_split_and_partial_edge() {
+    let settings = Settings {
+        spacing: Some(0.25),
+        ..Settings::default()
+    };
+    let tool = cut(
+        [0., 0., 1.],
+        [1.125, 0.625, 1.125],
+        [2.125, 0.625, 1.125],
+        0,
+        0.,
+    );
+    let sim = simulate_poses(&[tool], SHAPE, &tools(), None, settings).unwrap();
+    let grid = sim.grid();
+    let part = target_with_internal_cavity();
+    let columns = part_crossings(grid, &part, &NEVER_CANCELED).unwrap();
+    // At the rightmost tangent only the X ray has a positive cut ending
+    // at the centre. The Y and Z rays still outvote it.
+    let xyz = [10, 2, 4];
+    let point = grid.point(xyz);
+    let removed = [0, 1, 2].map(|axis| {
+        let (u, v) = axes(axis);
+        sim.run_at(axis, xyz[u] + grid.dims[u] * xyz[v], point[axis])
+            .unwrap()
+            .source
+            != UNCUT
+    });
+    assert_eq!(
+        (point, removed),
+        ([2.625, 0.625, 1.125], [true, false, false])
+    );
+    // A span across the split must fall back even with two uncut endpoints.
+    assert!(!sim.stock_interior([2, 2, 4], [12, 3, 5], &columns));
+    for (begin, end, expected) in [
+        // The uncut interval owns the left seam.
+        ([0, 2, 4], [3, 3, 5], true),
+        (xyz, [11, 3, 5], false),
+        ([11, 2, 4], [24, 3, 5], true),
+        ([16, 0, 0], grid.dims, true),
+    ] {
+        let fast = sim.stock_interior(begin, end, &columns);
+        assert_eq!(fast, expected);
+        let build = |interior| {
+            classes::RunGrid::block(begin, end, &NEVER_CANCELED, interior, |p| {
+                let line = &columns[p[0] + grid.dims[0] * p[1]];
+                let cell = sim.classify_cell(
+                    p,
+                    grid.point(p),
+                    Some((&part, line)),
+                    0.,
+                    &mut Samples::default(),
+                );
+                assert_eq!((cell.class, cell.distance.to_bits()), (STOCK, 0));
+                cell
+            })
+            .unwrap()
+            .labels()
+        };
+        assert_eq!(build(fast), build(false));
+    }
+}
