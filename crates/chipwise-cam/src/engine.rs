@@ -1044,8 +1044,9 @@ impl ChainGeometry {
 pub(crate) fn stock_record(
     inputs: &JobInputs<'_>,
     stock: &JobStock,
+    cache: &mut operation_cache::CommitCache,
 ) -> Option<std::sync::Arc<dyn chipwise_stockview::StockSnapshot>> {
-    stock.record(|| {
+    stock.record(cache, || {
         let (env, _) = inputs
             .chain_geometry
             .environment(inputs.part, inputs.job, inputs.library)

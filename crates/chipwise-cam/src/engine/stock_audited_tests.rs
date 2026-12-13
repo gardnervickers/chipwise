@@ -136,7 +136,7 @@ fn a_job_commit_from_an_audited_stock_is_the_fresh_commit() {
         let mut cache = super::super::operation_cache::OperationCache::new(64 << 20);
         assert!(job.settle(&mut cache.commits).is_ok());
         let keys = (job.content_key(), job.cutting_key(), job.history_key());
-        let stock = job.finish().unwrap();
+        let stock = job.finish(&mut cache.commits).unwrap();
         let dexels = DexelStock::behind(stock.as_ref()).unwrap();
         let state = (
             keys,

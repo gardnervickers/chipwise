@@ -178,6 +178,9 @@ type CommitEntry = Trace<StockKey, (), Result<Committed, SweepFailure>>;
 
 pub(crate) struct CommitCache {
     verify: bool,
+    // Several plans may own the same cut. Dropping a newer plan must
+    // not hide a still-live owner of the same key under the entry cap.
+    live: TraceStore<StockKey, (), stock::LiveCommit>,
     entries: TraceStore<StockKey, (), Result<Committed, SweepFailure>>,
     /// What each commit did to each ray tile, so a commit on stock that
     /// differs elsewhere sweeps only the tiles that differ.
@@ -200,6 +203,7 @@ impl CommitCache {
         let entries = TraceStore::new(usize::MAX, usize::MAX);
         Self {
             verify: false,
+            live: TraceStore::new(MAX_COMMIT_ENTRIES, max_bytes as usize),
             tiles: (tile_bytes != 0 && entries.is_enabled())
                 // The rays it keeps are mostly those of the snapshots above.
                 .then(|| Arc::new(CutTiles::new(tile_bytes as usize))),
@@ -216,6 +220,48 @@ impl CommitCache {
 }
 
 impl CommitCache {
+    pub(crate) fn disable_live(&mut self) {
+        self.live = TraceStore::disabled();
+    }
+
+    pub(super) fn remember(&mut self, key: StockKey, entry: stock::LiveCommit) {
+        if !self.live.is_enabled() || !self.entries.is_enabled() {
+            return;
+        }
+        let bytes = size_of::<Trace<StockKey, (), stock::LiveCommit>>() + entry.allocation();
+        if bytes <= (self.max_bytes as usize).saturating_sub(self.bytes) {
+            // insert_variant enforces both limits before appending.
+            self.prune_expired();
+            self.live.insert_variant(key, (), entry, bytes);
+            self.trim_live();
+        }
+    }
+
+    fn prune_expired(&mut self) {
+        let live = &mut self.live;
+        live.entries.retain(|entry| {
+            if entry.value.live() {
+                true
+            } else {
+                live.bytes -= entry.bytes;
+                false
+            }
+        });
+    }
+
+    // Strong snapshots always have priority, even over a recently used
+    // weak entry. No second budget and no strong reference to the owner.
+    fn trim_live(&mut self) {
+        let spare = (self.max_bytes as usize).saturating_sub(self.bytes);
+        if self.live.bytes <= spare {
+            return;
+        }
+        self.prune_expired();
+        while self.live.bytes > spare {
+            self.live.pop_oldest().expect("charged live entry");
+        }
+    }
+
     pub(crate) fn set_verify(&mut self, enabled: bool) {
         self.verify = enabled;
         if let Some(tiles) = &self.tiles {
@@ -236,7 +282,12 @@ impl CommitCache {
         if self.max_bytes == 0 || !self.entries.is_enabled() {
             return commit();
         }
-        if let Some(result) = self.entries.get(&key, |_, _| true).cloned() {
+        if let Some(result) = self.entries.get(&key, |_, _| true).cloned().or_else(|| {
+            self.live
+                .matching(&key, stock::LiveCommit::live, |_, _| true)?
+                .restore(key)
+                .map(Ok)
+        }) {
             #[cfg(test)]
             {
                 self.hits += 1;
@@ -271,6 +322,7 @@ impl CommitCache {
             let oldest = self.entries.pop_oldest().expect("cache budget exceeded");
             self.release(&oldest);
         }
+        self.trim_live();
         if crate::timing::enabled() {
             let tiles = self
                 .tiles
@@ -410,6 +462,7 @@ impl OperationCache {
         self.paths = TraceStore::disabled();
         self.reads = TraceStore::disabled();
         self.commits.entries = TraceStore::disabled();
+        self.commits.disable_live();
     }
 
     pub(crate) fn set_path_store(&mut self, store: Arc<dyn OperationPathStore>) {
