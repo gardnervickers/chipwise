@@ -1,11 +1,10 @@
 # Chipwise
 
-Chipwise provides machine-aware feeds and speeds and a local STEP-to-CAM workbench. See the [calculator documentation](docs-feeds-and-speeds.md) for standalone commands and offline tool-library recipes.
+Chipwise is a Rust CAM kernel for three-, four- and five-axis machines. The local STEP workbench and embedded clients share planning, stock, verification and posting. See the [kernel map](docs/kernel.md), [public library](crates/chipwise/src/lib.rs) and [standalone calculator](docs-feeds-and-speeds.md).
 
 - `crates/chipwise-feeds/`: pure Rust calculations and the `chipwise-feeds-native` JSONL executable.
 - `mymill_feeds/`: profiles, catalog tools, calculator adapters and command-line interfaces.
 - `docs/feeds/` and `tests/`: calculation contracts and source/headless validation with frozen offline fixtures.
-
 - `cam/`: the native STEP-to-CAM app's web workbench, samples, tools and dependency pins.
 - `crates/chipwise-cam/`, `crates/chipwise-post/`, and `crates/chipwise-cam-server/`: STEP job authoring, canonical toolpaths and TCP posting, and the local server and CLI.
 
@@ -27,7 +26,7 @@ Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP to ins
 target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json
 ```
 
-The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. The legacy planning engine was removed on 2026-11-30. The strategy registry plans facing (WP-20); other operation kinds report that no strategy is available yet, pending 2D profiling (WP-21), 3D adaptive clearing (WP-25) and the rest of the plan. A job whose enabled operations have no strategy shows the empty program state, and Post refuses to write a file. The pinned legacy engine is port source only. Fetch it with `nix develop -c python cam/scripts/fetch_camlib.py --port-source` for strategy ports or the standalone S2 spike. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
+The default job uses 6061 aluminum and the generic LinuxCNC mill profile. Pass `--job FILE` to use a saved job JSON file. See the [API and job model](cam/API.md) and the [postprocessor extension guide](crates/chipwise-post/README.md).
 
 The pinned `specify-core` runs in process with its CLI disabled. Its upstream geometry kernel scales lengths to millimetres. The carried unit qualification patches require explicit supported, uniform STEP units before geometry import so omitted or conflicting units cannot silently be interpreted as millimetres.
 
@@ -37,7 +36,7 @@ Circle-segment finishing uses the native [cutter profiles](crates/chipwise-cutte
 
 The workbench records plan outcomes, polling stalls, playback seeks and export activity in versioned JSON Lines. With `--workspace ./jobs`, each job writes to `./jobs/<job-id>/events.jsonl`. Set `--event-log-dir DIR` or `CHIPWISE_CAM_EVENT_LOG_DIR` to choose another root. Use `off` to disable logging. [Event schema and limits](cam/API.md#diagnostic-event-log)
 
-## Development
+## Examples and local commands
 
 The [indexed slicer client](crates/chipwise/examples/slicer_client.rs) plans a pocket in two setups on two machine profiles. It changes the facing direction and the side index independently, then compares each revision with a fresh plan, verification and posted output.
 
@@ -54,7 +53,7 @@ nix develop -c python -m pytest -q
 nix run .#chipwise-agent -- list-profiles
 ```
 
-The full check command prepares the pinned CAM dependencies, builds the native calculator, runs Rust, Python and workbench tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs. The reviewer runs it once on a frozen candidate; workers use focused checks.
+The full check command prepares the pinned CAM dependencies, builds the native calculator, runs Rust, Python and workbench tests, checks the frozen feeds fixtures, and builds/verifies the Python distribution inputs.
 
 Source checks do not establish toolpath acceptance or physical machining validation.
 

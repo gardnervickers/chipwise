@@ -1,6 +1,6 @@
 # A new CAM library for 3, 4 and 5 axis toolpaths
 
-Plan and research, 2026-11-30. No code has been written. This document is the brief that later implementation threads work from.
+Historical design study, 2026-11-30. The waves, work packages and assignments below record the original proposal. See the [current kernel map](../../../docs/kernel.md) for implemented boundaries.
 
 Contents:
 

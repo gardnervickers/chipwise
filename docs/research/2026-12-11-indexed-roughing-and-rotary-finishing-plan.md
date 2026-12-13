@@ -1,6 +1,6 @@
 # 4th axis: one angle per toolpath, picked by the user, and tool-agnostic rotary finishing
 
-Dec 11, 2026. A plan for another agent to pick up; nothing here is built. Written against main `7750413a`; check file references before acting.
+Design study, Dec 11, 2026, based on `7750413a`.
 
 ## Direction (Gardner, Dec 10 and 11)
 
@@ -17,7 +17,7 @@ Revised the same day after Gardner read the first version (Dec 11, 03:40Z):
 - Rotary finish defaults to rows around the axis, with lines along it as the other choice.
 - On rotary finishing for any tool: good, but "think through if it'll cause a lot of frustration if users pick the wrong tool".
 
-Three workstreams follow. They are independent enough to hand to three agents. A is the rotary thread's, B is the "Indexed any toolpath" thread's (branch `claude/project-thread-mm1gge`, on hold) with the workbench owner, C is the adaptive owner's.
+The three sections cover rotary motion, indexed operation authoring and adaptive roughing.
 
 ## Baselines to beat (main 7750413a, PM728 profile, aluminium)
 
@@ -191,8 +191,6 @@ Keep `index_move` and the heights between orientations: they are how any two too
 | B4 ([#308](https://github.com/gardnervickers/chipwise/issues/308)) | Fix the kinds B0 found broken at an angle | Every kind in the picker plans at A90 on a coupon, or refuses with a stated reason |
 | last | Any helper that proposes angles | Only when Gardner asks |
 
-Owner: the "Indexed any toolpath" thread. The dial is workbench work and needs the workbench owner.
-
 ## C. An indexed Adaptive that is better than Fusion's
 
 ### Where Fusion is weak, and where Chipwise already leads
@@ -217,7 +215,7 @@ Fusion users rough a 4th-axis part with one 3D Adaptive per side and report the 
 
 Compare against what Fusion users actually do: one 3D Adaptive per side at 0, 90, 180 and 270, each set to rest-machine from the previous one. Gardner's Fusion has no continuous 4th-axis finishing, which does not matter here: indexed Adaptive is in the base product.
 
-Recipe, for an agent that can drive Fusion on Gardner's Mac (the planning thread ran on the NixOS box, which has no Fusion):
+Fusion comparison on macOS
 
 1. Import `cam/samples/lobe.step`, `shaft.step` and `bearing-block.step`. Stock: round bar Ø26, Ø28 and Ø46 along X, the same as the baselines above.
 2. Four 3D Adaptive operations per part with Tool Orientation at A0, A90, A180 and A270, the same tool (6 mm flat; 8 mm on the block), aluminium, Fusion's own feeds for that tool, 0.3 mm stock to leave, rest machining from the previous operation.
@@ -229,8 +227,6 @@ Results are in "Fusion, four 3D Adaptive sides" under the baselines. The interna
 ### Pieces, in order
 
 C1 first (it unblocks round bar). Then C2 and C3 together, measured on the lobe and the bearing block. Then C4, C5. C6 to C9 as small follow-ups. Each piece lands with a coupon that takes seconds.
-
-Owner: the adaptive thread (owns `chipwise-adaptive` and camcore `link/*`). The indexing thread found C1's cause and owns the issue draft.
 
 ### Results so far (Dec 11)
 
@@ -251,18 +247,12 @@ Four separate roughing toolpaths at A0, A90, A180 and A270 on round bar, PM728, 
 
 Where the time goes now. Lobe: 4.5 min cutting, 1.7 min stay-down links (6.1 m of links against 5.0 m of cut, mostly one-way returns between passes over the cam lobe). Bearing block: 4.2 min cutting, 2.8 min helix ramps into the cross bore (ramp feed 340 mm/min against 1497 mm/min cutting; the ramp feed is a user setting, left alone), 1.1 min links. Raising the engagement default from 15 % to 25 % gains about 10 % on the shaft and block but runs the block at 85 % of spindle power and gives the lobe a collision, so it stays at 15 %. The PM728's 4000 rpm and spindle power are now the limits more than the path.
 
-## Rules for whoever picks this up
+## Machining preferences at the time of the study
 
-- Build and test only through `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build` with focused nextest filters; run `scripts/ratchets.sh` before every handoff; hand off branch, SHA and the exact command.
-- Every test is a small coupon with a known answer that runs in seconds. Whole-sample timing runs belong to the slow tier.
-- A toolpath that is broken or takes minutes to plan stays out of the picker.
-- Climb preferred, no thin fins, a little air rather than retract-and-reverse.
-- Do not edit camcore `link/*` or `chipwise-adaptive` unless you are their owner.
-- No angle, tool or toolpath is chosen or suggested automatically. Helpers of that kind come last, and only when Gardner asks.
-- Deferred items become GitHub issues. Filing needs Gardner's own go-ahead in the thread.
+- Prefer climb milling, avoid thin fins and favor a little air travel over retracting and reversing.
+- The user selects the angle, tool and toolpath.
 
 ## Still open
 
 - The Fusion comparison is run (above). Still missing: a matched em8 run on the bearing block, and a direct measure of air cutting, which Fusion does not report.
-- The removal in B1 takes away the automatic indexed flats and holes that a rotary bar opens with today. That follows from "no suggested angles", but it changes what the bearing block sample shows on opening; confirm before it lands.
-- Filing an issue for C1 (links with a real margin) still needs Gardner's go-ahead. Draft: `chipwise-wt/rotaround/issue-3plus2-round-bar-links.md`.
+- The removal in B1 takes away the automatic indexed flats and holes that a rotary bar opens with today. That follows from "no suggested angles", but it changes what the bearing block sample shows on opening.

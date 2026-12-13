@@ -1,149 +1,16 @@
-# Integration lane
+# Validation reference
 
-Implementation work lands on `main` in batches through one integrator, so the
-full suite runs once per batch instead of once per branch.
+A passing check describes a particular input and build. It cannot establish physical machining acceptance, controller blending or machine calibration.
 
-This is the only way onto `main`. Three rules keep it fast (AGENTS.md
-"Tests"):
+| Evidence | Coverage |
+| --- | --- |
+| [Layer checker](../scripts/check_crate_layers.py) | Compares Cargo dependencies with [declared layers](../crates/layers.toml). |
+| [Ratchets](../scripts/ratchets.py) | Detects changes in counts of restricted patterns, including concrete stock types and settings literals. |
+| [Preflight](../scripts/preflight.py) | Selects checks by changed paths. A scoped pass covers only the checks selected for that change. |
+| [Rust tests](../scripts/rust_tests.py) | The gate excludes the [slow list](../scripts/slow-tests.txt). Slow and all tiers also cover [release oracles](../scripts/release-oracles.txt). |
+| [Suite rules](../scripts/suite_rules.py) | Defines timing budgets, enforcement flags and slow-list limits. A reported duration can exceed a budget while enforcement is disabled. |
+| [CAM metrics](../cam/acceptance/metrics/README.md) | Measures geometric and motion properties against defined cases. Results depend on resolution and tolerances. |
 
-- one shared build tree: every build and test on the NixOS box goes through
-  `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build`, workers
-  with the incremental `quick` profile and the lane with `ci`, so there is one
-  warm cache per profile instead of one per worktree;
-- a handoff names its tests: the exact `cargo nextest run` command that covers
-  the change, matching no test on the slow list;
-- batches: the integrator gates every branch that is ready together and
-  reports the suite's time against the 5 minute cap for each batch.
+The project flake supplies the development environment. On NixOS, `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build` provides isolated, cached build slots. `chipwise-status` in the same directory reports occupancy. Cargo's `quick` and `ci` profiles have separate build products.
 
-The test rules further down are checked by scripts on every landing, not left
-to memory.
-
-## Workers
-
-1. Review your own change and run focused tests for what you changed, through
-   `chipwise-build`, with `--cargo-profile quick` (incremental; seconds per
-   rebuild where `ci` takes minutes). Do not run preflight or the full suite: the lane runs
-   preflight with your targeted tests when it lands the branch. If a golden
-   moves on purpose, re-bless it in your branch (`UPDATE_GOLDEN=1` on that
-   golden's focused test) in a commit of its own whose message says in one
-   line why it moved. The lane never blesses goldens or edits allowances: a
-   golden that moves only at land time, or an allowance asking to shrink,
-   comes back to you red.
-2. Run `scripts/ratchets.sh` through `chipwise-build` (it builds with `quick`;
-   the lane sets `CHIPWISE_CARGO_PROFILE=ci`). It builds only the
-   allowance ratchets (kind and setting literals, trig calls, stock names,
-   private stock types) and the Node ones, and takes seconds once your
-   focused tests have built the crates. Most red landings were these.
-3. Push to a side branch: `robo-git push origin HEAD:<branch>`. Never push `main`.
-4. Queue it with the exact focused command that covers the change, for
-   example `cargo nextest run --cargo-profile ci -p <crate> -E
-   'test(<name>) | test(<name>)'`. On the lane host run
-   `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-enqueue <branch> <sha>
-   "<command>"`; from anywhere else comment `lane-handoff: <branch> <sha> --
-   <command>` on the issue and add the label `lane:ready`
-   (`bin/lane-github` polls every two minutes and answers on the issue).
-   Both check that the SHA is the branch head and that the command is one of
-   the allowed focused forms (ci nextest with `-p`, `cargo test --no-run`,
-   `node --test`, `tsc -p`, `python -m pytest -q`, `scripts/ratchets.sh`), and
-   the lane subtracts the slow list from every nextest filter.
-   Keep the branch mergeable onto current `main`; a branch that conflicts is
-   returned.
-5. The lane lands the branch as one squashed commit. Its message is your
-   newest non-merge commit's message plus a `Landed-from: <name> (<sha>)`
-   trailer, and its author is kept. Write that newest message as the description of the whole change.
-   After it lands, start further work from the new `main`.
-
-## Integrator
-
-The integrator owns a dedicated worktree on the NixOS box,
-`~/src/github.com/gardnervickers/chipwise-wt/integration`, with `cam/vendor`
-copied in from the main checkout. Its own `ci` target stays warm between
-landings, so landings do not wait for a shared `chipwise-build` slot.
-
-Since 7 December 2026 the full gate is on hold (Gardner: land on targeted
-tests). Branches land through `integration-logs/land-batch.sh`, run as the
-`chipwise-land` systemd user unit:
-
-- the queue is `integration-logs/land-queue.txt`, one branch per line:
-  `name|sha|targeted command`. Every edit holds `land-queue.lock`; entries
-  arrive through `bin/lane-enqueue`, which pins each as `lane/<name>` on
-  origin and records any issue in `lane-issues.tsv` so `bin/lane-github` can
-  report the result there. Test-speed branches go at the top;
-- each round takes the queued branches in order, skipping any that shares a
-  file with one already picked, and squashes each onto the latest `main` as
-  one commit (Gardner, 2026-12-12: main reads as one commit per change, with
-  no lane merge or plumbing commits). A branch that does not merge cleanly
-  moves to `land-conflict.txt` and goes back to its owner;
-- it runs one scoped `scripts/preflight.sh` (measured against the
-  pre-merge `origin/main`) and then every picked branch's command, and pushes
-  `main` if all pass. The push is not forced;
-- on red with several branches, they go back to the front of the queue and
-  the next round takes half as many (`land-max`), until the failing branch is
-  alone; a branch that fails alone moves to `land-red.txt` and its log goes to
-  its owner. The lane never re-blesses goldens or shrinks allowances on a
-  red round. Results are in `integration-logs/land.log`, one log per round.
-
-After a branch lands, the slow tier runs on the newest `main`: the Rust slow
-tier on the shop Mac and the plan budgets on this box (`slow-runner6.sh`,
-results in `integration-logs/slow.log`).
-
-`scripts/integrate.sh --push <branch>...` is the full gate (preflight, the
-full `scripts/check.sh` and `scripts/timing.sh`, bisecting on red). It is not
-used while the gate is on hold.
-
-## Test rules the lane enforces
-
-The numbers and checks are in `scripts/suite_rules.py`.
-
-- **The slow list only shrinks.** `scripts/preflight.sh` fails a branch that
-  adds a line to `scripts/slow-tests.txt`. The one way past it is an entry in
-  `scripts/slow-tests.allow.json` with the reason and who approved it, and
-  that approval is Gardner's.
-- **Slow gate tests are named and capped.** After each gate,
-  `scripts/rust_tests.py` names the gate tests over 5 s
-  (`CHIPWISE_TEST_BUDGET`) and those over 60 s (`CHIPWISE_GATE_TEST_LIMIT`).
-  A test over the limit goes back to its owner; it cannot be moved to the
-  slow list. The gate fails on one once `TEST_LIMIT_ENFORCED` is set in
-  `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_TEST_LIMIT=1`).
-- **The suite has a cap.** Each full `scripts/check.sh` builds the Rust test
-  binaries first and ends with a line that starts `SUITE TIME`: its wall
-  time less that build against the 300 s cap, the build's own time, and the
-  number of tests still on the slow list. The cap counts running the tests
-  only; compilation can be cached (Gardner, 2026-12-10). Report that line
-  with every batch. Over the cap the check fails once `SUITE_CAP_ENFORCED`
-  is set in `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_SUITE_CAP=1`).
-
-The two timed checks start as reports, because a check the suite does not yet
-meet would stop every landing. Set each switch in the change that first shows
-a quiet-host run meeting it, and do not unset it. Wall time rises with load on
-a shared host, so even when on they are reported but not enforced while the
-one-minute load is above the CPU count (`CHIPWISE_TIME_MAX_LOAD`). Rerun on
-a quieter host before reading anything into a time taken under load.
-
-## Check tiers
-
-`scripts/check.sh` is the gate. It runs its steps in lanes side by side (Rust
-tests, Python, Node, CAM acceptance) and runs Rust tests through
-`scripts/rust_tests.py`, which uses cargo-nextest from the dev shell: every
-test is its own process and tests from all binaries share one pool of
-`CHIPWISE_TEST_JOBS` slots (default `RUST_TEST_THREADS`, 8), each with
-`RAYON_NUM_THREADS=2` unless set. Doctests follow with `cargo test --doc`.
-
-The end-to-end sample tests listed in `scripts/slow-tests.txt` form the slow
-tier. The gate skips them; `scripts/check.sh --slow` runs only them (4 at a
-time, 4 rayon threads each). Run the slow tier on `main` after each batch
-lands and report a red result to the owners of that batch, the same way as a
-red gate. To shorten the slow tier, split it across hosts with nextest partitions:
-`CHIPWISE_TEST_PARTITION=count:1/2 scripts/check.sh --slow` here and
-`CHIPWISE_TEST_PARTITION=count:2/2 scripts/rust_tests.py --tier slow --workspace`
-on the other host (the plan budgets stay on this host). The slow tier is
-being emptied ([#140](https://github.com/gardnervickers/chipwise/issues/140)):
-a test leaves the list, by deleting its line, when its checks have moved to
-coupons or into its sample's integration test, and no test is added to it.
-
-After the slow list, the slow tier runs the release oracles in
-`scripts/release-oracles.txt`: the full-count versions of seeded tests whose
-spread runs in the gate, marked `#[ignore = "release oracle: ..."]` in their
-crates. `scripts/rust_tests.py --tier slow` runs them with
-`--run-ignored ignored-only`, so a host that already runs the slow tier needs
-no change.
+[Integration tooling](../scripts/integrate.sh) operates on commits. A result for a branch alone says nothing about concurrent changes to its dependencies. The relevant evidence for combined changes is the result on the combined tree.
