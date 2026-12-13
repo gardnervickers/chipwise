@@ -133,6 +133,10 @@ impl PlannerSlot {
                     planner: idle.take(),
                 });
             }
+            #[cfg(test)]
+            if let Some(signal) = tests::ON_WAIT.take() {
+                signal.send(()).unwrap();
+            }
             // The cancellation flag does not notify. A normal release
             // wakes waiters immediately, without waiting for this timeout.
             (idle, _) = self
@@ -399,6 +403,87 @@ fn shared_defaults() -> &'static Arc<Registry> {
 mod tests {
     use super::*;
     use std::{sync::mpsc, thread};
+
+    // Only the first occupied observation from each participating thread
+    // counts. A timeout or spurious wake cannot stand in for a second caller.
+    thread_local! {
+        pub(super) static ON_WAIT: std::cell::Cell<Option<mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn queued_cancel_then_owner_unwind_releases_only_the_surviving_plan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // A watchdog for broken synchronization, never a latency assertion.
+        let watchdog = Duration::from_secs(30);
+        let doc = Document::new(
+            crate::Part::from_step(include_bytes!(
+                "../../../cam/fixtures/step-units/cube-mm.step"
+            ))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "machine":"pm728vt","material":"aluminum","workholding":"none",
+                "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+                    "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
+                    "origin":{"custom":[0.,0.,0.]}}],
+                "operations":[{"id":"40000000-0000-4000-8000-000000000001","setup":"top",
+                    "kind":"facing","enabled":true,"targets":{},"overrides":{"tool":"em4"}}]
+            }))
+            .unwrap(),
+        );
+        let engine = Engine::new(EngineOptions::default());
+        let (entered, active) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let proceed = Mutex::new(proceed);
+        let mut owner = PlanControl::default();
+        owner.progress = Some(Arc::new(move |_| {
+            entered.send(()).unwrap();
+            proceed.lock().unwrap().recv_timeout(watchdog).unwrap();
+            panic!("owner stopped");
+        }));
+        let callback = Arc::downgrade(owner.progress.as_ref().unwrap());
+        let mut obsolete = PlanControl::default();
+        obsolete.progress = Some(Arc::new(|_| panic!("canceled caller started")));
+        let cancel = obsolete.cancel.clone();
+        let mut survivor = PlanControl::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let progress = calls.clone();
+        survivor.progress = Some(Arc::new(move |_| {
+            progress.fetch_add(1, Ordering::Relaxed);
+        }));
+        let (signal, queued) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        let plan = thread::scope(|scope| {
+            let (shared, input) = (&engine, &doc);
+            let running = scope.spawn(move || shared.plan(input, &owner));
+            active.recv_timeout(watchdog).unwrap();
+            let wait = |control: &PlanControl| {
+                ON_WAIT.set(Some(signal.clone()));
+                shared.plan(input, control)
+            };
+            let stale = scope.spawn(move || {
+                sent.send(matches!(wait(&obsolete), Err(Error::Canceled)))
+                    .unwrap()
+            });
+            let live = scope.spawn(move || wait(&survivor));
+            queued.recv_timeout(watchdog).unwrap();
+            queued.recv_timeout(watchdog).unwrap();
+            cancel.cancel();
+            let stopped = received.recv_timeout(watchdog);
+            release.send(()).unwrap();
+            assert!(stopped.expect("canceled caller needed owner to release"));
+            stale.join().unwrap();
+            let panic = running.join().err().expect("owner callback did not unwind");
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"owner stopped"));
+            live.join().unwrap().unwrap()
+        });
+        assert!(callback.upgrade().is_none());
+        assert!(calls.load(Ordering::Relaxed) > 0);
+        let fresh = Engine::new(EngineOptions::default())
+            .plan(&doc, &PlanControl::default())
+            .unwrap();
+        assert!(!plan.toolpaths("top").is_empty());
+        assert_eq!(plan.toolpaths("top"), fresh.toolpaths("top"));
+    }
 
     #[test]
     fn queued_cancel_returns_while_owner_and_next_request_are_live() {
