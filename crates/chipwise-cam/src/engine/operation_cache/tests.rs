@@ -562,6 +562,174 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
     }
 }
 
+/// Cuts the coupon line and two short lines beyond it, a gap of
+/// [Linked::GAPS] before each, and crosses each gap the quicker way, as a
+/// linker chooses with the rates: along the floor at the cutting feed, or
+/// up [Linked::LIFT] at that feed, across at [Linked::RAPID] and down at
+/// [Linked::PLUNGE]. A tie stays on the floor. The feeds are stamped and
+/// each choice is a question.
+struct Linked;
+
+impl Linked {
+    const LIFT: f64 = 1.0;
+    const RAPID: f64 = 1280.0;
+    const PLUNGE: f64 = 256.0;
+    /// The floor takes `gap / feed` minutes and the lift
+    /// `LIFT / feed + gap / RAPID + LIFT / PLUNGE`, so the floor is no
+    /// slower from `(gap - LIFT) / (gap / RAPID + LIFT / PLUNGE)` up: from
+    /// 4 / (1/256 + 1/256) = 512 mm/min across the first gap and from
+    /// 9 / (1/128 + 1/256) = 768 mm/min across the second. Every term of
+    /// the first is a power of two at 512 mm/min, so that tie is exact.
+    const GAPS: [f64; 2] = [5.0, 10.0];
+
+    fn stays_down(gap: f64, feed: f64) -> bool {
+        gap / feed <= Self::LIFT / feed + gap / Self::RAPID + Self::LIFT / Self::PLUNGE
+    }
+}
+
+impl NextPlanner for Linked {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        use MoveKind::{Cut, Link, Plunge, Rapid, Retract};
+        let op = input.operation;
+        let feed = op
+            .stamp(&[Cut, Link, Retract], Arc::new(test_feed))
+            .unwrap();
+        let plunge = op
+            .stamp(&[Plunge], Arc::new(|_| Some(Linked::PLUNGE)))
+            .unwrap();
+        let tool = input.tool.unwrap();
+        let bounds = input.stock_bounds;
+        let y = bounds.min[1].midpoint(bounds.max[1]);
+        let z = input.part.bbox.max[2];
+        let at = |x: f64, lift: f64| Point3::new(x, y, z + lift);
+        let mut moves = Vec::new();
+        let mut line = |from, to, kind, feed| {
+            moves.push(Move {
+                curve: Curve3::line(from, to).unwrap(),
+                kind,
+                feed,
+                tag: Default::default(),
+            })
+        };
+        let fed = Feed::PerMinute(feed);
+        // The gaps lie in air, a cutter's width clear of the stock.
+        let mut x = bounds.max[0] + 20.0 + tool["diameter"].as_f64().unwrap();
+        line(at(bounds.min[0] - 20.0, 0.0), at(x, 0.0), Cut, fed);
+        for gap in Self::GAPS {
+            let stays = op.ask(Arc::new(move |op| {
+                Self::stays_down(gap, test_feed(op).unwrap())
+            }));
+            if stays {
+                line(at(x, 0.0), at(x + gap, 0.0), Link, fed);
+            } else {
+                let lift = Self::LIFT;
+                line(at(x, 0.0), at(x, lift), Retract, fed);
+                line(at(x, lift), at(x + gap, lift), Rapid, Feed::Rapid);
+                line(
+                    at(x + gap, lift),
+                    at(x + gap, 0.0),
+                    Plunge,
+                    Feed::PerMinute(plunge),
+                );
+            }
+            x += gap;
+            line(at(x, 0.0), at(x + 1.0, 0.0), Cut, fed);
+            x += 1.0;
+        }
+        Ok(PlannedOperation::with_path(
+            Toolpath {
+                op: OpId(op.id().to_owned()),
+                tool: ToolId(tool["id"].as_str().unwrap().into()),
+                spans: vec![Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves,
+                }],
+                tolerance: Default::default(),
+            },
+            0.0,
+        )
+        .with_spindle_rpm(10_000.0))
+    }
+}
+
+/// A plan whose links were chosen with the feed stands until a choice comes
+/// out differently (#575). [Linked] crosses over at 768 and at 512 mm/min,
+/// so a feed edit plans again only when it crosses one of them, from either
+/// side, and the tie at 512 mm/min is on the side that stays down.
+/// Returning to the feed of an earlier plan plans nothing, the one two
+/// plans back included. A feed equal to the plunge rate joins two rates
+/// the plans kept apart, so it is planned on its own. The lifts in each
+/// published path are those the closed form gives, every reuse is checked
+/// against a fresh plan, and every result against a plan made with every
+/// store off.
+#[test]
+fn a_link_chosen_with_the_feed_is_planned_again_only_across_its_crossover() {
+    let test = Coupon::recorded(Linked);
+    let first = test.ids[0].as_str();
+    let mut job = test.job.clone();
+    let set = |job: &mut Job, feed: f64| {
+        operation(job, first)
+            .overrides
+            .insert("test_feed".into(), json!(feed));
+    };
+    set(&mut job, 800.0);
+    let mut cache = Planner::default();
+    let cold = test.plan_final(&mut cache, &job);
+    let mut job = cold.job.clone();
+    let lifts = |plan: &Planned| {
+        plan.programs
+            .iter()
+            .flat_map(|setup| setup.toolpaths.iter())
+            .filter(|path| path.op.0 == first)
+            .flat_map(|path| &path.spans)
+            .map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves
+                    .iter()
+                    .filter(|step| step.kind == MoveKind::Plunge)
+                    .count(),
+                _ => 0,
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(lifts(&cold), 0);
+    for (feed, lifted, replans) in [
+        (900.0, 0, false),
+        (769.0, 0, false),
+        // Below 768 mm/min the lift across the second gap is quicker.
+        (767.0, 1, true),
+        (513.0, 1, false),
+        (512.0, 1, false),
+        // Below 512 mm/min the lift across the first gap is quicker too.
+        (511.0, 2, true),
+        (400.0, 2, false),
+        // Two plans back, then each of the others again.
+        (800.0, 0, false),
+        (767.0, 1, false),
+        (511.0, 2, false),
+        // The cutting feed meets the plunge rate.
+        (Linked::PLUNGE, 2, true),
+        (400.0, 2, false),
+        (800.0, 0, false),
+    ] {
+        set(&mut job, feed);
+        crate::engine::verify_read_reuse_for_test(true);
+        let warm = test.plan_final(&mut cache, &job);
+        crate::engine::verify_read_reuse_for_test(false);
+        let expected: &[&str] = if replans { &[first] } else { &[] };
+        assert_eq!(replanned(&warm), expected, "{feed}");
+        assert_eq!(lifts(&warm), lifted, "{feed}");
+        let fresh = test.plan_final(&mut uncached(), &job);
+        assert!(
+            bytes(&warm) == bytes(&fresh),
+            "{feed}: differs from a fresh plan"
+        );
+    }
+}
+
 /// A planner that uses a stamped feed beyond its declared output is
 /// planned again with the value, and keyed by it.
 #[test]

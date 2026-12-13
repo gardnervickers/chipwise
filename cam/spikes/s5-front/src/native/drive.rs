@@ -1212,6 +1212,86 @@ mod tests {
         );
     }
 
+    /// #575: an arrival stands through a feed edit until the way that won
+    /// it changes. A pass ends at the origin, 5 mm deep, and the next
+    /// starts 77.5 mm along X. At 1000 mm/s² the floor route takes
+    /// 77.5/50 + 50/1000 = 1.6 s at 3000 mm/min. The quickest retract
+    /// lifts 8 mm at the cut feed, v mm/s, crosses at 6000 mm/min, drops
+    /// 7.5 mm at the travel feed and lands 0.5 mm at 300 mm/min:
+    /// 8/v + v/1000 + 0.875 + 0.2 + 0.105 s. The two meet at v = 20, a cut
+    /// feed of 1200 mm/min, below which the floor route goes first. The hop
+    /// lifts 5.5 mm, crosses at the travel feed and drops 5 mm:
+    /// 5.5/v + v/1000 + 1.6 + 0.15 + 0.105 s, quicker than the retract
+    /// below 2.5/v = 0.675, a cut feed of 222.2 mm/min.
+    #[test]
+    fn a_feed_edit_keeps_an_arrival_until_its_winning_way_changes() {
+        let rates = |cut: f64| Rates {
+            rapid: 6000.0,
+            travel: 3000.0,
+            cut,
+            entry: 300.0,
+            ramp: 500.0,
+        };
+        let start = [77.5, 0.0];
+        // The arrival at the second pass as the judge decided it, and
+        // whether each way it was offered ran along the floor.
+        let arrive = |cut: f64, refuse_floor: bool| {
+            let choices = std::sync::Mutex::new(Vec::new());
+            let heights = Heights {
+                rates: rates(cut),
+                choices: Some(&choices),
+                ..heights()
+            };
+            let mut offered = Vec::new();
+            let driven = super::level(
+                &level(),
+                &mut (),
+                |_, _| None,
+                |_, _, _, [_, top]| top,
+                vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
+                vec![],
+                vec![None, Some(vec![start])],
+                &mut None,
+                heights,
+                0,
+                &mut |_, _, path, pass| {
+                    if pass == 1 {
+                        let floor = path.iter().all(|point| point.z_chart_depth == -5.0);
+                        offered.push(floor);
+                        if floor && refuse_floor {
+                            return Err(0);
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(driven.passes, 2);
+            (choices.into_inner().unwrap().pop().unwrap(), offered)
+        };
+        // Either side of 1200 mm/min a fresh arrival tries the other way
+        // first, and the one made on each side stands up to the crossover.
+        let (floor, offered) = arrive(1199.0, false);
+        assert_eq!(offered, [true]);
+        assert!(floor.holds(rates(1199.0)) && floor.holds(rates(600.0)));
+        assert!(!floor.holds(rates(1201.0)));
+        let (lifted, offered) = arrive(1201.0, false);
+        assert_eq!(offered, [false]);
+        assert!(lifted.holds(rates(1201.0)) && lifted.holds(rates(4000.0)));
+        assert!(!lifted.holds(rates(1199.0)));
+        // A floor route the judge refused loses wherever it is tried, so
+        // the retract that won still wins across 1200 mm/min. It stands
+        // until the hop, which was not tried, would go before it.
+        let (refused, offered) = arrive(1199.0, true);
+        assert_eq!(offered, [true, false]);
+        assert_ne!(refused.order(rates(1199.0)), refused.order(rates(1201.0)));
+        assert!(refused.holds(rates(1201.0)) && refused.holds(rates(4000.0)));
+        assert!(refused.holds(rates(223.0)));
+        assert!(!refused.holds(rates(222.0)));
+        // Undoing each edit finds the arrival as it was made.
+        assert!(refused.holds(rates(1199.0)));
+    }
+
     /// #531: a helix entry starts just above its level where the levels
     /// above opened the pocket. When the judge refuses every way down to
     /// that start, as stock those levels left too thin to see blocks it,
