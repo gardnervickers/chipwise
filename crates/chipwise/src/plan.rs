@@ -1,6 +1,9 @@
 //! Layer 3: toolpath generation.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    time::Duration,
+};
 
 use chipwise_cam::{Planned, Planner};
 use chipwise_stockview::{StockBuilder, StockView};
@@ -39,7 +42,7 @@ pub struct EngineOptions {
 pub struct Engine {
     // The planner's caches are warm across edits of one document. Plans
     // through one engine run one at a time.
-    planner: Mutex<Planner>,
+    planner: PlannerSlot,
     sections: Option<Arc<chipwise_stockview::SectionStore>>,
     machines: crate::machines::Catalog,
     strategies: Arc<Registry>,
@@ -62,13 +65,15 @@ pub struct Progress<'a> {
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct PlanControl {
-    /// Cancel this to stop the plan. It returns [Error::Canceled].
+    /// Cancel this to stop the plan. A waiting call checks its own token
+    /// while another call owns the planner and can return [Error::Canceled]
+    /// before that call finishes. Cancellation does not preempt the owner.
     pub cancel: CancellationToken,
-    /// Called synchronously before each operation while the planner is locked.
+    /// Called synchronously before each operation with exclusive planner access.
     /// Do not call [Engine::plan] on this engine from the callback.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
     /// Optional display of [DraftGeometry] before linking. Runs synchronously
-    /// under the planning lock. Borrow only during the callback. Do not call
+    /// with exclusive planner access. Borrow only during the callback. Do not call
     /// or wait for another plan on this engine from the callback.
     ///
     /// Scope drafts to this request. A later attempt, linked preview or
@@ -79,8 +84,8 @@ pub struct PlanControl {
     /// standard submissions report. A held setup may still have geometry.
     /// Drafts carry no verification or release authority.
     pub draft_geometry: Option<Arc<dyn Fn(DraftGeometry<'_>) + Send + Sync>>,
-    /// Called synchronously under the planning lock with provisional paths
-    /// and refusals. Each event borrows data only for the duration of the
+    /// Called synchronously with exclusive planner access, reporting paths
+    /// and refusals provisionally. Each event borrows data for the duration of the
     /// callback. Do not call or wait for another plan on this engine from
     /// the callback. A later pass can replace a preview, and the call can
     /// still fail or be canceled. Scope previews to this request (revision
@@ -103,8 +108,58 @@ pub struct PlanControl {
     pub record_stock: bool,
 }
 
-// The engine recovers poisoned planner locks. Even when a host callback
-// unwinds, release all callbacks before another request takes the lock.
+// One owner runs the planner. Keep the mutex only while exchanging
+// ownership so a queued caller can check its own token during a long plan.
+struct PlannerSlot {
+    idle: Mutex<Option<Box<Planner>>>,
+    available: Condvar,
+}
+
+struct Lease<'a> {
+    slot: &'a PlannerSlot,
+    planner: Option<Box<Planner>>,
+}
+
+impl PlannerSlot {
+    fn acquire(&self, canceled: impl Fn() -> bool) -> Result<Lease<'_>, Error> {
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if canceled() {
+                return Err(Error::Canceled);
+            }
+            if idle.is_some() {
+                return Ok(Lease {
+                    slot: self,
+                    planner: idle.take(),
+                });
+            }
+            #[cfg(test)]
+            if let Some(signal) = tests::ON_WAIT.take() {
+                signal.send(()).unwrap();
+            }
+            // The cancellation flag does not notify. A normal release
+            // wakes waiters immediately, without waiting for this timeout.
+            (idle, _) = self
+                .available
+                .wait_timeout(idle, Duration::from_millis(4))
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        *self
+            .slot
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = self.planner.take();
+        // A single notified caller could itself be canceled.
+        self.slot.available.notify_all();
+    }
+}
+
+// Even on unwind the request releases callbacks before returning the lease.
 struct Request<'a>(&'a mut Planner);
 
 impl Drop for Request<'_> {
@@ -129,7 +184,10 @@ impl Engine {
         };
         Self {
             sections,
-            planner: Mutex::new(planner),
+            planner: PlannerSlot {
+                idle: Mutex::new(Some(Box::new(planner))),
+                available: Condvar::new(),
+            },
             machines: options.machines,
             strategies: options
                 .strategies
@@ -149,11 +207,8 @@ impl Engine {
         if control.cancel.is_cancelled() {
             return Err(Error::Canceled);
         }
-        let mut planner = self.planner.lock().unwrap_or_else(PoisonError::into_inner);
-        if control.cancel.is_cancelled() {
-            return Err(Error::Canceled);
-        }
-        let request = Request(&mut planner);
+        let mut lease = self.planner.acquire(|| control.cancel.is_cancelled())?;
+        let request = Request(lease.planner.as_deref_mut().expect("acquired planner"));
         let planner = &mut *request.0;
         planner.set_cancellation(control.cancel.clone());
         planner.set_progress(control.progress.clone().map(|report| {
@@ -342,4 +397,136 @@ pub fn registry() -> &'static Registry {
 fn shared_defaults() -> &'static Arc<Registry> {
     static REGISTRY: std::sync::OnceLock<Arc<Registry>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| Arc::new(crate::strategy::defaults()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, thread};
+
+    // Only the first occupied observation from each participating thread
+    // counts. A timeout or spurious wake cannot stand in for a second caller.
+    thread_local! {
+        pub(super) static ON_WAIT: std::cell::Cell<Option<mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn queued_cancel_then_owner_unwind_releases_only_the_surviving_plan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // A watchdog for broken synchronization, never a latency assertion.
+        let watchdog = Duration::from_secs(30);
+        let doc = Document::new(
+            crate::Part::from_step(include_bytes!(
+                "../../../cam/fixtures/step-units/cube-mm.step"
+            ))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "machine":"pm728vt","material":"aluminum","workholding":"none",
+                "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+                    "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
+                    "origin":{"custom":[0.,0.,0.]}}],
+                "operations":[{"id":"40000000-0000-4000-8000-000000000001","setup":"top",
+                    "kind":"facing","enabled":true,"targets":{},"overrides":{"tool":"em4"}}]
+            }))
+            .unwrap(),
+        );
+        let engine = Engine::new(EngineOptions::default());
+        let (entered, active) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let proceed = Mutex::new(proceed);
+        let mut owner = PlanControl::default();
+        owner.progress = Some(Arc::new(move |_| {
+            entered.send(()).unwrap();
+            proceed.lock().unwrap().recv_timeout(watchdog).unwrap();
+            panic!("owner stopped");
+        }));
+        let callback = Arc::downgrade(owner.progress.as_ref().unwrap());
+        let mut obsolete = PlanControl::default();
+        obsolete.progress = Some(Arc::new(|_| panic!("canceled caller started")));
+        let cancel = obsolete.cancel.clone();
+        let mut survivor = PlanControl::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let progress = calls.clone();
+        survivor.progress = Some(Arc::new(move |_| {
+            progress.fetch_add(1, Ordering::Relaxed);
+        }));
+        let (signal, queued) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        let plan = thread::scope(|scope| {
+            let (shared, input) = (&engine, &doc);
+            let running = scope.spawn(move || shared.plan(input, &owner));
+            active.recv_timeout(watchdog).unwrap();
+            let wait = |control: &PlanControl| {
+                ON_WAIT.set(Some(signal.clone()));
+                shared.plan(input, control)
+            };
+            let stale = scope.spawn(move || {
+                sent.send(matches!(wait(&obsolete), Err(Error::Canceled)))
+                    .unwrap()
+            });
+            let live = scope.spawn(move || wait(&survivor));
+            queued.recv_timeout(watchdog).unwrap();
+            queued.recv_timeout(watchdog).unwrap();
+            cancel.cancel();
+            let stopped = received.recv_timeout(watchdog);
+            release.send(()).unwrap();
+            assert!(stopped.expect("canceled caller needed owner to release"));
+            stale.join().unwrap();
+            let panic = running.join().err().expect("owner callback did not unwind");
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"owner stopped"));
+            live.join().unwrap().unwrap()
+        });
+        assert!(callback.upgrade().is_none());
+        assert!(calls.load(Ordering::Relaxed) > 0);
+        let fresh = Engine::new(EngineOptions::default())
+            .plan(&doc, &PlanControl::default())
+            .unwrap();
+        assert!(!plan.toolpaths("top").is_empty());
+        assert_eq!(plan.toolpaths("top"), fresh.toolpaths("top"));
+    }
+
+    #[test]
+    fn queued_cancel_returns_while_owner_and_next_request_are_live() {
+        let engine = Engine::new(EngineOptions::default());
+        let slot = &engine.planner;
+        let cancel = CancellationToken::default();
+        let (ready, started) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        thread::scope(|scope| {
+            let owner = slot.acquire(|| false).unwrap();
+            let original = std::ptr::from_ref(owner.planner.as_deref().unwrap());
+            let obsolete = scope.spawn(|| {
+                let once = std::sync::Once::new();
+                let result = slot.acquire(|| {
+                    let stopped = cancel.is_cancelled();
+                    once.call_once(|| ready.send(()).unwrap());
+                    stopped
+                });
+                done.send(matches!(result, Err(Error::Canceled))).unwrap();
+            });
+            let next = scope.spawn(|| {
+                let once = std::sync::Once::new();
+                slot.acquire(|| {
+                    once.call_once(|| ready.send(()).unwrap());
+                    false
+                })
+                .unwrap()
+            });
+            started.recv_timeout(Duration::from_secs(30)).unwrap();
+            started.recv_timeout(Duration::from_secs(30)).unwrap();
+            // Both have observed an occupied slot. Neither a new plan
+            // nor a release notification is needed to cancel a waiter.
+            cancel.cancel();
+            let result = finished.recv_timeout(Duration::from_secs(30));
+            drop(owner);
+            obsolete.join().unwrap();
+            let lease = next.join().unwrap();
+            assert!(result.expect("queued cancellation blocked until release"));
+            assert_eq!(
+                original,
+                std::ptr::from_ref(lease.planner.as_deref().unwrap())
+            );
+        });
+        assert!(slot.acquire(|| false).is_ok());
+    }
 }
