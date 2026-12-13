@@ -171,12 +171,32 @@ pub(crate) fn plane(
         } else {
             let mut lattice =
                 Lattice::layout(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
-            lattice.sample_plane(model, frame, tiles::Query::Plane, || true);
-            lattice
-                .loops()
-                .into_iter()
-                .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
-                .collect::<Result<Vec<_>>>()?
+            if let Some((store, material)) = model.cache().and_then(|cache| cache.section_source(0))
+            {
+                let key = SampleKey {
+                    material,
+                    frame: *frame,
+                    grid: lattice.grid,
+                    kind: samples::Kind::Slice(tolerance),
+                };
+                store.slice(key, || {
+                    lattice.sample_plane(model, frame, tiles::Query::Plane, || true);
+                    lattice
+                        .loops()
+                        .into_iter()
+                        .filter_map(|(_, boundary)| {
+                            clean_vertices(boundary.points, tolerance).map(Vec::into_boxed_slice)
+                        })
+                        .collect()
+                })?
+            } else {
+                lattice.sample_plane(model, frame, tiles::Query::Plane, || true);
+                lattice
+                    .loops()
+                    .into_iter()
+                    .filter_map(|(_, boundary)| contour(boundary.points, tolerance).transpose())
+                    .collect::<Result<Vec<_>>>()?
+            }
         };
         let region = Region2::from_contours(contours, tolerance).map_err(geometry)?;
         Ok(PlaneSection { region })
@@ -320,7 +340,7 @@ pub(crate) fn above(
                     material: *material,
                     frame: *frame,
                     grid: lattice.grid,
-                    band: None,
+                    kind: samples::Kind::Above,
                 },
             )
         });
@@ -456,7 +476,7 @@ pub(crate) fn near(
                 material,
                 frame: *frame,
                 grid: lattice.grid,
-                band: Some(band),
+                kind: samples::Kind::Near(band),
             };
             let mut candidates = if let Some(values) = store.get(&key) {
                 values
@@ -923,13 +943,19 @@ fn clip_polygon(polygon: &mut Vec<Point2>, distance: impl Fn(Point2) -> f64) {
     }
 }
 
-fn contour(mut points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> {
+fn contour(points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> {
+    clean_vertices(points, tolerance)
+        .map(|cleaned| Contour2::from_bulges(&cleaned, true, tolerance).map_err(geometry))
+        .transpose()
+}
+
+fn clean_vertices(mut points: Vec<Point2>, tolerance: f64) -> Option<Vec<[f64; 3]>> {
     points.dedup_by(|a, b| a.distance(*b) <= tolerance);
     if points.len() > 1 && points[0].distance(points[points.len() - 1]) <= tolerance {
         points.pop();
     }
     if points.len() < 3 {
-        return Ok(None);
+        return None;
     }
     let mut cleaned = Vec::new();
     for i in 0..points.len() {
@@ -941,12 +967,7 @@ fn contour(mut points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> 
             cleaned.push([b.x, b.y, 0.0]);
         }
     }
-    if cleaned.len() < 3 {
-        return Ok(None);
-    }
-    Contour2::from_bulges(&cleaned, true, tolerance)
-        .map(Some)
-        .map_err(geometry)
+    (cleaned.len() >= 3).then_some(cleaned)
 }
 
 // One padded, centre-sampled domain. Index edges canonically across the
