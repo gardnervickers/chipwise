@@ -1,0 +1,175 @@
+//! Provisional results belong to one plan call, including when superseded.
+#[allow(dead_code)]
+#[path = "../examples/slicer_client.rs"]
+mod slicer_client;
+
+use chipwise::{Engine, EngineOptions, Error, Part, PlanControl, PostRequest};
+use slicer_client::*;
+use std::sync::{Arc, Mutex};
+
+fn coupon(profile: &str) -> chipwise::Document {
+    let part = Part::from_step(include_bytes!(
+        "../../../cam/fixtures/coupons/small-pocket.step"
+    ))
+    .unwrap();
+    document(&part, "small-pocket.step", &Choices::new(profile)).unwrap()
+}
+
+#[test]
+fn superseded_side_preview_cannot_release_or_contaminate_the_next_plan() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut doc = coupon(PROFILES[0]);
+    let before = run(&engine, &doc).unwrap();
+    doc.edit(|job| set_index(job, FACE_SIDE, -90.));
+    let mut control = PlanControl::default();
+    control.keep_final_stock = true;
+    control.record_stock = true;
+    let cancel = control.cancel.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = seen.clone();
+    control.preview = Some(Arc::new(move |event| {
+        if let Some(path) = event.path {
+            assert_eq!(event.operation, path.op.0);
+            events.lock().unwrap().push(event.operation.to_owned());
+            if event.operation == FACE_SIDE {
+                cancel.cancel();
+            }
+        }
+    }));
+    assert!(matches!(engine.plan(&doc, &control), Err(Error::Canceled)));
+    drop(control);
+    assert_eq!(Arc::strong_count(&seen), 1);
+    assert_eq!(*seen.lock().unwrap(), [FACE_TOP, FACE_SIDE]);
+    let warm = run(&engine, &doc).unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    assert!(differences(&warm, &fresh).is_empty());
+    let sides = |result: &Outcome| {
+        side_stock(
+            result.plan.stock_before(ROUGH).unwrap().as_ref(),
+            doc.part().bounds(),
+        )
+        .unwrap()
+    };
+    assert_ne!(sides(&before), sides(&warm));
+    assert_eq!(sides(&warm), sides(&fresh));
+    assert!(matches!(
+        engine.evaluate_post(
+            &doc,
+            &warm.plan,
+            &before.verification,
+            &PostRequest::default()
+        ),
+        Err(Error::Stale)
+    ));
+}
+
+#[test]
+fn unreachable_side_reports_a_refusal_without_a_path() {
+    let engine = Engine::new(EngineOptions::default());
+    let doc = coupon("xyz");
+    let mut control = PlanControl::default();
+    let refused = Arc::new(Mutex::new(false));
+    let seen = refused.clone();
+    control.preview = Some(Arc::new(move |event| {
+        if event.operation == FACE_SIDE {
+            assert!(event.path.is_none());
+            assert_eq!(event.outcome["status"], "refused");
+            *seen.lock().unwrap() = true;
+        }
+    }));
+    let plan = engine.plan(&doc, &control).unwrap();
+    assert!(*refused.lock().unwrap());
+    assert!(
+        plan.toolpaths(ROTARY)
+            .iter()
+            .all(|path| path.op.0 != FACE_SIDE)
+    );
+}
+
+#[test]
+fn a_new_request_replaces_previews_even_at_the_same_revision() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut first = coupon(PROFILES[0]);
+    let mut second = first.clone();
+    first.edit(|job| set_top_pass_angle(job, 90.));
+    second.edit(|job| set_index(job, FACE_SIDE, -90.));
+    assert_eq!(first.rev(), second.rev());
+
+    // A retained copy represents a queued host event. It remains a preview
+    // of the first request even after a different request succeeds.
+    let queued = Arc::new(Mutex::new(None));
+    let events = queued.clone();
+    let mut control = PlanControl::default();
+    control.preview = Some(Arc::new(move |event| {
+        if event.operation == FACE_TOP {
+            *events.lock().unwrap() = event.path.map(|path| path.as_ref().clone());
+        }
+    }));
+    let plan = engine.plan(&first, &control).unwrap();
+    drop(control);
+    assert_eq!(Arc::strong_count(&queued), 1);
+    let queued = Arc::try_unwrap(queued)
+        .unwrap()
+        .into_inner()
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued, plan.toolpaths(ROTARY)[0]);
+    let verification = engine.verify(&first, &plan, &Default::default()).unwrap();
+    let current = run(&engine, &second).unwrap();
+    assert_ne!(queued, current.plan.toolpaths(ROTARY)[0]);
+    assert!(matches!(
+        engine.evaluate_post(
+            &second,
+            &current.plan,
+            &verification,
+            &PostRequest::default()
+        ),
+        Err(Error::Stale)
+    ));
+    assert!(current.program(ROTARY).is_some());
+    let fresh = run(&Engine::new(EngineOptions::default()), &second).unwrap();
+    assert!(differences(&current, &fresh).is_empty());
+}
+
+#[test]
+fn after_a_mid_plan_panic_a_changed_index_replays_and_posts_like_fresh() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut doc = coupon(PROFILES[0]);
+    let mut control = PlanControl::default();
+    control.record_stock = true;
+    control.keep_final_stock = true;
+    let interrupted = Arc::new(std::sync::OnceLock::new());
+    let mark = interrupted.clone();
+    control.preview = Some(Arc::new(move |event| {
+        if event.operation == FACE_SIDE && event.path.is_some() {
+            mark.set(()).unwrap();
+            panic!("host stopped");
+        }
+    }));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.plan(&doc, &control)))
+            .is_err()
+    );
+    drop(control);
+    assert!(interrupted.get().is_some());
+    assert_eq!(Arc::strong_count(&interrupted), 1);
+
+    doc.edit(|job| set_index(job, FACE_SIDE, -90.));
+    let retry = run(&engine, &doc).unwrap();
+    let fresh = run(&Engine::new(EngineOptions::default()), &doc).unwrap();
+    let delta = differences(&retry, &fresh);
+    assert!(delta.is_empty(), "{delta:?}");
+    assert_eq!(retry.index(FACE_SIDE), Some(turn(-90.)));
+    assert!(retry.decoded_indexes(ROTARY).contains(&turn(-90.)));
+    assert!(retry.program(ROTARY).is_some() && retry.program(VISE).is_some());
+    let sides = |result: &Outcome| {
+        side_stock(
+            result.plan.stock_before(ROUGH).unwrap().as_ref(),
+            doc.part().bounds(),
+        )
+        .unwrap()
+    };
+    let [plus, minus] = sides(&retry);
+    assert_ne!(plus, minus);
+    assert_eq!([plus, minus], sides(&fresh));
+}
