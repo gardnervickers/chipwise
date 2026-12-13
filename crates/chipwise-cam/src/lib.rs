@@ -2840,7 +2840,8 @@ fn normalize_geometry(
         // Round bar on a rotary: floors that are coaxial cylinders are cut
         // as wrapped pockets, after the stock is roughed.
         let mut templates = templates;
-        if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
+        let rotary_bar = setup_index == 0 && rotary_plan::carries_bar(job, part)?;
+        if rotary_bar {
             // Turning the bar reaches its surfaces; a three-axis surface
             // pass from above would run into its grooves and pockets.
             templates.retain(|op| {
@@ -3031,6 +3032,25 @@ fn normalize_geometry(
                     Some(operation_targets::SurfaceTargets::new(part, &turned.setup)),
                 ),
                 _ => (templates.as_slice(), None),
+            };
+            // A facing can be authored without a roughing suggestion. An
+            // index changes the tool axis even when the setup has a facing.
+            // Preserve the separate turning policy for round bar.
+            let requested;
+            let resolve_in = if selected && operation.kind == spec::OpKind::Facing && !rotary_bar {
+                match &turned {
+                    Some(Ok(index)) => {
+                        requested = plan::authored_facing(part, &index.setup)?;
+                        requested.as_slice()
+                    }
+                    None if facing.is_none() => {
+                        requested = plan::authored_facing(part, document)?;
+                        requested.as_slice()
+                    }
+                    _ => resolve_in,
+                }
+            } else {
+                resolve_in
             };
             let surface = index_surface.as_ref().unwrap_or(&surface);
             let mut geometry = match if let Some(Err(refusal)) = &turned {

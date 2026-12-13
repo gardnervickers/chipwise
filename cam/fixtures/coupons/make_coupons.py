@@ -3,6 +3,7 @@
 usage: nix develop .#trials -c python cam/fixtures/coupons/make_coupons.py [OUT [NAME ...]]
 
 pocket.step     - 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
+small-pocket.step - 24 x 18 x 6 plate with a closed 14 x 10 x 2 pocket, 3 mm corners.
 holes.step      - 40 x 30 x 10 plate: two 5 mm through holes, a 4.2 x 8 blind hole
                   and a 5 mm through hole with a 9 x 3 counterbore.
 dome.step       - 30 x 30 x 10 block with a spherical cap 3 high (20 mm radius).
@@ -178,6 +179,10 @@ def rounded(cx, cy, z0, lx, ly, r, h):
 
 def pocket():
     return cut(box(0, 0, 0, 40, 30, 10), rounded(0, 0, 6, 20, 14, 3, 6))
+
+
+def small_pocket():
+    return cut(box(0, 0, 0, 24, 18, 6), rounded(0, 0, 4, 14, 10, 3, 4))
 
 
 def holes():
@@ -461,7 +466,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
            "instances-assembly": instances_assembly,
            "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
-           "tilted-pocket": tilted_pocket}
+           "tilted-pocket": tilted_pocket, "small-pocket": small_pocket}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid
