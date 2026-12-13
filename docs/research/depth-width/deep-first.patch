@@ -1,0 +1,27 @@
+diff --git a/cam/spikes/s5-front/src/native/inputs.rs b/cam/spikes/s5-front/src/native/inputs.rs
+index 3ac3c16d..d000f726 100644
+--- a/cam/spikes/s5-front/src/native/inputs.rs
++++ b/cam/spikes/s5-front/src/native/inputs.rs
+@@ -620,6 +620,22 @@ impl<'a> Recipe<'a> {
+                 .then(a.source.cmp(b.source))
+                 .then_with(|| b.level.top.total_cmp(&a.level.top))
+         });
++        if std::env::var_os("PROBE_DEEP_FIRST").is_some() {
++            let mut i = 0;
++            let refinement = (ctx.cutter.profile().max_radius() / 10.0).max(ctx.tolerance.total());
++            while i < schedule.len() {
++                let Some(end) = schedule[i..].iter().position(|item| item.source == "base") else { break };
++                if end > 0 && schedule[i..i + end].iter().all(|item| item.level.top - item.level.depth > 0.5 * refinement) {
++                    schedule[i..=i + end].reverse();
++                }
++                i += end + 1;
++            }
++        }
++        if std::env::var_os("PROBE_SCHEDULE").is_some() {
++            for item in &schedule {
++                eprintln!("schedule {} {:.4}->{:.4}", item.source, item.level.top, item.level.depth);
++            }
++        }
+         let schedule = self.with_step_ups(ctx, family, &base, schedule)?;
+         Ok((schedule, unreachable))
+     }
