@@ -276,6 +276,25 @@ pub fn min_helix_room(radius: f64, link_clearance: f64) -> f64 {
     MIN_ORBIT * radius + link_clearance.max(WALL_MARGIN + cg) + cg
 }
 
+/// Free width for the tool centre below which Adaptive Wavefront leaves a
+/// pocket and reports it: cross passes in a narrower strip would all be
+/// short moves. Shared by the planner and by the automatic job, which
+/// sizes a follow-up tool to it. Never under 3 mm for a tool of 8 mm and
+/// up; a smaller tool takes strips down to three quarters of its radius,
+/// such as the crescent a round bar leaves beside a small part.
+pub fn min_clearing_width(radius: f64) -> f64 {
+    (0.5 * radius).max((0.75 * radius).min(3.0))
+}
+
+/// The free width a straight strip of tool-centre domain needs for a tool
+/// of `radius` to enter it at `min_clearing_width`, with the default cell,
+/// wherever the strip falls on the grid: the width is measured at coarse
+/// nodes, and the one nearest the middle can stand half a cell off it.
+/// Two cells leave that node half a cell over the minimum, not on it.
+pub fn min_strip_room(radius: f64, min_clearing_width: f64) -> f64 {
+    min_clearing_width + 2.0 * radius / 128.0 * COARSE as f64
+}
+
 pub fn plan(input: &Input) -> Output {
     let r = input.radius;
     let c = input.cell.unwrap_or(r / 128.0);

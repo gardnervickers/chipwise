@@ -547,7 +547,7 @@ impl PlanarLevels<'_> {
         }
         let geometry = |detail| geometry_error(ctx, level.depth, detail);
         let pitch = ctx.tolerance.total().min(0.1);
-        let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
+        let air_margin = air_margin(radius, pitch);
         let stock = stock_section(ctx, incoming, level.depth)?;
         let stock_time = started.elapsed();
 
@@ -823,6 +823,18 @@ fn union(
         })
 }
 
+/// How far (mm) a tool centre of `radius` may stand off a level's stock
+/// section: its reach, then air as wide as the narrowest strip the kernel
+/// enters (#569). Beside an open edge of the stock the free width is the
+/// stock's width there plus this air, so it is never under the minimum
+/// clearing width however thin that stock is, and open stock is not left
+/// as if it stood in a slot. At least four sampling pitches of air.
+pub fn air_margin(radius: f64, pitch: f64) -> f64 {
+    let room =
+        chipwise_adaptive::min_strip_room(radius, chipwise_adaptive::min_clearing_width(radius));
+    radius + room.max(4.0 * pitch)
+}
+
 /// The planar section of `stock` at a roughing level's depth, within the
 /// window a picked operation plans in. Levels are sectioned from the
 /// operation's incoming stock when they are scheduled and from the stock as
@@ -835,7 +847,7 @@ pub fn stock_section(
     let frame = plane_frame(ctx, depth)?;
     let radius = ctx.cutter.profile().max_radius();
     let pitch = ctx.tolerance.total().min(0.1);
-    let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
+    let air_margin = air_margin(radius, pitch);
     // Centres in a picked operation stay inside the footprint plus
     // air_margin. Include the reach of their full cutter so the window
     // cannot create a false opening or hide material at a cut.

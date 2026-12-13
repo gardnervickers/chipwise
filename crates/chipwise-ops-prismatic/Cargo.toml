@@ -6,6 +6,7 @@ publish = false
 description = "Facing, contour, roughing levels, holes, chamfer, slot, floor, wall and trace"
 
 [dependencies]
+chipwise-adaptive = { path = "../chipwise-adaptive" }
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }

@@ -11,15 +11,8 @@ pub const KIND: &str = "adaptive";
 pub const LABEL: &str = "Adaptive Wavefront";
 pub const UNAVAILABLE: &str = "Adaptive Wavefront is not available in this build.";
 
-/// Free width for the tool centre below which Adaptive Wavefront leaves a
-/// pocket and reports it: cross passes in a narrower strip would all be
-/// short moves. Shared by the planner and by the automatic job, which
-/// sizes a follow-up tool to it. Never under 3 mm for a tool of 8 mm and
-/// up; a smaller tool takes strips down to three quarters of its radius,
-/// such as the crescent a round bar leaves beside a small part.
-pub fn min_clearing_width(radius: f64) -> f64 {
-    (0.5 * radius).max((0.75 * radius).min(3.0))
-}
+/// The kernel's rule, which the roughing sections also leave room for.
+pub use chipwise_adaptive::min_clearing_width;
 
 /// Free width for the tool centre below which a straight strip is cut with
 /// trochoidal loops instead of the ordinary passes. Above the minimum
