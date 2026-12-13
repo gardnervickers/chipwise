@@ -77,8 +77,13 @@ impl OperationLowering {
         bytes
             + motion
                 .moves()
-                .filter_map(|movement| movement.tag.as_ref())
-                .map(|tag| size_of_val(tag.source.as_slice()))
+                .map(|movement| {
+                    size_of_val(&*movement.stations)
+                        + movement
+                            .tag
+                            .as_ref()
+                            .map_or(0, |tag| size_of_val(tag.source.as_slice()))
+                })
                 .sum::<usize>()
     }
 }

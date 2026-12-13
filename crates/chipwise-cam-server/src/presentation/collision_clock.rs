@@ -122,15 +122,25 @@ impl CollisionClock {
 /// motion can share its source indices with the first authored move.
 pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[Toolpath]) {
     let mut add = |movement: &TcpMove, item: &LoweredItem| {
-        let id = &lowered.ops[movement.op].0;
+        let Some(id) = lowered.ops.get(movement.op).map(|op| &op.0) else {
+            return;
+        };
         let Some(op) = summaries.operations.get_mut(id) else {
             return;
         };
-        let key = (movement.source.span, movement.source.index);
-        let Some(segments) = op.collision_moves.0.get_mut(&key) else {
+        if op.collision_moves.0.is_empty() {
+            return;
+        }
+        // A preview may have omitted other operations. Look up the path
+        // by identity if its original position no longer matches.
+        let Some(source) = paths
+            .get(movement.op)
+            .filter(|path| &path.op.0 == id)
+            .or_else(|| paths.iter().find(|path| &path.op.0 == id))
+            .and_then(|path| path.spans.get(movement.source.span as usize))
+        else {
             return;
         };
-        let source = &paths[movement.op].spans[key.0 as usize];
         let authored = match (source, item) {
             (Span::Cycle { .. }, LoweredItem::Cycle(_)) => true,
             (Span::Reposition { reason, .. }, LoweredItem::Reposition(r)) => *reason == r.reason,
@@ -142,17 +152,27 @@ pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[
         }
         // The tip in the part frame, as a contact's witness is.
         let tip = |[x, y, z, ..]: Joints| Point3::new(x, y, z);
-        segments.push(Segment {
-            t0: movement.start_s,
-            dt: movement.achievable_duration_s(),
-            from: tip(movement.from),
-            to: tip(movement.to),
-            fixed: matches!(source, Span::ConstantAxis { .. }),
-            phase: match source {
-                Span::Cycle { .. } => chipwise_cam::verification::cycle_phase(movement.semantic),
-                _ => None,
-            },
-        });
+        let from = tip(movement.from);
+        let to = tip(movement.to);
+        for (key, [begin, end]) in movement.source_intervals() {
+            let Some(segments) = op.collision_moves.0.get_mut(&(key.span, key.index)) else {
+                continue;
+            };
+            let duration = movement.achievable_duration_s();
+            segments.push(Segment {
+                t0: movement.start_s + begin * duration,
+                dt: (end - begin) * duration,
+                from: from.lerp(to, begin),
+                to: from.lerp(to, end),
+                fixed: matches!(source, Span::ConstantAxis { .. }),
+                phase: match source {
+                    Span::Cycle { .. } => {
+                        chipwise_cam::verification::cycle_phase(movement.semantic)
+                    }
+                    _ => None,
+                },
+            });
+        }
     };
     for item in &lowered.items {
         match item {
@@ -230,6 +250,68 @@ mod tests {
                 Class::Collision,
                 Severity::Error,
             )
+        }
+    }
+
+    /// Three cuts of unequal length share one physical command. Contact
+    /// fractions belong to their own cuts, including the last one.
+    #[test]
+    fn joined_contacts_keep_each_source_on_the_command_clock() {
+        use chipwise_geom::{Curve3, Unit3};
+        use chipwise_kinematics::{LowerOptions, Setup, lower, profiles};
+        use chipwise_toolpath::{Feed, Move, MoveKind, OpId, ToolId};
+        let moves = [0., 2., 6., 16.]
+            .windows(2)
+            .map(|pair| Move {
+                curve: Curve3::line(Point3::new(pair[0], 0., 0.), Point3::new(pair[1], 0., 0.))
+                    .unwrap(),
+                feed: Feed::PerMinute(300.),
+                kind: MoveKind::Cut,
+                tag: Default::default(),
+            })
+            .collect();
+        let path = Toolpath {
+            op: OpId("cut".into()),
+            tool: ToolId("mill".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves,
+            }],
+            tolerance: Default::default(),
+        };
+        let paths = [path];
+        let machine = profiles::named("xyz").unwrap().without_bodies();
+        let lowered = lower(
+            &paths,
+            &machine,
+            &Setup::default(),
+            &LowerOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(lowered.moves().count(), 1);
+        let cmd = lowered.moves().next().unwrap();
+        let mut summaries = MotionSummary::default();
+        let op = summaries.operations.entry("cut".into()).or_default();
+        op.first_move_start = Some(cmd.start_s);
+        let hits = [1., 4., 11.];
+        for (index, x) in hits.iter().enumerate() {
+            op.collision_moves
+                .track(&contact(0, index as u32, Some(0.5), *x));
+        }
+        // A generated move or a filtered-out path has no entry here.
+        let mut preview = lowered.clone();
+        let mut synthetic = cmd.clone();
+        synthetic.source.span = u32::MAX;
+        preview.items.push(LoweredItem::Move(synthetic));
+        let mut omitted = paths[0].clone();
+        omitted.op.0 = "omitted".into();
+        omitted.spans.clear();
+        record(&mut summaries, &preview, &[omitted, paths[0].clone()]);
+        for (index, x) in hits.into_iter().enumerate() {
+            let hit = contact(0, index as u32, Some(0.5), x);
+            let t = summaries.operations["cut"].contact_time(&hit).unwrap();
+            assert!((t - cmd.achievable_duration_s() * x / 16.).abs() < 1e-10);
         }
     }
 

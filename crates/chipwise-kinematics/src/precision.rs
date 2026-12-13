@@ -27,6 +27,16 @@ impl PostPrecision {
         }
     }
 
+    /// A post consuming a lowered program independently may use a looser
+    /// rounding budget. Require agreement even on coarser grids in that case.
+    /// An impossible budget still offers no evidence.
+    pub(crate) fn including_coarser_grids(mut self) -> Self {
+        if self.first < SCALES.len() {
+            self.first = 0;
+        }
+        self
+    }
+
     /// Maximum chord error in mm.
     pub fn linearization_mm(self) -> f64 {
         self.linearization

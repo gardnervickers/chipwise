@@ -67,12 +67,49 @@ pub fn timed_joint_move(
     replay.spindle_rpm = motion.spindle_rpm;
     replay.tool = Some(motion.tool);
     replay.op = Some(motion.op);
-    replay.source = Some(MoveSource {
+    // A whole joined command cannot name just one of its sources.
+    replay.source = motion.stations.is_empty().then_some(MoveSource {
         span: motion.source.span,
         index: motion.source.index,
     });
     replay.semantic = Some(move_semantic(motion.semantic));
     replay
+}
+
+/// Replay one command in its original source intervals, retaining the
+/// single command's interpolation and clock. Interior stations are not
+/// stops. Use this for findings and removal, and [timed_joint_move] for
+/// comparisons that pair each command with one posted block.
+pub fn timed_source_moves<'a>(
+    lowered: &Lowered,
+    motion: &'a TcpMove,
+    start_s: f64,
+    duration_s: f64,
+) -> impl Iterator<Item = JointMove> + 'a {
+    let command = timed_joint_move(lowered, motion, start_s, duration_s);
+    motion.source_intervals().map(move |(source, [a, b])| {
+        if motion.stations.is_empty() {
+            return command;
+        }
+        let mut part = JointMove::new_tcp(
+            MoveKind::Linear,
+            command.joints_at(a),
+            command.joints_at(b),
+            command.time_at(a),
+            command.time_at(b),
+        );
+        part.source = Some(MoveSource {
+            span: source.span,
+            index: source.index,
+        });
+        part.gauge_length = command.gauge_length;
+        part.feed = command.feed;
+        part.spindle_rpm = command.spindle_rpm;
+        part.tool = command.tool;
+        part.op = command.op;
+        part.semantic = command.semantic;
+        part
+    })
 }
 
 /// The intent of a canonical move in either playback or posted replay.

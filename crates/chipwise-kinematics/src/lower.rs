@@ -21,7 +21,7 @@ pub use chipwise_toolpath as toolpath;
 pub use chipwise_toolpath::{Feed, MachineEvent, MoveKind};
 
 use chipwise_geom::{
-    Aabb3, Point3, Unit3, Vec3,
+    Aabb3, Curve3, Point3, Unit3, Vec3,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_toolpath::{
@@ -30,7 +30,7 @@ use chipwise_toolpath::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Admissible, Error, Joints, Kinematics, MachineModel, Setup};
+use crate::{Admissible, Error, Joints, Kinematics, MachineModel, Setup, straight::LinearWords};
 
 #[path = "lower_finding.rs"]
 mod finding;
@@ -577,8 +577,12 @@ pub struct TcpMove {
     pub tool: usize,
     /// Index into [Lowered::ops].
     pub op: usize,
-    /// Canonical source.
+    /// Canonical arrival. A straight command can also carry earlier moves.
     pub source: Source,
+    /// End fractions of preceding moves joined to this straight command,
+    /// in source order. Only a joined command allocates storage.
+    #[serde(default, skip_serializing_if = "<[f64]>::is_empty")]
+    pub stations: Box<[f64]>,
     /// Canonical provenance and compensation metadata, when supplied.
     pub tag: Option<MoveTag>,
     /// Lowering decision flags.
@@ -589,6 +593,38 @@ impl TcpMove {
     /// Exact-stop duration in seconds, with a velocity-only fallback for older data.
     pub fn achievable_duration_s(&self) -> f64 {
         self.achievable_duration_s.unwrap_or(self.duration_s)
+    }
+
+    /// Every canonical move this command runs, in order: the moves joined
+    /// ahead of its source in a straight run, then the source.
+    pub fn sources(&self) -> impl Iterator<Item = Source> {
+        let Source { span, index } = self.source;
+        (index.saturating_sub(self.stations.len() as u32)..=index)
+            .map(move |index| Source { span, index })
+    }
+
+    /// The source at a fraction of this command. At a shared station the
+    /// move arriving there owns the witness.
+    pub fn source_at(&self, fraction: f64) -> Source {
+        let earlier = self.stations.partition_point(|&end| end < fraction);
+        Source {
+            span: self.source.span,
+            index: self
+                .source
+                .index
+                .saturating_sub((self.stations.len() - earlier) as u32),
+        }
+    }
+
+    /// Canonical sources and their intervals on this command, in order.
+    /// A subdivided source covers the whole of each command carrying it.
+    pub fn source_intervals(&self) -> impl Iterator<Item = (Source, [f64; 2])> + '_ {
+        let ends = self.stations.iter().copied().chain([1.0]);
+        self.sources().zip(ends).scan(0.0, |start, (source, end)| {
+            let interval = [*start, end];
+            *start = end;
+            Some((source, interval))
+        })
     }
 }
 
@@ -1091,9 +1127,13 @@ impl<'a> Env<'a> {
         };
         control.report(op, LowerStage::Select, 1.0)?;
         control.report(op, LowerStage::Emit, 0.0)?;
+        let joined = context.joined(path, &nodes, &search.selected, gauge);
         let mut commands = search.selected.iter();
         let first = commands.next();
         let mut prior: Option<State> = None;
+        // A straight run awaiting its last move: the state and tip it
+        // starts from, and its first arrival node.
+        let mut run: Option<(State, Point3, usize)> = None;
         let action_count = actions.len();
         for (index, action) in actions.into_iter().enumerate() {
             if index > 0 && index % 256 == 0 {
@@ -1161,7 +1201,29 @@ impl<'a> Env<'a> {
             positioned = true;
             context.record_axis(&end.state);
             match action {
-                Action::Fixed(movement) => context.fixed(start, &end.state, movement, at)?,
+                Action::Fixed(movement) => {
+                    if joined.get(end.node + 1) == Some(&true) {
+                        // The next move carries this one on in one command.
+                        if run.is_none() {
+                            run = Some((start.clone(), movement.curve.start(), end.node));
+                        }
+                    } else if let Some((from, origin, opening)) = run.take() {
+                        let curve = Curve3::Line {
+                            from: origin,
+                            to: movement.curve.end(),
+                        };
+                        context.fixed(
+                            &from,
+                            &end.state,
+                            movement,
+                            curve,
+                            &nodes[opening..end.node],
+                            at,
+                        )?;
+                    } else {
+                        context.fixed(start, &end.state, movement, movement.curve, &[], at)?;
+                    }
+                }
                 Action::Spline(curve, kind, feed, tag) => {
                     context.spline(start, &end.state, curve, kind, feed, tag, at)?
                 }
@@ -1298,6 +1360,54 @@ impl Context<'_> {
         }
         self.result.items.push(LoweredItem::Event(event.clone()));
         Ok(())
+    }
+
+    /// For each node, whether the fixed move arriving there carries on the
+    /// straight command of the move before it ([LinearWords::runs]). The
+    /// words a post states along a span are known only while every rotary
+    /// stays where the span's first move finds it, and with the gauge
+    /// length a pivot needs. Any other span keeps all its stations.
+    fn joined(
+        &self,
+        path: &Toolpath,
+        nodes: &[Node],
+        selected: &[select::Visit],
+        gauge: Option<f64>,
+    ) -> Vec<bool> {
+        let mut joined = vec![false; nodes.len()];
+        let mut node = 1;
+        while node < nodes.len() {
+            let span = path.spans.get(nodes[node].at.span as usize);
+            let Some(Span::ConstantAxis { axis, moves }) = span else {
+                node += 1;
+                continue;
+            };
+            // The span's moves arrive at consecutive nodes.
+            let end = node + moves.len();
+            let Some(arrivals) = selected.get(node..end) else {
+                break;
+            };
+            let held = selected[node - 1].state.joints;
+            let still = arrivals
+                .iter()
+                .all(|visit| visit.state.joints[3..] == held[3..]);
+            let words = LinearWords::held(
+                self.timing_frame,
+                self.timing_kin,
+                held,
+                gauge,
+                self.options.tolerance,
+            )
+            .filter(|_| still && moves.len() > 1);
+            if let Some(words) = words {
+                joined[node..end].fill(true);
+                for start in words.runs(axis.get(), moves) {
+                    joined[node + start] = false;
+                }
+            }
+            node = end;
+        }
+        joined
     }
 }
 

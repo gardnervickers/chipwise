@@ -83,7 +83,7 @@ impl DecodedProgram {
     ) -> Result<PostedReplay, Error> {
         let machine_collision = self
             .machine_trace
-            .map(|trace| trace.first_collision(case))
+            .map(|trace| trace.first_collision(case, &self.motion))
             .transpose()?
             .flatten();
         let mut sweep =

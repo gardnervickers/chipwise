@@ -1,6 +1,6 @@
 //! Machine-body clearance inputs shared by lowering and independent posted replay.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AxialCylinder};
@@ -13,7 +13,10 @@ use chipwise_sim::motion::JointMove;
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_verify::clearance::machine_collision;
 
-use crate::{Case, Error, sweep::MachineBodyCollision};
+use crate::{
+    Case, Error,
+    sweep::{MachineBodyCollision, Motion},
+};
 
 pub(crate) fn spindle_nose(machine: &MachineModel) -> Result<Option<AxialCylinder>, Error> {
     machine
@@ -117,7 +120,7 @@ pub(crate) struct Trace {
 
 struct TraceMove {
     motion: JointMove,
-    sweep_line: usize,
+    segments: Range<usize>,
     tool: u32,
 }
 
@@ -135,10 +138,10 @@ impl Trace {
         }
     }
 
-    pub(crate) fn push(&mut self, motion: JointMove, sweep_line: usize, tool: u32) {
+    pub(crate) fn push(&mut self, motion: JointMove, segments: Range<usize>, tool: u32) {
         self.moves.push(TraceMove {
             motion,
-            sweep_line,
+            segments,
             tool,
         });
     }
@@ -146,6 +149,7 @@ impl Trace {
     pub(super) fn first_collision(
         self,
         case: &Case,
+        motion: &Motion,
     ) -> Result<Option<MachineBodyCollision>, Error> {
         let work = self
             .machine
@@ -190,9 +194,18 @@ impl Trace {
                 &actual,
                 &to_part,
             ) {
+                // Keep the full machine sweep, then locate its witness on
+                // the sampled source intervals of this decoded block only.
+                // A boundary belongs to the arriving segment.
+                let time_s = actual.time_at(collision.fraction);
+                let first = entry.segments.start;
+                let segments = &motion.moves[entry.segments];
+                let offset = segments
+                    .partition_point(|m| m.t1 < time_s)
+                    .min(segments.len() - 1);
                 return Ok(Some(MachineBodyCollision {
-                    line: entry.sweep_line,
-                    time_s: actual.time_at(collision.fraction),
+                    line: first + offset + 1,
+                    time_s,
                     point_mm: collision.tip,
                     first: collision.first,
                     second: collision.second,

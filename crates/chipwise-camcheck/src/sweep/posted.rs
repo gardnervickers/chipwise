@@ -179,8 +179,10 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         };
         let part_pose = |pose: Pose| to_part(posted, pose);
         let sample_pose = |f| part_pose(actual.pose(work.as_ref(), f));
-        let make_origin = |from, to| origin(operation, canonical, from, to);
-        let samples = if actual.is_constant_axis_linear() {
+        let extent = map.end_fraction - map.start_fraction;
+        let progress = |f| map.start_fraction + extent * f;
+        let make_origin = |from, to, f| origin(operation, canonical, from, to, progress(f));
+        let mut samples = if actual.is_constant_axis_linear() {
             vec![
                 (0.0, actual.t0, sample_pose(0.0)),
                 (1.0, actual.t1, sample_pose(1.0)),
@@ -201,12 +203,24 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 .map(|sample| (sample.f, sample.time, part_pose(sample.pose)))
                 .collect()
         };
+        // Include source stations in the decoded sweep. Evaluate the actual
+        // controller path and clock, never the pre-rounding tip or feed.
+        if !canonical.stations.is_empty() {
+            for &station in &canonical.stations {
+                if map.start_fraction < station && station < map.end_fraction {
+                    let f = (station - map.start_fraction) / extent;
+                    samples.push((f, actual.time_at(f), sample_pose(f)));
+                }
+            }
+            samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+            samples.dedup_by(|a, b| a.0 == b.0);
+        }
         for (f, p) in samples
             .iter()
             .map(|&(f, _, pose)| (f, pose))
             .chain([0.25, 0.5, 0.75].into_iter().map(|f| (f, sample_pose(f))))
         {
-            let expected_f = map.start_fraction + (map.end_fraction - map.start_fraction) * f;
+            let expected_f = progress(f);
             // A single non-TCP index line may cover several verified
             // equal-angle chords. Sample the matching local interval.
             let scaled = expected_f * map.index_steps as f64;
@@ -228,7 +242,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             .max(0.0);
             let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
             let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
-            let witness = || Location::from_origin(&make_origin(p, p), p.tip.into());
+            let witness = || Location::from_origin(&make_origin(p, p, f), p.tip.into());
             if tip_error > tip_max.0 {
                 tip_max = (tip_error, Some(witness()));
             }
@@ -277,7 +291,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         let (_, _, first) = samples[0];
         let (_, _, last) = samples[samples.len() - 1];
         if canonical.semantic == MoveKind::Cut {
-            let source = make_origin(first, last);
+            let source = make_origin(first, last, 1.0);
             let mut travel = [0.0; 3];
             for &i in &rotary_slots {
                 travel[i - 3] = actual.to[i] - actual.from[i];
@@ -296,13 +310,14 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 && motion_probe.result.rewind_location.is_none()
             {
                 motion_probe.result.rewind_location = Some(Location::from_origin(
-                    &make_origin(first, last),
+                    &make_origin(first, last, 1.0),
                     last.tip.into(),
                 ));
             }
         }
         if let Some(trace) = &mut machine_trace {
-            trace.push(*actual, motion.origins.len() + 1, tool);
+            let start = motion.origins.len();
+            trace.push(*actual, start..start + samples.len() - 1, tool);
         }
         for pair in samples.windows(2) {
             let [(f0, t0, from), (f1, t1, to)] = [pair[0], pair[1]];
@@ -316,7 +331,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
                 t0,
                 t1,
             });
-            let mut origin = make_origin(from, to);
+            let mut origin = make_origin(from, to, f0.midpoint(f1));
             origin.chord_bound_mm = actual.blend_mm;
             if let Some((_, curve)) = spline {
                 origin.chord_bound_mm = curve.chord_error_bound() * (f1 - f0).powi(2);
@@ -455,15 +470,22 @@ fn to_part(posted: &PostedCase, pose: Pose) -> Pose {
     }
 }
 
-fn origin(op: &str, canonical: &chipwise_kinematics::TcpMove, from: Pose, to: Pose) -> MoveOrigin {
+fn origin(
+    op: &str,
+    canonical: &chipwise_kinematics::TcpMove,
+    from: Pose,
+    to: Pose,
+    fraction: f64,
+) -> MoveOrigin {
+    let source = canonical.source_at(fraction);
     let pose = |p: Pose| chipwise_toolpath::Pose {
         tip: Point3::from_array(p.tip),
         axis: Unit3::new(p.axis.into()).unwrap_or(Unit3::Z),
     };
     MoveOrigin {
         op_id: op.to_owned(),
-        span: canonical.source.span as usize,
-        item: canonical.source.index as usize,
+        span: source.span as usize,
+        item: source.index as usize,
         kind: canonical.semantic,
         from: pose(from),
         to: pose(to),
