@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Finishing adjacent rays once in sparse planning](2026-12-13-sparse-ray-groups.md) (Dec 13 2026) | Trial commit costs, exact removal history and edit latency |
 | [Repeated endpoints in link clearance](2026-12-13-sweep-endpoints.md) (Dec 13 2026) | Local edit costs, sweep certificates and verified output |
 | [Edit latency and the cost of checking a reused path](2026-12-12-edit-latency.md) (Dec 12 2026) | Native section reuse, interleaved edits and verified output (#293, #303) |
 | [Building and revising a job from a blank STEP](2026-12-12-operation-construction.md) (Dec 12 2026) | Manual inputs, incremental results, comparing settings and trying another method (#579, #3, #4) |

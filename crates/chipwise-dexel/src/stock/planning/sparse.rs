@@ -430,9 +430,16 @@ mod tests {
 
     #[test]
     fn prepared_deltas_match_dense_intervals_and_collision_order() {
+        check_deltas([4.0; 3], 0.75, false);
+        // Two broad slabs change runs of neighboring rays across tile
+        // rows, with partial tiles at the grid edges.
+        check_deltas([4.75, 4.25, 4.5], 6.0, true);
+    }
+
+    fn check_deltas(max: [f64; 3], radius: f64, full_width: bool) {
         let shape = StockShape::Box {
             min: [-4.0; 3],
-            max: [4.0; 3],
+            max,
         };
         let settings = Settings {
             spacing: Some(0.25),
@@ -444,16 +451,16 @@ mod tests {
                 ProfileSlab {
                     z: [0.0, 2.0],
                     radius: SlabRadius::Linear {
-                        low: 0.75,
-                        high: 0.75,
+                        low: radius,
+                        high: radius,
                     },
                     component: Component::Cutter,
                 },
                 ProfileSlab {
                     z: [2.0, 3.0],
                     radius: SlabRadius::Linear {
-                        low: 1.0,
-                        high: 1.0,
+                        low: radius + 0.25,
+                        high: radius + 0.25,
                     },
                     component: Component::Holder,
                 },
@@ -502,6 +509,15 @@ mod tests {
                 format!("{:?}", full.collisions),
                 format!("{:?}", delta.collisions)
             );
+            if full_width && i == 0 {
+                let stock = &delta.stock.stock;
+                let z = &stock.rays[2];
+                let width = stock.grid.dims[0];
+                assert!(width > TILE && !width.is_multiple_of(TILE));
+                assert_ne!(z[0], sparse.stock.rays[2][0]);
+                assert!(Arc::ptr_eq(&z[TILE - 1].0, &z[width].0));
+                assert!(Arc::ptr_eq(&z[width - 1].0, &z[2 * width - 1].0));
+            }
             collisions += full.collisions.len();
             for (full, delta) in full.stock.stock.rays.iter().zip(&delta.stock.stock.rays) {
                 assert!(full.iter().eq(delta.iter()));

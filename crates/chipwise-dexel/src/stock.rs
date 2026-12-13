@@ -913,6 +913,20 @@ struct RaySweep {
 }
 
 impl RaySweep {
+    // Equal inputs to finish produce identical archives, including the
+    // first-removal sources, live slots and conservative snapped envelope.
+    fn same_history(&self, other: &Self) -> bool {
+        let bits = |r: &Range| (r.low.to_bits(), r.high.to_bits());
+        let slot = |i: &Interval| (bits(&i.range), i.source);
+        self.material.as_ref().map(bits) == other.material.as_ref().map(bits)
+            && self.live.iter().map(bits).eq(other.live.iter().map(bits))
+            && self
+                .removed
+                .iter()
+                .map(slot)
+                .eq(other.removed.iter().map(slot))
+    }
+
     fn from_ray(ray: &Ray) -> Self {
         let mut live = Vec::new();
         let mut removed = Vec::new();
@@ -1957,15 +1971,33 @@ fn sweep_tiles(
         }
         check_canceled(canceled)?;
         let mut bytes = 0;
-        for (index, updated) in changed.into_iter().enumerate() {
+        let mut changed = changed.into_iter().enumerate().peekable();
+        while let Some((index, updated)) = changed.next() {
             if let Some(updated) = updated {
+                let mut end = index + 1;
+                // A run of identical pending rays gives the same interned
+                // archive. Keep every index in order for volume and contact
+                // accounting, even when the run crosses a tile row.
+                if sparse_predecessor.is_some() && !track_intervals {
+                    while changed
+                        .next_if(|(_, next)| {
+                            next.as_ref().is_some_and(|next| updated.same_history(next))
+                        })
+                        .is_some()
+                    {
+                        end += 1;
+                    }
+                }
                 let ray = intern(updated.finish(compact));
                 if track_intervals {
                     bytes += ray.intervals.bytes();
                 }
                 if sparse_predecessor.is_some() {
-                    let ray_index = (b0 + index / width) * grid.dims[u] + a0 + index % width;
-                    changed_rays.push((ray_index, ray));
+                    let ray_index = |i: usize| (b0 + i / width) * grid.dims[u] + a0 + i % width;
+                    for i in index..end - 1 {
+                        changed_rays.push((ray_index(i), ray.clone()));
+                    }
+                    changed_rays.push((ray_index(end - 1), ray));
                 } else {
                     rays[index] = ray;
                 }
@@ -2375,6 +2407,30 @@ pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_live_runs_alone_do_not_certify_a_shared_archive() {
+        let mut a = RaySweep::from_ray(&Ray::uncut(Some(Range::new(-2.0, 2.0))));
+        a.remove(Range::new(-1.0, 0.0), 7);
+        a.remove(Range::new(0.25, 1.0), 8);
+        assert!(a.same_history(&a.clone()));
+
+        let mut b = a.clone();
+        b.removed[0].source = 9;
+        assert!(!a.same_history(&b));
+        let mut b = a.clone();
+        b.removed.swap(0, 1);
+        assert!(!a.same_history(&b));
+        let mut b = a.clone();
+        b.removed[0].range.high = -0.0;
+        assert!(!a.same_history(&b));
+        let mut b = a.clone();
+        b.live[1].low = -0.0;
+        assert!(!a.same_history(&b));
+        let mut b = a.clone();
+        b.material.as_mut().unwrap().high = 2.0_f64.next_up();
+        assert!(!a.same_history(&b));
+    }
 
     #[test]
     fn segmented_ray_keeps_first_removal_sources_and_left_boundary_ownership() {
