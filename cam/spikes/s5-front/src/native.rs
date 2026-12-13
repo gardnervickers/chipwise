@@ -3,6 +3,7 @@ mod drive;
 mod inputs;
 mod prepared;
 mod region;
+mod taper;
 
 use std::sync::{Arc, Mutex};
 
@@ -21,12 +22,17 @@ use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use crate::section::{Level, LevelPlan};
+use crate::section::{Level, LevelPlan, PathPoint, PostedModel};
 
 /// Plans one chronological level in physical chart millimetres. The adapter
 /// offers what it proposes to the judge.
 pub trait LevelPlanner: Send + Sync {
     fn plan(&self, level: &Level) -> Result<LevelPlan, String>;
+
+    /// Plan cleanup of a thin wall against stock already cleared below it.
+    fn plan_taper_wall(&self, level: &Level) -> Result<LevelPlan, String> {
+        self.plan(level)
+    }
 }
 
 /// Reserved planner setting. Every admitted preview uses constant cut feed.
@@ -152,16 +158,28 @@ impl NextPlanner for NativeAdapter {
         };
         let result = chain(&operation, options);
         let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
-        let omitted_floor = pattern.omitted_floor.into_inner().expect("omitted roughing floor");
+        let omitted_floor = pattern
+            .omitted_floor
+            .into_inner()
+            .expect("omitted roughing floor");
         // The links were chosen with the feeds' values. The plan stands while
         // every arrival, tried in the order the feeds as they are give, comes
         // out on the way it did.
         let choices = pattern.choices.into_inner().expect("arrival choices");
         let machine_rates = pattern.machine_rates;
+        // Failed trials can become admissible after a feed edit. Their
+        // arrival choices stay in the reuse decision. Opt-in comparisons
+        // also compare elapsed traversal at the resolved feed values.
+        let compared_at = recipe.depth_first_taper.then_some([
+            recipe.cut_feed,
+            recipe.entry_feed,
+            recipe.ramp_feed,
+        ]);
         op.ask(Arc::new(move |op| {
             inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
                 let now = rates(machine_rates, feeds);
-                choices.iter().all(|choice| choice.holds(now))
+                compared_at.is_none_or(|original| feeds == original)
+                    && choices.iter().all(|choice| choice.holds(now))
             })
         }));
         match (result, gaps) {
@@ -283,6 +301,15 @@ enum PreparationError {
     Planning(Box<PlanError>),
 }
 
+impl PreparationError {
+    fn into_plan_error(self, ctx: &PatternCtx<'_>) -> PlanError {
+        match self {
+            Self::Input(message) => preparation_input_error(ctx, message),
+            Self::Planning(error) => *error,
+        }
+    }
+}
+
 impl From<String> for PreparationError {
     fn from(message: String) -> Self {
         Self::Input(message)
@@ -307,6 +334,42 @@ const OUTSIDE_ONLY_NO_CUTS: &str = "No entry from outside the stock. Turn off Ou
 /// needs to remove.
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
+#[derive(Clone, Default)]
+struct CutProgress {
+    tail: Option<PathPoint>,
+    passes: usize,
+    withheld: usize,
+    cut_depths: Vec<u64>,
+    cut_above: Vec<Vec<crate::Point>>,
+    /// Stock below which an earlier pass could not arrive.
+    shadows: Vec<(f64, Vec<crate::Point>)>,
+}
+
+enum LevelAdmission<'a> {
+    Standard,
+    Core {
+        target: &'a chipwise_geom::Region2,
+        scoped: bool,
+    },
+    Wall(&'a chipwise_geom::Region2),
+    Continuation(chipwise_geom::Aabb2),
+}
+
+impl<'a> LevelAdmission<'a> {
+    fn target(&self) -> Option<&'a chipwise_geom::Region2> {
+        match self {
+            Self::Core { target, .. } | Self::Wall(target) => Some(target),
+            Self::Standard | Self::Continuation(_) => None,
+        }
+    }
+}
+
+struct TaperStage {
+    branch: prepared::Schedule,
+    progress: CutProgress,
+    material: taper::CoverageObservation,
+}
+
 impl LivePattern<'_> {
     /// Choose links with the actual cutting, entry and ramp rates.
     fn rates(&self) -> drive::Rates {
@@ -328,10 +391,7 @@ impl LivePattern<'_> {
         let prepared = self.prepare(ctx, judge);
         // Preserve cancellation even when an inner schedule returned a string.
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        prepared.map_err(|error| match error {
-            PreparationError::Input(message) => preparation_input_error(ctx, message),
-            PreparationError::Planning(error) => *error,
-        })
+        prepared.map_err(|error| error.into_plan_error(ctx))
     }
 
     fn prepare(
@@ -339,24 +399,15 @@ impl LivePattern<'_> {
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PreparationError> {
-        let mut tail = None;
+        let mut progress = CutProgress::default();
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
+        prepared.travel_feed = Some(self.travel_feed);
         let mut clock = StageClock::default();
         let (schedule, omitted_floor) = clock.time(0, || self.recipe.schedule(ctx))?;
         let removable = schedule
             .iter()
             .any(|scheduled| !scheduled.section.removable.components().is_empty());
-        let mut pass_count = 0;
-        // Entries outside-only entry held back.
-        let mut withheld = 0;
-        // Depths that accepted cuts have been made at.
-        let mut cut_depths: Vec<u64> = Vec::new();
-        // The stock outline of the last level that cut.
-        let mut cut_above = Vec::new();
-        // Stock that a level left because no pass could arrive at it, with
-        // that level's depth.
-        let mut shadows: Vec<(f64, Vec<crate::Point>)> = Vec::new();
         let model = self.recipe.stock_model(ctx)?;
         // Commits preserve the stock's sampling grid. Use the same reserve
         // for every crossing and the final clearance plane.
@@ -375,159 +426,60 @@ impl LivePattern<'_> {
             rates: self.rates(),
             choices: Some(&self.choices),
         };
-        for (index, scheduled) in schedule.into_iter().enumerate() {
-            ctx.cancellation
-                .check(ctx.op, Stage::Pattern)
-                .map_err(|err| err.to_string())?;
-            let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
-            // The judge carries the one stock model: the incoming stock
-            // after every accepted move.
-            let cut_here = cut_depths.contains(&level.depth.to_bits());
-            let cut_below = cut_depths
-                .iter()
-                .any(|&depth| f64::from_bits(depth) < level.depth);
-            // A rest level with nothing to remove plans no pass whatever
-            // stock stands, so it is not rolled against the live stock.
-            if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
-                clock.time(1, || {
-                    self.recipe
-                        .roll(ctx, judge, &mut level, cut_here, cut_below, &cut_above)
-                })?;
-            }
-            // Diagnostic: write each level's section for inspection.
-            if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
-                let name = format!("{}.{index}.json", ctx.op.0);
-                if let Ok(json) = serde_json::to_vec(&level) {
-                    let _ = std::fs::write(std::path::Path::new(&dir).join(name), json);
-                }
-            }
-            let shadow: Vec<_> = shadows
-                .iter()
-                .filter(|(depth, _)| level.depth < *depth)
-                .map(|(_, ring)| ring.clone())
-                .collect();
-            if !shadow.is_empty() {
-                level.section =
-                    crate::polygon_flow::shadowed(&level.section, &shadow, level.tool_radius);
-            }
-            let plan = clock.time(3, || self.planner.plan(&level))?;
-            let LevelPlan {
-                passes,
-                entries,
-                proposed,
-                gaps,
-            } = plan;
-            let gaps = gaps.into_iter().filter(|gap| {
-                // Refinement limits the centre domain to the selected pocket.
-                // Material outside that scope belongs to the base levels.
-                scheduled.source != "additional"
-                    || gap.reason != AdaptiveGapReason::OutsideToolReach
-            });
-            {
-                // The judge holds the real stock after every accepted leg
-                // and decides each arrival. The enclosure only records the
-                // cuts for the planner's next level.
-                prepared.travel_feed = Some(self.travel_feed);
-                let driven = clock.time(4, || {
-                    let frame = inputs::landing_frame(ctx, level.depth)?;
-                    drive::level(
-                        &level,
-                        judge,
-                        |judge, start| {
-                            if ctx.cancellation.is_cancelled() {
-                                return None;
-                            }
-                            let stock = judge.stock();
-                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                            drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
-                        },
-                        |judge, centre, reach, range| {
-                            if ctx.cancellation.is_cancelled() {
-                                return range[1];
-                            }
-                            let stock = judge.stock();
-                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                            let lift = |[x, y]: crate::Point, depth| {
-                                let at = chipwise_geom::Point2::new(x, y);
-                                ctx.chart.lift(at, depth).ok().map(|lifted| lifted.point)
-                            };
-                            drive::clear_above(stock, lift, centre, reach, pitch, range)
-                        },
-                        |judge| {
-                            // Unread is not outside.
-                            if ctx.cancellation.is_cancelled() {
-                                return None;
-                            }
-                            let stock = judge.stock();
-                            let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                            drive::stock_footprint(stock, &frame, pitch)
-                        },
-                        passes,
-                        entries,
-                        proposed,
-                        &mut tail,
-                        heights,
-                        pass_count,
-                        &mut |judge, from, path, pass| {
-                            // Once cancelled, every way is refused unread; the
-                            // check after the level ends the operation.
-                            if ctx.cancellation.is_cancelled() {
-                                return Err(0);
-                            }
-                            self.recipe.check_landing(ctx, judge, &level, from, path)?;
-                            prepared.offer(
-                                judge,
-                                from,
-                                path,
-                                index,
-                                pass,
-                                &self.recipe.frame,
-                                model,
-                            )
-                        },
+        let mut index = 0;
+        while index < schedule.len() {
+            let end = taper::base_after(&schedule, index).unwrap_or(index);
+            let fine = &schedule[index..end];
+            let accepted =
+                if fine.is_empty() || heights.outside_only || !self.recipe.depth_first_taper {
+                    false
+                } else if let Some(trial) = clock.time(0, || {
+                    taper::candidate(
+                        &schedule[end],
+                        fine,
+                        ctx.cutter.profile().max_radius(),
+                        ctx.tolerance.total(),
                     )
-                })?;
-                ctx.cancellation
-                    .check(ctx.op, Stage::Pattern)
-                    .map_err(|err| err.to_string())?;
-                // Diagnostic: how much of the level's material the real
-                // stock still holds after its accepted cuts.
-                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() && driven.passes > 0 {
-                    let standing = self.recipe.standing(ctx, judge, &level, true)?;
-                    let left = crate::polygon_flow::standing(
-                        &level.section.removable_polylines,
-                        &standing,
-                    );
-                    eprintln!(
-                        "adaptive level {index} depth {:.3}: {:.1} of {:.1} mm2 still standing",
-                        level.depth,
-                        crate::section::area(&left),
-                        crate::section::area(&level.section.removable_polylines),
-                    );
-                }
-                // What a skipped pass was to remove is reported where the
-                // real stock still holds it.
-                let uncut = if driven.missed.is_empty() {
-                    Vec::new()
+                }) {
+                    self.prepare_taper(
+                        ctx,
+                        judge,
+                        index,
+                        &schedule[index..=end],
+                        trial,
+                        heights,
+                        model,
+                        &mut prepared,
+                        &mut progress,
+                        &mut clock,
+                    )?
                 } else {
-                    let standing = self.recipe.standing(ctx, judge, &level, true)?;
-                    crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
+                    false
                 };
-                // The levels below cannot arrive through it either.
-                shadows.extend(
-                    uncut
-                        .iter()
-                        .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
-                );
-                prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
-                if driven.passes > 0 {
-                    cut_depths.push(level.depth.to_bits());
-                    cut_above = level.section.stock_polylines.clone();
+            if !accepted {
+                for (index, scheduled) in (index..=end).zip(&schedule[index..=end]) {
+                    self.prepare_level(
+                        ctx,
+                        judge,
+                        index,
+                        scheduled,
+                        heights,
+                        model,
+                        &mut prepared,
+                        &mut progress,
+                        &mut clock,
+                        LevelAdmission::Standard,
+                    )?;
                 }
-                pass_count += driven.passes;
-                withheld += driven.withheld;
             }
+            index = end + 1;
         }
+        let CutProgress {
+            tail,
+            passes: pass_count,
+            withheld,
+            ..
+        } = progress;
         // Stock left only in fragments too small to be worth a cut, or only
         // where this tool cannot go, is nothing left to rough, not a
         // planning failure. Stock in regions narrower than the planner's
@@ -590,10 +542,732 @@ impl LivePattern<'_> {
             Some(GapReport::Generated(prepared.gaps));
         Ok(prepared.stream)
     }
+
+    /// Compare both orders from the same accepted prefix, retaining their
+    /// original offers. Neither stock reads nor arrival choices are erased
+    /// by a withdrawn trial because they also control reuse of the decision.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_taper(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        first: usize,
+        usual: &[inputs::Scheduled],
+        trial: taper::TrialSlab,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &mut prepared::Schedule,
+        progress: &mut CutProgress,
+        clock: &mut StageClock,
+    ) -> Result<bool, PreparationError> {
+        let base = usual.last().expect("taper slab has a base");
+        let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+        let radius = ctx.cutter.profile().max_radius();
+        let reserve = radius + ctx.tolerance.total() + judge.stock().sampling_error();
+        let bounds = trial.bounds.expanded(reserve);
+        let observation_level = chipwise_ops_prismatic::adaptive::RoughingLevel {
+            // Both orders can touch stock above the programmed slab
+            // during entry. Compare those columns up to the blank top.
+            top: heights.blank_top,
+            depth: base.level.depth,
+        };
+        let mut try_stage = |judge: &mut dyn PreparedJudge, trial: &taper::TrialSlab| {
+            self.stage_taper(
+                ctx,
+                judge,
+                first,
+                usual,
+                trial,
+                heights,
+                model,
+                prepared,
+                progress,
+                clock,
+                bounds,
+                observation_level,
+            )
+        };
+        let intermediate = trial.intermediate(usual);
+        let mut staged = try_stage(judge, &trial)?;
+        let tried_intermediate = staged.is_none();
+        if staged.is_none()
+            && let Some(intermediate) = &intermediate
+        {
+            staged = try_stage(judge, intermediate)?;
+        }
+        if staged.is_none() {
+            if timing {
+                eprintln!(
+                    "adaptive taper slab {first} depth {:.3}: fallback",
+                    base.level.depth
+                );
+            }
+            return Ok(false);
+        }
+
+        let mut canonical = prepared.branch(None);
+        let mut original = progress.clone();
+        let mut reference = None;
+        judge.try_group(&mut |judge| {
+            for (offset, scheduled) in usual.iter().enumerate() {
+                self.prepare_level(
+                    ctx,
+                    judge,
+                    first + offset,
+                    scheduled,
+                    heights,
+                    model,
+                    &mut canonical,
+                    &mut original,
+                    clock,
+                    LevelAdmission::Standard,
+                )
+                .map_err(|error| error.into_plan_error(ctx))?;
+            }
+            reference =
+                self.recipe
+                    .taper_observations(ctx, judge.stock(), bounds, observation_level);
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            Ok(false)
+        })?;
+        let seconds = |branch: &prepared::Schedule, tail| {
+            branch.seconds(heights.rates.rapid)
+                + drive::retract(tail, heights)
+                    .map_or(0.0, |path| heights.rates.path_seconds(tail, &path))
+        };
+        let usual_time = seconds(&canonical, original.tail);
+        let qualifies = |staged: &TaperStage| {
+            let trial_time = seconds(&staged.branch, staged.progress.tail);
+            let same_outside =
+                staged
+                    .branch
+                    .same_removal_outside(&canonical, &self.recipe.frame, bounds, reserve);
+            let alike = trial_time < usual_time
+                && same_outside
+                && reference.as_ref().is_some_and(|standard| {
+                    staged
+                        .material
+                        .no_worse_than(standard, ctx.tolerance.total())
+                });
+            if timing {
+                eprintln!(
+                    "adaptive taper slab {first} depth {:.3}: deep {:.3} s, standard {:.3} s, {}",
+                    base.level.depth,
+                    trial_time,
+                    usual_time,
+                    if alike { "qualified" } else { "fallback" },
+                );
+                if !same_outside {
+                    eprintln!(
+                        "adaptive taper stock comparison: removing sweeps differ outside the crop"
+                    );
+                }
+            }
+            alike
+        };
+        let mut qualified = staged.filter(&qualifies);
+        if qualified.is_none()
+            && !tried_intermediate
+            && let Some(intermediate) = &intermediate
+        {
+            qualified = self
+                .stage_taper(
+                    ctx,
+                    judge,
+                    first,
+                    usual,
+                    intermediate,
+                    heights,
+                    model,
+                    prepared,
+                    progress,
+                    clock,
+                    bounds,
+                    observation_level,
+                )?
+                .filter(&qualifies);
+        }
+
+        let (desired, next, depth_first) = match qualified {
+            Some(staged) => (staged.branch, staged.progress, true),
+            None => (canonical, original, false),
+        };
+        let kept = judge.try_group(&mut |judge| {
+            let repeated = desired.repeat_offers(judge);
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            Ok(repeated)
+        })?;
+        if kept {
+            if timing && depth_first {
+                eprintln!(
+                    "adaptive taper slab {first} depth {:.3}: accepted depth-first",
+                    base.level.depth
+                );
+            }
+            prepared.take_branch(desired);
+            *progress = next;
+        }
+        Ok(kept)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_taper(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        first: usize,
+        usual: &[inputs::Scheduled],
+        trial: &taper::TrialSlab,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &prepared::Schedule,
+        progress: &CutProgress,
+        clock: &mut StageClock,
+        bounds: chipwise_geom::Aabb2,
+        observation_level: chipwise_ops_prismatic::adaptive::RoughingLevel,
+    ) -> Result<Option<TaperStage>, PlanError> {
+        let core = trial
+            .core
+            .as_ref()
+            .unwrap_or_else(|| usual.last().expect("taper slab has a base"));
+        let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+        let mut branch = prepared.branch(Some(prepared::AxialLimit {
+            stepdown: self.recipe.params.stepdown,
+            radius: ctx.cutter.profile().max_radius(),
+            flute: ctx.cutter.flute_length(),
+            tolerance: ctx.tolerance.total(),
+        }));
+        let mut candidate = progress.clone();
+        let mut material = None;
+        judge.try_group(&mut |judge| {
+            let result = (|| -> Result<bool, PreparationError> {
+                if !self.prepare_level(
+                    ctx,
+                    judge,
+                    first,
+                    core,
+                    heights,
+                    model,
+                    &mut branch,
+                    &mut candidate,
+                    clock,
+                    LevelAdmission::Core {
+                        target: &trial.floor_target,
+                        scoped: trial.core.is_some(),
+                    },
+                )? {
+                    return Ok(false);
+                }
+                let cut_above = candidate.cut_above.clone();
+                for (offset, wall) in trial.walls.iter().enumerate() {
+                    if !self.prepare_level(
+                        ctx,
+                        judge,
+                        first + offset + 1,
+                        wall,
+                        heights,
+                        model,
+                        &mut branch,
+                        &mut candidate,
+                        clock,
+                        LevelAdmission::Wall(&wall.section.removable),
+                    )? {
+                        return Ok(false);
+                    }
+                }
+                candidate.cut_above = cut_above;
+                for (offset, scheduled) in usual.iter().enumerate().skip(trial.first_remaining) {
+                    if !self.prepare_level(
+                        ctx,
+                        judge,
+                        first + offset,
+                        scheduled,
+                        heights,
+                        model,
+                        &mut branch,
+                        &mut candidate,
+                        clock,
+                        LevelAdmission::Continuation(bounds),
+                    )? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })();
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            if matches!(result, Ok(true)) {
+                // Check the actual next retract before the speculative
+                // path can be used, including at the end of an operation.
+                let mut exit_clear = true;
+                if let Some(path) = drive::retract(candidate.tail, heights) {
+                    exit_clear = false;
+                    let mut exit = branch.branch(None);
+                    judge.try_group(&mut |judge| {
+                        exit_clear = exit
+                            .offer(
+                                judge,
+                                candidate.tail,
+                                &path,
+                                0,
+                                candidate.passes,
+                                &self.recipe.frame,
+                                model,
+                            )
+                            .is_ok();
+                        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                        Ok(false)
+                    })?;
+                }
+                if exit_clear {
+                    material = self.recipe.taper_observations(
+                        ctx,
+                        judge.stock(),
+                        bounds,
+                        observation_level,
+                    );
+                } else if timing {
+                    eprintln!("adaptive taper stock comparison: candidate exit refused");
+                }
+            }
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            Ok(false)
+        })?;
+        Ok(material.map(|material| TaperStage {
+            branch,
+            progress: candidate,
+            material,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_level(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        index: usize,
+        scheduled: &inputs::Scheduled,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &mut prepared::Schedule,
+        progress: &mut CutProgress,
+        clock: &mut StageClock,
+        admission: LevelAdmission<'_>,
+    ) -> Result<bool, PreparationError> {
+        ctx.cancellation
+            .check(ctx.op, Stage::Pattern)
+            .map_err(|err| err.to_string())?;
+        let coverage = admission.target();
+        let axial_scope = match admission {
+            LevelAdmission::Continuation(bounds) => Some(bounds),
+            _ => None,
+        };
+        let wall = matches!(admission, LevelAdmission::Wall(_));
+        let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
+        let restricted = wall || local_core;
+        let mut level = clock.time(1, || self.recipe.level(ctx, index, scheduled))?;
+        // The judge carries the one stock model: the incoming stock
+        // after every accepted move.
+        let cut_here = progress.cut_depths.contains(&level.depth.to_bits());
+        let cut_below = progress
+            .cut_depths
+            .iter()
+            .any(|&depth| f64::from_bits(depth) < level.depth);
+        // A rest level with nothing to remove plans no pass whatever
+        // stock stands, so it is not rolled against the live stock.
+        if let Some(target) = coverage.filter(|_| restricted) {
+            if target.components().is_empty() {
+                return Ok(false);
+            }
+            clock.time(1, || self.recipe.taper_wall(ctx, judge, &mut level, target))?;
+        } else if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
+            clock.time(1, || {
+                self.recipe.roll(
+                    ctx,
+                    judge,
+                    &mut level,
+                    cut_here,
+                    cut_below,
+                    &progress.cut_above,
+                )
+            })?;
+        }
+        // Diagnostic: write each level's section for inspection.
+        if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
+            let name = format!("{}.{index}.json", ctx.op.0);
+            if let Ok(json) = serde_json::to_vec(&level) {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(name), json);
+            }
+        }
+        let shadow: Vec<_> = progress
+            .shadows
+            .iter()
+            .filter(|(depth, _)| level.depth < *depth)
+            .map(|(_, ring)| ring.clone())
+            .collect();
+        if !shadow.is_empty() {
+            level.section =
+                crate::polygon_flow::shadowed(&level.section, &shadow, level.tool_radius);
+        }
+        // From the deeper cuts, the stock inside the programmed wall band
+        // was cleared below the tip plane. Try the contour while this
+        // stronger clearance is still the relevant evidence.
+        let mut contour_passes = if wall {
+            let passes = self.finish_wall(
+                ctx, judge, index, &level, heights, model, prepared, progress, clock, 0, true,
+            )?;
+            if passes > 0 {
+                self.recipe.taper_wall(
+                    ctx,
+                    judge,
+                    &mut level,
+                    coverage.expect("taper wall target"),
+                )?;
+            }
+            passes
+        } else {
+            0
+        };
+        let plan = clock.time(3, || {
+            if wall {
+                self.planner.plan_taper_wall(&level)
+            } else {
+                self.planner.plan(&level)
+            }
+        })?;
+        let LevelPlan {
+            passes,
+            entries,
+            proposed,
+            gaps,
+        } = plan;
+        let gaps = gaps.into_iter().filter(|gap| {
+            // Refinement limits the centre domain to the selected pocket.
+            // Material outside that scope belongs to the base levels.
+            !scheduled.source.refinement() || gap.reason != AdaptiveGapReason::OutsideToolReach
+        });
+        let driven = clock.time(4, || {
+            self.drive_level(
+                ctx,
+                judge,
+                index,
+                &level,
+                passes,
+                entries,
+                proposed,
+                heights,
+                model,
+                prepared,
+                &mut progress.tail,
+                progress.passes + contour_passes,
+                wall,
+                false,
+                axial_scope,
+            )
+        })?;
+        if (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
+            contour_passes = self.finish_wall(
+                ctx,
+                judge,
+                index,
+                &level,
+                heights,
+                model,
+                prepared,
+                progress,
+                clock,
+                driven.passes,
+                wall,
+            )?;
+        }
+        {
+            ctx.cancellation
+                .check(ctx.op, Stage::Pattern)
+                .map_err(|err| err.to_string())?;
+            // Diagnostic: how much of the level's material the real
+            // stock still holds after its accepted cuts.
+            if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() && driven.passes > 0 {
+                let standing = self.recipe.standing(ctx, judge, &level, true)?;
+                let left =
+                    crate::polygon_flow::standing(&level.section.removable_polylines, &standing);
+                eprintln!(
+                    "adaptive level {index} depth {:.3}: {:.1} of {:.1} mm2 still standing",
+                    level.depth,
+                    crate::section::area(&left),
+                    crate::section::area(&level.section.removable_polylines),
+                );
+            }
+            // What a skipped pass was to remove is reported where the
+            // real stock still holds it.
+            let uncut = if driven.missed.is_empty() {
+                Vec::new()
+            } else {
+                let standing = self.recipe.standing(ctx, judge, &level, true)?;
+                crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
+            };
+            if matches!(admission, LevelAdmission::Continuation(_)) && !uncut.is_empty() {
+                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                    eprintln!(
+                        "adaptive taper continuation {index} depth {:.3}: uncertified arrival",
+                        level.depth
+                    );
+                }
+                return Ok(false);
+            }
+            if let Some(target) = coverage {
+                let covered = uncut.is_empty()
+                    && self
+                        .recipe
+                        .taper_coverage(ctx, judge, level.depth, target)?;
+                if !covered {
+                    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                        eprintln!(
+                            "adaptive taper level {index} depth {:.3}: {}",
+                            level.depth,
+                            if uncut.is_empty() {
+                                "standing target stock"
+                            } else {
+                                "uncertified arrival"
+                            },
+                        );
+                    }
+                    return Ok(false);
+                }
+            }
+            // The levels below cannot arrive through it either.
+            progress.shadows.extend(
+                uncut
+                    .iter()
+                    .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
+            );
+            prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
+            if driven.passes + contour_passes > 0 {
+                progress.cut_depths.push(level.depth.to_bits());
+                progress.cut_above = level.section.stock_polylines.clone();
+            }
+            progress.passes += driven.passes + contour_passes;
+            progress.withheld += driven.withheld;
+        }
+        Ok(true)
+    }
+
+    /// Thin wall stock can be cleared by a pass along the legal centre
+    /// boundary before falling back to a guided fill. It is an
+    /// optional cut. Keep only sectors whose load and arrivals passed the
+    /// chronological audit. The guide and final comparison still decide
+    /// whether the wall's original target is covered.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_wall(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        index: usize,
+        level: &Level,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &mut prepared::Schedule,
+        progress: &mut CutProgress,
+        clock: &mut StageClock,
+        prefix: usize,
+        ascending: bool,
+    ) -> Result<usize, PlanError> {
+        let pitch = inputs::standing_pitch(ctx, judge.stock().sampling_error());
+        let passes = taper::wall_contours(level, progress.tail, pitch);
+        if passes.is_empty() {
+            return Ok(0);
+        }
+        let mut passes = Some(passes);
+        let mut contour = prepared.branch(Some(prepared::AxialLimit {
+            stepdown: self.recipe.params.stepdown,
+            radius: level.tool_radius,
+            flute: ctx.cutter.flute_length(),
+            tolerance: ctx.tolerance.total(),
+        }));
+        let mut tail = progress.tail;
+        let mut count = 0;
+        let mut incomplete = false;
+        let kept = judge.try_group(&mut |judge| {
+            let result = clock.time(4, || {
+                self.drive_level(
+                    ctx,
+                    judge,
+                    index,
+                    level,
+                    passes.take().expect("one contour trial"),
+                    Vec::new(),
+                    Vec::new(),
+                    heights,
+                    model,
+                    &mut contour,
+                    &mut tail,
+                    progress.passes + prefix,
+                    ascending,
+                    true,
+                    None,
+                )
+            });
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            if let Ok(driven) = result
+                && driven.passes > 0
+            {
+                count = driven.passes;
+                incomplete = !driven.missed.is_empty();
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+            eprintln!(
+                "adaptive taper wall contour {index} depth {:.3}: {}",
+                level.depth,
+                if !kept {
+                    "refused"
+                } else if incomplete {
+                    "partially accepted"
+                } else {
+                    "accepted"
+                },
+            );
+        }
+        if kept {
+            prepared.take_branch(contour);
+            progress.tail = tail;
+            return Ok(count);
+        }
+        Ok(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drive_level(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn PreparedJudge,
+        index: usize,
+        level: &Level,
+        passes: Vec<Vec<crate::Point>>,
+        entries: Vec<crate::section::HelixEntry>,
+        proposed: Vec<Option<Vec<crate::Point>>>,
+        heights: drive::Heights<'_>,
+        model: PostedModel,
+        prepared: &mut prepared::Schedule,
+        tail: &mut Option<PathPoint>,
+        first_pass: usize,
+        wall: bool,
+        finish: bool,
+        axial_scope: Option<chipwise_geom::Aabb2>,
+    ) -> Result<drive::Driven, String> {
+        let frame = inputs::landing_frame(ctx, level.depth)?;
+        drive::level(
+            level,
+            judge,
+            |judge, start| {
+                if wall || finish || ctx.cancellation.is_cancelled() {
+                    return None;
+                }
+                let stock = judge.stock();
+                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
+            },
+            |judge, start| {
+                if !wall || ctx.cancellation.is_cancelled() {
+                    return None;
+                }
+                let stock = judge.stock();
+                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                drive::side_lead(
+                    stock,
+                    &frame,
+                    start,
+                    level,
+                    pitch,
+                    heights.blank_top,
+                    self.recipe.params.stepdown.min(model.flute_length_mm),
+                    || ctx.cancellation.is_cancelled(),
+                )
+            },
+            |judge, centre, reach, range| {
+                if ctx.cancellation.is_cancelled() {
+                    return range[1];
+                }
+                let stock = judge.stock();
+                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                let lift = |[x, y]: crate::Point, depth| {
+                    let at = chipwise_geom::Point2::new(x, y);
+                    ctx.chart.lift(at, depth).ok().map(|lifted| lifted.point)
+                };
+                drive::clear_above(stock, lift, centre, reach, pitch, range)
+            },
+            |judge| {
+                // Unread is not outside.
+                if ctx.cancellation.is_cancelled() {
+                    return None;
+                }
+                let stock = judge.stock();
+                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
+                drive::stock_footprint(stock, &frame, pitch)
+            },
+            passes,
+            entries,
+            proposed,
+            tail,
+            heights,
+            first_pass,
+            &mut |judge, from, path, pass| {
+                // Once cancelled, every way is refused unread; the
+                // check after the level ends the operation.
+                if ctx.cancellation.is_cancelled() {
+                    return Err(0);
+                }
+                self.recipe.check_landing(ctx, judge, level, from, path)?;
+                prepared.offer_checked(
+                    judge,
+                    from,
+                    path,
+                    index,
+                    pass,
+                    &self.recipe.frame,
+                    model,
+                    axial_scope,
+                    |stock, leg| {
+                        if !finish || leg.kind != chipwise_toolpath::MoveKind::Cut {
+                            return true;
+                        }
+                        let unlift = |point| {
+                            frame
+                                .inverse()
+                                .apply_point(chipwise_geom::PointIn::new(point))
+                                .into_inner()
+                        };
+                        let from = unlift(leg.from);
+                        let to = unlift(leg.to);
+                        let cut_plane = -crate::tolerance::POSTED_TOLERANCE_MM;
+                        let rounding = 64.0
+                            * f64::EPSILON
+                            * (1.0 + leg.from.abs().max(leg.to.abs()).max_element());
+                        (from.z - cut_plane).abs().max((to.z - cut_plane).abs()) <= rounding
+                            && drive::wall_band_clear(
+                                stock,
+                                &frame,
+                                from.truncate().to_array(),
+                                to.truncate().to_array(),
+                                level,
+                                self.recipe.params.stepdown.min(model.flute_length_mm),
+                                &|| ctx.cancellation.is_cancelled(),
+                            )
+                    },
+                )
+            },
+        )
+    }
 }
 
 fn preparation_input_error(ctx: &PatternCtx<'_>, message: impl Into<String>) -> PlanError {
-    PlanError::new(ctx.op, Stage::Pattern, None, PlanErrorKind::InvalidInput, message)
+    PlanError::new(
+        ctx.op,
+        Stage::Pattern,
+        None,
+        PlanErrorKind::InvalidInput,
+        message,
+    )
 }
 
 /// The rates a level's links are timed with, from the machine's top feed

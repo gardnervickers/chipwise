@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Depth-first roughing in drafted pockets](2026-12-13-taper-depth-order.md) (Dec 13 2026) | Joint depth and width, chronological rollback, and decoded and stock results (#604). |
 | [Reusing native plane slices](2026-12-13-plane-slice-reuse.md) (Dec 13 2026) | Trial validation costs, compact vertices, eviction pressure and two-host edit measurements. |
 | [Canceling a queued plan](2026-12-13-queued-cancellation.md) (Dec 13 2026) | Canceled return versus preview and release while a different caller owns the planner. |
 | [Streaming sparse ray totals](2026-12-13-streaming-ray-totals.md) (Dec 13 2026) | Ordered accounting, temporary storage and a new breakdown of the original reuse check. |

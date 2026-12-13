@@ -557,6 +557,31 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
             })
     }
 
+    fn try_group(
+        &mut self,
+        work: &mut dyn FnMut(&mut dyn crate::pattern::PreparedJudge) -> Result<bool, PlanError>,
+    ) -> Result<bool, PlanError> {
+        let checkpoint = self.walk.as_ref().map(Walk::mark);
+        let report = self.run.report.clone();
+        let accepted = (self.accepted.len(), self.accepted_axis);
+        let result = work(self);
+        if !matches!(result, Ok(true)) {
+            match (checkpoint, &mut self.walk) {
+                (Some(checkpoint), Some(walk)) => walk.rewind(checkpoint),
+                (None, walk) => {
+                    if let Some(walk) = walk.take() {
+                        walk.retire();
+                    }
+                }
+                (Some(_), None) => unreachable!("accepted walk survives a group"),
+            }
+            self.run.report = report;
+            self.accepted.truncate(accepted.0);
+            self.accepted_axis = accepted.1;
+        }
+        result
+    }
+
     fn stock(&self) -> &dyn StockView {
         self.walk
             .as_ref()
@@ -691,7 +716,38 @@ struct Walk<'a> {
     levels: HashMap<([u64; 3], i64), Option<LevelCertificate<'a>>>,
 }
 
+struct WalkMark {
+    successor: Option<Arc<dyn StockView>>,
+    unswept: Vec<PreparedLeg>,
+    whole: bool,
+    axis: Option<Unit3>,
+    index: usize,
+    batched: usize,
+}
+
 impl Walk<'_> {
+    fn mark(&self) -> WalkMark {
+        WalkMark {
+            successor: self.successor.clone(),
+            unswept: self.unswept.clone(),
+            whole: self.whole,
+            axis: self.axis,
+            index: self.index,
+            batched: self.batched,
+        }
+    }
+
+    fn rewind(&mut self, mark: WalkMark) {
+        if let Some(stock) = std::mem::replace(&mut self.successor, mark.successor) {
+            self.retired.drop_later(stock);
+        }
+        self.unswept = mark.unswept;
+        self.whole = mark.whole;
+        self.axis = mark.axis;
+        self.index = mark.index;
+        self.batched = mark.batched;
+    }
+
     fn audit(
         &mut self,
         scope: &AuditScope<'_>,

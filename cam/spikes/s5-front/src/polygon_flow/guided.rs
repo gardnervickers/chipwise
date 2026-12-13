@@ -14,7 +14,7 @@ fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
 
 /// Plans one level. Its section already holds only the stock that still
 /// stands.
-pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
+pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let step = level
@@ -54,7 +54,7 @@ pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
         width_of_cut: step,
         domain: polylines(&union_subjects_64(&domain, FillRule::NonZero)),
         material: polylines(&union_subjects_64(&live, FillRule::NonZero)),
-        cell: None,
+        cell,
         min_clearing_width: Some(min_clearing_width(radius)),
         // Room the kernel keeps between a proposed link and the stock.
         link_clearance: Some(chipwise_cam::spec::adaptive::link_clearance(radius)),

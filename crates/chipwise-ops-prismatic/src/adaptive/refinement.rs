@@ -9,6 +9,28 @@ use rayon::prelude::*;
 
 use super::{AdaptiveSection, LevelFamily, MAX_LEVELS, RoughingLevel, RoughingParams, error};
 
+/// The reason a local axial cut is present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefinementKind {
+    /// Fine divisions of a regular slab where one or more pockets taper.
+    Taper,
+    /// Shallow trials under a pocket that disappears at the slab's floor.
+    Terminal,
+}
+
+/// A local section and the regular slab that supplied its axial interval.
+#[derive(Clone, Debug)]
+pub struct RefinedSection {
+    /// Axial interval of the fine cut.
+    pub level: RoughingLevel,
+    /// Section with tool centres restricted to the refined pockets.
+    pub section: AdaptiveSection,
+    /// Index into the base level schedule.
+    pub slab: usize,
+    /// Regular taper or terminal trial.
+    pub kind: RefinementKind,
+}
+
 /// Insert local sections where an enclosed pocket narrows with depth.
 /// Pass the ordered base schedule and its corresponding sections.
 pub fn refined_sections(
@@ -17,7 +39,7 @@ pub fn refined_sections(
     params: &RoughingParams,
     schedule: &[RoughingLevel],
     sections: &[&AdaptiveSection],
-) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+) -> Result<Vec<RefinedSection>, PlanError> {
     if schedule.len() != sections.len() {
         return Err(error(
             ctx,
@@ -92,7 +114,9 @@ pub fn refined_sections(
             "Extra cavity cuts exceed the axial level budget.",
         )
     };
-    for ((level, pockets), terminal) in schedule.iter().zip(&pockets).zip(&terminal) {
+    for (slab, ((level, pockets), terminal)) in
+        schedule.iter().zip(&pockets).zip(&terminal).enumerate()
+    {
         if !pockets.is_empty() {
             let count = ((level.top - level.depth) / spacing).ceil() as usize;
             // The last division already belongs to the base schedule.
@@ -107,6 +131,8 @@ pub fn refined_sections(
                         top: level.top - step * (i - 1) as f64,
                     },
                     pockets,
+                    slab,
+                    RefinementKind::Taper,
                 )
             }));
         }
@@ -120,6 +146,8 @@ pub fn refined_sections(
                         top: depth + trial_step,
                     },
                     terminal,
+                    slab,
+                    RefinementKind::Terminal,
                 ))
             }));
             if work.len() > available {
@@ -129,7 +157,7 @@ pub fn refined_sections(
     }
     let results: Vec<_> = work
         .par_iter()
-        .map(|&(level, pockets)| {
+        .map(|&(level, pockets, slab, kind)| {
             let mut section = family.section(ctx, level, params)?;
             let contours = section
                 .centre_domain
@@ -148,7 +176,12 @@ pub fn refined_sections(
                 Region2::from_contours(contours, tolerance / 100.0).map_err(|err| {
                     error(ctx, PlanErrorKind::ToleranceNotAchievable, err.to_string())
                 })?;
-            Ok((level, section))
+            Ok(RefinedSection {
+                level,
+                section,
+                slab,
+                kind,
+            })
         })
         .collect();
     results.into_iter().collect()

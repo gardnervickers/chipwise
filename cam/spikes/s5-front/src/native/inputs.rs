@@ -22,7 +22,8 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, MAX_LEVELS, PlanarBore, PlanarFloor, PlanarLevels,
-        RoughingLevel, RoughingParams, refined_sections, standing_above, stock_section,
+        RefinementKind, RoughingLevel, RoughingParams, refined_sections, standing_above,
+        stock_section,
     },
     facing::CutDirection,
 };
@@ -78,6 +79,7 @@ pub(super) struct Recipe<'a> {
     /// Every fresh entry approaches from outside the stock: no helix, ramp
     /// or plunge into enclosed stock. Off, the planner chooses each entry.
     pub outside_only: bool,
+    pub depth_first_taper: bool,
     part: &'a chipwise_geom::TriMesh,
     /// Floors protected within the bottom allowance.
     floors: Vec<PlanarFloor>,
@@ -114,10 +116,24 @@ pub(super) struct Recipe<'a> {
     keep_outs: Vec<KeepOutShape>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ScheduledSource {
+    Refinement { slab: usize, kind: RefinementKind },
+    Base { slab: usize },
+    StepUp,
+}
+
+impl ScheduledSource {
+    pub(super) fn refinement(self) -> bool {
+        matches!(self, Self::Refinement { .. })
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Scheduled {
     pub level: RoughingLevel,
     pub section: AdaptiveSection,
-    pub source: &'static str,
+    pub source: ScheduledSource,
 }
 
 /// A floor left out while attempting cuts on the reachable levels.
@@ -207,9 +223,10 @@ impl<'a> Recipe<'a> {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("Missing finite roughing setting {key}"))
         };
-        use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES};
+        use chipwise_cam::spec::adaptive::{DEPTH_FIRST_TAPER, OUTSIDE_ONLY, RESERVE_HOLES};
         let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
         let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
+        let depth_first_taper = flag(parameter(DEPTH_FIRST_TAPER), "Depth-first taper")?;
         if parameter("cut_direction") != "climb" {
             return Err(
                 "Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into(),
@@ -416,6 +433,7 @@ impl<'a> Recipe<'a> {
             entry_feed,
             ramp_feed,
             outside_only,
+            depth_first_taper,
             part,
             floors,
             hole_depths,
@@ -546,11 +564,6 @@ impl<'a> Recipe<'a> {
             .map(|&level| {
                 family
                     .section(ctx, level, &self.params)
-                    .map(|section| Scheduled {
-                        level,
-                        section,
-                        source: "base",
-                    })
             })
             .collect::<Vec<_>>();
         // A tool can clear material above a picked floor even when it
@@ -560,7 +573,13 @@ impl<'a> Recipe<'a> {
         let mut schedule = Vec::with_capacity(prepared.len());
         for (level, section) in base.into_iter().zip(prepared) {
             match section {
-                Ok(section) => schedule.push(section),
+                Ok(section) => schedule.push(Scheduled {
+                    level,
+                    section,
+                    source: ScheduledSource::Base {
+                        slab: schedule.len(),
+                    },
+                }),
                 Err(error) if error.kind == PlanErrorKind::PickedRoughingFloorUnreachable => {
                     unreachable = Some(OmittedFloor {
                         depth: level.depth,
@@ -608,16 +627,19 @@ impl<'a> Recipe<'a> {
             .collect();
         let refined = refined_sections(ctx, family, &self.params, &base, &sections)
             .map_err(|error| schedule_failure(ctx, error))?;
-        schedule.extend(refined.into_iter().map(|(level, section)| Scheduled {
-            level,
-            section,
-            source: "additional",
+        schedule.extend(refined.into_iter().map(|cut| Scheduled {
+            level: cut.level,
+            section: cut.section,
+            source: ScheduledSource::Refinement {
+                slab: cut.slab,
+                kind: cut.kind,
+            },
         }));
         schedule.sort_by(|a, b| {
             b.level
                 .depth
                 .total_cmp(&a.level.depth)
-                .then(a.source.cmp(b.source))
+                .then(a.source.cmp(&b.source))
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
         let schedule = self.with_step_ups(ctx, family, &base, schedule)?;
@@ -658,7 +680,7 @@ impl<'a> Recipe<'a> {
                             .map(|section| Scheduled {
                                 level,
                                 section,
-                                source: "step_up",
+                                source: ScheduledSource::StepUp,
                             })
                             .map_err(|error| schedule_failure(ctx, error))
                     })
@@ -670,7 +692,7 @@ impl<'a> Recipe<'a> {
         let mut out = Vec::with_capacity(schedule.len());
         for scheduled in schedule {
             let depth = scheduled.level.depth;
-            let base_level = scheduled.source == "base";
+            let base_level = matches!(scheduled.source, ScheduledSource::Base { .. });
             out.push(scheduled);
             if base_level && let Some(at) = pending.iter().position(|(lower, _)| *lower == depth) {
                 out.extend(pending.swap_remove(at).1);
@@ -778,6 +800,99 @@ impl<'a> Recipe<'a> {
         }
         .expanded(pitch);
         stock_standing(ctx, judge, level.depth, clip, pitch)
+    }
+
+    pub(super) fn taper_observations(
+        &self,
+        ctx: &PatternCtx<'_>,
+        stock: &dyn chipwise_stockview::StockView,
+        bounds: chipwise_geom::Aabb2,
+        level: RoughingLevel,
+    ) -> Option<super::taper::CoverageObservation> {
+        use chipwise_geom::{Aabb3, Point2};
+
+        let chart_span = level.top - level.depth;
+        let pitch = stock.sampling_pitch()?;
+        if !pitch.is_finite() || pitch <= 0.0 {
+            return None;
+        }
+        let bands = (chart_span / pitch).ceil() as usize;
+        if bands == 0 || bands > MAX_LEVELS {
+            return None;
+        }
+        let step = chart_span / bands as f64;
+        let mut part_bounds = Aabb3::empty();
+        for depth in [level.depth, level.top] {
+            for x in [bounds.min.x, bounds.max.x] {
+                for y in [bounds.min.y, bounds.max.y] {
+                    let point = ctx.chart.lift(Point2::new(x, y), depth).ok()?.point;
+                    part_bounds.include_point(point);
+                }
+            }
+        }
+        // Use a finer horizontal lattice over the unchanged native-pitch
+        // axial stations to resolve contour reconstruction at the wall.
+        // Voxel excess and thickness are checked separately.
+        let rest = stock
+            .rest_regions_in(self.part, ctx.tolerance.total(), part_bounds)
+            .ok()?;
+        let slices = (0..bands)
+            .map(|band| {
+                let depth = level.depth + (band as f64 + 0.5) * step;
+                let frame = section_frame(ctx, depth).ok()?;
+                Some((depth, stock.section(&frame, Some(bounds), pitch / 2.0).ok()?))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(super::taper::CoverageObservation {
+            excess_mm3: rest.iter().map(|region| region.volume_mm3).sum(),
+            max_mm: rest.iter().map(|region| region.max_thickness_mm).fold(0.0, f64::max),
+            slices,
+        })
+    }
+
+    pub(super) fn taper_coverage(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        depth: f64,
+        target: &Region2,
+    ) -> Result<bool, String> {
+        if target.components().is_empty() {
+            return Ok(true);
+        }
+        let pitch = standing_pitch(ctx, judge.stock().sampling_error());
+        let live = stock_standing(ctx, judge, depth, target.bounds().expanded(pitch), pitch)?;
+        // The sampled boundary can straddle the exact edge of the reachable
+        // target. Ignore that boundary band, but do not erase a long,
+        // narrow remnant lying in its interior.
+        let margin = pitch + ctx.tolerance.total();
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
+        };
+        let interior = target.offset(-margin, options).map_err(|err| err.to_string())?;
+        if interior.region.components().is_empty() {
+            return Ok(false);
+        }
+        Ok(standing(&polylines(&interior.region)?, &live).is_empty())
+    }
+
+    /// Read the whole wall target, including strips narrower than a stock
+    /// sample. The guided front and chronological motion audit decide what
+    /// can be cut. Skipping those strips in rolling would defeat the check
+    /// that the depth-first schedule has covered its original target.
+    pub(super) fn taper_wall(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &mut Level,
+        target: &Region2,
+    ) -> Result<(), String> {
+        let pitch = standing_pitch(ctx, judge.stock().sampling_error());
+        let clip = target.bounds().expanded(level.tool_radius + pitch);
+        let live = stock_standing(ctx, judge, level.depth, clip, pitch)?;
+        level.section.stock_polylines = standing(&level.section.stock_polylines, &live);
+        level.section.removable_polylines = standing(&level.section.removable_polylines, &live);
+        self.keep_collars_clear(ctx, judge, level)
     }
 
     /// Stock whose top lies within `level`'s slab, from its floor up to its

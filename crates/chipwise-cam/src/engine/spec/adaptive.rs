@@ -35,6 +35,9 @@ pub const RESERVE_HOLES: &str = "reserve_holes";
 /// Off unless set to `true`; off, the planner chooses each entry.
 pub const OUTSIDE_ONLY: &str = "outside_only";
 
+/// Opt in to comparing depth-first cuts and top-down refinement of a taper.
+pub const DEPTH_FIRST_TAPER: &str = "depth_first_taper";
+
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
 /// reach it and `"outside"` lets the whole tool pass it, with the wall
