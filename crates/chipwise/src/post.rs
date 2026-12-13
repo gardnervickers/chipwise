@@ -87,6 +87,33 @@ pub fn post_setup_reusing(
     .map(|(posted, _)| posted)
 }
 
+/// Only the built-in lookup can choose the dialect for an export hit.
+/// Re-resolve lowering, certification and headers before consulting replay.
+pub(crate) fn export_setup(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    options: &tcp::Options,
+    header: PostHeader<'_>,
+    replayed: Option<&Lowering>,
+    traces: &PostingTraces,
+) -> Result<Arc<traces::Export>, ChainError> {
+    let dialect = lookup(&planned.job.postprocessor)?;
+    post_lowered_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        options,
+        header,
+        None,
+        replayed,
+        None,
+        |lowering, input| traces.export(lowering, input),
+    )
+    .map(|(export, _)| export)
+}
+
 /// Why lowering or posting `program` failed, as an error finding on its
 /// setup and, where the layer that failed names one, on its toolpath.
 pub fn failure_finding(error: &ChainError, program: &SetupProgram) -> chipwise_finding::Finding {

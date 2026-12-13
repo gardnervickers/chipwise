@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     Document, Engine, Error, Plan,
     post::{
-        PostHeader, clean_stem, failure_finding, lookup, post_setup_reusing, program_file_name,
+        PostHeader, clean_stem, export_setup, failure_finding, lookup, program_file_name,
         program_number, resolved_options, setup_index,
     },
-    release::{self, Candidate, HeldBy, ReplayEvidence, SetupDecision},
+    release::{self, CheckedCandidate as Candidate, HeldBy, ReplayEvidence, SetupDecision},
     verify::Verification,
 };
 
@@ -134,7 +134,7 @@ impl Engine {
                 .map(|sim| sim.replay());
             let evidence = replay.map(ReplayEvidence::from_replay);
             let assess = |candidate| {
-                release::decide(
+                release::decide_checked(
                     planned,
                     program,
                     evidence.as_ref(),
@@ -156,11 +156,10 @@ impl Engine {
             let index = setup_index(planned, program);
             let number = program_number(planned.effective_post_options.program_number, index)
                 .map_err(Error::Post)?;
-            let posted = post_setup_reusing(
+            let posted = export_setup(
                 document.part().inner(),
                 planned,
                 program,
-                dialect.as_ref(),
                 &options,
                 PostHeader {
                     number,
@@ -168,10 +167,13 @@ impl Engine {
                     operation_names: &operation_names,
                 },
                 replay.and_then(|r| r.lowering.as_ref()),
+                &self.replay.postings,
             )
             .map_err(|error| failure_finding(&error, program));
             let decision = assess(match &posted {
-                Ok(candidate) => Candidate::Posted(candidate),
+                Ok(candidate) => {
+                    Candidate::Posted(&candidate.text, candidate.emitted.iter().copied().collect())
+                }
                 Err(finding) => Candidate::Failed(finding),
             });
             if decision.eligible {
@@ -182,7 +184,10 @@ impl Engine {
                         dialect.file_extension(),
                         several.then_some(index),
                     ),
-                    text: posted.expect("eligible program").text,
+                    text: match std::sync::Arc::try_unwrap(posted.expect("eligible program")) {
+                        Ok(p) => p.text,
+                        Err(p) => p.text.clone(),
+                    },
                 });
             } else {
                 held.extend(HeldSetup::of(&decision));

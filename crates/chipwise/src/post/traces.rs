@@ -13,7 +13,7 @@ use std::sync::{
 /// The checked NC and line attribution for a built-in dialect, keyed by
 /// the content of the lowering's inputs and of every posting input.
 pub(crate) struct PostingTraces {
-    checked: Mutex<TraceStore<[u8; 32], (), Arc<tcp::Posted>>>,
+    checked: Mutex<Checked>,
     /// Each operation's posted stretch, under the content of the operation's
     /// lowering, the setup-wide posting inputs and the state it starts in.
     stretches: Mutex<TraceStore<[u8; 32], (), Arc<tcp::PostedStretch>>>,
@@ -21,10 +21,91 @@ pub(crate) struct PostingTraces {
     verified_blocks: AtomicUsize,
 }
 
+const CHECKED_BYTES: usize = 32 << 20;
+type Key = [u8; 32];
+
+/// Only successful built-in posts can supply this. The projection cannot
+/// be decoded or used as evidence for replay, coverage or permission.
+pub(crate) struct Export {
+    pub(crate) text: String,
+    pub(crate) emitted: Box<[usize]>,
+}
+
+impl Export {
+    fn operations(posted: &tcp::Posted) -> Box<[usize]> {
+        crate::release::emitted_operations(posted)
+            .into_iter()
+            .collect()
+    }
+
+    fn bytes(&self) -> usize {
+        size_of::<(Key, Arc<Self>)>()
+            + 2 * size_of::<usize>()
+            + size_of::<Self>()
+            + self.text.capacity()
+            + size_of_val(&*self.emitted)
+    }
+}
+
+// One lock covers both limits. A single oversized program can borrow the
+// remaining space, but only the complete posts participate in replay LRU.
+struct Checked {
+    max_bytes: usize,
+    full: TraceStore<Key, (), Arc<tcp::Posted>>,
+    export: Option<(Key, Arc<Export>)>,
+}
+
+impl Checked {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            full: TraceStore::new(4, max_bytes),
+            export: None,
+        }
+    }
+
+    fn remember(&mut self, key: Key, posted: &Arc<tcp::Posted>, bytes: usize) {
+        if bytes <= self.max_bytes {
+            self.full.insert(key, (), Arc::clone(posted), bytes);
+            if self.export.as_ref().is_some_and(|(stored, export)| {
+                *stored == key || !self.full.can_fit_without_eviction(export.bytes())
+            }) {
+                self.export = None;
+            }
+        } else if self.full.can_fit_without_eviction(posted.text.len())
+            && self
+                .export
+                .as_ref()
+                .is_none_or(|(stored, _)| *stored != key)
+        {
+            let export = Export {
+                text: posted.text.clone(),
+                emitted: Export::operations(posted),
+            };
+            if self.full.can_fit_without_eviction(export.bytes()) {
+                self.export = Some((key, Arc::new(export)));
+            }
+        }
+    }
+}
+
+fn checked_key(lowering: &Lowering, input: &chain::PostInput<'_>) -> Option<Key> {
+    let motion = lowering.evidence.motion?;
+    input_key(&(
+        input.dialect.id(),
+        options_key(input.options)?,
+        input.assignments,
+        input.operation_names,
+        input.work_offset,
+        input.header_comments,
+        motion,
+    ))
+}
+
 impl Default for PostingTraces {
     fn default() -> Self {
         Self {
-            checked: Mutex::new(TraceStore::new(4, 32 * 1024 * 1024)),
+            checked: Mutex::new(Checked::new(CHECKED_BYTES)),
             stretches: Mutex::new(TraceStore::new(1024, 64 * 1024 * 1024)),
             candidates: Mutex::new(TraceStore::new(64, 8 * 1024 * 1024)),
             verified_blocks: AtomicUsize::default(),
@@ -75,7 +156,7 @@ impl tcp::StretchStore for Stretches<'_> {
 
 impl PostingTraces {
     pub(crate) fn stats(&self) -> chipwise_cam::traces::TraceStats {
-        self.checked.lock().expect("posting traces").stats()
+        self.checked.lock().expect("posting traces").full.stats()
     }
 
     pub(crate) fn stretch_stats(&self) -> chipwise_cam::traces::TraceStats {
@@ -86,28 +167,46 @@ impl PostingTraces {
         self.verified_blocks.load(Ordering::Relaxed)
     }
 
+    pub(super) fn export(
+        &self,
+        lowering: &Lowering,
+        input: chain::PostInput<'_>,
+    ) -> Result<Arc<Export>, ChainError> {
+        if let Some(key) = checked_key(lowering, &input) {
+            let mut checked = self.checked.lock().expect("posting traces");
+            if let Some((stored, export)) = &checked.export
+                && *stored == key
+            {
+                return Ok(Arc::clone(export));
+            }
+            if let Some(full) = checked.full.get(&key, |_, _| true).cloned() {
+                drop(checked);
+                return Ok(Arc::new(Export {
+                    text: full.text.clone(),
+                    emitted: Export::operations(&full),
+                }));
+            }
+        }
+        let posted = super::post_fresh(lowering, input)?;
+        Ok(Arc::new(Export {
+            emitted: Export::operations(&posted),
+            text: posted.text,
+        }))
+    }
+
     /// The posted program, and the content of all its inputs, which names it.
     pub(super) fn post(
         &self,
         lowering: &Lowering,
         input: chain::PostInput<'_>,
     ) -> Result<(Arc<tcp::Posted>, Option<[u8; 32]>), ChainError> {
-        let key = lowering.evidence.motion.and_then(|motion| {
-            input_key(&(
-                input.dialect.id(),
-                options_key(input.options)?,
-                input.assignments,
-                input.operation_names,
-                input.work_offset,
-                input.header_comments,
-                motion,
-            ))
-        });
+        let key = checked_key(lowering, &input);
         if let Some(key) = key
             && let Some(known) = self
                 .checked
                 .lock()
                 .expect("posting traces")
+                .full
                 .get(&key, |_, _| true)
         {
             return Ok((Arc::clone(known), Some(key)));
@@ -145,12 +244,10 @@ impl PostingTraces {
 
         if let Some(key) = key {
             let bytes = retained_bytes(&posted);
-            self.checked.lock().expect("posting traces").insert(
-                key,
-                (),
-                Arc::clone(&posted),
-                bytes,
-            );
+            self.checked
+                .lock()
+                .expect("posting traces")
+                .remember(key, &posted, bytes);
         }
         Ok((posted, key))
     }
@@ -249,3 +346,6 @@ fn retained_bytes(posted: &tcp::Posted) -> usize {
         + heap(&trace.xy_rapids)
         + 96 * tree_entries
 }
+
+#[cfg(test)]
+mod tests;
