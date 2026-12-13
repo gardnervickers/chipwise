@@ -1157,9 +1157,11 @@ fn work_motion<'a>(
         winding_turns_by_axis: chipwise_sim::motion::unwound(rotaries()),
     };
     program.moves = moves
-        .map(|(motion, start, duration)| {
+        .flat_map(|(motion, start, duration)| {
             program.record_winding(rotaries(), &motion.from, &motion.to);
-            let mut movement = lowered::timed_joint_move(lowering, motion, start, duration);
+            lowered::timed_source_moves(lowering, motion, start, duration)
+        })
+        .map(|mut movement| {
             let work = |joints: &mut chipwise_kinematics::Joints| {
                 let [x, y, z, ..] = *joints;
                 joints[..3].copy_from_slice(&frame.work([x, y, z]));

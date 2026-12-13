@@ -688,6 +688,7 @@ mod link_split_tests {
                         span: 0,
                         index: i as u32,
                     },
+                    stations: Box::default(),
                     tag: None,
                     flags: Default::default(),
                 }));

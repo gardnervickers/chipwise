@@ -34,6 +34,8 @@ mod pivot;
 mod simultaneous;
 #[path = "tcp/spline.rs"]
 mod spline;
+#[path = "tcp/straight.rs"]
+mod straight;
 #[path = "tcp/stretches.rs"]
 mod stretches;
 #[path = "tcp/timing.rs"]
@@ -137,6 +139,7 @@ fn movement(motion: TcpMotion, from: Joints, to: Joints) -> TcpMove {
         achievable_duration_s: None,
         tool: 0,
         op: 0,
+        stations: Box::default(),
         source: Source { span: 2, index: 4 },
         tag: None,
         flags: Default::default(),

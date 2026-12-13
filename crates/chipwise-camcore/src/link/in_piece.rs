@@ -4,11 +4,8 @@ use std::{cell::LazyCell, collections::HashSet};
 
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{
-    Curve3, Vec3,
-    tolerance::{ToleranceBudget, ToleranceStage},
-};
-use chipwise_kinematics::{Transform, WorkFrame, precision::PostPrecision};
+use chipwise_geom::{Curve3, Vec3};
+use chipwise_kinematics::straight::LinearWords;
 use chipwise_toolpath::{Clearance, CompensationSide, Feed, Move, MoveKind, Span};
 
 use crate::pipeline::{MoveFeeds, PlanError, ResolvedPass, resolved_curve};
@@ -136,12 +133,12 @@ pub(super) fn air_transfers(
         }
         start += 1;
     }
-    let posted = machine
-        .filter(|machine| machine.model.rotaries().is_empty())
-        .map(|machine| machine.setup.work_from_part);
+    let words = machine.and_then(|machine| {
+        LinearWords::of_mounting(machine.model, machine.setup, checks.env.tolerance)
+    });
     Ok(Some(Span::ConstantAxis {
         axis,
-        moves: compact_straight_moves(moves, posted, axis.get(), checks.env.tolerance),
+        moves: compact_straight_moves(moves, words, axis.get()),
     }))
 }
 
@@ -207,75 +204,29 @@ fn chip_clearance(
     Ok(Some([motion_move(up, checks.job, tag), back]))
 }
 
-/// Coalesce feed moves that post along one work axis, after clearance
-/// checks. Every other work coordinate posts as the same word at each
-/// precision the post rounding share admits, so the
-/// posted line still passes through each omitted station and a later link
-/// can reuse the cutter sweep through it. A cut also keeps its posted
-/// coordinate along the tool axis. Without a machine frame nothing is
-/// known about posting, and every move is kept.
+/// Coalesce each straight run every post writes along one linear word
+/// ([LinearWords::runs]), after clearance checks. The posted line still
+/// passes through each omitted station, so a later link can reuse the
+/// cutter sweep through it. Where the mounting alone does not settle the
+/// words, every move is kept for lowering, which knows where the rotaries
+/// hold and runs the same stations as one command there.
 fn compact_straight_moves(
     moves: Vec<Move>,
-    work_from_part: Option<Transform>,
+    words: Option<LinearWords<'_>>,
     axis: Vec3,
-    tolerance: ToleranceBudget,
 ) -> Vec<Move> {
-    let Some(frame) = work_from_part.and_then(|m| WorkFrame::new(m).ok()) else {
+    let Some(words) = words else {
         return moves;
     };
-    let precision = PostPrecision::new(tolerance.share(ToleranceStage::Post));
-    let posts_alike = |values: &[f64]| precision.same_linear_word(values);
-    let posted = |point: Vec3| Vec3::from_array(frame.work_point(point.to_array()));
-    let spindle = Vec3::from_array(frame.work_vector(axis.to_array()))
-        .abs()
-        .max_position();
+    let mut starts = words.runs(axis, &moves).into_iter().peekable();
     let mut compact: Vec<Move> = Vec::with_capacity(moves.len());
-    let mut moves = moves.into_iter().peekable();
-    let straight = |motion: &Move| match motion.curve {
-        Curve3::Line { from, to }
-            if motion.kind == MoveKind::Cut
-                || motion.kind == MoveKind::Link && motion.feed != Feed::Rapid =>
+    for (index, next) in moves.into_iter().enumerate() {
+        if starts.next_if_eq(&index).is_none()
+            && let (Some(run), Curve3::Line { to, .. }) = (compact.last_mut(), next.curve)
+            && let Curve3::Line { from, .. } = run.curve
         {
-            let ends = [from, to].map(posted);
-            (motion.kind == MoveKind::Link || posts_alike(&ends.map(|end| end[spindle])))
-                .then_some((from, to, ends))
-        }
-        _ => None,
-    };
-    // At a non-obtuse join, increasing either adjacent chord length cannot
-    // decrease the three-point radius. Keep the original cuts at other joins.
-    let can_extend = |neighbor: &Move, along: usize, sign: f64| {
-        neighbor.kind != MoveKind::Cut
-            || straight(neighbor).is_some_and(|(_, _, [a, b])| {
-                posts_alike(&[a[along], b[along]]) || (b[along] - a[along]) * sign > 0.0
-            })
-    };
-    while let Some(next) = moves.next() {
-        if let (Some(previous), Some((middle, to, [_, c]))) = (compact.last(), straight(&next))
-            && let Some((from, last, [a, b])) = straight(previous)
-            && last == middle
-            && previous.kind == next.kind
-            && previous.feed == next.feed
-            && previous.tag == next.tag
-        {
-            let along = (b - a).abs().max_position();
-            let sign = b[along] - a[along];
-            if (0..3)
-                .filter(|&i| i != along)
-                .all(|i| posts_alike(&[a[i], b[i], c[i]]))
-                && sign * (c[along] - b[along]) > 0.0
-                && (next.kind == MoveKind::Link
-                    || along != spindle
-                        && compact
-                            .iter()
-                            .rev()
-                            .nth(1)
-                            .is_none_or(|m| can_extend(m, along, sign))
-                        && moves.peek().is_none_or(|m| can_extend(m, along, sign)))
-            {
-                compact.last_mut().unwrap().curve = Curve3::Line { from, to };
-                continue;
-            }
+            run.curve = Curve3::Line { from, to };
+            continue;
         }
         compact.push(next);
     }
@@ -439,13 +390,33 @@ mod tests {
     use chipwise_geom::{
         Unit3,
         glam::{DMat4, DQuat},
+        tolerance::{ToleranceBudget, ToleranceStage},
     };
-    use chipwise_kinematics::IDENTITY;
+    use chipwise_kinematics::{IDENTITY, Setup, Transform, precision::PostPrecision, profiles};
 
     use super::*;
     use crate::axis::MachineAdmissible;
 
     const FINISHING: ToleranceBudget = ToleranceBudget::finishing();
+
+    /// Compact through the words of a fixed-axis machine mounted at
+    /// `work_from_part`, or with no machine at all.
+    fn compact_mounted(
+        moves: Vec<Move>,
+        work_from_part: Option<Transform>,
+        axis: Vec3,
+        tolerance: ToleranceBudget,
+    ) -> Vec<Move> {
+        let machine = profiles::named("xyz").unwrap();
+        let words = work_from_part.and_then(|work_from_part| {
+            let setup = Setup {
+                work_from_part,
+                ..Setup::default()
+            };
+            LinearWords::of_mounting(&machine, &setup, tolerance)
+        });
+        compact_straight_moves(moves, words, axis)
+    }
 
     #[test]
     fn transfer_time_respects_the_controller_and_exact_link_override() {
@@ -552,7 +523,7 @@ mod tests {
         let [a, b, c, d] = [Vec3::ZERO, Vec3::X, 2.0 * Vec3::X, Vec3::Y];
         let link = motion(c, b, MoveKind::Link);
         let cut = motion(b, d, MoveKind::Cut);
-        let compact = compact_straight_moves(
+        let compact = compact_mounted(
             vec![
                 motion(a, b, MoveKind::Cut),
                 motion(b, c, MoveKind::Cut),
@@ -577,7 +548,7 @@ mod tests {
         let direction = Vec3::new(1.0, 0.123456, 0.0);
         let moves = vec![cut(Vec3::ZERO, direction), cut(direction, 2.0 * direction)];
         assert_eq!(
-            compact_straight_moves(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
+            compact_mounted(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
             moves
         );
     }
@@ -593,13 +564,42 @@ mod tests {
         let [a, b, c] = [Vec3::ZERO, Vec3::X, 2.0 * Vec3::X];
         let moves = vec![link(a, b), link(b, c), link(c, b)];
         assert_eq!(
-            compact_straight_moves(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
+            compact_mounted(moves.clone(), Some(IDENTITY), Vec3::Z, FINISHING),
             [link(a, c), link(c, b)]
         );
         assert_eq!(
-            compact_straight_moves(moves.clone(), None, Vec3::Z, FINISHING),
+            compact_mounted(moves.clone(), None, Vec3::Z, FINISHING),
             moves
         );
+    }
+
+    /// With a rotary the mounting does not say what a post writes: a pivot
+    /// post states the linear axes behind the rotary, and lowering decides
+    /// where the rotaries hold. Every station is kept for lowering to join.
+    #[test]
+    fn a_machine_with_rotaries_keeps_every_station_for_lowering() {
+        let link = |from, to| Move {
+            curve: Curve3::Line { from, to },
+            kind: MoveKind::Link,
+            feed: Feed::PerMinute(5000.0),
+            tag: Default::default(),
+        };
+        let moves = vec![link(Vec3::ZERO, Vec3::X), link(Vec3::X, 2.0 * Vec3::X)];
+        let setup = Setup::default();
+        for (name, known) in [
+            ("xyz", true),
+            ("xyza-table", false),
+            ("xyza-table-tcp", false),
+            ("xyzac-table-table", false),
+            ("xyzbc-head-table", false),
+            ("xyzbc-head-head", false),
+        ] {
+            let machine = profiles::named(name).unwrap();
+            let words = LinearWords::of_mounting(&machine, &setup, FINISHING);
+            assert_eq!(words.is_some(), known, "{name}");
+            let kept = compact_straight_moves(moves.clone(), words, Vec3::Z).len();
+            assert_eq!(kept, if known { 1 } else { 2 }, "{name}");
+        }
     }
 
     fn line(kind: MoveKind, from: Vec3, to: Vec3) -> Move {
@@ -634,7 +634,7 @@ mod tests {
             .map(|&(kind, from, to)| line(kind, part(from), part(to)))
             .collect();
         let axis = part([0.0, 0.0, 1.0]) - part([0.0; 3]);
-        let compact = compact_straight_moves(moves.clone(), Some(transform), axis, FINISHING);
+        let compact = compact_mounted(moves.clone(), Some(transform), axis, FINISHING);
         (compact, moves)
     }
 
@@ -642,9 +642,10 @@ mod tests {
         (IDENTITY, Vec3::from_array)
     }
 
-    /// Rows along work X and Y and a fed rise along the tool axis compact
-    /// alike in an upright mount and in a turned, offset mount whose part
-    /// coordinates carry rounding noise in every component.
+    /// Work-axis rows and a fed rise compact alike after an oblique turn
+    /// whenever their posted words agree. The original rise at Y=-1.5 can
+    /// straddle an integer rounding tie after a round trip through the mount.
+    /// Check its words by decimal formatting, independent of the grid proof.
     #[test]
     fn coalescing_follows_the_posted_work_axes_in_any_mount() {
         use MoveKind::{Cut, Link};
@@ -656,22 +657,52 @@ mod tests {
             (Link, [2.4, -1.5, 0.14], [2.4, -1.5, 1.0]),
             (Link, [2.4, -1.5, 1.0], [2.4, -1.5, 2.0]),
         ];
-        let expected = |moves: &[Move]| {
+        let expected = |moves: &[Move], tie: bool| {
             let join = |a: &Move, b: &Move| line(a.kind, a.curve.start(), b.curve.end());
-            vec![
-                join(&moves[0], &moves[1]),
-                join(&moves[2], &moves[3]),
-                join(&moves[4], &moves[5]),
-            ]
+            let mut wanted = vec![join(&moves[0], &moves[1]), join(&moves[2], &moves[3])];
+            if tie {
+                wanted.extend_from_slice(&moves[4..]);
+            } else {
+                wanted.push(join(&moves[4], &moves[5]));
+            }
+            wanted
         };
-        let (upright, moves) = compact_in(identity(), &run);
-        assert_eq!(upright, expected(&moves));
-        let (turned, moves) = compact_in(turned(), &run);
-        assert!(moves.iter().all(|m| {
-            let delta = m.curve.end() - m.curve.start();
-            (0..3).filter(|&i| delta[i] != 0.0).count() == 3
-        }));
-        assert_eq!(turned, expected(&moves));
+        let frame = chipwise_kinematics::WorkFrame::new(turned().0).unwrap();
+        for (sign, shift) in [(1., 0.), (1., 0.123), (-1., -0.123)] {
+            let row = run.map(|(kind, mut a, mut b)| {
+                a[1] = sign * a[1] + shift;
+                b[1] = sign * b[1] + shift;
+                (kind, a, b)
+            });
+            let (upright, moves) = compact_in(identity(), &row);
+            let tie = row[4].1[1].fract().abs() == 0.5;
+            assert_eq!(upright, expected(&moves, tie));
+            let (compact, moves) = compact_in(turned(), &row);
+            assert!(moves.iter().all(|m| {
+                let delta = m.curve.end() - m.curve.start();
+                (0..3).filter(|&i| delta[i] != 0.0).count() == 3
+            }));
+            let rise = [
+                moves[4].curve.start(),
+                moves[4].curve.end(),
+                moves[5].curve.end(),
+            ]
+            .map(|p| frame.work_point(p.to_array())[1]);
+            let same_y = (0..=9).all(|digits| {
+                let [a, b, c] = rise.map(|y| format!("{y:.digits$}"));
+                a == b && b == c
+            });
+            assert!(tie || same_y);
+            if tie {
+                // Even one ulp either side gives different integer words.
+                let y = row[4].1[1];
+                assert_ne!(
+                    format!("{:.0}", y.next_down()),
+                    format!("{:.0}", y.next_up())
+                );
+            }
+            assert_eq!(compact, expected(&moves, tie));
+        }
     }
 
     /// Stations off the posted line, a cut down the tool axis and a cut
@@ -721,7 +752,7 @@ mod tests {
 
     /// A station whose cross coordinate rounds to another word than the
     /// row's ends at a precision the post may use stays. One that rounds
-    /// alike at all of them, or matches exactly on a boundary, goes.
+    /// alike even after accounting for frame roundoff goes.
     #[test]
     fn coalescing_respects_every_post_rounding_of_the_cross_coordinates() {
         let compact = |y: [f64; 3], tolerance| {
@@ -737,15 +768,15 @@ mod tests {
                     Vec3::new(2.0, y[2], 0.0),
                 ),
             ];
-            compact_straight_moves(row.to_vec(), Some(IDENTITY), Vec3::Z, tolerance).len()
+            compact_mounted(row.to_vec(), Some(IDENTITY), Vec3::Z, tolerance).len()
         };
         let roughing = ToleranceBudget::roughing();
         let across = |boundary: f64| [boundary - 1e-12, boundary + 1e-12, boundary - 1e-12];
         // The fourth decimal's boundary splits words in both budgets.
         assert_eq!(compact(across(0.00005), FINISHING), 2);
         assert_eq!(compact(across(0.00005), roughing), 2);
-        // The third decimal's only in a roughing post.
-        assert_eq!(compact(across(0.0005), FINISHING), 1);
+        // A finishing row can still be reposted on the roughing grid.
+        assert_eq!(compact(across(0.0005), FINISHING), 2);
         assert_eq!(compact(across(0.0005), roughing), 2);
         // The ninth decimal's in every post.
         assert_eq!(
@@ -753,7 +784,7 @@ mod tests {
             2
         );
         assert_eq!(compact([0.44 - 1e-12, 0.44 + 1e-12, 0.44], FINISHING), 1);
-        assert_eq!(compact([0.00005; 3], FINISHING), 1);
+        assert_eq!(compact([0.00005; 3], FINISHING), 2);
         assert_eq!(compact([-1e-17, 1e-17, 0.0], FINISHING), 1);
     }
 }

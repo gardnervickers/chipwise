@@ -140,6 +140,7 @@ fn playback_preserves_dwell_gaps_and_times_achieved_feed_per_move() {
             start_s,
             op: 0,
             tool: 0,
+            stations: Box::default(),
             source: Source { span: 0, index: 0 },
             tag: None,
             flags: Default::default(),

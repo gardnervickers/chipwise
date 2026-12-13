@@ -822,6 +822,7 @@ fn lowered_cuts_follow_the_radial_field_not_only_square_to_it() {
                         achievable_duration_s: None,
                         tool: 0,
                         op: 0,
+                        stations: Box::default(),
                         source: Source { span: 0, index: 0 },
                         tag: None,
                         flags: MoveFlags::default(),

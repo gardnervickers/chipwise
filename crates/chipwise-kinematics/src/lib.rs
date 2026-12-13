@@ -14,6 +14,7 @@ mod pose_clearance;
 pub mod precision;
 pub mod profile;
 pub mod profiles;
+pub mod straight;
 pub mod table_seat;
 
 pub use admissible::{Admissible, AzimuthRange, Projection};

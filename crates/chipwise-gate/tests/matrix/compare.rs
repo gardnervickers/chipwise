@@ -548,6 +548,10 @@ fn tcp_move(a: &TcpMove, b: &TcpMove, moved: &Moved<'_>) -> Result<(), String> {
     rotaries("to", &a.to, &b.to)?;
     same("tag", &a.tag, &b.tag)?;
     same("flags", a.flags, b.flags)?;
+    same("station count", a.stations.len(), b.stations.len())?;
+    for (&left, &right) in a.stations.iter().zip(&b.stations) {
+        scalar("station", left, right, ROUNDOFF)?;
+    }
     let duration = a.duration_s;
     scalar(
         "duration",
@@ -695,6 +699,7 @@ mod tests {
                 achievable_duration_s: None,
                 tool: 0,
                 op: 0,
+                stations: Box::default(),
                 source: Source { span: 0, index: 0 },
                 tag: None,
                 flags: MoveFlags::default(),

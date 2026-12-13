@@ -184,9 +184,12 @@ the loaded profiles and their collision meshes.
   The post can emit the programmed feed unchanged.
 - `tool` and `op` index first-use tool and input-order operation tables.
   Source span and move/sample/hole indices are zero-based. A subdivided
-  move retains the original arrival source and tag. Events retain their
-  execution order and payloads. Use either the original canned cycle or its
-  expanded moves when posting a cycle.
+  move retains the original arrival source and tag. A straight run lowered
+  as one command has its last move's source and tag. Its `stations` hold
+  the end fractions of the preceding moves. `TcpMove::source_intervals`
+  locates each source on the command. Events retain their execution order
+  and payloads. Use either the original canned cycle or its expanded moves
+  when posting a cycle.
 
 ## Admissible axes and inverse branches
 
@@ -271,6 +274,21 @@ and winding until this bound fits the orientation share. A zero lever
 keeps the same conservative angular threshold as a 1 mm lever, while the
 reported linear orientation effect is zero. Splitting keeps every tip
 on its original chord. Fixed-axis motion keeps its rotary commands.
+
+Adjacent straight cuts or fed links of one constant-axis span lower as one
+command when every post that can run the machine writes their stations on
+one line (`straight::LinearWords`). The span must hold every rotary where
+its first move finds it. The moves share kind, feed and tag, and all but
+one linear word of each station is the same at every supported precision,
+including coarser grids an independent post can request. The words are the tip in the work frame, and on a
+machine with a single rotary also the linear axes a pivot post states
+behind it at the held angle and gauge length. Without the gauge length a
+head pivot needs, the stations stay, as they do under wear or cutter
+compensation, where the controller offsets the path. A cut keeps its own
+length beside a cut that turns back, and is not joined along the tool axis.
+Selection still
+sees every pose. The joined command is checked for travel and machine
+clearance, and timed, as the single block it posts as.
 
 An arc or helix in a TCP program principal plane is kept with its literal
 center and sweep if its endpoint radii agree to roundoff. Oblique or

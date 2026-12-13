@@ -62,18 +62,21 @@ impl Motion<'_> {
 }
 
 impl Context<'_> {
+    /// Lower a fixed-axis move along `curve`: its own, or the line of the
+    /// straight run that ends with it and runs `joined` moves ahead of it.
     pub(super) fn fixed(
         &mut self,
         start: &State,
         end: &State,
         movement: &chipwise_toolpath::Move,
+        curve: Curve3,
+        joined: &[super::Node],
         at: &Location,
     ) -> Result<(), LoweringError> {
         let flags = MoveFlags {
             singular_hold: start.singular || end.singular,
             ..MoveFlags::default()
         };
-        let curve = movement.curve;
         let principal = match curve {
             Curve3::Arc { normal, .. } | Curve3::Helix { normal, .. } => {
                 // A retained curve stays in part coordinates. The post
@@ -97,7 +100,19 @@ impl Context<'_> {
         };
         if !circular || (principal && movement.feed != Feed::Rapid && controller_arc_matches(curve))
         {
-            let cmd = self.timed(motion, at)?;
+            let mut cmd = self.timed(motion, at)?;
+            if !joined.is_empty() {
+                // Station distances use the same work coordinate whose strict
+                // monotonicity proved that the line can carry these sources.
+                let work = |p: Point3| Vec3::from_array(self.timing_frame.work_point(p.to_array()));
+                let from = work(curve.start());
+                let delta = work(curve.end()) - from;
+                let i = delta.abs().max_position();
+                cmd.stations = joined
+                    .iter()
+                    .map(|node| (work(node.pose.tip)[i] - from[i]) / delta[i])
+                    .collect();
+            }
             self.result.items.push(super::LoweredItem::Move(cmd));
             return Ok(());
         }
@@ -587,6 +602,7 @@ impl Context<'_> {
                 span: at.span,
                 index: at.index,
             },
+            stations: Box::default(),
             tag: movement.tag.cloned(),
             flags: MoveFlags {
                 rate_limited: (feed_per_minute.is_some()

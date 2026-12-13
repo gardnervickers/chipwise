@@ -1233,6 +1233,7 @@ fn lowered_fixed_cuts_hold_the_signed_axis_through_the_machine() {
             tool: 0,
             op: 0,
             source: Source { span: 0, index: 0 },
+            stations: Box::default(),
             tag: None,
             flags: MoveFlags::default(),
         })],

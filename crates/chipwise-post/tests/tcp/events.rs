@@ -1042,3 +1042,75 @@ fn ordinary_feeds_are_rounded_modal_and_read_back_at_the_commanded_speed() {
         assert_eq!(posted.spindle_speeds_rpm, [vec![3565.070725]]);
     }
 }
+
+/// The table rotates about X. At a held, nonzero index both TCP and pivot
+/// words therefore describe the same distances along X. A change of feed or
+/// direction still needs its own station, even on that same straight line.
+#[test]
+fn locked_index_preserves_feed_and_reversal_stations_through_readback() {
+    for (profile, dialect) in TABLES {
+        let mut job = Job::new(profile, vec![]);
+        job.machine = job.machine.without_bodies();
+        job.setup.work_offset = Some([0.125, -0.625, 0.25]);
+        job.options.table_clearance_z = Some(60.);
+        let joints = [4., 7., 32., 28., 0., 0.];
+        let pose = job.machine.kinematics(&job.setup).unwrap().forward(joints);
+        let tip = Point3::from_array(pose.tip);
+        let axis = Unit3::new(Vec3::from_array(pose.axis)).unwrap();
+        let points = [0., 2., 6., 11., 9.];
+        let moves = points
+            .windows(2)
+            .zip([240., 240., 180., 180.])
+            .map(|(x, feed)| Move {
+                curve: Curve3::line(tip + x[0] * Vec3::X, tip + x[1] * Vec3::X).unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(feed),
+                tag: Default::default(),
+            })
+            .collect();
+        let path = Toolpath {
+            op: OpId("fixture-op".into()),
+            tool: ToolId("tool".into()),
+            spans: vec![
+                Span::Event(MachineEvent::Spindle {
+                    rpm: 3000.,
+                    direction: SpindleDirection::Cw,
+                }),
+                Span::ConstantAxis { axis, moves },
+            ],
+            tolerance: Default::default(),
+        };
+        job.options
+            .indexed_rotaries
+            .insert(path.op.0.clone(), joints);
+        job.lowered = lower(
+            &[path],
+            &job.machine,
+            &job.setup,
+            &job.options,
+            Some(&EntryClearance(-200.)),
+        )
+        .unwrap();
+        let posted = job.post(dialect, &Options::default());
+        assert!(posted.checks.max_tip_error_mm < 0.01, "{dialect}");
+        let cuts: Vec<_> = job
+            .lowered
+            .moves()
+            .filter(|m| m.semantic == MoveKind::Cut)
+            .collect();
+        assert_eq!(cuts.len(), 3, "{dialect}");
+        assert_eq!(
+            cuts[0].sources().map(|s| s.index).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        for (station, feed) in [(6., 240.), (11., 180.), (9., 180.)] {
+            assert!(
+                cuts.iter().any(|m| (m.to[0] - tip.x - station).abs() < 1e-8
+                    && m.feed == Feed::PerMinute(feed)
+                    && m.from[3] == 28.
+                    && m.to[3] == 28.),
+                "{dialect}: {cuts:?}"
+            );
+        }
+    }
+}

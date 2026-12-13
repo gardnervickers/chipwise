@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use chipwise_cutter::AxialCylinder;
 use chipwise_geom::{Part, Rigid, Vec3, glam::DQuat};
 use chipwise_kinematics::{BodyMount, Joints, LoweredItem, RotaryTravel, TcpMove, jerk_time};
-use chipwise_sim::{lowered::joint_moves, motion::MoveKind as SimMove};
+use chipwise_sim::{
+    lowered::timed_source_moves,
+    motion::{JointMove, MoveKind as SimMove},
+};
 use chipwise_toolpath::{MachineEvent, MoveKind, RepositionReason, Span};
 use chipwise_tools::RotarySide;
 use serde::Serialize;
@@ -121,17 +124,22 @@ fn key(case: &Case, op: usize, span: usize, item: usize) -> SourceKey {
 
 struct TaggedMove<'a> {
     tcp: &'a TcpMove,
+    movement: JointMove,
     reposition: Option<RepositionReason>,
     generated: bool,
 }
 
 impl TaggedMove<'_> {
+    fn item(&self) -> u32 {
+        self.movement.source.expect("lowered source interval").index
+    }
+
     fn key(&self, case: &Case) -> SourceKey {
         key(
             case,
             self.tcp.op,
             self.tcp.source.span as usize,
-            self.tcp.source.index as usize,
+            self.item() as usize,
         )
     }
 }
@@ -261,20 +269,27 @@ fn project(
         }
         for tcp in moves {
             time = tcp.start_s + tcp.achievable_duration_s();
-            tagged.push(TaggedMove {
-                tcp,
-                reposition,
-                generated,
-            });
+            // Keep a single block clock while projecting each original
+            // source onto its own interval of the Lab's part clock.
+            tagged.extend(
+                timed_source_moves(lowered, tcp, tcp.start_s, tcp.achievable_duration_s()).map(
+                    |movement| TaggedMove {
+                        tcp,
+                        movement,
+                        reposition,
+                        generated,
+                    },
+                ),
+            );
         }
     }
 
     let part_times = part_clock(case, motion, &tagged);
-    let moves = joint_moves(lowered)
+    let moves = tagged
         .into_iter()
-        .zip(tagged)
         .zip(part_times)
-        .map(|((movement, tagged), part_times)| {
+        .map(|(tagged, part_times)| {
+            let movement = tagged.movement;
             let physical = |fraction| {
                 let mut joints = movement.physical_joints(kin.as_ref(), fraction);
                 // The simulator returns gauge-compensated work joints. Lowering
@@ -308,7 +323,7 @@ fn project(
                 tool: tools[tagged.tcp.tool],
                 op_id: lowered.ops[tagged.tcp.op].0.clone(),
                 span: tagged.tcp.source.span,
-                item: tagged.tcp.source.index,
+                item: tagged.item(),
                 kind: tagged.tcp.semantic,
                 reposition: tagged.reposition,
                 rewind: tagged.tcp.flags.rewind,
@@ -412,21 +427,15 @@ fn part_clock(case: &Case, motion: &Motion, moves: &[TaggedMove<'_>]) -> Vec<[f6
         } else {
             to.max(start)
         };
-        let t0 = first.tcp.start_s;
-        let last = group.last().expect("nonempty source").tcp;
-        let duration = last.start_s + last.achievable_duration_s() - t0;
+        let t0 = first.movement.t0;
+        let duration = group.last().expect("nonempty source").movement.t1 - t0;
         let at = |t: f64| {
             if duration <= 0.0 {
                 return finish;
             }
             start + (finish - start) * ((t - t0) / duration).clamp(0.0, 1.0)
         };
-        result.extend(group.iter().map(|m| {
-            [
-                at(m.tcp.start_s),
-                at(m.tcp.start_s + m.tcp.achievable_duration_s()),
-            ]
-        }));
+        result.extend(group.iter().map(|m| [at(m.movement.t0), at(m.movement.t1)]));
         previous = finish;
     }
     result
@@ -436,6 +445,90 @@ fn part_clock(case: &Case, motion: &Motion, moves: &[TaggedMove<'_>]) -> Vec<[f6
 mod tests {
     use super::*;
     use crate::{posted::tests::pocket_with_rewind, sweep::Level};
+
+    #[test]
+    fn joined_sources_keep_their_part_clock_and_decoded_line() {
+        use crate::coupon::scallop;
+        use chipwise_geom::{Curve3, Unit3};
+        use chipwise_kinematics::profiles;
+        use chipwise_toolpath::Feed;
+        for (profile, dialect, scale) in [
+            ("xyz", "linuxcnc-tcp", 1.),
+            ("xyza-table", "linuxcnc-pivot", -1.),
+        ] {
+            let mut case = scallop::build(scallop::Surface::Plane).unwrap();
+            let x = [0., 2., 5., 16.];
+            let point = |x| Vec3::new(scale * x, 0., 30.);
+            case.operations[0].path.spans = vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: x
+                    .windows(2)
+                    .map(|p| chipwise_toolpath::Move {
+                        curve: Curve3::line(point(p[0]), point(p[1])).unwrap(),
+                        kind: MoveKind::Cut,
+                        feed: Feed::PerMinute(600.),
+                        tag: Default::default(),
+                    })
+                    .collect(),
+            }];
+            let motion = crate::sweep::motion(&case, Level::L3).unwrap();
+            let lowering = lower_case(&case, profile, Rigid::identity()).unwrap();
+            assert_eq!(lowering.lowered.moves().count(), 1);
+            let lab = project(&case, &motion, &lowering).unwrap();
+            let mut posted = crate::posted::post_with_machine(
+                &case,
+                profiles::named(profile).unwrap().without_bodies(),
+                dialect,
+                &Default::default(),
+                Rigid::identity(),
+            )
+            .unwrap();
+            assert_eq!(posted.program.decoded_moves.len(), 1);
+            let decoded = posted.decode(0.25).unwrap();
+            assert_eq!(lab.moves.len(), 3);
+            assert_eq!(decoded.motion.origins.len(), 3);
+            assert_eq!(
+                decoded.physical_lines,
+                [posted.program.decoded_moves[0].line; 3]
+            );
+            assert_eq!(decoded.commanded_rapid, [false; 3]);
+            for (i, m) in lab.moves.iter().enumerate() {
+                assert_eq!(m.item as usize, i);
+                assert_eq!(m.tcp_from, point(x[i]).to_array());
+                assert_eq!(m.tcp_to, point(x[i + 1]).to_array());
+                assert!((m.part_times[0] - x[i] / 10.).abs() < 1e-10);
+                assert!((m.part_times[1] - x[i + 1] / 10.).abs() < 1e-10);
+                let origin = &decoded.motion.origins[i];
+                assert_eq!(origin.item, i);
+                assert!(origin.from.tip.distance(point(x[i])) < 1e-8);
+                assert!(origin.to.tip.distance(point(x[i + 1])) < 1e-8);
+                if i > 0 {
+                    assert_eq!(m.times[0], lab.moves[i - 1].times[1]);
+                    assert_eq!(decoded.motion.moves[i].t0, decoded.motion.moves[i - 1].t1);
+                }
+            }
+            assert_eq!(lab.moves[0].times[0], 0.);
+            assert_eq!(lab.moves[2].times[1], lowering.lowered.total_time_s);
+
+            // Put an obstruction late in that single NC block after posting.
+            // The full machine sweep must locate it on the third source.
+            let gauge = posted.lowered.tools[0].gauge_length.unwrap();
+            let mut model = serde_json::to_value(posted.machine.machine()).unwrap();
+            model["table_linear"] = serde_json::json!([]);
+            model["body_collision_exclusions"] = serde_json::json!([]);
+            model["bodies"] = serde_json::json!([
+                {"name":"head", "mount":"Z", "shape":"box", "center":[0,0,0], "size":[2,2,2]},
+                {"name":"stop", "mount":"fixed", "shape":"box", "center":[scale * 15.,0,30. + gauge], "size":[2,2,2]}
+            ]);
+            posted.machine =
+                chipwise_kinematics::MachineModel::from_json(&model.to_string()).unwrap();
+            let replay = posted.replay(&case, 0.5).unwrap();
+            let hit = replay.sweep.machine_collision.unwrap();
+            assert!(scale * hit.point_mm.x > x[2], "{hit:?}");
+            assert_eq!(hit.line, 3, "{hit:?}");
+            assert_eq!(replay.sweep.motion.origins[hit.line - 1].item, 2);
+        }
+    }
 
     #[test]
     fn lab_prepared_barrel_exports_both_stages() {
