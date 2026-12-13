@@ -428,6 +428,37 @@ mod tests {
     }
 
     #[test]
+    fn solid_words_keep_the_closing_air_column() {
+        let canceled = AtomicBool::new(false);
+        for nx in [64usize, 128] {
+            let grid = Grid::new([0.; 3], [nx as f64, 3., 5.], 1.).unwrap();
+            let solid = |i| {
+                assert!(i < grid.count());
+                STOCK
+            };
+            // Each face cube emits eight triangles. The four edge cubes
+            // around a cross section emit 8+8+4+4. At a cap each pair of
+            // opposite edges gives 8+4 per step and the corners 6+2+2+2.
+            let cap = 8 * (nx - 1) * 2 + 12 * (nx - 1 + 2) + 12;
+            let middle = 16 * (nx - 1 + 2) + 24;
+            for (layers, expected) in [
+                (0..1, cap),
+                (2..3, middle),
+                (5..6, cap),
+                (0..6, 2 * cap + 4 * middle),
+            ] {
+                let actual = contour_layers(grid, &solid, &canceled, usize::MAX, layers.clone())
+                    .unwrap()
+                    .triangle_count();
+                assert_eq!(actual, expected);
+                assert_eq!(layer_triangles(grid, &solid, layers.clone()), expected);
+                assert!(layers_fit(grid, &solid, layers.clone(), expected));
+                assert!(!layers_fit(grid, &solid, layers, expected - 1));
+            }
+        }
+    }
+
+    #[test]
     fn layer_budget_matches_emission_at_every_cube_mask_and_slab_boundary() {
         let grid = Grid::new([0.; 3], [2.; 3], 1.).unwrap();
         let canceled = AtomicBool::new(false);
