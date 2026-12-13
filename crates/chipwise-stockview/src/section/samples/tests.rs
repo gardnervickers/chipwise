@@ -370,7 +370,13 @@ fn boundary_failure_is_local_and_concurrent_readers_agree_with_fresh() {
     let stock = slot(&blank(), 5., 7.).with_section_store(&store);
     let source = stock.cache().unwrap().sections.as_ref().unwrap();
     let failure = StockError::BoundaryBudget(BoundaryBudget::Triangles { limit: 1 });
-    assert_eq!(source.boundary(|| Err(failure.clone())), Err(failure));
+    assert_eq!(
+        source
+            .boundary(|| std::ops::ControlFlow::Continue(Err(failure.clone())))
+            .continue_value()
+            .unwrap(),
+        Err(failure)
+    );
     assert_eq!(store.stats().entries, 0);
 
     let oracle = slot(&blank(), 5., 7.).mesh().unwrap().unwrap();

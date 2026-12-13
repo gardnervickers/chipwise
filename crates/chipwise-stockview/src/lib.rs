@@ -706,6 +706,26 @@ pub trait StockModel: Send + Sync + Sized {
     /// `None` when the snapshot is empty.
     fn mesh(&self) -> Result<Option<TriMesh>>;
 
+    /// Build the same surface as [Self::mesh], stopping cooperatively.
+    /// Break means interruption, never an empty surface or a failed build.
+    /// Only a completed answer may be shared. The caller sets the flag
+    /// once and leaves it set for the lifetime of the request.
+    fn mesh_until(
+        &self,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> std::ops::ControlFlow<(), Result<Option<TriMesh>>> {
+        use std::{ops::ControlFlow, sync::atomic::Ordering};
+        if canceled.load(Ordering::Relaxed) {
+            return ControlFlow::Break(());
+        }
+        let answer = self.mesh();
+        if canceled.load(Ordering::Relaxed) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(answer)
+        }
+    }
+
     /// [StockView::material_extent] of a snapshot with material, when the
     /// model can read it without building [Self::mesh]. `None` reads it
     /// from the mesh.
@@ -799,7 +819,18 @@ pub struct StockCache {
     clearance: Arc<ClearanceCache>,
 }
 
-type BoundaryMesh = OnceLock<Result<Option<Arc<TriMesh>>>>;
+#[derive(Default)]
+struct BoundaryMesh {
+    ready: OnceLock<Result<Option<Arc<TriMesh>>>>,
+    ordinary: OnceLock<()>,
+    building: Mutex<()>,
+}
+
+impl BoundaryMesh {
+    fn get(&self) -> Option<&Result<Option<Arc<TriMesh>>>> {
+        self.ready.get()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ClearanceCache {

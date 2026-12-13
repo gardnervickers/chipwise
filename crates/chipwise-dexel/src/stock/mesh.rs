@@ -183,6 +183,29 @@ pub(super) fn contour_layers(
     max_triangles: usize,
     layers: Range<usize>,
 ) -> Option<Slab> {
+    contour_layers_until(
+        grid,
+        class_at,
+        &|| check_canceled(canceled).is_err(),
+        max_triangles,
+        layers,
+    )
+    .ok()
+}
+
+#[derive(Debug)]
+pub(super) enum ContourError {
+    Stopped,
+    Budget,
+}
+
+pub(super) fn contour_layers_until(
+    grid: Grid,
+    class_at: &impl Fn(usize) -> u8,
+    stopped: &impl Fn() -> bool,
+    max_triangles: usize,
+    layers: Range<usize>,
+) -> Result<Slab, ContourError> {
     // Vertices are emitted by cell and tetrahedron traversal. The table is
     // only queried on edge insertion and never contributes iteration order.
     let mut mesh = Mesh::default();
@@ -190,7 +213,9 @@ pub(super) fn contour_layers(
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
     let top = layers.end;
     for z in layers {
-        check_canceled(canceled).ok()?;
+        if stopped() {
+            return Err(ContourError::Stopped);
+        }
         for y in 0..=grid.dims[1] {
             for (x, mask, cell) in row_cells(grid, class_at, y, z) {
                 if mask == 0 || mask == 255 {
@@ -258,12 +283,12 @@ pub(super) fn contour_layers(
                     }
                 }
                 if mesh.triangles.len() > max_triangles {
-                    return None;
+                    return Err(ContourError::Budget);
                 }
             }
         }
     }
-    Some(Slab {
+    Ok(Slab {
         top,
         edges: mesh.order,
         positions: mesh.positions,

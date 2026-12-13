@@ -429,6 +429,7 @@ mod tests {
                 .unwrap()
                 .clearance
                 .mesh
+                .ready
                 .set(Err(StockError::BoundaryBudget(budget)))
                 .unwrap();
             let log =

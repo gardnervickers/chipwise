@@ -20,6 +20,7 @@ use chipwise_toolpath::{
     CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
 };
 use serde::Serialize;
+use std::ops::ControlFlow;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -145,10 +146,11 @@ pub(crate) struct NativeSections {
 impl NativeSections {
     pub(crate) fn boundary(
         &self,
-        build: impl FnOnce() -> Result<Option<chipwise_geom::TriMesh>>,
-    ) -> Result<Option<Arc<chipwise_geom::TriMesh>>> {
+        build: impl FnOnce() -> ControlFlow<(), Result<Option<chipwise_geom::TriMesh>>>,
+    ) -> ControlFlow<(), Result<Option<Arc<chipwise_geom::TriMesh>>>> {
+        let build = || build().map_continue(|result| result.map(|mesh| mesh.map(Arc::new)));
         let Some((store, state)) = self.owner.upgrade().zip(self.state.upgrade()) else {
-            return build().map(|mesh| mesh.map(Arc::new));
+            return build();
         };
         // A solid box starts with one live interval per ray. Cuts can
         // split it but cannot create touching live intervals. Thus the
@@ -156,17 +158,17 @@ impl NativeSections {
         // the slices retained for compression and the coarse votes.
         // A mesh seed can supply a different interval partition.
         if state.mesh_blank || !matches!(state.blank, StockBlank::Box(_)) {
-            return build().map(|mesh| mesh.map(Arc::new));
+            return build();
         }
         let key = state.material_key();
         if let Some(mesh) = store.boundary(key) {
-            return Ok(Some(mesh));
+            return ControlFlow::Continue(Ok(Some(mesh)));
         }
-        let mesh = build()?.map(Arc::new);
-        if let Some(mesh) = &mesh {
+        let mesh = build()?;
+        if let Ok(Some(mesh)) = &mesh {
             store.insert_boundary(key, mesh);
         }
-        Ok(mesh)
+        ControlFlow::Continue(mesh)
     }
 }
 
@@ -1010,6 +1012,23 @@ impl DexelStock {
     }
 }
 
+fn boundary_mesh(
+    result: std::result::Result<chipwise_dexel::stock::StockMesh, chipwise_geom::BoundaryBudget>,
+) -> Result<Option<chipwise_geom::TriMesh>> {
+    let (vertices, triangles, _) = result.map_err(StockError::BoundaryBudget)?;
+    if triangles.is_empty() {
+        return Ok(None);
+    }
+    crate::clearance::mesh(
+        vertices
+            .into_iter()
+            .map(|v| Point3::from_array(v.map(f64::from)))
+            .collect(),
+        triangles,
+    )
+    .map(Some)
+}
+
 impl StockModel for DexelStock {
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
@@ -1185,20 +1204,23 @@ impl StockModel for DexelStock {
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
+        timed("boundary mesh", || boundary_mesh(self.state.sim.mesh()))
+    }
+
+    fn mesh_until(
+        &self,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> ControlFlow<(), Result<Option<chipwise_geom::TriMesh>>> {
         timed("boundary mesh", || {
-            let (vertices, triangles, _) =
-                self.state.sim.mesh().map_err(StockError::BoundaryBudget)?;
-            if triangles.is_empty() {
-                return Ok(None);
+            let Some(result) = self.state.sim.mesh_until(canceled) else {
+                return ControlFlow::Break(());
+            };
+            let answer = boundary_mesh(result);
+            if canceled.load(std::sync::atomic::Ordering::Relaxed) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(answer)
             }
-            crate::clearance::mesh(
-                vertices
-                    .into_iter()
-                    .map(|v| Point3::from_array(v.map(f64::from)))
-                    .collect(),
-                triangles,
-            )
-            .map(Some)
         })
     }
 

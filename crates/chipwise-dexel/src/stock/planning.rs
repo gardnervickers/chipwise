@@ -1337,10 +1337,31 @@ impl PlanningStock {
     /// part/deviation labels. Returns an error if the boundary would exceed
     /// the planning mesh budget.
     pub fn mesh(&self) -> Result<StockMesh, BoundaryBudget> {
-        if self.is_empty() {
-            return Ok(StockMesh::default());
+        self.mesh_with_stop(&|| false).expect("no cancellation")
+    }
+
+    /// As [Self::mesh], with cooperative interruption during native contouring.
+    /// A stopped build returns no result, distinct from a budget error or empty mesh.
+    pub fn mesh_until(
+        &self,
+        canceled: &std::sync::atomic::AtomicBool,
+    ) -> Option<Result<StockMesh, BoundaryBudget>> {
+        self.mesh_with_stop(&|| canceled.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn mesh_with_stop(
+        &self,
+        stopped: &(impl Fn() -> bool + Sync),
+    ) -> Option<Result<StockMesh, BoundaryBudget>> {
+        if stopped() {
+            return None;
         }
-        boundary::mesh(self)
+        let mesh = if self.is_empty() {
+            Ok(StockMesh::default())
+        } else {
+            boundary::mesh_until(self, stopped)?
+        };
+        (!stopped()).then_some(mesh)
     }
 
     /// The triangle count of [Self::mesh] when it is the contour of the
