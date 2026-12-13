@@ -87,6 +87,34 @@ fn material_and_sample_coordinates_decide_above_hits() {
 }
 
 #[test]
+fn clipped_oblique_slice_requires_the_same_frame() {
+    let store = SectionStore::new(128 * 1024).unwrap();
+    let stock = slot(&blank(), 4., 8.);
+    let clip = Some(rect(q(2., -2.), q(18., 6.)));
+    // Only the rising chart leaves the top of the box inside this clip.
+    let tilted = |dz| plane(p(0., 4., 9.), Unit3::X, axis(Vec3::new(0., 1., dz)));
+    let rising = tilted(0.35);
+    let falling = tilted(-0.35);
+    let a = stock.section(&rising, clip, 0.25).unwrap();
+    let b = stock.section(&falling, clip, 0.25).unwrap();
+    assert_ne!(a, b);
+    let read = |frame: &PlaneFrame| {
+        stock
+            .clone()
+            .with_section_store(&store)
+            .section(frame, clip, 0.25)
+            .unwrap()
+    };
+    assert_eq!(read(&rising), a);
+    assert_eq!(read(&rising), a);
+    assert_eq!(store.stats().hits, 1);
+    assert_eq!(read(&falling), b);
+    assert_eq!(store.stats().hits, 1);
+    assert_eq!(read(&falling), b);
+    assert_eq!(store.stats().hits, 2);
+}
+
+#[test]
 fn plane_slice_is_distinct_from_projection_and_follows_trial_material() {
     // Looking along -Y through a slot, the slice has a notch. Stock
     // behind it fills the same columns in the above-plane projection.

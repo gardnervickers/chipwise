@@ -16,6 +16,9 @@ near-plane samples still need history proofs and live edge refinement.
 A vertical slice through a slot has a notch even when stock behind it
 fills the projection. Tests ask both questions in both orders, change
 only history, then deepen the slot and compare against fresh sections.
+Opposite tilts through one clipped window also give distinct slices
+on identical stock. Each matches its fresh result on a miss and a hit.
+Concurrent misses can compute the same slice twice before publication.
 Distinct tolerances may clean the same lattice differently.
 
 ## Measured costs
