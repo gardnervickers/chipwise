@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/wall-sharp-pocket/flat2",
   "tier": "fast",
   "level": "l3",
@@ -153,6 +153,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -161,6 +162,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -169,6 +171,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -177,6 +180,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -185,6 +189,7 @@
     {
       "name": "analytic/flat-wall",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.025641,
       "limit": 0.171,
       "pass": true,
@@ -193,6 +198,7 @@
     {
       "name": "analytic/sharp-corner-fillet",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.043049,
       "limit": 0.171,
       "pass": true,
@@ -207,6 +213,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.51,
           "limit": 0.4,
           "pass": false,
@@ -224,6 +231,7 @@
         {
           "name": "analytic/flat-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.564103,
           "limit": 0.171,
           "pass": false,
@@ -241,6 +249,7 @@
         {
           "name": "analytic/sharp-corner-fillet",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.464618,
           "limit": 0.171,
           "pass": false,
@@ -305,6 +314,7 @@
         {
           "name": "analytic/flat-wall",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.333333,
           "limit": 0.171,
           "pass": false,
@@ -322,6 +332,7 @@
         {
           "name": "analytic/sharp-corner-fillet",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.556827,
           "limit": 0.171,
           "pass": false,

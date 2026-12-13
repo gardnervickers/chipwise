@@ -373,7 +373,7 @@ fn verify(case: &Case) {
             assert_eq!(gate.value, Some(0.0), "{gate:?}");
         }
         eprintln!(
-            "{operation}: {name} {:?} (limit {})",
+            "{operation}: {name} {:?} (limit {:?})",
             gate.value, gate.limit
         );
     }

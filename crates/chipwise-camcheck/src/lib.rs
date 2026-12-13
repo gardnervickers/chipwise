@@ -8,6 +8,7 @@ pub mod coupon;
 pub mod cusp;
 pub mod engagement;
 pub mod envelope;
+pub mod finding;
 pub mod gate;
 pub mod lab; // WP-07 Lab
 pub mod metrics;

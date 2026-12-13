@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/pocket-box/flat6",
   "tier": "full",
   "level": "l3",
@@ -426,6 +426,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -434,6 +435,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.001443,
       "limit": 0.21,
       "pass": true,
@@ -442,6 +444,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -450,6 +453,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -458,6 +462,7 @@
     {
       "name": "leftover/face-top/top",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.21,
       "pass": true,
@@ -466,6 +471,7 @@
     {
       "name": "leftover/rect-pocket/rect-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.21,
       "pass": true,
@@ -474,6 +480,7 @@
     {
       "name": "leftover/rect-pocket/rect-walls",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.003127,
       "limit": 0.21,
       "pass": true,
@@ -482,6 +489,7 @@
     {
       "name": "leftover/round-pocket/round-floor",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.21,
       "pass": true,
@@ -490,6 +498,7 @@
     {
       "name": "leftover/round-pocket/round-wall",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.004316,
       "limit": 0.21,
       "pass": true,
@@ -498,6 +507,7 @@
     {
       "name": "analytic/removed-volume",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 1.495341,
       "limit": 22.63679,
       "pass": true,
@@ -506,6 +516,7 @@
     {
       "name": "analytic/rect-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.007246,
       "limit": 0.13,
       "pass": true,
@@ -514,6 +525,7 @@
     {
       "name": "analytic/round-floor",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.007246,
       "limit": 0.13,
       "pass": true,
@@ -522,6 +534,7 @@
     {
       "name": "analytic/rect-wall-positive-x",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.13,
       "pass": true,
@@ -530,6 +543,7 @@
     {
       "name": "analytic/rect-wall-negative-y",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.02,
       "limit": 0.13,
       "pass": true,
@@ -538,6 +552,7 @@
     {
       "name": "analytic/round-wall-positive-y",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.04,
       "limit": 0.13,
       "pass": true,
@@ -546,6 +561,7 @@
     {
       "name": "analytic/round-wall-negative-x",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.000267,
       "limit": 0.13,
       "pass": true,
@@ -560,6 +576,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -616,6 +633,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -633,6 +651,7 @@
         {
           "name": "rapid_through_stock",
           "metric": "rapid_through_stock_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -689,6 +708,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.851449,
           "limit": 0.21,
           "pass": false,
@@ -706,6 +726,7 @@
         {
           "name": "analytic/removed-volume",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 140.390665,
           "limit": 22.63679,
           "pass": false,
@@ -762,6 +783,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 1.0,
           "limit": 0.0,
           "pass": false,
@@ -1236,6 +1258,7 @@
         {
           "name": "validation",
           "metric": "validation_error_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -1244,6 +1267,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.001443,
           "limit": 0.21,
           "pass": true,
@@ -1252,6 +1276,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -1260,6 +1285,7 @@
         {
           "name": "rapid_through_stock",
           "metric": "rapid_through_stock_count",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -1268,6 +1294,7 @@
         {
           "name": "leftover/face-top/top",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.21,
           "pass": true,
@@ -1276,6 +1303,7 @@
         {
           "name": "leftover/rect-pocket/rect-floor",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.21,
           "pass": true,
@@ -1284,6 +1312,7 @@
         {
           "name": "leftover/rect-pocket/rect-walls",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.003127,
           "limit": 0.21,
           "pass": true,
@@ -1292,6 +1321,7 @@
         {
           "name": "leftover/round-pocket/round-floor",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.21,
           "pass": true,
@@ -1300,6 +1330,7 @@
         {
           "name": "leftover/round-pocket/round-wall",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.004316,
           "limit": 0.21,
           "pass": true,
@@ -1308,6 +1339,7 @@
         {
           "name": "analytic/removed-volume",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 1.495341,
           "limit": 22.63679,
           "pass": true,
@@ -1316,6 +1348,7 @@
         {
           "name": "analytic/rect-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.007246,
           "limit": 0.13,
           "pass": true,
@@ -1324,6 +1357,7 @@
         {
           "name": "analytic/round-floor",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.007246,
           "limit": 0.13,
           "pass": true,
@@ -1332,6 +1366,7 @@
         {
           "name": "analytic/rect-wall-positive-x",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.13,
           "pass": true,
@@ -1340,6 +1375,7 @@
         {
           "name": "analytic/rect-wall-negative-y",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.02,
           "limit": 0.13,
           "pass": true,
@@ -1348,6 +1384,7 @@
         {
           "name": "analytic/round-wall-positive-y",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.04,
           "limit": 0.13,
           "pass": true,
@@ -1356,6 +1393,7 @@
         {
           "name": "analytic/round-wall-negative-x",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.000267,
           "limit": 0.13,
           "pass": true,
@@ -1364,6 +1402,7 @@
         {
           "name": "rigid/gate-verdicts",
           "metric": "changed_gate_verdicts",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.0,
           "pass": true,
@@ -1372,6 +1411,7 @@
         {
           "name": "rigid/face-top/top/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1380,6 +1420,7 @@
         {
           "name": "rigid/face-top/top/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1388,6 +1429,7 @@
         {
           "name": "rigid/face-top/top/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1396,6 +1438,7 @@
         {
           "name": "rigid/face-top/top/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 25.080445,
           "pass": true,
@@ -1404,6 +1447,7 @@
         {
           "name": "rigid/face-top/top/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 25.080445,
           "pass": true,
@@ -1412,6 +1456,7 @@
         {
           "name": "rigid/rect-pocket/rect-floor/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1420,6 +1465,7 @@
         {
           "name": "rigid/rect-pocket/rect-floor/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1428,6 +1474,7 @@
         {
           "name": "rigid/rect-pocket/rect-floor/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1436,6 +1483,7 @@
         {
           "name": "rigid/rect-pocket/rect-floor/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 12.136724,
           "pass": true,
@@ -1444,6 +1492,7 @@
         {
           "name": "rigid/rect-pocket/rect-floor/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 12.136724,
           "pass": true,
@@ -1452,6 +1501,7 @@
         {
           "name": "rigid/rect-pocket/rect-walls/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1460,6 +1510,7 @@
         {
           "name": "rigid/rect-pocket/rect-walls/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1468,6 +1519,7 @@
         {
           "name": "rigid/rect-pocket/rect-walls/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1476,6 +1528,7 @@
         {
           "name": "rigid/rect-pocket/rect-walls/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 9.97983,
           "pass": true,
@@ -1484,6 +1537,7 @@
         {
           "name": "rigid/rect-pocket/rect-walls/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 9.97983,
           "pass": true,
@@ -1492,6 +1546,7 @@
         {
           "name": "rigid/round-pocket/round-floor/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1500,6 +1555,7 @@
         {
           "name": "rigid/round-pocket/round-floor/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1508,6 +1564,7 @@
         {
           "name": "rigid/round-pocket/round-floor/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1516,6 +1573,7 @@
         {
           "name": "rigid/round-pocket/round-floor/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 8.862831,
           "pass": true,
@@ -1524,6 +1582,7 @@
         {
           "name": "rigid/round-pocket/round-floor/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 8.862831,
           "pass": true,
@@ -1532,6 +1591,7 @@
         {
           "name": "rigid/round-pocket/round-wall/gouge_max_mm",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1540,6 +1600,7 @@
         {
           "name": "rigid/round-pocket/round-wall/leftover_max_mm",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1548,6 +1609,7 @@
         {
           "name": "rigid/round-pocket/round-wall/leftover_p95_mm",
           "metric": "leftover_p95_mm",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 0.16,
           "pass": true,
@@ -1556,6 +1618,7 @@
         {
           "name": "rigid/round-pocket/round-wall/gouge_volume_mm3",
           "metric": "gouge_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 8.443649,
           "pass": true,
@@ -1564,6 +1627,7 @@
         {
           "name": "rigid/round-pocket/round-wall/leftover_volume_mm3",
           "metric": "leftover_volume_mm3",
+          "bound": "at_most",
           "value": 0.0,
           "limit": 8.443649,
           "pass": true,

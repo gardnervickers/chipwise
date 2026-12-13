@@ -388,7 +388,7 @@ fn check_split(machine: &str, dialect: &str) {
         .find(|gate| gate.name == "cycle-time/achievable")
         .unwrap();
     assert_eq!(cycle.value, Some(metrics.cycle_time_s));
-    assert_eq!(cycle.limit, 1800.0);
+    assert_eq!(cycle.limit, Some(1800.0));
     let lowered_time = report.lowered.as_ref().unwrap().total_time_s;
     assert!(
         (lowered_time - metrics.cycle_time_s).abs() <= 0.01 * metrics.cycle_time_s,

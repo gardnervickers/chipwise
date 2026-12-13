@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/wall-stepped-shoulder/flat2",
   "tier": "fast",
   "level": "l3",
@@ -160,6 +160,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -168,6 +169,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -176,6 +178,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -184,6 +187,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -192,6 +196,7 @@
     {
       "name": "leftover/finish-wall/upper-riser",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -200,6 +205,7 @@
     {
       "name": "leftover/finish-wall/lower-riser",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.4,
       "pass": true,
@@ -208,6 +214,7 @@
     {
       "name": "analytic/upper-riser",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.059701,
       "limit": 0.171,
       "pass": true,
@@ -216,6 +223,7 @@
     {
       "name": "analytic/lower-riser",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.014925,
       "limit": 0.171,
       "pass": true,
@@ -230,6 +238,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
+          "bound": "at_most",
           "value": 0.51,
           "limit": 0.4,
           "pass": false,
@@ -247,6 +256,7 @@
         {
           "name": "analytic/upper-riser",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.597015,
           "limit": 0.171,
           "pass": false,
@@ -264,6 +274,7 @@
         {
           "name": "analytic/lower-riser",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.552239,
           "limit": 0.171,
           "pass": false,
@@ -328,6 +339,7 @@
         {
           "name": "leftover/finish-wall/lower-riser",
           "metric": "leftover_max_mm",
+          "bound": "at_most",
           "value": 0.432836,
           "limit": 0.4,
           "pass": false,
@@ -345,6 +357,7 @@
         {
           "name": "analytic/lower-riser",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.522388,
           "limit": 0.171,
           "pass": false,

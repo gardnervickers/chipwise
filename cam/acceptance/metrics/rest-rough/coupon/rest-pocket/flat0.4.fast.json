@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/rest-pocket/flat0.4",
   "tier": "fast",
   "level": "l3",
@@ -174,6 +174,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -182,6 +183,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -190,6 +192,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -198,6 +201,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -206,6 +210,7 @@
     {
       "name": "leftover/rest-rough/pocket",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.41,
       "pass": true,
@@ -214,6 +219,7 @@
     {
       "name": "rest/air-cut-fraction",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.25,
       "pass": true,
@@ -222,6 +228,7 @@
     {
       "name": "rest/max-sampled-engagement-deg",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 107.5,
       "limit": 130.0,
       "pass": true,
@@ -230,6 +237,7 @@
     {
       "name": "rest/retained-floor-allowance",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.035294,
       "limit": 0.109,
       "pass": true,
@@ -244,6 +252,7 @@
         {
           "name": "rest/air-cut-fraction",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.781116,
           "limit": 0.25,
           "pass": false,
@@ -286,6 +295,7 @@
         {
           "name": "rest/max-sampled-engagement-deg",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 180.0,
           "limit": 130.0,
           "pass": false,
@@ -303,6 +313,7 @@
         {
           "name": "rest/retained-floor-allowance",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.141176,
           "limit": 0.109,
           "pass": false,

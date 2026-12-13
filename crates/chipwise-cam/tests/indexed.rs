@@ -1182,7 +1182,7 @@ fn wrong_rotary_sign_leaves_the_intended_face_uncut() {
     assert_eq!(at.op_id.as_deref(), Some("wrong-sign"));
     assert!(at.point_mm.unwrap().y > 1.3);
     eprintln!(
-        "wrong-sign leftover: {:?} mm against {:.3} mm",
+        "wrong-sign leftover: {:?} mm against {:.3?} mm",
         gate.value, gate.limit
     );
 }

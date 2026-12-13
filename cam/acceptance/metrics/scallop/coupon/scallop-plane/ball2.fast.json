@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "coupon/scallop-plane/ball2",
   "tier": "fast",
   "level": "l3",
@@ -103,6 +103,7 @@
     {
       "name": "validation",
       "metric": "validation_error_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -111,6 +112,7 @@
     {
       "name": "gouge",
       "metric": "gouge_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.395,
       "pass": true,
@@ -119,6 +121,7 @@
     {
       "name": "collisions",
       "metric": "collision_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -127,6 +130,7 @@
     {
       "name": "rapid_through_stock",
       "metric": "rapid_through_stock_count",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.0,
       "pass": true,
@@ -135,6 +139,7 @@
     {
       "name": "leftover/scallop/working-surface",
       "metric": "leftover_max_mm",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.395,
       "pass": true,
@@ -143,6 +148,7 @@
     {
       "name": "gouge/scallop",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.0,
       "limit": 0.125,
       "pass": true,
@@ -151,6 +157,7 @@
     {
       "name": "scallop/inter-pass-crest",
       "metric": "absolute_error",
+      "bound": "at_most",
       "value": 0.000983,
       "limit": 0.005,
       "pass": true,
@@ -165,6 +172,7 @@
         {
           "name": "gouge/scallop",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.24,
           "limit": 0.125,
           "pass": false,
@@ -182,6 +190,7 @@
         {
           "name": "scallop/inter-pass-crest",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.025,
           "limit": 0.005,
           "pass": false,
@@ -238,6 +247,7 @@
         {
           "name": "scallop/inter-pass-crest",
           "metric": "absolute_error",
+          "bound": "at_most",
           "value": 0.080101,
           "limit": 0.005,
           "pass": false,
