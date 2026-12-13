@@ -63,3 +63,4 @@ pub fn builtin(kind: OpKind) -> &'static dyn Strategy {
 pub mod boundary;
 pub mod curvature;
 pub mod evidence;
+pub mod flank;
