@@ -418,9 +418,9 @@ fn an_edit_to_a_setting_the_planner_did_not_read_reuses_its_plan() {
             Some(value) => overrides.insert(key.into(), value),
             None => overrides.remove(key),
         };
-        crate::engine::verify_read_reuse_for_test(true);
+        cache.verify_read_reuse_for_test(true);
         let warm = test.plan_final(&mut cache, &job);
-        crate::engine::verify_read_reuse_for_test(false);
+        cache.verify_read_reuse_for_test(false);
         assert_eq!(replanned(&warm), replans, "{key}");
         let fresh = test.plan_final(&mut uncached(), &job);
         assert!(
@@ -550,9 +550,9 @@ fn a_stamped_feed_is_reused_until_a_question_about_it_changes() {
         operation(&mut job, first)
             .overrides
             .insert("test_feed".into(), json!(feed));
-        crate::engine::verify_read_reuse_for_test(true);
+        cache.verify_read_reuse_for_test(true);
         let warm = test.plan_final(&mut cache, &job);
-        crate::engine::verify_read_reuse_for_test(false);
+        cache.verify_read_reuse_for_test(false);
         assert_eq!(replanned(&warm), replans, "{feed}");
         let fresh = test.plan_final(&mut uncached(), &job);
         assert!(
@@ -716,9 +716,9 @@ fn a_link_chosen_with_the_feed_is_planned_again_only_across_its_crossover() {
         (800.0, 0, false),
     ] {
         set(&mut job, feed);
-        crate::engine::verify_read_reuse_for_test(true);
+        cache.verify_read_reuse_for_test(true);
         let warm = test.plan_final(&mut cache, &job);
-        crate::engine::verify_read_reuse_for_test(false);
+        cache.verify_read_reuse_for_test(false);
         let expected: &[&str] = if replans { &[first] } else { &[] };
         assert_eq!(replanned(&warm), expected, "{feed}");
         assert_eq!(lifts(&warm), lifted, "{feed}");
@@ -1333,9 +1333,9 @@ fn a_post_that_changes_only_the_automatic_coolant_reason_plans_nothing() {
         let mut job = job.clone();
         job.postprocessor = post.into();
         job.post_options.air_via_m7 = air_via_m7;
-        crate::engine::verify_read_reuse_for_test(true);
+        cache.verify_read_reuse_for_test(true);
         let warm = test.plan_final(&mut cache, &job);
-        crate::engine::verify_read_reuse_for_test(false);
+        cache.verify_read_reuse_for_test(false);
         let expected = if replans { &ids[..] } else { &[] };
         assert_eq!(replanned(&warm), expected, "{case}");
         let fresh = test.plan_final(&mut uncached(), &job);
@@ -1514,9 +1514,9 @@ fn a_plan_that_read_the_whole_job_is_keyed_by_every_setting() {
     operation(&mut job, &test.ids[0])
         .overrides
         .insert("test_hidden".into(), json!(1.0));
-    crate::engine::verify_read_reuse_for_test(true);
+    cache.verify_read_reuse_for_test(true);
     let warm = test.plan_final(&mut cache, &job);
-    crate::engine::verify_read_reuse_for_test(false);
+    cache.verify_read_reuse_for_test(false);
     assert_eq!(replanned(&warm), [test.ids[0].clone()]);
     assert!(bytes(&warm) == bytes(&test.plan_final(&mut uncached(), &job)));
 }
@@ -2429,9 +2429,9 @@ fn flip_coupon_edit_scenarios() {
     for (name, id, key, value, replans) in scenarios {
         let mut job = cold.job.clone();
         operation(&mut job, id).overrides.insert(key.into(), value);
-        crate::engine::verify_read_reuse_for_test(true);
+        cache.verify_read_reuse_for_test(true);
         let warm = cache.plan_preview(&part, job.clone());
-        crate::engine::verify_read_reuse_for_test(false);
+        cache.verify_read_reuse_for_test(false);
         let warm = warm.unwrap();
         let fresh = uncached().plan_preview(&part, job).unwrap();
         assert!(
@@ -2484,9 +2484,9 @@ fn a_local_stock_edit_reuses_the_untouched_tiles_of_later_commits() {
         crate::engine::spec::params::STEPOVER.key().into(),
         json!(20.0),
     );
-    crate::engine::verify_read_reuse_for_test(true);
+    cache.verify_read_reuse_for_test(true);
     let warm = cache.plan_preview(&part, job.clone());
-    crate::engine::verify_read_reuse_for_test(false);
+    cache.verify_read_reuse_for_test(false);
     let warm = warm.unwrap();
     let fresh = uncached().plan_preview(&part, job).unwrap();
     assert!(bytes(&warm) == bytes(&fresh), "differs from a fresh plan");
@@ -2638,4 +2638,25 @@ fn canceled_stamped_attempt_never_runs_the_plain_retry() {
         bytes(&retry),
         bytes(&test.plan_final(&mut uncached(), &test.job))
     );
+}
+
+#[test]
+fn fresh_comparisons_belong_to_one_planner_even_on_the_same_thread() {
+    let test = Coupon::new();
+    let ids = test.ids.each_ref().map(String::as_str);
+    let mut checked = Planner::default();
+    let mut ordinary = Planner::default();
+    for planner in [&mut checked, &mut ordinary] {
+        test.plan(planner, &test.job);
+        test.assert_calls(&ids);
+    }
+    checked.verify_read_reuse_for_test(true);
+    test.plan(&mut ordinary, &test.job);
+    test.assert_calls(&[]);
+    ordinary.verify_read_reuse_for_test(false);
+    test.plan(&mut checked, &test.job);
+    test.assert_calls(&ids);
+    checked.verify_read_reuse_for_test(false);
+    test.plan(&mut checked, &test.job);
+    test.assert_calls(&[]);
 }
