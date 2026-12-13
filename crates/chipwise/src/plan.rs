@@ -22,7 +22,8 @@ pub struct EngineOptions {
     /// Byte limit for the snapshot cache and separately for its tile cache.
     /// Defaults to 512 MiB each. Zero disables both.
     pub stock_cache_bytes: Option<u64>,
-    /// Reserve this many bytes of the tile cache for native material sections.
+    /// Reserve tile bytes for native material sections and weak references
+    /// to live native boundary meshes.
     /// Zero by default. At or above the tile limit this replaces all cut
     /// tiles. Ignored with a custom stock builder. Snapshots keep their limit.
     pub section_cache_bytes: usize,
@@ -122,7 +123,7 @@ impl Engine {
         }
     }
 
-    /// Native material section retention and lifetime counters, if enabled.
+    /// Section and weak boundary index retention and counters, if enabled.
     pub fn section_cache_stats(&self) -> Option<chipwise_stockview::SectionStats> {
         self.sections.as_ref().map(|store| store.stats())
     }

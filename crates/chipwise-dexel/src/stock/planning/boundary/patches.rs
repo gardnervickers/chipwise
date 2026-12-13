@@ -9,7 +9,7 @@ use super::{
 };
 use rayon::prelude::*;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -94,17 +94,22 @@ impl Drop for RetainedSlab {
 
 pub(in crate::stock::planning) struct NativePatches {
     slabs: TileStore<RetainedSlab>,
+    // A completed mesh attempt already counted every native triangle
+    // or exhausted the limit. Keep that fact even if no slab was kept.
+    meshed: OnceLock<Option<usize>>,
 }
 
 impl NativePatches {
     pub(super) fn new(grid: Grid) -> Self {
         Self {
+            meshed: OnceLock::new(),
             slabs: TileStore::new((grid.dims[2] + 1).div_ceil(LAYERS_PER_PATCH)),
         }
     }
 
     pub(in crate::stock::planning) fn successor(&self, dirty_layers: &[bool]) -> Self {
         Self {
+            meshed: OnceLock::new(),
             slabs: self.slabs.successor(|index| {
                 let start = index * LAYERS_PER_PATCH;
                 dirty_layers[start..(start + LAYERS_PER_PATCH).min(dirty_layers.len())]
@@ -131,7 +136,11 @@ impl NativePatches {
     }
 
     pub(super) fn mesh(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<StockMesh> {
-        let fresh = self.contour_missing(sim)?.0;
+        let attempt = self.contour_missing(sim);
+        // Publish after parallel work, independently of any concurrent
+        // count request. Neither computation waits for the other's workers.
+        let _ = self.meshed.set(attempt.as_ref().map(|(_, count)| *count));
+        let fresh = attempt?.0;
         let slabs = fresh.iter().enumerate().map(|(index, slab)| {
             slab.as_ref()
                 .or_else(|| self.slabs.get(index).map(|cached| &cached.slab))
@@ -146,6 +155,9 @@ impl NativePatches {
     /// without joining the slabs. Missing slabs are kept as [Self::mesh]
     /// keeps them, so a later mesh only joins.
     pub(super) fn triangles(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<usize> {
+        if let Some(count) = self.meshed.get() {
+            return *count;
+        }
         let (fresh, triangles) = self.contour_missing(sim)?;
         self.publish(fresh, budget);
         Some(triangles)
@@ -264,10 +276,22 @@ mod tests {
         let waiting = parent.successor(&vec![true; grid.dims[2] + 1]);
         verify(&waiting);
         assert!(!waiting.has_retained(grid));
+        assert_eq!(waiting.meshed.get(), Some(&Some(reference.1.len())));
+        assert!(
+            waiting
+                .successor(&vec![false; grid.dims[2] + 1])
+                .meshed
+                .get()
+                .is_none()
+        );
         drop(parent);
         assert_eq!(budget.used.load(Ordering::Relaxed), first_size);
         drop(retained);
         assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+        // Even with space now available, a count after a mesh needs no
+        // second contour, so no new slab enters the budget.
+        assert_eq!(waiting.triangles(sim, &budget), Some(reference.1.len()));
+        assert!(!waiting.has_retained(grid));
         verify(&waiting);
         assert!(waiting.has_retained(grid));
         drop(waiting);

@@ -142,6 +142,31 @@ pub(crate) struct NativeSections {
     state: Weak<State>,
 }
 
+impl NativeSections {
+    pub(crate) fn boundary(
+        &self,
+        build: impl FnOnce() -> Result<Option<chipwise_geom::TriMesh>>,
+    ) -> Result<Option<Arc<chipwise_geom::TriMesh>>> {
+        let Some((store, state)) = self.owner.upgrade().zip(self.state.upgrade()) else {
+            return build().map(|mesh| mesh.map(Arc::new));
+        };
+        // A published key certifies that this grid and material chose the
+        // native contour. The three ray votes at each lattice point fix
+        // every triangle and its order. Never publish a fallback or error.
+        let key = state.material_key();
+        if let Some(mesh) = store.boundary(key) {
+            return Ok(Some(mesh));
+        }
+        let mesh = build()?.map(Arc::new);
+        if let Some(mesh) = &mesh
+            && state.sim.native_boundary_triangles().is_some()
+        {
+            store.insert_boundary(key, mesh);
+        }
+        Ok(mesh)
+    }
+}
+
 impl StockCache {
     pub(crate) fn section_source(
         &self,

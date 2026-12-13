@@ -1,10 +1,11 @@
 //! Above-plane loops depend only on material. Near-plane candidates still
 //! require the current floor and hull proofs and live edge refinement.
-//! Store flat data only. A finished region can grow lazy spatial indices.
+//! Retain flat data only. Native meshes with lazy spatial indices have weak handles.
 use super::{Grid2, PlaneFrame, Point2};
+use chipwise_geom::TriMesh;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,14 +24,21 @@ impl Key {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Name {
+    Plane(Key),
+    Boundary([u8; 32]),
+}
+
 struct Entry {
-    key: Key,
+    key: Name,
     value: Arc<Payload>,
 }
 
 enum Payload {
     Above(Box<[Box<[Point2]>]>),
     Near(Box<[u64]>),
+    Boundary(Weak<TriMesh>),
 }
 
 // Readers may continue using evicted data as query scratch. Only clone
@@ -49,6 +57,9 @@ impl Payload {
                             .sum::<usize>()
                 }
                 Self::Near(bits) => size_of_val(&**bits),
+                // The weak handle can keep only the Arc allocation alive.
+                // The mesh buffers and BVH drop with the last live view.
+                Self::Boundary(_) => size_of::<TriMesh>() + 2 * size_of::<usize>(),
             }
     }
 }
@@ -120,21 +131,31 @@ impl SectionStore {
         PAYLOAD_BYTES + len.div_ceil(64) * size_of::<u64>() <= self.budget - self.index_bytes
     }
 
-    fn lookup(&self, key: &Key) -> Option<Arc<Payload>> {
+    // Clone the flat payload or upgrade a live mesh under the lock. A
+    // dead handle is a miss and must leave room for its replacement.
+    fn lookup<T>(
+        &self,
+        key: Name,
+        acquire: impl FnOnce(&Arc<Payload>) -> Option<Arc<T>>,
+    ) -> Option<Arc<T>> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(i) = entries.lru.iter().position(|e| e.key == *key) else {
+        let Some(i) = entries.lru.iter().position(|e| e.key == key) else {
+            entries.misses += 1;
+            return None;
+        };
+        let entry = entries.lru.remove(i).unwrap();
+        let Some(value) = acquire(&entry.value) else {
+            entries.payload -= entry.value.bytes();
             entries.misses += 1;
             return None;
         };
         entries.hits += 1;
-        let entry = entries.lru.remove(i).unwrap();
-        let value = entry.value.clone();
         entries.lru.push_back(entry);
         Some(value)
     }
 
     pub(super) fn above(&self, key: &Key) -> Option<Vec<Vec<Point2>>> {
-        let payload = self.lookup(key)?;
+        let payload = self.lookup(Name::Plane(*key), |v| Some(v.clone()))?;
         let Payload::Above(loops) = payload.as_ref() else {
             return None;
         };
@@ -154,12 +175,12 @@ impl SectionStore {
                 .iter()
                 .map(|points| points.as_slice().into())
                 .collect();
-            self.publish(key, Payload::Above(owned));
+            self.publish(Name::Plane(key), Payload::Above(owned));
         }
     }
 
     pub(super) fn get(&self, key: &Key) -> Option<Vec<bool>> {
-        let payload = self.lookup(key)?;
+        let payload = self.lookup(Name::Plane(*key), |v| Some(v.clone()))?;
         let Payload::Near(bits) = payload.as_ref() else {
             return None;
         };
@@ -184,10 +205,24 @@ impl SectionStore {
         for (i, &value) in values.iter().enumerate() {
             bits[i / 64] |= u64::from(value) << (i % 64);
         }
-        self.publish(key, Payload::Near(bits));
+        self.publish(Name::Plane(key), Payload::Near(bits));
     }
 
-    fn publish(&self, key: Key, value: Payload) {
+    pub(crate) fn boundary(&self, material: [u8; 32]) -> Option<Arc<TriMesh>> {
+        self.lookup(Name::Boundary(material), |v| match v.as_ref() {
+            Payload::Boundary(mesh) => mesh.upgrade(),
+            _ => unreachable!("boundary key"),
+        })
+    }
+
+    pub(crate) fn insert_boundary(&self, material: [u8; 32], mesh: &Arc<TriMesh>) {
+        self.publish(
+            Name::Boundary(material),
+            Payload::Boundary(Arc::downgrade(mesh)),
+        );
+    }
+
+    fn publish(&self, key: Name, value: Payload) {
         let charge = value.bytes();
         if charge > self.budget - self.index_bytes {
             return;
