@@ -95,6 +95,10 @@ FEEDS_BIN = ("cargo", "build", "--locked", "--release", "-p", FEEDS,
              "--bin", "chipwise-feeds-native")
 RUST_TEST = ("python", "scripts/rust_tests.py")
 PYTEST = ("python", "-m", "pytest", "-q")
+# Python tests that read the Rust sources: the slow list and release oracles
+# must name real tests, and preflight's contract-test scan must still find the
+# tests it names. A Rust change can break them without touching a .py file.
+RUST_INVENTORY_TESTS = (*PYTEST, "tests/test_rust_tests.py", "tests/test_preflight.py")
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")
 
 
@@ -225,6 +229,11 @@ def rust_input(path):
             or bool(rust_asset_packages(path)))
 
 
+def rust_inventory_input(path):
+    return (path.startswith("crates/") and path.endswith(".rs")) or path in {
+        "scripts/slow-tests.txt", "scripts/release-oracles.txt"}
+
+
 def workspace_packages(metadata):
     members = set(metadata["workspace_members"])
     return {package["name"]: package for package in metadata["packages"] if package["id"] in members}
@@ -310,6 +319,8 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step(CAM_FAST_STEP, CHECK_CAM_FAST, reason, "cam"))
     if pytest:
         plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed", "python"))
+    elif any(map(rust_inventory_input, files)):
+        plan.append(Step("Rust test inventories", RUST_INVENTORY_TESTS, "Rust sources or test lists changed"))
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
         plan.append(Step("Workbench typecheck", WORKBENCH_TYPECHECK, "workbench inputs", "node"))

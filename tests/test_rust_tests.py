@@ -1,18 +1,83 @@
 """Exercise Rust test tier selection without calling Cargo."""
 
-import re
+from scripts.rust_tests import commands, inventory_problems, release_oracles, slow_filter, slow_tests
+from scripts.rust_tests import test_declarations as declarations_in
 
-from scripts.rust_tests import ROOT, commands, release_oracles, slow_filter, slow_tests
+
+def test_the_slow_list_and_release_oracles_name_registered_tests():
+    assert slow_tests() and release_oracles()
+    assert inventory_problems() == []
 
 
-def test_slow_list_names_one_existing_test_function_each():
-    tests = slow_tests()
-    assert tests and len(set(tests)) == len(tests)
-    for package, name in tests:
-        sources = (ROOT / "crates" / package).rglob("*.rs")
-        hits = [path for path in sources
-                if re.search(rf"\bfn {re.escape(name)}\s*\(", path.read_text(errors="replace"))]
-        assert len(hits) == 1, (package, name, hits)
+def test_declarations_read_async_pub_and_stacked_attributes():
+    source = '''
+        #[test]
+        fn plain() {}
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore = "release oracle: a [bracketed] note"]
+        async fn served() {}
+        #[ignore]
+        #[test]
+        // Comments can sit between attributes.
+        #[cfg(target_arch = "x86_64")]
+        /* Comments can also sit before the declaration. */
+        pub(crate) async fn gated() {}
+        // #[test] fn commented_line() {}
+        /*
+        #[test]
+        fn commented_block() {}
+        */
+        fn helper() {}
+    '''
+    assert [(name, ignored) for name, ignored, _ in declarations_in(source)] == [
+        ("plain", None), ("served", "release oracle: a [bracketed] note"), ("gated", "")]
+
+
+def write_crate(root, package, files):
+    for name, source in files.items():
+        path = root / "crates" / package / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+
+
+def test_inventory_problems_name_each_way_an_entry_goes_stale(tmp_path):
+    write_crate(tmp_path, "chipwise-demo", {
+        "src/lib.rs": '''
+            #[tokio::test]
+            #[ignore = "release oracle: whole part"]
+            async fn full_part() {}
+            #[test]
+            #[ignore = "slow"]
+            fn parked() {}
+            #[test]
+            fn coupon() {}
+            fn not_a_test() {}
+        ''',
+        "tests/twice.rs": "#[test]\nfn coupon() {}\n",
+        "target/debug/build/stale.rs": "#[test]\nfn renamed_away() {}\n",
+    })
+    assert inventory_problems(tmp_path, slow=[], oracles=[("chipwise-demo", "full_part")]) == []
+    problems = inventory_problems(tmp_path, slow=[
+        ("chipwise-demo", "parked"), ("chipwise-demo", "coupon"), ("chipwise-demo", "not_a_test"),
+        ("chipwise-demo", "full_part"),
+    ], oracles=[
+        ("chipwise-demo", "full_part"), ("chipwise-demo", "parked"), ("chipwise-demo", "renamed_away"),
+        ("chipwise-demo", "renamed_away"),
+    ])
+    assert problems == [
+        "slow-tests.txt: chipwise-demo parked is #[ignore]d in crates/chipwise-demo/src/lib.rs, so no tier runs it",
+        "slow-tests.txt: chipwise-demo coupon names crates/chipwise-demo/src/lib.rs, "
+        "crates/chipwise-demo/tests/twice.rs, not one test",
+        "slow-tests.txt: chipwise-demo not_a_test names no test function, not one test",
+        "slow-tests.txt: chipwise-demo full_part is #[ignore]d in crates/chipwise-demo/src/lib.rs, so no tier runs it",
+        "release-oracles.txt: chipwise-demo renamed_away is listed twice",
+        'release-oracles.txt: chipwise-demo parked in crates/chipwise-demo/src/lib.rs '
+        'lacks #[ignore = "release oracle: ..."]',
+        "release-oracles.txt: chipwise-demo renamed_away names no test function, not one test",
+        "release-oracles.txt: chipwise-demo renamed_away names no test function, not one test",
+        "release-oracles.txt: chipwise-demo full_part is also a slow test",
+        "release-oracles.txt: chipwise-demo parked is also a slow test",
+    ]
 
 
 def test_gate_excludes_and_slow_selects_the_same_filterset(monkeypatch):
@@ -34,17 +99,6 @@ def test_gate_excludes_and_slow_selects_the_same_filterset(monkeypatch):
 def test_gate_without_nextest_skips_slow_tests_by_name():
     assert commands(["-p", "chipwise-cam"], "gate", False, [("chipwise-cam", "a")]) == [
         ("cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-cam", "--", "--skip", "a")]
-
-
-def test_release_oracles_are_ignored_tests_that_exist_once_and_are_not_slow_tests():
-    oracles = release_oracles()
-    assert oracles and len(set(oracles)) == len(oracles)
-    assert not set(oracles) & set(slow_tests())
-    for package, name in oracles:
-        marked = [path for path in (ROOT / "crates" / package).rglob("*.rs")
-                  if re.search(rf'#\[ignore = "release oracle[^"]*"\]\s*fn {re.escape(name)}\s*\(',
-                               path.read_text(errors="replace"))]
-        assert len(marked) == 1, (package, name, marked)
 
 
 def test_the_slow_tier_also_runs_the_release_oracles_and_the_gate_does_not():

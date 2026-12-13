@@ -61,7 +61,7 @@ def test_contract_tests_cover_the_tests_that_list_the_toolpath_kinds():
     for expected in [
         ("chipwise-cam", "native_and_ui_kinds_are_unique"),
         ("chipwise-cam", "production_registry_preserves_kind_order_and_planner_families"),
-        ("chipwise-cam", "specs_match_their_library_rows"),
+        ("chipwise-cam", "specs_take_their_library_rows_from_the_shared_claims"),
         ("chipwise-cam-server", "every_toolpath_kind_has_picker_info"),
         ("chipwise-cam-server", "next_kinds_are_listed_and_engine_routes_are_gone"),
     ]:

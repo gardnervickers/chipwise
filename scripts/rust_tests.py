@@ -26,6 +26,7 @@ are unaffected.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,79 @@ def slow_tests(path=SLOW_TESTS):
 def release_oracles(path=RELEASE_ORACLES):
     """Return (package, test function) pairs of the #[ignore]d release oracles."""
     return suite_rules.parse_slow_list(path.read_text()) if path.exists() else []
+
+
+# Keep literals intact when masking comments so "//" in an attribute value
+# is not mistaken for a comment. Preserve offsets for preflight's body scan.
+QUOTED = r'"(?:\\.|[^"\\])*"'
+RUST_TEXT = re.compile(
+    rf'(?s)r(?P<hashes>#*)".*?"(?P=hashes)|{QUOTED}|'
+    r"'(?:\\.|[^'\\\n])'|(?P<comment>//[^\n]*|/\*.*?\*/)")
+ATTRIBUTE = re.compile(rf'#\[(?:[^\]"]|{QUOTED})*\]')
+DECLARATION = re.compile(
+    rf"((?:{ATTRIBUTE.pattern}\s*)+)"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+TEST_ATTR = re.compile(r"#\[\s*(?:tokio::)?test(?:\([^)]*\))?\s*\]")
+IGNORE_ATTR = re.compile(rf"#\[\s*ignore(?:\s*=\s*({QUOTED}))?\s*\]")
+RELEASE_ORACLE = "release oracle"
+
+
+def test_declarations(source):
+    """Yield the name, ignore reason and declaration span of explicit Rust tests.
+
+    The reason is None for a test that runs and "" for a bare #[ignore].
+    """
+    source = RUST_TEXT.sub(
+        lambda match: re.sub(r"[^\n]", " ", match[0]) if match["comment"] else match[0],
+        source)
+    for match in DECLARATION.finditer(source):
+        attributes = ATTRIBUTE.findall(match[1])
+        if not any(TEST_ATTR.fullmatch(attribute) for attribute in attributes):
+            continue
+        reason = None
+        for attribute in attributes:
+            ignore = IGNORE_ATTR.fullmatch(attribute)
+            if ignore:
+                reason = (ignore[1] or "")[1:-1]
+                break
+        yield match[2], reason, match.span()
+
+
+def inventory_problems(root=ROOT, slow=None, oracles=None):
+    """What is wrong with the slow list and the release oracles, as lines.
+
+    Each entry must name exactly one test function in its package, since
+    nextest selects tests by package and function name. A slow test must run
+    (the slow tier does not run ignored tests); a release oracle must be
+    #[ignore = "release oracle: ..."] and must not also be a slow test.
+    """
+    slow = slow_tests() if slow is None else slow
+    oracles = release_oracles() if oracles is None else oracles
+    found = {}
+    for package in {package for package, _ in [*slow, *oracles]}:
+        for path in sorted((root / "crates" / package).rglob("*.rs")):
+            if "target" in path.relative_to(root / "crates" / package).parts:
+                continue
+            for name, reason, _ in test_declarations(path.read_text(errors="replace")):
+                found.setdefault((package, name), []).append((path.relative_to(root).as_posix(), reason))
+    problems = []
+    for listing, entries in (("slow-tests.txt", slow), ("release-oracles.txt", oracles)):
+        problems += [f"{listing}: {package} {name} is listed twice"
+                     for package, name in sorted(set(entries)) if entries.count((package, name)) > 1]
+        for package, name in entries:
+            hits = found.get((package, name), [])
+            if len(hits) != 1:
+                where = ", ".join(path for path, _ in hits) or "no test function"
+                problems.append(f"{listing}: {package} {name} names {where}, not one test")
+                continue
+            path, reason = hits[0]
+            if listing == "slow-tests.txt" and reason is not None:
+                problems.append(f"{listing}: {package} {name} is #[ignore]d in {path}, so no tier runs it")
+            if listing == "release-oracles.txt" and not (reason or "").startswith(RELEASE_ORACLE):
+                problems.append(f'{listing}: {package} {name} in {path} lacks #[ignore = "{RELEASE_ORACLE}: ..."]')
+    problems += [f"release-oracles.txt: {package} {name} is also a slow test"
+                 for package, name in sorted(set(slow) & set(oracles))]
+    return problems
 
 
 def slow_filter(tests):
