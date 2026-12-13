@@ -230,15 +230,34 @@ impl CommitCache {
         }
         let bytes = size_of::<Trace<StockKey, (), stock::LiveCommit>>() + entry.allocation();
         if bytes <= (self.max_bytes as usize).saturating_sub(self.bytes) {
+            // insert_variant enforces both limits before appending.
+            self.prune_expired();
             self.live.insert_variant(key, (), entry, bytes);
             self.trim_live();
         }
     }
 
+    fn prune_expired(&mut self) {
+        let live = &mut self.live;
+        live.entries.retain(|entry| {
+            if entry.value.live() {
+                true
+            } else {
+                live.bytes -= entry.bytes;
+                false
+            }
+        });
+    }
+
     // Strong snapshots always have priority, even over a recently used
     // weak entry. No second budget and no strong reference to the owner.
     fn trim_live(&mut self) {
-        while self.live.bytes > (self.max_bytes as usize).saturating_sub(self.bytes) {
+        let spare = (self.max_bytes as usize).saturating_sub(self.bytes);
+        if self.live.bytes <= spare {
+            return;
+        }
+        self.prune_expired();
+        while self.live.bytes > spare {
             self.live.pop_oldest().expect("charged live entry");
         }
     }

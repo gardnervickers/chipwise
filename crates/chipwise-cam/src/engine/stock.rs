@@ -1037,6 +1037,39 @@ mod size_tests {
         );
     }
 
+    #[test]
+    fn live_records_restore_the_original_coarse_finding() {
+        if !crate::traces::reuse_enabled() {
+            return;
+        }
+        let (bounds, blank) = long_blank(400.0);
+        let stock = JobStock::new(bounds, 0.1);
+        let held = stock.initial_query_view(blank, 0.1).unwrap();
+        let original = stock.coarse().unwrap();
+        let key = StockKey {
+            paths: [1; 32],
+            assemblies: [2; 32],
+        };
+        // Isolate the record round trip from the sweep. The report is
+        // inherited unchanged from the blank by every completed cut.
+        let mut cache = super::super::operation_cache::OperationCache::new(128 * 1024).commits;
+        Committed {
+            key: Some(key),
+            stock: held.clone(),
+            commits: 2,
+            content: Arc::default(),
+            coarse: Some(original.clone()),
+            view: Arc::default(),
+        }
+        .remember(&mut cache, &held);
+        let Ok(restored) = cache.get_or_commit(key, "cut", || panic!("expected live record")) else {
+            panic!("restoration failed");
+        };
+        assert_eq!(restored.commits, 2);
+        assert_eq!(restored.coarse.as_ref(), Some(&original));
+        assert!(!Arc::ptr_eq(&restored.stock, &held));
+    }
+
     /// A record of the stock taken before any operation needed it builds
     /// the blank, and the plan reports nothing for that. When an operation
     /// then needs the blank it is the one already built, and the report is

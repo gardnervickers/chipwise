@@ -35,7 +35,9 @@ planner serializes its own requests. A caller can drop a plan at any
 time, including during a new plan. No raw pointer identity or cross-engine
 sharing is involved. The cache holds at most 96 weak records total.
 Each charges its trace, the inline snapshot allocation and Arc counts.
-Expired weak pointers can still pin that allocation. Snapshot payloads
+Expired weak pointers can still pin that allocation. The landing revision
+prunes expired owners before insertion and before trimming under strong
+pressure. The timed prototype only removed them on lookup or eviction. Snapshot payloads
 and query caches are not held strongly by this index. Only spare bytes
 are available, with weak eviction after strong admission. Charges describe
 entries and pinned storage, not allocator overhead or unused deque capacity.

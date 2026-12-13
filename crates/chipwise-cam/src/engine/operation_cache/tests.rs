@@ -2758,22 +2758,47 @@ fn live_records_need_an_owner_and_yield_to_the_snapshot_budget() {
     drop(first);
     assert!(weak.upgrade().is_none());
 
-    // Keep only the latest plan, with no lookup of expired older variants
-    // by changing the first cut every time.
-    for i in 0..=MAX_COMMIT_ENTRIES / 3 {
+    // Keep one distinct older plan alive while more than a cacheful
+    // of unrelated keys arrive and expire without another lookup.
+    let older = test.plan_final(&mut planner, &test.job);
+    let oldest_key = planner.operations.commits.live.entries.front().unwrap().key;
+    let mut held = Vec::new();
+    for i in 0..=2 * MAX_COMMIT_ENTRIES / 3 {
         let mut job = test.job.clone();
         operation(&mut job, &test.ids[0])
             .overrides
-            .insert("test_retract".into(), json!(1.0 + i as f64));
-        let _ = test.plan_final(&mut planner, &job);
+            .insert("test_retract".into(), json!(10.0 + i as f64));
+        let transient = test.plan_final(&mut planner, &job);
+        let cache = &planner.operations.commits;
+        assert_eq!(cache.live.bytes, cache.live.entries.len() * charge);
+        assert!(cache.live.entries.len() <= MAX_COMMIT_ENTRIES);
+        if i <= MAX_COMMIT_ENTRIES / 3 {
+            assert_eq!(cache.live.entries.len(), 6);
+            assert!(cache.live.entries.front().unwrap().key == oldest_key);
+        } else {
+            held.push(transient);
+        }
     }
     let cache = &mut planner.operations.commits;
     assert_eq!(cache.live.entries.len(), MAX_COMMIT_ENTRIES);
     assert_eq!(cache.live.bytes, MAX_COMMIT_ENTRIES * charge);
-    assert!(cache.live.entries.iter().all(|entry| !entry.value.live()));
+    assert!(
+        cache
+            .live
+            .entries
+            .iter()
+            .all(|entry| entry.key != oldest_key)
+    );
+    drop(older);
 
-    // Simulate the strong cache growing to within one entry of the limit.
-    cache.bytes = cache.max_bytes as usize - charge;
+    // A strong admission leaves one plan's worth of space. Only the
+    // oldest remaining plan has live owners.
+    held.truncate(1);
+    cache.bytes = cache.max_bytes as usize - 3 * charge;
+    cache.trim_live();
+    assert_eq!(cache.live.bytes, 3 * charge);
+    assert!(cache.live.entries.iter().all(|entry| entry.value.live()));
+    cache.bytes += 2 * charge;
     cache.trim_live();
     assert_eq!(cache.live.bytes, charge);
     cache.bytes += 1;
