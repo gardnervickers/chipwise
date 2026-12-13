@@ -41,9 +41,15 @@ pub fn min_bore_diameter(geometry: &Value) -> Option<f64> {
 /// The span, in mm, of each separate patch of a finishing floor. A floor
 /// level can hold a wide shelf and a narrow pocket at the same height.
 pub(crate) fn floor_patch_spans(floor: &Value) -> Vec<f64> {
-    let Some(triangles) = floor["flat_levels"].get(0).and_then(|level| {
-        serde_json::from_value::<Vec<[[f64; 3]; 3]>>(level["triangles"].clone()).ok()
-    }) else {
+    floor["flat_levels"]
+        .get(0)
+        .map_or_else(Vec::new, level_patch_spans)
+}
+
+/// The span, in mm, of each separate patch of one flat level.
+pub(crate) fn level_patch_spans(level: &Value) -> Vec<f64> {
+    let Ok(triangles) = serde_json::from_value::<Vec<[[f64; 3]; 3]>>(level["triangles"].clone())
+    else {
         return Vec::new();
     };
     let footprint: Vec<_> = triangles

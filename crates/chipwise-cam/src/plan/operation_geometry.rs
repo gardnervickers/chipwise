@@ -282,6 +282,102 @@ fn floor_channel_diameter(section: &Section<'_>, level: &Level) -> Option<f64> {
         .reduce(f64::min)
 }
 
+/// How far around a floor patch the part must stand above it. A wall
+/// thinner than this less twice [`ENCLOSURE_GAP_MM`] reads as open.
+const ENCLOSURE_BAND_MM: f64 = 0.05;
+/// Openings narrower than twice this are closed: no cutter passes them.
+const ENCLOSURE_GAP_MM: f64 = 0.01;
+
+/// The faces of each separate patch of a floor at `z` that the part walls
+/// in, and whether it walls in every patch.
+///
+/// A patch is walled in when everything within [`ENCLOSURE_BAND_MM`] of
+/// it is floor at this level or lies under part surface that rises above
+/// the floor without dipping below it, up to an opening narrower than
+/// twice [`ENCLOSURE_GAP_MM`]. Walls count through the faces above them
+/// and blends of any radius through their own projection. A step down or
+/// an opening is open, so a cutter may overhang it. Any construction
+/// failure counts as open.
+fn floor_enclosure(part: &[Tri], z: f64, faces: &[(u64, &[Tri])]) -> (Vec<Vec<u64>>, bool) {
+    use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2};
+    let options = OffsetOptions { tolerance_mm: 0.005 };
+    let flat = |triangle: &Tri| triangle.map(|[x, y, _]| Point2::new(x, y));
+    let open = (Vec::new(), false);
+    let footprint: Vec<_> = faces.iter().flat_map(|(_, t)| t.iter().map(flat)).collect();
+    let Ok(floor) = Region2::union_triangles(&footprint, options) else {
+        return open;
+    };
+    if floor.components().is_empty() {
+        return open;
+    }
+    let near = floor
+        .bounds()
+        .expanded(ENCLOSURE_BAND_MM + ENCLOSURE_GAP_MM + 0.1);
+    let raised: Vec<_> = part
+        .iter()
+        .filter(|triangle| {
+            let [low, high] = triangle
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                    [lo.min(p[2]), hi.max(p[2])]
+                });
+            low >= z - LEVEL_EPS && high > z + 2.0 * FLAT_SPREAD_MM
+        })
+        .map(flat)
+        .filter(|t| {
+            let bounds = chipwise_geom::Aabb2::from_points(t.iter().copied());
+            bounds.intersects(&near)
+        })
+        .collect();
+    let covered = match Region2::union_triangles(&raised, options)
+        .and_then(|raised| raised.offset(ENCLOSURE_GAP_MM, options))
+    {
+        Ok(covered) => covered.region,
+        Err(_) => return open,
+    };
+    // A face belongs to the patch clearly holding one of its triangles.
+    let mut patches = vec![Vec::new(); floor.components().len()];
+    for (face, triangles) in faces {
+        let Some(patch) = triangles.iter().map(flat).find_map(|[a, b, c]| {
+            let centroid = Point2::new((a.x + b.x + c.x) / 3., (a.y + b.y + c.y) / 3.);
+            floor.interior_component(centroid, 0.0)
+        }) else {
+            return open;
+        };
+        patches[patch].push(*face);
+    }
+    let walled = |component: &chipwise_geom::Component2| -> Result<bool, chipwise_geom::plane2d::Plane2dError> {
+        let patch = Region2::from_contours(
+            std::iter::once(&component.outer)
+                .chain(&component.holes)
+                .cloned()
+                .collect(),
+            options.tolerance_mm,
+        )?;
+        let band = patch
+            .offset(ENCLOSURE_BAND_MM, options)?
+            .region
+            .boolean(&floor, BooleanOp::Difference, options)?
+            .region;
+        let exposed = band.boolean(&covered, BooleanOp::Difference, options)?.region;
+        Ok(exposed
+            .offset(-ENCLOSURE_GAP_MM, options)?
+            .region
+            .components()
+            .is_empty())
+    };
+    let mut enclosed = Vec::new();
+    let mut all = true;
+    for (component, faces) in floor.components().iter().zip(patches) {
+        if walled(component).unwrap_or(false) {
+            enclosed.push(faces);
+        } else {
+            all = false;
+        }
+    }
+    (enclosed, all)
+}
+
 fn contained_at_height(section: &Section<'_>, chain: &[Cut], floor: f64) -> bool {
     section.triangles.iter().flatten().all(|p| {
         let xy = (p[0], p[1]);
@@ -601,8 +697,14 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
         .iter()
         .flat_map(|face| face["triangles"].as_array().into_iter().flatten())
         .collect();
+    let floor: Vec<_> = faces
+        .iter()
+        .filter_map(|&face| Some((face, section.face(face)?)))
+        .collect();
+    let (enclosed_patches, enclosed) = floor_enclosure(section.triangles, z, &floor);
     flat["flat_levels"] = json!([{
         "z": z, "faces": faces, "triangles": triangles, "triangles_by_face": triangles_by_face,
+        "enclosed": enclosed, "enclosed_patches": enclosed_patches,
     }]);
     flat["faces"] = json!(faces);
     flat["target_faces"] = json!(faces);
@@ -956,6 +1058,135 @@ mod blind_slot_tests {
             blind_slot_as_pocket(&json!({"axis": "x", "width_axis": "y"})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod enclosure_boundary_tests {
+    use super::{Tri, floor_enclosure};
+
+    /// A rectangle as two triangles, sloping from `z0` at x0 to `z1` at x1.
+    fn quad(x0: f64, y0: f64, x1: f64, y1: f64, z0: f64, z1: f64) -> Vec<Tri> {
+        vec![
+            [[x0, y0, z0], [x1, y0, z1], [x1, y1, z1]],
+            [[x0, y0, z0], [x1, y1, z1], [x0, y1, z0]],
+        ]
+    }
+
+    fn flat(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<Tri> {
+        quad(x0, y0, x1, y1, z, z)
+    }
+
+    /// The top of a frame `width` wide at Z5 around a 10 mm floor at Z0,
+    /// with its +X side replaced by `east`.
+    fn frame(width: f64, east: Vec<Tri>) -> Vec<Tri> {
+        let w = width;
+        [
+            flat(-w, -w, 10. + w, 0., 5.),
+            flat(-w, 10., 10. + w, 10. + w, 5.),
+            flat(-w, 0., 0., 10., 5.),
+            east,
+        ]
+        .concat()
+    }
+
+    fn enclosure(surround: Vec<Tri>) -> (Vec<Vec<u64>>, bool) {
+        let floor = flat(0., 0., 10., 10., 0.);
+        let part = [floor.clone(), surround].concat();
+        floor_enclosure(&part, 0., &[(7, floor.as_slice())])
+    }
+
+    #[test]
+    fn a_floor_is_walled_in_only_where_the_part_stands_above_it_all_round() {
+        let walled = (vec![vec![7]], true);
+        let open = (Vec::new(), false);
+        // A closed pocket, and walls only 0.2 mm thick above a lower step.
+        assert_eq!(enclosure(frame(5., flat(10., 0., 15., 10., 5.))), walled);
+        let mut thin = frame(0.2, flat(10., 0., 10.2, 10., 5.));
+        thin.extend(flat(-3., -3., 13., -0.2, -3.));
+        assert_eq!(enclosure(thin), walled);
+        // A blend at the foot of any radius: here rising 0.002 mm over 2 mm.
+        let blend = [flat(12., 0., 15., 10., 5.), quad(10., 0., 12., 10., 0., 0.002)].concat();
+        assert_eq!(enclosure(frame(5., blend)), walled);
+        // A 0.1 mm opening down to a lower floor, and a step down.
+        let slot = [
+            flat(10., 0., 15., 5., 5.),
+            flat(10., 5.1, 15., 10., 5.),
+            flat(10., 5., 15., 5.1, -1.),
+        ]
+        .concat();
+        assert_eq!(enclosure(frame(5., slot)), open);
+        assert_eq!(enclosure(frame(5., quad(10., 0., 12., 10., 0., -2.))), open);
+        // A wall too thin to cover the band reads as open: the cutter is
+        // not held to the patch's span there.
+        assert_eq!(enclosure(frame(0.01, flat(10., 0., 10.01, 10., 5.))), open);
+        // A seam crack narrower than 0.02 mm in the face above is closed.
+        let crack = [flat(10., 0., 15., 5., 5.), flat(10., 5.01, 15., 10., 5.)].concat();
+        assert_eq!(enclosure(frame(5., crack)), walled);
+    }
+
+    /// Two pockets at one level: the closed one is walled in, the one open
+    /// to a step is not, and the level as a whole is not.
+    #[test]
+    fn each_separate_patch_is_judged_on_its_own() {
+        let closed = flat(0., 0., 10., 10., 0.);
+        let notched = flat(20., 0., 30., 10., 0.);
+        let part = [
+            closed.clone(),
+            notched.clone(),
+            frame(5., flat(10., 0., 15., 10., 5.)),
+            flat(15., -5., 35., 0., 5.),
+            flat(15., 10., 35., 15., 5.),
+            flat(15., 0., 20., 10., 5.),
+            flat(30., 0., 35., 10., -2.),
+        ]
+        .concat();
+        let faces = [(1, closed.as_slice()), (2, notched.as_slice())];
+        assert_eq!(floor_enclosure(&part, 0., &faces), (vec![vec![1]], false));
+    }
+}
+
+#[cfg(test)]
+mod enclosed_floor_tests {
+    /// Each default flat finish's floor as (top face, enclosed).
+    fn floors(step: &[u8]) -> Vec<(bool, bool)> {
+        let part = crate::analyse_step(step).unwrap();
+        let plan = crate::plan::plan(
+            &part.analysis,
+            Some(&part.mesh),
+            &crate::plan::Options {
+                setups: vec![crate::Setup::default()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        plan["setups"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == crate::spec::OpKind::FlatFinish)
+            .map(|op| (op["top_face"] == true, op["flat_levels"][0]["enclosed"] == true))
+            .collect::<Vec<_>>()
+    }
+
+    /// A closed pocket's floor and the two lobes around a boss are walled
+    /// in on every side; a step open along the part's edge and the top face
+    /// are not, so a cutter may overhang them.
+    #[test]
+    fn only_floors_walled_in_on_every_side_are_enclosed() {
+        let recessed = |floors: Vec<(bool, bool)>| -> Vec<bool> {
+            assert!(floors.iter().filter(|(top, _)| *top).all(|(_, enclosed)| !enclosed));
+            floors.into_iter().filter(|(top, _)| !top).map(|(_, enclosed)| enclosed).collect()
+        };
+        for (step, enclosed) in [
+            (include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(), true),
+            (include_bytes!("../../../../cam/fixtures/coupons/deep-boss-pocket.step").as_slice(), true),
+            (include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(), false),
+        ] {
+            let floors = recessed(floors(step));
+            assert!(!floors.is_empty());
+            assert!(floors.iter().all(|e| *e == enclosed), "{floors:?}");
+        }
     }
 }
 

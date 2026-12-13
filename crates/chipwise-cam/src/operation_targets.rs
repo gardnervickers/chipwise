@@ -1336,6 +1336,8 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
                             .as_u64()
                             .is_some_and(|id| targets.faces.contains(&id))
                     });
+                    let present: Vec<u64> =
+                        triangles.iter().filter_map(|face| face["face"].as_u64()).collect();
                     let selected: Vec<_> = triangles
                         .iter()
                         .flat_map(|face| {
@@ -1344,6 +1346,21 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
                         .collect();
                     level["triangles"] = json!(selected);
                     level["faces"] = json!(targets.faces);
+                    // A walled-in patch kept whole stays walled in. Part of
+                    // a patch can border the dropped floor, so it is open.
+                    let patches: Vec<Vec<u64>> =
+                        serde_json::from_value(level["enclosed_patches"].clone())
+                            .unwrap_or_default();
+                    let kept: Vec<_> = patches
+                        .into_iter()
+                        .filter(|patch| patch.iter().all(|face| targets.faces.contains(face)))
+                        .collect();
+                    let enclosed = !present.is_empty()
+                        && present
+                            .iter()
+                            .all(|face| kept.iter().any(|patch| patch.contains(face)));
+                    level["enclosed"] = json!(enclosed);
+                    level["enclosed_patches"] = json!(kept);
                 } else if level["faces"].as_array().is_some_and(|faces| {
                     faces
                         .iter()
@@ -1592,6 +1609,29 @@ mod tests {
                 .as_array().into_iter().flatten()
                 .any(|path| path["faces"].as_array().is_some_and(|ids| ids.contains(&json!(face))))), "missing bevel face {face}");
         }
+    }
+
+    /// Picking floors of a level keeps it walled in only when each kept
+    /// face belongs to a walled-in patch picked whole: face 0 is a closed
+    /// pocket, faces 1 and 2 one closed pocket, face 3 an open step.
+    #[test]
+    fn a_picked_floor_stays_walled_in_only_with_whole_walled_in_patches() {
+        let face = |id: u64| json!({"face": id, "triangles": []});
+        let level = json!({
+            "kind": OpKind::FlatFinish,
+            "flat_levels": [{"z": 0., "faces": [0, 1, 2, 3],
+                "triangles_by_face": [face(0), face(1), face(2), face(3)],
+                "enclosed": false, "enclosed_patches": [[0], [1, 2]]}],
+        });
+        let enclosed = |faces: &[u64]| {
+            let targets = OperationTargets { faces: faces.to_vec(), ..Default::default() };
+            select(&level, &targets).unwrap()["flat_levels"][0]["enclosed"] == true
+        };
+        assert!(enclosed(&[0]));
+        assert!(enclosed(&[0, 1, 2]));
+        assert!(!enclosed(&[1]));
+        assert!(!enclosed(&[0, 3]));
+        assert!(!enclosed(&[3]));
     }
 
     #[test]
