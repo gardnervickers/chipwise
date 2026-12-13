@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Interrupting a native stock contour](2026-12-13-interrupted-contour.md) (Dec 13 2026) | Mesh cancellation, retry, contention and replacement timing on the pocket edit. |
 | [Counting 64 contour cells together](2026-12-13-packed-contour-count.md) (Dec 13 2026) | Exact native budget, temporary storage and two-host edit timings. |
 | [Canceling a stock boundary index build](2026-12-13-interrupted-index.md) (Dec 13 2026) | Supersession through verification, concurrent readers and remaining mesh waits. |
 | [Proving interior stock in replay](2026-12-13-interior-stock.md) (Dec 13 2026) | Two-ray votes, crossing parity, exact classification and verification timings on M4 and Ryzen |
