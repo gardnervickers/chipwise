@@ -2584,3 +2584,58 @@ fn interrupted_read_check_can_be_verified_again_without_replanning() {
         bytes(&test.plan_final(&mut uncached(), &test.job))
     );
 }
+
+#[test]
+fn canceled_stamped_attempt_never_runs_the_plain_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    struct StopFirst {
+        token: crate::CancellationToken,
+        calls: Arc<AtomicUsize>,
+    }
+    impl NextPlanner for StopFirst {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            // The leaked stamp normally requires a second attempt.
+            let result = Stamping { leak: true }.plan(input, chain);
+            if self.calls.fetch_add(1, Relaxed) == 0 {
+                self.token.cancel();
+            }
+            result
+        }
+    }
+    let token = crate::CancellationToken::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut test = Coupon::recorded(StopFirst {
+        token: token.clone(),
+        calls: calls.clone(),
+    });
+    for op in &mut test.job.operations {
+        op.enabled = op.id == test.ids[0];
+    }
+    let mut cache = Planner::default();
+    cache.set_cancellation(token);
+    let stopped = crate::plan_inner(
+        &test.part,
+        test.job.clone(),
+        &mut cache,
+        &test.registry,
+        true,
+    );
+    assert_eq!(stopped.err().as_deref(), Some(crate::PLAN_CANCELED));
+    assert_eq!(calls.load(Relaxed), 1);
+    cache.set_cancellation(Default::default());
+    let retry = test.plan_final(&mut cache, &test.job);
+    assert_eq!(
+        calls.load(Relaxed),
+        3,
+        "an active request must retry the leaked stamp"
+    );
+    assert_eq!(
+        bytes(&retry),
+        bytes(&test.plan_final(&mut uncached(), &test.job))
+    );
+}

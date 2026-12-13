@@ -720,6 +720,9 @@ impl OperationCache {
                 && result
                     .as_ref()
                     .map_or(true, |planned| !stamped.clean(planned))
+                // Only a live request needs the ordinary setting reads.
+                // The cancellation path below discards this attempt.
+                && !inputs.cancellation.is_cancelled()
             {
                 if crate::timing::enabled() {
                     eprintln!(
