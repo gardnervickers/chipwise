@@ -61,7 +61,7 @@ Each display body carries the name, `clearance_mm`, mount and triangulated `mesh
 
 The report envelope contains `report`, optional `baseline`, optional `volume` metadata and diagnostic strings `baseline_error` and `volume_error` when applicable. `volume` uses the shared simulator's `dims`, `min`, `max` and `timeScale` schema. Its binary has four bytes per voxel in three successive planes, with X varying fastest. The planes are little-endian 16-bit removal time, 8-bit operation index and 8-bit material classification.
 
-The Lab reads metrics from `cam/acceptance/metrics` relative to the source worktree. Set `CHIPWISE_LAB_METRICS` to use another directory. With a WP-08 `strategies.json` mapping, it looks up `<group>/<case-id>.<tier>.json`, then `<group>/<case-id>.json`. It also supports `<case-id>.json` directly under the metrics root. A missing baseline displays “no baseline.” WP-08 owns metrics baseline updates. Restart the live server or regenerate the static export to refresh the baseline snapshot.
+The Lab reads metrics from `cam/acceptance/metrics` relative to the source worktree. Set `CHIPWISE_LAB_METRICS` to use another directory. With a `strategies.json` mapping, it looks up `<group>/<case-id>.<tier>.json`, then `<group>/<case-id>.json`. It also supports `<case-id>.json` directly under the metrics root. A missing baseline displays “no baseline.” Restart the live server or regenerate the static export to refresh the baseline snapshot.
 
 The optional `comparison` block in the scene contains `toolpath.positions` as flat XYZ line-segment pairs, `metrics` entries with `metric`, `unit`, nullable `lab` and `reference` numbers, and optional `final_stock` in the same mesh format. Its geometry uses the reference part frame.
 

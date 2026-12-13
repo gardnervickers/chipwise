@@ -1,8 +1,6 @@
 # Job and setup foundations
 
-Status: proposal, 2026-12-08. Owner: the "Build job and setup foundations"
-thread. The visual flow belongs to the "Mock up the new job and setup flow"
-thread; this note fixes the model and the API it calls.
+Proposal for the model and API, 2026-12-08.
 
 The flow (Gardner): a new job starts empty. Pick a machine. Create a setup:
 orient the model, make stock (box or round, fixed or relative, or an existing

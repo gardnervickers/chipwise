@@ -1,10 +1,14 @@
 # Planning against in-process stock
 
-StockView is WP-13 of the [CAM library plan](../../cam/design/multiaxis/cam-library-plan.md).
+`StockView` exposes the material queries used by planners. A `StockSnapshot`
+represents stock at one point in the job. Committing motion produces a
+successor, so independent candidates can start from the same snapshot.
+The host supplies a `StockBuilder` to choose the implementation.
+
 All geometry lives in the right-handed part frame. Lengths are millimetres,
 time is seconds, and angles are radians unless a field names another unit.
 
-`DexelStock` replays part-frame motion through the same tri-dexel ray kernel
+The built-in `DexelStock` replays part-frame motion through the same tri-dexel ray kernel
 as `chipwise-sim`. A snapshot owns three orthogonal grids, the removal
 history, and its derived views. Cloning a snapshot shares its data. A commit
 returns a successor. Dropping or rejecting it takes no stock replay and leaves

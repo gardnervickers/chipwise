@@ -1,6 +1,6 @@
 # Research and design notes
 
-Studies and reviews that inform upcoming work. Each is linked from the GitHub issues it informs; the issues and the pinned Roadmap issue are the source of truth for status. Notes are dated and reflect the code at the time they were written, so verify file and line references before acting on them.
+These dated observations and proposals describe the revisions studied. Historical assignments and implementation plans are archival. The [kernel map](../kernel.md) describes current boundaries.
 
 | Note | Informs |
 | --- | --- |
