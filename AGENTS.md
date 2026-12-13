@@ -4,6 +4,8 @@ Chipwise is an embeddable Rust CAM kernel for desktop three-, four- and five-axi
 
 ## Engineering principles
 
+**[Axes are constraints](docs/kernel.md#axes-are-constraints).** Define the machining objective independently of the machine. Separate geometry, cutting physics and machine capabilities. Specialize a strategy only for a specific physical constraint or demonstrated advantage. Axis count alone never justifies a separate strategy.
+
 - Solve the class of cases. State the underlying rule and show it on the reported case and a materially different input or boundary. No fixture-specific branches, tuned exceptions or silent workarounds.
 - Keep machining choices explicit. A strategy supplies geometry, traversal and desired tool axes. The shared chain resolves motion against the actual machine, stock and scene. Keep posting, verification and release decisions shared across hosts.
 - Express constraints in the frame where they apply. Use machine capabilities and physical motion. Axis count, part Z and tool direction alone cannot establish equivalence.
