@@ -2972,6 +2972,25 @@ fn normalize_geometry(
         if auto_deburr.is_none() {
             authored.remove(&old_deburr_id);
         }
+        // Roughing suggested beside hole operations leaves the holes to
+        // them, as a setting of its own the programmer can change. A
+        // suggestion is returned without pins (#118), so this is its
+        // default each time it is normalized, under any value pinned on it.
+        let hole_operations = templates.iter().any(|template| {
+            template["optional_thread"] != true
+                && template["kind"]
+                    .as_str()
+                    .and_then(|kind| kind.parse::<spec::OpKind>().ok())
+                    .is_some_and(|kind| kind.spec().ui_kinds[0].group == spec::Group::Holes)
+        });
+        let suggested_roughing = |operation: &mut Operation| {
+            if hole_operations {
+                operation
+                    .overrides
+                    .entry(spec::adaptive::RESERVE_HOLES)
+                    .or_insert(json!(true));
+            }
+        };
         for (index, mut geometry) in templates.iter().cloned().enumerate() {
             if geometry["auto_deburr"] == true {
                 if geometry["target_filter"] == "edgeSelection" {
@@ -3037,6 +3056,9 @@ fn normalize_geometry(
             operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;
+            if strategy_targets::is_roughing(kind) {
+                suggested_roughing(&mut operation);
+            }
             operation.order.get_or_insert(index as u32);
             match index_templates(&operation) {
                 Some(Ok(turned)) => {
@@ -3173,6 +3195,7 @@ fn normalize_geometry(
                     suggestions.insert(target_id.clone());
                 }
                 let mut operation = saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
+                suggested_roughing(&mut operation);
                 operation.id = target_id;
                 operation.setup.clone_from(&id);
                 operation.kind = spec::OpKind::Roughing;

@@ -56,6 +56,8 @@ fn schedule_failure(ctx: &PatternCtx<'_>, error: PlanError) -> PlanError {
 const SECTION_CHORD_MM: f64 = 0.01;
 const KEEP_OUTS_COVER: &str = "The toolpath's keep-outs cover all the stock it would rough. \
      Change the Stay off selection or the setup keep-out.";
+const PICKED_RESERVED: &str = "A picked bore is a recognized hole, which Reserve holes leaves \
+     for its hole operation. Turn off Reserve holes or remove the bore from the selection.";
 /// Room kept between the widest part of the tool and a setup keep-out's
 /// footprint, mm.
 const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
@@ -73,8 +75,15 @@ pub(super) struct Recipe<'a> {
     pub entry_feed: f64,
     /// Feed for helix and ramp entries.
     pub ramp_feed: f64,
+    /// Every fresh entry approaches from outside the stock: no helix, ramp
+    /// or plunge into enclosed stock. Off, the planner chooses each entry.
+    pub outside_only: bool,
     part: &'a chipwise_geom::TriMesh,
+    /// Floors protected within the bottom allowance.
     floors: Vec<PlanarFloor>,
+    /// Heights of the floors that only holes end on: each is reached by a
+    /// step-up rather than a level across the whole part.
+    hole_depths: Vec<f64>,
     bores: Vec<PlanarBore>,
     geometry: std::borrow::Cow<'a, Value>,
     side_floor: Option<f64>,
@@ -198,6 +207,9 @@ impl<'a> Recipe<'a> {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("Missing finite roughing setting {key}"))
         };
+        use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES};
+        let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
+        let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
         if parameter("cut_direction") != "climb" {
             return Err(
                 "Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into(),
@@ -278,34 +290,63 @@ impl<'a> Recipe<'a> {
         // A plunge through cleared space is published as a Link.
         let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
         let ramp_feed = stamp(2, &[Kind::Ramp])?;
-        // A pick supplies its own levels. Whole-blank roughing must land
-        // on the flats facing the tool, in the chart used for its cuts.
-        let floors = if region.is_some() {
-            Vec::new()
-        } else if input.operation.orientation().is_some() {
-            chipwise_cam::plan::indexed_roughing_floors(
-                input.part,
-                input.operation_setup,
-                params.floor,
-            )?
-        } else {
-            input
-                .geometry
-                .get("flat_floor_levels")
+        // A picked floor or bore, or a rest region, supplies its own depths.
+        // Otherwise roughing, whole-blank or within a boundary that limits
+        // it only across, must land on the flats facing the tool, in the
+        // chart used for its cuts.
+        let picked_depth = geometry["selected_floor_z"].is_number()
+            || !geometry["roughing_bores"].is_null()
+            || geometry["generated_rest"] == true;
+        let setup_floors = |key: &str| -> Result<Vec<PlanarFloor>, String> {
+            Ok(geometry
+                .get(key)
                 .map(|floors| serde_json::from_value(floors.clone()))
                 .transpose()
                 .map_err(|error| format!("Resolving roughing floors: {error}"))?
-                .unwrap_or_default()
+                .unwrap_or_default())
         };
-        // An operation along its own orientation, as each angle of a 3+2
-        // roughing is, roughs every bore its tool fits, as other CAM
-        // systems' adaptive clearing does; a boundary leaves one out, and
-        // the hole operation finishes it.
-        let bores = if region.is_some() || input.operation.orientation().is_some() {
-            Vec::new()
+        let (mut floors, mut hole_floors) = if picked_depth {
+            (Vec::new(), Vec::new())
+        } else if input.operation.orientation().is_some() {
+            let floors = chipwise_cam::plan::indexed_roughing_floors(
+                input.part,
+                input.operation_setup,
+                params.floor,
+            )?;
+            (floors, Vec::new())
+        } else if reserve_holes {
+            (setup_floors("flat_floor_levels")?, Vec::new())
         } else {
-            reserved_bores(input.part, frame)
+            (
+                setup_floors("flat_floor_levels")?,
+                setup_floors("hole_floor_levels")?,
+            )
         };
+        // A hole floor is protected within its allowance like any floor,
+        // and reached by a step-up after the level below it, which finds
+        // stock standing only where that level could not cut.
+        let hole_depths = hole_floors
+            .iter()
+            .map(|floor| floor.z)
+            .filter(|&z| floors.iter().all(|floor| floor.z != z))
+            .collect();
+        floors.append(&mut hole_floors);
+        // Every cavity the tool reaches is cleared, recognized holes among
+        // them, as other CAM systems' adaptive clearing does, whatever the
+        // boundary, orientation or other toolpaths. Reserving holes leaves
+        // each recognized hole along the tool axis for its hole operation.
+        let bores = if reserve_holes {
+            reserved_bores(input.part, frame)
+        } else {
+            Vec::new()
+        };
+        // A picked bore is cleared; one that is also a reserved hole is
+        // asked to be both.
+        if let Some(picked) = geometry.get("roughing_bores")
+            && picks_reserved(picked, &bores)?
+        {
+            return Err(PICKED_RESERVED.into());
+        }
         // Below the vise jaws only what the part encloses is roughed, so
         // whole-blank roughing steps on below them only as far as the
         // part's lowest floor. A picked floor is its own depth.
@@ -374,8 +415,10 @@ impl<'a> Recipe<'a> {
             cut_feed,
             entry_feed,
             ramp_feed,
+            outside_only,
             part,
             floors,
+            hole_depths,
             bores,
             geometry,
             side_floor,
@@ -478,12 +521,14 @@ impl<'a> Recipe<'a> {
                 schedule_failure(ctx, error)
             }
         })?;
-        // Every floor the part or a pick ends on is a level of its own.
+        // Every floor the part or a pick ends on is a level of its own,
+        // except those only holes end on.
         let mut stops: Vec<f64> = match &picked {
             Some(picked) => picked.floors().collect(),
             None => self
                 .floors
                 .iter()
+                .filter(|floor| !self.hole_depths.contains(&floor.z))
                 .map(|floor| floor.z + self.params.bottom_allowance)
                 .collect(),
         };
@@ -580,9 +625,10 @@ impl<'a> Recipe<'a> {
     }
 
     /// The schedule with step-up levels after each base level that lies
-    /// more than the fine stepdown below the one above it. They run from
-    /// the deeper level up, so each reads the stock the levels before it
-    /// left: on a vertical wall nothing, on a slope the stair between.
+    /// more than the fine stepdown below the one above it, or above a floor
+    /// only holes end on. They run from the deeper level up, so each reads
+    /// the stock the levels before it left: on a vertical wall nothing, on
+    /// a slope the stair between, in a hole what stands above its floor.
     fn with_step_ups(
         &self,
         ctx: &PatternCtx<'_>,
@@ -590,11 +636,16 @@ impl<'a> Recipe<'a> {
         base: &[RoughingLevel],
         schedule: Vec<Scheduled>,
     ) -> Result<Vec<Scheduled>, PlanError> {
-        let Some(fine) = self.fine_stepdown else {
+        let floors: Vec<f64> = self
+            .hole_depths
+            .iter()
+            .map(|z| z + self.params.bottom_allowance)
+            .collect();
+        if self.fine_stepdown.is_none() && floors.is_empty() {
             return Ok(schedule);
-        };
+        }
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let ups = step_ups(base, fine, schedule.len())
+        let ups = step_ups(base, self.fine_stepdown, &floors, schedule.len())
             .map_err(|message| preparation_input_error(ctx, message))?;
         let sections = ups
             .par_iter()
@@ -1344,6 +1395,36 @@ fn vector(value: &Value) -> Option<Vec3> {
     vector.is_finite().then_some(vector)
 }
 
+/// An on/off setting, off where it is not set.
+fn flag(value: &Value, label: &str) -> Result<bool, String> {
+    match value {
+        Value::Null => Ok(false),
+        Value::Bool(on) => Ok(*on),
+        _ => Err(format!("{label} must be on or off.")),
+    }
+}
+
+/// Whether a picked bore, cleared down to its floor, would cut stock a
+/// reserved bore keeps: their footprints overlap above that floor. Bores
+/// that only touch, or meet only at the picked floor, leave each other be.
+fn picks_reserved(picked: &Value, reserved: &[PlanarBore]) -> Result<bool, String> {
+    #[derive(serde::Deserialize)]
+    struct Picked {
+        centre: Point2,
+        radius: f64,
+        floor: f64,
+    }
+    const TOUCH_MM: f64 = 1e-3;
+    let picked: Vec<Picked> = serde_json::from_value(picked.clone())
+        .map_err(|error| format!("Invalid picked bores: {error}"))?;
+    Ok(picked.iter().any(|pick| {
+        reserved.iter().any(|bore| {
+            pick.floor < bore.top - TOUCH_MM
+                && pick.centre.distance(bore.centre) < pick.radius + bore.radius - TOUCH_MM
+        })
+    }))
+}
+
 fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
     let inverse = frame.frame.inverse();
     let mut bores = Vec::new();
@@ -1487,32 +1568,49 @@ fn through_floors(
 }
 
 /// The step-up levels for each base level: evenly spaced, at most `fine`
-/// apart, between the level and its top, deepest first, each with the next
-/// one up as its top. Keyed by the base level's depth.
+/// apart, and at each of `floors`, between the level and its top, deepest
+/// first, each with the next one up as its top. Keyed by the base level's
+/// depth.
 fn step_ups(
     base: &[RoughingLevel],
-    fine: f64,
+    fine: Option<f64>,
+    floors: &[f64],
     scheduled: usize,
 ) -> Result<Vec<(f64, Vec<RoughingLevel>)>, &'static str> {
     const OVER_BUDGET: &str =
         "Roughing exceeds 10,000 levels. Increase the fine stepdown or split the operation.";
+    const SAME_MM: f64 = 1e-6;
     let mut remaining = MAX_LEVELS.checked_sub(scheduled).ok_or(OVER_BUDGET)?;
     let mut ups = Vec::new();
     for level in base {
         let (upper, lower) = (level.top, level.depth);
         // The lower endpoint is already scheduled. Only the interior
         // divisions consume space alongside base and cavity levels.
-        let steps = divisions(upper - lower, fine, remaining + 1).ok_or(OVER_BUDGET)?;
-        if steps == 1 {
+        let steps = match fine {
+            Some(fine) => divisions(upper - lower, fine, remaining + 1).ok_or(OVER_BUDGET)?,
+            None => 1,
+        };
+        let at = |k: usize| lower + (upper - lower) * k as f64 / steps as f64;
+        let mut depths: Vec<f64> = (1..steps)
+            .map(at)
+            .chain(
+                floors
+                    .iter()
+                    .copied()
+                    .filter(|&z| z > lower + SAME_MM && z < upper - SAME_MM),
+            )
+            .collect();
+        if depths.is_empty() {
             continue;
         }
-        remaining -= steps - 1;
-        let at = |k: usize| lower + (upper - lower) * k as f64 / steps as f64;
-        let levels = (1..steps)
-            .map(|k| RoughingLevel {
-                depth: at(k),
-                top: at(k + 1),
-            })
+        depths.sort_by(f64::total_cmp);
+        depths.dedup_by(|a, b| *a - *b <= SAME_MM);
+        remaining = remaining.checked_sub(depths.len()).ok_or(OVER_BUDGET)?;
+        let tops = depths[1..].iter().chain([&upper]);
+        let levels = depths
+            .iter()
+            .zip(tops)
+            .map(|(&depth, &top)| RoughingLevel { depth, top })
             .collect();
         ups.push((lower, levels));
     }
@@ -1522,6 +1620,46 @@ fn step_ups(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_unset_flag_is_off_and_anything_but_a_bool_is_refused() {
+        assert_eq!(flag(&Value::Null, "Reserve holes"), Ok(false));
+        assert_eq!(flag(&json!(true), "Reserve holes"), Ok(true));
+        assert_eq!(flag(&json!(false), "Reserve holes"), Ok(false));
+        for value in [json!("true"), json!(1), json!({})] {
+            let error = flag(&value, "Outside entry only").unwrap_err();
+            assert!(error.starts_with("Outside entry only"), "{error}");
+        }
+    }
+
+    /// A reserved counterbore: Ø14 from 12 down to 8 over a Ø6 through
+    /// hole. Picking it, or a bore overlapping it above its mouth, asks for
+    /// stock it keeps; a bore beside it that only touches, or a wider step
+    /// above whose floor is the counterbore's mouth, does not.
+    #[test]
+    fn a_picked_bore_conflicts_only_where_it_would_cut_a_reserved_hole() {
+        let bore = |x, radius, top, bottom| PlanarBore {
+            centre: Point2::new(x, 0.),
+            radius,
+            top,
+            bottom,
+        };
+        let reserved = [bore(0., 7., 12., 8.), bore(0., 3., 8., -1.)];
+        let pick = |x: f64, radius: f64, floor: f64| {
+            json!([{
+                "centre": Point2::new(x, 0.), "radius": radius, "floor": floor,
+                "through": false, "faces": [],
+            }])
+        };
+        let conflict = |picked: Value| picks_reserved(&picked, &reserved).unwrap();
+        assert!(conflict(pick(0., 7., 8.)));
+        assert!(conflict(pick(10., 5., 6.)));
+        assert!(!conflict(pick(14., 7., 0.)));
+        assert!(!conflict(pick(0., 10., 12.)));
+        assert!(!picks_reserved(&pick(0., 7., 8.), &[]).unwrap());
+        assert!(picks_reserved(&json!([{"radius": 1.}]), &reserved).is_err());
+    }
 
     #[test]
     fn below_axis_landing_needs_the_whole_column_clear() {
@@ -1591,13 +1729,13 @@ mod tests {
     #[test]
     fn step_ups_count_base_and_refined_levels_and_refuse_overflow() {
         let base = through_floors(10., 0., &[], 5., 1e-6).unwrap();
-        let ups = step_ups(&base, 0.001, base.len()).unwrap();
+        let ups = step_ups(&base, Some(0.001), &[], base.len()).unwrap();
         assert_eq!(ups.len(), 2);
         assert!(ups.iter().all(|(_, levels)| levels.len() == 4_999));
         // One cavity refinement takes the last available place.
-        assert!(step_ups(&base, 0.001, base.len() + 1).is_err());
+        assert!(step_ups(&base, Some(0.001), &[], base.len() + 1).is_err());
         for fine in [1e-30, f64::MIN_POSITIVE] {
-            let error = step_ups(&base, fine, base.len()).unwrap_err();
+            let error = step_ups(&base, Some(fine), &[], base.len()).unwrap_err();
             assert!(error.contains("fine stepdown"), "{error}");
         }
     }
@@ -1616,7 +1754,7 @@ mod tests {
                 top: 2.5,
             },
         ];
-        let ups = step_ups(&base, 2.1, base.len()).unwrap();
+        let ups = step_ups(&base, Some(2.1), &[], base.len()).unwrap();
         assert_eq!(ups.len(), 1);
         let (lower, levels) = &ups[0];
         assert_eq!(*lower, 2.5);
@@ -1630,5 +1768,34 @@ mod tests {
             assert_eq!(pair[0].top, pair[1].depth);
         }
         assert!((levels[3].top - 13.0).abs() < 1e-9);
+    }
+
+    /// A hole floor's level steps up from the base level below it, among
+    /// the fine steps or alone; one on a base level, its top or out of
+    /// every slab adds none.
+    #[test]
+    fn hole_floors_step_up_from_the_level_below() {
+        let level = |depth, top| RoughingLevel { depth, top };
+        let base = [level(2.5, 13.0), level(0.5, 2.5)];
+        let floors = [8.0, 1.0, 13.0, 2.5, -1.0];
+        let depths = |fine| {
+            step_ups(&base, fine, &floors, base.len())
+                .unwrap()
+                .into_iter()
+                .map(|(lower, levels)| {
+                    for pair in levels.windows(2) {
+                        assert_eq!(pair[0].top, pair[1].depth);
+                    }
+                    let last = levels.last().unwrap().top;
+                    assert_eq!(last, base.iter().find(|b| b.depth == lower).unwrap().top);
+                    (lower, levels.iter().map(|l| l.depth).collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(depths(None), [(2.5, vec![8.0]), (0.5, vec![1.0])]);
+        let fine = depths(Some(2.1));
+        assert_eq!(fine[0].1.len(), 5, "{fine:?}");
+        assert!(fine[0].1.contains(&8.0), "{fine:?}");
+        assert_eq!(fine[1], (0.5, vec![1.0]));
     }
 }

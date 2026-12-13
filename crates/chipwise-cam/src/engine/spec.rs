@@ -760,6 +760,8 @@ static SPECS: &[StrategySpec] = &[
                     &AVOID,
                     &BOUNDARY_CONTAINMENT,
                     &BOUNDARY_OFFSET,
+                    &RESERVE_HOLES,
+                    &OUTSIDE_ONLY,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1649,6 +1651,8 @@ mod tests {
     fn boundary_settings_are_the_keys_adaptive_reads() {
         assert_eq!(BOUNDARY_CONTAINMENT.native, adaptive::BOUNDARY_CONTAINMENT);
         assert_eq!(BOUNDARY_OFFSET.native, adaptive::BOUNDARY_OFFSET);
+        assert_eq!(RESERVE_HOLES.native, adaptive::RESERVE_HOLES);
+        assert_eq!(OUTSIDE_ONLY.native, adaptive::OUTSIDE_ONLY);
     }
 
     // A lead field the inspector offers is a setting its strategy takes. The

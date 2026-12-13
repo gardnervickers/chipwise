@@ -62,6 +62,48 @@ async fn default_roughing_is_adaptive_wavefront_and_posts() {
     );
 }
 
+/// Reserve holes and outside entry only are edited and saved under their
+/// workbench keys, and each edit plans the roughing again. Reset hands each
+/// back, and the first plan with it.
+#[tokio::test]
+async fn adaptive_hole_and_entry_settings_edit_replan_and_reset() {
+    use chipwise_cam::spec::settings::{OUTSIDE_ONLY, RESERVE_HOLES};
+
+    let job = Job::upload_step("pocket.step", POCKET).await;
+    let initial = job.planned(1).await;
+    let rough = roughing(&initial);
+    let path = format!("/ops/{}", rough["id"].as_str().unwrap());
+    let mut revision = 1;
+    for setting in [&RESERVE_HOLES, &OUTSIDE_ONLY] {
+        assert_ne!(
+            rough["params"][setting.client]["source"], "override",
+            "{rough}"
+        );
+        let body = json!({"params":{(setting.client):true}});
+        job.edit("PATCH", &path, body, revision).await;
+        revision += 1;
+        let edited = job.plan(revision).await;
+        let op = roughing(&edited);
+        assert_eq!(op["params"][setting.client]["value"], true, "{op}");
+        assert_eq!(op["params"][setting.client]["source"], "override", "{op}");
+        // Outside entry only can leave the closed pocket and refuse; either
+        // way the edit is not answered from the first plan.
+        assert_ne!(op["planning"]["source"], "reused", "{}", setting.client);
+        // The saved draft keeps the edit, which planning applies under the
+        // engine key.
+        let file = get(&job.path("/file")).await;
+        let saved = &file["ops"][rough["id"].as_str().unwrap()];
+        assert_eq!(saved["params"][setting.client], true, "{saved}");
+        let body = json!({"reset":[setting.client]});
+        job.edit("PATCH", &path, body, revision).await;
+        revision += 1;
+        let reset = job.plan(revision).await;
+        let op = roughing(&reset);
+        assert_ne!(op["params"][setting.client]["source"], "override", "{op}");
+        assert_eq!(op["planning"]["source"], "reused", "{}", setting.client);
+    }
+}
+
 #[tokio::test]
 async fn adaptive_stepdown_changes_the_cutting_levels() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};

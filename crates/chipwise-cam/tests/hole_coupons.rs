@@ -14,6 +14,7 @@ use serde_json::json;
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 const STEP_HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-holes.step");
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 const TAP: &str = "5b0c7a52-6f1e-4c2d-9d3a-2e7f1a9c4b61";
 
 // The coupon's 4.2 x 8 blind hole at the plate centre is an M5x0.8 tap
@@ -516,4 +517,75 @@ fn mixed_counterbore_sizes_have_one_tool_and_cut_all_five_seats() {
             "{walls:?}"
         );
     }
+}
+
+/// Whether the operation plans with Reserve holes on, as its resolved
+/// setting reads.
+fn reserves_holes(op: &Operation) -> bool {
+    op.params["reserve_holes"]["value"] == true
+}
+
+// A setup suggested with operations for its holes asks its roughing, as a
+// setting the programmer sees, to leave the holes to them. A setup with
+// none, such as the bores coupon's other side or any setup of the pocket
+// coupon, leaves the setting off, as an added roughing has it. Returns how
+// many roughing operations there are, and how many reserve holes.
+fn suggested_roughing_reserves_holes_per_setup(job: &chipwise_cam::Job) -> (usize, usize) {
+    let (mut roughing, mut reserving) = (0, 0);
+    for setup in &job.setups {
+        let here = || job.operations.iter().filter(|op| op.setup == setup.id);
+        let holes =
+            here().any(|op| op.kind.spec().ui_kinds[0].group == chipwise_cam::spec::Group::Holes);
+        for op in here().filter(|op| op.kind == OpKind::Roughing) {
+            assert_eq!(
+                reserves_holes(op),
+                holes,
+                "{} {} {}",
+                setup.id,
+                op.id,
+                op.params
+            );
+            roughing += 1;
+            reserving += usize::from(holes);
+        }
+    }
+    (roughing, reserving)
+}
+
+#[test]
+fn suggested_roughing_reserves_holes_only_beside_hole_operations() {
+    let bores = Coupon::open(BORES);
+    let (_, reserving) = suggested_roughing_reserves_holes_per_setup(&bores.suggested);
+    assert!(reserving > 0);
+    // The job comes back without the suggestion's pins (#118). Planned
+    // again, its saved roughing keeps the setting, and a value pinned on
+    // it, as an edit pins it, wins.
+    let outline = |job| {
+        Planner::default()
+            .outline(&bores.part, job, wavefront::registry())
+            .unwrap()
+            .job
+    };
+    let again = outline(bores.suggested.clone());
+    assert_eq!(
+        suggested_roughing_reserves_holes_per_setup(&again).1,
+        reserving
+    );
+    let mut pinned = bores.suggested.clone();
+    let rough = pinned
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == OpKind::Roughing && reserves_holes(op))
+        .unwrap();
+    rough.overrides.insert("reserve_holes".into(), json!(false));
+    let id = rough.id.clone();
+    let off = outline(pinned);
+    assert!(!reserves_holes(
+        off.operations.iter().find(|op| op.id == id).unwrap()
+    ));
+
+    let (roughing, reserving) =
+        suggested_roughing_reserves_holes_per_setup(&Coupon::open(POCKET).suggested);
+    assert!(roughing > 0);
+    assert_eq!(reserving, 0);
 }

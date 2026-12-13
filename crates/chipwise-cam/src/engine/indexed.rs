@@ -252,6 +252,7 @@ pub(crate) fn prepare(
                 if let Some(fields) = target.as_object_mut() {
                     fields.shift_remove("feature_floor_z");
                     fields.shift_remove("flat_floor_levels");
+                    fields.shift_remove("hole_floor_levels");
                     fields.shift_remove("web_mm");
                 }
             }

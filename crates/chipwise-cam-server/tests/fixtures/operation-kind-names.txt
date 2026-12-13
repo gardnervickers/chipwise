@@ -182,6 +182,8 @@ setting nearRuledTolerance
 setting near_ruled_tolerance_mm
 setting offsetPasses
 setting offset_passes
+setting outsideOnly
+setting outside_only
 setting passAngle
 setting pass_angle_deg
 setting pattern
@@ -211,6 +213,8 @@ setting referenceDiameter
 setting reference_allowance_mm
 setting reference_corner_radius_mm
 setting reference_diameter_mm
+setting reserveHoles
+setting reserve_holes
 setting restOverlap
 setting restSlope
 setting restSource

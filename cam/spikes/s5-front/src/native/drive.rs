@@ -118,6 +118,10 @@ pub(super) struct Heights<'a> {
     /// Full: every transfer lifts. Minimum: a floor route goes first
     /// however long, then the lowest lift. Unset: the quickest way first.
     pub(super) retraction: Option<Retraction>,
+    /// Fresh entries only from outside the stock: no helix, and every way
+    /// down onto a level lands outside the stock's footprint on it
+    /// ([outside_footprint]). Staying on the floor is not an entry.
+    pub(super) outside_only: bool,
     pub(super) rates: Rates,
     /// Where each arrival's choice is kept, for a plan that stands on
     /// the rates deciding as they did.
@@ -153,6 +157,44 @@ pub(super) struct Driven {
     pub(super) passes: usize,
     /// Passes, and pieces of passes, that no arrival reached.
     pub(super) missed: Vec<Vec<Point>>,
+    /// Helix entries, passes and pieces left because outside-only entry
+    /// held back their way in.
+    pub(super) withheld: usize,
+}
+
+/// Whether a fresh descent may land at `at` under outside-only entry:
+/// outside every outer boundary of the stock's footprint on the level, where
+/// the column is air open to the outside. A hole, however open above, is
+/// not outside; nor is anywhere when the footprint could not be read.
+fn outside_footprint(footprint: Option<&Region2>, at: Point) -> bool {
+    let at = Point2::from_array(at);
+    footprint.is_some_and(|footprint| {
+        footprint.components().iter().all(|component| {
+            let outer = &component.outer;
+            !outer.bounds().expanded(LINK_MARGIN).contains_point(at)
+                || (outer.winding_number(at) == 0
+                    && outer.closest_point(at).distance(at) > LINK_MARGIN)
+        })
+    })
+}
+
+/// The footprint of the stock standing above `frame`'s plane, grown by two
+/// sampling pitches so that a wall thinner than the samples still closes
+/// what it encloses. One read of the whole plane.
+pub(super) fn stock_footprint(
+    stock: &dyn StockView,
+    frame: &PlaneFrame,
+    pitch: f64,
+) -> Option<Region2> {
+    let section = stock.section_above(frame, None, pitch).ok()?;
+    if section.region.components().is_empty() {
+        return Some(Region2::default());
+    }
+    let options = chipwise_geom::OffsetOptions {
+        tolerance_mm: (0.1 * pitch).clamp(1e-7, 0.01),
+    };
+    let grown = section.region.offset(2.0 * pitch, options).ok()?;
+    Some(grown.region)
 }
 
 /// Offers `path`, which starts where the tool is, and reports the index of
@@ -606,12 +648,15 @@ pub(super) fn clear_above(
 /// `outside` gives a pass start's landing outside the stock. `clear_above`
 /// gives the lowest depth in a range from which up to its top the judge's
 /// stock proves a cylinder round a point empty, or that top.
+/// `read_footprint` reads the judge's stock at the level for outside-only
+/// entry ([stock_footprint]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
     level: &Level,
     judge: &mut J,
     outside: impl Fn(&J, Point) -> Option<Point>,
     clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
+    read_footprint: impl Fn(&J) -> Option<Region2>,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
@@ -630,6 +675,10 @@ pub(super) fn level<J: ?Sized>(
     // Whether the tool stands where the planner's own route to the next
     // pass begins.
     let mut on_plan = false;
+    // Outside only, the stock's footprint on the level, read at the first
+    // descent: the stock only shrinks after, so it stays conservative.
+    let mut level_footprint: Option<Option<Region2>> = None;
+    let mut withheld = 0;
     for index in 0..=passes.len() {
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             on_plan = false;
@@ -650,6 +699,17 @@ pub(super) fn level<J: ?Sized>(
                 .map_or(level.top, |(centre, reach)| {
                     clear_above(judge, centre, reach, [depth, level.top])
                 });
+            if heights.outside_only {
+                // No helix. Where the live stock proves the orbit's sweep
+                // already empty down to this level, the next pass is left
+                // to its own arrival. Else the orbit, and every pass taking
+                // its load, is left.
+                if clear > depth {
+                    skipped_orbits.push(entry.orbit);
+                    withheld += 1;
+                }
+                continue;
+            }
             let mut tops: Vec<f64> = Vec::with_capacity(3);
             for top in [clear.max(depth), level.top, heights.blank_top] {
                 if tops.last().is_none_or(|&last| top > last) {
@@ -752,8 +812,21 @@ pub(super) fn level<J: ?Sized>(
             let choice = choose(*tail, to, depth, level, heights, stay_down);
             let order = choice.order(heights.rates);
             let mut tried = order.len();
+            // Outside only, whether a way down may land at `to`: asked once,
+            // and the same whatever the rates, so a way held back counts
+            // as refused.
+            let mut admitted = None;
             for (attempt, &way) in order.iter().enumerate() {
                 let mut path = choice.candidate(way).to_vec();
+                if heights.outside_only
+                    && path.iter().any(|point| point.z_chart_depth > depth)
+                    && !*admitted.get_or_insert_with(|| {
+                        let read = level_footprint.get_or_insert_with(|| read_footprint(&*judge));
+                        outside_footprint(read.as_ref(), to)
+                    })
+                {
+                    continue;
+                }
                 if approach.is_some() {
                     path.push(at(start, depth, MoveKind::Lead));
                 }
@@ -785,6 +858,9 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 cut_any = true;
                 continue;
+            }
+            if admitted == Some(false) {
+                withheld += 1;
             }
             whole = false;
             if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
@@ -832,6 +908,7 @@ pub(super) fn level<J: ?Sized>(
     Ok(Driven {
         passes: accepted,
         missed,
+        withheld,
     })
 }
 
@@ -881,6 +958,7 @@ mod tests {
             retract: None,
             feed: None,
             retraction: None,
+            outside_only: false,
             rates: Rates {
                 rapid: 15000.0,
                 travel: 3000.0,
@@ -925,6 +1003,7 @@ mod tests {
                 &mut stock,
                 outside,
                 |_, _, _, [_, top]| top,
+                |_| None,
                 vec![vec![[-8.0, 8.0], prior], vec![start, end]],
                 vec![],
                 vec![None, Some(vec![prior, start])],
@@ -1092,6 +1171,7 @@ mod tests {
             &mut stock,
             outside,
             |_, _, _, [_, top]| top,
+            |_| None,
             vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
             vec![],
             vec![],
@@ -1248,6 +1328,7 @@ mod tests {
                 &mut (),
                 |_, _| None,
                 |_, _, _, [_, top]| top,
+                |_| None,
                 vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
                 vec![],
                 vec![None, Some(vec![start])],
@@ -1313,6 +1394,7 @@ mod tests {
                 &mut (),
                 |_, _| None,
                 |_, _, _, [_, top]| top,
+                |_| None,
                 vec![vec![orbit[0], [3.0, 0.0]]],
                 vec![HelixEntry {
                     before_pass: 0,
@@ -1411,6 +1493,7 @@ mod tests {
                     let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
                     clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
                 },
+                |_| None,
                 vec![vec![orbit[0], [10.0, 0.0]]],
                 vec![HelixEntry {
                     before_pass: 0,
@@ -1465,6 +1548,214 @@ mod tests {
             seconds(&helix),
             seconds(&full)
         );
+    }
+
+    type Offered = Vec<(Option<PathPoint>, Vec<PathPoint>)>;
+
+    /// Drives one level on `stock` against a judge that, as the prepared
+    /// audit does, refuses travel that meets the stock and commits every
+    /// accepted cut. `readable` says whether the footprint can be read.
+    /// Returns what was driven and every accepted way.
+    #[allow(clippy::too_many_arguments)]
+    fn judged(
+        stock: std::sync::Arc<dyn StockView>,
+        level: &Level,
+        passes: Vec<Vec<Point>>,
+        entries: Vec<HelixEntry>,
+        proposed: Vec<Option<Vec<Point>>>,
+        heights: Heights,
+        readable: bool,
+        cancelled: bool,
+    ) -> (Driven, Offered) {
+        let mut stock = stock;
+        let mut offered = Vec::new();
+        let radius = level.tool_radius;
+        let frame = plane(level.depth);
+        let driven = super::level(
+            level,
+            &mut stock,
+            |stock, start| outside_start(stock.as_ref(), &frame, start, radius, 0.1),
+            |stock, centre, reach, range| {
+                if cancelled {
+                    return range[1];
+                }
+                let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
+                clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
+            },
+            |stock| {
+                (readable && !cancelled)
+                    .then(|| stock_footprint(stock.as_ref(), &frame, 0.1))
+                    .flatten()
+            },
+            passes,
+            entries,
+            proposed,
+            &mut None,
+            heights,
+            0,
+            &mut |stock, from, path, _| {
+                if cancelled {
+                    return Err(0);
+                }
+                let mut previous = from;
+                let mut cuts = Vec::new();
+                for (index, &point) in path.iter().enumerate() {
+                    if let Some(previous) = previous {
+                        let [a, b] =
+                            [previous, point].map(|p| Point3::new(p.x, p.y, p.z_chart_depth));
+                        let travel = matches!(
+                            point.kind,
+                            MoveKind::Rapid
+                                | MoveKind::Retract
+                                | MoveKind::Link
+                                | MoveKind::Descent
+                        );
+                        if travel {
+                            let sweep = Region::FlatCutterSweep {
+                                from: a,
+                                to: b,
+                                axis: Unit3::Z,
+                                radius,
+                                flute: 20.0,
+                            };
+                            if !stock.proves_clear(&sweep, 0.02) {
+                                return Err(index);
+                            }
+                        } else if a.distance(b) > 1e-9 {
+                            cuts.push((a, b));
+                        }
+                    }
+                    previous = Some(point);
+                }
+                for (a, b) in cuts {
+                    *stock = cut(stock.as_ref(), a, b, 2.0 * radius);
+                }
+                offered.push((from, path.to_vec()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        (driven, offered)
+    }
+
+    /// Whether any accepted move removes stock on the way down.
+    fn descends_cutting(offered: &Offered) -> bool {
+        offered.iter().any(|(from, path)| {
+            let mut previous = *from;
+            path.iter().any(|&point| {
+                let below = previous.is_some_and(|p| point.z_chart_depth < p.z_chart_depth);
+                previous = Some(point);
+                point.kind.is_entry()
+                    || (below
+                        && matches!(
+                            point.kind,
+                            MoveKind::Cut | MoveKind::Lead | MoveKind::WallContour
+                        ))
+            })
+        })
+    }
+
+    /// #593: outside-only entry. On the slab a pass runs along one edge
+    /// from beyond the stock, and a helix at (8, 0) opens a pocket for the
+    /// pass after it. Through a bore an earlier operation opened through
+    /// the level the default helix enters; outside only the bore lies
+    /// inside the stock's footprint and nothing descends into it. The same
+    /// bore run out through the slab's side is outside, and the pocket is
+    /// cut from it; stopped 0.4 mm short of the side, it is not. On the
+    /// solid slab the helix is held back. A footprint that cannot be read,
+    /// or a cancelled run, admits nothing.
+    #[test]
+    fn outside_only_enters_only_from_outside_the_stock_footprint() {
+        let level = Level {
+            tool_radius: 2.0,
+            ..level()
+        };
+        let orbit: Vec<Point> = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]]
+            .iter()
+            .map(|[x, y]| [8.0 + x, *y])
+            .collect();
+        let pocket = vec![orbit[0], [10.0, 0.0]];
+        let run = |stock: std::sync::Arc<dyn StockView>, outside_only, readable, cancelled| {
+            let entries = vec![HelixEntry {
+                before_pass: 1,
+                orbit: orbit.clone(),
+            }];
+            let passes = vec![vec![[-3.0, 8.5], [19.0, 8.5]], pocket.clone()];
+            let heights = Heights {
+                outside_only,
+                ..heights()
+            };
+            let (driven, offered) = judged(
+                stock,
+                &level,
+                passes,
+                entries,
+                vec![],
+                heights,
+                readable,
+                cancelled,
+            );
+            assert!(!outside_only || !descends_cutting(&offered));
+            (driven.passes, driven.missed, driven.withheld)
+        };
+        // A Ø10 bore round (8, 0), run towards the slab's side to `y`.
+        let bore = |y: f64| {
+            let [from, to] = [0.0, y].map(|y| Point3::new(8.0, y, -7.0));
+            cut(&slab(), from, to, 10.0)
+        };
+        let (passes, missed, _) = run(opened(10.0, -7.0), false, true, false);
+        assert!(passes == 3 && missed.is_empty(), "the default helix enters");
+        assert_eq!(
+            run(opened(10.0, -7.0), true, true, false),
+            (1, vec![pocket.clone()], 1)
+        );
+        assert_eq!(run(bore(-13.0), true, true, false), (2, vec![], 0));
+        assert_eq!(
+            run(bore(-4.6), true, true, false),
+            (1, vec![pocket.clone()], 1)
+        );
+        let (passes, missed, _) = run(std::sync::Arc::new(slab()), true, true, false);
+        assert!(passes == 1 && missed.contains(&orbit) && missed.contains(&pocket));
+        assert_eq!(run(bore(-13.0), true, false, false).0, 0);
+        assert_eq!(run(bore(-13.0), true, true, true).0, 0);
+    }
+
+    /// #593: outside only, a pass reached along the floor from where the
+    /// tool already is stays down: staying on the floor is not an entry.
+    /// Without that route the way down onto the same start, inside the
+    /// stock's footprint as the level began, is held back.
+    #[test]
+    fn outside_only_keeps_flat_stays_along_the_floor() {
+        let level = Level {
+            tool_radius: 2.0,
+            ..level()
+        };
+        let heights = Heights {
+            outside_only: true,
+            retraction: Some(Retraction::Minimum),
+            ..heights()
+        };
+        for (route, cut) in [(Some(vec![[8.0, 8.5], [8.0, 9.0]]), 2), (None, 1)] {
+            let passes = vec![vec![[-3.0, 8.5], [19.0, 8.5]], vec![[8.0, 9.0], [8.0, 6.0]]];
+            let stock = std::sync::Arc::new(slab());
+            let (driven, offered) = judged(
+                stock,
+                &level,
+                passes,
+                vec![],
+                vec![None, route],
+                heights,
+                true,
+                false,
+            );
+            assert_eq!((driven.passes, driven.withheld), (cut, 2 - cut));
+            assert!(
+                offered
+                    .iter()
+                    .flat_map(|(_, path)| path)
+                    .all(|p| { p.z_chart_depth == level.depth || p.xy() == [-3.0, 8.5] })
+            );
+        }
     }
 
     /// A lift drops through what the level cut at the travel feed and only
