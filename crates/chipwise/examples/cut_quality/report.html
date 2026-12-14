@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cut review · Chipwise</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px;max-width:1340px;font:15px/1.48 system-ui,sans-serif;color:#153132;background:#eef2f0;font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0}h1{font-size:27px;letter-spacing:-.04em}h2{font-size:17px}p,small{color:#4b6666}small{display:block;font-size:13px}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+main{display:grid;grid-template-columns:minmax(335px,4fr) minmax(450px,6fr);gap:18px;margin:16px 0;align-items:start}
+aside,article,footer{border:1px solid #d6dfdb;border-radius:12px;background:white;padding:18px;min-width:0}
+article{position:sticky;top:10px}
+button,select{background:white;color:#17585d;font:inherit;font-weight:550;border:1px solid #bbcdcb;padding:6px 10px;border-radius:7px;cursor:pointer}
+select{max-width:100%}button:hover,button.current{background:#ddf3ed;border-color:#00826c}
+summary{cursor:pointer;padding:8px 0;font-weight:600}
+details{border-top:1px solid #dbe4e0;margin-top:10px}
+.list{max-height:250px;overflow:auto}
+.list button{width:100%;text-align:left;padding:9px;margin-bottom:5px}
+strong{color:#036b5b}em{font-style:normal;color:#9d3e17}#status{overflow-wrap:anywhere}
+canvas{width:100%;background:#112c31;margin:12px 0 6px;border-radius:8px}
+input{width:100%;accent-color:#00826c;margin:14px 0}
+#where{font:14px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
+#why{margin:8px 0}footer p{margin-bottom:6px}
+@media(max-width:880px){main{display:flex;flex-direction:column}article,aside{width:100%;position:static}article{order:-1}body{padding:12px}}
+</style>
+<header><div><h1>Cut review</h1><p id="part"></p></div><label>Setup <select id="setup"></select></label></header>
+<p id="status"></p>
+<main>
+<aside><h2>Where the time goes</h2><p>Grouped by operation and ranked by total replay seconds. Intervals can overlap.</p><div id="results"></div></aside>
+<article>
+<nav><h2 id="title">Posted motion</h2><select id="plane" aria-label="Model projection"><option>XY</option><option>XZ</option><option>YZ</option></select></nav>
+<canvas width="1200" height="640" id="view" aria-label="Model projection of the selected toolpath"></canvas>
+<small>Model mm · Blue cuts / gray other moves / amber selection / white witness. Only fixed-axis lines are drawn. The slider seeks by move.</small>
+<input type="range" id="seek" min="0" aria-label="Posted move index">
+<div id="where"></div><p id="why"></p><small id="identity"></small>
+</article>
+</main>
+<footer>
+<h2>Evidence and limits</h2>
+<p id="scope"></p><p id="coverage"></p>
+<details><summary>How to read these estimates</summary>
+<p>First-removal volume comes from three replay ray grids. Thin stock can fall between rays or probes. No measured removal requires both zero volume and no sampled contact along an entire line. A spring pass may be intentional.</p>
+<p>Low removal is positive volume per path length below 15% of that tool’s distance-weighted median on productive facing or roughing lines within one operation. It can include a partial cut or a narrow edge.</p>
+<p>Wide contact is sampled straight-wall equivalent width above the resolved radial target plus one grid pitch and one angular sector for at least two consecutive samples. It does not measure load.</p>
+<p>Travel includes links, retracts and rapids between cuts. The endpoint chord is a geometric reference only. No shorter route has been cleared. Travel and removal rows cover at least one diameter and 0.5 seconds.</p>
+<p>Final regions are remaining stock near selected flat or wall finish faces in the last setup. Intent, reachability, boundaries and other constraints may explain them. No cause is assigned. These observations have no effect on release.</p>
+</details></footer>
+<script type="application/json" id="data">__REPORT__</script>
+<script>
+"use strict";
+const get=id=>document.getElementById(id), report=JSON.parse(get("data").textContent);
+const labels={trace:"Low removal · contact uncertain",light:"Low removal",empty:"No measured removal",wide:"Wide contact",travel:"Between cuts",stock:"Final stock near finish faces"};
+const num=(v,d=2)=>v==null?"—":v.toFixed(d);
+const time=v=>{const ms=Math.round(v*1000);return Math.floor(ms/60000)+"m "+num(ms%60000/1000,3)+"s"};
+const xyz=p=>p.map(v=>num(v,3)).join(", ");
+const el=(parent,tag,text)=>{const n=document.createElement(tag);n.textContent=text??"";parent.append(n);return n};
+let setup,selected;
+function draw(){
+ const canvas=get("view"), ctx=canvas.getContext("2d"), w=canvas.width,h=canvas.height;
+ ctx.clearRect(0,0,w,h);
+ if(!selected)return;
+ const [u,v]=[...get("plane").value].map(c=>"XYZ".indexOf(c));
+ const rows=setup.moves.filter(r=>r.op===selected.op&&r.linear);
+ let x=Infinity,y=Infinity,X=-Infinity,Y=-Infinity;
+ function include(p){x=Math.min(x,p[u]);X=Math.max(X,p[u]);y=Math.min(y,p[v]);Y=Math.max(Y,p[v])}
+ for(const r of rows){include(r.from);include(r.to)}
+ include(selected.tip);
+ const s=Math.min((w-80)/Math.max(X-x,.01),(h-80)/Math.max(Y-y,.01));
+ const px=p=>w/2+(p[u]-(x+X)/2)*s,py=p=>h/2-(p[v]-(y+Y)/2)*s;
+ function path(lines,color,width){
+   ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();
+   for(const r of lines){if(!r.linear)continue;ctx.moveTo(px(r.from),py(r.from));ctx.lineTo(px(r.to),py(r.to))}
+   ctx.stroke()
+ }
+ path(rows.filter(r=>r.kind!=="cut"),"#476165",1.8);
+ path(rows.filter(r=>r.kind==="cut"),"#78bddd",2.2);
+ if(selected.first!=null)path(setup.moves.slice(selected.first,selected.last+1),"#ffbb5c",6);
+ ctx.beginPath();ctx.arc(px(selected.tip),py(selected.tip),9,0,2*Math.PI);
+ ctx.fillStyle="white";ctx.fill();ctx.strokeStyle="#112c31";ctx.lineWidth=3;ctx.stroke()
+}
+function evidence(e){
+ const d=e.evidence;
+ switch(e.category){
+ case "stock":return num(e.mm3)+" mm³ above "+num(e.threshold_mm)+" mm · peak "+num(e.peak_mm)+" mm";
+ case "trace":case "light":return num(d.mm3,4)+" mm³ · "+num(d.area_mm2,4)+" mm² vs "+num(d.reference_mm2,4)+" mm² median · peak width "+num(d.peak_mm,4)+" mm · "+d.contacts+"/"+d.probes+" contacts · "+d.unresolved+" unresolved";
+ case "empty":return "0 mm³ · no contact in "+d.probes+" probes";
+ case "wide":return "Peak "+num(d.peak_mm)+" mm vs "+num(d.target_mm)+" mm target · "+d.samples+" samples";
+ case "travel":return num(e.mm)+" mm traveled · "+num(d.chord_mm)+" mm chord · "+num(d.extra_distance_mm)+" mm difference · "+d.retracts+(d.retracts===1?" retract":" retracts");
+ default:return "";
+ }
+}
+function select(e,button){
+ selected=e;
+ document.querySelector(".current")?.classList.remove("current");button?.classList.add("current");
+ const op=setup.ops[e.op], m=setup.moves[e.witness];
+ get("title").textContent=(labels[e.category]??"Posted move")+" · "+(op?.name||op?.kind||"Unassigned");
+ get("identity").textContent=op?.id??"";
+ get("seek").value=e.witness??setup.moves.length-1;
+ const where=m?"Move "+(e.witness+1)+" · NC line "+m.line+" · T"+(m.tool??"—")+" · "+(m.kind??"unclassified"):"Final grid witness";
+ get("where").textContent=time(e.time)+" · "+where+" · ("+xyz(e.tip)+")";
+ get("why").textContent=(e.first!=null&&e.end!=null?time(e.start)+" – "+time(e.end)+" · ":"")+(evidence(e)||(m.coverage+" · "+num(m.mm3,5)+" mm³ · "+m.contacts+"/"+m.probes+" contacts · "+m.unresolved+" unresolved · peak width "+num(m.peak_mm)+" mm"));
+ draw()
+}
+function move(i){
+ const m=setup.moves[i];if(!m)return;
+ select({op:m.op,witness:i,first:i,last:i,time:m.t0,tip:m.from})
+}
+function load(){
+ setup=report.setups[get("setup").selectedIndex];
+ selected=null;draw();get("results").replaceChildren();
+ for(const id of ["scope","coverage","where","why","identity"])get(id).textContent="";
+ get("title").textContent="Posted motion";
+ get("seek").disabled=!setup?.moves.length;
+ const decision=report.decisions.find(d=>d.setup===setup?.id);
+ get("status").textContent=decision?(decision.eligible?"Eligible under default post request":"Held · "+decision.reasons.join(" · ")):"No replay for this setup";
+ if(!setup||setup.skip){get("scope").textContent=setup?.skip??"No setup produced a replay.";return}
+ get("seek").max=setup.moves.length-1;
+ const groups=new Map();
+ for(const e of setup.events.concat(setup.finish.map(r=>({...r,category:"stock",tip:r.point})))){
+    const k=e.op+"."+e.category;
+    if(!groups.has(k))groups.set(k,{time:0,items:[]});
+    const g=groups.get(k);g.time+=e.end==null?0:e.end-e.start;g.items.push(e)
+ }
+ for(const group of [...groups.values()].sort((a,b)=>b.time-a.time)){
+    const first=group.items[0], op=setup.ops[first.op];
+    const d=el(get("results"),"details"),summary=el(d,"summary",labels[first.category]+" · "+(op.name||op.kind));
+    el(summary,"small",group.items.length+(group.time?" interval":" region")+(group.items.length===1?"":"s")+(group.time?" · "+num(group.time,1)+" s":""));
+    const list=el(d,"div");list.className="list";
+    for(const e of group.items){
+       const b=el(list,"button",time(e.time)+(e.first==null?" · final":" · lines "+setup.moves[e.first].line+"–"+setup.moves[e.last].line+" · "+num(e.end-e.start)+" s"));
+       el(b,"small",evidence(e));b.onclick=()=>select(e,b);
+       if(!selected){d.open=true;select(e,b)}
+    }
+ }
+ if(!groups.size){el(get("results"),"p","No interval or region met these screens.");move(0)}
+ get("scope").textContent=setup.moves.length+" moves · "+num(setup.seconds,1)+" s ("+setup.timing+") · pitch "+xyz(setup.pitch)+" mm · "+(setup.transferred?"stock transferred":"initial blank");
+ const cuts=setup.moves.filter(r=>r.kind==="cut"), measured=cuts.filter(r=>r.coverage==="sampled");
+ const seconds=rows=>num(rows.reduce((s,r)=>s+r.t1-r.t0,0),1);
+ const uncertain=measured.filter(r=>r.unresolved>0||(r.mm3>0)!==(r.contacts>0));
+ const missing=new Set(cuts.filter(r=>r.coverage!=="sampled").map(r=>r.coverage));
+ get("coverage").textContent=seconds(measured)+" of "+seconds(cuts)+" cut seconds sampled. "+seconds(uncertain)+" s on lines with unresolved rings or conflicting removal and probe evidence."+(missing.size?" Exclusions include "+[...missing].join(", ")+".":"");
+}
+get("part").textContent=report.part;
+for(const s of report.setups)el(get("setup"),"option",s.id);
+for(const d of report.decisions){
+ if(!report.setups.some(s=>s.id===d.setup))el(document.querySelector("footer"),"p",d.setup+" · no replay · "+d.reasons.join(" · "));
+ for(const o of d.operations)if(o.requested&&!o.emitted)el(document.querySelector("footer"),"p",d.setup+" · omitted "+o.id+" · "+(o.reason??"no posted moves"));
+}
+get("seek").oninput=()=>move(Number(get("seek").value));get("setup").onchange=load;get("plane").onchange=draw;load();
+</script></html>

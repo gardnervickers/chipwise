@@ -1,5 +1,10 @@
 # Comparing benchmark results
 
+For a single saved job, the [toolpath quality report](../crates/chipwise/examples/cut_quality/README.md)
+links travel, light cuts, contact and remaining material to their locations
+in replay. Use it to inspect where time went. Events can overlap and may
+be intentional, so their durations do not add up to potential savings.
+
 `scripts/bench_compare.py` compares existing CSV results. It runs nothing and
 has no dependencies beyond Python 3.
 
