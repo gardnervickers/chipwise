@@ -36,6 +36,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
+| `POST /api/jobs/{id}/targets/ops` | `{setup?,targets:{faces?,edges?,features?}}`. Optional `If-Match` or `rev`. | Read-only `{suggestions:[{kind,label,targets}]}`, ranked best first. |
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
 | `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
@@ -181,6 +182,15 @@ The snapshot's `toolLibrary` includes the complete job library before carousel f
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. A filter array selects the union, so one chamfer operation can target both top-outer and hole edges. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. A parameter value of `{"source":"calc"}` also clears its override. The server retains failed edits so clients can display the original value and its validation result.
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
+
+`POST /targets/ops` requires at least one explicit face, edge, or feature ID
+and defaults to the first setup. It returns **425** while planning and **409**
+on a stale revision. Send a suggestion's `kind` and `targets` with the same
+setup to `POST /ops`. A single hole pick may also return suggestions targeting
+all recognized holes of the same diameter in that setup. Suggestions pass the
+add operation's geometry validation. Tool and toolpath refusals can still
+appear when the operation is planned. The request leaves the revision, draft,
+undo and redo history, and event stream unchanged.
 
 Helical bore and counterbore operations accept `params.boreFinishAllowance` in
 millimetres. The roughing helix reserves this much material for a full-depth

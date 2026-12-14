@@ -224,6 +224,18 @@ impl Planned {
             .any(|setup| !setup.toolpaths.is_empty())
     }
 
+    /// Hole feature IDs recognized for this setup before authoring edits.
+    pub fn setup_hole_features<'a>(&'a self, setup: &'a str) -> impl Iterator<Item = &'a str> {
+        self.setup_geometry["setups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(move |document| document["id"] == setup)
+            .flat_map(|document| document["operations"].as_array().into_iter().flatten())
+            .filter_map(|op| op["hole_faces"].as_object())
+            .flat_map(|faces| faces.keys().map(String::as_str))
+    }
+
     /// Resolve an edited target selection against the same setup geometry as this plan.
     /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
     pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {

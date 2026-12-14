@@ -41,6 +41,8 @@ use crate::{
 mod auto_index;
 #[path = "next.rs"]
 mod next;
+#[path = "target_ops.rs"]
+mod target_ops;
 
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 
@@ -78,6 +80,7 @@ fn router_for(app: Arc<App>) -> Router {
         )
         .route("/api/jobs/{id}/mesh", get(mesh))
         .route("/api/jobs/{id}/features", get(features))
+        .route("/api/jobs/{id}/targets/ops", post(target_ops::suggest))
         .route("/api/jobs/{id}/toolpaths", get(toolpaths))
         .route("/api/jobs/{id}/settings", patch(settings))
         .route("/api/jobs/{id}/tools/{tool}", put(save_tool))

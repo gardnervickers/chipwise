@@ -285,7 +285,7 @@ pub(crate) fn features(
         }));
     }
     for (feature, kind) in machining_features(part) {
-        let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
+        let mut face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
         let record = &feature["record"];
         let z = ["location", "center", "origin", "at"]
             .into_iter()
@@ -298,6 +298,13 @@ pub(crate) fn features(
         } else {
             vec![]
         };
+        if kind == "pocket"
+            && let Some(missing) = pocket_display_faces(part, &vertices, &face_numbers, record)
+        {
+            face_numbers.extend(missing);
+            face_numbers.sort_unstable();
+            face_numbers.dedup();
+        }
         let length = |key: &str| record[key].as_f64().map(|value| rounded(value, 100.));
         let size = match (length("length"), length("width")) {
             (Some(length), Some(width)) => json!([length, width]),
@@ -365,6 +372,106 @@ pub(crate) fn features(
         }));
     }
     Ok(json!(result))
+}
+
+fn pocket_display_faces(
+    part: &Part,
+    vertices: &[Vec3],
+    members: &[usize],
+    record: &Value,
+) -> Option<Vec<usize>> {
+    // Prismatic recognition can report just the walls that establish the width.
+    // Complete the highlight with adjacent faces bounded by the pocket volume.
+    const EPS: f64 = 0.025;
+    let axis = |key: &str| ["x", "y", "z"].iter().position(|axis| record[key] == *axis);
+    let (width, length) = (axis("width_axis")?, axis("long_axis")?);
+    if width == length {
+        return None;
+    }
+    let depth = 3 - width - length;
+    let sign = record["open_sign"].as_f64()?;
+    let floor = match sign {
+        1. => 0,
+        -1. => 1,
+        _ => return None,
+    };
+    let mut bounds = [[0.; 2]; 3];
+    let center = record["w_center"].as_f64()?;
+    let half_width = record["width"].as_f64()? / 2.;
+    bounds[width] = [center - half_width, center + half_width];
+    bounds[length] = [record["lo"].as_f64()?, record["hi"].as_f64()?];
+    bounds[depth] = [record["d_lo"].as_f64()?, record["d_hi"].as_f64()?];
+    let square_ends = record["end_radius"].is_null() && record["corner_radius"].is_null();
+    let faces = &part.analysis["faces"];
+    let indices = values(&part.mesh["indices"]);
+    let candidates = members
+        .iter()
+        .flat_map(|&id| adjacent_face_ids(part, id))
+        .filter(|id| !members.contains(id))
+        .collect::<BTreeSet<_>>();
+    Some(
+        candidates
+            .into_iter()
+            .filter(|&id| {
+                let face = &faces[id];
+                let Some((normal, point)) = read::<Vec3>(&face["direction"], "STEP face normal")
+                    .ok()
+                    .zip(read::<Vec3>(&face["centroid"], "STEP face centroid").ok())
+                else {
+                    return false;
+                };
+                let is_floor = normal[depth] * sign > 0.999_999
+                    && (point[depth] - bounds[depth][floor]).abs() <= EPS;
+                let is_end = square_ends
+                    && adjacent_face_ids(part, id)
+                        .filter(|neighbor| members.contains(neighbor))
+                        .count()
+                        >= 2
+                    && ((normal[length] > 0.999_999
+                        && (point[length] - bounds[length][0]).abs() <= EPS)
+                        || (normal[length] < -0.999_999
+                            && (point[length] - bounds[length][1]).abs() <= EPS));
+                face["kind"] == "plane"
+                    && (is_floor || is_end)
+                    && face_within(part, id, indices, vertices, bounds, EPS)
+            })
+            .collect(),
+    )
+}
+
+fn adjacent_face_ids(part: &Part, id: usize) -> impl Iterator<Item = usize> + '_ {
+    values(&part.mesh["face_adjacency"][id])
+        .iter()
+        .filter_map(|face| face["face"].as_str()?.strip_prefix("face-")?.parse().ok())
+}
+
+fn face_within(
+    part: &Part,
+    id: usize,
+    indices: &[Value],
+    vertices: &[Vec3],
+    bounds: [[f64; 2]; 3],
+    tolerance: f64,
+) -> bool {
+    let Ok([start, count]) = read::<[usize; 2]>(&part.mesh["faces"][id], "STEP mesh face range")
+    else {
+        return false;
+    };
+    count > 0
+        && indices
+            .get(start * 3..(start + count) * 3)
+            .is_some_and(|indices| {
+                indices.iter().all(|index| {
+                    index
+                        .as_u64()
+                        .and_then(|index| vertices.get(index as usize))
+                        .is_some_and(|point| {
+                            point.iter().zip(bounds).all(|(coordinate, [low, high])| {
+                                (low - tolerance..=high + tolerance).contains(coordinate)
+                            })
+                        })
+                })
+            })
 }
 
 fn extent(values: impl Iterator<Item = f64>) -> (f64, f64) {
@@ -446,6 +553,26 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bracket_pocket_highlights_the_floor_and_all_three_walls() {
+        use chipwise_cam::{Planner, engine::NextRegistry};
+
+        let part = chipwise_cam::analyse_step(include_bytes!("../../../cam/samples/bracket.step"))
+            .unwrap();
+        let planned = Planner::default()
+            .outline(&part, Default::default(), NextRegistry::production())
+            .unwrap();
+        let response = features(&part, &planned, None).unwrap();
+        let pocket = values(&response)
+            .iter()
+            .find(|feature| feature["id"] == "pockets:4.8")
+            .unwrap();
+        assert_eq!(
+            pocket["faces"],
+            json!(["face-4", "face-6", "face-8", "face-22"])
+        );
+    }
 
     #[test]
     fn spline_preview_displays_the_curve_with_feed_and_kind() {
