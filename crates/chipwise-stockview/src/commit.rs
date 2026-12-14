@@ -339,7 +339,10 @@ impl DexelStock {
                 sim,
                 material_fingerprint: OnceLock::new(),
             }),
-            cache: Arc::new(StockCache::dexel()),
+            cache: Arc::new(StockCache {
+                uncut_box: !mesh_blank && matches!(blank, StockBlank::Box(_)),
+                ..StockCache::dexel()
+            }),
             history: None,
             time: 0.0,
             spindle: None,
@@ -468,13 +471,14 @@ impl DexelStock {
                 owner: Arc::downgrade(owner),
                 state: Arc::downgrade(&self.state),
             }),
-            ..StockCache::dexel()
+            ..self.fresh_cache()
         });
         self
     }
 
     fn fresh_cache(&self) -> StockCache {
         StockCache {
+            uncut_box: self.cache.uncut_box,
             sections: self.cache.sections.clone(),
             ..StockCache::dexel()
         }
@@ -1743,6 +1747,83 @@ mod tests {
     use chipwise_geom::{Point3, Unit3};
     use rayon::ThreadPoolBuilder;
     use std::{hint::black_box, process::Command, time::Instant};
+
+    #[test]
+    fn uncut_box_sections_match_dense_sampling_at_edges_and_through_clips() {
+        use crate::{PlaneFrame, StockCache, StockError, StockView};
+        use chipwise_geom::glam::DQuat;
+        use std::sync::Arc;
+        let blank = DexelStock::new(
+            StockBlank::Box(bounds(p(-3.4, -2.8, -1.), p(3.2, 4.7, 2.))),
+            settings(0.31),
+        )
+        .unwrap()
+        .fresh_query_view();
+        let dense = DexelStock {
+            cache: Arc::new(StockCache::default()),
+            ..blank.clone()
+        };
+        for rotation in [
+            DQuat::IDENTITY,
+            DQuat::from_xyzw(1., 0., 0., 0.),
+            DQuat::from_xyzw(0., 1., 0., 0.),
+            DQuat::from_xyzw(0., 0., 1., 0.),
+        ] {
+            for z in [
+                -1.0_f64,
+                (-1.0_f64).next_up(),
+                -0.9,
+                0.,
+                1.9,
+                2.0_f64.next_down(),
+                2.,
+            ] {
+                let frame =
+                    PlaneFrame::from_rotation_translation(rotation, p(0.2, -0.45, z)).unwrap();
+                for window in [
+                    None,
+                    Some(rect(q(-4., -1.23), q(2.15, 3.21))),
+                    Some(rect(q(0.1, -0.1), q(0.11, 0.02))),
+                    Some(rect(q(-0.7, -1.), q(-0.68, 1.))),
+                ] {
+                    let read = |stock: &DexelStock| {
+                        let slice = stock.section(&frame, window, 0.22).unwrap();
+                        let above = stock.section_above(&frame, window, 0.22).unwrap();
+                        let near = stock.section_near(&frame, window, 0.22, 0.15).unwrap();
+                        serde_json::to_vec(&(slice.as_ref(), above.as_ref(), near.as_ref()))
+                            .unwrap()
+                    };
+                    assert_eq!(read(&blank), read(&dense), "{frame:?} {window:?}");
+                }
+            }
+        }
+        assert!(!blank.cache.plane_tiles.as_ref().unwrap().has_entries());
+        assert!(matches!(
+            blank.section(&xy(0.), None, 0.0001),
+            Err(StockError::LimitExceeded(_))
+        ));
+        let tilt = plane(p(0., 0., 1.93), Unit3::X, axis(p(0., 1., 0.2)));
+        assert_eq!(
+            blank.section(&tilt, None, 0.2).unwrap(),
+            dense.section(&tilt, None, 0.2).unwrap()
+        );
+        let slot = path(
+            "slot",
+            "flat",
+            vec![lines(Unit3::Z, &[p(-3., 0., 0.5), p(3., 0., 0.5)])],
+        );
+        let cut = commit(&blank, &slot, &table(&[("flat", flat(0.65, 4.))])).fresh_query_view();
+        assert!(!cut.cache.uncut_box);
+        let read = |stock: &DexelStock| stock.section(&xy(1.), None, 0.22).unwrap();
+        assert_ne!(read(&blank), read(&cut));
+        assert_eq!(
+            read(&cut),
+            read(&DexelStock {
+                cache: Arc::new(StockCache::default()),
+                ..cut.clone()
+            })
+        );
+    }
 
     #[test]
     fn inherited_plane_samples_match_fresh_queries_across_local_cuts() {

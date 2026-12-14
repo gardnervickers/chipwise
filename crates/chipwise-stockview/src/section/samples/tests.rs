@@ -631,6 +631,13 @@ fn mesh_seed_and_round_blank_bypass_boundary_sharing() {
     .unwrap();
     let empty = store.stats();
     for stock in [seeded, round] {
+        // A box grid does not imply a full box of material. Both seeds
+        // leave the upper-right corner empty at this level.
+        let view = stock.fresh_query_view();
+        let slice = view.section(&xy(1.), None, 0.1).unwrap();
+        assert!(slice.region.signed_clearance(q(1., 1.)) > 0.);
+        let corner = crate::StockModel::bounds(&view).max.truncate() - q(0.25, 0.25);
+        assert!(slice.region.signed_clearance(corner) < 0.);
         let first = stock.with_section_store(&store);
         let a = boundary(&first);
         let b = boundary(&first.fresh_query_view());

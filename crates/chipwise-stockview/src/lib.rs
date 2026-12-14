@@ -806,6 +806,8 @@ pub trait StockModel: Send + Sync + Sized {
 /// Derived views kept with one snapshot. See [StockModel::cache].
 #[derive(Default)]
 pub struct StockCache {
+    // Only a native seed with one uncut interval spanning every ray.
+    uncut_box: bool,
     sections: Option<commit::NativeSections>,
     plane_tiles: Option<section::tiles::Charts>,
     heights: Cached<HeightField>,

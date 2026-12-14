@@ -501,7 +501,7 @@ pub(crate) fn near(
                     }
                 });
             lattice.material = candidates;
-        } else {
+        } else if !lattice.sample_uncut_box(model, frame) {
             lattice.material = lattice.sample_material();
         }
         let tolerance = pitch * 1e-7;
@@ -978,6 +978,7 @@ struct Lattice<F> {
     ny: usize,
     periodic: bool,
     material: Vec<bool>,
+    uniform: Option<bool>,
     inside: F,
 }
 
@@ -1009,6 +1010,7 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
             ny,
             periodic,
             material: Vec::new(),
+            uniform: None,
             inside,
         })
     }
@@ -1033,6 +1035,9 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
         query: tiles::Query,
         valid: impl Fn() -> bool,
     ) {
+        if self.sample_uncut_box(model, frame) {
+            return;
+        }
         self.material = model
             .cache()
             .and_then(|cache| cache.plane_tiles.as_ref())
@@ -1047,6 +1052,40 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
                 )
             })
             .unwrap_or_else(|| self.sample_material());
+    }
+
+    // On a native box seed every column starts full, with no cutting history.
+    // On the signed translations recognized by plane_bounds, all interior
+    // centres have the same axial coordinate. Slice, above and near therefore
+    // have one answer throughout the half-open transverse bounds. Ask the
+    // original predicate even at the top and bottom, preserving its rounding.
+    fn sample_uncut_box(&mut self, model: &impl StockModel, frame: &PlaneFrame) -> bool {
+        if !model.cache().is_some_and(|cache| cache.uncut_box) {
+            return false;
+        }
+        let domain = self.grid.domain();
+        let centres = Aabb2 {
+            min: self.point(1, 1),
+            max: self.point(self.nx - 2, self.ny - 2),
+        };
+        // Check actual rounded centres and padding. Neither a clipped
+        // sliver nor a large translation need leave a half-cell margin.
+        if !self.point(0, 0).cmplt(domain.min).all()
+            || !self.point(self.nx - 1, self.ny - 1).cmpgt(domain.max).all()
+            || !centres.min.cmpge(domain.min).all()
+            || !centres.max.cmple(domain.max).all()
+        {
+            return false;
+        }
+        let Some((bounds, _, _)) = crate::commit::read_tiles::plane_bounds(frame, centres) else {
+            return false;
+        };
+        let stock = model.bounds();
+        if !(0..2).all(|i| bounds.min[i] >= stock.min[i] && bounds.max[i] < stock.max[i]) {
+            return false;
+        }
+        self.uniform = Some(self.sampled(centres.min));
+        true
     }
 
     fn point(&self, x: usize, y: usize) -> Point2 {
@@ -1074,7 +1113,10 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
         let b = self.point(x + usize::from(!vertical), y + usize::from(vertical));
         let mut lo: f64 = 0.0;
         let mut hi: f64 = 1.0;
-        let sign = self.material[x + self.nx * y];
+        let sign = match self.uniform {
+            Some(_) => x != 0 && y != 0 && x + 1 < self.nx && y + 1 < self.ny,
+            None => self.material[x + self.nx * y],
+        };
         for _ in 0..18 {
             let mid = lo.midpoint(hi);
             if self.sampled(a.lerp(b, mid)) == sign {
@@ -1094,7 +1136,39 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
         p
     }
 
+    // A full rectangular array with a one-cell empty border has exactly
+    // one crossing per perimeter edge. Walk in the same order as the
+    // general tracer, from its lexicographically first edge (0, 1, false)
+    // around seed (1, 1). Keep the same bisection on every edge.
+    fn perimeter(&self) -> PeriodicLoop {
+        let (right, top) = (self.nx - 2, self.ny - 2);
+        let edges = std::iter::once((0, 1, false))
+            .chain((1..=right).map(|x| (x, 0, true)))
+            .chain((1..=top).map(|y| (right, y, false)))
+            .chain((1..=right).rev().map(|x| (x, top, true)))
+            .chain((2..=top).rev().map(|y| (0, y, false)))
+            .collect::<Vec<_>>();
+        let mut points: Vec<_> = edges
+            .into_par_iter()
+            .map(|edge| self.edge_point(edge))
+            .collect();
+        // The ordinary loop adds a zero lift to every point after the
+        // first, including the closing copy. Preserve signed zeros too.
+        points.push(points[0]);
+        for p in &mut points[1..] {
+            *p += Point2::ZERO;
+        }
+        PeriodicLoop { points, winding: 0 }
+    }
+
     fn loops(&self) -> Vec<(usize, PeriodicLoop)> {
+        if let Some(full) = self.uniform {
+            return if full {
+                vec![(1 + self.nx, self.perimeter())]
+            } else {
+                Vec::new()
+            };
+        }
         // Find the crossings row by row, then place them, all in parallel:
         // each crossing's point is a search along its own edge.
         let rows = self.ny - usize::from(!self.periodic);
