@@ -15,6 +15,7 @@ mod options;
 mod order;
 mod prepared;
 mod recovery;
+mod runway;
 mod seam;
 mod stock;
 mod timing;
@@ -1189,6 +1190,8 @@ fn screen_entry_prefix<'a>(
     if !plain_leads
         || checks.fixture_relink
         || checks.options.transfers.spline_stay_down
+        // A screen has no emitted spans to try a rising withdrawal over.
+        || checks.options.transfers.lift_back_angle.is_some()
         || schedule.iter().any(|item| {
             let pass = &passes[item.index];
             item.reversed

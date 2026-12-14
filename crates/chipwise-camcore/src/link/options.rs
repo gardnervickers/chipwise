@@ -256,6 +256,7 @@ pub enum EntryStyle {
         ramp_angle: f64,
     },
     /// Descend along the forward tangent on a runway before the start of the pass.
+    /// Finishing limits cap the rise at the allowed depth plus tolerance.
     RampBeforePass {
         /// Maximum descent angle.
         ramp_angle: f64,
@@ -267,6 +268,12 @@ pub enum EntryStyle {
     },
     /// Descend by following the checked planar cut in alternating directions.
     RampFollowingPass {
+        /// Maximum descent angle.
+        ramp_angle: f64,
+    },
+    /// Descend through finishing stock along the cut or a pattern-supplied
+    /// runway. The finishing stroke itself always keeps its direction.
+    RampThroughSkin {
         /// Maximum descent angle.
         ramp_angle: f64,
     },
@@ -496,6 +503,7 @@ impl EntryOptions {
             EntryStyle::RampAlongPass { ramp_angle }
             | EntryStyle::RampBeforePass { ramp_angle }
             | EntryStyle::RampZigzag { ramp_angle }
+            | EntryStyle::RampThroughSkin { ramp_angle }
             | EntryStyle::RampFollowingPass { ramp_angle } => angle(*ramp_angle),
             EntryStyle::FromOutsideStock { max_distance } => positive(*max_distance),
             EntryStyle::Predrilled { points } => points.iter().all(|p| p.is_finite()),
@@ -518,6 +526,9 @@ pub struct TransferOptions {
     pub between: Between,
     /// Height of the local lift in mm. Default is 1.
     pub min_lift_height: f64,
+    /// If a straight withdrawal is blocked, allow a rising feed back over
+    /// the end of an open cut at up to this angle in radians. Default off.
+    pub lift_back_angle: Option<f64>,
     /// Gap between a minimum-lift transfer and the stock top under its
     /// endpoints, in mm, beyond the stock margin. A transfer that only
     /// reaches the stock top can rub a finished top face. Default is 0.
@@ -575,6 +586,7 @@ impl Default for TransferOptions {
             max_stay_down_distance: None,
             between: Between::Quickest,
             min_lift_height: 1.0,
+            lift_back_angle: None,
             min_lift_stock_gap: 0.0,
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
@@ -604,6 +616,7 @@ impl TransferOptions {
         .into_iter()
         .all(nonnegative)
             && self.air_feed_mm_min.is_none_or(positive)
+            && self.lift_back_angle.is_none_or(angle)
             && positive(self.min_lift_height)
     }
 }
@@ -827,6 +840,7 @@ flat_wire! {
     exterior_row_links: transfers.exterior_row_links if std::ops::Not::not,
     direct_link_max_length: transfers.direct_link_max_length,
     drop_beside_stock_rim: transfers.drop_beside_stock_rim if is_zero,
+    lift_back_angle: transfers.lift_back_angle if Option::is_none,
     cutting_step_max_length: transfers.cutting_step_max_length if is_zero,
     full_retract_between_pieces: transfers.full_retract_between_pieces if std::ops::Not::not,
     disable_fixture_ramps: entry.disable_fixture_ramps if std::ops::Not::not,

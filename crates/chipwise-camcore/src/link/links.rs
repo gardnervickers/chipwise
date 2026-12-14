@@ -22,7 +22,7 @@ use super::{
     entry::{self, Access, Lead},
     motion_move, motion_span,
     order::PieceOrder,
-    tag,
+    runway, tag,
     timing::{Estimate, Way},
 };
 
@@ -107,6 +107,7 @@ struct Endpoint {
     lead: Lead,
     tangent: Option<Unit3>,
     cut_here: bool,
+    lift_back_angle: Option<f64>,
     pass: u32,
     reversed: bool,
     split: Option<SplitReason>,
@@ -117,6 +118,14 @@ impl Endpoint {
     fn pose(self) -> ToolPose {
         self.lead.outer
     }
+}
+
+/// Any rising feed still belongs to the finished pass. The subsequent
+/// axial withdrawal keeps the usual transfer provenance.
+struct Withdrawal {
+    top: ToolPose,
+    rise: Vec<Motion>,
+    axial: Vec<Motion>,
 }
 
 struct Connection {
@@ -828,6 +837,18 @@ impl State {
                 None
             },
             cut_here: cutting_exit || (out.motion.is_none() && last.kind.is_cutting()),
+            lift_back_angle: checks.options.transfers.lift_back_angle.filter(|_| {
+                out.motion.is_none()
+                    && !pass.info.prepared_entry
+                    && pass.info.wear.is_none()
+                    && checks
+                        .options
+                        .leads
+                        .outbound
+                        .first()
+                        .is_none_or(|s| *s == super::LeadStyle::None)
+                    && pass.samples[0].tip.distance(last.tip) > CURVE_EPS
+            }),
             pass: pass.info.id,
             reversed,
             split: pass.split_after,
@@ -935,6 +956,7 @@ impl State {
                         EntryStyle::RampAlongPass { .. }
                             | EntryStyle::RampBeforePass { .. }
                             | EntryStyle::RampFollowingPass { .. }
+                            | EntryStyle::RampThroughSkin { .. }
                             | EntryStyle::RampZigzag { .. }
                     ) {
                     // A swept feed descent can approach right up to the
@@ -952,6 +974,8 @@ impl State {
                     if checks.station_air(access.start, margin)?
                         && let Some(out_of_part) =
                             checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                        && (!matches!(style, EntryStyle::RampThroughSkin { .. })
+                            || runway::within_limits(checks, &access.moves)?)
                     {
                         if !out_of_part {
                             within_tolerance.get_or_insert(access);
@@ -1405,9 +1429,11 @@ impl State {
                 LinkKind::Start
             });
             if let Some(previous) = self.end {
-                let from = previous.pose();
-                let Some((from_top, withdrawal)) =
-                    self.withdraw(checks, via, from, previous.cut_here)?
+                let Some(Withdrawal {
+                    top: from_top,
+                    rise,
+                    axial,
+                }) = self.withdraw_previous(checks, via, previous)?
                 else {
                     withdrawal_failed |= on_ladder;
                     continue;
@@ -1453,7 +1479,8 @@ impl State {
                     failed_after_withdrawal |= on_ladder;
                     continue;
                 }
-                connection.add(withdrawal, checks, tag);
+                connection.add(rise, checks, &super::tag(previous.pass));
+                connection.add(axial, checks, tag);
                 if changes_axis {
                     connection.spans.push(Span::Reposition {
                         from: canonical(from_top),
@@ -1678,6 +1705,50 @@ impl State {
             .map(|motions| (top, motions)))
     }
 
+    /// Only recover a blocked withdrawal. A normal continuation, a
+    /// requested lead or an axial exit keeps its original geometry.
+    fn withdraw_previous(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        previous: Endpoint,
+    ) -> Result<Option<Withdrawal>, PlanError> {
+        let from = previous.pose();
+        if let Some((top, axial)) = self.withdraw(checks, surface, from, previous.cut_here)? {
+            return Ok(Some(Withdrawal {
+                top,
+                rise: Vec::new(),
+                axial,
+            }));
+        }
+        let (Some(angle), Some(Span::ConstantAxis { axis, moves })) =
+            (previous.lift_back_angle, self.spans.last())
+        else {
+            return Ok(None);
+        };
+        if *axis != from.axis || moves.last().is_none_or(|last| last.curve.end() != from.tip) {
+            return Ok(None);
+        }
+        let radius = checks.env.assembly.cutter().profile().max_radius();
+        for rise in runway::rising_exits(
+            moves,
+            from,
+            radius,
+            checks.options.transfers.min_lift_height,
+            angle,
+        ) {
+            stats::link_candidate();
+            let lifted = rise.last().expect("a rising exit").end();
+            if checks.path(&rise, true, 0.0)?
+                && runway::within_limits(checks, &rise)?
+                && let Some((top, axial)) = self.withdraw(checks, surface, lifted, true)?
+            {
+                return Ok(Some(Withdrawal { top, rise, axial }));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn finish(
         &mut self,
         checks: &Checks<'_, '_, '_>,
@@ -1707,17 +1778,18 @@ impl State {
         let from = previous.pose();
         let via = raise(surface, checks.options.clearance.retract_distance);
         stats::link_candidate();
-        if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
-            return Ok(withdrawal);
+        if let Some(mut withdrawal) = self.withdraw_previous(checks, via, previous)? {
+            if withdrawal.rise.is_empty() {
+                return Ok(withdrawal.axial);
+            }
+            withdrawal.rise.extend(withdrawal.axial);
+            return Ok(withdrawal.rise);
         }
         if let Some(error) = checks.avoid_error(previous.pass) {
             return Err(error);
         }
-        let machine = checks.machine_refusal(|| {
-            Ok(self
-                .withdraw(checks, via, from, previous.cut_here)?
-                .is_some())
-        })?;
+        let machine = checks
+            .machine_refusal(|| Ok(self.withdraw_previous(checks, via, previous)?.is_some()))?;
         Err(machine.unwrap_or_else(|| {
             let mut error = checks.error(from.tip, PlanErrorKind::CollisionUnresolved,
                 "No admissible final retract clears this piece. Check the exit lead, tool reach and workholding.");

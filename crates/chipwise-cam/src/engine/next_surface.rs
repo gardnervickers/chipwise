@@ -51,6 +51,7 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
             | EntryStyle::RampAlongPass { ramp_angle }
             | EntryStyle::RampBeforePass { ramp_angle }
             | EntryStyle::RampZigzag { ramp_angle }
+            | EntryStyle::RampThroughSkin { ramp_angle }
             | EntryStyle::RampFollowingPass { ramp_angle } => *ramp_angle = angle,
             _ => {}
         }

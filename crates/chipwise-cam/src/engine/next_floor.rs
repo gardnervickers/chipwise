@@ -174,23 +174,20 @@ impl NextPlanner for Planner {
         }
         let skin = FLOOR_SKIN
             .decode(FLOOR_SKIN.get(calculated))
-            .unwrap_or(nominal_skin);
-        let mut links = pattern.link_options(max_depth, skin.min(max_depth));
-        links.runtime.timing_log = timing_log;
-        // The pattern comes in from an open side where a row starts at one.
-        // Elsewhere it drops straight down beside the wall's allowance and
-        // plunges through the floor skin. Asked to ramp, it ramps along the
-        // row through the skin instead (#177).
-        match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
-            None | Some(Some("auto")) => {}
-            // The straight drop would be taken before any entry in the list.
-            Some(Some("ramp")) => links.transfers.drop_beside_stock_rim = 0.0,
+            .unwrap_or(nominal_skin)
+            .min(max_depth);
+        let pattern = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value)))
+        {
+            None | Some(Some("auto")) => pattern,
+            Some(Some("ramp")) => pattern.with_ramp_entry(skin),
             Some(_) => {
                 return Err(error(
                     "Choose automatic or ramp for the floor entry.".into(),
                 ));
             }
-        }
+        };
+        let mut links = pattern.link_options(max_depth, skin);
+        links.runtime.timing_log = timing_log;
         // A floor pass has no lead unless one is set. A set lead comes
         // before the pass's own entry; where it does not fit, as at a row
         // that ends against a wall, the pass enters as it would without one
@@ -204,7 +201,7 @@ impl NextPlanner for Planner {
                 Some(lead.radius.max(lead.line_length).max(max_depth))
             })
         });
-        let one_way = links.transfers.full_retract_between_pieces;
+        let one_way = matches!(traversal, PlanarPattern::OneWay);
         let job = OpInput {
             op: OpId(op.id().to_owned()),
             tool: ToolId(tool_id.into()),
@@ -306,7 +303,7 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> N
             return error;
         };
         let advice = if one_way {
-            "One-way finishing needs a cleared entry opening or room to ramp in the cutting direction before the row."
+            "Clear an entry opening or leave room for the approach along the row or inside the selected floor."
         } else {
             "Rough an entry opening or select a cutter with room to ramp within the floor."
         };

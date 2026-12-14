@@ -1,7 +1,7 @@
 //! How a flat finish reaches the floor of a closed pocket is the user's to
 //! choose (#177).
 
-use chipwise_toolpath::{MoveKind, Span};
+use chipwise_toolpath::{Move, MoveKind, Span};
 
 use super::*;
 use crate::api::router_for;
@@ -9,13 +9,9 @@ use crate::api::router_for;
 const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const FLOOR: &str = "Finish floor Z-5";
 
-/// A move's kind, how far it travels across the floor and the height it
-/// ends at.
-type Reach = (MoveKind, f64, f64);
-
 /// The pocket coupon's floor finish after its roughing, with `params` set:
 /// its moves and the operation as the job shows it.
-async fn floor_with(params: Value) -> (Vec<Reach>, Value) {
+async fn floor_with(params: Value) -> (Vec<Move>, Value) {
     let recognized =
         router_for(App::open_with_registry(None, Some(NextRegistry::default())).unwrap());
     let (draft_job, _) = create_job(&recognized, "pocket.step", POCKET).await;
@@ -69,21 +65,22 @@ async fn floor_with(params: Value) -> (Vec<Reach>, Value) {
             _ => None,
         })
         .flatten()
-        .map(|motion| {
-            let (from, to) = (motion.curve.start(), motion.curve.end());
-            (motion.kind, (to - from).truncate().length(), to.z)
-        })
+        .cloned()
         .collect();
     (moves, edited["op"].clone())
 }
 
 /// The move that brings the cutter to the depth of its first cut.
-fn arrival(moves: &[Reach]) -> Reach {
+fn arrival(moves: &[Move]) -> (MoveKind, f64) {
     let first = moves
         .iter()
-        .position(|&(kind, ..)| kind == MoveKind::Cut)
+        .position(|motion| motion.kind == MoveKind::Cut)
         .expect("a cut");
-    moves[first - 1]
+    let motion = &moves[first - 1];
+    let travel = (motion.curve.end() - motion.curve.start())
+        .truncate()
+        .length();
+    (motion.kind, travel)
 }
 
 #[tokio::test]
@@ -91,15 +88,56 @@ async fn coupon_floor_finish_ramps_through_the_skin_when_asked_to() {
     // Left on automatic it drops beside the wall and plunges the last of
     // the way, straight down through the floor skin.
     let (moves, op) = floor_with(json!({"floorEntry":"auto"})).await;
-    let (kind, travel, _) = arrival(&moves);
+    let (kind, travel) = arrival(&moves);
     assert_eq!(kind, MoveKind::Plunge, "{moves:?}");
     assert!(travel < 1e-6, "{moves:?}");
     assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
 
     // Asked to ramp, it comes down along the row.
     let (moves, op) = floor_with(json!({"floorEntry":"ramp"})).await;
-    let (kind, travel, _) = arrival(&moves);
+    let (kind, travel) = arrival(&moves);
     assert_eq!(kind, MoveKind::Ramp, "{moves:?}");
     assert!(travel > 1.0, "the ramp travels {travel} mm: {moves:?}");
     assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
+}
+
+#[tokio::test]
+async fn ramp_keeps_every_directed_finish_stroke_of_an_enclosed_floor() {
+    for (angle, direction) in [(90_f64, "climb"), (35., "conventional")] {
+        let params = |entry: &str| {
+            json!({
+                "pattern":"parallel", "passAngle":angle, "cutDirection":direction,
+                "boundaryCleanup":false, "floorEntry":entry
+            })
+        };
+        let strokes = |moves: &[Move]| {
+            moves
+                .iter()
+                .filter(|m| m.kind == MoveKind::Cut)
+                .map(|m| (m.curve.start(), m.curve.end()))
+                .collect::<Vec<_>>()
+        };
+        let (automatic, _) = floor_with(params("auto")).await;
+        let expected = strokes(&automatic);
+        assert!(expected.len() >= 2);
+        let (sin, cos) = chipwise_trig::sin_cos(angle.to_radians());
+        for &(a, b) in &expected {
+            let delta = b - a;
+            assert!(delta.length() > 1.0);
+            assert!((delta.x * sin - delta.y * cos).abs() < 1e-7);
+            assert_eq!(delta.x * cos + delta.y * sin < 0., direction == "climb");
+        }
+        let (ramped, op) = floor_with(params("ramp")).await;
+        assert_eq!(strokes(&ramped), expected, "{angle}° {direction}");
+        assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
+        assert!(ramped.iter().any(|m| m.kind == MoveKind::Ramp));
+        for m in &ramped {
+            let from = m.curve.start();
+            let to = m.curve.end();
+            if to.z < from.z && (to.z - expected[0].0.z).abs() < 1e-7 {
+                assert_eq!(m.kind, MoveKind::Ramp, "{m:?}");
+                assert!((to - from).truncate().length() > 1e-6);
+            }
+        }
+    }
 }

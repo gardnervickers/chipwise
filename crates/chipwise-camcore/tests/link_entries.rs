@@ -30,6 +30,8 @@ const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
 const START: Point3 = Point3::ZERO;
 const END: Point3 = Point3::new(6.0, 0.0, 0.0);
 
+#[path = "link/ramps.rs"]
+mod ramps;
 #[path = "link/seams.rs"]
 mod seams;
 

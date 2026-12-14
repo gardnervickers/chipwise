@@ -10,11 +10,11 @@ use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
 use super::{
     EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
     check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
+    runway::{MAX_RAMP_MOVES, level_runway, ramp_on_runway, skin_ramps},
 };
 
 const LEAD_SCALES: [f64; 3] = [1.0, 0.5, 0.25];
 const MAX_ENTRY_TURNS: u32 = 256;
-const MAX_RAMP_MOVES: usize = 4096;
 /// Height above the skin over a start where a drop beside stock slows from
 /// its fast feed to a plunge, in mm.
 const AXIAL_SKIN_RESERVE_MM: f64 = 0.2;
@@ -1202,6 +1202,14 @@ pub(super) fn candidates(
                     checks.live_run(target, frame.tangent.get() * -length, cutter_radius)
                 };
                 for rise in ramp_rises(&run)? {
+                    // An adjacent wall can put the blank's support plane
+                    // far above the finishing layer. It cannot justify a
+                    // run-in hundreds of millimetres before the stroke.
+                    if checks.options.stock.finish.is_some_and(|limits| {
+                        rise > limits.max_depth_mm + checks.env.tolerance.total()
+                    }) {
+                        continue;
+                    }
                     let length = rise / slope(*ramp_angle);
                     if let Some(motion) = Motion::line(
                         raised(target, rise).tip - frame.tangent.get() * length,
@@ -1212,6 +1220,18 @@ pub(super) fn candidates(
                         add(vec![motion]);
                     }
                 }
+            }
+        }
+        EntryStyle::RampThroughSkin { ramp_angle } => {
+            if let Some(limits) = checks.options.stock.finish {
+                skin_ramps(
+                    pass,
+                    target,
+                    *ramp_angle,
+                    limits,
+                    checks.env.tolerance.total(),
+                    add,
+                );
             }
         }
         EntryStyle::RampFollowingPass { ramp_angle } => {
@@ -1500,28 +1520,8 @@ fn ramp_following_pass(
     ramp_angle: f64,
 ) -> Option<Vec<Motion>> {
     let axis = target.axis;
-    let direction = axis.get();
     let needed = rise / ramp_angle.tan();
-    let mut runway = Vec::new();
-    let mut length = 0.0;
-    for (index, pair) in pass.samples.windows(2).take(MAX_RAMP_MOVES).enumerate() {
-        let curve = resolved_curve(pass, index, pair);
-        if pair.iter().any(|point| {
-            point.axis.angle_to(&axis) > ANGULAR_EPS
-                || (point.tip - target.tip).dot(direction).abs() > CURVE_EPS
-        }) || match curve {
-            Curve3::Line { .. } => false,
-            Curve3::Arc { normal, .. } => normal.get().cross(direction).length() > ANGULAR_EPS,
-            Curve3::Helix { .. } => true,
-        } {
-            break;
-        }
-        length += curve.length();
-        runway.push(curve);
-        if length >= needed {
-            break;
-        }
-    }
+    let (runway, length) = level_runway(pass, target, needed);
     if length <= CURVE_EPS {
         return None;
     }
@@ -1532,56 +1532,7 @@ fn ramp_following_pass(
     ramp_on_runway(&runway, rise, traversals as usize, axis)
 }
 
-/// Descend along alternating traversals, finishing at the start of the runway.
-fn ramp_on_runway(
-    runway: &[Curve3],
-    rise: f64,
-    traversals: usize,
-    axis: Unit3,
-) -> Option<Vec<Motion>> {
-    let length: f64 = runway.iter().map(Curve3::length).sum();
-    if length <= CURVE_EPS {
-        return None;
-    }
-    let direction = axis.get();
-    let run = length * traversals as f64;
-    let mut travelled = 0.0;
-    let mut current_rise = rise;
-    let mut moves = Vec::with_capacity(runway.len() * traversals);
-    for traversal in (1..=traversals).rev() {
-        for index in 0..runway.len() {
-            let source = if traversal % 2 == 0 {
-                runway[index]
-            } else {
-                runway[runway.len() - 1 - index].reversed()
-            };
-            travelled += source.length();
-            let end_rise = if traversal == 1 && index == runway.len() - 1 {
-                0.0
-            } else {
-                rise * (1.0 - travelled / run).max(0.0)
-            };
-            let from = source.start() + direction * current_rise;
-            let to = source.end() + direction * end_rise;
-            let curve = match source {
-                Curve3::Line { .. } => Curve3::line(from, to).ok()?,
-                Curve3::Arc { center, normal, .. } => {
-                    exact_helix(from, to, center + direction * current_rise, normal, 1)?
-                }
-                Curve3::Helix { .. } => return None,
-            };
-            moves.push(Motion {
-                axis,
-                curve,
-                kind: MoveKind::Ramp,
-            });
-            current_rise = end_rise;
-        }
-    }
-    Some(moves)
-}
-
-fn exact_helix(
+pub(super) fn exact_helix(
     from: Point3,
     to: Point3,
     center: Point3,

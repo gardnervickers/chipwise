@@ -52,8 +52,7 @@ macro_rules! options {
     };
 }
 
-// How the cutter reaches a floor. Only automatic plans until the linker
-// offers the others (#177).
+// How the cutter reaches a floor through remaining stock.
 const FLOOR_ENTRIES: &[SettingChoice] = options!(
     "auto" => "Automatic", "ramp" => "Ramp",
 );

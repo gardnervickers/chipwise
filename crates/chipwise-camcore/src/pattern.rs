@@ -2,7 +2,7 @@
 
 use chipwise_cutter::Cutter;
 use chipwise_geom::{
-    Point2, Polyline2, Polyline3, Vec2,
+    Point2, Point3, Polyline2, Polyline3, Vec2,
     plane2d::{Containment, Contour2, Region2, Seg2},
     tolerance::ToleranceBudget,
 };
@@ -51,6 +51,17 @@ impl PassSection {
     }
 }
 
+/// Straight tool-centre segment inside the pattern's machining region, in
+/// part coordinates. A ramp may use any prefix from `join` towards `inside`.
+/// The linker still has to check the actual descent, tool and stock.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EntryRunway {
+    /// Original start. A clipped, moved or reversed start cannot inherit it.
+    pub join: Point3,
+    /// Limit of the allowed approach in the cut plane.
+    pub inside: Point3,
+}
+
 /// Metadata shared by all sources of pass geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PassInfo {
@@ -73,6 +84,9 @@ pub struct PassInfo {
     /// finishing region. The linker still checks the swept assembly and stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_link_from: Option<u32>,
+    /// An optional approach across the pattern's interior at this start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_runway: Option<EntryRunway>,
     /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationSide>,
@@ -92,6 +106,7 @@ impl PassInfo {
             prepared_entry: false,
             closed_cavity_depth_mm: None,
             finish_link_from: None,
+            entry_runway: None,
             wear: None,
             section: None,
         }

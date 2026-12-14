@@ -1069,6 +1069,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
             max_stay_down_distance: Some(3.),
             between: Between::StayLow,
             min_lift_height: 0.5,
+            lift_back_angle: Some(0.1),
             min_lift_stock_gap: 0.25,
             spline_stay_down: true,
             lift_profile: LiftProfile::Arc,

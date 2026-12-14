@@ -38,8 +38,7 @@ impl PassResolver<'_, '_, '_> {
 
     pub(super) fn selection_min_length(&self) -> f64 {
         if self.contact_selection() {
-            let share = self.context.env.tolerance.share(ToleranceStage::Contact);
-            (2.0 * share).max(0.001)
+            crate::select::minimum_contact_length(&self.context.env.tolerance)
         } else {
             0.0
         }

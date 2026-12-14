@@ -3,6 +3,7 @@
 use chipwise_geom::{
     FaceId, Point2, Polyline3, TriMesh,
     plane2d::{Contour2, Region2},
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,13 @@ mod region;
 
 pub(crate) use region::{SelectionRegion, derive_region};
 pub use region::{copy_to_bounds, intersect_chart_regions};
+
+/// Shortest continuous piece retained when selecting by face, height or
+/// slope. Patterns can use the same limit to avoid placing a whole pass
+/// inside the contact uncertainty at its two ends.
+pub fn minimum_contact_length(tolerance: &ToleranceBudget) -> f64 {
+    (2.0 * tolerance.share(ToleranceStage::Contact)).max(0.001)
+}
 
 /// Apply shared containment and avoid geometry to a pattern's tool-centre
 /// region at the given level. The pattern has already resolved target faces.
