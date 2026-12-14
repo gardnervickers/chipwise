@@ -87,7 +87,12 @@ fn apply_limit(plan: &mut Planned, op_index: usize, limit: f64) -> Result<Value,
             crate::verification::intersect_path(&mut bounds, &nc.by_source);
             for block in &mut bounds {
                 if let Some(emitted) = nc.by_source.get(&block.id) {
-                    block.floor = block.floor.max(emitted.floor);
+                    // The unchecked nominal NC can round its feed up by one
+                    // word. A pre-existing below-profile feed may be kept at
+                    // the highest word within its authored rate. Rounding
+                    // must not turn that allowance into a higher floor.
+                    let authored_word = grid.feed(grid.ceiling_ticks(original[&block.id])?);
+                    block.floor = block.floor.max(emitted.floor.min(authored_word));
                     // On the first pass the NC uses nominal feeds. On later
                     // passes a slower commanded rate is only a new ceiling if
                     // the independent force law actually needs it lowered.
