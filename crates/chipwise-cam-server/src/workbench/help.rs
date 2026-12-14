@@ -1,0 +1,912 @@
+//! Illustrated workbench explanations. Keys belong to the operation spec.
+//! Figures name reusable sketches of motion or geometry, never a strategy.
+//! Changing an explanation cannot change a job, default or planning policy.
+
+use chipwise_cam::spec::{Setting, heights::Slot, settings::*};
+use serde_json::{Value, json};
+
+struct Card(&'static str, &'static str, &'static str);
+
+impl Card {
+    fn value(&self) -> Value {
+        let Self(title, figure, text) = self;
+        let mut value = json!({"title": title, "text": text});
+        if !figure.is_empty() {
+            value["figure"] = json!(figure);
+        }
+        value
+    }
+}
+
+const SLOPES: Card = Card(
+    "Surface slope",
+    "slopeRange",
+    "A floor is 0° and a vertical wall is 90° in the cutting frame. Raise the minimum to skip flatter areas. Lower the maximum to skip steeper areas.",
+);
+const ROWS: Card = Card(
+    "Row direction",
+    "rowPaths",
+    "One-way cuts each row in the same direction and returns for the next. Alternating rows reverse the cutting stroke to shorten the return.",
+);
+const THREAD: Card = Card(
+    "Thread dimensions",
+    "threadSection",
+    "Major diameter spans the roots of an internal thread. Pitch is the axial distance between successive crests. Both describe the finished thread.",
+);
+const SLOT_END: Card = Card(
+    "Where the guide ends",
+    "slotEnds",
+    "The dot marks the guide endpoint. Round centres the end cap there. Square stops at a wall there and leaves tool-radius corners. Open continues out to the stock edge.",
+);
+const TIP: Card = Card(
+    "Drill point and full diameter",
+    "drillPoint",
+    "The tip goes deeper than the cylindrical part of the hole. The difference depends on the drill diameter and point angle.",
+);
+const BORE: Card = Card(
+    "Modelled bore",
+    "drillPoint",
+    "The bore depth runs from the entry to the modelled end. Check the drill tip separately when the point extends below the full diameter.",
+);
+const REST_TOOL: Card = Card(
+    "Reference tool",
+    "cornerRest",
+    "Diameter determines which inside corners a previous tool can reach from above. Corner radius describes the round on its cutting edge, seen from the side.",
+);
+const SPRING: Card = Card(
+    "Spring passes",
+    "repeatCut",
+    "Repeat the final cut at the same size to take off material left by tool deflection. Each repeat adds cutting time.",
+);
+const TABS_PLAN: Card = Card(
+    "Tab placement",
+    "bridgePlan",
+    "Space the bridges by count or distance along the outline. To keep a bridge away from a particular feature, pick locations in the view or enter them in the positions table.",
+);
+const TAB_HEIGHT_CARD: Card = Card(
+    "Tab height",
+    "bridgeHeight",
+    "Height runs from the bottom of the stock to the top of each bridge, even when the cut goes below the stock.",
+);
+const TANGENT: Card = Card(
+    "Open ends",
+    "openEnds",
+    "Continue straight along the tangent at each end of an open guide. This carries the cut past the ends without changing the guide itself.",
+);
+const LEAD_RADIUS: Card = Card(
+    "Horizontal lead radius",
+    "leadRadius",
+    "A larger radius gives a gentler turn into or out of the cut and needs more room beside it. Zero removes the horizontal arc.",
+);
+const LEAD_SWEEP: Card = Card(
+    "Arc sweep",
+    "leadSweep",
+    "The sweep sets how far the lead turns around its centre. A quarter turn is 90°. Increasing it wraps the arc farther around the same radius.",
+);
+const LEAD_LINE: Card = Card(
+    "Straight lead length",
+    "leadLine",
+    "Add a straight segment before the entry arc or after the exit arc. Zero removes the straight segment.",
+);
+const LEAD_NORMAL: Card = Card(
+    "Straight lead direction",
+    "leadNormal",
+    "The straight segment normally follows the tangent. Perpendicular turns it 90° at the join with the arc, or at the cut if there is no arc.",
+);
+const LEAD_Z: Card = Card(
+    "Vertical lead radius",
+    "leadRise",
+    "Round the approach down to cutting depth or the lift out of the cut. This arc lies in a vertical plane, independent of the turn seen from above.",
+);
+const BAND_START_CARD: Card = Card(
+    "Start of the band",
+    "axisBand",
+    "Choose the reference at the low end of the rotary axis. A positive start offset moves toward the other end and narrows the band.",
+);
+const BAND_END_CARD: Card = Card(
+    "End of the band",
+    "axisBand",
+    "Choose the reference at the high end of the rotary axis. A positive end offset continues along the axis and widens the band.",
+);
+
+const COMMON: &[(&Setting, Card)] = &[
+    (
+        &SPINDLE_RPM,
+        Card(
+            "Spindle speed",
+            "",
+            "Revolutions per minute. At a fixed cutting feed, increasing spindle speed reduces the feed per tooth. A percentage here scales the automatic speed.",
+        ),
+    ),
+    (
+        &FEED,
+        Card(
+            "Programmed feed",
+            "",
+            "Distance the tool advances per minute. Enter a percentage such as 80% to scale the automatic feed. The result is saved as a speed.",
+        ),
+    ),
+    (
+        &STICKOUT,
+        Card(
+            "Tool stickout",
+            "toolReach",
+            "Measure from the holder nose to the tool tip. More stickout moves the holder away from the work but increases tool deflection. Flute length stays the same.",
+        ),
+    ),
+    (
+        &STEPDOWN,
+        Card(
+            "Stepdown",
+            "levelDrop",
+            "Limit how far the tool steps down between cutting levels. The planner can use smaller drops to meet a floor or the final depth.",
+        ),
+    ),
+    (
+        &STEPOVER,
+        Card(
+            "Stepover",
+            "rowSpacing",
+            "Spacing between neighbouring tool centre paths. A smaller step gives more overlap and usually takes more passes.",
+        ),
+    ),
+    (
+        &STEPOVER_PCT,
+        Card(
+            "Stepover as a percentage",
+            "rowSpacing",
+            "Centre spacing divided by cutter diameter. A 3 mm step with a 6 mm cutter is 50%.",
+        ),
+    ),
+    (
+        &ENGAGEMENT,
+        Card(
+            "Radial engagement",
+            "radialBite",
+            "Limit the bite into fresh stock as a percentage of cutter diameter. On a straight wall, 20% of a 6 mm tool is 1.2 mm. In a corner the same spacing can engage more of the cutter.",
+        ),
+    ),
+    (
+        &ADAPTIVE_TRAVERSAL,
+        Card(
+            "Pocket traversal",
+            "levelOrder",
+            "Level first clears from the top down. Depth first tries a deep bulk cut, then works back up a sloping wall where possible. Compare spends more planning time to check both orders for speed and coverage.",
+        ),
+    ),
+    (
+        &LEAVE_WALLS,
+        Card(
+            "Wall allowance",
+            "wallSkin",
+            "Leave material on the side of the part for a later cut. The value is per wall. A pocket with 0.2 mm on each side is 0.4 mm narrower.",
+        ),
+    ),
+    (
+        &LEAVE_FLOORS,
+        Card(
+            "Floor allowance",
+            "floorSkin",
+            "Stop above the target floor by this amount to leave material for another cut. Wall allowance is separate.",
+        ),
+    ),
+    (
+        &RA,
+        Card(
+            "Surface finish Ra",
+            "feedMarks",
+            "Target average roughness in micrometres. The calculator limits feed per tooth for the tool and surface. Actual finish also depends on runout, rigidity and tool condition.",
+        ),
+    ),
+    (
+        &TOTAL_DEPTH,
+        Card(
+            "Facing depth",
+            "faceDepth",
+            "Limit the total removed from the stock top across all passes. The target face and its allowance can stop the cut sooner.",
+        ),
+    ),
+    (
+        &FACE_SKIM,
+        Card(
+            "Final skim",
+            "finalLayer",
+            "Reserve a thin last cut within the total facing depth. Its thickness cannot exceed the stepdown. Zero removes the separate skim.",
+        ),
+    ),
+    (
+        &FACE_SKIM_FEED,
+        Card(
+            "Final skim feed",
+            "finalLayer",
+            "Use this feed for the reserved last layer. The earlier layers keep their cutting feed.",
+        ),
+    ),
+    (
+        &ROUGHING_STEPDOWN,
+        Card(
+            "Roughing stepdown",
+            "levelDrop",
+            "Limit the drop between levels while clearing the profile. The finishing stroke has its own stepdown limit.",
+        ),
+    ),
+    (
+        &ROUGHING_STEPOVER,
+        Card(
+            "Roughing stepover",
+            "rowSpacing",
+            "Limit the distance between neighbouring roughing passes across the material beside the profile.",
+        ),
+    ),
+    (
+        &ROUGHING_FEED,
+        Card(
+            "Roughing feed",
+            "",
+            "Use this feed on the roughing cuts. The final contour uses the finish feed.",
+        ),
+    ),
+    (
+        &PLUNGE,
+        Card(
+            "Entry feed",
+            "entrySpeed",
+            "Travel speed on the descent. Where a separate ramp feed is shown, it controls sloping entries. A percentage here is a share of the cutting feed.",
+        ),
+    ),
+    (
+        &RAMP,
+        Card(
+            "Ramp feed",
+            "rampGrade",
+            "Travel speed along a sloping entry, independent of its angle. A percentage such as 50% sets it to that share of the cutting feed.",
+        ),
+    ),
+    (
+        &RAMP_ANGLE,
+        Card(
+            "Ramp angle",
+            "rampGrade",
+            "Measure the descent from a level pass. A shallower angle takes more horizontal travel to reach the same depth.",
+        ),
+    ),
+    (
+        &FLOOR_ENTRY,
+        Card(
+            "Floor entry",
+            "rampDirection",
+            "Both settings can enter from an open edge. Automatic can plunge into stock. Ramp needs room to descend on a slope, which can run back along a one-way row before the forward finishing stroke.",
+        ),
+    ),
+    (&PATTERN, ROWS),
+    (&LINKING, ROWS),
+    (
+        &PASS_ANGLE,
+        Card(
+            "Pass angle",
+            "rowAngle",
+            "Rotate the rows in the cutting plane. At 0° they run along local X. At 90° they run along local Y. The row angle and cutting direction are separate choices.",
+        ),
+    ),
+    (
+        &CUT_DIRECTION,
+        Card(
+            "Cut direction",
+            "cutSense",
+            "Viewed from the spindle with clockwise rotation. In climb cutting the tooth enters the material at the thick end of the chip. Conventional starts thin. The straight arrows show tool travel.",
+        ),
+    ),
+    (
+        &STAY_DOWN,
+        Card(
+            "Stay down within",
+            "lowTransfer",
+            "Set the longest transfer that may stay low between cuts. A short gap can still require a lift if material or a fixture blocks the link.",
+        ),
+    ),
+    (
+        &LINK_ORDER,
+        Card(
+            "Pass order",
+            "islandOrder",
+            "Nearest first favours a nearby next cut to reduce travel. Pattern order keeps the order generated by the pattern, even across gaps.",
+        ),
+    ),
+    (
+        &CONTAINMENT,
+        Card(
+            "Setup XY limits",
+            "windowLimit",
+            "Clip the working region to a rectangle in setup coordinates. The selected geometry still determines what to cut.",
+        ),
+    ),
+    (
+        &AVOID,
+        Card(
+            "Avoid zones",
+            "avoidIsland",
+            "Keep the tool away from the marked region. Extra clearance widens the protected area around it.",
+        ),
+    ),
+    (
+        &OUTSIDE_ONLY,
+        Card(
+            "Outside entry only",
+            "openEntry",
+            "Require an approach from outside the stock. A hole inside the stock outline does not count as outside. Enclosed regions can be left uncut.",
+        ),
+    ),
+    (
+        &RESERVE_HOLES,
+        Card(
+            "Reserve holes",
+            "boreReserve",
+            "Leave recognised holes along the tool axis for a later hole operation. Stock above the hole mouth can still be cleared.",
+        ),
+    ),
+    (
+        &BOUNDARY_CLEANUP,
+        Card(
+            "Boundary cleanup",
+            "edgeLap",
+            "Add a pass that follows the floor boundary to clean up the small cusps that rows can leave around the edge.",
+        ),
+    ),
+    (
+        &SIDE,
+        Card(
+            "Cutter side",
+            "guideSide",
+            "For an open guide, look along its arrow to find left and right. Reversing the guide swaps sides. A closed outline uses inside and outside. On the guide centres the tool on the line.",
+        ),
+    ),
+    (&TANGENT_EXTENSION, TANGENT),
+    (
+        &TANGENT_END_DIFFERENT,
+        Card(
+            "Separate end extension",
+            "openEnds",
+            "Use a different length at the end of the guide. The first extension then controls the start only.",
+        ),
+    ),
+    (
+        &TANGENT_END_EXTENSION,
+        Card(
+            "End extension",
+            "openEnds",
+            "Continue tangentially past the end of the open guide, leaving its start extension unchanged.",
+        ),
+    ),
+    (
+        &SLOT_WIDTH,
+        Card(
+            "Slot width",
+            "slotSpan",
+            "Full width across a slot drawn by its centreline. The guide splits the width equally between both sides.",
+        ),
+    ),
+    (&SLOT_START_END, SLOT_END),
+    (&SLOT_FINISH_END, SLOT_END),
+    (&SLOPE_MIN, SLOPES),
+    (&SLOPE_MAX, SLOPES),
+    (
+        &REST_SLOPE,
+        Card(
+            "Steep slope threshold",
+            "slopeRange",
+            "Divide the remaining work by surface slope. Steep regions take level cuts and shallow regions take rows.",
+        ),
+    ),
+    (
+        &CROSSOVER_SLOPE,
+        Card(
+            "Crossover slope",
+            "slopeRange",
+            "Set the slope where the shallow and steep patterns meet. Slope increases from 0° on a floor to 90° on a wall.",
+        ),
+    ),
+    (
+        &SLOPE_OVERLAP,
+        Card(
+            "Slope overlap",
+            "slopeRange",
+            "Extend the two patterns across their crossover slope to blend the transition. This overlap is an angle.",
+        ),
+    ),
+    (
+        &OFFSET_PASSES,
+        Card(
+            "Offsets per side",
+            "pencilLines",
+            "Add neighbouring cuts on each side of the pencil line. Stepover sets their spacing.",
+        ),
+    ),
+    (
+        &REST_SOURCE,
+        Card(
+            "Rest machining",
+            "cornerRest",
+            "In-process stock uses material left by preceding cuts. A reference tool estimates where a previous cutter could not reach, such as the inside corner shown.",
+        ),
+    ),
+    (&REFERENCE_DIAMETER, REST_TOOL),
+    (&REFERENCE_CORNER_RADIUS, REST_TOOL),
+    (
+        &REFERENCE_ALLOWANCE,
+        Card(
+            "Reference allowance",
+            "wallSkin",
+            "Material the reference tool was meant to leave. This describes the previous cut. Stock to leave controls the new cut.",
+        ),
+    ),
+    (
+        &REST_OVERLAP,
+        Card(
+            "Rest overlap",
+            "blendSpan",
+            "Extend the cut past the edge of the remaining material to blend it into the previously cut area.",
+        ),
+    ),
+    (
+        &STOCK_TO_LEAVE,
+        Card(
+            "Stock to leave",
+            "wallSkin",
+            "Keep this allowance on the target surface after the rest cut. Reduce it to remove more of the remaining material.",
+        ),
+    ),
+    (&SPRING_PASSES, SPRING),
+    (&LEAD_IN_RADIUS, LEAD_RADIUS),
+    (&LEAD_OUT_RADIUS, LEAD_RADIUS),
+    (&LEAD_IN_SWEEP, LEAD_SWEEP),
+    (&LEAD_OUT_SWEEP, LEAD_SWEEP),
+    (&LEAD_IN_LINE, LEAD_LINE),
+    (&LEAD_OUT_LINE, LEAD_LINE),
+    (&LEAD_IN_PERPENDICULAR, LEAD_NORMAL),
+    (&LEAD_OUT_PERPENDICULAR, LEAD_NORMAL),
+    (&LEAD_IN_VERTICAL, LEAD_Z),
+    (&LEAD_OUT_VERTICAL, LEAD_Z),
+    (
+        &LEAD_OUT_DIFFERENT,
+        Card(
+            "Separate lead out",
+            "leadPair",
+            "The exit normally mirrors the entry settings. Choose a separate exit to give it its own arc, straight segment and vertical radius.",
+        ),
+    ),
+    (
+        &LEAD_OVERLAP,
+        Card(
+            "Finishing overlap",
+            "seamLap",
+            "On a closed path, continue along the contour past the start before leaving. The overlap cuts a short section twice at the join.",
+        ),
+    ),
+    (
+        &START_POINT,
+        Card(
+            "Start point",
+            "seamLap",
+            "Locate the join on a closed contour. A straight section away from corners gives the lead more room.",
+        ),
+    ),
+    (
+        &COMPENSATION,
+        Card(
+            "Cutter compensation",
+            "wearOffset",
+            "Computer places the tool centre using the programmed diameter. Wear adds a controller correction to the calculated path. The correction represents a small difference in size.",
+        ),
+    ),
+    (
+        &BREAKTHROUGH,
+        Card(
+            "Breakthrough",
+            "throughDepth",
+            "Extend the cut below the bottom of the stock to separate the profile. Check the space below the part for the fixture or backing.",
+        ),
+    ),
+    (
+        &TABS,
+        Card(
+            "Holding tabs",
+            "bridgePlan",
+            "Leave small bridges between the part and the surrounding sheet. The cut follows the outline and keeps the outer frame in place.",
+        ),
+    ),
+    (&TAB_HEIGHT, TAB_HEIGHT_CARD),
+    (&TAB_PLACEMENT, TABS_PLAN),
+    (&TAB_COUNT, TABS_PLAN),
+    (&TAB_SPACING, TABS_PLAN),
+    (&TAB_POSITIONS, TABS_PLAN),
+    (
+        &PECK,
+        Card(
+            "Peck depth",
+            "peckMoves",
+            "Distance advanced into fresh material in each drilling step. G83 returns to the retract plane between pecks. G73 makes a short lift to break the chip.",
+        ),
+    ),
+    (
+        &DWELL,
+        Card(
+            "Bottom dwell",
+            "",
+            "Pause at the bottom before withdrawing. The value is in seconds and applies to a cycle with a dwell.",
+        ),
+    ),
+    (
+        &BORE_FINISH_ALLOWANCE,
+        Card(
+            "Radial finish allowance",
+            "finishRing",
+            "Reserve this much per side for the final bore pass. Leave on walls controls how much remains after finishing.",
+        ),
+    ),
+    (&THREAD_MAJOR, THREAD),
+    (&PITCH, THREAD),
+    (
+        &THREAD_DIRECTION,
+        Card(
+            "Thread direction",
+            "threadTravel",
+            "Bottom-up starts at the deep end and rises. Top-down starts at the mouth and descends. This sets the direction of axial travel along the thread.",
+        ),
+    ),
+    (
+        &RADIAL_PASSES,
+        Card(
+            "Radial passes",
+            "finishRing",
+            "Cut the thread in successive passes at increasing radii. A spring pass repeats the last size without adding radial depth.",
+        ),
+    ),
+    (
+        &CHAMFER_WIDTH,
+        Card(
+            "Chamfer width",
+            "bevelWidth",
+            "Measure across the flat face from the original edge to the start of the bevel. The distance along the sloping face is longer.",
+        ),
+    ),
+    (
+        &TRACE_DEPTH_FROM,
+        Card(
+            "Trace depth reference",
+            "traceDatum",
+            "Picked edge follows the height of the guide. Stock top uses a common level. Depth is measured down from the chosen reference.",
+        ),
+    ),
+    (
+        &TRACE_DEPTH,
+        Card(
+            "Trace depth",
+            "traceDatum",
+            "Set how far the tool tip follows below the chosen reference. Stepdown limits the descent per pass.",
+        ),
+    ),
+    (
+        &ROTARY_LAYOUT,
+        Card(
+            "Rotary passes",
+            "cylinderPaths",
+            "Around follows the circumference at successive axial positions. Along runs parallel to the axis and indexes around the part between passes.",
+        ),
+    ),
+    (&BAND_START_FROM, BAND_START_CARD),
+    (&BAND_START, BAND_START_CARD),
+    (&BAND_END_FROM, BAND_END_CARD),
+    (&BAND_END, BAND_END_CARD),
+    (
+        &CONTACT_OFFSET,
+        Card(
+            "Contact offset",
+            "ballShift",
+            "Move the tool axis sideways to cut away from the centre of the ball. The offset must stay within the cutter radius.",
+        ),
+    ),
+    (&DRILL_TIP_Z, TIP),
+    (&FULL_DIAMETER_DEPTH, TIP),
+    (&DRILL_DEPTH, TIP),
+    (&MODEL_BORE_DEPTH, BORE),
+    (&MODEL_BORE_END_Z, BORE),
+];
+
+// The same setting can name different physical quantities. Bind these
+// explanations here, where the workbench aliases and variants are known.
+const PER_KIND: &[(&[&str], &Setting, Card)] = &[
+    (
+        &["adaptive"],
+        &STEPOVER,
+        Card(
+            "Roughing stepover",
+            "rowSpacing",
+            "Target spacing between neighbouring paths. The radial engagement limit can pull them closer together, especially near corners.",
+        ),
+    ),
+    (
+        &["waterline"],
+        &STEPOVER,
+        Card(
+            "Flat-area stepover",
+            "rowSpacing",
+            "Spacing across flat areas. Stepdown sets the vertical separation of the waterline cuts on steeper walls.",
+        ),
+    ),
+    (
+        &["bore", "counterbore"],
+        &STEPDOWN,
+        Card(
+            "Helix pitch",
+            "turnDrop",
+            "Distance down the bore in one complete turn of the helical cut. A smaller step needs more revolutions to reach the same depth.",
+        ),
+    ),
+    (
+        &["wrapped_trace", "wrapped_pocket", "rotary_rough"],
+        &STEPDOWN,
+        Card(
+            "Radial stepdown",
+            "radialDrop",
+            "Limit the change in radius between successive depths as the cutter works towards the rotary axis.",
+        ),
+    ),
+    (
+        &["wrapped_trace"],
+        &TRACE_DEPTH,
+        Card(
+            "Wrapped trace depth",
+            "radialDrop",
+            "Depth of the trace into the cylindrical surface, measured radially towards the axis.",
+        ),
+    ),
+    (
+        &["swarf"],
+        &STEPDOWN,
+        Card(
+            "Axial step",
+            "sidePass",
+            "Limit the step between passes along the tool axis. The side of the cutter follows the wall.",
+        ),
+    ),
+    (
+        &["rotary_finish", "rotary_rough", "wrapped_pocket"],
+        &STEPOVER,
+        Card(
+            "Rotary stepover",
+            "cylinderPaths",
+            "Set the spacing between neighbouring passes on the rotary surface. Across the circumference this is a distance along the arc.",
+        ),
+    ),
+    (
+        &["rotary_finish"],
+        &LINKING,
+        Card(
+            "Rotary travel",
+            "rowPaths",
+            "One-way keeps the travel direction from pass to pass. Zig-zag reverses it on successive passes.",
+        ),
+    ),
+    (
+        &["flatFinish"],
+        &PATTERN,
+        Card(
+            "Floor pattern",
+            "floorPaths",
+            "Rows cross the floor at a fixed angle. One-way keeps the stroke direction. Alternating rows reverse it. Offsets follow the outline, working out from the middle or in from the edge.",
+        ),
+    ),
+    (
+        &["facing"],
+        &CUT_DIRECTION,
+        Card(
+            "Facing direction",
+            "cutSense",
+            "Choose the direction of one-way cuts or the guard boundary. Alternating rows reverse direction. Straight arrows show tool travel with a clockwise spindle.",
+        ),
+    ),
+    (
+        &["flatFinish"],
+        &CUT_DIRECTION,
+        Card(
+            "Finishing direction",
+            "cutSense",
+            "Sets the first cut and the boundary cleanup direction. Alternating rows still reverse. Straight arrows show tool travel with a clockwise spindle.",
+        ),
+    ),
+    (
+        &["wallFinish"],
+        &LEAVE_WALLS,
+        Card(
+            "Starting radial allowance",
+            "wallSkin",
+            "Stock to remove from each wall at the start of finishing. The last cut aims at the model wall. A larger allowance can require several passes.",
+        ),
+    ),
+    (
+        &["wallFinish"],
+        &LEAVE_FLOORS,
+        Card(
+            "Floor clearance",
+            "floorSkin",
+            "Keep the tool tip this far above the floor while finishing the wall. A separate floor cut can reach the bottom.",
+        ),
+    ),
+    (
+        &["facing"],
+        &LEAVE_FLOORS,
+        Card(
+            "Top allowance",
+            "floorSkin",
+            "Keep a layer above the model face for a later operation. The final skim stops at the top of this layer.",
+        ),
+    ),
+    (
+        &["parallel", "steepShallow", "scallop"],
+        &RA,
+        Card(
+            "Surface finish Ra",
+            "cuspMarks",
+            "Target average roughness in micrometres. The tool profile and target limit the spacing between passes. The ridges in this section are exaggerated.",
+        ),
+    ),
+    (
+        &["waterline"],
+        &RA,
+        Card(
+            "Waterline finish Ra",
+            "cuspMarks",
+            "Target average roughness in micrometres. The tool profile and target limit the stepdown on the wall. The ridges between cuts are exaggerated.",
+        ),
+    ),
+    (
+        &["spot"],
+        &CYCLE,
+        Card(
+            "Spotting cycle",
+            "bottomPause",
+            "G81 feeds down and retracts. G82 pauses at depth before retracting.",
+        ),
+    ),
+    (
+        &["reaming"],
+        &CYCLE,
+        Card(
+            "Reaming cycle",
+            "bottomPause",
+            "G85 feeds in and out. G89 adds a pause at depth before feeding out.",
+        ),
+    ),
+    (
+        &["drill", "drilling", "peck"],
+        &CYCLE,
+        Card(
+            "Drilling cycle",
+            "peckMoves",
+            "G81 drills in one stroke. G82 adds a dwell at depth. G83 lifts to the retract plane between pecks. G73 uses a shorter chip-breaking lift.",
+        ),
+    ),
+];
+
+const HEIGHT_HELP: &[(&str, Card)] = &[
+    (
+        "offset",
+        Card(
+            "Height offset",
+            "heightDatum",
+            "A positive offset lifts the level away from the work. A negative offset moves it into the work. On a cylinder, positive increases the radius.",
+        ),
+    ),
+    (
+        "tip",
+        Card(
+            "Drill tip through bottom",
+            "drillPoint",
+            "Off stops the tip at the bottom. On adds the point length so the full diameter reaches the bottom, plus any extra break-through depth.",
+        ),
+    ),
+    (
+        "breakThrough",
+        Card(
+            "Break-through depth",
+            "drillPoint",
+            "Extra travel beyond full diameter at the bottom. The drill point projects farther by its own length.",
+        ),
+    ),
+    (
+        "retraction",
+        Card(
+            "Between passes",
+            "lowTransfer",
+            "Stay low seeks a short clear route between cuts. Up to retract lifts to the retract level between passes. Automatic uses the operation’s normal linking policy.",
+        ),
+    ),
+];
+const BOUNDARY_HELP: &[(&str, Card)] = &[
+    (
+        "mode",
+        Card(
+            "Machining boundary",
+            "windowLimit",
+            "Limit machining to an outline or rectangle within the selected work. Removing the limit keeps the operation’s geometry selection.",
+        ),
+    ),
+    (
+        "cutter",
+        Card(
+            "At the boundary",
+            "cutterLimit",
+            "A centre limit lets the cutting edge cross the line. Keeping the whole cutter inside holds its centre back by a radius. The other side of the line is outside.",
+        ),
+    ),
+    (
+        "offset",
+        Card(
+            "Boundary offset",
+            "limitOffset",
+            "Move the boundary before applying the cutter rule. A positive value grows the region. A negative value shrinks it.",
+        ),
+    ),
+];
+
+pub(super) fn annotate(kind: &str, key: &str, field: &mut Value) {
+    if field["tier"] == "hidden" {
+        return;
+    }
+    if key == HEIGHTS.client {
+        for slot in Slot::ALL {
+            let description = match slot {
+                Slot::Clearance => {
+                    "Outer travel level for approaching and leaving the work. Measure from a reference or let the planner choose."
+                }
+                Slot::Retract => {
+                    "Level to lift to between cuts when a retract is needed. A clear short link may stay lower."
+                }
+                Slot::Feed => {
+                    "Level where the approach changes to feed motion before reaching the work. Choose a reference and allow room for the approach."
+                }
+                Slot::Top => {
+                    "Upper limit of the cutting region. The cutter can approach from higher up."
+                }
+                Slot::Bottom => {
+                    "Lower limit of the cut. Allowance and drill point settings can change where the tool tip stops."
+                }
+            };
+            let part = format!("{}.from", slot.as_str());
+            field["partHelp"][part] = Card(slot.label(), "heightLevels", description).value();
+        }
+    }
+    if key == HEIGHTS.client || key == BOUNDARY.client {
+        let parts = if key == HEIGHTS.client {
+            HEIGHT_HELP
+        } else {
+            BOUNDARY_HELP
+        };
+        for (part, card) in parts {
+            field["partHelp"][*part] = card.value();
+        }
+        return;
+    }
+    if key == TAB_SHAPE.client || key == TAB_WIDTH.client {
+        let mut help = Card("Holding tab profiles", "tabSections",
+            "Measure width at the base of a triangular tab and across the top of the others. A flat cutter travels level for one tool diameter over a single peak.").value();
+        for choice in TAB_SHAPE.choices {
+            help["labels"][choice.value] = json!(choice.label);
+        }
+        field["help"] = help;
+        return;
+    }
+    let card = PER_KIND
+        .iter()
+        .find(|(kinds, setting, _)| setting.client == key && kinds.contains(&kind))
+        .map(|(_, _, card)| card)
+        .or_else(|| {
+            COMMON
+                .iter()
+                .find(|(setting, _)| setting.client == key)
+                .map(|(_, card)| card)
+        });
+    if let Some(card) = card {
+        field["help"] = card.value();
+    }
+}

@@ -12,6 +12,7 @@ import { opAction } from '../../app/edits.ts';
 import { num } from '../../lib/format.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 import { Crosshair } from './Fields.tsx';
+import { FieldHelp } from './FieldHelp.tsx';
 
 export interface CompoundCtx {
   op: any;
@@ -58,18 +59,28 @@ function change(c: CompoundCtx, control: any, patch: Record<string, any>) {
   else redraw();
 }
 
+function partHelp(c: CompoundCtx, part: string) {
+  const parts = c.field.partHelp;
+  const help = parts?.[part] ?? parts?.[part.slice(part.lastIndexOf('.') + 1)];
+  const id = `f-${c.op.id}-${c.field.key}-${part}`;
+  const description = help ? id + '-help' : undefined;
+  return {id, description, card: description && <FieldHelp id={description} help={help} />};
+}
+
 function Part({c, control, part, label, unit = 'mm', placeholder}: {c: CompoundCtx, control: any, part: string, label: string, unit?: string, placeholder?: any}) {
   const p = partsOf(c, control);
-  return <div class="fld"><label>{label}</label>
-    <NumberBox value={shown(p[part])} unit={unit} placeholder={placeholder == null || placeholder === '' ? '' : shown(placeholder)} disabled={!c.editable}
+  const {id, description, card} = partHelp(c, part);
+  return <div class="fld"><label for={id}>{label}</label>{card}
+    <NumberBox id={id} describedBy={description} value={shown(p[part])} unit={unit} placeholder={placeholder == null || placeholder === '' ? '' : shown(placeholder)} disabled={!c.editable}
       onCommit={(text) => { if (text !== shown(p[part])) change(c, control, {[part]:text}); }} />
   </div>;
 }
 
 function PartSelect({c, control, part, label, list}: {c: CompoundCtx, control: any, part: string, label: string, list: [string, string][]}) {
   const p = partsOf(c, control);
-  return <div class="fld"><label>{label}</label>
-    <select class="input" disabled={!c.editable} value={p[part] ?? ''} onChange={(e) => change(c, control, {[part]:(e.currentTarget as HTMLSelectElement).value})}>
+  const {id, description, card} = partHelp(c, part);
+  return <div class="fld"><label for={id}>{label}</label>{card}
+    <select id={id} aria-describedby={description} class="input" disabled={!c.editable} value={p[part] ?? ''} onChange={(e) => change(c, control, {[part]:(e.currentTarget as HTMLSelectElement).value})}>
       {list.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
     </select>
   </div>;
@@ -168,6 +179,7 @@ function Heights({c}: {c: CompoundCtx}) {
   const now = c.op.readouts?.heights ?? {};
   const live = S.live?.op === c.op.id && S.live.key === c.field.key;
   const hover = (key: string) => opAction(c.op, 'height-hover', {key});
+  const tip = partHelp(c, 'tip');
   return <div class="hrows" onPointerLeave={() => hover('')}>
     {heightLevels(block, c.state.value, now).map((row: any) => {
       const slot = slots.find((s: any) => s.key === row.key);
@@ -201,7 +213,7 @@ function Heights({c}: {c: CompoundCtx}) {
     })}
     {block.retraction && <div class="fields" style={{marginTop:'8px'}}><PartSelect c={c} control={control} part="retraction" label="Between passes" list={RETRACTION} /></div>}
     {block.drillTipThroughBottom && <div class="fields" style={{marginTop:'8px'}}>
-      <label class="check"><input type="checkbox" checked={Boolean(p.tip)} disabled={!c.editable} onChange={(e) => change(c, control, {tip:(e.currentTarget as HTMLInputElement).checked})} />Drill tip through bottom</label>
+      <div class="fld wide">{tip.card}<label class="check"><input type="checkbox" aria-describedby={tip.description} checked={Boolean(p.tip)} disabled={!c.editable} onChange={(e) => change(c, control, {tip:(e.currentTarget as HTMLInputElement).checked})} />Drill tip through bottom</label></div>
       {p.tip && <Part c={c} control={control} part="breakThrough" label="Break-through depth" placeholder={0} />}
     </div>}
     {radial(now.chart) && <p class="note">Levels are radii from the rotary axis.</p>}

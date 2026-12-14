@@ -20,6 +20,7 @@ import { activeChain } from '../app/chains.ts';
 import { chooseScope, choosePicking, closingRoute, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
   geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, setGeometryEditor } from '../app/geometry.ts';
 import { AddGeometry, GeometryEditor, addOptions } from './GeometryEditor.tsx';
+import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
 
@@ -137,7 +138,9 @@ function PickList({op, field}: {op: any, field: any}) {
   const chips = compoundChips(c, widget, geo);
   const live = S.live?.op === op.id && S.live.key === field.key && !S.live.slot;
   return <div class={cx('pick', live && 'live')} onClick={boxClick(op, field.key)}>
-    <div class="phd"><span class="label">{control.title}</span>{live && <span class="live-hint">Picking</span>}</div>
+    <div class="phd"><span class="label">{control.title}</span>{live && <span class="live-hint">Picking</span>}
+      {!live && field.help && <FieldHelp id={`pick-${op.id}-${field.key}-help`} help={field.help} />}
+    </div>
     <div class="chips">{chips.length ? chips.map((chip) => <Chip key={chip.op} label={chip.label} onRemove={() => chipAction(c, widget, chip.op)} />) : <span class="empty">None</span>}</div>
     {control.editor && (control === compound.boundary || c.state.value != null) && <details><summary>{control === compound.boundary ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
   </div>;

@@ -266,6 +266,102 @@ test('a floor shows the inherited entry without starting an edit', {skip:!url &&
   }
 });
 
+test('every advertised sketch renders on a real inspector row without clipping or editing', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'flatFinish', name:'Coupon floor'});
+    const before = await documentOf(page, url, jobId);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon floor/}).click();
+    await page.getByRole('tab', {name:/Linking/}).click();
+    const entry = page.getByLabel('Entry', {exact:true});
+    await entry.hover();
+    await page.getByRole('tooltip').locator('svg').waitFor();
+    // The card is generic. Exercise the complete live contract through a
+    // single host field instead of requiring a job per toolpath kind.
+    const result = await page.evaluate(async () => {
+      const {S, redraw} = window.__workbench;
+      const drawings = new Map();
+      for (const k of S.manifest.kinds.values()) {
+        for (const f of S.manifest.fields(k.id)) {
+          for (const h of [f.help, ...Object.values(f.partHelp ?? {})]) {
+            if (h?.figure) drawings.set(h.figure, h);
+          }
+        }
+      }
+      const field = S.manifest.fields('flatFinish').find(f => f.key === 'floorEntry');
+      const original = field.help;
+      const issues = [];
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const inside = (small, big) => small.top >= big.top && small.left >= big.left &&
+        small.right <= big.right && small.bottom <= big.bottom;
+      try {
+        for (const [name, h] of drawings) {
+          field.help = h;
+          redraw();
+          await frame();
+          const card = document.querySelector('.field-help:not([hidden])');
+          const svg = card?.querySelector('svg');
+          if (!svg || card.querySelector('strong').textContent !== h.title) {
+            issues.push(name + ' missing');
+            continue;
+          }
+          if (!inside(card.getBoundingClientRect(), {top:0,left:0,right:innerWidth,bottom:innerHeight})) issues.push(name + ' off screen');
+          for (const text of svg.querySelectorAll('text')) {
+            if (!inside(text.getBoundingClientRect(), svg.getBoundingClientRect())) issues.push(name + ' clipped ' + text.textContent);
+          }
+          if (document.querySelector('.field-help[hidden] svg')) issues.push('hidden diagram');
+        }
+      } finally {
+        field.help = original;
+        redraw();
+      }
+      return {issues, drawn:[...drawings.keys()]};
+    });
+    assert.ok(result.drawn.includes('tabSections') && result.drawn.includes('rampDirection'));
+    assert.deepEqual(result.issues, []);
+    await page.keyboard.press('Escape');
+    await page.getByRole('tooltip').waitFor({state:'hidden'});
+    assert.equal(await shownPreview(page), null);
+    assert.deepEqual(await documentOf(page, url, jobId), before);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('feed and height help follows the focused control and yields to editing', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'adaptive', name:'Coupon roughing'});
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon roughing/}).click();
+    await page.getByRole('tab', {name:/^Tool$/}).click();
+    const ramp = page.getByLabel('Ramp', {exact:true});
+    const tip = page.getByRole('tooltip');
+    await ramp.hover();
+    await tip.locator('svg').waitFor();
+    assert.equal(await tip.getAttribute('id'), await ramp.getAttribute('aria-describedby'));
+    const box = await tip.boundingBox();
+    const control = await ramp.boundingBox();
+    assert.ok(box.x + box.width < control.x && box.y < control.y && box.y + box.height > control.y);
+    await ramp.click();
+    await tip.waitFor({state:'hidden'});
+    await page.getByRole('tab', {name:/Heights/}).click();
+    const level = page.locator('.hrow').filter({has:page.locator('summary b', {hasText:'Bottom height'})});
+    await level.locator('summary').click();
+    const reference = level.getByLabel('From', {exact:true});
+    await reference.focus();
+    await tip.locator('svg').waitFor();
+    assert.equal(await tip.getAttribute('id'), await reference.getAttribute('aria-describedby'));
+    assert.equal(await tip.locator('strong').innerText(), 'Bottom height');
+    await page.keyboard.press('Escape');
+    await tip.waitFor({state:'hidden'});
+    assert.equal(await shownPreview(page), null);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('inspecting the tab profiles keeps the active preview and the chosen shape', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {

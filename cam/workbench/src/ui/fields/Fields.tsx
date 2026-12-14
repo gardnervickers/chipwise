@@ -158,7 +158,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   // A place picked along an edge reads as words; typing over it gives a new value.
   const text = value == null ? '' : linkedText(value) ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
   return <div class={cls}>{label}<div class="ctl">
-    <Input id={id} value={text} disabled={!editable} onCommit={(t) => { if (t !== text) ctx.onEdit(field, readText(field, t)); }} />
+    <Input id={id} aria-describedby={description} value={text} disabled={!editable} onCommit={(t) => { if (t !== text) ctx.onEdit(field, readText(field, t)); }} />
     {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
     <Extras field={field} state={state} ctx={ctx} />
   </div>;
@@ -189,11 +189,13 @@ export function FeedTable({fields, values, scope, onEdit, readOnly = false, live
       const set = state.source === 'override';
       const editable = field.editable !== false && !readOnly;
       const id = `f-${scope}-${field.key}`;
+      const description = field.help ? id + '-help' : undefined;
       const unit = field.unit || state.unit || '';
       const shown = num(state.value, 1);
       return <div key={field.key} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
-        <label for={id} title={field.hint ?? field.label}>{field.label}</label>
-        <Input id={id} class="num" value={shown} inputMode="decimal" placeholder={num(state.calc, 1)} disabled={!editable}
+        <label for={id} title={description ? undefined : field.hint ?? field.label}>{field.label}</label>
+        {description && <FieldHelp id={description} help={field.help} />}
+        <Input id={id} class="num" aria-describedby={description} value={shown} inputMode="decimal" placeholder={num(state.calc, 1)} disabled={!editable}
           live={live ? (t: string) => settled(t, share(field, t)) : undefined}
           onRestore={() => onEdit(field, set ? state.value : {source:'calc'}, !set)}
           onCommit={(t) => { if (live || t !== shown) onEdit(field, share(field, t)); }} />

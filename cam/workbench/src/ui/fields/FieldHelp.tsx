@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { featureSketches } from './FeatureSketches.tsx';
+import { linkSketches } from './LinkSketches.tsx';
+import { passSketches } from './PassSketches.tsx';
 
 interface Help {
   title: string;
@@ -38,22 +41,52 @@ function RampDirection() {
   </svg>;
 }
 
+const drawings = {...passSketches, ...linkSketches, ...featureSketches, rampDirection: RampDirection};
+
+// Draw only the visible figure. The text remains available via
+// aria-describedby even before the first hover or focus.
+export function Figure({figure, labels}: Help) {
+  if (figure === 'tabSections' && labels) return <TabSections labels={labels} />;
+  if (!figure || !Object.hasOwn(drawings, figure)) return null;
+  return drawings[figure as keyof typeof drawings]();
+}
+
 // A field can have both keyboard focus and a pointer over another field.
 // Show only the most recently requested explanation.
 let dismiss: (() => void) | undefined;
 
 export function FieldHelp({id, help}: {id: string, help: Help}) {
   const ref = useRef<HTMLDivElement>(null);
+  const [visible, show] = useState(false);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const card = ref.current!;
+    const row = card.parentElement!;
+    // Feed rows use display:contents to share a grid. Their labels still
+    // have a box in the same left column as a regular field.
+    const anchor = row.getClientRects().length ? row : row.querySelector('label');
+    if (!anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const {width, height} = card.getBoundingClientRect();
+    const beside = r.left >= width + 20;
+    const y = beside ? r.top + (r.height - height) / 2
+      : r.top >= height + 20 ? r.top - height - 10 : r.bottom + 10;
+    const x = beside ? r.left - width - 10 : r.right - width;
+    card.style.left = Math.max(10, Math.min(x, innerWidth - width - 10)) + 'px';
+    card.style.top = Math.max(10, Math.min(y, innerHeight - height - 10)) + 'px';
+  }, [visible, help]);
   useLayoutEffect(() => {
     const card = ref.current!;
     const row = card.parentElement!;
     const events = new AbortController();
     const {signal} = events;
     let timer: number | undefined;
+    let clicking = false;
     const close = () => {
       clearTimeout(timer);
-      card.hidden = true;
-      if (dismiss === close) dismiss = undefined;
+      if (dismiss !== close) return;
+      show(false);
+      dismiss = undefined;
       window.removeEventListener('keydown', escape, true);
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('resize', close);
@@ -64,43 +97,39 @@ export function FieldHelp({id, help}: {id: string, help: Help}) {
       close();
     };
     const open = () => {
+      if (dismiss === close) return;
       dismiss?.();
       dismiss = close;
-      card.hidden = false;
-      const r = row.getBoundingClientRect();
-      const {width, height} = card.getBoundingClientRect();
-      const beside = r.left >= width + 20;
-      const y = beside ? r.top + (r.height - height) / 2
-        : r.top >= height + 20 ? r.top - height - 10 : r.bottom + 10;
-      card.style.left = Math.max(10, (beside ? r.left - 10 : r.right) - width) + 'px';
-      card.style.top = Math.max(10, Math.min(y, innerHeight - height - 10)) + 'px';
+      show(true);
       window.addEventListener('keydown', escape, true);
       window.addEventListener('scroll', close, true);
       window.addEventListener('resize', close);
     };
     row.addEventListener('pointerenter', e => {
       clearTimeout(timer);
-      if (e.pointerType !== 'touch' && card.hidden) timer = window.setTimeout(open, 500);
+      if (e.pointerType !== 'touch' && dismiss !== close) timer = window.setTimeout(open, 500);
     }, {signal});
     row.addEventListener('pointerleave', () => {
       clearTimeout(timer);
-      if (!card.hidden) timer = window.setTimeout(close, 120);
+      clicking = false;
+      if (dismiss === close) timer = window.setTimeout(close, 120);
     }, {signal});
     row.addEventListener('focusin', e => {
-      if ((e.target as Element).matches('input:focus-visible,select:focus-visible')) {
+      if (!clicking && (e.target as Element).matches('input:focus-visible,select:focus-visible')) {
         clearTimeout(timer);
         open();
       }
     }, {signal});
     row.addEventListener('focusout', close, {signal});
-    row.addEventListener('pointerdown', close, {signal});
+    row.addEventListener('pointerdown', () => { clicking = true; close(); }, {signal});
+    row.addEventListener('pointerup', () => { clicking = false; }, {signal});
+    row.addEventListener('pointercancel', () => { clicking = false; }, {signal});
     row.addEventListener('input', close, {signal});
     return () => { events.abort(); close(); };
   }, []);
-  return <div ref={ref} class="field-help" role="tooltip" id={id} hidden>
+  return <div ref={ref} class="field-help" role="tooltip" id={id} hidden={!visible}>
     <strong>{help.title}</strong>
-    {help.figure === 'tabSections' && help.labels && <TabSections labels={help.labels} />}
-    {help.figure === 'rampDirection' && <RampDirection />}
+    {visible && <Figure {...help} />}
     <p>{help.text}</p>
   </div>;
 }
