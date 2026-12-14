@@ -46,10 +46,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await page.getByRole('button', {name:/Profile/}).click();
     const tab = page.getByRole('tab', {name:/Geometry/});
     await tab.click();
-    const start = async () => {
-      await page.locator('.pbody .geo-choice').getByRole('button', {name:'Add', exact:true}).click();
-      await page.getByRole('menuitem', {name:'Edges'}).click();
-    };
+    const start = () => page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
     await start();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;

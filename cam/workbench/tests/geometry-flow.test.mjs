@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { applyDraft, capsOf, itemsOf, pickChain, removeRow, startDraft } from '../src/lib/geometryEdit.ts';
-import { addsOf, choiceState, currentMode, editorOf, featureModes, geometrySpec, modeLabel, modeWidens, takesPicks } from '../src/lib/geometryFlow.ts';
+import { addsOf, choiceState, currentMode, editorOf, featureModes, geometrySpec, itemChosen, modeLabel, modeWidens, takesPicks } from '../src/lib/geometryFlow.ts';
 
 const AREA = {featureKinds:['pocket'], faces:['floor'], chainKinds:['open', 'closed'], chainClosures:['tangent'], stockContours:true,
   geometry:{editor:'area', label:'Machining boundary', scope:{id:'model', label:'Model'}, featureMode:'pockets'}};
@@ -36,6 +36,26 @@ test('one closed loop is a boundary for an area and a guide for a contour, and r
   }
   // A face-first workflow offers the same items in its own order.
   assert.deepEqual(flow({...AREA, geometry:{editor:'surface', label:'Faces'}}).adds, ['faces', 'chain']);
+});
+
+test('a face-only workflow offers the direct face choice and no chain', () => {
+  const t = {faces:['floor'], geometry:{editor:'surface', label:'Surfaces'}};
+  assert.deepEqual(flow(t).adds, ['faces']);
+  assert.deepEqual(flow({...t, faces:[]}).adds, []);
+});
+
+test('the active item owns the pick, then the buttons reflect explicit inputs even if unresolved', () => {
+  const pressed = (targets, draft = null) => flow(AREA).adds.filter((kind) => itemChosen(kind, targets, draft));
+  const targets = {faces:['face-99'], chainSource:'missing'};
+  assert.deepEqual(pressed(null), []);
+  assert.deepEqual(pressed({features:['pocket-2'], stockChains:[loop]}), []);
+  assert.deepEqual(pressed({chains:[loop]}), ['chain']);
+  assert.deepEqual(pressed({faces:[0]}), ['faces']);
+  assert.deepEqual(pressed(targets), ['chain', 'faces']);
+  for (const kind of ['faces', 'chain']) {
+    const draft = startDraft(itemsOf(targets, null), kind);
+    assert.deepEqual(pressed(targets, draft), [kind]);
+  }
 });
 
 test('a hole kind is picked in its features box and adds no chain or face set, though it takes hole faces', () => {

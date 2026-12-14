@@ -1,6 +1,7 @@
 /* The add pane, its kind card, and the selection pane. */
 
 /* ---------- add a toolpath ---------- */
+.phead h2 small.add-place { display: block; margin-left: 0; overflow: hidden; text-overflow: ellipsis; }
 .pbody.adder { display: block; }
 .addhead { position: sticky; top: 0; z-index: 2; display: grid; gap: 8px; padding: 10px 12px; background: var(--bg-1); border-bottom: 1px solid var(--line);
   box-shadow: 0 8px 14px -12px rgba(2, 8, 20, .9); }

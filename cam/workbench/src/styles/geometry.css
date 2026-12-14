@@ -7,13 +7,8 @@
 /* A selection with nothing to list or add leaves no section behind. */
 .sec:empty { display: none; }
 /* A main selection's name over one row of choices: how to pick it, and
-   the kind's scope. Add sits in the row as one of its buttons. */
+   the kind's scope. */
 .geo-sel { display: grid; gap: 6px; min-width: 0; }
-.geo-choice > .geo-add { flex: 1 1 auto; display: flex; min-width: 0; }
-.geo-choice > .geo-add > .btn { flex: 1; min-width: 0; height: 22px; padding: 0 9px; border: 0; border-radius: 4px; background: none; box-shadow: none;
-  color: var(--text-2); font-size: 12px; font-weight: 500; }
-.geo-choice > .geo-add > .btn:hover:not(:disabled) { color: var(--text); background: var(--hover); }
-.geo-choice > .geo-add > .btn[aria-pressed="true"] { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
 .geo-head { display: flex; align-items: center; gap: 8px; }
 .geo-head .label { flex: 1; }
 .geo-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
@@ -57,9 +52,3 @@
 .geo-item.draft .msg { margin: 0; color: var(--amber-ink); font-size: 12px; }
 .geo-item.draft .acts { align-items: center; }
 .geo-item.draft .acts .grow { flex: 1; }
-
-.geo-add { position: relative; justify-self: start; }
-.geo-menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 140px; display: grid; padding: 4px; border-radius: var(--r);
-  background: var(--bg-2); border: 1px solid var(--line-2); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
-.geo-menu [role="menuitem"] { height: var(--h); padding: 0 10px; border-radius: 4px; font-size: 12.5px; }
-.geo-menu [role="menuitem"]:hover, .geo-menu [role="menuitem"]:focus-visible { background: var(--hover); color: var(--text); }

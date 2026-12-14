@@ -1,7 +1,7 @@
 // The Geometry tab of the open toolpath: the editor its kind names
 // (schema.targets.geometry), from the registry at the end. Each heads its
 // main selection with its name and one row of choices: how to pick it
-// (Select, or Add) beside the scope the kind runs on with no picks, where
+// (Select, Faces or Edges) beside the scope the kind runs on with no picks, where
 // it has one. The rest are shared pieces: the face-set and chain list
 // (GeometryEditor), the features box, stock contours and the kind's other
 // pick lists. Nothing takes clicks until a choice or a box is clicked.
@@ -10,7 +10,7 @@ import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { explicitTargets, scopeOf } from '../../contracts/construct.js';
 import { cutChips } from '../lib/cuts.ts';
-import { addsOf, choiceState, featureModes, modeLabel, modeWidens, type EditorName } from '../lib/geometryFlow.ts';
+import { addsOf, choiceState, featureModes, itemChosen, modeLabel, modeWidens, type EditorName } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
 import { targetSpec } from '../app/inspect.ts';
 import { edit, opAction } from '../app/edits.ts';
@@ -19,7 +19,7 @@ import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '
 import { activeChain } from '../app/chains.ts';
 import { chooseScope, choosePicking, closingRoute, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
   geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, setGeometryEditor, splitGeometry } from '../app/geometry.ts';
-import { AddGeometry, GeometryEditor, addOptions } from './GeometryEditor.tsx';
+import { GeometryEditor } from './GeometryEditor.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
@@ -73,14 +73,19 @@ function Selection({op, title, inProgress, pick}: {op: any, title: string, inPro
 const SelectChoice = ({op, pressed}: {op: any, pressed: boolean}) =>
   <button type="button" aria-pressed={pressed} onClick={() => choosePicking(op)}>Select</button>;
 
-const AddChoice = ({op, adds, pressed}: {op: any, adds: ReturnType<typeof addsOf>, pressed: boolean}) =>
-  <AddGeometry choices={addOptions(adds, geometryCaps(op))} pressed={pressed} disabled={drafting(op) || geometrySaving(op)}
-    onPick={(kind) => choosePicking(op, kind)} />;
+function ItemChoices({op, adds}: {op: any, adds: ReturnType<typeof addsOf>}) {
+  const {draft} = geometryEditor(op);
+  const busy = Boolean(draft || geometrySaving(op));
+  return <>{adds.map((kind) =>
+    <button key={kind} type="button" aria-pressed={itemChosen(kind, op.targets, draft)} disabled={busy}
+      onClick={() => choosePicking(op, kind)}>{kind === 'faces' ? 'Faces' : 'Edges'}</button>)}</>;
+}
 
-// The face sets and chains, with Add under them unless the head has it.
+// The face sets and chains. Where Select heads the features box, offer
+// the item choices below the list instead.
 function Items({op, adds, addHere = true}: {op: any, adds: ReturnType<typeof addsOf>, addHere?: boolean}) {
   return <GeometryEditor targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
-    adds={adds} addHere={addHere} sources={geometrySources(op)} closing={closingRoute(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
+    adds={adds} onAdd={addHere ? (kind) => choosePicking(op, kind) : undefined} sources={geometrySources(op)} closing={closingRoute(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
     onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
     onSplit={draftOf(op) ? undefined : (draft) => splitGeometry(op, draft)}
     onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
@@ -180,7 +185,7 @@ function AreaSelection({op, w}: EditorProps) {
   const adds = addsOf(w.editor, geometryCaps(op));
   return <>
     <div class="sec">
-      <Selection op={op} title={w.spec!.label} inProgress={drafting(op)} pick={(on) => <AddChoice op={op} adds={adds} pressed={on} />} />
+      <Selection op={op} title={w.spec!.label} inProgress={drafting(op)} pick={() => <ItemChoices op={op} adds={adds} />} />
       <Items op={op} adds={adds} addHere={false} />
       {w.t?.stockContours && <StockContours op={op} />}
     </div>
@@ -194,7 +199,7 @@ function CurveSelection({op, w}: EditorProps) {
   const adds = addsOf(w.editor, geometryCaps(op));
   return <>
     <div class="sec">
-      <Selection op={op} title={w.spec!.label} inProgress={drafting(op)} pick={(on) => <AddChoice op={op} adds={adds} pressed={on} />} />
+      <Selection op={op} title={w.spec!.label} inProgress={drafting(op)} pick={() => <ItemChoices op={op} adds={adds} />} />
       <Items op={op} adds={adds} addHere={false} />
     </div>
     {featuresBox(op) && <div class="sec"><Features op={op} label="Features" /></div>}

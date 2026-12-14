@@ -15,6 +15,7 @@ const {attach, canRedo, canUndo, redo, undo} = await import('../src/app/session.
 const {applyPreview, discardPreview} = await import('../src/app/preview.ts');
 const {applyHold, chooseWhole, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await import('../src/app/construct.ts');
 const {edit, opAction} = await import('../src/app/edits.ts');
+const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
 const {issuesHead} = await import('../src/app/menus.ts');
 const {api} = await import('../src/api.ts');
@@ -107,7 +108,9 @@ function server(t) {
         if (c.action === 'add') {
           op = {id:`new${++made}`, name:S.manifest.kindLabel(c.body.kind), kind:c.body.kind, toolId:null, toolSource:'unset', targets:{}, params:{}, enabled:true};
           editOp(op, c.body);
-          ops(snap).push(op);
+          const rows = snap.setups.find((s) => s.id === c.body.setup).ops;
+          const at = c.body.after ? rows.findIndex((o) => o.id === c.body.after) + 1 : rows.length;
+          rows.splice(at, 0, op);
         } else if (c.action === 'edit') editOp(ops(snap).find((o) => o.id === c.target), c.body);
         else if (c.action === 'delete') snap.setups[0].ops = ops(snap).filter((o) => o.id !== c.target);
       }
@@ -135,6 +138,60 @@ async function open(t) {
 const opOf = (id) => S.doc.ops.get(id);
 const toolEdit = (id, tool = 'T5') => edit({type:'toolpath', op:opOf(id)}, TOOL, tool);
 const preview = () => pill(S.job, {preview:true, draft:draftStatus()});
+
+test('setup row appends despite a selection, while toolbar Add inserts after it', async (t) => {
+  const srv = await open(t);
+  const ids = () => S.job.setups[0].ops.map((o) => o.id);
+  draftToolpath('top', 'swarf');
+  await settle();
+  select('rough');
+  openAdder('top');
+  pickKind('face');
+  await settle();
+  assert.deepEqual(ids(), ['rough', 'new1', 'new2']);
+  assert.equal(srv.sent().at(-1).body.commands[0].body.after, undefined);
+  select('rough');
+  openActiveAdder();
+  pickKind('swarf');
+  await settle();
+  assert.deepEqual(ids(), ['rough', 'new3', 'new1', 'new2']);
+  assert.equal(srv.sent().at(-1).body.commands[0].body.after, 'rough');
+  // Reopen the picker from the setup row while an insertion is pending.
+  select('rough');
+  openActiveAdder();
+  openAdder('top');
+  pickKind('face');
+  await settle();
+  assert.deepEqual(ids(), ['rough', 'new3', 'new1', 'new2', 'new4']);
+  discardPreview();
+  await settle();
+});
+
+test('the active picker cannot carry a stale insertion to another setup or a new selection', async (t) => {
+  const srv = server(t);
+  srv.add('job');
+  srv.jobs.get('job').snap.setups.push({id:'side', ops:[]});
+  await attach('job');
+  await settle();
+  select('rough');
+  openActiveAdder();
+  setFocus('side');
+  assert.equal(S.selected, 'add:side');
+  pickKind('swarf');
+  await settle();
+  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {kind:'swarf', setup:'side', enabled:false});
+  assert.deepEqual(S.job.setups.map((s) => s.ops.map((o) => o.id)), [['rough'], ['new1']]);
+  changeKindOf('rough');
+  pickKind('swarf');
+  assert.equal(S.change.op, 'rough', 'changing kind stays anchored to the named operation');
+  select('new1');
+  const before = srv.log.length;
+  pickKind('face');
+  await settle();
+  assert.deepEqual(srv.sent(before), [], 'a closed picker cannot submit a late pick');
+  discardPreview();
+  await settle();
+});
 
 test('a new draft waits for its tool and geometry; the last input switches it on in that edit, and undo and redo keep them together', async (t) => {
   const srv = await open(t);

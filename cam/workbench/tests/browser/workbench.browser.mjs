@@ -36,10 +36,14 @@ test('the workbench keeps typed text and opens setup, tool, post and shop contro
     await page.locator('.addrow').first().click();
     await page.locator('.kindpick').first().waitFor({state:'visible'});
     await page.locator('.srow').first().click();
+    await page.locator('.srow.on').waitFor();
     const add = page.getByLabel('Add a setup', {exact:true});
-    const adding = page.waitForRequest((request) => request.url() === `${job}/setups` && request.method() === 'POST');
-    await add.selectOption('left');
-    assert.deepEqual((await adding).postDataJSON(), {side:'left'});
+    const [adding] = await Promise.all([
+      page.waitForRequest((request) => request.url() === `${job}/setups` && request.method() === 'POST'),
+      add.selectOption('left'),
+    ]);
+    assert.deepEqual(adding.postDataJSON(), {side:'left'});
+    await page.locator('.srow').nth(1).waitFor();
 
     await page.getByRole('button', {name:'Post', exact:true}).click();
     await page.getByRole('dialog', {name:'Post G-code'}).waitFor({state:'visible'});

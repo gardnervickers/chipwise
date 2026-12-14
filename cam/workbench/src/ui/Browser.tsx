@@ -8,14 +8,14 @@ import { valueOf } from '../../contracts/document.js';
 import { elapsed, rowText } from '../../contracts/progress.js';
 import { jobSummary } from '../../contracts/jobsum.js';
 import { opIsExperimental } from '../../contracts/adder.js';
-import { S, clockSig, redraw, viewport, version } from '../app/state.ts';
+import { S, clockSig, redraw, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
 import { clockState, lightOp, noteReorder, opConsequence } from '../app/feedback.ts';
 import { signed } from '../../contracts/feedback.js';
-import { needsLine } from '../../contracts/construct.js';
+import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
-import { openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
+import { openActiveAdder, openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
 import { indexA } from '../app/angle.ts';
@@ -210,6 +210,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
   version.value;
   const shut = S.shut?.has(setup.id);
   const focused = S.focus === setup.id;
+  const appending = S.adding === setup.id && !S.switching && !insertionPoint(setup, S.addAfter).after;
   // While its plan is made a setup shows its settled time before, dimmed;
   // a subtotal is the job clock's to show, not a row's.
   const time = S.timeline.setups.find((x: any) => x.id === setup.id), reading = time && clockState(setup.id);
@@ -235,7 +236,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
     </div>
     {!shut && <div class="ops">
       {setup.ops.map((op: any) => <OpRow key={op.id} op={op} setup={setup.id} drag={drag} />)}
-      <button class={cx('addrow', S.selected === `add:${setup.id}` && 'on')} onClick={() => openAdder(setup.id)} title={`Add a toolpath to Setup ${index + 1}`}>
+      <button class={cx('addrow', appending && 'on')} onClick={() => openAdder(setup.id)} title={`Add a toolpath at the end of Setup ${index + 1}`}>
         <span class="plus"><svg viewBox="0 0 12 12"><path d="M6 2v8M2 6h8" /></svg></span>Add toolpath
       </button>
     </div>}
@@ -262,7 +263,7 @@ export function Browser() {
       <h2>Job</h2>
       {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag === 'so far' || reading.tag === 'previous' || reading.tag === 'partial') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
       {job && (job.setups.length
-        ? <button class="btn small" onClick={() => openAdder(S.focus ?? viewport.active ?? job.setups[0].id)} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
+        ? <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
         : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}
     </div>
     {job && S.manifest && <>

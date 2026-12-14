@@ -22,6 +22,23 @@ export function sharesMount(ops, op) {
     other.id !== op.id && other.enabled !== false && other.toolId === op.toolId));
 }
 
+export function toolsInUse(setups) {
+  const used = new Set();
+  for (const setup of setups) for (const op of setup.ops) {
+    if (op.enabled !== false && op.toolId) used.add(op.toolId);
+  }
+  return used;
+}
+
+// A shortcut to an explicit tool edit. Keep the library order, including
+// distinct cutters of the same size. An empty candidate list carries no
+// positive evidence about reach; retain the normal type filter in that case.
+export function jobToolChoices(library, setups, types, fits) {
+  const used = toolsInUse(setups);
+  return library.filter(t => used.has(t.id) && (!types?.length || types.includes(t.type)) &&
+    (!fits?.length || fits.includes(t.id)));
+}
+
 // Filtering never reorders the library. Keep the current cutter visible
 // even if a later change to the geometry rules it out.
 export function fitting(records, fits, current) {

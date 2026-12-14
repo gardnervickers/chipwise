@@ -108,16 +108,23 @@ function pickerSettings(manifest, choice, carried = {}) {
   return structuredClone({...spec?.picker?.initialParams, ...carried, ...spec?.create?.params});
 }
 
-// Only explicit selections supply targets or insertion points. Every
-// method appends unless the operator selected a preceding path.
+// The picker and the command resolve the same operation ID against the
+// current setup. Reordering follows the operation. A missing anchor or
+// one in another setup means append.
+export function insertionPoint(setup, after) {
+  const prior = after && setup?.ops.find((op) => op.id === after);
+  return prior ? {after:prior.id, label:`After ${prior.name}`} : {after:null, label:'At end'};
+}
+
+// Only explicit selections supply targets or insertion points.
 export function newToolpath(manifest, job, setupId, choice, features = [], after = null) {
   const preset = manifest.kind(choice)?.create;
   const body = {kind:preset?.kind ?? choice, setup:setupId};
   const params = pickerSettings(manifest, choice);
   if (Object.keys(params).length) body.params = params;
   if (preset) body.name = freshName(job, pickerName(manifest.kind(choice)));
-  const ops = job.setups.find((x) => x.id === setupId)?.ops ?? [];
-  if (after && ops.some((op) => op.id === after)) body.after = after;
+  const point = insertionPoint(job.setups.find((x) => x.id === setupId), after);
+  if (point.after) body.after = point.after;
   if (features.length) body.targets = features.reduce((t, f) => withTarget(manifest, t, f), {});
   const needs = draftNeeds(manifest, {kind:body.kind, targets:body.targets});
   if (incomplete(needs)) body.enabled = false;

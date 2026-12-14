@@ -61,12 +61,12 @@ function open(previewing = true) {
   return op;
 }
 const draftOf = (op) => geo.geometryEditor(op).draft;
-const start = (op, kind) => geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:startDraft(geo.geometryItems(op), kind)});
+const start = geo.choosePicking;
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 // What GeometryEditor's Add or Save does with the draft.
 const add = (op) => geo.geometryTargets(op, {...applyDraft(targetsOf(op), geo.geometryItems(op), draftOf(op)), applied:draftOf(op)});
 
-test('the tab shows the part and its picks but takes no clicks until Add geometry starts one item', () => {
+test('the tab shows the part and its picks but takes no clicks until an explicit choice starts one item', () => {
   const op = open();
   assert.equal(view.picking, true);
   assert.equal(pickBox(op), null);

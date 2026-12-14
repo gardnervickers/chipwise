@@ -290,6 +290,9 @@ details > summary:hover { color: var(--text); }
 .fld .ctl { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .fld .ctl > :first-child { flex: 1; min-width: 0; }
 .fld .msg { grid-column: 1 / -1; color: var(--amber-ink); font-size: 12px; }
+.fld .field-readout { grid-column: 1 / -1; color: var(--text-2); font-size: 13px; text-align: right; }
+.fld .field-readout strong { color: var(--accent); font-variant-numeric: tabular-nums; }
+.phead span.ico { visibility: hidden; }
 .fld.invalid .input { border-color: var(--amber); }
 .fld.override > label::after, .fld.override > .flabel::after { content: " ·"; color: var(--accent); font-weight: 700; }
 .fld .ro { color: var(--text); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -308,6 +311,9 @@ details > summary:hover { color: var(--text); }
 .toolpick.need { border-color: var(--accent); }
 .toolpick.need span { color: var(--text-3); }
 .toolpick.need em { background: var(--accent); color: var(--accent-ink); padding: 3px 10px; border-radius: var(--r); }
+.job-tools { display: grid; gap: 4px; margin-top: 10px; max-height: 132px; overflow-y: auto; }
+.job-tools button { text-align: left; padding: 5px 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: var(--r); background: var(--bg-2); color: var(--accent); }
+.job-tools button:hover { background: var(--accent-bg); }
 .cut-recipe { display: grid; gap: 8px; margin-bottom: 9px; }
 .recipe-line { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--text-2); font-size:12px; }
 .cut-result { display:grid; gap:6px; padding:10px; border:1px solid var(--line); border-radius:7px; }

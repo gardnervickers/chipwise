@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { kindChoice } from '../contracts/features.js';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, needsLine, newToolpath, scopeOf } from '../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, scopeOf } from '../contracts/construct.js';
 
 const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
 
@@ -80,6 +80,23 @@ test('a preset adds its kind, name and settings without choosing its place in th
   assert.equal(newToolpath(manifest, named, 's1', 'rough_hsm').body.name, 'Rough HSM 2');
   // First in the setup, or alone of its planner: no place to take.
   assert.equal(newToolpath(manifest, {setups:[{id:'s1', ops:[]}]}, 's1', 'rough_hsm').body.after, undefined);
+});
+
+test('the insertion label and command follow the same operation across reorders, renames and deletion', () => {
+  const changed = structuredClone(job);
+  const setup = changed.setups[0];
+  const check = (after, label) => {
+    assert.deepEqual(insertionPoint(setup, 'face'), {after, label});
+    assert.equal(newToolpath(manifest, changed, setup.id, 'finish', [], 'face').body.after, after ?? undefined);
+  };
+  check('face', 'After Probe');
+  setup.ops.reverse();
+  setup.ops[1].name = 'Datum';
+  check('face', 'After Datum');
+  changed.setups.push({id:'other', ops:[setup.ops.pop()]});
+  check(null, 'At end');
+  changed.setups.pop();
+  check(null, 'At end');
 });
 
 test('a new toolpath goes after the toolpath selected in its setup, else last', () => {

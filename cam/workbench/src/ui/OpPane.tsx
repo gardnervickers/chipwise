@@ -8,14 +8,14 @@ import { api } from '../api.ts';
 import { previewEdit } from '../app/preview.ts';
 import { kindChoice } from '../../contracts/features.js';
 import { compound } from '../../contracts/compound.js';
-import { fluteLength, sharesMount } from '../../contracts/drawer.js';
+import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
 import { widgetOf } from '../../contracts/fields.js';
-import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
+import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
 import { depthLine } from '../../contracts/planes.js';
 import { S, version } from '../app/state.ts';
 import { updating } from '../app/plan.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
-import { cutData, indexes, needsTargets, openStep, openTab, opGroups } from '../app/inspect.ts';
+import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { needsLine } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
@@ -91,13 +91,24 @@ function Direction({op}: {op: any}) {
 // A draft shows no tool until the operator picks one.
 const chosenTool = (op: any) => op.toolSource === 'override' ? op.toolId : null;
 const openTools = (op: any) => opAction({...op, toolId:chosenTool(op)}, 'tool-drawer');
-function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
+function ToolPick({op, editable, id, choose}: {op: any, editable: boolean, id: string, choose: (toolId: string) => void}) {
   const draft = draftOf(op);
   const shown = draft ? chosenTool(op) : op.toolId;
-  const t = shown && (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === shown);
-  return <button id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
-    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
-  </button>;
+  const library = S.job!.toolLibrary ?? [];
+  const t = shown && library.find((tool: any) => tool.id === shown);
+  const available = editable && draft && !shown ? jobToolChoices(library, S.job!.setups,
+    S.manifest!.kind(op.kind)?.schema?.toolTypes, op.readouts?.toolFits) : [];
+  const name = (tool: any) => `T${tool.number} · ${tool.description ?? tool.name}`;
+  return <div>
+    <button type="button" id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
+      <span>{t ? name(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
+    </button>
+    {available.length > 0 && <div class="job-tools" role="group" aria-label="In this job">
+      <span class="label">In this job</span>
+      {available.map((tool: any) => <button type="button" key={tool.id} title={name(tool)}
+        onClick={() => { choose(tool.id); toolChosen(); }}>Use {name(tool)}</button>)}
+    </div>}
+  </div>;
 }
 
 // What stops the toolpath, said once, under the tabs. A draft is not
@@ -208,6 +219,10 @@ export function OpPane({op: raw}: {op: any}) {
   const strategy = manifest.kindLabel(kindChoice(manifest, op));
   const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
   const {groups, values, chains, context} = opGroups(op);
+  if (op === raw && op.status === 'generated' && !updating(op.id) && op.readouts?.roughingOrder) {
+    const order = values.traversal;
+    if (order) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
+  }
   const setup = S.doc.opSetup.get(op.id);
   const cutsCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
   const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0)});
@@ -217,7 +232,8 @@ export function OpPane({op: raw}: {op: any}) {
   const what = 'features';
   const cutLine = [cutsCount ? `${cutsCount} ${cutsCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   const onEdit = (field: any, value: any, reset?: boolean) => edit({type:'toolpath', op:raw}, field, value, reset);
-  const widgets: FieldCtx['widgets'] = {tool:(f, s, {id, editable}) => <ToolPick op={op} editable={editable} id={id} />};
+  const widgets: FieldCtx['widgets'] = {tool:(f, s, {id, editable}) =>
+    <ToolPick op={op} editable={editable} id={id} choose={toolId => onEdit(f, toolId)} />};
   for (const name of Object.keys(compound)) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
@@ -273,8 +289,9 @@ export function OpPane({op: raw}: {op: any}) {
     <div class="phead">
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
       {time > 0 && <span class="num">{clock(time)}</span>}
-      <IconButton icon="edit" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
-      {!draft && <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}
+      <IconButton icon="swap" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
+      {draft ? <span class="ico" aria-hidden="true" /> :
+        <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}
       <IconButton icon="trash" label="Delete toolpath" onClick={() => opAction(raw, 'delete')} />
       <IconButton icon="close" label="Close (Esc)" onClick={deselect} />
     </div>

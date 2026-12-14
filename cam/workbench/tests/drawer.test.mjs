@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chipFields, fitting, fluteLength, matches, sharesMount } from '../contracts/drawer.js';
+import { chipFields, fitting, fluteLength, jobToolChoices, matches, sharesMount } from '../contracts/drawer.js';
+
+test('explicit draft shortcuts reuse active tool IDs and respect type and candidate filters', () => {
+  const library = [
+    {id:'two', type:'flat_end', diameter:6}, {id:'three', type:'flat_end', diameter:6},
+    {id:'off', type:'flat_end'}, {id:'drill', type:'drill'}, {id:'other', type:'flat_end'},
+  ];
+  const setups = [{ops:[{toolId:'three'}, {toolId:'off', enabled:false}, {toolId:'drill'}]},
+    {ops:[{toolId:'two'}, {toolId:'three'}, {toolId:'deleted'}, {}]}];
+  const flat = ['flat_end'];
+  assert.deepEqual(jobToolChoices(library, [], flat), []);
+  assert.deepEqual(jobToolChoices(library, setups, flat, []), library.slice(0, 2));
+  assert.deepEqual(jobToolChoices(library, setups, flat, ['three','drill','other']), [library[1]]);
+  assert.deepEqual(jobToolChoices(library, setups, ['drill']), [library[3]]);
+});
 
 test('comparing cutters never substitutes a drawing or stickout estimate for flute length', () => {
   assert.equal(fluteLength({stickout:28, flute_length:22}), 22);

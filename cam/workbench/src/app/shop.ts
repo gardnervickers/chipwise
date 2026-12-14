@@ -3,7 +3,7 @@
 // manifest's description of it: where its records come from, which fields
 // to show in which groups, and how a record is chosen for the job.
 import { api } from '../api.ts';
-import { fitting, matches } from '../../contracts/drawer.js';
+import { fitting, matches, toolsInUse } from '../../contracts/drawer.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { edit } from './edits.ts';
@@ -44,8 +44,7 @@ export function current(sec = section()) {
 export function inJob(sec: any): string[] {
   if (!S.job || !sec) return [];
   if (sec.current) return chosen(sec);
-  const used = new Set();
-  for (const setup of S.job.setups) for (const op of setup.ops) if (op.enabled !== false && op.toolId) used.add(op.toolId);
+  const used = toolsInUse(S.job.setups);
   return records(sec).filter((r) => used.has(r.id)).map((r) => r.id);
 }
 

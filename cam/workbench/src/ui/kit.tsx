@@ -92,6 +92,7 @@ const PATHS: Record<string, string> = {
   chev:'M6 3.5 10.5 8 6 12.5',
   down:'M4 6l4 4 4-4',
   edit:'M10.5 2.8 13.2 5.5 6 12.7 2.8 13.2 3.3 10z',
+  swap:'M2.5 5h11l-3-3M13.5 11h-11l3 3',
   power:'M8 2.5v5M4.6 4.6a5 5 0 1 0 6.8 0',
   trash:'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5',
   copy:'M5.5 5.5h7v7h-7zM3.5 10.5v-7h7',

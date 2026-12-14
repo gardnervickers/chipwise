@@ -311,6 +311,106 @@ test('clearing the last floor set never promotes old face outlines into editable
   }
 });
 
+test('bottom Add appends and the toolbar inserts after the selected operation', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await cube(page, {kind:'facing', toolId:'em6', name:'First cut'});
+    await expectOk(await page.request.post(new URL(`/api/jobs/${jobId}/commands`, url).href, {data:{commands:[
+      {action:'add', body:{setup:'top', kind:'adaptive', name:'Second cut', enabled:false}},
+    ]}}));
+    const original = await jobWhen(page, url, jobId, job => job.setups[0].ops.length === 2);
+    const second = original.setups[0].ops[1].id;
+    await page.goto(`${url}#job=${jobId}`);
+    for (const append of [true, false]) {
+      await page.getByRole('button', {name:/First cut/}).click();
+      await (append ? page.locator('.addrow').first() : page.getByRole('button', {name:'Add', exact:true})).click();
+      assert.equal(await page.locator('.add-place').innerText(), append ? 'Setup 1 · At end' : 'Setup 1 · After First cut');
+      await page.locator('.cmdrow .kindpick').filter({hasText:'Finish faces'}).click();
+      await page.locator('.method .kindpick').filter({hasText:'Flat finish'}).click();
+      const preview = await previewStarted(page);
+      const draft = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops.length === 3);
+      const order = draft.setups[0].ops.map(o => o.id);
+      assert.equal(order[0], op.id);
+      assert.equal(order[append ? 1 : 2], second);
+      await discardPreview(page, url, preview);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a new toolpath offers the job cutter without choosing it or moving the header controls', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, start} = await cube(page, {kind:'facing', toolId:'em6', name:'First cut'});
+    const tool = start.toolLibrary.find(t => t.id === 'em6');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/First cut/}).click();
+    const kind = page.getByRole('button', {name:'Change toolpath kind'});
+    // The properties pane slides into the grid on first selection. Measure
+    // the button only once it is stable and reachable inside the viewport.
+    await kind.click({trial:true});
+    const before = await kind.boundingBox();
+    await page.locator('.addrow').first().click();
+    await page.locator('.cmdrow .kindpick').filter({hasText:'Finish faces'}).click();
+    await page.locator('.method .kindpick').filter({hasText:'Flat finish'}).click();
+    const reuse = page.getByRole('group', {name:'In this job'}).getByRole('button');
+    await reuse.waitFor();
+    assert.match(await page.locator('.toolpick').innerText(), /No tool yet/);
+    assert.equal(await reuse.count(), 1);
+    assert.ok((await reuse.innerText()).includes(`T${tool.number} ·`));
+    assert.equal((await kind.boundingBox()).x, before.x);
+    await reuse.click();
+    await page.getByRole('tab', {name:'Tool', exact:true}).click();
+    await page.waitForFunction((n) => document.querySelector('.toolpick')?.textContent.includes(`T${n} ·`), tool.number);
+    assert.equal(await page.getByRole('dialog', {name:'Tool library'}).count(), 0);
+    await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    await page.locator('.geo-choice').getByRole('button', {name:'Faces', exact:true}).click();
+    await page.getByRole('button', {name:'Add face set'}).waitFor();
+    assert.equal((await kind.boundingBox()).x, before.x);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('roughing stepover sets the bite until an independent limit is pinned', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {kind:'adaptive', name:'Rough pocket', toolId:'em6'},
+      '../../../fixtures/coupons/pocket.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Rough pocket/}).click();
+    await page.getByRole('tab', {name:'Passes', exact:true}).click();
+    const step = page.getByLabel('Stepover', {exact:true});
+    const bite = page.getByLabel('Radial engagement', {exact:true});
+    const limit = page.getByText('Radial engagement limits stepover to 0.6 mm', {exact:true});
+    await set(step, 1.2);
+    const preview = await previewStarted(page);
+    await shows(page, bite, '20');
+    await set(bite, 10);
+    await limit.waitFor();
+    assert.ok((await step.getAttribute('aria-describedby')).split(' ').includes(await limit.getAttribute('id')));
+    assert.equal(await step.inputValue(), '1.2');
+    await set(step, 1.5);
+    await page.getByRole('button', {name:'Back to 25 %', exact:true}).click();
+    await shows(page, bite, '25');
+    await limit.waitFor({state:'hidden'});
+    const order = page.getByLabel('Roughing order', {exact:true});
+    const actual = page.getByText('Level first · no depth-first candidates', {exact:true});
+    await order.selectOption('compare');
+    await actual.waitFor();
+    assert.equal(await order.inputValue(), 'compare');
+    await order.selectOption('levelFirst');
+    await actual.waitFor({state:'hidden'});
+    await applyPreview(page, url, preview);
+    const saved = settingsOf(await documentOf(page, url, jobId), op.id);
+    assert.equal(saved.stepover, 1.5);
+    assert.ok(!('radialEngagementPct' in saved));
+  } finally {
+    await browser.close();
+  }
+});
+
 test('split off a deselected floor in one preview step with the pinned cutter and settings', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {

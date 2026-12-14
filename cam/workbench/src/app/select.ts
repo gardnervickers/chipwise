@@ -121,13 +121,18 @@ export function leaveAdding() {
   return true;
 }
 
-// "Add a toolpath" takes over the settings pane for one setup. With a
-// toolpath to switch, the same picker changes that toolpath's kind.
-export function openAdder(setupId: string | null | undefined, switching: string | null = null) {
+// The toolbar and A insert after the selection in the setup in view.
+// Capture its identity before opening the picker changes the selection.
+export function openActiveAdder() {
+  const setup = S.focus ?? viewport.active ?? S.job?.setups[0]?.id;
+  const after = S.doc?.opSetup.get(S.selected) === setup ? S.selected : null;
+  openAdder(setup, {after});
+}
+
+// The row at the end of a setup always appends. Other entry points pass
+// their own insertion anchor or the operation whose kind is changing.
+export function openAdder(setupId: string | null | undefined, intent: {after?: string | null, switching?: string} = {}) {
   if (!setupId || !S.job) return;
-  // As in Fusion, a new toolpath goes after the one selected in its setup.
-  const prior = !switching && S.doc?.ops.get(S.selected);
-  S.addAfter = prior && S.doc.opSetup.get(prior.id) === setupId ? prior.id : null;
   S.openRequest = null;
   S.stage = 'toolpaths';
   if (S.focus && setupId !== S.focus) setFocus(setupId);
@@ -138,7 +143,8 @@ export function openAdder(setupId: string | null | undefined, switching: string 
   S.valuePick = S.live = S.orientPick = null;
   S.change = null;
   S.adding = setupId;
-  S.switching = switching;
+  S.addAfter = intent.after ?? null;
+  S.switching = intent.switching ?? null;
   S.addFilter = '';
   S.addOpen = new Set();
   S.selected = `add:${setupId}`;
@@ -150,7 +156,7 @@ export function openAdder(setupId: string | null | undefined, switching: string 
 // The pencil by a toolpath's name reopens the picker to change its kind.
 export function changeKindOf(opId: string) {
   const op = S.doc?.ops.get(opId);
-  if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
+  if (op) openAdder(S.doc.opSetup.get(op.id), {switching:op.id});
 }
 
 // Remember the visibility of experimental methods only.
@@ -197,7 +203,8 @@ export function adderArgs() {
 // carries (app/construct.ts).
 export function pickKind(kind: string) {
   S.kindCard = null;
-  if (S.switching && S.doc.ops.get(S.switching)) { openChange(kind); return; }
+  if (!S.adding || !S.job?.setups.some((s) => s.id === S.adding)) return;
+  if (S.switching) { openChange(kind); return; }
   draftToolpath(S.adding, kind, [], S.addAfter);
 }
 
@@ -209,7 +216,11 @@ export function setFocus(id: string | null) {
   S.focus = id && S.job?.setups.some((s) => s.id === id) ? id : null;
   if (S.focus) {
     S.playing = false;
-    if (S.adding && S.adding !== S.focus) S.adding = S.focus;
+    if (S.adding && S.adding !== S.focus && !S.switching) {
+      S.adding = S.focus;
+      S.selected = `add:${S.focus}`;
+      S.addAfter = null;
+    }
     if (S.anchor && S.doc?.opSetup.get(S.anchor.op) !== S.focus) S.anchor = null;
   }
   rebuildTimeline();

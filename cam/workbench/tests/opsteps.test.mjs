@@ -3,10 +3,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from '../contracts/opsteps.js';
+import { changedFrom, groupSteps, nextNeeding, problemStep, roughingOrderLine, stepLine } from '../contracts/opsteps.js';
 import { Manifest } from '../contracts/manifest.js';
 
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden'};
+
+test('roughing reports the committed order for mixed, fallback and unopposed groups', () => {
+  const deep = {depthFirst:2, levelFirst:0};
+  assert.equal(roughingOrderLine('levelFirst', deep), '');
+  assert.equal(roughingOrderLine('compare', null), '');
+  assert.equal(roughingOrderLine('compare', {depthFirst:1}), '');
+  assert.equal(roughingOrderLine('compare', deep), 'Used depth first');
+  assert.equal(roughingOrderLine('compare', {depthFirst:0, levelFirst:2}), 'Used level first');
+  assert.equal(roughingOrderLine('depthFirst', {depthFirst:0, levelFirst:0}), 'Level first · no depth-first candidates');
+  assert.equal(roughingOrderLine('compare', {...deep, levelFirst:1}), 'Mixed · depth first in 2 of 3 groups');
+});
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const {opGroups} = await import('../src/app/inspect.ts');
 const {S} = await import('../src/app/state.ts');

@@ -6,6 +6,18 @@
 import { num } from '../src/lib/format.ts';
 import { stateOf, widgetOf } from './fields.js';
 
+// Roughing can use a different order in each group of levels. Keep the
+// committed result distinct from the editable request, including on fallback.
+export function roughingOrderLine(requested, used) {
+  if (!used || (requested !== 'compare' && requested !== 'depthFirst')) return '';
+  const {depthFirst, levelFirst} = used;
+  if (![depthFirst, levelFirst].every(n => Number.isSafeInteger(n) && n >= 0)) return '';
+  if (!depthFirst && !levelFirst) return 'Level first · no depth-first candidates';
+  if (!depthFirst) return 'Used level first';
+  if (!levelFirst) return 'Used depth first';
+  return `Mixed · depth first in ${depthFirst} of ${depthFirst + levelFirst} groups`;
+}
+
 // The steps a toolpath of these fields shows, each with the core fields that
 // sum it up and the rest. The step that holds what the toolpath cuts always shows.
 export function groupSteps(route, fields) {

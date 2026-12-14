@@ -3,7 +3,7 @@
 // name, the choice that needs no pick if the kind has one, and what a click
 // in its features box takes. The editor names are the catalog's; each is
 // one workflow in ui/GeometryWorkflows.tsx. No kind id is read here.
-import type { Caps, ItemKind } from './geometryEdit.ts';
+import { addChoices, type Caps, type Draft, type ItemKind } from './geometryEdit.ts';
 
 export interface GeometrySpec {
   editor: string, label: string,
@@ -36,7 +36,17 @@ export function editorOf(spec: GeometrySpec | null): EditorName | null {
 }
 
 export function addsOf(editor: EditorName | null, caps: Caps): ItemKind[] {
-  return editor ? FLOWS[editor].filter((kind) => kind === 'faces' ? caps.faces : caps.chains.length > 0) : [];
+  const allowed = addChoices(caps);
+  return editor ? FLOWS[editor].filter((kind) => allowed.includes(kind)) : [];
+}
+
+// While picking, only the current item's button is pressed. At rest show
+// the operator's selections, even when a reference no longer resolves.
+// A planner-generated contour or feature pick never implies an edge pick.
+export function itemChosen(kind: ItemKind, targets: any, draft: Draft | null) {
+  if (draft) return draft.kind === kind;
+  return kind === 'faces' ? Boolean(targets?.faces?.length)
+    : Boolean(targets?.chains?.length || typeof targets?.chainSource === 'string');
 }
 
 // Which of a selection's two choices reads as chosen: picking (picks made,

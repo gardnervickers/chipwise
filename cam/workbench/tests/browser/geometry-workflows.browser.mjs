@@ -1,8 +1,7 @@
 // Each toolpath's Geometry tab is the workflow its kind declares
-// (schema.targets.geometry), on the cube: a contour lists its chains under
-// its own heading with Add, and a hole kind is picked in its features box
-// only, with no Add, its Same diameter option shown only while it picks.
-// Labels come from the served manifest; none is assumed here.
+// (schema.targets.geometry), on the cube. A contour offers faces and edges
+// directly under its heading. A hole kind uses its features box only, with
+// Same diameter shown only while it picks.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -48,18 +47,31 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
 
     const pressed = async (row) => row.locator('button[aria-pressed="true"]').allTextContents();
 
+    // Navigation can finish before the job and its manifest arrive.
+    await open(/Guide/);
     const guide = await spec('contour');
     assert.ok(guide?.label, 'the contour kind declares its selection');
-    await open(/Guide/);
     const guideRow = pane.getByRole('group', {name:guide.label, exact:true});
     await guideRow.waitFor();
     assert.equal(await pane.getByRole('alert').count(), 0);
-    assert.equal(await pane.getByRole('button', {name:'Add', exact:true}).count(), 1, 'one Add, in the head');
-    // Several kinds of item: Add asks which, and picks nothing by itself.
-    await guideRow.getByRole('button', {name:'Add', exact:true}).click();
-    await pane.getByRole('menuitem', {name:'Edges'}).waitFor();
-    assert.equal(await pane.locator('.geo .draft').count(), 0);
+    const faces = guideRow.getByRole('button', {name:'Faces', exact:true});
+    const edges = guideRow.getByRole('button', {name:'Edges', exact:true});
+    const draft = pane.locator('.geo .draft');
+    const before = await pressed(guideRow);
+    assert.equal(await draft.count(), 0, 'opening Geometry never starts a pick');
+    await faces.click();
+    await draft.getByText('New face set').waitFor();
+    assert.deepEqual(await pressed(guideRow), ['Faces']);
+    assert.ok(await edges.isDisabled(), 'a second choice cannot replace an open draft');
+    assert.ok(await draft.getByRole('button', {name:'Add face set'}).isDisabled());
     await page.keyboard.press('Escape');
+    await draft.waitFor({state:'detached'});
+    assert.deepEqual(await pressed(guideRow), before);
+    await edges.click();
+    await draft.getByText('New chain').waitFor();
+    assert.deepEqual(await pressed(guideRow), ['Edges']);
+    await draft.getByRole('button', {name:'Cancel'}).click();
+    await draft.waitFor({state:'detached'});
 
     const holes = await spec('drill');
     assert.ok(holes?.label && holes.featureMode === 'holes', 'the drill kind picks holes in its features box');
@@ -67,7 +79,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     const row = pane.getByRole('group', {name:holes.label, exact:true});
     await row.waitFor();
     assert.equal(await pane.getByRole('alert').count(), 0);
-    assert.equal(await pane.getByRole('button', {name:'Add', exact:true}).count(), 0, 'no chain or face set builder');
+    assert.equal(await pane.getByRole('button', {name:/^(Faces|Edges)$/}).count(), 0, 'no chain or face set builder');
     assert.equal(await pane.locator('.geo').count(), 0, 'no empty item list');
     assert.equal(await pane.getByText('Same diameter').count(), 0, 'its option waits until it picks');
     // A saved toolpath with no picks reads as running on its scope, if the kind has one.

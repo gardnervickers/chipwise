@@ -12,7 +12,7 @@ import { S, version } from '../../app/state.ts';
 import { adderArgs, leaveAdding, pickKind, setAddFilter, setAddLab, setKindCard, toggleCommand } from '../../app/select.ts';
 import type { KindCardAt } from '../../app/select.ts';
 import { applyChange, closeChange, offerFor, setCarry, type Change } from '../../app/construct.ts';
-import { changeCommands, geometryWords, incomplete, needsLine } from '../../../contracts/construct.js';
+import { changeCommands, geometryWords, incomplete, insertionPoint, needsLine } from '../../../contracts/construct.js';
 import { Check, Flask, Icon, IconButton, LabTag, cx } from '../kit.tsx';
 import { Glyph } from '../Glyph.tsx';
 
@@ -131,7 +131,12 @@ export function AdderPane() {
   const args = adderArgs();
   const {commands, hiddenLab} = adderModel(args);
   const switching = S.switching && S.doc?.ops.get(S.switching);
+  if (S.switching && !switching) return <div class="phead">
+    <h2>Toolpath no longer available</h2>
+    <IconButton icon="close" label="Close" onClick={() => leaveAdding()} />
+  </div>;
   const index = S.job!.setups.indexOf(setup);
+  const place = `Setup ${index + 1} · ${insertionPoint(setup, S.addAfter).label}`;
   const filter = S.addFilter ?? '';
 
   const change = switching && S.change?.op === switching.id ? S.change as Change : null;
@@ -178,7 +183,7 @@ export function AdderPane() {
 
   return <>
     <div class="phead">
-      <h2>{switching ? `Change ${switching.name}` : <>Add a toolpath<small>Setup {index + 1}</small></>}</h2>
+      <h2>{switching ? `Change ${switching.name}` : <>Add a toolpath<small class="add-place" title={place}>{place}</small></>}</h2>
       <IconButton icon="close" label="Close" onClick={() => leaveAdding()} />
     </div>
     <div class="pbody adder" ref={body} onKeyDown={onKey} onScroll={() => setKindCard(null)} onPointerLeave={() => setKindCard(null)}>
