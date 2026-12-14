@@ -9,6 +9,7 @@ import { num } from '../../lib/format.ts';
 import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
 import { settled, wholeNumber } from '../../lib/typing.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
+import { FieldHelp } from './FieldHelp.tsx';
 
 export interface FieldCtx {
   scope: string;
@@ -80,7 +81,10 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const unit = field.unit || state.unit || '';
   const override = state.source === 'override';
   const widget = widgetOf(field);
-  const label = <label for={id} title={field.hint ?? field.label}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>;
+  const title = field.help ? undefined : field.hint ?? field.label;
+  const description = field.help ? id + '-help' : undefined;
+  const help = description && <FieldHelp id={description} help={field.help} />;
+  const label = <><label for={id} title={title}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
   const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
@@ -94,27 +98,30 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   if (field.type === 'bool') {
     return <div class={cx(cls, 'wide')}>
-      <div class="ctl"><label class="check" title={field.hint ?? field.label}><input type="checkbox" id={id} checked={Boolean(value)} disabled={!editable}
+      {help}
+      <div class="ctl"><label class="check" title={title}><input type="checkbox" id={id} aria-describedby={description} checked={Boolean(value)} disabled={!editable}
         onChange={(e) => ctx.onEdit(field, (e.currentTarget as HTMLInputElement).checked)} />{field.label}</label>{reset}</div>
       <Extras field={field} state={state} ctx={ctx} />
     </div>;
   }
   if (field.type === 'choice' || field.library) {
     const list = options(field, ctx.manifest, value);
+    const unset = (value == null || value === '') && !list.some((o: any) => o.value === '');
     // Choices the server says the job cannot use stay visible, marked and off.
     const off = state.unsupported ?? {};
     // With nothing else this job can use, the choice is a fact, not a menu.
     const others = list.filter((o: any) => o.value !== value);
     if (others.length && others.every((o: any) => off[o.value])) {
-      const shown = list.find((o: any) => o.value === value)?.label ?? String(value ?? '');
+      const shown = list.find((o: any) => o.value === (value ?? ''))?.label ?? 'Not set';
       return <div class={cls}>{label}<p class="ro" id={id} title={off[others[0].value]}>{shown}</p></div>;
     }
     return <div class={cls}>{label}<div class="ctl">
-      <select class="input" id={id} disabled={!editable} value={value ?? ''} onChange={(e) => {
+      <select class="input" id={id} aria-describedby={description} disabled={!editable} value={value ?? ''} onChange={(e) => {
         const raw = (e.currentTarget as HTMLSelectElement).value;
         const picked = list.find((o: any) => String(o.value) === raw);
         ctx.onEdit(field, picked ? picked.value : raw);
       }}>
+        {unset && <option value="" disabled>Not set</option>}
         {list.map((o: any) => <option key={String(o.value)} value={o.value} disabled={Boolean(off[o.value]) && o.value !== value} title={off[o.value]}>
           {o.label}{off[o.value] ? ' · not supported' : ''}</option>)}
       </select>{reset}</div>
@@ -129,7 +136,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     // Typed live, a whole number in range is sent when the typing pauses.
     const live = ctx.live ? (text: string) => wholeNumber(field, text, state.max, unit) : undefined;
     return <div class={cls}>{label}<div class="ctl">
-      <NumberBox id={id} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
+      <NumberBox id={id} describedBy={description} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
         live={live} onRestore={() => { setRejected(null); ctx.onEdit(field, override ? value : {source:'calc'}, !override); }}
         onCommit={(text) => {
           // A live box sends only what differs from what it last sent.

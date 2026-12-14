@@ -294,6 +294,10 @@ details > summary:hover { color: var(--text); }
 .fld.override > label::after, .fld.override > .flabel::after { content: " ·"; color: var(--accent); font-weight: 700; }
 .fld .ro { color: var(--text); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fld .check { grid-column: 1 / -1; }
+.field-help { position: fixed; z-index: 20; width: min(318px, 100vw - 20px); padding: 14px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-2); box-shadow: 0 14px 32px -8px #0009; color: var(--text); font: 13px/1.45 var(--f-body); }
+.field-help strong { font-size: 14px; font-weight: 600; }
+.field-help svg { display: block; width: 100%; margin: 10px 0; background: var(--bg-0); border-radius: 5px; }
+.field-help p { margin: 6px 0 0; color: var(--text-2); }
 .reset { width: 22px; height: 22px; border-radius: 4px; display: grid; place-items: center; color: var(--accent); flex: none; font-size: 14px; }
 .reset:hover { background: var(--accent-bg); }
 .auto { color: var(--text-3); font-size: 10.5px; font-family: var(--f-label); letter-spacing: .06em; text-transform: uppercase; flex: none; width: 30px; text-align: center; }

@@ -46,11 +46,11 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
 }
 
 // A number box with its unit inside, right-aligned.
-export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, invalid, live, onRestore}: {value: string, unit?: string, onCommit: (text: string) => void,
-  placeholder?: string, disabled?: boolean, id?: string, label?: string, invalid?: boolean} & Live) {
+export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, describedBy, invalid, live, onRestore}: {value: string, unit?: string, onCommit: (text: string) => void,
+  placeholder?: string, disabled?: boolean, id?: string, label?: string, describedBy?: string, invalid?: boolean} & Live) {
   const width = unit ? Math.max(30, unit.length * 6.5 + 14) : 0;
   return <div class={cx('box', unit && 'unit')} style={unit ? {'--unit-w':`${width}px`} as any : undefined}>
-    <Input value={value} onCommit={onCommit} live={live} onRestore={onRestore} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-invalid={invalid} class="num" />
+    <Input value={value} onCommit={onCommit} live={live} onRestore={onRestore} inputMode="decimal" placeholder={placeholder} disabled={disabled} id={id} aria-label={label} aria-describedby={describedBy} aria-invalid={invalid} class="num" />
     {unit && <span class="u">{unit}</span>}
   </div>;
 }

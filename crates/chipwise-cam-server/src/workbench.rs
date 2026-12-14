@@ -587,6 +587,52 @@ const DEPTH_FIELDS: &[&str] = &[
     "modelBoreEndZ",
 ];
 
+/// Workbench explanations describe the result on the part. Keep them with
+/// the controls, separate from defaults and from the job's saved values.
+fn field_help(key: &str) -> Option<Value> {
+    use chipwise_cam::spec::settings::{
+        FLOOR_ENTRY, TAB_HEIGHT, TAB_PLACEMENT, TAB_SHAPE, TAB_WIDTH, TABS,
+    };
+    if key == TAB_SHAPE.client || key == TAB_WIDTH.client {
+        let labels: serde_json::Map<_, _> = TAB_SHAPE
+            .choices
+            .iter()
+            .map(|choice| (choice.value.to_owned(), json!(choice.label)))
+            .collect();
+        return Some(json!({
+            "title": "Holding tab profiles",
+            "figure": "tabSections",
+            "labels": labels,
+            "text": "Measure width at the base of a triangular tab and across the top of the others. A flat cutter travels level for one tool diameter over a single peak."
+        }));
+    }
+    let (title, text) = if key == TABS.client {
+        (
+            "Holding tabs",
+            "Leave small bridges between the part and the surrounding sheet. The cut follows the outline and keeps the outer frame in place.",
+        )
+    } else if key == TAB_PLACEMENT.client {
+        (
+            "Tab placement",
+            "Choose a count to distribute tabs around the outline, or a distance to set their spacing. For exact locations, pick points in the view or enter positions in the table.",
+        )
+    } else if key == TAB_HEIGHT.client {
+        (
+            "Tab height",
+            "Height runs from the bottom of the stock to the top of each bridge, even when the cut goes below the stock.",
+        )
+    } else if key == FLOOR_ENTRY.client {
+        return Some(json!({
+            "title": "Floor entry",
+            "figure": "rampDirection",
+            "text": "Both settings can enter from an open edge. Automatic can plunge into stock. Ramp needs room to descend on a slope, which can run back along a one-way row before the forward finishing stroke."
+        }));
+    } else {
+        return None;
+    };
+    Some(json!({"title": title, "text": text}))
+}
+
 /// Tags every toolpath field with its step, and with `core` when its value
 /// sums up a folded step. Every field the inspector keeps is shown in its
 /// step; nothing is tucked behind a fold.
@@ -621,6 +667,9 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            if let Some(help) = field_help(key) {
+                field["help"] = help;
+            }
             // Geometric values read off the part (#83): rows laid along a
             // picked edge, a slope or radius read off a picked face, and
             // depths kept linked to a picked point, written to `pickKey`.
@@ -931,6 +980,32 @@ pub(crate) fn manifest() -> &'static Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_help_uses_the_offered_shapes_and_stays_off_other_widths() {
+        use chipwise_cam::spec::settings::{FLOOR_ENTRY, TAB_SHAPE, TAB_WIDTH};
+        let fields: Vec<_> = manifest()["toolpathKinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|kind| kind["schema"]["fields"].as_array().unwrap())
+            .collect();
+        let field = |key: &str| *fields.iter().find(|f| f["key"] == key).unwrap();
+        let shapes = field(TAB_SHAPE.client);
+        let help = &shapes["help"];
+        assert_eq!(help["figure"], "tabSections");
+        assert_eq!(field(TAB_WIDTH.client)["help"], *help);
+        for choice in shapes["choices"].as_array().unwrap() {
+            assert_eq!(
+                help["labels"][choice["value"].as_str().unwrap()],
+                choice["label"]
+            );
+        }
+        assert!(fields.iter().all(|f| f["help"]["figure"] != "tabSections"
+            || f["key"] == TAB_SHAPE.client
+            || f["key"] == TAB_WIDTH.client));
+        assert_eq!(field(FLOOR_ENTRY.client)["help"]["figure"], "rampDirection");
+    }
 
     #[test]
     fn operation_fields_follow_the_available_controls() {

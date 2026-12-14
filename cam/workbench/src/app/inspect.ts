@@ -37,9 +37,14 @@ export function targetSpec(op: any) {
 export function opGroups(op: any) {
   const {fields, yields, lists} = targetSpec(op);
   const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
-  // A depth kept linked to a pick on the part reads as the pick: the server
-  // keeps the pick under the field's pickKey, and a typed number replaces it.
   for (const f of fields) {
+    // The plan can omit an inherited choice. Resolve it on the inspector copy
+    // before testing visibility, using only a default offered by this strategy.
+    if (f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
+        f.choices?.some((choice: any) => choice.value === f.default)) {
+      values[f.key] = {value:f.default, source:'default'};
+    }
+    // A depth linked to a pick reads as the pick until a typed number replaces it.
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
   }

@@ -243,6 +243,70 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
   }
 });
 
+test('a floor shows the inherited entry without starting an edit', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'flatFinish', name:'Coupon floor'});
+    const before = await documentOf(page, url, jobId);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon floor/}).click();
+    await page.getByRole('tab', {name:/Linking/}).click();
+    const entry = page.getByLabel('Entry', {exact:true});
+    assert.equal(await entry.locator('option:checked').innerText(), 'Automatic');
+    await entry.hover();
+    const tip = page.getByRole('tooltip');
+    await tip.locator('svg').waitFor();
+    assert.equal(await tip.getAttribute('id'), await entry.getAttribute('aria-describedby'));
+    await page.getByRole('tab', {name:'Passes', exact:true}).click();
+    await tip.waitFor({state:'hidden'});
+    assert.equal(await shownPreview(page), null);
+    assert.deepEqual(await documentOf(page, url, jobId), before);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('inspecting the tab profiles keeps the active preview and the chosen shape', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'contour', name:'Coupon profile'});
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon profile/}).click();
+    await page.getByRole('tab', {name:/Geometry/}).click();
+    const tabs = page.getByRole('checkbox', {name:'Holding tabs'});
+    const help = page.getByRole('tooltip');
+    await tabs.hover();
+    await help.waitFor();
+    assert.equal(await shownPreview(page), null);
+    // The checkbox follows the child job once its first edit returns.
+    assert.equal(await tabs.isChecked(), false);
+    await tabs.click();
+    const preview = await previewStarted(page);
+    await page.getByRole('checkbox', {name:'Holding tabs', checked:true}).waitFor();
+    const shape = page.getByLabel('Shape', {exact:true});
+    await shape.hover();
+    await help.locator('svg').waitFor();
+    assert.equal(await help.getAttribute('id'), await shape.getAttribute('aria-describedby'));
+    assert.deepEqual(await help.locator('text').allTextContents(), await shape.locator('option').allTextContents());
+    const box = await help.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= (await shape.boundingBox()).x);
+    const value = await shape.inputValue();
+    assert.ok(value);
+    await page.mouse.move(100, 100);
+    await shape.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await help.locator('svg').waitFor();
+    await page.keyboard.press('Escape');
+    await help.waitFor({state:'hidden'});
+    assert.ok(await shape.evaluate(el => el === document.activeElement));
+    assert.equal(await shape.inputValue(), value);
+    assert.equal((await shownPreview(page)).jobId, preview.jobId);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Apply refuses a preview whose job changed elsewhere, keeping that change', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {

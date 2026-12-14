@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { groupSteps, nextNeeding, problemStep, stepLine } from '../contracts/opsteps.js';
+import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from '../contracts/opsteps.js';
 import { Manifest } from '../contracts/manifest.js';
 
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden'};
@@ -56,6 +56,47 @@ test('a pass angle appears in the fields and summary only for rows', () => {
     assert.deepEqual(passes.more.map(({key}) => key), rows ? ['passAngle'] : []);
     assert.equal(stepLine(passes, values), rows ? `${pattern} · Pass angle 90°` : pattern);
   }
+});
+
+test('inherited choices drive the inspector, its summary and dependent rows without authoring a value', () => {
+  const pattern = {key:'pattern', step:'passes', editable:true, core:true, type:'choice', default:'parallel',
+    choices:[{value:'offset', label:'Offset'}, {value:'parallel', label:'One-way'}]};
+  const entry = {key:'floorEntry', step:'linking', editable:true, type:'choice', default:'auto',
+    choices:[{value:'ramp', label:'Ramp'}, {value:'auto', label:'Automatic'}]};
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'floor-finish', schema:{fields:[
+    pattern, entry, {key:'passAngle', step:'passes', editable:true, type:'number', default:90,
+      visibleWhen:{key:'pattern', equals:'parallel'}},
+  ]}}]});
+  const params = Object.freeze({});
+  const {groups, values} = opGroups({kind:'floor-finish', params});
+  assert.equal(values.floorEntry.value, 'auto');
+  assert.equal(changedFrom(values)(entry), false);
+  assert.equal(stepLine(groups.find(g => g.step.id === 'linking'), values), 'Automatic');
+  const passes = groups.find(g => g.step.id === 'passes');
+  assert.deepEqual(passes.more.map(f => f.key), ['passAngle']);
+  assert.equal(stepLine(passes, values), 'One-way');
+  assert.equal('passAngle' in values, false);
+  assert.deepEqual(params, {});
+  for (const selected of [{value:'auto', source:'override'}, {value:'ramp', source:'override'},
+                          {value:'ramp', source:'calc'}, {value:null, valid:false, source:'override'}]) {
+    const current = opGroups({kind:'floor-finish', params:{floorEntry:selected, pattern:'offset'}});
+    assert.equal(current.values.floorEntry, selected);
+    assert.equal(changedFrom(current.values)(entry), selected.source === 'override');
+    assert.equal(current.groups.find(g => g.step.id === 'passes').more.length, 0);
+  }
+});
+
+test('a choice without an applicable default remains unset even if only one option exists', () => {
+  const row = {step:'geometry', editable:true, type:'choice'};
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'contour', schema:{fields:[
+    {...row, key:'side', choices:[{value:'outside', label:'Outside'}]},
+    {...row, key:'placement', default:'unavailable', choices:[{value:'spacing', label:'By distance'}]},
+    {...row, key:'shape', default:'rectangle', choices:[{value:'rectangle', label:'Rectangular'}]},
+  ]}}]});
+  const {values} = opGroups({kind:'contour'});
+  assert.equal(values.side, undefined);
+  assert.equal(values.placement, undefined);
+  assert.equal(values.shape.value, 'rectangle');
 });
 
 test('a problem belongs to the step that can fix it', () => {
