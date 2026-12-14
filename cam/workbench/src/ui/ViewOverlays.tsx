@@ -45,7 +45,7 @@ function Nav() {
 function Scale() {
   version.value;
   const stops = STOCK_SCALE.map(({mm, color}: any) => `${color} ${(scalePosition(mm) * 100).toFixed(1)}%`).join(',');
-  return <div class="scale" title="Stock left over the part, measured along the surface normal. Values below about one voxel of the simulation read as on the part.">
+  return <div class="scale" title="Estimated thickness of stock over the part, limited by the playback grid resolution.">
     <div class="ramp" style={{background:`linear-gradient(90deg,${stops})`}} />
     <div class="ticks num">{STOCK_SCALE.map(({mm, unlabelled}: any, k: number) => unlabelled ? null :
       <span key={k} style={{left:`${(scalePosition(mm) * 100).toFixed(1)}%`}}>{k === STOCK_SCALE.length - 1 ? `${mm}+` : mm}</span>)}</div>
@@ -125,7 +125,7 @@ function Lens() {
     {lens.kind === 'tag' ? <>
       {lens.title && <div class={cx('what', lens.on && 'on')}><b>{lens.title}</b>{lens.word && <span class="rung">{lens.word}{lens.step ? ` ${lens.step}` : ''}</span>}</div>}
       {lens.no && <span class="no">{lens.no}</span>}
-      {lens.left != null && (lens.left > 0 ? <div class="left"><b>{lens.left < .01 ? '<0.01' : lens.left.toFixed(lens.left < .1 ? 2 : 1)} mm</b> of stock left here</div> : <div>No stock detected here</div>)}
+      {lens.left != null && (lens.left > 0 ? <div class="left"><b>{lens.left < .01 ? '<0.01' : '≈' + lens.left.toFixed(lens.left < .1 ? 2 : 1)} mm</b> of stock left here</div> : <div>No stock detected here</div>)}
     </> : lens.kind === 'why' ? <span class="no">{lens.title}</span> : <>
       <div class="what"><b>{lens.title}</b></div>
       {lens.sub && <div class="sub">{lens.sub}</div>}

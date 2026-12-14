@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Vector3 } from 'three';
 import { StockVolume } from '../view/volume.js';
 import { PlaybackRequests, Timeline } from '../contracts/timeline.js';
 import { restAt } from '../contracts/status.js';
@@ -74,6 +75,57 @@ test('two speeds share the same stock through a dwell, a cut and a scrub', () =>
     assert.equal(volume.stockAt(1, duration + 3), false);
     assert.equal(volume.stockAt(0, duration / 4), true);
     assert.deepEqual([...volume.removedBetween([[0,duration], [duration+2,duration+4]])], [1,1]);
+  }
+});
+
+test('the depth lens sees the occupied fraction of a boundary cell on either side of a wall', () => {
+  for (const [sign,classification] of [[1,6],[-1,3]]) {
+    const volume = Object.assign(new StockVolume(), {
+      min:[1,-2,0], dims:[2,1,1], pitch:new Vector3(.75,1,.5),
+      timeline:{count:1,t0:[0],t1:[1],total:1}, timeScale:1,
+      removal:[0,0], classification:[0,0],
+    });
+    const cell = sign > 0 ? 0 : 1;
+    volume.removal[cell] = 1;
+    volume.classification[cell] = classification;
+    const normal = new Vector3(sign,0,0);
+    const at = x => volume.thicknessAt(new Vector3(x,-1.5,.25),normal);
+    assert.ok(Math.abs(at(1.75-sign*.008) - .008) < 1e-9);
+    assert.equal(at(1.75),0); // the occupied neighbour is behind the face
+    assert.equal(at(1.75-sign*Number.EPSILON),0); // pick roundoff
+    volume.setTime(1);
+    assert.equal(at(1.75-sign*.008),0);
+  }
+});
+
+test('the depth lens follows a normal across unequal cells and stops at the first gap', () => {
+  const volume = Object.assign(new StockVolume(), {
+    min:[0,0,0], dims:[4,4,1], pitch:new Vector3(.5,1,2),
+    removal:new Uint16Array(16).fill(65535), classification:new Uint8Array(16),
+  });
+  const distance = () => volume.thicknessAt(new Vector3(.25,.5,1),new Vector3(1,2,0).normalize());
+  // The ray crosses cell corners. Neighbours that it only touches don't
+  // interrupt the first two cells. There is more stock beyond the gap.
+  volume.removal[1] = volume.removal[4] = volume.removal[10] = 0;
+  assert.ok(Math.abs(distance() - Math.hypot(.75,1.5)) < 1e-9);
+  volume.classification[0] = 2;
+  assert.ok(Math.abs(distance() - Math.hypot(.75,1.5)) < 1e-9);
+  volume.removal[5] = 0;
+  assert.equal(distance(),0);
+});
+
+test('the lens search boundary is inclusive regardless of pitch roundoff', () => {
+  for (const w of [.5,.73,.87,1]) {
+    const volume = Object.assign(new StockVolume(), {
+      min:[0,0,0], dims:[5,1,1], pitch:new Vector3(w,1,1),
+      removal:[0,0,0,65535,0], classification:[0,0,0,1,0],
+    });
+    const normal = new Vector3(1,0,0);
+    const from = x => volume.thicknessAt(new Vector3(x,.5,.5),normal);
+    assert.ok(Math.abs(from(0)-4*w) < 1e-9);
+    volume.removal = [0,0,0,0,65535];
+    volume.classification = [0,0,0,0,1];
+    assert.equal(from(.9*w),0);
   }
 });
 

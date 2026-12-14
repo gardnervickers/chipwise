@@ -24,7 +24,6 @@ const scaleStops = STOCK_SCALE.map(({mm}) => scalePosition(mm));
 // Classification planes: 0 air, 1 uncut stock, 2 model, 3 gouge, 4 collision,
 // 6 stock thinner than a voxel that its centre misses (a roughing allowance).
 const MODEL = 2;
-const THIN = 6;
 
 let queue = Promise.resolve();
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -140,7 +139,12 @@ export class StockVolume {
     mesh.onBeforeRender = (_r, _s, camera) => {
       const u = material.uniforms;
       localFromWorld.copy(mesh.matrixWorld).invert();
-      u.eyeVoxel.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(localFromWorld).sub(u.boundsMin.value).divide(pitch);
+      if (camera.isOrthographicCamera) {
+        // Parallel rays use camera +Z towards the eye, independent of pan.
+        u.eyeVoxel.value.setFromMatrixColumn(camera.matrixWorld,2).transformDirection(localFromWorld).divide(pitch);
+      } else {
+        u.eyeVoxel.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(localFromWorld).sub(u.boundsMin.value).divide(pitch);
+      }
       u.clipFromLocal.value.multiplyMatrices(camera.matrixWorldInverse,mesh.matrixWorld).premultiply(camera.projectionMatrix);
       u.normalFromLocal.value.getNormalMatrix(mesh.matrixWorld);
     };
@@ -167,13 +171,6 @@ export class StockVolume {
     if (this.mesh) this.mesh.material.uniforms.playhead.value = this.position(t);
   }
 
-  cell(x, y, z) {
-    const {dims, min, pitch} = this;
-    const i = Math.floor((x-min[0])/pitch.x), j = Math.floor((y-min[1])/pitch.y), k = Math.floor((z-min[2])/pitch.z);
-    if (i < 0 || j < 0 || k < 0 || i >= dims[0] || j >= dims[1] || k >= dims[2]) return -1;
-    return (k*dims[1]+j)*dims[0]+i;
-  }
-
   stockAt(index, t = this.time) {
     if (index < 0) return false;
     const code = this.removal[index];
@@ -181,23 +178,46 @@ export class StockVolume {
     return code === 65535 || (code !== 0 && this.position(t) < code*this.timeScale);
   }
 
-  // Stock still on top of a part surface point, measured along its outward normal.
+  // Walk the playback cells along the part's outward unit normal. Measure
+  // from the picked face to the far edge of the first band of stock. A
+  // fixed step can jump right over the material in the face's own cell.
   thicknessAt(point, normal) {
     if (!this.removal || !this.pitch) return null;
-    const step = Math.min(this.pitch.x,this.pitch.y,this.pitch.z)/2;
-    // Start just outside the surface so its own boundary voxel does not count,
-    // unless that voxel holds stock thinner than itself.
-    let first = -1, last = -1;
-    for (let d = step/4; d < 200; d += d < step ? step/4 : step) {
-      const p = point.clone().addScaledVector(normal,d);
-      const index = this.cell(p.x,p.y,p.z);
-      if (index < 0 && d > step*4) break;
-      if (d < step && this.classification[index] !== THIN) continue;
-      if (this.stockAt(index)) { if (first < 0) first = d; last = d; }
-      else if (first >= 0) break;
-      else if (d > step*6) break;
+    const {min,dims,pitch} = this;
+    const width = Math.min(pitch.x,pitch.y,pitch.z);
+    // The same point picked from two views can round to opposite sides
+    // of a grid face. Resolve boundary ties in voxel units.
+    const tie = 1e-9;
+    const cell = [], step = [], delta = [], next = [];
+    for (const [axis,key] of ['x','y','z'].entries()) {
+      const coord = (point[key]-min[axis])/pitch[key];
+      const boundary = Math.round(coord);
+      const p = Math.abs(coord-boundary) <= tie ? boundary : coord;
+      const d = normal[key]/pitch[key];
+      // On a boundary, start in the cell ahead of the face.
+      cell[axis] = d < 0 ? Math.ceil(p)-1 : Math.floor(p);
+      step[axis] = Math.sign(d);
+      delta[axis] = d === 0 ? Infinity : 1/Math.abs(d);
+      const edge = d < 0 ? cell[axis] : cell[axis]+1;
+      next[axis] = d === 0 ? Infinity : (edge-p)/d;
     }
-    return first < 0 ? 0 : last+step/2;
+    // Keep the existing near-surface search window. Never bridge a gap
+    // once the ray has left the first layer of material.
+    const search = (3+tie)*width;
+    let last = 0;
+    while (cell.every((v,i) => v >= 0 && v < dims[i])) {
+      const end = Math.min(...next);
+      if (!Number.isFinite(end)) break;
+      const index = (cell[2]*dims[1]+cell[1])*dims[0]+cell[0];
+      if (this.stockAt(index)) last = end;
+      else if (last > 0 || end > search) break;
+      // At an edge or corner, skip neighbours touched only at a point.
+      for (let i = 0; i < 3; i++) if (next[i]-end <= tie*width) {
+        cell[i] += step[i];
+        next[i] += delta[i];
+      }
+    }
+    return last;
   }
 
   // Material removed in each interval of the setup clock, in mm³.
@@ -268,7 +288,6 @@ const fragmentShader = `
   bool inGrid(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(dims))); }
   bool hasStock(uint code) { return code == 65535u || (code != 0u && playhead < float(code) * timeScale); }
 
-  bool thin(ivec3 c) { return inGrid(c) && texelFetch(classification, c, 0).r == ${THIN}u; }
   float solid(ivec3 c) {
     if (!inGrid(c)) return 0.0;
     if (!hasStock(texelFetch(removal, c, 0).r)) return 0.0;
@@ -311,7 +330,14 @@ const fragmentShader = `
       p += dv;
       ivec3 c = ivec3(floor(p));
       if (!inGrid(c)) break;
-      if (texelFetch(classification, c, 0).r == ${MODEL}u) return (float(i) + 0.5) * step;
+      if (texelFetch(classification, c, 0).r == ${MODEL}u) {
+        // The steps locate the cell. Measure to its entry face, otherwise
+        // sub-step changes in the hit can paint bands on a flat surface.
+        vec3 offset = hv - vec3(c);
+        vec3 near = mix(-offset, offset - 1.0, greaterThan(normal, vec3(0.0)));
+        vec3 along = near * pitch / max(abs(normal), vec3(1e-8));
+        return max(0.0, max(along.x, max(along.y, along.z)));
+      }
       if (!hasStock(texelFetch(removal, c, 0).r)) break;
     }
     return 1e3;
@@ -321,7 +347,7 @@ const fragmentShader = `
   // the depths along the surface normal and along the six axes. Stock beside
   // a wall is as thick as its distance to that wall, whichever way it faces.
   float thickness(vec3 hv, vec3 normal) {
-    float depth = depthAlong(hv, normal);
+    float depth = dot(normal, normal) > 0.0 ? depthAlong(hv, normal) : 1e3;
     for (int axis = 0; axis < 3; axis++) {
       vec3 e = vec3(0.0);
       e[axis] = 1.0;
@@ -341,7 +367,9 @@ const fragmentShader = `
   }
 
   vec3 grad(ivec3 c, vec3 f) {
-    ivec3 dx = ivec3(2,0,0), dy = ivec3(0,2,0), dz = ivec3(0,0,2);
+    // A single layer has air or MODEL two cells away on both sides.
+    // Sample its immediate neighbours to retain its surface normal.
+    ivec3 dx = ivec3(1,0,0), dy = ivec3(0,1,0), dz = ivec3(0,0,1);
     return vec3(trilinear(corners(c + dx), f) - trilinear(corners(c - dx), f),
                 trilinear(corners(c + dy), f) - trilinear(corners(c - dy), f),
                 trilinear(corners(c + dz), f) - trilinear(corners(c - dz), f));
@@ -359,38 +387,47 @@ const fragmentShader = `
     float stride = 0.5 / max(speed.x, max(speed.y, speed.z));
     float high = -distance;
     float low = high - stride;
+    float below = 0.0, above = 0.0;
     bool hit = false;
     for (int i = 0; i <= 769; i++) {
       vec3 p = exit + dir * high;
-      if (field(p) >= 0.5) { hit = true; break; }
+      above = field(p);
+      if (above >= 0.5) { hit = true; break; }
       if (high >= 0.0) break;
-      low = min(high + emptyBrickExit(p, dir, inv), 0.0);
+      float skip = emptyBrickExit(p, dir, inv);
+      below = skip > 0.0 ? 0.0 : above;
+      low = min(high + skip, 0.0);
       high = min(low + stride, 0.0);
     }
     if (!hit) discard;
     if (low >= -distance) {
       for (int n = 0; n < 5; n++) {
         float mid = (high + low) * 0.5;
-        if (field(exit + dir * mid) >= 0.5) high = mid; else low = mid;
+        float value = field(exit + dir * mid);
+        if (value >= 0.5) { high = mid; above = value; }
+        else { low = mid; below = value; }
       }
+      // Using the inside sample as the depth can bury a thin layer under
+      // the part. Interpolation is exact for a flat cell face and uses the
+      // samples already in hand.
+      high = mix(low, high, (0.5 - below) / (above - below));
     }
     vec3 hv = exit + dir * high;
     vec3 co = hv - 0.5;
     ivec3 c = ivec3(floor(co));
     vec3 g = grad(c, fract(co));
-    vec3 ln = dot(g, g) > 1e-7 ? -g : -dir;
-    vec3 outward = normalize(ln / pitch);
-    vec3 n = normalize(normalFromLocal * outward);
+    // At a symmetric sample use ambient light and the axis depths. The eye
+    // direction is not evidence of an outward normal.
+    bool oriented = dot(g, g) > 1e-7;
+    vec3 outward = oriented ? normalize(-g / pitch) : vec3(0.0);
+    vec3 n = oriented ? normalize(normalFromLocal * outward) : vec3(0.0);
     float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
     vec3 color = heat ? stockColor(thickness(hv, outward)) : amber;
     fragColor = linearToOutputTexel(vec4(color * light, opacity));
-    // Sit just behind the true surface so material within a voxel of the part
-    // never shows through the part's own faces. Thin stock already lies
-    // outside the part, so draw it where it is.
-    bool skin = thin(c) || thin(c + ivec3(1,0,0)) || thin(c + ivec3(0,1,0)) || thin(c + ivec3(1,1,0))
-      || thin(c + ivec3(0,0,1)) || thin(c + ivec3(1,0,1)) || thin(c + ivec3(0,1,1)) || thin(c + ivec3(1,1,1));
-    vec3 behind = hv + dir * (skin ? 0.05 : 0.9);
-    vec4 clip = clipFromLocal * vec4(boundsMin + behind * pitch, 1.0);
+    // MODEL cells are already excluded from the field. Depth-test the actual
+    // hit against the part. A bias along the sight line hides a different
+    // amount of stock at every camera angle, even on a flat wall.
+    vec4 clip = clipFromLocal * vec4(boundsMin + hv * pitch, 1.0);
     gl_FragDepth = 0.5 * (clip.z / clip.w) + 0.5;
   }
 `;
