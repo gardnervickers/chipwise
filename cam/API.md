@@ -67,6 +67,7 @@ Follow the copy's event stream while editing. The server can reclaim unattended 
 | --- | --- | --- |
 | `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed,eventLogEnabled}` |
 | `GET /api/jobs/{id}` | | Current job snapshot |
+| `POST /api/jobs/{id}/model` | Multipart STEP `file` or assembly `product` index, optional `apply=true` | `{report,preview:{model}}`, plus a new `jobId` and `progress` on apply |
 | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
 | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
 | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
@@ -75,6 +76,20 @@ Follow the copy's event stream while editing. The server can reclaim unattended 
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
+
+Model comparison reports `faces` and `edges` in the original model's numbering.
+Each has `kept`, `moved` and `lost` counts. Resized selections are counted
+separately by the length of `resizedIds`. Empty ID lists are omitted.
+`detached` identifies the owner by `kind` and `id` and lists the affected
+`picks`. A lost body role can be cleared. A lost geometry pick, including
+one on a disabled operation or held from a previous method, makes `canApply`
+false. Applying then returns **422**. The original job stays intact.
+
+A model change preserves chain direction and the start and end extensions,
+including when the exporter reverses the underlying edge. An edge point keeps
+its fractional distance along the selected edge. A closed loop's canonical
+start vertex can change. A split edge or ambiguous correspondence requires
+a new selection. Planning and verification run on the new job.
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. A STEP or sample starts with no setups or operations. A saved document carries its authored selections and operations. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 

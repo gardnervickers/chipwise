@@ -2038,6 +2038,15 @@ fn saved_targets(op: &Operation) -> Option<Value> {
     if !targets.chains.is_empty() {
         value["chains"] = json!(targets.chains);
     }
+    if !targets.stock_chains.is_empty() {
+        value["stockChains"] = json!(targets.stock_chains);
+    }
+    if !targets.face_references.is_empty() {
+        value["face_references"] = json!(targets.face_references);
+    }
+    if !targets.edge_references.is_empty() {
+        value["edge_references"] = json!(targets.edge_references);
+    }
     if let Some(closure) = &targets.open_closure {
         value["openClosure"] = json!(closure);
     }
@@ -2723,6 +2732,25 @@ mod tests {
         // The generic 4th axis is a plain trivkins table; TCP is its own entry.
         assert_eq!(machine("xyza-table")["tcp"], json!(false));
         assert_eq!(machine("xyza-table-tcp")["tcp"], json!(true));
+    }
+
+    #[test]
+    fn native_stock_contours_and_named_picks_stay_authored_when_opened() {
+        let part = chipwise_cam::analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/tall-block.step"
+        ))
+        .unwrap();
+        for targets in [
+            json!({"stockChains":part.face_chains(0).unwrap()}),
+            json!({"face_references":[part.face_reference(0).unwrap()]}),
+            json!({"edge_references":[part.edge_reference(0).unwrap()]}),
+        ] {
+            let op = Operation {
+                targets: Some(serde_json::from_value(targets.clone()).unwrap()),
+                ..Operation::new(OpKind::Roughing)
+            };
+            assert_eq!(saved_targets(&op), Some(targets));
+        }
     }
 
     #[test]

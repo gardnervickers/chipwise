@@ -637,9 +637,20 @@ impl Draft {
             .map(|edit| edit.params.clone())
             .unwrap_or_default();
         let mut touched = BTreeSet::new();
+        let mut submitted = BTreeMap::new();
         for (stored, value) in params {
-            let key = client_param(stored);
             let setting = value.get("value").unwrap_or(value);
+            let key = measurement_key(client_param(stored), setting);
+            if let Some(other) = companion_key(key) {
+                if submitted.contains_key(other) || submitted.contains_key(key) {
+                    return Err(vec![authoring::OptionError {
+                        field: stored.clone(),
+                        reason: "Choose either a measurement or a number for this field.".into(),
+                    }]);
+                }
+                pinned.remove(other);
+                submitted.insert(key, stored);
+            }
             // A calculated value or a cleared finish limit removes the pin.
             if value["source"] == "calc" && value.get("value").is_none()
                 || is_finish_setting(key) && setting.is_null()
@@ -661,6 +672,12 @@ impl Draft {
                     touched.contains(&error.field)
                         || slopes.contains(&error.field.as_str())
                             && slopes.iter().any(|slope| touched.contains(*slope))
+                })
+                .map(|mut error| {
+                    if let Some(key) = submitted.get(error.field.as_str()) {
+                        error.field = (*key).clone();
+                    }
+                    error
                 })
                 .collect();
         if errors.is_empty() {
@@ -1178,6 +1195,7 @@ impl Draft {
                     return Err("parameter key is too long".into());
                 }
                 let setting = value.get("value").unwrap_or(value);
+                let key = measurement_key(key, setting);
                 if value["source"] == "calc" && value.get("value").is_none()
                     || is_finish_setting(key) && setting.is_null()
                 {
@@ -1190,20 +1208,8 @@ impl Draft {
                     } else if key == fields::CONTAINMENT.client {
                         reset_op_param(op, edit, fields::BOUNDARY.client);
                     }
-                    // A depth or stickout picked on the part stays linked in
-                    // its own setting; a typed number replaces the pick (#83).
-                    let linked = [
-                        (fields::TRACE_DEPTH.client, fields::TRACE_DEPTH_TO.client),
-                        (fields::STICKOUT.client, fields::REACH_POINT.client),
-                    ];
-                    if let Some(&(number, pick)) = linked.iter().find(|(number, _)| key == *number)
-                    {
-                        if setting.is_object() {
-                            reset_op_param(op, edit, number);
-                            edit.params.insert(pick.into(), setting.clone());
-                            continue;
-                        }
-                        reset_op_param(op, edit, pick);
+                    if companion_key(key).is_some() {
+                        reset_op_param(op, edit, key);
                     }
                     edit.params.insert(key.into(), setting.clone());
                 }
@@ -2085,9 +2091,17 @@ pub fn has_targets(targets: &Value) -> bool {
 
 pub fn has_explicit_targets(targets: &Value) -> bool {
     targets["chainSource"].is_string()
-        || ["faces", "edges", "features", "chains"]
-            .iter()
-            .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
+        || [
+            "faces",
+            "edges",
+            "features",
+            "chains",
+            "stockChains",
+            "face_references",
+            "edge_references",
+        ]
+        .iter()
+        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
 }
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
@@ -2184,8 +2198,32 @@ fn clear_cut(op: &mut Operation) {
     op.readouts = Value::Null;
 }
 
+fn measurement_key<'a>(key: &'a str, value: &Value) -> &'a str {
+    fields::LINKED_MEASUREMENTS
+        .iter()
+        .find(|(number, _)| number.client == key && value.is_object())
+        .map_or(key, |(_, pick)| pick.client)
+}
+
+fn companion_key(key: &str) -> Option<&'static str> {
+    fields::LINKED_MEASUREMENTS
+        .iter()
+        .find_map(|(number, pick)| {
+            if key == number.client {
+                Some(pick.client)
+            } else {
+                (key == pick.client).then_some(number.client)
+            }
+        })
+}
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
-    edit.params.retain(|stored, _| client_param(stored) != key);
+    let companion = companion_key(key);
+    let keep = |stored: &str| {
+        let client = client_param(stored);
+        client != key && Some(client) != companion
+    };
+    edit.params.retain(|stored, _| keep(stored));
     if key == fields::TOOL.client || key == fields::TOOL.native {
         edit.tool_id = None;
         clear_cut(op);
@@ -2206,7 +2244,7 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     }
     // A withdrawn option no longer has an active editor or native_param,
     // but either spelling may still be pinned on the saved operation.
-    op.overrides.retain(|native, _| client_param(native) != key);
+    op.overrides.retain(|native, _| keep(native));
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {

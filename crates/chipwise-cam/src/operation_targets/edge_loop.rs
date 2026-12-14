@@ -240,6 +240,13 @@ impl Part {
             .collect()
     }
 
+    /// Display edge and native sample sense for each step of the canonical
+    /// walk. Renumbering vertices can change both its start and direction.
+    pub(crate) fn chain_steps(&self, chain: &GeometryChain) -> Option<Vec<(usize, bool)>> {
+        let walk = self.walk_edges(&chain.edges, CHAIN_HELP).ok()?;
+        (walk.closed == chain.closed).then_some(walk.edges)
+    }
+
     fn walk_edges(&self, ids: &[String], invalid: &str) -> Result<Walk, String> {
         let mut segments = BTreeMap::new();
         let mut incidence = BTreeMap::<usize, Vec<usize>>::new();

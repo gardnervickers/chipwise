@@ -530,6 +530,10 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
             )
         }),
         ValueKind::Heights => spec::heights::Heights::parse(value).err(),
+        // The draft retains the original reference. The native planner
+        // still requires a resolved point in the part frame.
+        ValueKind::PartPoint if key == setting.client => (!spec::is_part_pick(value))
+            .then(|| "Pick a face, an edge or a point on the part.".into()),
         ValueKind::PartPoint => spec::part_point(value)
             .is_none()
             .then(|| "A picked point needs finite X, Y and Z.".into()),
@@ -658,6 +662,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
             entry.face_references.extend(unresolved.face_references);
             entry.edge_references.extend(unresolved.edge_references);
             entry.chains.extend(unresolved.chains);
+            entry.stock_chains.extend(unresolved.stock_chains);
             if unresolved.chain_source.is_some() {
                 entry.chain_source = unresolved.chain_source;
             }

@@ -302,15 +302,16 @@ impl Draft {
             }
         }
         for (id, edit) in &mut draft.ops {
+            let mut picks = reimport::renumber_settings(&mut edit.params, &matches);
             if let Some(targets) = edit.targets.as_mut() {
-                let picks = reimport::renumber_value(targets, &matches);
-                if !picks.is_empty() {
-                    detached.push(reimport::Detached {
-                        kind: "operation",
-                        id: id.clone(),
-                        picks,
-                    });
-                }
+                picks.extend(reimport::renumber_value(targets, &matches));
+            }
+            if !picks.is_empty() {
+                detached.push(reimport::Detached {
+                    kind: "operation",
+                    id: id.clone(),
+                    picks,
+                });
             }
         }
         // The engine job and the client's values name the same picks: one

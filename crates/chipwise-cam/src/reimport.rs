@@ -23,11 +23,16 @@ pub struct Matches<'a> {
     new: &'a Part,
     pub faces: BTreeMap<usize, usize>,
     pub edges: BTreeMap<usize, usize>,
+    #[serde(skip)]
+    reversed_edges: std::collections::BTreeSet<usize>,
+    #[serde(skip)]
+    resized_faces: Vec<usize>,
+    #[serde(skip)]
+    resized_edges: Vec<usize>,
     /// Faces matched by shape after moving (same kind, size and
     /// direction), with how far their centroids moved (mm).
     pub moved_faces: BTreeMap<usize, [f64; 3]>,
-    /// Edges matched by shape after moving (same length, ends and middle
-    /// shifted together), with how far they moved (mm).
+    /// Edges whose samples shifted together, and how far they moved (mm).
     pub moved_edges: BTreeMap<usize, [f64; 3]>,
 }
 
@@ -54,6 +59,9 @@ pub struct Counts {
     pub kept: usize,
     pub moved: usize,
     pub lost: usize,
+    /// Picks retained by their incident surfaces despite a dimension change.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resized_ids: Vec<usize>,
     /// The old numbers of the faces matched after moving, and of those with
     /// no match.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -67,7 +75,7 @@ pub struct Counts {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Detached {
-    /// `setup`, `operation`, or `body` (the ID is the role).
+    /// `job`, `setup`, `operation`, or `body` (the ID is the role).
     pub kind: &'static str,
     pub id: String,
     /// The old picks with no match, such as `face-3`.
@@ -88,171 +96,12 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
 
-/// Same kind, size and direction, wherever it is.
-fn alike(a: &Face, b: &Face) -> bool {
-    a.kind == b.kind
-        && (a.area - b.area).abs() <= 1e-4 * a.area.max(1.)
-        && match (a.radius, b.radius) {
-            (Some(x), Some(y)) => (x - y).abs() <= SAME,
-            (None, None) => true,
-            _ => false,
-        }
-        && match (a.direction, b.direction) {
-            (Some(x), Some(y)) => (0..3).map(|i| x[i] * y[i]).sum::<f64>().abs() > 1. - 1e-9,
-            (None, None) => true,
-            _ => false,
-        }
-}
-
-/// Each edge's ends and middle, and its length, from the mesh's polyline.
-fn edges(part: &Part) -> Vec<Option<([[f64; 3]; 3], f64)>> {
-    part.model
-        .iter()
-        .flat_map(|model| model.polylines())
-        .map(|edge| {
-            let points = edge?;
-            let length = points
-                .windows(2)
-                .map(|pair| distance(pair[0], pair[1]))
-                .sum();
-            Some((
-                [*points.first()?, points[points.len() / 2], *points.last()?],
-                length,
-            ))
-        })
-        .collect()
-}
-
-// Keep the two shortest distances so the answer does not depend on
-// enumeration order. A tie in either direction leaves the pick unresolved.
-#[derive(Default)]
-struct Nearest {
-    best: Option<(usize, f64, [f64; 3])>,
-    second: Option<f64>,
-}
-
-impl Nearest {
-    fn offer(&mut self, id: usize, delta: [f64; 3]) {
-        let d = distance(delta, [0.; 3]);
-        if !d.is_finite() {
-            return;
-        }
-        if self.best.is_none_or(|(_, best, _)| d < best) {
-            self.second = self.best.replace((id, d, delta)).map(|(_, d, _)| d);
-        } else if self.second.is_none_or(|second| d < second) {
-            self.second = Some(d);
-        }
-    }
-
-    fn unique(&self) -> Option<(usize, [f64; 3])> {
-        let (id, d, delta) = self.best?;
-        self.second
-            .is_none_or(|next| next - d > SAME)
-            .then_some((id, delta))
-    }
-}
-
-fn pair<T>(
-    before: &BTreeMap<usize, T>,
-    after: &BTreeMap<usize, T>,
-    shift: impl Fn(&T, &T) -> Option<[f64; 3]>,
-    kept: &mut BTreeMap<usize, usize>,
-    moved: &mut BTreeMap<usize, [f64; 3]>,
-) {
-    let mut taken = std::collections::BTreeSet::new();
-    // Reserve stationary geometry before comparing translated shapes.
-    for stationary in [true, false] {
-        let mut forward = BTreeMap::<usize, Nearest>::new();
-        let mut reverse = BTreeMap::<usize, Nearest>::new();
-        for (&id, old) in before {
-            if kept.contains_key(&id) {
-                continue;
-            }
-            for (&slot, new) in after {
-                if taken.contains(&slot) {
-                    continue;
-                }
-                if let Some(by) = shift(old, new) {
-                    forward.entry(id).or_default().offer(slot, by);
-                    reverse.entry(slot).or_default().offer(id, by);
-                }
-            }
-        }
-        for (id, nearest) in forward {
-            if let Some((slot, by)) = nearest.unique()
-                && reverse[&slot]
-                    .unique()
-                    .is_some_and(|(other, _)| other == id)
-                && (distance(by, [0.; 3]) <= SAME) == stationary
-            {
-                kept.insert(id, slot);
-                taken.insert(slot);
-                if !stationary {
-                    moved.insert(id, by);
-                }
-            }
-        }
-        if kept.len() == before.len() {
-            break;
-        }
-    }
-}
-
-/// Match the new part's faces and edges to the old's.
-pub fn matches<'a>(old: &'a Part, new: &'a Part) -> Matches<'a> {
-    let (before, after) = (faces(old), faces(new));
-    let mut matched = Matches {
-        old,
-        new,
-        faces: BTreeMap::new(),
-        edges: BTreeMap::new(),
-        moved_faces: BTreeMap::new(),
-        moved_edges: BTreeMap::new(),
-    };
-    pair(
-        &before,
-        &after,
-        |a, b| alike(a, b).then(|| std::array::from_fn(|i| b.centroid[i] - a.centroid[i])),
-        &mut matched.faces,
-        &mut matched.moved_faces,
-    );
-    let indexed = |part| {
-        edges(part)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, edge)| Some((i, edge?)))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let shift = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| -> Option<[f64; 3]> {
-        let by =
-            |from: [f64; 3], to: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| to[i] - from[i]) };
-        let moved = by(a[0], b[0]);
-        let reversed = by(a[0], b[2]);
-        let along = |d: [f64; 3], ends: [usize; 3]| {
-            (0..3).all(|k| distance(by(a[k], b[ends[k]]), d) <= SAME)
-        };
-        if along(moved, [0, 1, 2]) {
-            Some(moved)
-        } else if along(reversed, [2, 1, 0]) {
-            Some(reversed)
-        } else {
-            None
-        }
-    };
-    pair(
-        &indexed(old),
-        &indexed(new),
-        |(a, length), (b, other)| {
-            if (length - other).abs() > SAME {
-                return None;
-            }
-            shift(a, b)
-        },
-        &mut matched.edges,
-        &mut matched.moved_edges,
-    );
-    matched
-}
+#[cfg(test)]
+mod continuity;
+mod matching;
+pub use matching::matches;
+#[cfg(test)]
+use matching::pair;
 
 /// Renumbers picks, recording the ones with no match.
 struct Renumber<'a> {
@@ -349,6 +198,74 @@ impl Renumber<'_> {
         }
     }
 
+    fn context(&mut self, label: &str, apply: impl FnOnce(&mut Self)) {
+        let start = self.lost.len();
+        apply(self);
+        for pick in &mut self.lost[start..] {
+            *pick = format!("{label} · {pick}");
+        }
+    }
+
+    fn chain(&mut self, chain: &mut crate::GeometryChain) {
+        let m = self.matches;
+        let old = m.old.chain_steps(chain);
+        let start = self.lost.len();
+        for edge in &mut chain.edges {
+            self.edge_name(edge);
+        }
+        if self.lost.len() != start {
+            return;
+        }
+        let Some((old, new)) = old.zip(m.new.chain_steps(chain)) else {
+            self.lost.push("changed connectivity".into());
+            return;
+        };
+        // Vertex numbers decide which way a canonical walk runs, even on
+        // an open chain. Every mapped step must agree on the same reversal.
+        let senses: BTreeMap<_, _> = new.into_iter().collect();
+        let mut flip = None;
+        for (edge, forward) in old {
+            let Some(&now) = m.edges.get(&edge).and_then(|j| senses.get(j)) else {
+                self.lost.push(format!("edge-{edge}"));
+                return;
+            };
+            let reverse = forward ^ m.reversed_edges.contains(&edge) ^ now;
+            if flip.replace(reverse).is_some_and(|prev| prev != reverse) {
+                self.lost.push("changed direction".into());
+                return;
+            }
+        }
+        chain.reversed ^= flip.unwrap_or_default();
+    }
+
+    fn targets(&mut self, targets: &mut crate::OperationTargets) {
+        for face in &mut targets.faces {
+            let mut index = *face as usize;
+            self.face(&mut index);
+            *face = index as u64;
+        }
+        for edge in &mut targets.edges {
+            self.edge_name(edge);
+        }
+        for feature in &mut targets.features {
+            self.feature(feature);
+        }
+        for reference in &mut targets.face_references {
+            self.face_reference(reference);
+        }
+        for reference in &mut targets.edge_references {
+            self.edge_reference(reference);
+        }
+        for (label, chains) in [
+            ("Chain", &mut targets.chains),
+            ("Stock contour", &mut targets.stock_chains),
+        ] {
+            for (n, chain) in chains.iter_mut().enumerate() {
+                self.context(&format!("{label} {}", n + 1), |r| r.chain(chain));
+            }
+        }
+    }
+
     fn take(&mut self) -> Vec<String> {
         std::mem::take(&mut self.lost)
     }
@@ -357,6 +274,19 @@ impl Renumber<'_> {
 /// Renumber every pick the job holds: setup axes and zeros, operation
 /// targets, chains and tool axes. Commit only a complete remap.
 pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
+    // Slot addresses only have meaning in the job's original import.
+    if (!job.step.sha256.is_empty() && job.step.sha256 != matches.old.sha256)
+        || job
+            .step
+            .product
+            .is_some_and(|product| product != crate::bodies::product(matches.old))
+    {
+        return vec![Detached {
+            kind: "job",
+            id: job.step.filename.clone(),
+            picks: vec!["original STEP product".into()],
+        }];
+    }
     let mut renumber = Renumber {
         matches,
         lost: Vec::new(),
@@ -383,29 +313,14 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
     }
     for operation in &mut candidate.operations {
         if let Some(targets) = operation.targets.as_mut() {
-            for face in &mut targets.faces {
-                let mut index = *face as usize;
-                renumber.face(&mut index);
-                *face = index as u64;
-            }
-            for edge in &mut targets.edges {
-                renumber.edge_name(edge);
-            }
-            for feature in &mut targets.features {
-                renumber.feature(feature);
-            }
-            for reference in &mut targets.face_references {
-                renumber.face_reference(reference);
-            }
-            for reference in &mut targets.edge_references {
-                renumber.edge_reference(reference);
-            }
-            for chain in targets.chains.iter_mut().chain(&mut targets.stock_chains) {
-                for edge in &mut chain.edges {
-                    renumber.edge_name(edge);
-                }
-            }
+            renumber.targets(targets);
         }
+        if let Some(targets) = operation.unresolved_targets.as_mut() {
+            renumber.context("Previous method", |r| r.targets(targets));
+        }
+        renumber
+            .lost
+            .extend(renumber_settings(&mut operation.overrides, matches));
         if let Some(Orientation::ToolAxis {
             from: Some(pick), ..
         }) = operation.orientation.as_mut()
@@ -422,9 +337,53 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
         }
     }
     if detached.is_empty() {
+        candidate.step.sha256.clone_from(&matches.new.sha256);
+        candidate.step.product = Some(crate::bodies::product(matches.new));
         *job = candidate;
     }
     detached
+}
+
+/// Remap only declared operation settings with part references. Both a
+/// native override and a workbench edit may survive to a later plan.
+pub fn renumber_settings(
+    values: &mut serde_json::Map<String, Value>,
+    matches: &Matches,
+) -> Vec<String> {
+    use crate::spec::settings as fields;
+    let mut lost = Vec::new();
+    let mut replacements = Vec::new();
+    for (key, value) in values.iter() {
+        let setting = fields::LINKED_MEASUREMENTS
+            .into_iter()
+            .map(|(_, pick)| pick)
+            .chain([
+                &fields::START_POINT,
+                &fields::PROFILE_ENTRY,
+                &fields::BOUNDARY,
+                &fields::AVOID,
+            ])
+            .find(|field| key == field.native || key == field.client);
+        if setting.is_none() && key != crate::operation_targets::WORKBENCH_TARGETS {
+            continue;
+        }
+        let mut next = value.clone();
+        let picks = renumber_value(&mut next, matches);
+        if let Some(field) = setting {
+            lost.extend(
+                picks
+                    .into_iter()
+                    .map(|pick| format!("{} · {pick}", field.label)),
+            );
+        } else {
+            lost.extend(picks);
+        }
+        replacements.push((key.clone(), next));
+    }
+    if lost.is_empty() {
+        values.extend(replacements);
+    }
+    lost
 }
 
 /// Renumber a client value that names picks, as `face-3`, `edge-7` or an
@@ -455,12 +414,37 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
             "edge_references" if !value.is_array() => {
                 return reference(value, renumber, |r, v| r.edge_reference(v));
             }
-            "faces" | "edges" if value.is_u64() || value.is_string() => {
+            "chains" | "stockChains" if value.is_array() => {
+                let label = if key == "chains" {
+                    "Chain"
+                } else {
+                    "Stock contour"
+                };
+                for (n, item) in value.as_array_mut().unwrap().iter_mut().enumerate() {
+                    renumber.context(&format!("{label} {}", n + 1), |r| {
+                        let Ok(mut chain) =
+                            serde_json::from_value::<crate::GeometryChain>(item.clone())
+                        else {
+                            r.lost.push("invalid chain".into());
+                            return;
+                        };
+                        r.chain(&mut chain);
+                        item["edges"] = serde_json::json!(chain.edges);
+                        if chain.reversed || item.get("reversed").is_some() {
+                            item["reversed"] = Value::Bool(chain.reversed);
+                        }
+                    });
+                }
+                return;
+            }
+            "face" | "faces" | "protected_faces" | "edge" | "edges"
+                if value.is_u64() || value.is_string() =>
+            {
                 let numeric = value.is_u64();
                 let slot = value.as_u64().or_else(|| value.as_str()?.parse().ok());
                 if let Some(slot) = slot {
                     let mut index = slot as usize;
-                    if key == "faces" {
+                    if matches!(key, "face" | "faces" | "protected_faces") {
                         renumber.face(&mut index);
                     } else {
                         renumber.edge(&mut index);
@@ -482,17 +466,24 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
             Value::String(name) if matches!(key, "pick" | "from") => renumber.named(name),
             Value::Array(items) => items.iter_mut().for_each(|item| walk(key, item, renumber)),
             Value::Object(fields) => {
-                // A pick written as an AxisPick object.
-                if fields.len() == 1
-                    && let Ok(mut pick) =
-                        serde_json::from_value::<AxisPick>(Value::Object(fields.clone()))
+                // A station is measured along the edge's native samples.
+                // Reversing their order must preserve the selected point.
+                if let Some(edge) = fields.get("edge")
+                    && let Some(slot) = edge.as_u64().map(|n| n as usize).or_else(|| {
+                        let id = edge.as_str()?;
+                        id.strip_prefix("edge-").unwrap_or(id).parse().ok()
+                    })
+                    && renumber.matches.reversed_edges.contains(&slot)
+                    && let Some(at) = fields.get("at").and_then(Value::as_f64)
                 {
-                    renumber.pick(&mut pick);
-                    *value = serde_json::to_value(pick).unwrap_or_default();
-                    return;
+                    fields.insert("at".into(), Value::from(1. - at));
                 }
                 for (key, item) in fields {
-                    walk(key, item, renumber);
+                    if key == "rotaryAxis" {
+                        renumber.context("Rotary axis", |r| walk(key, item, r));
+                    } else {
+                        walk(key, item, renumber);
+                    }
                 }
             }
             _ => {}
@@ -526,7 +517,8 @@ pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>
             after: size(new),
         },
         faces: Counts {
-            kept: matches.faces.len() - matches.moved_faces.len(),
+            kept: matches.faces.len() - matches.moved_faces.len() - matches.resized_faces.len(),
+            resized_ids: matches.resized_faces.clone(),
             moved: matches.moved_faces.len(),
             lost: lost_ids.len(),
             moved_ids: matches.moved_faces.keys().copied().collect(),
@@ -534,7 +526,8 @@ pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>
             moved_by: matches.moved_faces.clone(),
         },
         edges: Counts {
-            kept: matches.edges.len() - matches.moved_edges.len(),
+            kept: matches.edges.len() - matches.moved_edges.len() - matches.resized_edges.len(),
+            resized_ids: matches.resized_edges.clone(),
             moved: matches.moved_edges.len(),
             lost: lost_edges.len(),
             moved_ids: matches.moved_edges.keys().copied().collect(),
@@ -682,12 +675,12 @@ mod tests {
             ..matches(&part, &part)
         };
         let mut value = serde_json::json!({"faces":[2],"edges":["2","edge-2"],
-            "stockChains":[{"edges":["2"]}],"name":"face-2"});
+            "name":"face-2"});
         assert!(renumber_value(&mut value, &found).is_empty());
         assert_eq!(
             value,
             serde_json::json!({"faces":[4],"edges":["7","edge-7"],
-            "stockChains":[{"edges":["7"]}],"name":"face-2"})
+            "name":"face-2"})
         );
     }
 
@@ -700,7 +693,7 @@ mod tests {
             pair(
                 old,
                 new,
-                |a, b| Some([a - b, 0., 0.]),
+                |a, b| Some(matching::Change::Shift([a - b, 0., 0.])),
                 &mut kept,
                 &mut BTreeMap::new(),
             );
@@ -721,9 +714,10 @@ mod tests {
             edges: vec!["2".into()],
             ..Default::default()
         };
-        let chain: crate::GeometryChain =
-            serde_json::from_value(serde_json::json!({"edges":["2","edge-2"],"closed":true}))
-                .unwrap();
+        let chain = old
+            .geometry_chain(&[format!("edge-{edge}")], false)
+            .unwrap();
+        assert!(chain.closed);
         targets.chains.push(chain.clone());
         targets.stock_chains.push(chain);
         let mut raw = serde_json::to_value(&targets).unwrap();
@@ -753,7 +747,7 @@ mod tests {
         assert_eq!(updated.face_references, [new.face_reference(next).unwrap()]);
         assert_eq!(updated.edges, ["7"]);
         for chain in [&updated.chains[0], &updated.stock_chains[0]] {
-            assert_eq!(chain.edges, ["7", "edge-7"]);
+            assert_eq!(chain.edges, [format!("edge-{}", found.edges[&edge])]);
         }
     }
 

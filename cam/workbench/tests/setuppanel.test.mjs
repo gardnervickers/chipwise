@@ -64,7 +64,7 @@ test('a new version of the model reads as what changed and what loses a pick', (
     detached: [{kind: 'operation', id: 'a', picks: ['face-3']}, {kind: 'setup', id: 's', picks: ['face-1', 'edge-2']}]};
   assert.deepEqual(reimportLines(report, names), {
     changed: ['Size 120 × 80 × 25 → 120 × 80 × 28 mm', '1 face moved', '2 faces changed shape or gone'],
-    detached: ['Op a: 1 pick to make again', 'Setup 1: 2 picks to make again']});
+    detached: ['Op a · Reselect face-3', 'Setup 1 · Reselect face-1, edge-2']});
   assert.deepEqual(reimportLines({detached:[{kind:'body', id:'stock', picks:['1']}]}, names),
     {changed:[], detached:['Stock body selection will be cleared']});
   assert.deepEqual(reimportLines({faces: {kept: 9}, edges: {kept: 9, moved: 1, lost: 0}, size: {before: [1, 2, 3], after: [1, 2, 3]}}, names),
@@ -91,7 +91,7 @@ test('a moved hole reads as the hole and how far it moved, and a toolpath is lis
   const report = {faces: {kept: 9, moved: 3, lost: 0, movedIds: [4, 5, 6], movedBy: {4: [6, 0, 0]}}, edges: {},
     detached: [{kind: 'operation', id: 'c', picks: ['edge-3']}, {kind: 'operation', id: 'c', picks: ['edge-3']}]};
   assert.deepEqual(reimportLines(report, names, features), {
-    changed: ['Hole Ø5 · 8 deep moved +6 mm X', '1 face moved'], detached: ['Op c: 1 pick to make again']});
+    changed: ['Hole Ø5 · 8 deep moved +6 mm X', '1 face moved'], detached: ['Op c · Reselect edge-3']});
 });
 
 test('a vise grip deeper than the stock is refused with one that fits', () => {
@@ -101,4 +101,12 @@ test('a vise grip deeper than the stock is refused with one that fits', () => {
   assert.equal(setupValueProblem(setup, 'vise.gripDepth', 0).suggested, 6);
   assert.match(setupValueProblem(setup, 'vise.jawWidth', -3).invalid, /0 or more/);
   assert.equal(setupValueProblem(setup, 'wcs', 'G55'), null);
+});
+
+test('resized geometry stays attached and lost selections name their settings', () => {
+  const report = {faces:{resizedIds:[4]}, edges:{resizedIds:[5,6]},
+    detached:[{kind:'operation', id:'a', picks:['Avoid · face-7','Stock contour 2 · edge-3']}]};
+  assert.deepEqual(reimportLines(report, () => 'Finish'), {
+    changed:['1 face resized','2 edges resized'],
+    detached:['Finish · Reselect Avoid · face-7, Stock contour 2 · edge-3']});
 });

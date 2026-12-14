@@ -3865,7 +3865,9 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
     // Picks a method change set aside are lost, not absent: planning the
     // remainder could widen to every candidate (#117).
     if let Some(parked) = operation.unresolved_targets.as_ref() {
-        let chains = !parked.chains.is_empty() || parked.chain_source.is_some();
+        let chains = !parked.chains.is_empty()
+            || !parked.stock_chains.is_empty()
+            || parked.chain_source.is_some();
         if chains
             || !parked.faces.is_empty()
             || !parked.edges.is_empty()

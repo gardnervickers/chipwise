@@ -131,6 +131,8 @@ export function reimportLines(report, names, features = []) {
   }
   const loose = (faces.movedIds ? [...moved].filter((id) => !named.has(id)).length : faces.moved) ?? 0;
   if (loose) changed.push(plural(loose, 'face moved', 'faces moved'));
+  if (faces.resizedIds?.length) changed.push(plural(faces.resizedIds.length, 'face resized', 'faces resized'));
+  if (edges.resizedIds?.length) changed.push(plural(edges.resizedIds.length, 'edge resized', 'edges resized'));
   if (faces.lost) changed.push(plural(faces.lost, 'face changed shape or gone', 'faces changed shape or gone'));
   // Edges follow their faces; they only say something when no face did.
   if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(plural(edges.moved + edges.lost, 'edge changed', 'edges changed'));
@@ -140,9 +142,11 @@ export function reimportLines(report, names, features = []) {
     const key = `${kind}:${id}`;
     lost.set(key, {kind, id, picks:new Set([...(lost.get(key)?.picks ?? []), ...picks])});
   }
-  const detached = [...lost.values()].map(({kind, id, picks}) => kind === 'body'
-    ? `${ROLES.find(([role]) => role === id)?.[1] ?? id} body selection will be cleared`
-    : `${names(kind, id)}: ${plural(picks.size, 'pick')} to make again`);
+  const detached = [...lost.values()].map(({kind, id, picks}) => {
+    if (kind === 'job') return `The original STEP product for ${id} does not match this job`;
+    if (kind === 'body') return `${ROLES.find(([role]) => role === id)?.[1] ?? id} body selection will be cleared`;
+    return `${names(kind, id)} · Reselect ${[...picks].join(', ')}`;
+  });
   return {changed, detached};
 }
 

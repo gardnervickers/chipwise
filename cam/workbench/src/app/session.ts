@@ -596,7 +596,7 @@ async function compare(model: {file?: File, product?: number, name: string}) {
     Object.assign(request, {report});
     // The faces the new version changes, lit on the part as it is now, and
     // the new version drawn see-through over it.
-    viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+    viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.resizedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
     if (preview?.model) {
       const setup = viewport.active;
       api.mesh(id, 'part', setup || undefined, undefined, undefined, preview.model)

@@ -353,6 +353,11 @@ pub fn display_unit(key: &str) -> Unit {
         .map_or(Unit::None, |setting| setting.unit)
 }
 
+/// A number and its linked measurement are alternate inputs to one field.
+/// A draft keeps the pick until the part and the setup are available.
+pub const LINKED_MEASUREMENTS: [(&Setting, &Setting); 2] =
+    [(&STICKOUT, &REACH_POINT), (&TRACE_DEPTH, &TRACE_DEPTH_TO)];
+
 pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POINT];
 pub const REST_COMMON: &[&Setting] = &[
     &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &HEIGHTS, &SLOPE_MIN, &SLOPE_MAX,
