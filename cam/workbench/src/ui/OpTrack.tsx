@@ -7,25 +7,13 @@
 import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
-import { collisionStops, scoped, scrubTo, showMark, simFor, togglePlay } from '../app/plan.ts';
-import { bars, following, panned, ruler, runAt, runsOf, stamp, within, zoomed, type Run } from '../lib/scope.ts';
+import { collisionStops, scoped, scopeStrip, scrubTo, showMark, togglePlay } from '../app/plan.ts';
+import { bars, following, panned, ruler, runAt, stamp, within, zoomed } from '../lib/scope.ts';
 import { Loads } from './Loads.tsx';
 import { cx } from './kit.tsx';
 
 const STRIP = 26;
 const label = (move: string | null) => moveLabel(move) || 'Feed';
-
-// The toolpath's runs, made once per simulation and toolpath.
-const made = new WeakMap<object, Map<string, Run[]>>();
-function runsFor(span: any): Run[] {
-  const sim = simFor(span);
-  if (!sim) return [];
-  let byOp = made.get(sim);
-  if (!byOp) made.set(sim, byOp = new Map());
-  const key = `${span.op}@${span.local0}`;
-  if (!byOp.has(key)) byOp.set(key, runsOf(sim, span.op, span.local0));
-  return byOp.get(key)!;
-}
 
 // Zooms the toolpath in view by `factor` (under 1 is in), about the
 // playhead while it is in view, else about the middle.
@@ -56,7 +44,7 @@ export function OpTrack() {
   const span = scoped();
   const {t, playing} = clockSig.value;
   const d = span ? span.t1 - span.t0 : 0;
-  const runs = span ? runsFor(span) : [];
+  const runs = span ? scopeStrip(span).runs : [];
   // Playing, the playhead stays in sight: the window turns over past it.
   if (span && playing) {
     const view = following(S.scopeView, d, t - span.t0);

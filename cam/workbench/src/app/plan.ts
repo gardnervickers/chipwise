@@ -14,6 +14,7 @@ import { syncPlanes, syncSnaps, targetFaces } from './picking.ts';
 import { syncBusy } from './view.ts';
 import { syncToolPreview } from './inspect.ts';
 import { stored, store } from '../lib/format.ts';
+import { MIN_VIEW, runsOf, within, type Run } from '../lib/scope.ts';
 import type { Job } from '../types.ts';
 
 // ---------- planning progress ----------
@@ -615,6 +616,42 @@ export function setScope(on: boolean) {
   }
   S.scopeView = null;
   seek(S.t, true, false);
+  redraw();
+}
+
+// The operation strip and its shortcuts use the same timed runs. Only
+// explicit Cutting moves identify the transitions, never a guessed feed.
+interface Strip {runs: Run[], cuts: {entry: number, exit: number} | null}
+const strips = new WeakMap<object, Map<string, Strip>>();
+export function scopeStrip(span: any): Strip {
+  const sim = simFor(span);
+  if (!sim) return {runs:[], cuts:null};
+  let byOp = strips.get(sim);
+  if (!byOp) strips.set(sim, byOp = new Map());
+  const key = `${span.op}@${span.local0}`;
+  if (!byOp.has(key)) {
+    const runs = runsOf(sim, span.op, span.local0);
+    const first = runs.find(r => r.move === 'cut');
+    const cuts = first ? {entry:first.t0, exit:runs.findLast(r => r.move === 'cut')!.t1} : null;
+    byOp.set(key, {runs, cuts});
+  }
+  return byOp.get(key)!;
+}
+
+// Seek to the actual event. The window shows the surrounding motion and
+// may shift at either end, but its edges never determine the tool pose.
+// Without Cutting labels use the endpoints of the operation.
+export function inspectScope(part: 'entry' | 'exit' | 'fit') {
+  const span = scoped();
+  if (!span) return;
+  if (part === 'fit') {
+    S.scopeView = null;
+  } else {
+    const d = span.t1 - span.t0, half = Math.max(MIN_VIEW, Math.min(5, d / 2)) / 2;
+    const at = scopeStrip(span).cuts?.[part] ?? (part === 'entry' ? 0 : d);
+    S.scopeView = d <= MIN_VIEW ? null : within([at - half, at + half], d);
+    scrubTo(span.t0 + at);
+  }
   redraw();
 }
 

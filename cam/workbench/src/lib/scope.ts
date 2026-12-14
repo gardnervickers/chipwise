@@ -73,9 +73,10 @@ export function stamp(seconds: number, step = 1, minutes = seconds >= 60) {
 }
 
 // The clock of a toolpath played alone: time into it over its length, to
-// a hundredth of a second under a minute, a tenth over.
-export function opClock(t: number, d: number) {
-  const minutes = d >= 60, step = minutes ? .1 : .01;
+// a hundredth of a second under a minute, a tenth over. Zoomed in,
+// show milliseconds so fine steps can be read at the playhead.
+export function opClock(t: number, d: number, zoomed = false) {
+  const minutes = d >= 60, step = zoomed || d <= MIN_VIEW ? .001 : minutes ? .1 : .01;
   const at = stamp(Math.min(t, d), step, minutes), of = stamp(d, step, minutes);
   return minutes ? `${at} / ${of}` : `${at.slice(0, -1)} / ${of.slice(0, -1)} s`;
 }
