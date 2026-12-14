@@ -108,6 +108,9 @@ boss-wall-pocket.step - boss-pocket.step's plate and pocket with the 6 mm
 
 prongs.step - Three 3 mm prongs with 3 mm gaps and a common 5 mm hole.
 
+open-steps.step - Two full-width shelves open toward -Y. The floors
+                  at 9.7 and 6.25 mm span 12 and 10 mm respectively.
+
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
 writer numbers each product by its place in the run, so every run writes all
@@ -449,6 +452,12 @@ def prongs():
                cylinder(0, 3, -1, 2.5, 17))
 
 
+def open_steps():
+    return cut(box(0, 0, 0, 60, 36, 14),
+               box(0, -7.5, 9.7, 62, 23, 5.3),
+               box(0, -13.5, 6.25, 62, 11, 8.75))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -466,7 +475,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bodies-assembly": bodies, "one-part-assembly": one_part_assembly,
            "instances-assembly": instances_assembly,
            "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
-           "tilted-pocket": tilted_pocket, "small-pocket": small_pocket}
+           "tilted-pocket": tilted_pocket, "small-pocket": small_pocket,
+           "open-steps": open_steps}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

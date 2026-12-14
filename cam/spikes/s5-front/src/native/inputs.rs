@@ -35,6 +35,7 @@ use std::sync::Arc;
 use super::{
     preparation_input_error,
     region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound},
+    shoulder,
 };
 use crate::{
     polygon_flow::{approached, beside, joined, standing, standing_removable},
@@ -133,6 +134,12 @@ pub(super) struct Scheduled {
     pub level: RoughingLevel,
     pub section: AdaptiveSection,
     pub source: ScheduledSource,
+}
+
+pub(super) struct Schedule {
+    pub levels: Vec<Scheduled>,
+    pub shoulders: std::collections::BTreeMap<usize, shoulder::Trial>,
+    pub omitted_floor: Option<OmittedFloor>,
 }
 
 /// A floor left out while attempting cuts on the reachable levels.
@@ -505,7 +512,7 @@ impl<'a> Recipe<'a> {
         &self,
         ctx: &PatternCtx<'_>,
         stops: &[f64],
-    ) -> Result<(Vec<Scheduled>, Option<OmittedFloor>), PlanError> {
+    ) -> Result<Schedule, PlanError> {
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
             || !ctx.chart.uniform_metric()
             || ctx.chart.period().is_some()
@@ -631,11 +638,43 @@ impl<'a> Recipe<'a> {
                 }
             }
         }
+        let levels = self.refine(ctx, family, &base, schedule)?;
+        let mut shoulders = std::collections::BTreeMap::new();
+        if self.traversal != Traversal::LevelFirst && !self.rest && unreachable.is_none() {
+            let side = self.side_floor.map(|z| z + self.params.bottom_allowance);
+            let mut spare = MAX_LEVELS.saturating_sub(levels.len());
+            for (range, floor) in shoulder::intervals(&levels, stops) {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                if Some(floor) == side {
+                    continue;
+                }
+                if let Some(trial) =
+                    shoulder::propose(ctx, family, self, &levels[range.clone()], floor, spare)
+                {
+                    spare = spare.saturating_sub(trial.levels.len().saturating_sub(range.len()));
+                    shoulders.insert(range.start, trial);
+                }
+            }
+        }
+        Ok(Schedule {
+            levels,
+            shoulders,
+            omitted_floor: unreachable,
+        })
+    }
+
+    pub(super) fn refine(
+        &self,
+        ctx: &PatternCtx<'_>,
+        family: &dyn LevelFamily,
+        base: &[RoughingLevel],
+        mut schedule: Vec<Scheduled>,
+    ) -> Result<Vec<Scheduled>, PlanError> {
         let sections: Vec<_> = schedule
             .iter()
             .map(|scheduled| &scheduled.section)
             .collect();
-        let refined = refined_sections(ctx, family, &self.params, &base, &sections)
+        let refined = refined_sections(ctx, family, &self.params, base, &sections)
             .map_err(|error| schedule_failure(ctx, error))?;
         schedule.extend(refined.into_iter().map(|cut| Scheduled {
             level: cut.level,
@@ -652,8 +691,7 @@ impl<'a> Recipe<'a> {
                 .then(a.source.cmp(&b.source))
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
-        let schedule = self.with_step_ups(ctx, family, &base, schedule)?;
-        Ok((schedule, unreachable))
+        self.with_step_ups(ctx, family, base, schedule)
     }
 
     /// The schedule with step-up levels after each base level that lies
@@ -1803,7 +1841,7 @@ fn divisions(height: f64, stepdown: f64, limit: usize) -> Option<usize> {
 /// from the operation's floor, which can lie a hair below a floor of the
 /// part; a last level there would cut into that floor's allowance, so the
 /// floor is protected across it and keeps the whole stepdown of stock.
-fn through_floors(
+pub(super) fn through_floors(
     top: f64,
     bottom: f64,
     floors: &[f64],

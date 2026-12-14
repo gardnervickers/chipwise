@@ -2325,6 +2325,69 @@ fn selecting_a_tool_snapshots_the_recipe_and_keeps_authored_changes() {
 }
 
 #[test]
+fn roughing_width_follows_the_saved_cut_until_a_limit_is_pinned() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let registry = crate::plan::registry();
+    let mut planner = chipwise_cam::Planner::default();
+    for (tool, diameter, width) in [("em6", 6., 1.2), ("em4", 4., 1.4)] {
+        let mut draft = Draft::new("pocket.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        draft
+            .edit(
+                "add",
+                None,
+                &json!({"kind":"adaptive","setup":"top","toolId":tool}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let mut job = draft.prepare(&part).unwrap();
+        let mut inspect = |job: &Job| {
+            let result = planner.outline(&part, job.clone(), registry).unwrap();
+            result.job.operations[0].params.clone()
+        };
+        let fraction = |params: &Value| params["max_engagement_pct"]["value"].as_f64().unwrap();
+        let initial = inspect(&job);
+        assert!((fraction(&initial) - 15.).abs() < 1e-10, "{initial}");
+        job.operations[0]
+            .overrides
+            .insert("stepover_mm".into(), json!(width));
+        let wider = inspect(&job);
+        assert!(
+            (fraction(&wider) * diameter / 100. - width).abs() < 1e-10,
+            "{wider}"
+        );
+        assert_eq!(wider["max_engagement_pct"]["source"], "auto");
+        assert!(wider["stepover_mm"].get("limitedToMm").is_none());
+        job.prefs.max_engagement_pct = Some(10.);
+        let capped = inspect(&job);
+        assert_eq!(fraction(&capped), 10.);
+        assert_eq!(capped["max_engagement_pct"]["source"], "job");
+        assert_eq!(capped["stepover_mm"]["value"], width);
+        assert_eq!(capped["stepover_mm"]["limitedToMm"], diameter / 10.);
+        job.operations[0]
+            .overrides
+            .insert("max_engagement_pct".into(), json!(50.));
+        let pinned = inspect(&job);
+        assert_eq!(fraction(&pinned), 50.);
+        assert_eq!(pinned["max_engagement_pct"]["calc"], 10.);
+        assert!(pinned["stepover_mm"].get("limitedToMm").is_none());
+        job.operations[0].overrides.remove("max_engagement_pct");
+        assert_eq!(inspect(&job), capped);
+        job.prefs.max_engagement_pct = None;
+        job.operations[0].overrides.remove("stepover_mm");
+        assert_eq!(inspect(&job), initial);
+        job.operations[0].recipe.as_mut().unwrap().stepover = diameter * 0.25;
+        let recipe = inspect(&job);
+        assert_eq!(fraction(&recipe), 25.);
+        assert_eq!(recipe["stepover_mm"]["source"], "recipe");
+    }
+}
+
+#[test]
 fn ordinary_planning_uses_the_recipe_even_when_the_calculator_would_choose_differently() {
     let part = chipwise_cam::analyse_step(include_bytes!(
         "../../../../cam/fixtures/step-units/cube-mm.step"

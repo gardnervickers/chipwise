@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::spec::{
     OpKind, Setting,
     settings::{
-        FEED, FINISH_STRATEGY, MIN_REST_VOLUME, OFFSET_PASSES, PECK, PITCH, PLUNGE,
+        ENGAGEMENT, FEED, FINISH_STRATEGY, MIN_REST_VOLUME, OFFSET_PASSES, PECK, PITCH, PLUNGE,
         REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP, REST_SLOPE,
         REST_SOURCE, REST_TOLERANCE, ROUGHING_FEED, ROUGHING_STEPDOWN, ROUGHING_STEPOVER,
         SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, TOOL,
@@ -201,6 +201,36 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    /// Stepover and the straight-wall equivalent of engagement are the
+    /// same width until the operator supplies an independent ceiling.
+    /// The calculator needs a starting cap only when it chooses the width.
+    pub fn roughing_engagement(
+        &mut self,
+        wanted: &Value,
+        job_limit: Option<f64>,
+        diameter: f64,
+        stepover: Option<f64>,
+    ) -> Result<f64, String> {
+        let automatic = match stepover {
+            Some(width) if width > 0. && width <= diameter => 100. * (width / diameter),
+            Some(_) => {
+                return Err(
+                    "Roughing stepover must be positive and no larger than the tool diameter."
+                        .into(),
+                );
+            }
+            None => 15.,
+        };
+        self.resolve(
+            ENGAGEMENT.native,
+            wanted,
+            &json!(job_limit),
+            json!(automatic),
+        );
+        let percent = engagement_percent(&self.values[ENGAGEMENT.native])?;
+        Ok(diameter * percent / 100.)
+    }
+
     pub fn set(&mut self, key: &str, value: Value, source: &str) {
         self.values[key] = value.clone();
         let mut tagged = json!({"value": value, "source": source, "valid": true});

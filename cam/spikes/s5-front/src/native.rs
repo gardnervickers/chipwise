@@ -3,6 +3,7 @@ mod drive;
 mod inputs;
 mod prepared;
 mod region;
+mod shoulder;
 mod taper;
 
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,7 @@ use chipwise_cam::engine::{
     AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
     PlanOperation, PlannedOperation,
 };
-use chipwise_cam::spec::adaptive::Traversal;
+use chipwise_cam::spec::adaptive::{Traversal, TraversalUse};
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking, TransferTiming},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
@@ -29,6 +30,17 @@ use crate::section::{Level, LevelPlan, PathPoint, PostedModel};
 /// offers what it proposes to the judge.
 pub trait LevelPlanner: Send + Sync {
     fn plan(&self, level: &Level) -> Result<LevelPlan, String>;
+
+    /// Plan a return to a shelf after a deeper cut. The probe covers the
+    /// entire cutter on a straight stroke. Propose complete coverage even
+    /// in air; the caller owns omission and linking.
+    fn plan_revisit(
+        &self,
+        level: &Level,
+        _in_air: &dyn Fn(crate::Point, crate::Point) -> bool,
+    ) -> Result<LevelPlan, String> {
+        self.plan(level)
+    }
 
     /// Plan cleanup of a thin wall against stock already cleared below it.
     fn plan_taper_wall(&self, level: &Level) -> Result<LevelPlan, String> {
@@ -202,7 +214,12 @@ impl NextPlanner for NativeAdapter {
                     ));
                 }
                 match gaps {
-                    Some(GapReport::Generated(gaps)) => planned.with_adaptive_gaps(gaps),
+                    Some(GapReport::Generated(gaps, used)) => {
+                        if recipe.traversal != Traversal::LevelFirst {
+                            planned = planned.with_roughing_order(used);
+                        }
+                        planned.with_adaptive_gaps(gaps)
+                    }
                     _ => planned,
                 }
             }),
@@ -211,7 +228,7 @@ impl NextPlanner for NativeAdapter {
 }
 
 enum GapReport {
-    Generated(Vec<AdaptiveGap>),
+    Generated(Vec<AdaptiveGap>, TraversalUse),
     NoCuts(Vec<AdaptiveGap>),
 }
 
@@ -351,8 +368,61 @@ struct CutProgress {
     shadows: Vec<(f64, Vec<crate::Point>)>,
 }
 
+/// Only a successful trial changes the accepted prefix. Tapers can also
+/// propose a smaller core. A shoulder always keeps both complete floors.
+enum Trial {
+    Taper(Box<taper::TrialSlab>),
+    Shoulder(shoulder::Trial),
+}
+
+impl Trial {
+    fn bounds(&self) -> chipwise_geom::Aabb2 {
+        match self {
+            Self::Taper(t) => t.bounds,
+            Self::Shoulder(t) => t.bounds,
+        }
+    }
+
+    fn intermediate(&self, usual: &[inputs::Scheduled]) -> Option<Self> {
+        match self {
+            Self::Taper(t) => t.intermediate(usual).map(|s| Self::Taper(Box::new(s))),
+            Self::Shoulder(_) => None,
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        match self {
+            Self::Taper(_) => "taper",
+            Self::Shoulder(_) => "shoulder",
+        }
+    }
+
+    fn direct(self, usual: &[inputs::Scheduled]) -> Vec<Self> {
+        let Self::Taper(t) = self else {
+            return vec![self];
+        };
+        // A disconnected base still needs the other work at its normal depth.
+        let base = usual.last().expect("taper slab has a base");
+        let deepest = t.scoped_at(usual, t.walls.len().saturating_sub(1));
+        let scoped = (t.walls.len() > 3).then(|| t.intermediate(usual)).flatten();
+        (base.section.centre_domain.components().len() == 1)
+            .then_some(Self::Taper(t))
+            .into_iter()
+            .chain(
+                deepest
+                    .into_iter()
+                    .chain(scoped)
+                    .map(|s| Self::Taper(Box::new(s))),
+            )
+            .collect()
+    }
+}
+
 enum LevelAdmission<'a> {
     Standard,
+    Shoulder {
+        revisit: bool,
+    },
     Core {
         target: &'a chipwise_geom::Region2,
         scoped: bool,
@@ -376,15 +446,22 @@ impl<'a> LevelAdmission<'a> {
     fn target(&self) -> Option<&'a chipwise_geom::Region2> {
         match self {
             Self::Core { target, .. } | Self::Wall { target, .. } => Some(target),
-            Self::Standard | Self::Continuation(_) => None,
+            Self::Standard | Self::Shoulder { .. } | Self::Continuation(_) => None,
         }
     }
 }
 
-struct TaperStage {
+struct StagedTrial {
     branch: prepared::Schedule,
     progress: CutProgress,
     material: taper::CoverageObservation,
+}
+
+/// Only the branch that the judge actually kept contributes to the order
+/// readout. A withdrawn trial leaves the standard group to be planned.
+enum KeptOrder {
+    LevelFirst,
+    DepthFirst,
 }
 
 impl LivePattern<'_> {
@@ -424,7 +501,11 @@ impl LivePattern<'_> {
         prepared.travel_feed = Some(self.travel_feed);
         let mut clock = StageClock::default();
         let mut stops = self.recipe.floor_stops();
-        let (schedule, omitted_floor) = clock.time(0, || self.recipe.schedule(ctx, &stops))?;
+        let inputs::Schedule {
+            levels: schedule,
+            mut shoulders,
+            omitted_floor,
+        } = clock.time(0, || self.recipe.schedule(ctx, &stops))?;
         // The stock may already have been faced. The top of the cut
         // schedule is a useful crossing plane even without a picked shelf.
         if let Some(top) = schedule
@@ -459,32 +540,44 @@ impl LivePattern<'_> {
             choices: Some(&self.choices),
         };
         let mut index = 0;
+        let mut extra_levels = 0;
+        let mut used = TraversalUse::default();
         while index < schedule.len() {
-            let end = taper::base_after(&schedule, index).unwrap_or(index);
-            let fine = &schedule[index..end];
-            let accepted = if fine.is_empty()
-                || heights.outside_only
-                || self.recipe.traversal == Traversal::LevelFirst
+            let first = index + extra_levels;
+            let mut end = index;
+            let trial = if let Some(shoulder) = shoulders.remove(&index) {
+                end += shoulder.original_len - 1;
+                extra_levels += shoulder.levels.len().saturating_sub(shoulder.original_len);
+                Some(Trial::Shoulder(shoulder))
+            } else if let Some(base) = taper::base_after(&schedule, index)
+                && !heights.outside_only
+                && self.recipe.traversal != Traversal::LevelFirst
             {
-                false
-            } else if let Some(trial) = clock.time(0, || {
-                taper::candidate(
-                    &schedule[end],
-                    fine,
-                    ctx.cutter.profile().max_radius(),
-                    ctx.tolerance.total(),
-                )
-            }) {
+                end = base;
+                clock
+                    .time(0, || {
+                        taper::candidate(
+                            &schedule[end],
+                            &schedule[index..end],
+                            ctx.cutter.profile().max_radius(),
+                            ctx.tolerance.total(),
+                        )
+                    })
+                    .map(|slab| Trial::Taper(Box::new(slab)))
+            } else {
+                None
+            };
+            let accepted = if let Some(trial) = trial {
                 let prepare = if self.recipe.traversal == Traversal::Compare {
-                    Self::prepare_taper
+                    Self::prepare_compare
                 } else {
-                    Self::prepare_direct_taper
+                    Self::prepare_direct
                 };
-                prepare(
+                let kept = prepare(
                     self,
                     ctx,
                     judge,
-                    index,
+                    first,
                     &schedule[index..=end],
                     trial,
                     heights,
@@ -492,12 +585,17 @@ impl LivePattern<'_> {
                     &mut prepared,
                     &mut progress,
                     &mut clock,
-                )?
+                )?;
+                match kept {
+                    Some(KeptOrder::DepthFirst) => used.depth_first += 1,
+                    Some(KeptOrder::LevelFirst) | None => used.level_first += 1,
+                }
+                kept.is_some()
             } else {
                 false
             };
             if !accepted {
-                for (index, scheduled) in (index..=end).zip(&schedule[index..=end]) {
+                for (index, scheduled) in (first..).zip(&schedule[index..=end]) {
                     self.prepare_level(
                         ctx,
                         judge,
@@ -579,40 +677,53 @@ impl LivePattern<'_> {
         }
         clock.report(&ctx.op.0);
         *self.gaps.lock().expect("prepared gap collection") =
-            Some(GapReport::Generated(prepared.gaps));
+            Some(GapReport::Generated(prepared.gaps, used));
         Ok(prepared.stream)
+    }
+
+    fn axial_limit(&self, ctx: &PatternCtx<'_>) -> prepared::AxialLimit {
+        prepared::AxialLimit {
+            stepdown: self.recipe.params.stepdown,
+            radius: ctx.cutter.profile().max_radius(),
+            flute: ctx.cutter.flute_length(),
+            tolerance: ctx.tolerance.total(),
+        }
     }
 
     /// Compare both orders from the same accepted prefix, retaining their
     /// original offers. Neither stock reads nor arrival choices are erased
     /// by a withdrawn trial because they also control reuse of the decision.
     #[allow(clippy::too_many_arguments)]
-    fn prepare_taper(
+    fn prepare_compare(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
         first: usize,
         usual: &[inputs::Scheduled],
-        trial: taper::TrialSlab,
+        trial: Trial,
         heights: drive::Heights<'_>,
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         progress: &mut CutProgress,
         clock: &mut StageClock,
-    ) -> Result<bool, PreparationError> {
-        let base = usual.last().expect("taper slab has a base");
+    ) -> Result<Option<KeptOrder>, PreparationError> {
+        let base = usual
+            .iter()
+            .min_by(|a, b| a.level.depth.total_cmp(&b.level.depth))
+            .expect("trial has a base");
         let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
         let radius = ctx.cutter.profile().max_radius();
         let reserve = radius + ctx.tolerance.total() + judge.stock().sampling_error();
-        let bounds = trial.bounds.expanded(reserve);
+        let kind = trial.description();
+        let bounds = trial.bounds().expanded(reserve);
         let observation_level = chipwise_ops_prismatic::adaptive::RoughingLevel {
             // Both orders can touch stock above the programmed slab
             // during entry. Compare those columns up to the blank top.
             top: heights.blank_top,
             depth: base.level.depth,
         };
-        let mut try_stage = |judge: &mut dyn PreparedJudge, trial: &taper::TrialSlab| {
-            self.stage_taper(
+        let mut try_stage = |judge: &mut dyn PreparedJudge, trial: &Trial| {
+            self.stage_trial(
                 ctx,
                 judge,
                 first,
@@ -638,11 +749,11 @@ impl LivePattern<'_> {
         if staged.is_none() {
             if timing {
                 eprintln!(
-                    "adaptive taper slab {first} depth {:.3}: fallback",
+                    "adaptive {kind} slab {first} depth {:.3}: fallback",
                     base.level.depth
                 );
             }
-            return Ok(false);
+            return Ok(None);
         }
 
         let mut canonical = prepared.branch(None);
@@ -676,7 +787,7 @@ impl LivePattern<'_> {
                     .map_or(0.0, |path| heights.rates.path_seconds(tail, &path))
         };
         let usual_time = seconds(&canonical, original.tail);
-        let qualifies = |staged: &TaperStage| {
+        let qualifies = |staged: &StagedTrial| {
             let trial_time = seconds(&staged.branch, staged.progress.tail);
             let same_outside =
                 staged
@@ -691,7 +802,7 @@ impl LivePattern<'_> {
                 });
             if timing {
                 eprintln!(
-                    "adaptive taper slab {first} depth {:.3}: deep {:.3} s, standard {:.3} s, {}",
+                    "adaptive {kind} slab {first} depth {:.3}: deep {:.3} s, standard {:.3} s, {}",
                     base.level.depth,
                     trial_time,
                     usual_time,
@@ -699,7 +810,7 @@ impl LivePattern<'_> {
                 );
                 if !same_outside {
                     eprintln!(
-                        "adaptive taper stock comparison: removing sweeps differ outside the crop"
+                        "adaptive {kind} stock comparison: removing sweeps differ outside the crop"
                     );
                 }
             }
@@ -711,7 +822,7 @@ impl LivePattern<'_> {
             && let Some(intermediate) = &intermediate
         {
             qualified = self
-                .stage_taper(
+                .stage_trial(
                     ctx,
                     judge,
                     first,
@@ -740,66 +851,56 @@ impl LivePattern<'_> {
         if kept {
             if timing && depth_first {
                 eprintln!(
-                    "adaptive taper slab {first} depth {:.3}: accepted depth-first",
+                    "adaptive {kind} slab {first} depth {:.3}: accepted depth-first",
                     base.level.depth
                 );
             }
             prepared.take_branch(desired);
             *progress = next;
         }
-        Ok(kept)
+        Ok(kept.then_some(if depth_first {
+            KeptOrder::DepthFirst
+        } else {
+            KeptOrder::LevelFirst
+        }))
     }
 
     /// Keep the accepted chronological prefix directly, without constructing
     /// another stream or replaying accepted offers.
     #[allow(clippy::too_many_arguments)]
-    fn prepare_direct_taper(
+    fn prepare_direct(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
         first: usize,
         usual: &[inputs::Scheduled],
-        full: taper::TrialSlab,
+        full: Trial,
         heights: drive::Heights<'_>,
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         progress: &mut CutProgress,
         clock: &mut StageClock,
-    ) -> Result<bool, PreparationError> {
-        let base = usual.last().expect("taper slab has a base");
+    ) -> Result<Option<KeptOrder>, PreparationError> {
+        let base = usual
+            .iter()
+            .min_by(|a, b| a.level.depth.total_cmp(&b.level.depth))
+            .expect("trial has a base");
         let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
         let radius = ctx.cutter.profile().max_radius();
         let reserve = radius + ctx.tolerance.total() + judge.stock().sampling_error();
-        let bounds = full.bounds.expanded(reserve);
-        // A base with disconnected work retains that work in its normal
-        // lower continuation. Only the single enclosed domain is reordered.
-        let deepest = full.scoped_at(usual, full.walls.len().saturating_sub(1));
-        let scoped = (full.walls.len() > 3)
-            .then(|| full.intermediate(usual))
-            .flatten();
-        let contains_only_pocket = base.section.centre_domain.components().len() == 1;
-        for trial in contains_only_pocket
-            .then_some(&full)
-            .into_iter()
-            .chain(deepest.as_ref())
-            .chain(scoped.as_ref())
-        {
-            let core = trial.core.as_ref().unwrap_or(base);
-            let mut branch = prepared.branch(Some(prepared::AxialLimit {
-                stepdown: self.recipe.params.stepdown,
-                radius,
-                flute: ctx.cutter.flute_length(),
-                tolerance: ctx.tolerance.total(),
-            }));
+        let kind = full.description();
+        let bounds = full.bounds().expanded(reserve);
+        for trial in full.direct(usual) {
+            let mut branch =
+                prepared.branch(matches!(trial, Trial::Taper(_)).then(|| self.axial_limit(ctx)));
             let mut candidate = progress.clone();
             let kept = judge.try_group(&mut |judge| {
-                let planned = self.plan_taper_levels(
+                let planned = self.plan_trial(
                     ctx,
                     judge,
                     first,
                     usual,
-                    trial,
-                    core,
+                    &trial,
                     heights,
                     model,
                     &mut branch,
@@ -813,12 +914,12 @@ impl LivePattern<'_> {
                     if timing {
                         match planned {
                             Err(error) => eprintln!(
-                                "adaptive taper direct slab {first}: {}",
+                                "adaptive {kind} direct slab {first}: {}",
                                 error.into_plan_error(ctx)
                             ),
                             Ok(_) => eprintln!(
-                                "adaptive taper direct slab {first}: refused core at {:.3}",
-                                core.level.depth
+                                "adaptive {kind} direct slab {first}: refused order at {:.3}",
+                                base.level.depth
                             ),
                         }
                     }
@@ -848,33 +949,32 @@ impl LivePattern<'_> {
             if kept {
                 if timing {
                     eprintln!(
-                        "adaptive taper slab {first} depth {:.3}: accepted depth-first",
+                        "adaptive {kind} slab {first} depth {:.3}: accepted depth-first",
                         base.level.depth
                     );
                 }
                 prepared.take_branch(branch);
                 *progress = candidate;
-                return Ok(true);
+                return Ok(Some(KeptOrder::DepthFirst));
             }
         }
         if timing {
             eprintln!(
-                "adaptive taper direct slab {first} depth {:.3}: fallback",
+                "adaptive {kind} direct slab {first} depth {:.3}: fallback",
                 base.level.depth
             );
         }
-        Ok(false)
+        Ok(None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn plan_taper_levels(
+    fn plan_trial(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
         first: usize,
         usual: &[inputs::Scheduled],
-        trial: &taper::TrialSlab,
-        core: &inputs::Scheduled,
+        trial: &Trial,
         heights: drive::Heights<'_>,
         model: PostedModel,
         branch: &mut prepared::Schedule,
@@ -883,6 +983,49 @@ impl LivePattern<'_> {
         bounds: chipwise_geom::Aabb2,
         direct_reserve: Option<f64>,
     ) -> Result<bool, PreparationError> {
+        let trial = match trial {
+            Trial::Shoulder(shelf) => {
+                for (offset, scheduled) in shelf.levels.iter().enumerate() {
+                    // Ordinary top-down cuts and the original shelf follow
+                    // the standard rules. Only the shared descent crosses
+                    // an uncut shelf and needs the additional axial proof.
+                    let mut descent = (offset == shelf.crossing)
+                        .then(|| branch.branch(Some(self.axial_limit(ctx))));
+                    let accepted = self.prepare_level(
+                        ctx,
+                        judge,
+                        first + offset,
+                        scheduled,
+                        heights,
+                        model,
+                        descent.as_mut().unwrap_or(branch),
+                        candidate,
+                        clock,
+                        LevelAdmission::Shoulder {
+                            revisit: offset == shelf.crossing + 1,
+                        },
+                    )?;
+                    if !accepted {
+                        return Ok(false);
+                    }
+                    if let Some(descent) = descent {
+                        branch.take_branch(descent);
+                    }
+                }
+                return Ok(branch.removal_confined(
+                    &self.recipe.frame,
+                    bounds,
+                    ctx.cutter.profile().max_radius()
+                        + ctx.tolerance.total()
+                        + judge.stock().sampling_error(),
+                ));
+            }
+            Trial::Taper(t) => t,
+        };
+        let core = trial
+            .core
+            .as_ref()
+            .unwrap_or_else(|| usual.last().expect("taper slab has a base"));
         if !self.prepare_level(
             ctx,
             judge,
@@ -983,13 +1126,13 @@ impl LivePattern<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn stage_taper(
+    fn stage_trial(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
         first: usize,
         usual: &[inputs::Scheduled],
-        trial: &taper::TrialSlab,
+        trial: &Trial,
         heights: drive::Heights<'_>,
         model: PostedModel,
         prepared: &prepared::Schedule,
@@ -997,29 +1140,20 @@ impl LivePattern<'_> {
         clock: &mut StageClock,
         bounds: chipwise_geom::Aabb2,
         observation_level: chipwise_ops_prismatic::adaptive::RoughingLevel,
-    ) -> Result<Option<TaperStage>, PlanError> {
-        let core = trial
-            .core
-            .as_ref()
-            .unwrap_or_else(|| usual.last().expect("taper slab has a base"));
+    ) -> Result<Option<StagedTrial>, PlanError> {
         let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
-        let mut branch = prepared.branch(Some(prepared::AxialLimit {
-            stepdown: self.recipe.params.stepdown,
-            radius: ctx.cutter.profile().max_radius(),
-            flute: ctx.cutter.flute_length(),
-            tolerance: ctx.tolerance.total(),
-        }));
+        let mut branch =
+            prepared.branch(matches!(trial, Trial::Taper(_)).then(|| self.axial_limit(ctx)));
         let mut candidate = progress.clone();
         let mut material = None;
         judge.try_group(&mut |judge| {
             let result = (|| -> Result<bool, PreparationError> {
-                self.plan_taper_levels(
+                self.plan_trial(
                     ctx,
                     judge,
                     first,
                     usual,
                     trial,
-                    core,
                     heights,
                     model,
                     &mut branch,
@@ -1067,7 +1201,7 @@ impl LivePattern<'_> {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             Ok(false)
         })?;
-        Ok(material.map(|material| TaperStage {
+        Ok(material.map(|material| StagedTrial {
             branch,
             progress: candidate,
             material,
@@ -1096,6 +1230,7 @@ impl LivePattern<'_> {
             LevelAdmission::Continuation(bounds) => Some(bounds),
             _ => None,
         };
+        let revisit = matches!(admission, LevelAdmission::Shoulder { revisit: true });
         let wall = matches!(admission, LevelAdmission::Wall { .. });
         let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
         let restricted = wall || local_core;
@@ -1121,7 +1256,7 @@ impl LivePattern<'_> {
                     judge,
                     &mut level,
                     cut_here,
-                    cut_below,
+                    cut_below && !revisit,
                     &progress.cut_above,
                 )
             })?;
@@ -1163,12 +1298,17 @@ impl LivePattern<'_> {
             0
         };
         let plan = clock.time(3, || {
-            if wall {
-                self.planner.plan_taper_wall(&level)
+            if revisit {
+                shoulder::return_plan(ctx, judge.stock(), &self.recipe, &level, self.planner)
+            } else if wall {
+                self.planner.plan_taper_wall(&level).map(Some)
             } else {
-                self.planner.plan(&level)
+                self.planner.plan(&level).map(Some)
             }
         })?;
+        let Some(plan) = plan else {
+            return Ok(false);
+        };
         let LevelPlan {
             passes,
             entries,
@@ -1201,6 +1341,11 @@ impl LivePattern<'_> {
                 wall_domain.as_deref(),
             )
         })?;
+        if matches!(admission, LevelAdmission::Shoulder { .. })
+            && (!driven.missed.is_empty() || driven.withheld > 0)
+        {
+            return Ok(false);
+        }
         if (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
             contour_passes = self.finish_wall(
                 ctx,

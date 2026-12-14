@@ -150,7 +150,12 @@ impl Strip {
     /// stroke advances it by at most the permitted radial engagement.
     /// Their union covers a rectangle exactly up to the last tangent.
     /// The return stands off the *preceding* cut on the cleared side.
-    fn emit(self, input: &Input, motions: &mut Vec<Motion>) -> Paths64 {
+    fn emit(
+        self,
+        input: &Input,
+        motions: &mut Vec<Motion>,
+        mut in_air: Option<&dyn Fn(Point, Point) -> bool>,
+    ) -> Paths64 {
         let Self {
             frame,
             start,
@@ -162,8 +167,24 @@ impl Strip {
         } = self;
         let step = (outside - inside) / count as f64;
         let mut previous = outside;
+        let mut from_wall = false;
         for i in 1..=count {
-            let x = outside - i as f64 * step;
+            let regular = outside - i as f64 * step;
+            let aligned = inside + (count - i) as f64 * input.width_of_cut;
+            // The first live row can graze a boundary a prior level cut.
+            // Working back from the wall at the maximum permitted pitch
+            // gives the outermost row that still reaches the wall in the
+            // remaining steps. Change spacing only if that row is empty.
+            // The previous row stays fixed, so the transition is shorter.
+            if let Some(clear) = in_air
+                && !clear(frame.point(regular, start), frame.point(regular, end))
+            {
+                in_air = None;
+                from_wall = regular < aligned
+                    && aligned < previous
+                    && clear(frame.point(aligned, start), frame.point(aligned, end));
+            }
+            let x = if from_wall { aligned } else { regular };
             let enter = frame.point(x, start);
             if i > 1 {
                 let clear = previous + clearance;
@@ -245,7 +266,12 @@ pub(super) fn schedule<'a>(bands: &'a [Band], rest: &'a [Motion]) -> Vec<&'a Mot
 /// Remove only the accounted bands from the input to the curved front.
 /// The caller measures omissions against the original target and actual
 /// sweeps, including the ends and any fragments beside a wall.
-pub(super) fn peel(input: &mut Input, stock: &Paths64, domain: &Paths64) -> Vec<Band> {
+pub(super) fn peel(
+    input: &mut Input,
+    stock: &Paths64,
+    domain: &Paths64,
+    in_air: Option<&dyn Fn(Point, Point) -> bool>,
+) -> Vec<Band> {
     if !(0.0 < input.width_of_cut && input.width_of_cut <= 2. * input.radius) {
         return Vec::new();
     }
@@ -263,7 +289,7 @@ pub(super) fn peel(input: &mut Input, stock: &Paths64, domain: &Paths64) -> Vec<
             )
             .expanded(input.radius + GUARD);
             let mut moves = Vec::new();
-            cleared.extend(strip.emit(input, &mut moves));
+            cleared.extend(strip.emit(input, &mut moves, in_air));
             bands.push(Band { reach, moves });
         }
     }
@@ -297,10 +323,59 @@ mod tests {
     fn plan(input: &mut Input) -> Vec<Motion> {
         let domain = rings(&input.domain);
         let live = rings(&input.material);
-        peel(input, &live, &domain)
+        peel(input, &live, &domain, None)
             .into_iter()
             .flat_map(|b| b.moves)
             .collect()
+    }
+
+    #[test]
+    fn a_return_can_align_to_the_wall_only_with_a_clear_transition() {
+        // The third regular stroke is at 7.1. Reaching the wall at 4.2
+        // with three more strokes of 1.1 puts it at most at 7.5.
+        for normal in [[0.6, 0.8], [-1., 0.]] {
+            let f = Frame { normal };
+            let mut input = blank();
+            input.width_of_cut = 1.1;
+            let rows = |threshold: f64| {
+                let strip = Strip {
+                    frame: Frame { normal },
+                    start: -11.,
+                    end: 22.,
+                    outside: 10.,
+                    inside: 4.2,
+                    count: 6,
+                    clearance: 0.35,
+                };
+                let mut moves = Vec::new();
+                strip.emit(
+                    &input,
+                    &mut moves,
+                    Some(&|a, b| f.x(a).min(f.x(b)) > threshold),
+                );
+                for pair in moves.windows(2) {
+                    assert_eq!(pair[0].points.last(), pair[1].points.first());
+                }
+                moves
+                    .iter()
+                    .filter(|m| m.kind == Kind::Cut)
+                    .map(|m| f.x(m.points[0]))
+                    .collect::<Vec<_>>()
+            };
+            let unchanged = rows(f64::INFINITY);
+            assert!((unchanged[2] - 7.1).abs() < 1e-10);
+            assert_eq!(rows(7.51), unchanged);
+            let shifted = rows(7.35);
+            assert_eq!(shifted[..2], unchanged[..2]);
+            for (&x, wanted) in shifted[2..].iter().zip([7.5, 6.4, 5.3, 4.2]) {
+                assert!((x - wanted).abs() < 1e-10);
+            }
+            assert!(
+                shifted
+                    .windows(2)
+                    .all(|w| w[0] > w[1] && w[0] - w[1] <= 1.1 + 1e-10)
+            );
+        }
     }
 
     #[test]
@@ -394,7 +469,7 @@ mod tests {
         let mut input = blank();
         let domain = rings(&input.domain);
         let live = rings(&input.material);
-        let bands = peel(&mut input, &live, &domain);
+        let bands = peel(&mut input, &live, &domain, None);
         assert_eq!(bands.len(), 1);
         let lines = [
             Motion {
@@ -434,7 +509,7 @@ mod tests {
         let mut input = blank();
         let domain = rings(&input.domain);
         let live = rings(&input.material);
-        let bands = peel(&mut input, &live, &domain);
+        let bands = peel(&mut input, &live, &domain, None);
         // The orbit misses the ledge. The first cut runs onto it. Preserve
         // both a direct start and a proposed travel from the orbit.
         for start in [20., 18.] {

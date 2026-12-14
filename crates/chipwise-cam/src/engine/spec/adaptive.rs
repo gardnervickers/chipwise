@@ -35,16 +35,26 @@ pub const RESERVE_HOLES: &str = "reserve_holes";
 /// Off unless set to `true`; off, the planner chooses each entry.
 pub const OUTSIDE_ONLY: &str = "outside_only";
 
-/// Operation setting: how Adaptive Wavefront traverses levels within a pocket.
+/// How Adaptive Wavefront traverses roughing levels.
 pub const TRAVERSAL: &str = "traversal";
 
-/// Traversal within a pocket, independent of the order of different cavities.
+/// Order of cuts within a pocket or across adjacent shelves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Traversal {
     #[default]
     LevelFirst,
     DepthFirst,
     Compare,
+}
+
+/// Orders actually committed in groups of levels with a depth-first proposal.
+/// Each group counts once, even when a smaller core was tried before commit.
+/// Two zeroes mean that only the ordinary level schedule was available.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraversalUse {
+    pub level_first: usize,
+    pub depth_first: usize,
 }
 
 impl Traversal {
@@ -64,7 +74,7 @@ impl Traversal {
         [Self::LevelFirst, Self::DepthFirst, Self::Compare]
             .into_iter()
             .find(|choice| value.as_str() == Some(choice.as_str()))
-            .ok_or_else(|| "Choose a supported pocket traversal.".into())
+            .ok_or_else(|| "Choose a supported roughing order.".into())
     }
 }
 

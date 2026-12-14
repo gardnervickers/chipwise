@@ -4,6 +4,8 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Roughing adjacent open shoulders](depth-width/open-shoulders.md) (Dec 14 2026) | Isolating a hidden width limit, sharing depth across shelves and measuring the first return cut. |
+| [Replanning from a rectangular blank](depth-width/edit-sections.md) (Dec 14 2026) | Measuring the first linked preview and complete plan across edits, including a control after facing. |
 | [Toolpath and option audit](portfolio/README.md) (Dec 13 2026) | Decisions for all 27 picker choices, ineffective controls and posted thread-hand conflicts. |
 | [Locating plate and three-axis milling](prismatic/README.md) (Dec 13 2026) | Roughing engagement and stepover, finishing around a boss, independent stock checks. |
 | [Mold entry and first-open times](depth-width/mold-depth-first.md) (Dec 13 2026) | Same-tool comparisons across the helix retry and traversal changes. [Interior cut trials](depth-width/mold-seed-trials.md) measure time against local stock coverage. |

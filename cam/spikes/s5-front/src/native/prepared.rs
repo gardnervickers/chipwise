@@ -22,24 +22,36 @@ pub(super) struct AxialLimit {
 
 impl AxialLimit {
     fn permits(&self, judge: &dyn PreparedJudge, axis: Unit3, leg: &PreparedLeg) -> bool {
-        if leg.intent != PreparedIntent::Remove || self.flute <= self.stepdown {
+        leg.intent != PreparedIntent::Remove
+            || self.clear_above(judge.stock(), axis, leg.from, leg.to)
+    }
+
+    /// With zero stepdown this asks whether the entire cutting sweep is in air.
+    pub(super) fn clear_above(
+        &self,
+        stock: &dyn chipwise_stockview::StockView,
+        axis: Unit3,
+        from: Point3,
+        to: Point3,
+    ) -> bool {
+        if self.flute <= self.stepdown {
             return true;
         }
         // Cover the upper band even when the stock probe insets its
         // cylinder by tolerance and the band is thinner than that.
         let rounding = 64.0
             * f64::EPSILON
-            * (1.0 + leg.from.abs().max(leg.to.abs()).max_element() + self.flute + self.radius);
+            * (1.0 + from.abs().max(to.abs()).max_element() + self.flute + self.radius);
         let pad = self.tolerance + rounding;
         let up = (self.stepdown - pad) * axis.get();
         let region = Region::FlatCutterSweep {
-            from: leg.from + up,
-            to: leg.to + up,
+            from: from + up,
+            to: to + up,
             axis,
             radius: self.radius + pad,
             flute: self.flute - self.stepdown + 2.0 * pad,
         };
-        judge.stock().proves_clear(&region, self.tolerance)
+        stock.proves_clear(&region, self.tolerance)
     }
 }
 
@@ -516,6 +528,41 @@ mod tests {
         judge.batches.clear();
         assert!(parent.repeat_offers(&mut judge));
         assert_eq!(judge.batches, [vec![0], vec![1, 2], vec![3], vec![4]]);
+    }
+
+    #[test]
+    fn an_air_stroke_includes_the_full_radius_and_both_ends_of_the_flute() {
+        let stock = box_snapshot(
+            Aabb3 {
+                min: Point3::new(-1., -1., 0.),
+                max: Point3::new(1., 1., 1.),
+            },
+            0.025,
+        )
+        .unwrap();
+        let cutter = AxialLimit {
+            stepdown: 0.,
+            radius: 0.5,
+            flute: 2.,
+            tolerance: 0.1,
+        };
+        // A thin bite, including one at either axial extremity, must
+        // survive even when thinner than the query's inset.
+        for (y, z, empty) in [
+            (1.6, 0., true),
+            (1.48, 0., false),
+            (0., 0.98, false),
+            (0., -1.98, false),
+            (0., -2.2, true),
+        ] {
+            let a = Point3::new(-2., y, z);
+            let b = Point3::new(2., y, z);
+            assert_eq!(
+                cutter.clear_above(stock.as_ref(), Unit3::Z, a, b),
+                empty,
+                "{y} {z}"
+            );
+        }
     }
 
     #[test]

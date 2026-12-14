@@ -64,12 +64,21 @@ export function ResetButton({field, state, unit, onEdit}: {field: any, state: an
 
 function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
   const off = state.unsupported?.[state.value];
+  const readout = readoutOf(state);
   return <>
     {off && <div class="msg">{off}. Choose a supported option.</div>}
+    {readout && <div class="field-readout" id={`f-${ctx.scope}-${field.key}-result`}>{readout}</div>}
     {state.valid !== false && state.warning && <div class="msg">{state.warning}</div>}
     {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}{state.suggested != null &&
       <> <button class="link" onClick={() => ctx.onEdit(field, Number(state.suggested))}>Use {num(state.suggested, 3)}</button></>}</div>}
   </>;
+}
+
+function readoutOf(state: any) {
+  if (state.valid === false) return null;
+  return Number.isFinite(state.limitedToMm)
+    ? <>Radial engagement limits stepover to <strong>{num(state.limitedToMm, 3)} mm</strong></>
+    : state.resultLine;
 }
 
 export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}): VNode {
@@ -82,8 +91,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const override = state.source === 'override';
   const widget = widgetOf(field);
   const title = field.help ? undefined : field.hint ?? field.label;
-  const description = field.help ? id + '-help' : undefined;
-  const help = description && <FieldHelp id={description} help={field.help} />;
+  const help = field.help && <FieldHelp id={id + '-help'} help={field.help} />;
+  const description = [help && id + '-help', readoutOf(state) && id + '-result'].filter(Boolean).join(' ') || undefined;
   const label = <><label for={id} title={title}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);

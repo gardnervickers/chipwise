@@ -2071,22 +2071,7 @@ impl CutContext<'_> {
                 settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
             }
         }
-        // Adaptive Wavefront holds the engagement cap. Match the feeds
-        // calculation to it.
-        let calculated_kind = if kind == Roughing {
-            settings.resolve(
-                "max_engagement_pct",
-                wanted,
-                &json!(self.preferences.max_engagement_pct),
-                json!(15.),
-            );
-            let pct =
-                operation_settings::engagement_percent(&settings.values["max_engagement_pct"])?;
-            cut["engagement_cap_mm"] = json!(diameter(tool) * pct / 100.);
-            Adaptive
-        } else {
-            kind
-        };
+        let calculated_kind = if kind == Roughing { Adaptive } else { kind };
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
         let reach = job_policy::required_reach(&cut, tool, stock_top).max(
@@ -2142,7 +2127,50 @@ impl CutContext<'_> {
         if let Some(intent) = self.preferences.cut_intent() {
             cut["cut_intent"] = json!(intent);
         }
-        let data = if self.use_calculator(operation) {
+        let recipe = if self.use_calculator(operation) {
+            None
+        } else {
+            Some(match operation.recipe {
+                Some(recipe) => recipe,
+                None => cutting::CutRecipe::for_tool(tool)?,
+            })
+        };
+        if kind == Roughing {
+            // A slot or profile can borrow roughing cutting data without
+            // using Wavefront's pass geometry.
+            let width = if model == CutModel::Roughing {
+                wanted[setting::STEPOVER.native]
+                    .as_f64()
+                    .or_else(|| recipe.map(|r| r.stepover))
+            } else {
+                None
+            };
+            let cap = settings.roughing_engagement(
+                wanted,
+                self.preferences.max_engagement_pct,
+                diameter(tool),
+                width,
+            )?;
+            cut["engagement_cap_mm"] = json!(cap);
+            // The optional calculator should model the same straight cut
+            // that the planner can request. Keep the operator's edit intact.
+            if model == CutModel::Roughing
+                && cut["authored_stepover_mm"]
+                    .as_f64()
+                    .is_some_and(|w| w > cap)
+            {
+                cut["authored_stepover_mm"] = json!(cap);
+            }
+        }
+        let data = if let Some(recipe) = recipe {
+            std::sync::Arc::new(recipe.resolve(
+                calculated_kind,
+                tool,
+                &cut,
+                wanted,
+                self.machine,
+            )?)
+        } else {
             cutting::calculate_for_job(
                 self.job_material,
                 self.machine.clone(),
@@ -2151,18 +2179,6 @@ impl CutContext<'_> {
                 &cut,
                 coolant,
             )?
-        } else {
-            let recipe = match operation.recipe {
-                Some(recipe) => recipe,
-                None => cutting::CutRecipe::for_tool(tool)?,
-            };
-            std::sync::Arc::new(recipe.resolve(
-                calculated_kind,
-                tool,
-                &cut,
-                wanted,
-                self.machine,
-            )?)
         };
         let mut values = data.values.clone();
         if kind == Drilling && peck_drill {
@@ -2278,6 +2294,14 @@ impl CutContext<'_> {
         values["effective"] = effective;
         values["effective"]["tool"] = tool["id"].clone();
         values["params"] = settings.report(&values, wanted);
+        if model == CutModel::Roughing
+            && let Some(cap) = cut["engagement_cap_mm"].as_f64()
+            && values["params"][setting::STEPOVER.native]["value"]
+                .as_f64()
+                .is_some_and(|step| step > cap + 1e-9)
+        {
+            values["params"][setting::STEPOVER.native]["limitedToMm"] = json!(cap);
+        }
         Ok(values)
     }
 }

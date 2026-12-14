@@ -560,15 +560,22 @@ impl PlannedOperation {
         self
     }
 
+    fn execution_mut(&mut self) -> &mut OperationExecution {
+        self.execution.get_or_insert_with(|| OperationExecution {
+            readouts: Value::Null,
+            notes: Vec::new(),
+        })
+    }
+
     /// Present a strategy decision on this generated operation.
     pub fn with_execution_note(mut self, note: String) -> Self {
-        self.execution
-            .get_or_insert_with(|| OperationExecution {
-                readouts: Value::Null,
-                notes: Vec::new(),
-            })
-            .notes
-            .push(note);
+        self.execution_mut().notes.push(note);
+        self
+    }
+
+    /// Report the orders used by this path without replacing the requested order.
+    pub fn with_roughing_order(mut self, used: spec::adaptive::TraversalUse) -> Self {
+        self.execution_mut().readouts["roughingOrder"] = serde_json::json!(used);
         self
     }
 

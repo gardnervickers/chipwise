@@ -163,15 +163,15 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Radial engagement",
             "radialBite",
-            "Limit the bite into fresh stock as a percentage of cutter diameter. On a straight wall, 20% of a 6 mm tool is 1.2 mm. In a corner the same spacing can engage more of the cutter.",
+            "The maximum bite into fresh stock, as a percentage of cutter diameter. It follows stepover unless you set a limit here or in the job. At 15%, a 6 mm tool takes at most 0.9 mm on a straight wall.",
         ),
     ),
     (
         &ADAPTIVE_TRAVERSAL,
         Card(
-            "Pocket traversal",
+            "Roughing order",
             "levelOrder",
-            "Level first clears from the top down. Depth first tries a deep bulk cut, then works back up a sloping wall where possible. Compare spends more planning time to check both orders for speed and coverage.",
+            "Level first clears from the top down. Depth first can cut past an open shelf or into a tapered pocket, then work back up. Compare plans both orders where possible and checks time and coverage.",
         ),
     ),
     (
@@ -630,7 +630,7 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         Card(
             "Roughing stepover",
             "rowSpacing",
-            "Target spacing between neighbouring paths. The radial engagement limit can pull them closer together, especially near corners.",
+            "Maximum spacing between neighbouring passes. With a 6 mm tool, 1.2 mm sets radial engagement to 20% unless you set a separate limit. The planner can space passes closer to fit the stock or turn a corner.",
         ),
     ),
     (

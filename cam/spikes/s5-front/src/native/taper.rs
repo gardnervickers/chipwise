@@ -162,7 +162,7 @@ fn target(
     intersection(&reach, &cut.section.removable, options)
 }
 
-fn subset(inner: &Region2, outer: &Region2, options: OffsetOptions) -> Option<bool> {
+pub(super) fn subset(inner: &Region2, outer: &Region2, options: OffsetOptions) -> Option<bool> {
     Some(
         inner
             .boolean(outer, BooleanOp::Difference, options)

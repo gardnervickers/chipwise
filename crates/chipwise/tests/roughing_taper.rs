@@ -12,6 +12,7 @@ const PINCHED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pinched-dra
 
 struct Posted {
     text: String,
+    depth_groups: Option<u64>,
     elapsed_s: f64,
     remaining_mm3: f64,
     max_left_mm: f64,
@@ -49,6 +50,7 @@ fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
     let doc = Document::new(Part::from_step(bytes).unwrap(), job);
     let engine = Engine::new(EngineOptions::default());
     let plan = engine.plan(&doc, &PlanControl::default()).unwrap();
+    let used = &plan.job().operations[0].readouts["roughingOrder"];
     let verified = engine.verify(&doc, &plan, &SimControl::default()).unwrap();
     let posted = engine
         .evaluate_post(&doc, &plan, &verified, &PostRequest::default())
@@ -67,6 +69,7 @@ fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
     assert_eq!(summary.gouge_max_mm, 0.0);
     Posted {
         text: file.text.clone(),
+        depth_groups: used["depthFirst"].as_u64(),
         elapsed_s: replay.motion().total,
         remaining_mm3: summary.remaining_mm3,
         max_left_mm: summary.leftover_max_mm,
@@ -77,6 +80,8 @@ fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
 fn tapered_pocket_uses_the_faster_qualified_order() {
     let top_down = rough(WIDE, None);
     let tried = rough(WIDE, Some("compare"));
+    assert_eq!(top_down.depth_groups, None);
+    assert!(tried.depth_groups.is_some_and(|n| n > 0));
     assert!(
         tried.text != top_down.text,
         "Compare used the level-first program"
@@ -91,6 +96,7 @@ fn disappearing_pocket_keeps_the_top_down_program() {
     let top_down = rough(PINCHED, None);
     for choice in ["depthFirst", "compare"] {
         let tried = rough(PINCHED, Some(choice));
+        assert_eq!(tried.depth_groups, Some(0));
         assert_eq!(tried.text, top_down.text);
         assert_eq!(
             tried.remaining_mm3.to_bits(),
@@ -103,6 +109,7 @@ fn disappearing_pocket_keeps_the_top_down_program() {
 fn direct_taper_releases_the_wide_pocket() {
     let top_down = rough(WIDE, Some("levelFirst"));
     let direct = rough(WIDE, Some("depthFirst"));
+    assert!(direct.depth_groups.is_some_and(|n| n > 0));
     assert!(
         direct.text != top_down.text,
         "DepthFirst used the level-first program"

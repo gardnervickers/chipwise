@@ -24,7 +24,7 @@ reads the stock left by its predecessors.
    shape, live stock, chosen tool and allowances still determine the
    sections at each level. Assign the second operation's cutting settings
    independently. With the traversal setting available, use **Passes →
-   Pocket traversal** in each operation.
+   Roughing order** in each operation.
 3. Select a **Bottom height** when the operation must stop at a particular
    setup level. Bottom sets the planner's depth limit before applicable
    floor allowance. A qualifying floor pick or its complete trimming

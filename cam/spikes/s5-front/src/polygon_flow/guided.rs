@@ -7,7 +7,11 @@ const HELD_SKIN: f64 = 0.05;
 
 /// Plans one level. Its section already holds only the stock that still
 /// stands.
-pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String> {
+pub(super) fn plan(
+    level: &Level,
+    cell: Option<f64>,
+    in_air: Option<&dyn Fn(Point, Point) -> bool>,
+) -> Result<LevelPlan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let step = level
@@ -57,7 +61,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
     };
     // A refined taper-wall cleanup works from its own resolution.
     let straight = if cell.is_none() {
-        strip::peel(&mut input, &live, &domain)
+        strip::peel(&mut input, &live, &domain, in_air)
     } else {
         Vec::new()
     };

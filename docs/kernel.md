@@ -60,19 +60,39 @@ an edit. Choosing a fresh Pattern clears the old Linking choice. Pass angle
 applies to rows. Waterline's flat-area stepover controls the rows across
 detected flats, while axial spacing controls the levels on the walls.
 
-## Adaptive pocket traversal
+## Adaptive roughing
 
-Choose **Adaptive Wavefront → Passes → Pocket traversal** per operation.
+Stepover sets the maximum distance between passes. By default radial
+engagement follows that width as a percentage of cutter diameter. A 1.2 mm
+stepover on a 6 mm end mill gives 20%. Pinning a separate 15% limit caps
+the same cut at 0.9 mm. Resetting the limit restores the job setting or,
+without a job limit, follows stepover again. Turns and the fit across the
+stock can reduce the spacing further.
+
+Choose **Adaptive Wavefront → Passes → Roughing order** per operation.
 The [setting](../crates/chipwise-cam/src/engine/spec/adaptive.rs) is
 `traversal` in a native job. It governs cutting order inside a qualifying
-drafted pocket. Assign separate operations to features that need different
-choices, as in the [mixed mold example](research/depth-width/mixed-features.md).
+drafted pocket or across open shelves. Assign separate operations to
+features that need different choices, as in the
+[mixed mold example](research/depth-width/mixed-features.md).
 
 | Choice | Value | Planning behavior |
 | --- | --- | --- |
 | Level first | `levelFirst` | Default. Clear the scheduled levels in descending order. |
-| Depth first | `depthFirst` | Try a bulk cut and climb the remaining walls. Commit the first independently qualified order. |
+| Depth first | `depthFirst` | Try a bulk cut and work back up the wall or shelf. Commit the first independently qualified order. |
 | Compare | `compare` | Also plan the ordinary order from the same stock and require a modeled time win and a favorable sampled stock comparison. |
+
+For [adjacent open shelves](../cam/spikes/s5-front/src/native/shoulder.rs),
+rounding the two depth ranges separately can cost an extra layer. When one
+step can span the shelf, the planner tries the deeper band first, with an
+additional axial engagement check. It returns to the exact shelf height,
+removing only leading strokes that the stock proves are entirely in air.
+If the first returning stroke just grazes stock, the planner can space
+the rows back from the wall at the allowed width. It changes spacing only
+if another complete stroke can then be proven clear. The first retained
+stroke gets a new approach. The
+[stepped test piece](../crates/chipwise/tests/roughing_shoulders.rs) checks
+the posted cuts against its known cross section.
 
 The [planner](../cam/spikes/s5-front/src/native.rs) can reorder a continuous,
 nested pocket over part of its height. For direct depth-first cuts, it checks
@@ -84,6 +104,8 @@ The original lower levels then use the resulting stock. A failed attempt
 rolls back its motion and stock. Ordinary leveling handles ineligible work
 and regions with no certified alternative. A requested traversal therefore
 does not guarantee a particular depth of cut or a cycle-time improvement.
+The workbench shows the order used below the setting, including mixed
+orders and cases with no depth-first candidate.
 
 [Posted comparisons](research/depth-width/traversal-acceptance.md) separate
 planning latency from machining time and final replay. All choices share

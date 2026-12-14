@@ -259,6 +259,18 @@ A face picked for Face stock sets the facing level. Passes cover that face and r
 
 For adaptive roughing, pick the pocket feature, floor face, or corresponding rim chains. A floor with an island contributes both its outer and inner loops. To restrict this target further, set `params.containment` to a rectangle with `minX`, `maxX`, `minY` and `maxY` in setup millimetres. These limits apply to the cutter center. For a 6 mm cutter whose full width must stay left of X40, set `maxX` to 37. The resulting bounds stay fixed after a tool or target change. In the workbench, **Stay inside → Setup XY limits** edits a saved rectangle. A floor or Bottom reference supplies depth independently of this rectangle.
 
+For Adaptive Wavefront, `params.stepover` is in millimetres. The default
+`radialEngagementPct` follows the edited stepover or the tool recipe as a
+percentage of the cutter diameter. An operation limit takes precedence over
+`prefs.maxEngagementPct`. If either limits the width, the stepover readout
+keeps its requested value and includes `limitedToMm`. Set `params.traversal`
+to `levelFirst` (default), `depthFirst`, or `compare` to select the
+[roughing order](../docs/kernel.md#adaptive-roughing).
+For `depthFirst` and `compare`, `readouts.roughingOrder` counts groups of
+levels with a depth-first proposal by the order actually used. The
+`depthFirst` and `levelFirst` counts both stay zero when there was no
+alternative to level-first cutting. The requested setting stays intact.
+
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
 
 Helical bore and counterbore operations accept `params.boreFinishAllowance` in
