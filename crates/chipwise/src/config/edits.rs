@@ -287,9 +287,6 @@ impl Draft {
                 .join(". ")
         })?;
         let result = self.edit(action, id, &body, None, part)?;
-        if action == "reorder" {
-            self.engine.prefs.keep_operation_order = true;
-        }
         let operation = result["opId"].as_str().or(id).map(str::to_owned);
         if let Some(id) = &operation {
             if let Some(edit) = self.ops.get(id) {
@@ -325,10 +322,10 @@ impl Draft {
     }
 
     fn prepare_field(&mut self, id: &str, field: &'static Setting) -> Result<(), String> {
-        let (command, method) = self
+        let (kind, command, method) = self
             .authored_method(id, None)
             .ok_or("Unknown operation or method.")?;
-        if !owned_settings(command, method.id)
+        if !authoring::owned_settings_for_kind(kind, command, method.id)
             .iter()
             .any(|known| std::ptr::eq(*known, field))
         {

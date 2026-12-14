@@ -58,6 +58,8 @@ pub(super) fn router() -> Router<Arc<App>> {
 
 /// Several edits applied as one revision and one undo step. Each command
 /// names an edit the job routes already accept: `{action, target?, body}`.
+/// An edit can use `targetFrom` instead of `target` to name an operation
+/// created earlier in the batch, by zero-based command index.
 async fn commands(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -113,22 +115,63 @@ pub(super) fn batch_needs_plan(body: &Value) -> bool {
     })
 }
 
+/// Direct edits, commands in a batch and proposal trials use the same
+/// option checks. Each command sees the operations the earlier ones made.
+pub(super) fn apply_edit(
+    draft: &mut Draft,
+    action: &str,
+    target: Option<&str>,
+    body: &Value,
+    prior: Option<&Planned>,
+    part: &chipwise_cam::Part,
+) -> Result<Value, ApiError> {
+    draft
+        .check_options(action, target, body)
+        .map_err(ApiError::options)?;
+    draft
+        .edit(action, target, body, prior, part)
+        .map_err(|error| {
+            let labels = presentation::DiagnosticLabels::new(Some(draft), prior);
+            ApiError::invalid(labels.edit_text(&error))
+        })
+}
+
 pub(super) fn apply_batch(
     draft: &mut Draft,
     body: &Value,
     prior: Option<&Planned>,
     part: &chipwise_cam::Part,
-) -> Result<Value, String> {
-    let mut results = Vec::new();
+) -> Result<Value, ApiError> {
+    let commands = batch_commands(body).map_err(ApiError::invalid)?;
+    let mut results: Vec<Value> = Vec::new();
     let mut op_id = Value::Null;
-    for command in batch_commands(body)? {
+    for command in commands {
         let action = command["action"].as_str().unwrap_or_default();
         if !BATCH_ACTIONS.contains(&action) {
-            return Err(format!("unknown command {action:?}"));
+            return Err(ApiError::invalid(format!("unknown command {action:?}")));
         }
-        let target = command["target"].as_str();
+        let target = if let Some(index) = command.get("targetFrom") {
+            if action != "edit" || command.get("target").is_some() {
+                return Err(ApiError::invalid(
+                    "Only an edit without a target can use targetFrom.",
+                ));
+            }
+            let created = index
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|&i| i < results.len())
+                .filter(|&i| matches!(commands[i]["action"].as_str(), Some("add" | "duplicate")))
+                .and_then(|i| results[i]["opId"].as_str())
+                .ok_or_else(|| {
+                    ApiError::invalid("targetFrom must identify an earlier add or duplicate.")
+                })?;
+            Some(created)
+        } else {
+            command["target"].as_str()
+        };
         let empty = json!({});
-        let result = draft.edit(
+        let result = apply_edit(
+            draft,
             action,
             target,
             command.get("body").unwrap_or(&empty),
@@ -836,6 +879,12 @@ fn with_picker(mut kinds: Value) -> Value {
             "maturity": info.maturity.as_str(),
             "keywords": info.keywords,
         });
+        // The picker seeds this editable choice. A library or API caller
+        // that omits heights still gets automatic transfers and no pin.
+        if id == chipwise_cam::spec::adaptive::KIND {
+            kind["picker"]["initialParams"][chipwise_cam::spec::settings::HEIGHTS.client] =
+                json!({"retraction": chipwise_cam::spec::heights::Retraction::Minimum});
+        }
     }
     if let Some(list) = kinds.as_array_mut() {
         list.sort_by_key(|kind| picker::picker_order(kind["id"].as_str().unwrap_or_default()));
@@ -954,6 +1003,13 @@ mod tests {
         };
         let figure = |kind, key| &field(kind, key)["help"]["figure"];
         assert_eq!(figure("adaptive", STEPDOWN.client), "levelDrop");
+        assert_eq!(figure("adaptive", LEAVE_FLOORS.client), "floorSkin");
+        assert!(
+            field("adaptive", LEAVE_FLOORS.client)["help"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("previous")
+        );
         assert_eq!(figure("bore", STEPDOWN.client), "turnDrop");
         assert_eq!(figure("wrapped_trace", STEPDOWN.client), "radialDrop");
         assert_ne!(
@@ -968,6 +1024,9 @@ mod tests {
             field("wallFinish", LEAVE_WALLS.client)["help"]["text"],
             field("adaptive", LEAVE_WALLS.client)["help"]["text"]
         );
+        let between = |kind| &field(kind, HEIGHTS.client)["partHelp"]["retraction"];
+        assert_eq!(between("adaptive")["figure"], "lowTransfer");
+        assert_ne!(between("adaptive")["text"], between("flatFinish")["text"]);
         assert_eq!(
             field("drill", HEIGHTS.client)["partHelp"]["tip"]["figure"],
             "drillPoint"
@@ -1135,9 +1194,8 @@ mod tests {
     #[test]
     fn picker_and_recipes_only_offer_available_authored_methods() {
         let manifest = manifest();
-        let methods = manifest["commands"]
-            .as_array()
-            .unwrap()
+        let commands = manifest["commands"].as_array().unwrap();
+        let methods = commands
             .iter()
             .flat_map(|command| command["methods"].as_array().unwrap());
         let kinds = manifest["toolpathKinds"].as_array().unwrap();
@@ -1151,9 +1209,25 @@ mod tests {
         }
         for recipe in manifest["recipes"].as_array().unwrap() {
             for step in recipe["steps"].as_array().unwrap() {
-                assert!(methods.clone().any(|method| {
-                    method["kind"] == step["kind"] && method["available"] == true
-                }));
+                // One picker method may have more than one dispatch kind.
+                // Check the actual kind and the method that owns it.
+                let kind = kinds.iter().find(|k| k["id"] == step["kind"]).unwrap();
+                assert!(kind["schema"].is_object());
+                assert_ne!(kind["available"], false);
+                assert_eq!(kind["command"], step["command"]);
+                assert_eq!(kind["method"], step["method"]);
+                let command = commands
+                    .iter()
+                    .find(|c| c["id"] == step["command"])
+                    .unwrap();
+                assert!(
+                    command["methods"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|m| { m["id"] == step["method"] && m["available"] == true }),
+                    "{step}"
+                );
             }
         }
         let drill = kinds.iter().find(|kind| kind["id"] == "drill").unwrap();
@@ -1300,6 +1374,18 @@ mod tests {
         }
         assert!(seen > 0);
         assert!(leads > 0);
+    }
+
+    #[test]
+    fn the_adaptive_picker_starts_low_without_pinning_other_operations() {
+        for kind in manifest()["toolpathKinds"].as_array().unwrap() {
+            let heights = &kind["picker"]["initialParams"]["heights"];
+            if kind["id"] == chipwise_cam::spec::adaptive::KIND {
+                assert_eq!(heights, &json!({"retraction": "minimum"}));
+            } else {
+                assert!(heights.is_null(), "{kind}");
+            }
+        }
     }
 
     /// Adaptive Wavefront offers its hole reservation under Geometry and its

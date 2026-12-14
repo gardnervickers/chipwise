@@ -144,6 +144,22 @@ struct WithFeatures<'a> {
 }
 
 impl PlanarLevels<'_> {
+    /// Projection of retained material strictly above a chart elevation.
+    /// Use the same clipped facets for access and the cutting section.
+    pub fn shadow_above(
+        &self,
+        frame: PlaneFrame,
+        depth: f64,
+        options: OffsetOptions,
+    ) -> Result<Region2, Plane2dError> {
+        let level = chipwise_geom::Rigid::from_rotation_translation(
+            chipwise_geom::glam::DQuat::IDENTITY,
+            Point3::Z * depth,
+        )?
+        .then(frame);
+        projected_shadow(self.part, level, &[], depth, 0.0, options)
+    }
+
     /// Keep stock within dedicated cylindrical bore regions.
     pub fn reserving_bores<'a>(&'a self, bores: &'a [PlanarBore]) -> impl LevelFamily + 'a {
         self.with_features(bores, &[], None)

@@ -1,6 +1,7 @@
 //! Limits on a roughing level's section: a picked region that bounds
 //! cutting but not travel, and setup keep-outs the tool stays off.
 
+use chipwise_cam::engine::roughing_picks::PickedLevels;
 use chipwise_camcore::{
     pattern::PatternCtx,
     pipeline::{PlanError, PlanErrorKind, Stage},
@@ -17,6 +18,7 @@ use chipwise_ops_prismatic::adaptive::{
 pub(super) struct RegionBound<'a> {
     pub inner: &'a dyn LevelFamily,
     pub region: Option<&'a Region2>,
+    pub picks: Option<&'a PickedLevels>,
     pub centre_limit: Option<&'a Region2>,
     /// A rest roughing, which cuts nothing outside its region.
     pub rest: bool,
@@ -346,7 +348,11 @@ impl LevelFamily for RegionBound<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        let bounded = self.inner.section(&self.bounded(ctx), level, params)?;
+        let region = match self.picks {
+            Some(picks) => picks.region_at(level.depth),
+            None => self.region,
+        };
+        let bounded = self.inner.section(&scoped(ctx, region), level, params)?;
         // A rest level with nothing to remove in its region, or only
         // fragments no pass needs to remove, cuts nothing, so it does not
         // need the whole part's section, the costly half: most of a rest
@@ -371,7 +377,7 @@ impl LevelFamily for RegionBound<'_> {
             tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
         };
         let radius = ctx.cutter.profile().max_radius();
-        let Some(region) = self.region else {
+        let Some(region) = region else {
             let limit = self.centre_limit.expect("a region or a centre limit");
             let (centre_domain, removable) = limit_centres(
                 limit,
@@ -575,6 +581,7 @@ mod tests {
             };
             let bound = RegionBound {
                 inner: &pocket,
+                picks: None,
                 region: Some(&region),
                 centre_limit: None,
                 rest,

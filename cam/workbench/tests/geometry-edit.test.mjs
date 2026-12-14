@@ -6,7 +6,34 @@ import test from 'node:test';
 
 import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, draftParts, extendDraft, featureChains,
   heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
-  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, splitCommands, splitFaces, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+
+test('deselected faces move once, preserving set boundaries and the saved order', () => {
+  const targets = {faces:[1, 'face-2', 3, '4', 5, 6], faceSetSizes:[1,4,1]};
+  const draft = startDraft(itemsOf(targets), 'faces', 1);
+  const split = splitFaces(targets, {...draft, faces:['face-5','03']});
+  assert.deepEqual(split, {kept:{faces:[1,3,5,6], faceSetSizes:[1,2,1]}, moved:{faces:['face-2','4']}});
+  assert.deepEqual(splitCommands('op', split), [
+    {action:'duplicate', target:'op'},
+    {action:'edit', targetFrom:0, body:{targets:split.moved}},
+    {action:'edit', target:'op', body:{targets:split.kept}},
+  ]);
+  assert.deepEqual(splitFaces(targets, {...draft, faces:[]}),
+    {kept:{faces:[1,6], faceSetSizes:[1,1]}, moved:{faces:['face-2',3,'4',5]}});
+  assert.equal(targets.faces.length, 6);
+});
+
+test('a split needs two nonempty, disjoint face selections and no other geometry source', () => {
+  const targets = {faces:['face-9',10,11]};
+  const original = startDraft(itemsOf(targets), 'faces', 0);
+  const draft = {...original, faces:[10,11]};
+  assert.deepEqual(splitFaces(targets, draft), {kept:{faces:[10,11]}, moved:{faces:['face-9']}});
+  for (const faces of [[], [9,10,11], [9,14], [9,'face-9']]) assert.equal(splitFaces(targets, {...original, faces}), null);
+  for (const other of [{chainSource:'x'}, {features:['a']}, {filter:'allTopFaces'}, {faces:[1,2,3]}, {stockChains:[{}]}])
+    assert.equal(splitFaces({...targets,...other}, draft), null);
+  assert.equal(splitFaces(targets, draft, {faces:new Set(['10','11'])}), null);
+  assert.equal(splitFaces(targets, {...draft, index:null}), null);
+});
 
 // What a guide toolpath and an area toolpath take, as the host serves them.
 const guide = capsOf({faces:['planar'], chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[]});

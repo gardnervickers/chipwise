@@ -11,7 +11,7 @@ import type { ComponentChildren } from 'preact';
 import { useId, useRef, useState } from 'preact/hooks';
 import { addChoices, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   misplaced, offsetDraft, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
-  undoPick, withClosure,
+  splitFaces, undoPick, withClosure,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type ItemKind, type Items, type Known, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { IconButton, NumberBox, cx } from './kit.tsx';
@@ -33,6 +33,7 @@ export interface GeometryEditorProps {
   onEditor: (next: Editor) => void,
   // A change to the targets; `applied` is the draft it saves, if any.
   onTargets: (edit: TargetEdit & {applied?: Draft}) => void,
+  onSplit?: (draft: Draft) => void,
   onHover: (hover: GeometryHover | null) => void,
   // Other picks of this toolpath (features), listed with the rest.
   children?: ComponentChildren,
@@ -134,6 +135,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
   const {title, count, picked, shape} = draftParts(draft, p.row?.missing);
+  const moved: FaceId[] | undefined = p.onSplit && splitFaces(targets, draft, p.known)?.moved.faces;
   const refused = chain && !takesChain(caps, chain) ? chain.closed ? 'Open chains only' : 'Closed chains only' : '';
   const stray = Boolean(chain && misplaced(caps, chain));
   const message = draft.message || refused || (stray ? 'This toolpath takes no side or offset.' : '')
@@ -186,6 +188,10 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       </div>}
       {message && <p class="msg" role="status">{message}</p>}
       <div class="acts">
+        {moved && <button type="button" class="btn small" disabled={saving}
+          title="Move the deselected faces to a new toolpath with the same settings, immediately after this one"
+          onPointerEnter={() => p.onHover({faces:moved})} onPointerLeave={() => p.onHover(null)}
+          onClick={() => { p.onHover(null); p.onSplit!(draft); }}>Split off {moved.length} {moved.length === 1 ? 'face' : 'faces'}</button>}
         <span class="grow" />
         <button type="button" class="btn small quiet" onClick={cancel}>Cancel</button>
         <button type="button" class="btn small primary" disabled={!ready(draft, caps) || saving} onClick={apply}>{commitLabel(draft)}</button>

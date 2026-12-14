@@ -1146,6 +1146,14 @@ export class Viewport extends EventTarget {
     return new THREE.Vector2((x-r.left)/r.width*2-1,-((y-r.top)/r.height)*2+1);
   }
 
+  // A ray can pass right through an opening without a mesh hit.
+  viewRay(x, y) {
+    if (!this.setups.get(this.active)?.part || this.transition) return null;
+    this.raycaster.setFromCamera(this.ndc(x,y),this.camera);
+    const ray = this.raycaster.ray.clone().applyMatrix4(this.work.matrixWorld.clone().invert());
+    return {origin:ray.origin.toArray(), direction:ray.direction.toArray()};
+  }
+
   // Returns {face, point (setup frame), normal (setup frame)} under the cursor, or null.
   pick(x, y) {
     const s = this.setups.get(this.active);

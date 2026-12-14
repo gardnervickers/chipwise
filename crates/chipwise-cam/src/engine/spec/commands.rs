@@ -296,12 +296,24 @@ impl Recipe {
     /// Whether every step is available to author.
     pub fn available(&self) -> bool {
         self.methods().all(Method::available)
+            && self.kinds().all(|kind| {
+                super::spec_for_client(kind)
+                    .is_some_and(|strategy| !super::picker::withdrawn_kind(strategy.native_kind))
+            })
     }
 
     /// The workbench kind each step adds.
     pub fn kinds(&self) -> impl Iterator<Item = &'static str> {
-        self.methods()
-            .map(|method| method.kind.expect("recipe steps name available methods"))
+        // A reamer's pilot pins an undersize diameter. Only the dedicated
+        // drill consumes that pin. The general hole method fits the final bore.
+        let pilot = self.reamer_pilot().map(|step| step.drill);
+        self.methods().enumerate().map(move |(i, method)| {
+            if Some(i) == pilot {
+                OpKind::Drilling.as_str()
+            } else {
+                method.kind.expect("recipe steps name available methods")
+            }
+        })
     }
 
     /// Whether the process cuts a thread: it fits threaded holes only.
@@ -591,7 +603,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ream.kinds().collect::<Vec<_>>(),
-            ["spot", "drill", "reaming"]
+            ["spot", "drilling", "reaming"]
         );
         let pilot = ream.reamer_pilot().unwrap();
         assert_eq!((pilot.drill, pilot.ream), (1, 2));

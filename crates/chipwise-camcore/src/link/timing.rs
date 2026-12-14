@@ -242,6 +242,58 @@ pub(super) struct RetainedTravel {
     joints: Option<[Vec3; 3]>,
 }
 
+/// Transfer cost model for prepared paths, with the same corner mode as
+/// the linker. Own the setup to replay the comparisons after a feed edit.
+pub struct TransferTiming {
+    retained: RetainedTravel,
+    exact: bool,
+}
+
+impl TransferTiming {
+    /// Estimate transfers with the rotary axes held at a solution for
+    /// `axis`. Use directional joint limits only when every solution agrees.
+    pub fn held(model: MachineModel, setup: Setup, axis: Unit3, exact: bool) -> Self {
+        let machine = MachineAdmissible {
+            model: &model,
+            setup: &setup,
+        };
+        let joints = Travel::held(Some(machine), axis).joints;
+        Self {
+            retained: RetainedTravel {
+                machine: Some(Arc::new((model, setup))),
+                joints,
+            },
+            exact,
+        }
+    }
+
+    /// Seconds for straight legs in part coordinates. G0 changes
+    /// split runs. The fallback is in mm/min for a rapid with no known rate.
+    /// Use only for ranking. The chronological audit still decides clearance.
+    pub fn seconds(&self, legs: &[Leg], rapid_fallback: f64) -> f64 {
+        self.retained
+            .travel()
+            .seconds(self.exact, legs, rapid_fallback)
+    }
+
+    /// Largest distance a rounded right angle can consume on either leg
+    /// in the timing model. At 90° the setback equals the radius and
+    /// deviation is (√2 − 1) times that radius. The speed limit can only
+    /// reduce this estimate, so it remains independent of edits to feeds.
+    pub fn right_angle_setback(&self, shorter_leg_mm: f64) -> f64 {
+        if self.exact {
+            return 0.0;
+        }
+        let deviation = self
+            .retained
+            .machine
+            .as_ref()
+            .and_then(|pair| pair.0.machine().controller_blend_mm())
+            .unwrap_or(f64::INFINITY);
+        (shorter_leg_mm * 0.5).min(deviation * (std::f64::consts::SQRT_2 + 1.0))
+    }
+}
+
 impl RetainedTravel {
     pub(super) fn travel(&self) -> Travel<'_> {
         Travel {
@@ -415,6 +467,32 @@ impl Estimate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_turns_follow_the_post_and_the_machines_corner_cap() {
+        let mut profile = chipwise_kinematics::profiles::named("xyz")
+            .unwrap()
+            .machine()
+            .clone();
+        profile.controller_blend = None;
+        let machine = MachineModel::from_machine(&profile).unwrap();
+        let clock = |model, exact| TransferTiming::held(model, Setup::default(), Unit3::Z, exact);
+        let automatic = clock(machine.clone(), false);
+        let exact = clock(machine.clone(), true);
+        assert_eq!(automatic.right_angle_setback(6.), 3.);
+        assert_eq!(exact.right_angle_setback(6.), 0.);
+        let mut limited = machine;
+        limited.set_controller_blend(chipwise_tools::ControllerBlend::Tolerance(0.05));
+        let limited = clock(limited, false);
+        assert!((limited.right_angle_setback(6.) - 0.120710678118655).abs() < 1e-12);
+        assert_eq!(limited.right_angle_setback(0.1), 0.05);
+        let feed = Feed::PerMinute(2400.);
+        let legs = [
+            ([0.; 3], [0., 0., 6.], feed),
+            ([0., 0., 6.], [12., 0., 6.], feed),
+        ];
+        assert!(automatic.seconds(&legs, 2400.) < exact.seconds(&legs, 2400.));
+    }
 
     #[test]
     fn a_timing_log_rejects_changed_answers_and_bounds_what_it_keeps() {

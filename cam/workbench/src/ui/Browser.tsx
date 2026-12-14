@@ -118,7 +118,8 @@ function JobLine() {
   const n = sum.openFeatures;
   return <div class="jobline">
     {sum.tools > 0 && <span>{plural(sum.tools, 'tool')} · {plural(sum.changes, 'change')}</span>}
-    {n > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>Assign toolpaths · {plural(n, 'feature')}</button>}
+    {n > 0 && <button class="open" title="Show toolpaths for features without an assignment"
+      onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>Toolpaths for {plural(n, 'feature')}</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
       if (field.key === 'stockAccuracy') return <StockAccuracy key={job.jobId} field={field} value={value} />;

@@ -44,6 +44,24 @@ const job = {setups:[{id:'s1', ops:[
   {id:'r1', kind:'rough', name:'Rough', toolId:'t9', toolSource:'override', orientation:{kind:'rotary', a:90}},
 ]}]};
 
+test('picker settings are copied into a new draft and yield to an explicit transfer', () => {
+  const initialParams = {heights:{retraction:'minimum'}, stepdown:2};
+  const m = new Manifest({toolpathKinds:[
+    {...manifest.kind('rough'), picker:{initialParams}},
+    manifest.kind('finish'),
+  ]});
+  const added = newToolpath(m, job, 's1', 'rough').body;
+  assert.deepEqual(added.params, initialParams);
+  added.params.heights.retraction = 'full';
+  assert.equal(initialParams.heights.retraction, 'minimum');
+  const op = {id:'old', kind:'finish', params:{stepdown:{value:4, source:'override'}}};
+  const offer = changeOffer(m, op, 'rough');
+  const made = (settings) => changeCommands(m, 's1', op, 'rough', offer, {carry:{settings}}).commands[0].body;
+  assert.deepEqual(made(false).params, initialParams);
+  assert.deepEqual(made(true).params, {...initialParams, stepdown:4});
+  assert.equal(newToolpath(m, job, 's1', 'finish').body.params, undefined);
+});
+
 test('a new toolpath takes nothing from other toolpaths and is a switched-off draft until it has a tool and geometry', () => {
   // The setup's last toolpath has a tool and a tilt; the new one takes neither.
   assert.deepEqual(newToolpath(manifest, job, 's1', 'rough'), {body:{kind:'rough', setup:'s1', enabled:false}, needs:BOTH});

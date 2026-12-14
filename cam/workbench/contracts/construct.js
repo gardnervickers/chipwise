@@ -101,6 +101,13 @@ function freshName(job, label) {
   for (let n = 2; ; n++) if (!taken.has(`${label} ${n}`)) return `${label} ${n}`;
 }
 
+// Starting choices are editable. Keep any setting the operator chose to
+// carry, then apply the settings that define a named preset.
+function pickerSettings(manifest, choice, carried = {}) {
+  const spec = manifest.kind(choice);
+  return structuredClone({...spec?.picker?.initialParams, ...carried, ...spec?.create?.params});
+}
+
 // The add command for a kind picked in the add pane: its kind's defaults,
 // aimed at the features of a fit chip if one was clicked, and nothing taken
 // from other toolpaths. Missing a tool or geometry, it is a draft, switched
@@ -111,7 +118,8 @@ function freshName(job, label) {
 export function newToolpath(manifest, job, setupId, choice, features = [], after = null) {
   const preset = manifest.kind(choice)?.create;
   const body = {kind:preset?.kind ?? choice, setup:setupId};
-  if (preset?.params) body.params = {...preset.params};
+  const params = pickerSettings(manifest, choice);
+  if (Object.keys(params).length) body.params = params;
   if (preset) body.name = freshName(job, pickerName(manifest.kind(choice)));
   const ops = job.setups.find((x) => x.id === setupId)?.ops ?? [];
   if (after && ops.some((op) => op.id === after)) body.after = after;
@@ -217,13 +225,11 @@ export function changeOffer(manifest, op, choice, features = [], scoped = true) 
 // copies: the two toolpaths never share them. A result missing a tool or
 // geometry is added as a draft, switched off.
 export function changeCommands(manifest, setupId, op, choice, offer, {mode = 'replace', carry = {}} = {}) {
-  const preset = manifest.kind(choice)?.create;
   const body = {kind:offer.kind, setup:setupId, after:op.id};
   if (carry.tool && offer.tool) body.toolId = offer.tool;
   if (carry.geometry && offer.geometry?.targets) body.targets = structuredClone(offer.geometry.targets);
   if (carry.direction && offer.direction) body.orientation = structuredClone(offer.direction);
-  const params = carry.settings ? structuredClone(offer.settings.params) : {};
-  for (const [key, value] of Object.entries(preset?.params ?? {})) params[key] = value;
+  const params = pickerSettings(manifest, choice, carry.settings ? offer.settings.params : {});
   if (Object.keys(params).length) body.params = params;
   const whole = Boolean(carry.geometry && offer.geometry?.whole);
   const needs = draftNeeds(manifest, {kind:offer.kind, toolSource:body.toolId ? 'override' : 'auto', toolId:body.toolId, targets:body.targets}, whole);

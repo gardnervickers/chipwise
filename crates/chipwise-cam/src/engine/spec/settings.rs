@@ -66,8 +66,7 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
 // still read, and planning refuses them.
 const BAND_ENDS: &[SettingChoice] =
     options!("picked" => "Picked faces", "model" => "Part end", "stock" => "Stock end");
-const TAP_MODES: &[SettingChoice] =
-    options!("rigid" => "Rigid tapping (G33.1)");
+const TAP_MODES: &[SettingChoice] = options!("rigid" => "Rigid tapping (G33.1)");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
     options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline");
 const DRILL_CYCLES: &[SettingChoice] =
@@ -205,23 +204,24 @@ settings! {
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
     START_POINT = ("profileStart", "start_point", "Start point", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
-    // Native-only scalar overrides can appear in the workbench's extra fields.
-    SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
+    // Authored hole settings also come from recipes and repair actions. They
+    // need scalar mapping even when the client already uses the native name.
+    SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Holes);
     DWELL = ("dwell", "dwell_s", "Dwell", Seconds, NonNegative, Some(Number(0.0)), Essential, family = SettingFamily::Holes);
     DEPTH_Z = ("depthZ", "depth_z_mm", "Depth Z", Mm, Signed, None, Standard, family = SettingFamily::Holes);
     TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential, choices = TAP_MODES, family = SettingFamily::Threads);
-    TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
+    TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Threads);
     THREAD_MAJOR = ("threadMajor", "thread_major_mm", "Major diameter", Mm, Positive, None, Essential, family = SettingFamily::Threads);
     PITCH = ("pitch", "pitch_mm", "Thread pitch", Mm, Positive, None, Essential, server_validates = false, family = SettingFamily::Threads);
-    TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
+    TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Threads);
     RADIAL_PASSES = ("radialPasses", "radial_passes", "Radial passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, family = SettingFamily::Threads);
     SPRING_PASSES = ("springPasses", "spring_passes", "Spring passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Standard, family = SettingFamily::Threads);
     THREAD_DIRECTION = ("threadDirection", "thread_direction", "Milling direction", None, Choice(&["bottom_up", "top_down"]), Some(Text("bottom_up")), Standard, choices = options!("bottom_up" => "Bottom-up", "top_down" => "Top-down"), family = SettingFamily::Threads);
     THREAD_HAND = ("threadHand", "thread_hand", "Thread hand", None, Choice(&["right", "left"]), Some(Text("right")), Standard, choices = options!("right" => "Right-hand", "left" => "Left-hand"), family = SettingFamily::Threads);
     CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, choices = DRILL_CYCLES, family = SettingFamily::Holes);
     PECK = ("peck", "peck_mm", "Peck", Mm, NonNegative, None, Essential, family = SettingFamily::Holes);
-    CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
-    PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
+    CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Holes);
+    PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Holes);
     BORE_FINISH_ALLOWANCE = ("boreFinishAllowance", "bore_finish_allowance_mm", "Radial finish allowance", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Allowances);
     CHAMFER_WIDTH = ("chamferWidth", "width_mm", "Chamfer width", Mm, Positive, None, Essential);
     CHAMFER_ANGLE = ("angle", "angle_deg", "Angle", Deg, Positive, None, Essential);

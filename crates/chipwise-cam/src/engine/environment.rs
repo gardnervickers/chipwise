@@ -94,13 +94,56 @@ pub(crate) fn machine_model(definition: &chipwise_tools::Machine) -> Result<Mach
             MachineModel::from_machine(&source).map_err(|error| error.to_string())
         })
         .clone()?;
-    // The controller's corner blending is the profile's own.
-    if fallback.machine().controller_blend == definition.controller_blend {
+    // The stand-in supplies missing motion data. Its rapid ceiling cannot
+    // make a catalog machine faster. Use the same limit for choosing links,
+    // lowering G0 and estimating the posted program.
+    let rapid = match (
+        definition.max_rapid_mm_min,
+        fallback.machine().max_rapid_mm_min,
+    ) {
+        (Some(requested), Some(limit)) => Some(requested.min(limit)),
+        (a, b) => a.or(b),
+    };
+    if fallback.machine().controller_blend == definition.controller_blend
+        && fallback.machine().max_rapid_mm_min == rapid
+    {
         return Ok(fallback);
     }
     let mut source = fallback.machine().clone();
     source.controller_blend = definition.controller_blend;
+    source.max_rapid_mm_min = rapid;
     MachineModel::from_machine(&source).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn an_xyz_substitute_keeps_the_slower_rapid_limit_without_leaking_between_jobs() {
+        let mut catalog = chipwise_kinematics::profiles::named("xyz")
+            .unwrap()
+            .machine()
+            .clone();
+        catalog.tcp = None;
+        catalog.max_rapid_mm_min = None;
+        let original = machine_model(&catalog).unwrap();
+        let ceiling = original.machine().max_rapid_mm_min.unwrap();
+        for (limit, expected) in [
+            (Some(ceiling / 3.), ceiling / 3.),
+            (Some(ceiling * 1.5), ceiling),
+            (None, ceiling),
+        ] {
+            catalog.max_rapid_mm_min = limit;
+            let model = machine_model(&catalog).unwrap();
+            assert_eq!(model.machine().max_rapid_mm_min, Some(expected));
+            assert_eq!(
+                model.machine().max_jerk_mm_s3,
+                original.machine().max_jerk_mm_s3
+            );
+            assert_eq!(model.linear(), original.linear());
+        }
+    }
 }
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {

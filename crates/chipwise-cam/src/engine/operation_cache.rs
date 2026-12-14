@@ -95,7 +95,7 @@ pub(crate) fn scope(
         super::uses_swarf(job),
         // A plan made on one stock model is never reused on another.
         stock_builder,
-        job.post_options.path_mode != chipwise_post::PathMode::Off,
+        job.exact_link_corners(),
         coolant,
     ))
 }

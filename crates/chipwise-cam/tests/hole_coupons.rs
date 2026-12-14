@@ -181,6 +181,18 @@ fn a_pilot_before_its_seat_clears_stock_to_the_back_of_the_blank() {
 
 #[test]
 fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
+    verify_reaming_pilot(
+        OpKind::Holes,
+        json!({"hole_method":"drill", "tool":"drill4.8"}),
+    );
+}
+
+#[test]
+fn recipe_pilot_diameter_selects_the_undersize_drill_before_reaming() {
+    verify_reaming_pilot(OpKind::Drilling, json!({"pilot_diameter_mm":4.8}));
+}
+
+fn verify_reaming_pilot(kind: OpKind, overrides: serde_json::Value) {
     let coupon = Coupon::open(HOLES);
     let targets = Some(paired_holes(&coupon));
     let pilot = Operation {
@@ -188,9 +200,8 @@ fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
         setup: "top".into(),
         targets: targets.clone(),
         method: Some("drill".into()),
-        overrides: serde_json::from_value(json!({"hole_method":"drill", "tool":"drill4.8"}))
-            .unwrap(),
-        ..Operation::new(OpKind::Holes)
+        overrides: serde_json::from_value(overrides).unwrap(),
+        ..Operation::new(kind)
     };
     let ream = Operation {
         id: "ee924a84-5935-4936-bc05-72db85f141f5".into(),
@@ -215,6 +226,7 @@ fn picked_reaming_pilot_prepares_both_holes_for_the_reamer() {
         .find(|op| op.id == TAP)
         .unwrap();
     assert_eq!(drill.params["pilot_diameter_mm"]["value"], 4.8);
+    assert_eq!(drill.params["tool"]["value"], "drill4.8");
 }
 
 // The bores coupon's 6 mm through hole sits under a 14 x 4 counterbore.

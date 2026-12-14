@@ -17,8 +17,6 @@ pub mod catalog;
 mod compat;
 mod edits;
 mod resolve;
-pub use edits::{Applied, Edit, OptionValue};
-pub use resolve::{OptionSource, ResolvedOperation, ResolvedOption};
 pub use chipwise_cam::{
     GeometryChain, OpenClosure, Orientation, TargetFilter,
     authoring::{Command, CommandId, Method, commands, owned_settings},
@@ -26,6 +24,8 @@ pub use chipwise_cam::{
     spec::{Setting, Unit, ValueKind, heights, settings},
 };
 pub use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
+pub use edits::{Applied, Edit, OptionValue};
+pub use resolve::{OptionSource, ResolvedOperation, ResolvedOption};
 mod setups;
 
 #[cfg(test)]
@@ -34,9 +34,9 @@ mod tool_library;
 pub use tool_library::operation_stickout_max;
 
 use chipwise_cam::{
-    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY, OriginZ,
-    Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy,
-    authoring, cutting,
+    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
+    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy, authoring,
+    cutting,
     spec::{self, OpKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -582,10 +582,11 @@ impl Draft {
         &self,
         op_id: &str,
         chosen: Option<&str>,
-    ) -> Option<(authoring::CommandId, &'static authoring::Method)> {
+    ) -> Option<(OpKind, authoring::CommandId, &'static authoring::Method)> {
         let op = self.engine.operations.iter().find(|op| op.id == op_id)?;
         let chosen = chosen.or_else(|| self.ops.get(op_id)?.kind.as_deref());
-        authoring::derive_method_with(op, chosen)
+        let (command, method) = authoring::derive_method_with(op, chosen)?;
+        Some((op.kind, command, method))
     }
 
     /// Check the options an add or edit request pins against the declared
@@ -602,11 +603,15 @@ impl Draft {
         };
         let chosen = body.get("kind").and_then(Value::as_str);
         let method = match action {
-            "add" => chosen.and_then(authoring::method_for_client),
+            "add" => chosen.and_then(|client| {
+                let (command, method) = authoring::method_for_client(client)?;
+                let kind = native_kind(client).parse().ok()?;
+                Some((kind, command, method))
+            }),
             "edit" => op_id.and_then(|id| self.authored_method(id, chosen)),
             _ => None,
         };
-        let Some((command, method)) = method else {
+        let Some((kind, command, method)) = method else {
             return Ok(());
         };
         let mut pinned = op_id
@@ -630,16 +635,17 @@ impl Draft {
             pinned.insert(key.into(), setting.clone());
         }
         let slopes = [fields::SLOPE_MIN.client, fields::SLOPE_MAX.client];
-        let errors: Vec<_> = authoring::validate_options(command, method.id, &pinned)
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|error| {
-                touched.contains(&error.field)
-                    || slopes.contains(&error.field.as_str())
-                        && slopes.iter().any(|slope| touched.contains(*slope))
-            })
-            .collect();
+        let errors: Vec<_> =
+            authoring::validate_options_for_kind(kind, command, method.id, &pinned)
+                .err()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|error| {
+                    touched.contains(&error.field)
+                        || slopes.contains(&error.field.as_str())
+                            && slopes.iter().any(|slope| touched.contains(*slope))
+                })
+                .collect();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -876,7 +882,6 @@ impl Draft {
                     let moved = order.remove(from);
                     order.insert(to, moved);
                     self.order_ops(&order.iter().map(String::as_str).collect::<Vec<_>>());
-                    self.settings["prefs"]["keepOperationOrder"] = json!(true);
                     return Ok(json!({}));
                 }
                 let order = body["order"]
@@ -895,14 +900,13 @@ impl Draft {
                     );
                 }
                 self.order_ops(&order);
-                self.settings["prefs"]["keepOperationOrder"] = json!(true);
                 json!({})
             }
             "suggest" => self.suggest(body, None)?,
             "bodies" => {
                 // Each slot sent is replaced; null leaves it to be generated.
-                let mut selection = serde_json::to_value(&self.engine.bodies)
-                    .map_err(|error| error.to_string())?;
+                let mut selection =
+                    serde_json::to_value(&self.engine.bodies).map_err(|error| error.to_string())?;
                 for (key, value) in object(body, "bodies")? {
                     selection[key.as_str()] = value.clone();
                 }
@@ -1006,6 +1010,12 @@ impl Draft {
     }
 
     fn order_ops(&mut self, order: &[&str]) {
+        // Appending, inserting and duplicating all assign an explicit
+        // position, just like dragging a row. Do not let the next plan
+        // restore the recognition order over that choice. Typed edits
+        // retain the native job, the workbench prepares it from settings.
+        self.engine.prefs.keep_operation_order = true;
+        self.settings["prefs"]["keepOperationOrder"] = json!(true);
         for (position, id) in order.iter().enumerate() {
             if let Some(op) = self.engine.operations.iter_mut().find(|op| op.id == *id) {
                 op.order = Some(position as u32);
@@ -2324,7 +2334,8 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         // Saved Face and Flat finish jobs may still pin linking. The native
         // resolver uses it to read a previous traversal or refuse a conflict.
         if uses_planar_pattern(op.kind) && key == fields::LINKING.client {
-            op.overrides.insert(fields::LINKING.native.into(), value.clone());
+            op.overrides
+                .insert(fields::LINKING.native.into(), value.clone());
             continue;
         }
         let Some(property) = native_param(op.kind.as_str(), key) else {
@@ -2655,9 +2666,8 @@ fn picked_point(pick: &Value, id: &str, setups: &[Setup], part: &Part) -> Result
         .iter()
         .find(|setup| setup.id == id)
         .map_or([0.0, 0.0, -1.0], |setup| setup.axes.z.direction.map(|v| -v));
-    let point = chipwise_cam::spec::resolve_part_pick(part, pick, down).ok_or(
-        "The face or edge picked for a depth is no longer on the part. Pick it again.",
-    )?;
+    let point = chipwise_cam::spec::resolve_part_pick(part, pick, down)
+        .ok_or("The face or edge picked for a depth is no longer on the part. Pick it again.")?;
     Ok(json!(point))
 }
 

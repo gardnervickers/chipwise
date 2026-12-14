@@ -64,6 +64,63 @@ impl Edited {
 }
 
 #[tokio::test]
+async fn a_batch_can_edit_a_new_copy_atomically_without_guessing_its_id() {
+    let mut registry = NextRegistry::default();
+    registry.register(FACING, FacingPlanner);
+    let server = App::open_with_registry(None, Some(registry)).unwrap();
+    let app = crate::api::router_for(server);
+    let (job, initial) = create_job(&app, "cube.step", CUBE).await;
+    let mut job = Edited { app, job, rev: 1 };
+    let source = ops(&initial).find(|op| op["kind"] == FACING).unwrap()["id"].clone();
+    let copy = json!({"action":"duplicate","target":source});
+    let rename = json!({"action":"edit","targetFrom":0,"body":{"name":"Second pass"}});
+    // Invalid or ambiguous references, or a bad final edit, must leave no copy.
+    for commands in [
+        json!([rename, copy]),
+        json!([copy,{"action":"edit","target":source,"targetFrom":0,"body":{"name":"Ambiguous"}}]),
+        json!([copy,{"action":"delete","targetFrom":0}]),
+        json!([{"action":"edit","target":source,"body":{"name":"Original"}},rename]),
+        json!([copy,rename,{"action":"edit","target":source,"body":{"params":{"feed":-1}}}]),
+    ] {
+        job.refused(
+            "POST",
+            "/commands",
+            json!({"commands":commands}),
+            job.rev,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let result = job
+        .edit(
+            "POST",
+            "/commands",
+            json!({"commands":[copy,rename,
+        {"action":"edit","target":source,"body":{"name":"First pass"}}]}),
+        )
+        .await;
+    let added = result["op"]["id"].as_str().unwrap();
+    let planned = job.planned().await;
+    assert_eq!(ops(&planned).count(), ops(&initial).count() + 1);
+    assert_eq!(op(&planned, added)["name"], "Second pass");
+    assert_eq!(op(&planned, source.as_str().unwrap())["name"], "First pass");
+    let id = job.job.rsplit('/').next().unwrap();
+    call(
+        &job.app,
+        "POST",
+        "/api/undo",
+        json!({"jobId":id, "rev":job.rev}),
+        StatusCode::OK,
+    )
+    .await;
+    job.rev += 1;
+    let restored = job.planned().await;
+    assert_eq!(ops(&restored).count(), ops(&initial).count());
+    let id = source.as_str().unwrap();
+    assert_eq!(op(&restored, id)["name"], op(&initial, id)["name"]);
+}
+
+#[tokio::test]
 async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let mut registry = NextRegistry::default();
     registry.register(FACING, FacingPlanner);

@@ -3,8 +3,8 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame, PlanOperation,
         roughing_picks::{
-            contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
-            picked_levels, picked_scope, vise_triangles,
+            PickedLevels, contained_geometry, extend_open_mouth, keep_out_triangles,
+            min_bore_diameter, picked_levels, picked_scope, vise_triangles,
         },
     },
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
@@ -88,14 +88,12 @@ pub(super) struct Recipe<'a> {
     /// step-up rather than a level across the whole part.
     hole_depths: Vec<f64>,
     bores: Vec<PlanarBore>,
-    geometry: std::borrow::Cow<'a, Value>,
+    picks: Option<PickedLevels>,
     side_floor: Option<f64>,
     /// Height of the rotary line in this side's chart.
     axis_height: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
     region: Option<Region2>,
-    /// The picked footprint joined to air through its open ends.
-    approach: Option<Region2>,
     centre_limit: Option<Region2>,
     /// The parts of the tool that do not cut: the height above the tip
     /// each starts at, and its radius.
@@ -409,25 +407,28 @@ impl<'a> Recipe<'a> {
         // Each keep-out triangle in the chart, with its highest point along
         // the tool axis: a tip above that cannot bring the tool down on it.
         let keep_outs = roughing_keep_outs(input, part, frame)?;
-        // A picked floor is approached through its open ends, like any
-        // cleared area, and the stock in front of them goes with it: a
-        // finish of the floor runs out through them. For picked bores the
-        // footprint itself is the clearing region, and a picked boundary
-        // keeps the tool inside it.
-        let approach = match &region {
-            Some(region)
-                if !has_boundary
-                    && input.geometry["chain_bounded_roughing"] != true
-                    && input.geometry["generated_rest"] != true
-                    && input.geometry["roughing_bores"].is_null() =>
-            {
-                Some(
-                    extend_open_mouth(region.clone(), input.operation_setup)
-                        .map_err(|error| format!("Extending the open floor approach: {error}"))?,
-                )
-            }
-            _ => None,
+        // Limit the active footprint at each elevation, including its own
+        // approaches. Keep an authored boundary even when a floor opens.
+        let chained = geometry["chain_bounded_roughing"] == true;
+        let limit = if has_boundary || chained {
+            region.as_ref()
+        } else {
+            None
         };
+        let picks = picked_levels(&geometry, &params, limit, |floor, depth| {
+            if has_boundary {
+                return Ok(floor.clone());
+            }
+            if chained {
+                return extend_open_mouth(floor.clone(), input.operation_setup)
+                    .map_err(|error| error.to_string());
+            }
+            let standing = PlanarLevels { part }
+                .shadow_above(frame.frame, depth, BOUNDARY_OPTIONS)
+                .map_err(|error| format!("Projecting walls above a roughing floor: {error}"))?;
+            open_floor_approach(floor, &standing, input.operation_setup, diameter)
+                .map_err(|error| format!("Extending the open floor approach: {error}"))
+        })?;
         Ok(Self {
             frame,
             params,
@@ -440,7 +441,7 @@ impl<'a> Recipe<'a> {
             floors,
             hole_depths,
             bores,
-            geometry,
+            picks,
             side_floor,
             axis_height: vector(&input.operation_setup["rotary_line"]["point"]).map(|point| {
                 frame
@@ -459,7 +460,6 @@ impl<'a> Recipe<'a> {
                 .unwrap_or(true),
             keep_outs,
             region,
-            approach,
             centre_limit,
             collars: input.tool.map(collars).unwrap_or_default(),
             rest: input.geometry["generated_rest"] == true,
@@ -474,12 +474,37 @@ impl<'a> Recipe<'a> {
 
     /// The region every level's section is clipped to, if any.
     pub(super) fn clearing_region(&self) -> Option<&Region2> {
-        self.approach.as_ref().or(self.region.as_ref())
+        self.picks
+            .as_ref()
+            .and_then(|picks| picks.region_at(f64::INFINITY))
+            .or(self.region.as_ref())
+    }
+
+    /// Shelf heights used for both cutting levels and proposed transfers.
+    pub(super) fn floor_stops(&self) -> Vec<f64> {
+        // Every floor the part or a pick ends on is a level of its own,
+        // except those only holes end on.
+        let mut stops: Vec<f64> = match &self.picks {
+            Some(picked) => picked.floors().collect(),
+            None => self
+                .floors
+                .iter()
+                .filter(|floor| !self.hole_depths.contains(&floor.z))
+                .map(|floor| floor.z + self.params.bottom_allowance)
+                .collect(),
+        };
+        // The last level beside the part is one too.
+        stops.extend(
+            self.side_floor
+                .map(|limit| limit + self.params.bottom_allowance),
+        );
+        stops
     }
 
     pub(super) fn schedule(
         &self,
         ctx: &PatternCtx<'_>,
+        stops: &[f64],
     ) -> Result<(Vec<Scheduled>, Option<OmittedFloor>), PlanError> {
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
             || !ctx.chart.uniform_metric()
@@ -491,10 +516,11 @@ impl<'a> Recipe<'a> {
             ));
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, &self.geometry, &self.params)
-            .map_err(|message| preparation_input_error(ctx, message))?;
-        let picked_floor = self.approach.as_ref().and(self.region.as_ref());
-        let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
+        let picked = self
+            .picks
+            .as_ref()
+            .map(|picks| picks.family(&planar, &self.bores));
+        let reserved = planar.with_features(&self.bores, &self.floors, None);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
@@ -517,6 +543,7 @@ impl<'a> Recipe<'a> {
         let region = self.clearing_region();
         let bounded = (region.is_some() || self.centre_limit.is_some()).then(|| RegionBound {
             inner: unbounded,
+            picks: self.picks.as_ref(),
             region,
             centre_limit: self.centre_limit.as_ref(),
             rest: self.rest,
@@ -541,24 +568,8 @@ impl<'a> Recipe<'a> {
                 schedule_failure(ctx, error)
             }
         })?;
-        // Every floor the part or a pick ends on is a level of its own,
-        // except those only holes end on.
-        let mut stops: Vec<f64> = match &picked {
-            Some(picked) => picked.floors().collect(),
-            None => self
-                .floors
-                .iter()
-                .filter(|floor| !self.hole_depths.contains(&floor.z))
-                .map(|floor| floor.z + self.params.bottom_allowance)
-                .collect(),
-        };
-        // The last level beside the part is one too.
-        stops.extend(
-            self.side_floor
-                .map(|limit| limit + self.params.bottom_allowance),
-        );
         let base = self
-            .levels_through_floors(ctx, &stepped, &stops)
+            .levels_through_floors(ctx, &stepped, stops)
             .map_err(|message| preparation_input_error(ctx, message))?;
         // Each level's section is independent of the others.
         let prepared = base
@@ -1229,6 +1240,98 @@ const BOUNDARY_OPTIONS: OffsetOptions = OffsetOptions {
     tolerance_mm: 0.005,
 };
 
+/// A cutter can run out where the part falls away, including across
+/// lower shelves. Neither a nearby disconnected pocket nor the stock
+/// beyond a thin wall is an approach to this pick.
+fn open_floor_approach(
+    floor: &Region2,
+    standing: &Region2,
+    setup: &Value,
+    diameter: f64,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let options = BOUNDARY_OPTIONS;
+    let extended = extend_open_mouth(floor.clone(), setup)?;
+    let runout = floor.offset(diameter, options)?.region;
+    let accessible = runout
+        .boolean(standing, BooleanOp::Difference, options)?
+        .region;
+    let mut result = extended;
+    for component in accessible.components() {
+        let loops = std::iter::once(&component.outer)
+            .chain(&component.holes)
+            .cloned()
+            .collect();
+        let patch = Region2::from_contours(loops, options.tolerance_mm)?;
+        if !patch
+            .boolean(floor, BooleanOp::Intersection, options)?
+            .region
+            .components()
+            .is_empty()
+        {
+            result = result.boolean(&patch, BooleanOp::Union, options)?.region;
+        }
+    }
+    include_detached_runout(result, setup)
+}
+
+/// An open runout can leave a free sliver against the edge of the blank,
+/// especially beyond a convex corner. Treating that sliver as a wall
+/// blocks the cutter by its full radius. Only include components that
+/// meet the outside of the blank and lie wholly beyond the part envelope.
+/// Retain anything connected to unselected stock at the part.
+fn include_detached_runout(
+    approach: Region2,
+    setup: &Value,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let bounds = |v: &Value| Some((vector(&v["min"])?.truncate(), vector(&v["max"])?.truncate()));
+    let (Some((min, max)), Some((lo, hi))) =
+        (bounds(&setup["stock"]), bounds(&setup["part_bounds"]))
+    else {
+        return Ok(approach);
+    };
+    if (0..2).any(|i| min[i].max(lo[i]) >= max[i].min(hi[i])) {
+        return Ok(approach);
+    }
+    let options = BOUNDARY_OPTIONS;
+    let stock = Region2::rectangle(min, max)?;
+    let pad = Point2::splat(options.tolerance_mm);
+    let part = Region2::rectangle(lo - pad, hi + pad)?;
+    let held = stock
+        .boolean(&approach, BooleanOp::Difference, options)?
+        .region;
+    // Subtract the components to retain in one operation. Reuniting
+    // detached fragments with their own coincident curved boundary
+    // creates backtracking edges at rounded open ends.
+    let mut keep = Vec::new();
+    let mut changed = false;
+    for component in held.components() {
+        let b = component.outer.bounds();
+        let exterior = (0..2).any(|i| {
+            b.min[i] <= min[i] + options.tolerance_mm || b.max[i] >= max[i] - options.tolerance_mm
+        });
+        let loops = std::iter::once(&component.outer)
+            .chain(&component.holes)
+            .cloned()
+            .collect::<Vec<_>>();
+        if exterior {
+            let piece = Region2::from_contours(loops.clone(), options.tolerance_mm)?;
+            let anchored = piece
+                .boolean(&part, BooleanOp::Intersection, options)?
+                .region;
+            if anchored.components().is_empty() {
+                changed = true;
+                continue;
+            }
+        }
+        keep.extend(loops);
+    }
+    if !changed {
+        return Ok(approach);
+    }
+    let keep = Region2::from_contours(keep, options.tolerance_mm)?;
+    Ok(stock.boolean(&keep, BooleanOp::Difference, options)?.region)
+}
+
 fn roughing_keep_outs(
     input: &NextPlanInput<'_>,
     part: &chipwise_geom::TriMesh,
@@ -1753,6 +1856,65 @@ fn step_ups(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn runout_stays_on_the_picked_side_of_a_web() {
+        let rect =
+            |x0, x1| Region2::rectangle(Point2::new(x0, -20.), Point2::new(x1, 20.)).unwrap();
+        let floor = Region2::rectangle(Point2::new(0., -5.), Point2::new(9., 5.)).unwrap();
+        let access = open_floor_approach(&floor, &rect(9., 10.), &json!({}), 4.).unwrap();
+        assert!(access.signed_clearance(Point2::new(-3., 0.)) > 0.);
+        assert!(access.signed_clearance(Point2::new(9.5, 0.)) < 0.);
+        assert!(access.signed_clearance(Point2::new(11., 0.)) < 0.);
+    }
+
+    #[test]
+    fn a_detached_blank_corner_is_not_a_wall_around_a_selected_floor() {
+        let setup = json!({
+            "stock":{"min":[-2.,-2.,0.],"max":[42.,22.,7.]},
+            "part_bounds":{"min":[0.,0.,0.],"max":[40.,20.,6.]},
+        });
+        // The diagonal runout leaves a loose triangular corner and a
+        // connected band that reaches the unselected portion of the part.
+        let approach = Region2::union_triangles(
+            &[[
+                Point2::new(22., 15.),
+                Point2::new(46., 15.),
+                Point2::new(22., 39.),
+            ]],
+            BOUNDARY_OPTIONS,
+        )
+        .unwrap();
+        let edge = Point2::new(41., 21.5);
+        assert!(approach.signed_clearance(edge) < 0.);
+        let included = include_detached_runout(approach.clone(), &setup).unwrap();
+        assert!(included.signed_clearance(edge) > 0.);
+        assert!(included.signed_clearance(Point2::new(41., 10.)) < 0.);
+        // A bigger part reaches into the same remnant. Leave it alone.
+        let mut larger = setup;
+        larger["part_bounds"]["max"] = json!([41., 21., 6.]);
+        let retained = include_detached_runout(approach, &larger).unwrap();
+        assert!(retained.signed_clearance(edge) < 0.);
+    }
+
+    #[test]
+    fn runout_follows_an_oblique_opening() {
+        let p = |x, y| Point2::new(x - y, x + y);
+        let polygon = |lo, hi| {
+            Region2::union_triangles(
+                &[
+                    [p(lo, -4.), p(hi, -4.), p(hi, 4.)],
+                    [p(hi, 4.), p(lo, 4.), p(lo, -4.)],
+                ],
+                BOUNDARY_OPTIONS,
+            )
+            .unwrap()
+        };
+        let access =
+            open_floor_approach(&polygon(0., 7.), &polygon(7., 13.), &json!({}), 5.).unwrap();
+        assert!(access.signed_clearance(p(-3., 0.)) > 0.);
+        assert!(access.signed_clearance(p(8., 0.)) < 0.);
+    }
 
     #[test]
     fn an_unset_flag_is_off_and_anything_but_a_bool_is_refused() {

@@ -34,7 +34,7 @@ pub use prepared::{
     PreparedTurn,
 };
 pub use stock::travel_clearance;
-pub use timing::TimingLog;
+pub use timing::{TimingLog, TransferTiming};
 
 use std::{
     borrow::Cow,

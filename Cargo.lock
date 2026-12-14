@@ -728,6 +728,7 @@ dependencies = [
  "chipwise-camcore",
  "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-kinematics",
  "chipwise-ops-prismatic",
  "chipwise-stockview",
  "chipwise-toolpath",

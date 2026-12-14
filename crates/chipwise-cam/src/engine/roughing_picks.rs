@@ -6,7 +6,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{
-    AdaptiveSection, LevelFamily, PlanarLevels, RoughingLevel, RoughingParams,
+    AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel, RoughingParams,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -108,10 +108,6 @@ pub fn contained_geometry(
         return Err("The selected chains have no area in common with the roughing targets.".into());
     }
     geometry["roughing_region"] = serde_json::json!(region);
-    if geometry["roughing_pocket"].is_object() {
-        geometry["roughing_pocket"]["region"] =
-            serde_json::json!(limited(&boundary["pocket_region"])?);
-    }
     Ok(Some(geometry))
 }
 
@@ -168,61 +164,138 @@ struct PickedRegion {
     region: Region2,
 }
 
-pub struct PickedLevels<'a> {
-    planar: &'a PlanarLevels<'a>,
-    bores: Vec<PickedRegion>,
-    pocket: Option<PickedRegion>,
+/// All picks that still apply at a particular tool-tip height. An open
+/// approach grants access through stock outside the floor, never more depth.
+struct Layer {
+    floor: f64,
+    extent: Region2,
+    pocket: Option<Region2>,
+    cut: Region2,
 }
 
-pub fn picked_levels<'a>(
-    planar: &'a PlanarLevels<'a>,
+/// Cumulative footprints in order from the deepest stop to the top.
+/// Compute the booleans once per distinct depth, not on every section query.
+pub struct PickedLevels {
+    layers: Vec<Layer>,
+}
+
+/// Resolve axial and radial allowance before grouping equal stops. Only
+/// floor patches receive open-side access. An analytic bore stays closed.
+pub fn picked_levels(
     geometry: &Value,
     params: &RoughingParams,
-) -> Result<Option<PickedLevels<'a>>, String> {
-    let Some(bores) = geometry.get("roughing_bores") else {
-        return Ok(None);
-    };
-    let bores: Vec<PickedBore> = serde_json::from_value(bores.clone())
-        .map_err(|error| format!("Invalid picked bores: {error}"))?;
-    let bores = bores
-        .into_iter()
-        .map(|bore| {
-            let allowance = if bore.through { 0.0 } else { params.bottom_allowance };
-            Ok(PickedRegion {
+    limit: Option<&Region2>,
+    mut approach: impl FnMut(&Region2, f64) -> Result<Region2, String>,
+) -> Result<Option<PickedLevels>, String> {
+    let mut picks = Vec::new();
+    if let Some(pockets) = geometry.get("roughing_pockets") {
+        for mut pick in serde_json::from_value::<Vec<PickedRegion>>(pockets.clone())
+            .map_err(|error| format!("Invalid picked floors: {error}"))?
+        {
+            // Access is a property of the actual shelf. Raising the stop
+            // (allowance or a depth limit) must not open a neighbouring
+            // higher shelf to cuts below its own allowance.
+            let extent = approach(&pick.region, pick.floor)?;
+            pick.floor = pick.floor.max(params.floor) + params.bottom_allowance;
+            picks.push((pick, Some(extent)));
+        }
+    }
+    if let Some(bores) = geometry.get("roughing_bores") {
+        for bore in serde_json::from_value::<Vec<PickedBore>>(bores.clone())
+            .map_err(|error| format!("Invalid picked bores: {error}"))?
+        {
+            let allowance = if bore.through {
+                0.0
+            } else {
+                params.bottom_allowance
+            };
+            picks.push((PickedRegion {
                 floor: bore.floor.max(params.floor) + allowance,
                 region: Region2::circle(bore.centre, bore.radius - params.radial_allowance)
                     .map_err(|_| "The selected tool cannot fit the picked bore with its radial allowance.")?,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let pocket = geometry
-        .get("roughing_pocket")
-        .map(|pocket| {
-            let mut pocket: PickedRegion = serde_json::from_value(pocket.clone())
-                .map_err(|error| format!("Invalid picked pocket: {error}"))?;
-            pocket.floor = pocket.floor.max(params.floor) + params.bottom_allowance;
-            Ok::<_, String>(pocket)
-        })
-        .transpose()?;
-    Ok(Some(PickedLevels {
-        planar,
-        bores,
-        pocket,
-    }))
+            }, None));
+        }
+    }
+    if picks.is_empty() {
+        return Ok(None);
+    }
+    picks.sort_by(|(a, _), (b, _)| a.floor.total_cmp(&b.floor));
+    let combine = |a: &Region2, b: &Region2, op| {
+        a.boolean(
+            b,
+            op,
+            OffsetOptions {
+                tolerance_mm: 0.005,
+            },
+        )
+        .map(|result| result.region)
+        .map_err(|err| format!("Limiting picked roughing targets: {err}"))
+    };
+    let clip = |region: &Region2| match limit {
+        Some(limit) => combine(region, limit, BooleanOp::Intersection),
+        None => Ok(region.clone()),
+    };
+    let mut layers = Vec::new();
+    let mut cut = Region2::default();
+    let mut extent = Region2::default();
+    let mut pocket = Region2::default();
+    for group in picks.chunk_by(|(a, _), (b, _)| a.floor == b.floor) {
+        for (pick, access) in group {
+            let target = clip(&pick.region)?;
+            cut = combine(&cut, &target, BooleanOp::Union)?;
+            if let Some(access) = access {
+                pocket = combine(&pocket, &target, BooleanOp::Union)?;
+                extent = combine(&extent, &clip(access)?, BooleanOp::Union)?;
+            } else {
+                extent = combine(&extent, &target, BooleanOp::Union)?;
+            }
+        }
+        layers.push(Layer {
+            floor: group[0].0.floor,
+            extent: extent.clone(),
+            cut: cut.clone(),
+            pocket: (!pocket.components().is_empty()).then(|| pocket.clone()),
+        });
+    }
+    Ok(Some(PickedLevels { layers }))
 }
 
-impl PickedLevels<'_> {
-    fn regions(&self) -> impl Iterator<Item = &PickedRegion> {
-        self.bores.iter().chain(self.pocket.iter())
+impl PickedLevels {
+    fn at(&self, depth: f64) -> Option<&Layer> {
+        self.layers.iter().rev().find(|pick| depth >= pick.floor)
     }
 
-    /// Depths, allowance included, where a picked bore or pocket ends.
+    /// No active pick below the last stop. An empty selection is never
+    /// permission to fall back to a whole-stock section.
+    pub fn region_at(&self, depth: f64) -> Option<&Region2> {
+        self.at(depth).map(|layer| &layer.extent)
+    }
+
+    /// Depths already include the allowance for that floor or bore.
     pub fn floors(&self) -> impl Iterator<Item = f64> + '_ {
-        self.regions().map(|pick| pick.floor)
+        self.layers.iter().map(|layer| layer.floor)
+    }
+
+    pub fn family<'a>(
+        &'a self,
+        planar: &'a PlanarLevels<'a>,
+        reserved: &'a [PlanarBore],
+    ) -> impl LevelFamily + 'a {
+        PickedFamily {
+            picks: self,
+            planar,
+            reserved,
+        }
     }
 }
 
-impl LevelFamily for PickedLevels<'_> {
+struct PickedFamily<'a> {
+    picks: &'a PickedLevels,
+    planar: &'a PlanarLevels<'a>,
+    reserved: &'a [PlanarBore],
+}
+
+impl LevelFamily for PickedFamily<'_> {
     fn deep_cavity_depth(
         &self,
         ctx: &PatternCtx<'_>,
@@ -230,9 +303,10 @@ impl LevelFamily for PickedLevels<'_> {
         depth: f64,
     ) -> Result<Option<f64>, PlanError> {
         if self
-            .pocket
-            .as_ref()
-            .is_some_and(|pocket| depth >= pocket.floor && pocket.region.signed_clearance(at) > 0.0)
+            .picks
+            .at(depth)
+            .and_then(|layer| layer.pocket.as_ref())
+            .is_some_and(|region| region.signed_clearance(at) > 0.0)
         {
             self.planar.deep_cavity_depth(ctx, at, depth)
         } else {
@@ -245,7 +319,7 @@ impl LevelFamily for PickedLevels<'_> {
     }
 
     fn refines_sloping_pockets(&self) -> bool {
-        self.pocket.is_some()
+        self.picks.layers.iter().any(|layer| layer.pocket.is_some())
     }
 
     fn levels(
@@ -253,30 +327,14 @@ impl LevelFamily for PickedLevels<'_> {
         ctx: &PatternCtx<'_>,
         params: &RoughingParams,
     ) -> Result<Vec<RoughingLevel>, PlanError> {
-        let mut floors: Vec<_> = self.regions().map(|pick| pick.floor).collect();
-        floors.sort_by(|a, b| b.total_cmp(a));
-        floors.dedup();
-        let floor = floors.pop().unwrap_or(params.floor);
-        let schedule = self.planar.levels(
+        self.planar.levels(
             ctx,
             &RoughingParams {
-                floor,
+                floor: self.picks.layers[0].floor,
                 bottom_allowance: 0.0,
                 ..*params
             },
-        )?;
-        let mut levels = Vec::with_capacity(schedule.len() + floors.len());
-        for level in schedule {
-            let mut top = level.top;
-            for &depth in &floors {
-                if depth < top && depth > level.depth {
-                    levels.push(RoughingLevel { top, depth });
-                    top = depth;
-                }
-            }
-            levels.push(RoughingLevel { top, ..level });
-        }
-        Ok(levels)
+        )
     }
 
     fn section(
@@ -285,61 +343,110 @@ impl LevelFamily for PickedLevels<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        let active = |region: &PickedRegion| level.depth >= region.floor;
-        let mut regions = self.regions().filter(|region| active(region));
-        let mut extent = regions
-            .next()
-            .map_or_else(Region2::default, |pick| pick.region.clone());
-        for pick in regions {
-            extent = extent
-                .boolean(
-                    &pick.region,
-                    BooleanOp::Union,
-                    OffsetOptions {
-                        tolerance_mm: 0.005,
-                    },
-                )
-                .map_err(|error| {
-                    PlanError::new(
-                        ctx.op,
-                        Stage::Pattern,
-                        None,
-                        PlanErrorKind::ToleranceNotAchievable,
-                        error.to_string(),
-                    )
-                })?
-                .region;
-        }
+        let layer = self.picks.at(level.depth).ok_or_else(|| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                "The level falls below the selected roughing targets.",
+            )
+        })?;
+        let closed = layer.pocket.is_none();
         let local = PatternCtx {
-            region: Some(&extent),
+            region: if closed {
+                Some(&layer.extent)
+            } else {
+                ctx.region
+            },
             ..*ctx
         };
-        let includes_pocket = self.pocket.as_ref().is_some_and(active);
-        let mut section = self.planar.section(
-            &local,
-            level,
-            &RoughingParams {
-                floor: self
-                    .regions()
-                    .map(|pick| pick.floor)
-                    .reduce(f64::min)
-                    .unwrap_or(params.floor),
-                bottom_allowance: 0.0,
-                // The analytic bore footprint already includes the wall allowance.
-                // The mesh shadow still protects the part and its tessellation reserve.
-                radial_allowance: if includes_pocket {
-                    params.radial_allowance
-                } else {
-                    0.0
+        let mut section = self
+            .planar
+            .with_features(self.reserved, &[], ctx.region.map(|_| &layer.cut))
+            .section(
+                &local,
+                level,
+                &RoughingParams {
+                    floor: layer.floor,
+                    bottom_allowance: 0.0,
+                    // The analytic bore footprint already includes the wall allowance.
+                    radial_allowance: if closed { 0.0 } else { params.radial_allowance },
+                    ..*params
                 },
-                ..*params
-            },
-        )?;
-        if !includes_pocket {
+            )?;
+        if closed {
             for edge in &mut section.edges {
                 edge.kind = EdgeKind::Closed;
             }
         }
         Ok(section)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_ops_prismatic::facing::CutDirection;
+    use serde_json::json;
+
+    #[test]
+    fn stepped_picks_retire_access_at_each_stop_and_keep_the_authored_limit() {
+        let rect =
+            |x, width| Region2::rectangle(Point2::new(x, 0.), Point2::new(x + width, 10.)).unwrap();
+        let geometry = json!({
+            "roughing_pockets":[
+                {"floor":-5., "region":rect(1.,6.)},
+                {"floor":-12., "region":rect(13.,6.)},
+                {"floor":-5., "region":rect(24.,6.)}
+            ],
+            "roughing_bores":[
+                {"centre":[36.,5.], "radius":4., "floor":-15., "through":true, "faces":[]}
+            ]
+        });
+        let params = RoughingParams {
+            floor: -14.,
+            stepdown: 3.,
+            stepover: 1.,
+            radial_allowance: 0.5,
+            bottom_allowance: 0.25,
+            max_engagement: 1.,
+            cut_direction: CutDirection::Climb,
+        };
+        let boundary = rect(0., 37.);
+        let picked = picked_levels(&geometry, &params, Some(&boundary), |patch, _| {
+            Ok(patch
+                .offset(
+                    2.,
+                    OffsetOptions {
+                        tolerance_mm: 0.005,
+                    },
+                )
+                .unwrap()
+                .region)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(picked.floors().collect::<Vec<_>>(), [-14., -11.75, -4.75]);
+        let contains = |depth, x| {
+            picked
+                .region_at(depth)
+                .unwrap()
+                .signed_clearance(Point2::new(x, 5.))
+                > 0.
+        };
+        for x in [2., 8., 26., 31.] {
+            assert!(contains(-4.75, x));
+            assert!(!contains(-4.7501, x));
+        }
+        assert!(contains(-11.75, 12.));
+        assert!(!contains(-11.7501, 12.));
+        assert!(contains(-14., 33.));
+        assert!(!contains(-14., 32.4));
+        assert!(picked.region_at(-14.001).is_none());
+        for depth in [-4., -11., -14.] {
+            assert!(!contains(depth, -0.5));
+            assert!(!contains(depth, 38.));
+        }
     }
 }

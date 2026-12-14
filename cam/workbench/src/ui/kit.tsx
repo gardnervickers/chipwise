@@ -30,7 +30,10 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
     if (el && document.activeElement !== el && el.value !== value) el.value = value;
   });
   const text = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-  return <input ref={ref} class={cx('input', className as string)} defaultValue={value} {...rest}
+  // Start a numeric edit by replacing the displayed value. Later clicks
+  // move the caret normally, including after a live redraw.
+  return <input ref={ref} class={cx('input', className as string)} defaultValue={value}
+    onFocus={rest.inputMode === 'decimal' ? (e) => e.currentTarget.select() : undefined} {...rest}
     onChange={live ? undefined : (e) => onCommit(text(e))}
     onInput={live ? (e) => typed.input(text(e)) : undefined}
     onCompositionStart={live ? (e) => typed.compose(true, text(e)) : undefined}

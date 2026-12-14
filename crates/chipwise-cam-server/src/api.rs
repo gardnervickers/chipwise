@@ -1098,23 +1098,15 @@ async fn mutate(
                 "method" => draft
                     .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
                     .map_err(ApiError::invalid)?,
-                "batch" => workbench::apply_batch(&mut draft, &edit.body, prior, &part).map_err(
-                    |error| {
-                        let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
-                        ApiError::invalid(labels.edit_text(&error))
-                    },
+                "batch" => workbench::apply_batch(&mut draft, &edit.body, prior, &part)?,
+                action => workbench::apply_edit(
+                    &mut draft,
+                    action,
+                    edit.target.as_deref(),
+                    &edit.body,
+                    prior,
+                    &part,
                 )?,
-                action => {
-                    draft
-                        .check_options(action, edit.target.as_deref(), &edit.body)
-                        .map_err(ApiError::options)?;
-                    draft
-                        .edit(action, edit.target.as_deref(), &edit.body, prior, &part)
-                        .map_err(|error| {
-                            let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
-                            ApiError::invalid(labels.edit_text(&error))
-                        })?
-                }
             };
             draft.stamp_authoring();
             app.save(&job, rev, &draft)?;

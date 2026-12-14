@@ -9,14 +9,14 @@ import { hasPlan } from '../../contracts/status.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
 import { planEdgePick, type EdgePick } from '../lib/chainRoute.ts';
-import { asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, startDraft, undoPick,
+import { CHANGED, asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, splitCommands, splitFaces, startDraft, undoPick,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
 import { opAction, withPending } from './edits.ts';
-import { chooseWhole } from './construct.ts';
+import { chooseWhole, openMade } from './construct.ts';
 import { canvasPoint, facesOf, hideLens, ladderOf, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
 import { editorOf, geometrySpec, takesPicks } from '../lib/geometryFlow.ts';
 import { update } from './view.ts';
@@ -292,6 +292,28 @@ export function reverseSavedChain(op: any, index: number) {
   if (geometryEditor(op).draft || geometrySaving(op)) return;
   const edit = reverseRow(targetsOf(op), geometryItems(op), index);
   if (edit) geometryTargets(op, edit);
+}
+
+// Duplicate and retarget both operations inside one preview revision.
+// Recheck the partition when the write reaches the front of the queue.
+export function splitGeometry(op: any, draft: Draft) {
+  if (geometrySaving(op) || geometryEditor(op).draft !== draft) return;
+  const save = {op:op.id};
+  S.geoSave = save;
+  update();
+  void openMade('Split faces', (id) => {
+    const current = S.doc?.ops.get(op.id);
+    const split = current && splitFaces(current.targets, draft, geometryKnown(current));
+    if (!split) throw new Error(CHANGED);
+    return api.commands(id, splitCommands(op.id, split));
+  }).then((result) => {
+    if (S.geoSave !== save) return;
+    S.geoSave = null;
+    const editor = geometryEditor(op);
+    if (result && editor.draft === draft) S.geo = {op:op.id, editor:{...editor, draft:null}};
+    showPicks();
+    update();
+  });
 }
 
 function saveDraft(op: any, edit: TargetEdit, draft: Draft) {

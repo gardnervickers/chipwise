@@ -164,6 +164,14 @@ pub struct JobSettings<'a> {
     operation: PlanOperation<'a>,
 }
 
+impl Job {
+    /// Explicit path modes make the post use exact travel between cuts.
+    /// Otherwise the controller's blend setting governs these corners.
+    fn exact_link_corners(&self) -> bool {
+        self.post_options.path_mode != chipwise_post::PathMode::Off
+    }
+}
+
 impl<'a> JobSettings<'a> {
     pub fn finish_tolerance_mm(self) -> f64 {
         self.job.finish_tolerance_mm
@@ -184,6 +192,11 @@ impl<'a> JobSettings<'a> {
     /// The job's machine model.
     pub fn machine_model(self) -> Result<chipwise_kinematics::MachineModel, String> {
         crate::catalogs::job_machine_model(self.job)
+    }
+
+    /// Whether the post explicitly requests exact corners on transfers.
+    pub fn exact_link_corners(self) -> bool {
+        self.job.exact_link_corners()
     }
 
     /// The whole job. The plan is then keyed by every setting of its
@@ -1626,8 +1639,7 @@ impl OperationChain<'_> {
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
         link_options.transfers.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
-        link_options.transfers.exact_link_corners =
-            job.post_options.path_mode != chipwise_post::PathMode::Off;
+        link_options.transfers.exact_link_corners = job.exact_link_corners();
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;
         // When the last facing row puts the shank below the blank top,

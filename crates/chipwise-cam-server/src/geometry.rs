@@ -213,6 +213,25 @@ pub(crate) fn mesh(
     glb.finish()
 }
 
+/// The bore itself has no triangles across its mouth. Give the workbench
+/// the unrounded opening in the same frame as its pick ray. Keep the wall
+/// and any larger seats available as ordinary face picks.
+fn hole_opening(record: &Value, frame: Frame) -> Option<Value> {
+    let center = frame.work(serde_json::from_value(record.get("location")?.clone()).ok()?);
+    let axis = frame.direction(serde_json::from_value(record.get("axis")?.clone()).ok()?);
+    let length = dot(axis, axis).sqrt();
+    let radius = record["diameter"].as_f64()? / 2.;
+    if length == 0. || !length.is_finite() || radius <= 0. {
+        return None;
+    }
+    let axis = axis.map(|x| x / length);
+    let exit = record["depth"]
+        .as_f64()
+        .filter(|&depth| record["bottom"] == "through" && depth > 0.)
+        .map(|depth| -> Vec3 { std::array::from_fn(|i| center[i] + axis[i] * depth) });
+    Some(json!({"center":center,"axis":axis,"radius":radius,"exit":exit}))
+}
+
 pub(crate) fn features(
     part: &Part,
     planned: &Planned,
@@ -330,6 +349,9 @@ pub(crate) fn features(
             }
             kinds
         });
+        let opening = (kind == "hole")
+            .then(|| hole_opening(record, frame))
+            .flatten();
         result.push(json!({
             "id":feature["id"], "kind":kind, "name":feature["description"], "holeKinds":hole_kinds,
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
@@ -337,6 +359,7 @@ pub(crate) fn features(
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
             // A hole's axis in the model frame: picks keep to holes along the tool.
             "axis":record.get("axis"),
+            "opening":opening,
         }));
     }
     let edge_faces = part.edge_faces()?;
@@ -498,6 +521,28 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_openings_follow_the_display_frame_and_only_through_bores_have_an_exit() {
+        let frame = Frame {
+            origin: [5., 10., 20.],
+            rows: [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]],
+        };
+        let mut hole = json!({"location":[7,13,24], "axis":[0,0,-2],
+            "diameter":3.125, "depth":7.25, "bottom":"blind"});
+        let disk = hole_opening(&hole, frame).unwrap();
+        assert_eq!(disk["center"], json!([3., 4., 2.]));
+        assert_eq!(disk["axis"], json!([0., -1., 0.]));
+        assert_eq!(disk["radius"], 1.5625);
+        assert!(disk["exit"].is_null());
+        hole["bottom"] = json!("through");
+        assert_eq!(
+            hole_opening(&hole, frame).unwrap()["exit"],
+            json!([3., -3.25, 2.])
+        );
+        hole["axis"] = json!([0, 0, 0]);
+        assert!(hole_opening(&hole, frame).is_none());
+    }
 
     #[test]
     fn assembly_mesh_views_keep_the_drilled_plate_and_its_placement() {

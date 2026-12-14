@@ -144,7 +144,9 @@ export function aimAtCursor(detail: any): any {
     const {path:loop, face:rim} = rungs[index] ?? {};
     return {hit, feature:edge, rung:'oneEdge', rungs, index, loop, rim};
   }
-  const all = ladder.rungs(hit?.face, edge);
+  const opening = ladder.openings.length && pickBox(op) === 'cut' && modeWidens(pickMode(op)) === 'dia'
+    ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), hit?.point.toArray()) : null;
+  const all = ladder.rungs(hit?.face, edge, opening);
   if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
   // Faces starts at the face. Tab can take a tangent or same-surface group.
@@ -158,7 +160,7 @@ export function aimAtCursor(detail: any): any {
   }
   // Edges takes the tangent chain at the cursor; Tab steps to the one edge.
   if (op && !S.live && pickMode(op) === 'edges') { rungs = all.filter((r: any) => r.rung === 'chain' || r.rung === 'oneEdge'); start = 0; if (!rungs.length) return {hit}; }
-  const spot = `${hit?.face}|${edge?.id}|${op?.id}|${op && pickMode(op)}`;
+  const spot = `${opening?.id}|${hit?.face}|${edge?.id}|${op?.id}|${op && pickMode(op)}`;
   if (S.rung?.spot !== spot) S.rung = {spot, index:start};
   if (detail.alt) S.rung.index = rungs.length - 1;
   const index = rungs.length ? Math.min(S.rung.index, rungs.length - 1) : -1;

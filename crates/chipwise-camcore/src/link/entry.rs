@@ -937,6 +937,12 @@ pub(super) fn drop_down_own_column(
     })
 }
 
+fn outside_offsets(maximum: f64) -> impl Iterator<Item = f64> {
+    [0.125, 0.25, 0.5, 1.0]
+        .into_iter()
+        .map(move |scale| scale * maximum)
+}
+
 pub(super) fn candidates(
     checks: &Checks<'_, '_, '_>,
     pass: &ResolvedPass,
@@ -1223,7 +1229,59 @@ pub(super) fn candidates(
             }
         }
         EntryStyle::RampThroughSkin { ramp_angle } => {
-            if let Some(limits) = checks.options.stock.finish {
+            if let Some(limits) = checks.options.stock.finish
+                && !pass.info.prepared_entry
+                && pass.info.wear.is_none()
+                && pass.samples.iter().all(|p| p.kind == MoveKind::Cut)
+            {
+                // The forward approach was blocked. A one-way row can
+                // still have an open far end. Descend back along it, then
+                // run the entire requested stroke at depth. Only extend
+                // past that end when outside entry is enabled and the
+                // extension itself sweeps air.
+                if let Some((axis, run)) = super::runway::open_row(pass, target) {
+                    let outside =
+                        checks.options.entry.styles[..index]
+                            .iter()
+                            .find_map(|s| match s {
+                                EntryStyle::FromOutsideStock { max_distance } => {
+                                    Some(*max_distance)
+                                }
+                                _ => None,
+                            });
+                    let ext = outside.into_iter().flat_map(outside_offsets);
+                    for extra in std::iter::once(0.0).chain(ext) {
+                        let length = run + extra;
+                        let height = (length * chipwise_trig::tan(*ramp_angle)).min(rise);
+                        let foot = ToolPose {
+                            tip: target.tip + axis.get() * length,
+                            ..target
+                        };
+                        if height < limits.skin_mm
+                            || height <= CURVE_EPS
+                            || !checks.station_air(foot, checks.options.stock.margin)?
+                        {
+                            continue;
+                        }
+                        let top = raised(foot, height).tip;
+                        if extra > 0.0 {
+                            let over_end = target.tip.lerp(top, run / length);
+                            let Some(extension) =
+                                Motion::line(top, over_end, target.axis, MoveKind::Ramp)
+                            else {
+                                continue;
+                            };
+                            if !checks.stock_clear(extension, false, 0.0)? {
+                                continue;
+                            }
+                        }
+                        if let Some(motion) =
+                            Motion::line(top, target.tip, target.axis, MoveKind::Ramp)
+                        {
+                            add(vec![motion]);
+                        }
+                    }
+                }
                 skin_ramps(
                     pass,
                     target,
@@ -1278,8 +1336,8 @@ pub(super) fn candidates(
                 // A section can contain multiple air/stock intervals. Test
                 // actual swept access at each deterministic extension.
                 let tolerance = checks.env.tolerance.share(ToleranceStage::Contact);
-                for fraction in [0.125, 0.25, 0.5, 1.0] {
-                    let outer = target.tip - frame.tangent.get() * (fraction * max_distance);
+                for distance in outside_offsets(*max_distance) {
+                    let outer = target.tip - frame.tangent.get() * distance;
                     // A closed pass comes back to its start along this
                     // line. Where it rides up there, as over a holding tab,
                     // a run-in at the start's depth would cut what the pass

@@ -259,7 +259,6 @@ fn restrict(
         geometry["machining_boundary"] = json!({
             "area": area,
             "roughing_region": within(&geometry["roughing_region"])?,
-            "pocket_region": within(&geometry["roughing_pocket"]["region"])?,
         });
         let region = intersect(&geometry["roughing_region"])?;
         if region.components().is_empty() {
@@ -270,10 +269,6 @@ fn restrict(
         // An explicit machining boundary also limits an open floor's approach.
         geometry["chain_bounded_roughing"] = json!(true);
         geometry["roughing_region"] = json!(region);
-        if geometry["roughing_pocket"].is_object() {
-            geometry["roughing_pocket"]["region"] =
-                json!(intersect(&geometry["roughing_pocket"]["region"])?);
-        }
     } else {
         geometry["area_region"] = json!(area);
     }

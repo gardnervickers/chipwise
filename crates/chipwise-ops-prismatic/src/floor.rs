@@ -409,6 +409,39 @@ impl FloorFinish {
         options: OffsetOptions,
         passes: &mut Vec<Pass>,
     ) -> Result<(), PlanError> {
+        // The pitch origin, automatic angle and first stroke belong to
+        // each connected floor. A distant pick on the same plane must not
+        // shift its rows. Offset loops instead inset the whole run-out,
+        // which can connect neighbouring floors beyond their open edges.
+        if matches!(self.options.pattern, FloorPattern::Parallel { .. })
+            && region.components().len() > 1
+        {
+            for component in region.components() {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                let contours = std::iter::once(component.outer.clone())
+                    .chain(component.holes.iter().cloned())
+                    .collect();
+                let floor = Region2::from_contours(contours, options.tolerance_mm)
+                    .map_err(|error| planar(ctx, error))?;
+                let local = PatternCtx {
+                    region: Some(&floor),
+                    ..*ctx
+                };
+                self.fill_region(&local, &floor, run_out, options, passes)?;
+            }
+            return Ok(());
+        }
+        self.fill_region(ctx, region, run_out, options, passes)
+    }
+
+    fn fill_region(
+        &self,
+        ctx: &PatternCtx<'_>,
+        region: &Region2,
+        run_out: Option<&Region2>,
+        options: OffsetOptions,
+        passes: &mut Vec<Pass>,
+    ) -> Result<(), PlanError> {
         let first = passes.len();
         let stepover = self.options.stepover_mm;
         match self.options.pattern {
@@ -470,34 +503,24 @@ impl FloorFinish {
                 angle_rad,
                 zigzag: false,
             } => {
-                // One-way rows are all there is, unless a boundary cleanup
-                // follows: each floor gets its own, so a narrow one beside a
-                // wider one is not passed over, and they reach its walls.
-                let floors = components(ctx, region, options)?;
                 let angle = match angle_rad {
                     Some(angle) => angle,
                     None => longest_row_angle(region, |angle| {
-                        let mut count = 0;
-                        for floor in &floors {
-                            count += rows(ctx, floor, run_out, angle, self.options, options)?.len();
-                        }
-                        Ok(count)
+                        Ok(rows(ctx, region, run_out, angle, self.options, options)?.len())
                     })?,
                 };
-                for floor in &floors {
-                    for row in rows(ctx, floor, run_out, angle, self.options, options)? {
-                        let mut segments = vec![row];
-                        if let Some(grown) = run_out {
-                            segments = carry_on(ctx, grown, segments)?;
-                        }
-                        if self.climb() {
-                            segments.reverse();
-                            for segment in &mut segments {
-                                *segment = segment.reversed();
-                            }
-                        }
-                        push(ctx, passes, segments, self.climb())?;
+                for row in rows(ctx, region, run_out, angle, self.options, options)? {
+                    let mut segments = vec![row];
+                    if let Some(grown) = run_out {
+                        segments = carry_on(ctx, grown, segments)?;
                     }
+                    if self.climb() {
+                        segments.reverse();
+                        for segment in &mut segments {
+                            *segment = segment.reversed();
+                        }
+                    }
+                    push(ctx, passes, segments, self.climb())?;
                 }
             }
             FloorPattern::Offset { inside_out } => {
@@ -736,28 +759,6 @@ fn rows(
         }
     }
     Ok(pieces)
-}
-
-/// Each filled component of `region` on its own.
-fn components(
-    ctx: &PatternCtx<'_>,
-    region: &Region2,
-    options: OffsetOptions,
-) -> Result<Vec<Region2>, PlanError> {
-    if region.components().len() < 2 {
-        return Ok(vec![region.clone()]);
-    }
-    region
-        .components()
-        .iter()
-        .map(|component| {
-            let contours = std::iter::once(component.outer.clone())
-                .chain(component.holes.iter().cloned())
-                .collect();
-            Region2::from_contours(contours, options.tolerance_mm)
-                .map_err(|error| planar(ctx, error))
-        })
-        .collect()
 }
 
 /// A straight row carried on along its line, both ways, as far as `grown`
@@ -1400,6 +1401,80 @@ mod tests {
                 expected.rotate_left(seam);
                 assert_eq!(edges, expected);
                 edges = edges.iter().rev().map(|s| s.reversed()).collect();
+            }
+        }
+    }
+
+    #[test]
+    fn each_floor_keeps_its_rows_when_a_distant_floor_is_added_or_removed() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 8.0).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("independent-floor-rows".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: -3.0,
+            cancellation: &Default::default(),
+        };
+        let opts = OffsetOptions::default();
+        // Two perpendicular lands at the same height. Their centres have
+        // different phases at this pitch, and their long axes disagree.
+        let tall = Region2::rectangle(Point2::new(10., -17.), Point2::new(16.5, 34.)).unwrap();
+        let long = Region2::rectangle(Point2::new(-41., 7.), Point2::new(-6., 12.)).unwrap();
+        let both = combine(&ctx, &tall, &long, BooleanOp::Union, opts).unwrap();
+        for zigzag in [true, false] {
+            for angle_rad in [None, Some(0.37)] {
+                let finish = FloorFinish::new(FloorOptions {
+                    stepover_mm: 2.0,
+                    wall_allowance_mm: 0.0,
+                    floor_allowance_mm: 0.0,
+                    pattern: FloorPattern::Parallel { angle_rad, zigzag },
+                    boundary_cleanup: false,
+                    direction: FloorDirection::Climb,
+                    detect_z: None,
+                    cut_over_holes_mm: 0.0,
+                });
+                let paths = |region: &Region2, right: bool| {
+                    let mut passes = Vec::new();
+                    let ctx = PatternCtx {
+                        region: Some(region),
+                        ..ctx
+                    };
+                    finish.fill(&ctx, region, None, opts, &mut passes).unwrap();
+                    passes
+                        .into_iter()
+                        .filter_map(|pass| {
+                            let Pass::Chart { path, .. } = pass else {
+                                panic!("expected a floor pass")
+                            };
+                            ((path.segments[0].from().x > 0.) == right).then_some(path.segments)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                for (region, right) in [(&tall, true), (&long, false)] {
+                    let own = paths(region, right);
+                    assert!(own.len() > 1);
+                    let combined = paths(&both, right);
+                    assert_eq!(
+                        combined.len(),
+                        own.len(),
+                        "zigzag={zigzag} angle={angle_rad:?}"
+                    );
+                    for (a, b) in combined.iter().zip(&own) {
+                        assert_eq!(a.len(), b.len());
+                        for (x, y) in a.iter().zip(b) {
+                            assert!(
+                                x.from().distance(y.from()) < 1e-7
+                                    && x.to().distance(y.to()) < 1e-7
+                            );
+                        }
+                    }
+                }
             }
         }
     }

@@ -40,7 +40,8 @@ const MIN_PASS_LENGTH: f64 = 1.0;
 const SHORT_MOVE: f64 = 3.0;
 /// The most (mm^2) a spiral's closing run takes; more is a pass of its own.
 const MAX_CLOSE_AREA: f64 = 1.0;
-const MAX_PASSES: usize = 20_000;
+/// Work limit for generating adaptive passes on a level.
+pub const MAX_PASSES: usize = 20_000;
 /// The planning window reaches this far past the material: tool radii
 /// plus millimetres.
 const WINDOW_RADII: f64 = 4.0;
@@ -1617,6 +1618,18 @@ impl Planner {
             }
             fine
         };
+        // The smooth route can still have many short chords where even
+        // one coarse chord touched. Remove bends locally. Keep the wall
+        // inset in the guide field and repeat the fine stock test on each
+        // shortcut. The prepared audit still checks the resulting path.
+        let points = link::shortcut(points, |a, b| {
+            let steps = (dist(a, b) / (0.5 * self.cg)).ceil() as usize;
+            (1..steps).all(|step| {
+                let t = step as f64 / steps as f64;
+                let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                self.domain.clearance(self.coarse(p)) >= f64::from(inside)
+            }) && !touches(&[a, b])
+        });
         Motion {
             kind: Kind::Link,
             points,

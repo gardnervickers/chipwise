@@ -13,7 +13,7 @@ use chipwise_cam::engine::{
 };
 use chipwise_cam::spec::adaptive::Traversal;
 use chipwise_camcore::{
-    link::{OrderingMode, PreparedStream, StockLinking},
+    link::{OrderingMode, PreparedStream, StockLinking, TransferTiming},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
@@ -114,6 +114,16 @@ impl NextPlanner for NativeAdapter {
                 }),
             )
             .ok_or_else(|| invalid("Cut and entry feed must be positive".into()))?;
+        let frame = recipe.frame;
+        let machine = input.job().machine_model().map_err(invalid)?;
+        let rapid_feed = machine.machine().max_rapid_mm_min.unwrap_or(machine_feed);
+        let timing = TransferTiming::held(
+            machine,
+            chipwise_cam::engine::environment::setup_mount(input.resolved_setup)
+                .map_err(invalid)?,
+            frame.axis,
+            input.job().exact_link_corners(),
+        );
         let pattern = LivePattern {
             recipe: &recipe,
             planner: self.planner.as_ref(),
@@ -121,13 +131,8 @@ impl NextPlanner for NativeAdapter {
             clearance_margin,
             rapid_floor,
             heights: input.authored_heights().map_err(invalid)?,
-            machine_rates: (
-                input.machine.max_feed_mm_min,
-                input
-                    .machine_definition
-                    .max_rapid_mm_min
-                    .unwrap_or(input.machine.max_feed_mm_min),
-            ),
+            timing: &timing,
+            rapid_feed,
             gaps: Mutex::new(None),
             omitted_floor: Mutex::new(None),
             travel_feed,
@@ -167,7 +172,6 @@ impl NextPlanner for NativeAdapter {
         // every arrival, tried in the order the feeds as they are give, comes
         // out on the way it did.
         let choices = pattern.choices.into_inner().expect("arrival choices");
-        let machine_rates = pattern.machine_rates;
         // Failed trials can become admissible after a feed edit. Their
         // arrival choices stay in the reuse decision. Opt-in comparisons
         // also compare elapsed traversal at the resolved feed values.
@@ -178,7 +182,7 @@ impl NextPlanner for NativeAdapter {
         ]);
         op.ask(Arc::new(move |op| {
             inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
-                let now = rates(machine_rates, feeds);
+                let now = rates(&timing, frame, machine_feed, feeds);
                 compared_at.is_none_or(|original| feeds == original)
                     && choices.iter().all(|choice| choice.holds(now))
             })
@@ -219,8 +223,9 @@ struct LivePattern<'a> {
     /// `None` for travel just above the stock along the operation's axis.
     rapid_floor: f64,
     heights: chipwise_cam::engine::AuthoredHeights,
-    /// The machine's top feed and rapid rate, mm/min.
-    machine_rates: (f64, f64),
+    timing: &'a TransferTiming,
+    /// Nominal rapid rate for the opt-in traversal comparison.
+    rapid_feed: f64,
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
     gaps: Mutex<Option<GapReport>>,
@@ -384,9 +389,11 @@ struct TaperStage {
 
 impl LivePattern<'_> {
     /// Choose links with the actual cutting, entry and ramp rates.
-    fn rates(&self) -> drive::Rates {
+    fn rates(&self) -> drive::Rates<'_> {
         rates(
-            self.machine_rates,
+            self.timing,
+            self.recipe.frame,
+            self.travel_feed,
             [
                 self.recipe.cut_feed,
                 self.recipe.entry_feed,
@@ -416,7 +423,19 @@ impl LivePattern<'_> {
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         prepared.travel_feed = Some(self.travel_feed);
         let mut clock = StageClock::default();
-        let (schedule, omitted_floor) = clock.time(0, || self.recipe.schedule(ctx))?;
+        let mut stops = self.recipe.floor_stops();
+        let (schedule, omitted_floor) = clock.time(0, || self.recipe.schedule(ctx, &stops))?;
+        // The stock may already have been faced. The top of the cut
+        // schedule is a useful crossing plane even without a picked shelf.
+        if let Some(top) = schedule
+            .iter()
+            .map(|item| item.level.top)
+            .max_by(f64::total_cmp)
+        {
+            stops.retain(|&z| z < top);
+            stops.push(top);
+            stops.sort_by(f64::total_cmp);
+        }
         let removable = schedule
             .iter()
             .any(|scheduled| !scheduled.section.removable.components().is_empty());
@@ -427,6 +446,7 @@ impl LivePattern<'_> {
             chipwise_camcore::link::travel_clearance(Some(judge.stock()), ctx.tolerance.total());
         let above_blank = model.blank_max[2] + self.clearance_margin.max(travel_clearance);
         let heights = drive::Heights {
+            stops: &stops,
             blank_top: model.blank_max[2],
             above_blank,
             rapid_floor: self.rapid_floor,
@@ -651,7 +671,7 @@ impl LivePattern<'_> {
             Ok(false)
         })?;
         let seconds = |branch: &prepared::Schedule, tail| {
-            branch.seconds(heights.rates.rapid)
+            branch.seconds(self.rapid_feed)
                 + drive::retract(tail, heights)
                     .map_or(0.0, |path| heights.rates.path_seconds(tail, &path))
         };
@@ -1379,6 +1399,17 @@ impl LivePattern<'_> {
         drive::level(
             level,
             judge,
+            |judge, from, to| {
+                let turn = chipwise_stockview::Region::FlatCutterSweep {
+                    from,
+                    to,
+                    axis: self.recipe.frame.axis,
+                    radius: level.tool_radius,
+                    flute: model.flute_length_mm,
+                };
+                !ctx.cancellation.is_cancelled()
+                    && judge.stock().proves_clear(&turn, ctx.tolerance.total())
+            },
             |judge, start| {
                 if wall || finish || ctx.cancellation.is_cancelled() {
                     return None;
@@ -1505,16 +1536,22 @@ fn preparation_input_error(ctx: &PatternCtx<'_>, message: impl Into<String>) -> 
     )
 }
 
-/// The rates a level's links are timed with, from the machine's top feed
-/// and rapid rate and the cut, entry and ramp feeds.
-fn rates((feed, rapid): (f64, f64), [cut, entry, ramp]: [f64; 3]) -> drive::Rates {
+/// Initial planning and reuse must agree about the speed of every link.
+fn rates(
+    timing: &TransferTiming,
+    frame: chipwise_cam::engine::OperationFrame,
+    max_feed: f64,
+    [cut, entry, ramp]: [f64; 3],
+) -> drive::Rates<'_> {
     drive::Rates {
-        rapid,
-        // Never slower in air than in the cut.
-        travel: feed.max(cut),
-        cut,
-        entry,
-        ramp,
+        timing,
+        frame,
+        feeds: prepared::Feeds {
+            cut,
+            entry,
+            ramp,
+            travel: max_feed.max(cut),
+        },
     }
 }
 

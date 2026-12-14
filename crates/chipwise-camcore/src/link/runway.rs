@@ -55,6 +55,33 @@ pub(super) fn level_runway(
     (runway, length)
 }
 
+/// A straight finishing row can be approached along its whole length
+/// from the other end. Do not draw a chord across a turn, an axis
+/// change, a split or an out-and-back pass.
+pub(super) fn open_row(pass: &ResolvedPass, target: ToolPose) -> Option<(Unit3, f64)> {
+    if pass.split_after.is_some() || pass.samples.len() > MAX_RAMP_MOVES + 1 {
+        return None;
+    }
+    let run = pass.samples.last()?.tip - target.tip;
+    let direction = Unit3::new(run)?;
+    let mut previous = 0.;
+    for (i, pair) in pass.samples.windows(2).enumerate() {
+        let curve = resolved_curve(pass, i, pair);
+        let delta = curve.end() - target.tip;
+        let along = delta.dot(direction.get());
+        if !matches!(curve, Curve3::Line { .. })
+            || !level(curve, target)
+            || pair[1].axis.angle_to(&target.axis) > ANGULAR_EPS
+            || along < previous
+            || (delta - direction.get() * along).length() > CURVE_EPS
+        {
+            return None;
+        }
+        previous = along;
+    }
+    Some((direction, run.length()))
+}
+
 /// Offer local descents through the finishing layer. Stock standing next
 /// to a row can extend to the top of the blank. It constrains the approach
 /// column, but does not set the height to ramp through on the floor.
@@ -66,12 +93,6 @@ pub(super) fn skin_ramps(
     tolerance: f64,
     mut offer: impl FnMut(Vec<Motion>),
 ) {
-    if pass.info.prepared_entry
-        || pass.info.wear.is_some()
-        || pass.samples.iter().any(|p| p.kind != MoveKind::Cut)
-    {
-        return;
-    }
     let slope = chipwise_trig::tan(angle);
     let (row, _) = level_runway(pass, target, (limits.max_depth_mm + tolerance) / slope);
     let across = pass.info.entry_runway.and_then(|line| {

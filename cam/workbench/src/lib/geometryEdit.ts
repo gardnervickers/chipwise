@@ -329,6 +329,35 @@ export const CHANGED = 'This item changed while it was being edited.';
 
 const withSets = (t: any, sets: FaceId[][]): TargetEdit => ({targets:withFaceSets(t, sets)});
 
+// A pure subtraction from a saved face set can instead move those faces
+// to their own toolpath. Keep the saved order and set boundaries. Never
+// copy a second source of geometry or turn an empty side into whole stock.
+export function splitFaces(targets: any, draft: Draft, known: Known = {}) {
+  if (draft.kind !== 'faces' || draft.index == null || !targets?.faces?.length) return null;
+  if (Object.entries(targets).some(([key, value]) => key !== 'faces' && key !== 'faceSetSizes'
+    && value != null && !(Array.isArray(value) && !value.length))) return null;
+  const sets: FaceId[][] = faceSetsOf(targets);
+  const original = sets[draft.index];
+  if (!original || JSON.stringify(original) !== draft.base) return null;
+  const all = keys(targets.faces);
+  if (all.size !== targets.faces.length || known.faces && [...all].some((id) => !known.faces!.has(id))) return null;
+  const keep = keys(draft.faces);
+  const removed = original.filter((id) => !keep.has(faceKey(id)));
+  if (!removed.length || removed.length === all.size || original.length !== removed.length + draft.faces.length || keep.size !== draft.faces.length) return null;
+  sets[draft.index] = original.filter((id) => keep.has(faceKey(id)));
+  return {kept:withFaceSets(targets, sets), moved:withFaceSets({}, [removed])};
+}
+
+export type FaceSplit = NonNullable<ReturnType<typeof splitFaces>>;
+
+export function splitCommands(id: string, split: FaceSplit) {
+  return [
+    {action:'duplicate', target:id},
+    {action:'edit', targetFrom:0, body:{targets:split.moved}},
+    {action:'edit', target:id, body:{targets:split.kept}},
+  ];
+}
+
 // The draft as one item of the targets, every other item as it is.
 export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit | {error: string} {
   const t = targets ?? {};

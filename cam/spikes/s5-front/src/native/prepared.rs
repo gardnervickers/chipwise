@@ -340,38 +340,16 @@ impl Schedule {
         model: PostedModel,
         source: PreparedSource,
     ) {
-        let position = |p: PathPoint| {
-            frame
-                .frame
-                .apply_point(PointIn::new(Point3::new(p.x, p.y, p.z_chart_depth)))
-                .into_inner()
-        };
-        let (a, b) = (position(from), position(to));
-        // Heights that agree to rounding give a move too short to be one.
-        if a.distance(b) <= MIN_LEG_MM {
+        let Some((a, b)) = segment(frame, from, to) else {
             return;
-        }
-        let cut_feed = Feed::PerMinute(model.cut_feed_mm_min);
-        let entry_feed = Feed::PerMinute(model.entry_feed_mm_min);
-        let ramp_feed = Feed::PerMinute(model.ramp_feed_mm_min);
-        let (kind, feed, intent) = match to.kind {
-            MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
-            MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
-            MoveKind::Link if uses_entry_feed(from, to) => {
-                (Kind::Plunge, entry_feed, PreparedIntent::Travel)
-            }
-            // Travel through cleared space runs at the machine's top feed
-            // when the planner knows it.
-            MoveKind::Link | MoveKind::Descent => (
-                Kind::Link,
-                self.travel_feed.map_or(cut_feed, Feed::PerMinute),
-                PreparedIntent::Travel,
-            ),
-            MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
-            MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
-            MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),
-            MoveKind::Ramp => (Kind::Ramp, ramp_feed, PreparedIntent::Remove),
         };
+        let (kind, feed, intent) = Feeds {
+            cut: model.cut_feed_mm_min,
+            entry: model.entry_feed_mm_min,
+            ramp: model.ramp_feed_mm_min,
+            travel: self.travel_feed.unwrap_or(model.cut_feed_mm_min),
+        }
+        .motion(from, to);
         self.stream.legs.push(PreparedLeg {
             from: a,
             to: b,
@@ -381,6 +359,60 @@ impl Schedule {
             intent,
             source,
         });
+    }
+}
+
+/// Timing and the prepared stream use the same endpoints and feed modes.
+pub(super) fn segment(
+    frame: &OperationFrame,
+    from: PathPoint,
+    to: PathPoint,
+) -> Option<(Point3, Point3)> {
+    let position = |p: PathPoint| {
+        frame
+            .frame
+            .apply_point(PointIn::new(Point3::new(p.x, p.y, p.z_chart_depth)))
+            .into_inner()
+    };
+    let (a, b) = (position(from), position(to));
+    // Heights that agree to rounding give a move too short to be one.
+    if a.distance(b) <= MIN_LEG_MM {
+        return None;
+    }
+    Some((a, b))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Feeds {
+    pub(super) cut: f64,
+    pub(super) entry: f64,
+    pub(super) ramp: f64,
+    pub(super) travel: f64,
+}
+
+impl Feeds {
+    pub(super) fn motion(self, from: PathPoint, to: PathPoint) -> (Kind, Feed, PreparedIntent) {
+        let cut_feed = Feed::PerMinute(self.cut);
+        let entry_feed = Feed::PerMinute(self.entry);
+        let ramp_feed = Feed::PerMinute(self.ramp);
+        match to.kind {
+            MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
+            MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
+            MoveKind::Link if uses_entry_feed(from, to) => {
+                (Kind::Plunge, entry_feed, PreparedIntent::Travel)
+            }
+            // Travel through cleared space runs at the machine's top feed
+            // when the planner knows it.
+            MoveKind::Link | MoveKind::Descent => (
+                Kind::Link,
+                Feed::PerMinute(self.travel),
+                PreparedIntent::Travel,
+            ),
+            MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
+            MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
+            MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),
+            MoveKind::Ramp => (Kind::Ramp, ramp_feed, PreparedIntent::Remove),
+        }
     }
 }
 

@@ -18,7 +18,7 @@ import { draftOf } from '../app/construct.ts';
 import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
 import { chooseScope, choosePicking, closingRoute, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, setGeometryEditor } from '../app/geometry.ts';
+  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, setGeometryEditor, splitGeometry } from '../app/geometry.ts';
 import { AddGeometry, GeometryEditor, addOptions } from './GeometryEditor.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
@@ -82,6 +82,7 @@ function Items({op, adds, addHere = true}: {op: any, adds: ReturnType<typeof add
   return <GeometryEditor targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
     adds={adds} addHere={addHere} sources={geometrySources(op)} closing={closingRoute(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
     onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
+    onSplit={draftOf(op) ? undefined : (draft) => splitGeometry(op, draft)}
     onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }
 

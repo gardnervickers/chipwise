@@ -210,6 +210,39 @@ test('a 45° chamfer 0.5 mm wide reads 0.5 across its edge; level and upright fa
   assert.equal(chamferWidth([1, 0, 0], face), null);
 });
 
+test('a visible opening selects the bore over a blind bottom only in the requested mode', () => {
+  const bore = {...features.find((f) => f.id === 'bore:2'),
+    opening:{center:[10, 5, -2], axis:[0, 0, -1], radius:3}};
+  const ladder = new Ladder(manifest, [...features.filter((f) => f.id !== bore.id), bore, face(12)]);
+  const ray = {origin:[10.5, 5, 50], direction:[0, 0, -1]};
+  const opening = ladder.openingAt(ray, [10.5, 5, -12]);
+  assert.equal(opening, bore);
+  assert.equal(ladder.rungs('face-12', null, opening)[0].feature, bore);
+  assert.equal(ladder.rungs('face-12')[0].feature.id, 'face-12');
+  assert.deepEqual(ladder.rungs('face-5', null, opening).map((r) => r.feature.id), [bore.id]);
+  assert.deepEqual(ladder.grow('clear', {features:[bore.id]}, opening)[0].features.map((f) => f.id), ['bore:1', 'bore:3']);
+  assert.equal(ladder.openingAt(ray, [10.5, 5, 0]), null); // shielded by a ledge
+  assert.equal(ladder.openingAt({...ray, origin:[13.01, 5, 50]}), null);
+  assert.equal(ladder.openingAt({origin:[10, 5, -50], direction:[0, 0, 1]}), null);
+});
+
+test('through openings work from either end in setup space and do not need a mesh hit', () => {
+  const bore = (at, id) => ({kind:'f1', id, faces:[id], dia:4, opening:{
+    center:[at, 7, -2], axis:[1, 0, 0], radius:2, exit:[at+10, 7, -2],
+  }});
+  const a = bore(0, 'a'), b = bore(20, 'b');
+  const ladder = new Ladder(manifest, [b, a]);
+  const ray = {origin:[-50, 7, -2], direction:[1, 0, 0]};
+  assert.equal(ladder.openingAt(ray), a);
+  assert.equal(ladder.openingAt({origin:[50, 7, -2], direction:[-1, 0, 0]}), b);
+  assert.equal(ladder.openingAt({origin:[50, 6, -2], direction:unitVector(-20, 1, 0)}, [27, 7.15, -2]), b);
+  assert.equal(ladder.openingAt({origin:[0, 7, 9], direction:[0, 0, -1]}), null);
+  assert.equal(ladder.openingAt({...ray, origin:[40, 7, -2]}), null);
+  assert.equal(ladder.rungs(null, null, ladder.openingAt(ray))[0].feature, a);
+  assert.equal(new Ladder(manifest, [a, bore(0, 'other')]).openingAt(ray), null);
+  function unitVector(...v) { return v.map((x) => x / Math.hypot(...v)); }
+});
+
 test('a counterbore floor picks the hole it steps (#346)', () => {
   // Hole 9 is a pilot wall (face 9) under a counterbore wall (face 10); face
   // 11 is the counterbore floor between them, face 12 the top it opens in.

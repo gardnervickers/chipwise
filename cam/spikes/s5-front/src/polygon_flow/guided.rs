@@ -5,13 +5,6 @@ use super::*;
 /// Held stock thinner than twice this (mm) is boundary noise.
 const HELD_SKIN: f64 = 0.05;
 
-fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
-    paths
-        .iter()
-        .map(|path| path.iter().copied().map(mm).collect())
-        .collect()
-}
-
 /// Plans one level. Its section already holds only the stock that still
 /// stands.
 pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String> {
@@ -49,7 +42,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
     };
     // Clipper output is properly nested, so its rings fill the same set
     // under the kernel's even-odd rule.
-    let input = chipwise_adaptive::Input {
+    let mut input = chipwise_adaptive::Input {
         radius,
         width_of_cut: step,
         domain: polylines(&union_subjects_64(&domain, FillRule::NonZero)),
@@ -61,6 +54,12 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
         trochoid_width: level
             .trochoid
             .then(|| chipwise_cam::spec::adaptive::trochoid_width(radius)),
+    };
+    // A refined taper-wall cleanup works from its own resolution.
+    let straight = if cell.is_none() {
+        strip::peel(&mut input, &live, &domain)
+    } else {
+        Vec::new()
     };
     // Diagnostic: the kernel's input, in the form `adaptive-drv` reads.
     if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
@@ -84,7 +83,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
     let mut pending = None;
     let mut entries = Vec::new();
     let mut cleared = Paths64::new();
-    for motion in &out.motions {
+    for motion in strip::schedule(&straight, &out.motions) {
         match motion.kind {
             chipwise_adaptive::Kind::Cut => {
                 let path: Path64 = motion.points.iter().copied().map(scaled).collect();
@@ -164,7 +163,7 @@ pub(super) fn plan(level: &Level, cell: Option<f64>) -> Result<LevelPlan, String
             "guided-core level={} depth={:.6} passes={} rejected={} left_mm2={:.3} ms={:.3}",
             level.level,
             level.depth,
-            out.passes,
+            passes.len(),
             out.rejected_passes,
             out.left_area,
             started.elapsed().as_secs_f64() * 1_000.0,

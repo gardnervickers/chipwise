@@ -17,6 +17,7 @@ use crate::{
 mod arrival_gap;
 mod guided;
 mod pocket;
+mod strip;
 
 pub(crate) use arrival_gap::{takes_skipped_load, uncut_gaps};
 use pocket::Gap;
@@ -152,6 +153,13 @@ fn ring(points: &[Point]) -> Path64 {
 
 fn rings(points: &[Vec<Point>]) -> Paths64 {
     points.iter().map(|points| ring(points)).collect()
+}
+
+fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
+    paths
+        .iter()
+        .map(|path| path.iter().copied().map(mm).collect())
+        .collect()
 }
 
 fn offset(paths: &Paths64, mm: f64, ends: EndType) -> Paths64 {

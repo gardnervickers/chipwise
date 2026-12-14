@@ -160,6 +160,30 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
 /// is not cut again. A skim of it standing above the plane by less than
 /// the sampling error is stock on every axis (#483).
 #[test]
+fn the_approach_shadow_stops_at_the_surface_in_the_operation_frame() {
+    let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::new(6., 2., 3.))
+        .unwrap()
+        .mesh;
+    let family = PlanarLevels { part: &part };
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    for (rotation, origin, top) in [
+        (DQuat::IDENTITY, Point3::new(3., 1., 5.), -2.),
+        (
+            DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+            Point3::new(2., 1., 1.),
+            4.,
+        ),
+    ] {
+        let frame = Rigid::from_rotation_translation(rotation, origin).unwrap();
+        let shadow = |z| family.shadow_above(frame, z, options).unwrap();
+        assert!(shadow(top).components().is_empty());
+        assert!(shadow(top - 0.01).signed_clearance(Point2::ZERO) > 0.99);
+    }
+}
+
+#[test]
 fn a_flat_floor_proves_itself_on_any_axis_and_a_skim_of_it_stands() {
     let analytic = AnalyticStock::new(box_stock(Point3::new(6., 2., 4.)), 0.05).unwrap();
     let blank = DexelStock::from_analytic(

@@ -19,6 +19,165 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn drill_option_ownership_follows_the_dispatch_kind_on_add_and_later_edits() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let pilot = fields::PILOT_DIAMETER.client;
+    // The dedicated pilot drill and the general hole operation are both
+    // presented as Drill. Only the former consumes a pilot diameter.
+    for (kind, accepts) in [("drilling", true), ("drill", false), ("holes", false)] {
+        let body = json!({"kind":kind,"setup":"top","enabled":false});
+        let step = draft.edit("add", None, &body, None, &part).unwrap();
+        let id = step["opId"].as_str().unwrap();
+        for (key, value, valid) in [
+            (pilot, 5.8, accepts),
+            (pilot, 0., false),
+            ("feed", 215., true),
+            ("feed", -1., false),
+        ] {
+            let params = json!({(key):value});
+            for (action, target, request) in [
+                ("add", None, json!({"kind":kind,"params":params})),
+                ("edit", Some(id), json!({"params":params})),
+            ] {
+                let checked = draft.check_options(action, target, &request);
+                assert_eq!(
+                    checked.is_ok(),
+                    valid,
+                    "{action} {kind} {params} {checked:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_hole_settings_survive_preparation_and_subsequent_edits() {
+    let part = example_part();
+    for (kind, field, first, second) in [
+        (OpKind::Drilling, &fields::PILOT_DIAMETER, 5.8, 5.9),
+        (OpKind::Drilling, &fields::CHIP_BREAK, 0.2, 0.15),
+        (OpKind::Spot, &fields::SPOT_DIAMETER, 3., 2.4),
+        (OpKind::Tap, &fields::TAP_DRILL, 4.2, 4.25),
+        (OpKind::Tap, &fields::TAP_LEAD, 0.8, 0.),
+    ] {
+        let mut draft = Draft::new("plate.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        let request = json!({"kind":kind, "setup":"top", "params":{(field.client):first}});
+        draft.check_options("add", None, &request).unwrap();
+        let result = draft.edit("add", None, &request, None, &part).unwrap();
+        let id = result["opId"].as_str().unwrap();
+        let check = |draft: &Draft, expected| {
+            let prepared = draft.prepare(&part).unwrap();
+            assert_eq!(prepared.operations[0].kind, kind);
+            assert_eq!(
+                prepared.operations[0].overrides.get(field.native),
+                Some(&json!(expected)),
+                "{}",
+                field.client
+            );
+        };
+        check(&draft, first);
+        let edit = json!({"params":{(field.client):second}});
+        draft.check_options("edit", Some(id), &edit).unwrap();
+        draft.edit("edit", Some(id), &edit, None, &part).unwrap();
+        let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+        check(&restored, second);
+        let invalid = json!({"params":{(field.client):-0.1}});
+        assert!(
+            restored.check_options("edit", Some(id), &invalid).is_err(),
+            "{}",
+            field.client
+        );
+    }
+}
+
+#[test]
+fn between_passes_is_pinned_only_when_requested_and_can_be_cleared() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let mut add = |kind, params| {
+        let body = json!({"kind":kind, "setup":"top", "enabled":false, "params":params});
+        draft.edit("add", None, &body, None, &part).unwrap()["opId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let unpinned = add("adaptive", json!({}));
+    let low = add("adaptive", json!({"heights":{"retraction":"minimum"}}));
+    let full = add("adaptive", json!({"heights":{"retraction":"full"}}));
+    let auto = add("adaptive", json!({"heights":{}}));
+    assert!(!draft.ops[&unpinned].params.contains_key("heights"));
+    assert_eq!(
+        draft.ops[&low].params["heights"],
+        json!({"retraction":"minimum"})
+    );
+    assert_eq!(
+        draft.ops[&full].params["heights"],
+        json!({"retraction":"full"})
+    );
+    assert_eq!(draft.ops[&auto].params["heights"], json!({}));
+    draft
+        .edit(
+            "edit",
+            Some(&low),
+            &json!({"reset":["heights"]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+    assert!(!restored.ops[&low].params.contains_key("heights"));
+    assert_eq!(restored.ops[&full].params["heights"]["retraction"], "full");
+}
+
+#[test]
+fn inserting_a_path_claims_its_place_in_both_the_draft_and_native_job() {
+    let part = example_part();
+    let mut base = Draft::new("order.step", &part.sha256);
+    base.add_setup("top", None).unwrap();
+    for (order, kind) in [OpKind::Facing, OpKind::FlatFinish].into_iter().enumerate() {
+        base.engine.operations.push(Operation {
+            id: format!("op-{order}"),
+            setup: "top".into(),
+            order: Some(order as u32),
+            targets: Some(OperationTargets::default()),
+            ..Operation::new(kind)
+        });
+    }
+    assert!(!base.prepare(&part).unwrap().prefs.keep_operation_order);
+    for (action, source, body, expected) in [
+        ("add", None, json!({"kind":"drill","setup":"top"}), 2),
+        (
+            "add",
+            None,
+            json!({"kind":"roughing","setup":"top","before":"op-0"}),
+            0,
+        ),
+        ("duplicate", Some("op-0"), json!({}), 1),
+    ] {
+        let mut draft = base.clone();
+        let result = draft.edit(action, source, &body, None, &part).unwrap();
+        let made = result["opId"].as_str().unwrap();
+        let mut order = vec!["op-0", "op-1"];
+        order.insert(expected, made);
+        assert_eq!(draft.visible_in_setup("top"), order);
+        assert!(draft.engine.prefs.keep_operation_order);
+        let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+        let job = restored.prepare(&part).unwrap();
+        assert!(job.prefs.keep_operation_order);
+        let mut ops = job.operations;
+        ops.sort_by_key(|op| op.order);
+        assert_eq!(
+            ops.iter().map(|op| op.id.as_str()).collect::<Vec<_>>(),
+            order
+        );
+    }
+}
+
+#[test]
 fn planar_pattern_edits_replace_saved_linking() {
     let part = example_part();
     for kind in [OpKind::Facing, OpKind::FlatFinish] {
@@ -640,7 +799,6 @@ fn flat_finish_containment_reaches_the_planner_until_cleared() {
     assert!(draft.prepare(&part).unwrap().operations.is_empty());
 }
 
-
 #[test]
 fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     let part = example_part();
@@ -1030,7 +1188,8 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
         ..Operation::new(OpKind::Roughing)
     });
     let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
+    let plan =
+        |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     for _ in 0..2 {
         let planned = plan(&draft);
         assert!(planned.job.operations.iter().all(|op| op.id != missing));
@@ -1439,8 +1598,18 @@ fn workbench_catalog_serializes_axis_modes() {
     };
     let rotary = ["xyza-table", "xyzac-table-table"];
     for (kind, chart, axis, machines) in [
-        (OpKind::WrappedTrace, "cylinder", "solver-owned", &rotary[..]),
-        (OpKind::WrappedPocket, "cylinder", "solver-owned", &rotary[..]),
+        (
+            OpKind::WrappedTrace,
+            "cylinder",
+            "solver-owned",
+            &rotary[..],
+        ),
+        (
+            OpKind::WrappedPocket,
+            "cylinder",
+            "solver-owned",
+            &rotary[..],
+        ),
         (OpKind::RotaryRough, "cylinder", "solver-owned", &rotary[..]),
         (OpKind::RotaryFinish, "cylinder", "radial", &rotary[..]),
         (
@@ -1636,7 +1805,8 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
     ))
     .unwrap();
     let mut draft = Draft::new("pocket.step", &part.sha256);
-    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
+    let plan =
+        |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     let planned = plan(&draft);
     draft.reconcile(&planned);
     let wall = draft
@@ -1652,7 +1822,12 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
     wall.reason = Some("Incoming stock stands 16 mm above the floor.".into());
     let planned = plan(&draft);
     draft.reconcile(&planned);
-    let wall = draft.engine.operations.iter().find(|op| op.id == id).unwrap();
+    let wall = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
     assert!(wall.enabled, "{:?}", wall.reason);
     assert_eq!(wall.status.as_deref(), Some("planned"), "{:?}", wall.reason);
 }
@@ -1851,8 +2026,8 @@ fn face_sets_must_partition_the_picked_faces() {
         assert!(reason.contains("face set"), "{sizes}: {reason}");
     }
     // One face under both spellings would sit in two sets.
-    let reason = validate_targets(&json!({"faces":["face-3", 3], (FACE_SET_SIZES):[1, 1]}))
-        .unwrap_err();
+    let reason =
+        validate_targets(&json!({"faces":["face-3", 3], (FACE_SET_SIZES):[1, 1]})).unwrap_err();
     assert!(reason.contains("only one face set"), "{reason}");
     // Only faces are grouped.
     assert!(
@@ -1988,7 +2163,11 @@ fn a_saved_workbench_pin_cannot_disappear_when_the_editor_is_removed() {
         (OpKind::Roughing, "strategy", json!("zigzag")),
         (OpKind::EdgeChamfer, "angle", json!(60.)),
         (OpKind::Trace, "leadOverlap", json!(2.)),
-        (OpKind::WaterlineFinish, "cutDirection", json!("conventional")),
+        (
+            OpKind::WaterlineFinish,
+            "cutDirection",
+            json!("conventional"),
+        ),
     ] {
         let mut op = Operation::new(kind);
         let edit: OpEdit = serde_json::from_value(json!({"params": {(key):value}})).unwrap();

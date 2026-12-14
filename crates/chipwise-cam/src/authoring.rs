@@ -245,7 +245,7 @@ pub(crate) fn pinned_problem(op: &Operation) -> Option<String> {
         }
         _ => derive_method(op).map(|(command, method)| (command, method.id))?,
     };
-    let error = value_problems(command, method, &op.overrides)
+    let error = check_options(command, method, Some(op.kind), &op.overrides, false)
         .err()?
         .into_iter()
         .next()?;
@@ -297,17 +297,25 @@ pub struct OptionError {
 /// Engine keys a method keeps beside its declared settings.
 const INTERNAL_KEYS: &[&str] = &["hole_method", "__workbench_targets"];
 
-/// The settings a method's inspector and planner declare.
+/// The settings on the default strategy for a method with no stored kind.
 pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting> {
-    let Some(found) = find_method(command, method) else {
+    kind_for(command, method)
+        .map(|kind| owned_settings_for_kind(kind, command, method))
+        .unwrap_or_default()
+}
+
+/// One method can name several planners. Use the actual operation's
+/// declaration, never the union of pins from all the other planners.
+pub fn owned_settings_for_kind(
+    kind: spec::OpKind,
+    command: CommandId,
+    method: &str,
+) -> Vec<&'static Setting> {
+    let Some(found) = find_method(command, method).filter(|_| fits(kind.as_str(), command, method))
+    else {
         return Vec::new();
     };
-    let strategy = found
-        .strategy()
-        .or_else(|| kind_for(command, method).and_then(|kind| spec::native_spec(kind.as_str())));
-    let Some(strategy) = strategy else {
-        return Vec::new();
-    };
+    let strategy = kind.spec();
     let client = found.kind.and_then(|kind| {
         strategy
             .client_kinds
@@ -348,7 +356,17 @@ pub fn validate_options(
     method: &str,
     overrides: &Map<String, Value>,
 ) -> Result<(), Vec<OptionError>> {
-    check_options(command, method, overrides, true)
+    check_options(command, method, kind_for(command, method), overrides, true)
+}
+
+/// Validate edits for an explicitly selected or restored dispatch kind.
+pub fn validate_options_for_kind(
+    kind: spec::OpKind,
+    command: CommandId,
+    method: &str,
+    overrides: &Map<String, Value>,
+) -> Result<(), Vec<OptionError>> {
+    check_options(command, method, Some(kind), overrides, true)
 }
 
 /// Check only the values of declared settings. Saved engine jobs pin keys
@@ -359,7 +377,7 @@ pub fn value_problems(
     method: &str,
     overrides: &Map<String, Value>,
 ) -> Result<(), Vec<OptionError>> {
-    check_options(command, method, overrides, false)
+    check_options(command, method, kind_for(command, method), overrides, false)
 }
 
 // A saved pin survives removal from the inspector. Reject it at both edit
@@ -373,7 +391,7 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
         Trace => const { &[&LEAD_OVERLAP, &CUT_DIRECTION] },
         WaterlineFinish => const { &[&CUT_DIRECTION] },
         Spot => const { &[&PECK, &CHIP_BREAK] },
-        Slot | Bore | Holes | Counterbore => const { &[&STEPOVER] },
+        Slot | Bore | Holes | Drilling | Counterbore => const { &[&STEPOVER] },
         Roughing => const { &[&RAMP_ANGLE] },
         _ => const { &[] },
     }
@@ -382,13 +400,14 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
 fn check_options(
     command: CommandId,
     method: &str,
+    kind: Option<spec::OpKind>,
     overrides: &Map<String, Value>,
     ownership: bool,
 ) -> Result<(), Vec<OptionError>> {
-    let owned = owned_settings(command, method);
-    let withdrawn = kind_for(command, method)
-        .map(withdrawn_options)
+    let owned = kind
+        .map(|kind| owned_settings_for_kind(kind, command, method))
         .unwrap_or_default();
+    let withdrawn = kind.map(withdrawn_options).unwrap_or_default();
     let mut errors = Vec::new();
     for (key, value) in overrides {
         if withdrawn.iter().any(|setting| names(setting, key)) {

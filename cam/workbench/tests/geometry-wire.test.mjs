@@ -30,7 +30,8 @@ const pointer = (x, y) => ({x:x * 10, y:y * 10});
 const view = {
   active:'top', layers:{}, picking:false, lit:[[], [], []], lines:null, under:null,
   canvas:{getBoundingClientRect:() => ({left:0, top:0}), style:{}},
-  pick() { return this.under == null ? null : {face:this.under}; },
+  pick(x, y) { return this.under == null ? null : {face:this.under, point:{toArray:() => [x/10, y/10, 0]}}; },
+  viewRay:(x, y) => ({origin:[x/10, y/10, 20], direction:[0, 0, -1]}),
   project:(p) => ({x:p[0] * 10, y:p[1] * 10}), seen:() => true, markAt:() => null,
   setPicking(on) { this.picking = on; },
   setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
@@ -44,7 +45,8 @@ function open(previewing = true) {
   const setup = {id:'top', frame:{rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, ops:[op]};
   const manifest = new Manifest({
     toolpathKinds:[{id:'trace', name:'Trace floors', schema:{targets:{faces:['floor'], chainKinds:['open', 'closed'], chainExtensions:true}}}],
-    featureKinds:[{id:'plane', label:'Plane', address:'faces', generic:true}, {id:'edge', label:'Edge', address:'edges'}],
+    featureKinds:[{id:'plane', label:'Plane', address:'faces', generic:true}, {id:'edge', label:'Edge', address:'edges'},
+      {id:'bore', label:'Bore', dimensions:'Ø{dia}', address:'features'}],
     operationRoute:[{id:'geometry', label:'Geometry', targets:true}],
   });
   // Geometry is edited in a preview, open here from the start.
@@ -241,6 +243,29 @@ test('the features box shows where the kind declares what a click in it takes, a
   assert.equal(featuresBox(op), false, 'features alone do not open a box the kind does not declare');
   t.geometry.featureMode = 'pockets';
   assert.equal(featuresBox(op), true);
+});
+
+test('a bore centre works with Same diameter, while Faces keeps the bottom pick', () => {
+  const op = open();
+  const t = S.manifest.kind('trace').schema.targets;
+  Object.assign(t, {featureKinds:['bore'], geometry:{editor:'trace', featureMode:'holes'}});
+  const bore = (x, axis) => ({id:'bore-'+x, kind:'bore', dia:2, axis, faces:['wall-'+x],
+    opening:{center:[x, 5, 3], radius:1, axis}});
+  S.features.set('top', [...features, bore(5, [0, 0, -1]), bore(8, [0, 0, -1]), bore(2, [1, 0, 0])]);
+  S.cutLive = op.id;
+  S.sameDia = true;
+  view.under = 'face-1';
+  try {
+    click(pointer(5, 5));
+    assert.deepEqual(new Set(targetsOf(op).features), new Set(['bore-5', 'bore-8']));
+    S.pending.clear();
+    op.targets = {};
+    t.geometry.featureMode = 'faces';
+    click(pointer(5, 5));
+    assert.deepEqual(targetsOf(op).faces, ['face-1']);
+  } finally {
+    S.sameDia = false;
+  }
 });
 
 test('Same plane faces widens a click only in the mode that offers it, even while still switched on', () => {

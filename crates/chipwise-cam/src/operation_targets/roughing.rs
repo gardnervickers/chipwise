@@ -29,6 +29,35 @@ pub(crate) struct PickedBore {
     mouth_chain: Option<Result<crate::GeometryChain, String>>,
 }
 
+/// A nonempty inset proves that *some* patch has room. The same test
+/// must succeed for each picked patch, even if eroding a wide patch
+/// splits it into several lobes. Only used to rank default cutters.
+pub(crate) fn room_in_every_patch(region: &Region2, clearance: f64) -> bool {
+    let Ok(inset) = region.offset(
+        -clearance,
+        OffsetOptions {
+            tolerance_mm: 0.005,
+        },
+    ) else {
+        return false;
+    };
+    let count = region.components().len();
+    if count == 0 || inset.region.components().len() < count {
+        return false;
+    }
+    if count == 1 {
+        return true;
+    }
+    let mut reached = vec![false; count];
+    for patch in inset.region.components() {
+        let p = patch.outer.segments()[0].from();
+        if let Some(index) = region.interior_component(p, 0.) {
+            reached[index] = true;
+        }
+    }
+    reached.iter().all(|&hit| hit)
+}
+
 /// The narrowest picked bore, in mm.
 pub fn min_bore_diameter(geometry: &Value) -> Option<f64> {
     geometry["roughing_bores"]
@@ -378,17 +407,34 @@ pub(super) fn geometry(
     let options = OffsetOptions {
         tolerance_mm: 0.005,
     };
-    let pocket = if floors.is_empty() {
-        None
-    } else {
-        Some(floor_region(surface, &floors, options)?)
-    };
-    let mut floor = pocket
-        .as_ref()
-        .map_or(f64::INFINITY, |(floor, _, _)| *floor);
-    let mut region = pocket
-        .as_ref()
-        .map_or_else(Region2::default, |(_, region, _)| region.clone());
+    // The union identifies the pick in plan view. Keep each elevation as
+    // well: the shallower patches and their open approaches stop there,
+    // even above voids where the projected part cannot stop a cutter.
+    let to_setup = crate::plan::setup_transform(surface.setup)?;
+    let mut by_height: Vec<_> = floors
+        .iter()
+        .map(|&face| (crate::plan::r(to_setup(horizontal[&face])[2]), face))
+        .collect();
+    by_height.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut pockets = Vec::new();
+    let mut chains = Vec::new();
+    let mut floor = f64::INFINITY;
+    let mut region = Region2::default();
+    for level in by_height.chunk_by(|a, b| a.0 == b.0) {
+        let faces: Vec<_> = level.iter().map(|&(_, face)| face).collect();
+        let (z, patch, rings) = floor_region(surface, &faces, options)?;
+        floor = floor.min(z);
+        region = if pockets.is_empty() {
+            patch.clone()
+        } else {
+            region
+                .boolean(&patch, BooleanOp::Union, options)
+                .map_err(|error| format!("Resolving the roughing footprint: {error}"))?
+                .region
+        };
+        chains.extend(rings);
+        pockets.push(json!({"floor":z,"region":patch}));
+    }
     for bore in &picked_bores {
         floor = floor.min(bore.floor);
         region = region
@@ -414,11 +460,10 @@ pub(super) fn geometry(
     geometry_fields.remove("target_features");
     geometry_fields.remove("refusal");
     geometry["selected_floor_z"] = json!(floor);
+    if !pockets.is_empty() {
+        geometry["roughing_pockets"] = Value::Array(pockets);
+    }
     geometry["roughing_region"] = json!(region);
-    let mut chains: Vec<_> = pocket
-        .iter()
-        .flat_map(|(_, _, rings)| rings.iter())
-        .collect();
     let bore_chains = picked_bores
         .iter()
         .filter_map(|bore| bore.mouth_chain.as_ref())
@@ -426,7 +471,7 @@ pub(super) fn geometry(
         .collect::<Result<Vec<_>, _>>();
     match bore_chains {
         Ok(bore_chains) => {
-            chains.extend(bore_chains);
+            chains.extend(bore_chains.into_iter().cloned());
             if !chains.is_empty() {
                 geometry["resolved_chains"] = json!(chains);
             }
@@ -441,9 +486,6 @@ pub(super) fn geometry(
     geometry["features"] = json!(targets.features);
     if !picked_bores.is_empty() {
         geometry["roughing_bores"] = json!(picked_bores);
-        if let Some((floor, region, _)) = pocket {
-            geometry["roughing_pocket"] = json!({"floor":floor,"region":region});
-        }
     }
     Ok(geometry)
 }
@@ -460,10 +502,16 @@ fn floor_region(
 ) -> Result<(f64, Region2, Vec<crate::GeometryChain>), String> {
     let mesh = &surface.part.mesh;
     let transform = crate::plan::setup_transform(surface.setup)?;
+    // Keep the silhouette and the floor on the same XY grid. Rounding
+    // chart coordinates before projection can move a shared curved edge.
+    let map = |point| {
+        let [x, y, z] = transform(point);
+        [x, y, crate::plan::r(z)]
+    };
     let triangles =
         selected_triangles(&mesh["positions"], &mesh["indices"], &mesh["faces"], floors)?
             .into_iter()
-            .map(|t| t.map(|p| transform(p).map(crate::plan::r)))
+            .map(|t| t.map(map))
             .collect::<Vec<_>>();
     let floor = triangles
         .iter()
@@ -476,7 +524,7 @@ fn floor_region(
     // cutter overhangs it to finish the edge, and through it the floor
     // reaches the part's outline and opens to the stock beyond.
     let adjacency = &mesh["face_adjacency"];
-    let falling: Vec<u64> = floors
+    let neighbours: Vec<u64> = floors
         .iter()
         .flat_map(|&face| neighbours(adjacency, face))
         .filter(|face| !floors.contains(face))
@@ -484,7 +532,9 @@ fn floor_region(
         .into_iter()
         .collect();
     let mut overhang = Vec::new();
-    for face in falling {
+    let mut above = Vec::new();
+    let mut below = Vec::new();
+    for face in neighbours {
         let face_triangles = selected_triangles(
             &mesh["positions"],
             &mesh["indices"],
@@ -492,13 +542,20 @@ fn floor_region(
             &[face],
         )?
         .into_iter()
-        .map(|t| t.map(|p| transform(p).map(crate::plan::r)))
+        .map(|t| t.map(map))
         .collect::<Vec<_>>();
-        if face_triangles
+        let falling = face_triangles
             .iter()
             .flatten()
-            .all(|p| p[2] <= floor + FALLING_EPS_MM)
-        {
+            .all(|p| p[2] <= floor + FALLING_EPS_MM);
+        let vertices = face_triangles
+            .iter()
+            .flatten()
+            .map(|p| Point2::new(p[0], p[1]));
+        if !falling {
+            above.extend(vertices);
+        } else {
+            below.extend(vertices);
             // A wall's triangles stand on edge and cover no area.
             overhang.extend(face_triangles.into_iter().filter(|[a, b, c]| {
                 let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
@@ -516,6 +573,28 @@ fn floor_region(
         .collect::<Vec<_>>();
     let region = Region2::union_triangles(&footprint, options)
         .map_err(|error| format!("Resolving the roughing footprint: {error}"))?;
+    // A void underneath a picked surface is not an island of material
+    // above it. Cap only openings bordered by faces going down. A boss
+    // rising out of the same surface still bounds the selected patch.
+    let touches = |ring: &chipwise_geom::Contour2, points: &[Point2]| {
+        points
+            .iter()
+            .any(|&p| ring.closest_point(p).distance(p) <= options.tolerance_mm)
+    };
+    let mut capped = region.clone();
+    for component in region.components() {
+        for hole in &component.holes {
+            if touches(hole, &below) && !touches(hole, &above) {
+                let cap = Region2::from_contours(vec![hole.clone()], options.tolerance_mm)
+                    .map_err(|e| e.to_string())?;
+                capped = capped
+                    .boolean(&cap, BooleanOp::Union, options)
+                    .map_err(|e| format!("Capping the floor opening: {e}"))?
+                    .region;
+            }
+        }
+    }
+    let region = capped;
     if region.components().is_empty() {
         return Err("The selected roughing floors have no planar area.".into());
     }
@@ -605,6 +684,80 @@ mod tests {
         // by reaching in from both ends.
         let limit = limit(&necked).unwrap();
         assert!((7.4..7.8).contains(&limit), "{limit}");
+    }
+
+    #[test]
+    fn the_two_lobes_of_one_eroded_patch_cannot_stand_in_for_another_patch() {
+        let rect =
+            |x0, y0, x1, y1| Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1)).unwrap();
+        let options = OffsetOptions {
+            tolerance_mm: 0.005,
+        };
+        let mut footprint = rect(0., 0., 10., 10.);
+        for part in [
+            rect(9., 4., 21., 6.),
+            rect(20., 0., 30., 10.),
+            rect(40., 0., 45., 6.),
+        ] {
+            footprint = footprint
+                .boolean(&part, BooleanOp::Union, options)
+                .unwrap()
+                .region;
+        }
+        assert_eq!(footprint.components().len(), 2);
+        assert_eq!(
+            footprint
+                .offset(-3., options)
+                .unwrap()
+                .region
+                .components()
+                .len(),
+            2
+        );
+        assert!(!room_in_every_patch(&footprint, 3.));
+        assert!(room_in_every_patch(&footprint, 2.));
+    }
+
+    #[test]
+    fn a_picked_floor_spans_a_hole_mouth_but_keeps_a_raised_island() {
+        let mask = |bytes: &[u8], z: f64| {
+            let part = crate::analyse_step(bytes).unwrap();
+            let faces = part.analysis["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| {
+                    f["kind"] == "plane"
+                        && f["direction"][2].as_f64().unwrap_or(0.) > 0.999
+                        && (f["centroid"][2].as_f64().unwrap() - z).abs() < 1e-6
+                })
+                .map(|f| f["id"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            let setup = json!({
+                "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+                "origin_model":[0.,0.,0.]
+            });
+            let (_, region, _) = floor_region(
+                &SurfaceTargets::new(&part, &setup),
+                &faces,
+                OffsetOptions {
+                    tolerance_mm: 0.005,
+                },
+            )
+            .unwrap();
+            region
+        };
+        let step = mask(
+            include_bytes!("../../../../cam/fixtures/coupons/step-holes.step"),
+            4.,
+        );
+        assert!(step.signed_clearance(Point2::new(10., 0.)) > 9.);
+        let pocket = mask(
+            include_bytes!("../../../../cam/fixtures/coupons/deep-boss-pocket.step"),
+            2.,
+        );
+        assert!(pocket.signed_clearance(Point2::ZERO) < -3.9);
+        assert!(pocket.signed_clearance(Point2::new(10., 0.)) > 5.);
     }
 
     #[test]

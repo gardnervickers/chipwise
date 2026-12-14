@@ -34,6 +34,76 @@ fn back_wall() -> Aabb3 {
 }
 
 #[test]
+fn a_one_way_row_returns_from_free_space_only_when_the_run_in_is_clear() {
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    for tilt in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+    ] {
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3::from_points([
+                tilt * Point3::new(-3., -3., -1.),
+                tilt * Point3::new(6.8, 3., 0.1),
+            ])),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let direction = Unit3::new(tilt * Vec3::Z).unwrap();
+        let row = Row::new([START, tilt * (1.7 * Vec3::X), tilt * END], direction);
+        for blocked in [false, true] {
+            let mut fixtures = vec![back_wall()];
+            if blocked {
+                // The approach column beyond the blank is still free, but
+                // crossing this clamp on the way to the row is impossible.
+                fixtures.push(bounds([6.65, -1., -0.4], [7., 1., 2.]));
+            }
+            let mut options = ramp_options();
+            options
+                .entry
+                .styles
+                .insert(0, EntryStyle::FromOutsideStock { max_distance: 8.0 });
+            let (path, _) = linked_pattern(
+                &assembly,
+                Some(&stock),
+                &fixtures,
+                tilt,
+                options,
+                None,
+                &row,
+            )
+            .unwrap();
+            let moves: Vec<_> = fixed_moves(&path).collect();
+            let first = moves.iter().position(|m| m.kind == MoveKind::Cut).unwrap();
+            assert_eq!(moves[first].curve.start(), START);
+            assert_eq!(
+                moves
+                    .iter()
+                    .rfind(|m| m.kind == MoveKind::Cut)
+                    .unwrap()
+                    .curve
+                    .end(),
+                tilt * END
+            );
+            assert_eq!(moves[first - 1].kind, MoveKind::Ramp);
+            let station = tilt.inverse() * moves[0].curve.start();
+            if blocked {
+                assert!(station.x > 0. && station.x < END.x, "{station:?}");
+            } else {
+                assert!(station.x > 6.8 + 0.4, "{station:?}");
+                for motion in &moves[..first] {
+                    let a = tilt.inverse() * motion.curve.start();
+                    let b = tilt.inverse() * motion.curve.end();
+                    if b.x < station.x - 1e-8 {
+                        assert!(a.x > b.x && a.z > b.z);
+                        assert!(chipwise_trig::atan2(a.z - b.z, a.x - b.x) <= ANGLE + 1e-8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn ramp_prefers_forward_but_can_return_to_a_walled_start_in_the_tool_frame() {
     let assembly = tool(CutterShape::Flat { diameter: 0.8 });
     for rotation in [

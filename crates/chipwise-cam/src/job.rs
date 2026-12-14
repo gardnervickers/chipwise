@@ -672,19 +672,13 @@ impl<'a> Library<'a> {
                         .and_then(|region| {
                             let fitting = |extra_radius: f64| {
                                 self.preferred(shapes, |tool| {
+                                    let clearance = diameter(tool) * (0.5 + extra_radius)
+                                        + roughing_allowance
+                                        + 0.05;
                                     fits_bore(tool)
-                                        && region
-                                            .offset(
-                                                -diameter(tool) * (0.5 + extra_radius)
-                                                    - roughing_allowance
-                                                    - 0.05,
-                                                chipwise_geom::OffsetOptions {
-                                                    tolerance_mm: 0.005,
-                                                },
-                                            )
-                                            .is_ok_and(|inset| {
-                                                !inset.region.components().is_empty()
-                                            })
+                                        && crate::operation_targets::roughing::room_in_every_patch(
+                                            &region, clearance,
+                                        )
                                 })
                             };
                             // A fitting pocket tool also needs a corridor for
@@ -2036,7 +2030,7 @@ impl CutContext<'_> {
                 }
             }
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
-            if target.get("roughing_pocket").is_none()
+            if target.get("roughing_pockets").is_none()
                 && target["roughing_bores"]
                     .as_array()
                     .is_some_and(|bores| bores.iter().all(|bore| bore["through"] == true))

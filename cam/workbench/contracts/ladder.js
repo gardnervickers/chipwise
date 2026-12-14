@@ -25,6 +25,7 @@ export class Ladder {
     this.owners = new Map();
     this.surfaces = new Map();
     this.edges = [];
+    this.openings = [];
     for (const f of this.features) {
       const kind = manifest.feature(f.kind);
       if (kind.address === 'edges') { if (f.points?.length > 1) this.edges.push(f); continue; }
@@ -37,6 +38,7 @@ export class Ladder {
         }
         continue;
       }
+      if (f.opening) this.openings.push(f);
       for (const face of f.faces ?? []) {
         if (!this.owners.has(face)) this.owners.set(face, []);
         this.owners.get(face).push(f);
@@ -63,8 +65,34 @@ export class Ladder {
     this.chains = new Map();
   }
 
+  // In Holes mode the visible opening belongs to the bore, even when the
+  // ray hits its flat bottom, another body behind it or nothing at all.
+  // Stop at the first solid and decline coincident, ambiguous openings.
+  openingAt(ray, hit) {
+    if (!ray) return null;
+    const {origin, direction} = ray;
+    const limit = hit ? dot(sub(hit, origin), direction) : Infinity;
+    let best = null, nearest = Infinity;
+    const eps = 1e-6;
+    for (const f of this.openings) {
+      const {center, axis, radius, exit} = f.opening;
+      const along = dot(direction, axis);
+      if (Math.abs(along) < 1e-8) continue;
+      const mouth = along > 0 ? center : exit;
+      if (!mouth) continue;
+      const to = sub(mouth, origin);
+      const t = dot(to, axis) / along;
+      if (t < 0 || t > limit + eps || t > nearest + eps) continue;
+      const offset = to.map((x, i) => x - t * direction[i]);
+      if (dot(offset, offset) > radius * radius) continue;
+      best = Math.abs(t - nearest) <= eps ? null : f;
+      nearest = Math.min(t, nearest);
+    }
+    return best;
+  }
+
   // Every rung at a face and, near an edge, at that edge; largest first.
-  rungs(face, edge) {
+  rungs(face, edge, opening = null) {
     const out = [];
     const sizes = new Set();
     const add = (rung, feature) => {
@@ -73,6 +101,7 @@ export class Ladder {
       sizes.add(key);
       out.push({rung, feature});
     };
+    if (opening) add('feature', opening);
     if (face) {
       const owners = (this.owners.get(face) ?? []).slice().sort((a, b) => a.faces.length - b.faces.length);
       owners.forEach((f, i) => add(i ? 'parent' : 'feature', f));
@@ -330,6 +359,7 @@ const area = (b) => (b.maxX - b.minX) * (b.maxY - b.minY);
 
 function byNumber(a, b) { return Number(String(a).replace(/\D+/g, '')) - Number(String(b).replace(/\D+/g, '')); }
 function sub(a, b) { return a.map((v, i) => v - b[i]); }
+function dot(a, b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
 function unit(v) { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }
 function angle(a, b) { return Math.acos(Math.max(-1, Math.min(1, a.reduce((s, v, i) => s + v*b[i], 0)))) * 180 / Math.PI; }
 

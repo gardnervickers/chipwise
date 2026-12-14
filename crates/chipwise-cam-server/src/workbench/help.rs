@@ -617,6 +617,15 @@ const COMMON: &[(&Setting, Card)] = &[
 const PER_KIND: &[(&[&str], &Setting, Card)] = &[
     (
         &["adaptive"],
+        &LEAVE_FLOORS,
+        Card(
+            "Floor allowance",
+            "floorSkin",
+            "Leave this thickness above the finished floor. A smaller allowance than the previous cut can recut the entire floor, even when you only want to clear corners.",
+        ),
+    ),
+    (
+        &["adaptive"],
         &STEPOVER,
         Card(
             "Roughing stepover",
@@ -884,6 +893,13 @@ pub(super) fn annotate(kind: &str, key: &str, field: &mut Value) {
         };
         for (part, card) in parts {
             field["partHelp"][*part] = card.value();
+        }
+        if key == HEIGHTS.client && kind == "adaptive" {
+            field["partHelp"]["retraction"] = Card(
+                "Between passes",
+                "lowTransfer",
+                "Stay low follows a clear route at cutting depth even when it takes longer. Automatic compares travel time and can lift to take a shortcut. Up to retract lifts between passes.",
+            ).value();
         }
         return;
     }

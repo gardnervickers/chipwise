@@ -1358,6 +1358,23 @@ impl State {
         layer_column: Option<Endpoint>,
     ) -> Result<Option<Connection>, PlanError> {
         let target = access.start;
+        // The next ramp can start right beside the end of this row.
+        // The ordinary minimum-lift estimate prices a separate descent,
+        // but at the ramp station there is no descent left to make.
+        if matches!(access.selection, EntrySelection::Style { index }
+                if matches!(checks.options.entry.styles[index], EntryStyle::RampThroughSkin { .. }))
+            && !checks.options.transfers.full_retract_between_pieces
+            && checks
+                .options
+                .clearance
+                .minimum_transfer_plane_point
+                .is_none()
+            && let Some(previous) = self.end
+            && previous.pose().axis == target.axis
+            && let Some(connection) = self.local_entry(checks, previous, access, tag)?
+        {
+            return Ok(Some(connection));
+        }
         // A retract goes first where it is estimated quicker than staying
         // low; the low ways are then tried only if no retract is clear.
         let retract_first = self.end.is_some_and(|previous| {

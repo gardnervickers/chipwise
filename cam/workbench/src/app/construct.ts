@@ -100,7 +100,7 @@ shapeOpWrites(shapeWrite);
 // The latest request to open what it made takes over the pane; what it made
 // is a draft whatever the operator opened since.
 let latest = 0;
-function openMade(label: string, run: (id: string) => Promise<any>, made?: (id: string) => void) {
+export function openMade(label: string, run: (id: string) => Promise<any>, made?: (id: string) => void) {
   const request = ++latest, was = S.selected;
   return previewEdit(label, run).then((result) => {
     const added = result?.op?.id ?? result?.opId;

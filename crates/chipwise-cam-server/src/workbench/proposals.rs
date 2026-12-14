@@ -21,9 +21,7 @@ use axum::{
 use chipwise_cam::{CancellationToken, Part, Planned, Planner, engine::NextRegistry, spec::picker};
 use serde_json::{Value, json};
 
-use crate::{
-    ApiError, JsonInput, draft::Draft, geometry, presentation::DiagnosticLabels, sessions::App,
-};
+use crate::{ApiError, JsonInput, draft::Draft, geometry, sessions::App};
 
 pub(super) async fn proposals(
     State(app): State<Arc<App>>,
@@ -131,7 +129,7 @@ fn trial(
     let mut copy = draft.clone();
     super::apply_batch(&mut copy, &json!({"commands": commands}), prior, part)
         .map(|_| ())
-        .map_err(|error| DiagnosticLabels::new(Some(&copy), prior).text(&error))
+        .map_err(|error| error.message)
 }
 
 /// The machine time one option's toolpaths add, in seconds, planned on a
@@ -1013,7 +1011,9 @@ mod tests {
             .iter()
             .find(|recipe| recipe["label"] == "Spot, drill")
             .unwrap();
-        assert_eq!(steps(drilled), steps(ream)[..2]);
+        assert_eq!(steps(drilled)[0], steps(ream)[0]);
+        assert_eq!(steps(drilled)[1], "drill");
+        assert_eq!(steps(ream)[1], "drilling");
         let adds: Vec<Value> = steps(drilled)
             .into_iter()
             .map(|kind| json!({"action":"add", "body":{"kind":kind, "setup":"top", "targets":targets}}))
@@ -1059,9 +1059,12 @@ mod tests {
                 .find(|recipe| recipe["label"] == "Spot, drill, ream")
                 .unwrap_or_else(|| panic!("Ø{diameter}: {offered:?}"));
             assert_eq!(ream["available"], true, "Ø{diameter}: {ream}");
-            let pilot = ream["commands"][1]["body"]["params"]["pilot_diameter_mm"]
-                .as_f64()
+            let drill = &ream["commands"][1]["body"];
+            assert_eq!(drill["kind"], "drilling");
+            Draft::new("coupon.step", "coupon")
+                .check_options("add", None, drill)
                 .unwrap();
+            let pilot = drill["params"]["pilot_diameter_mm"].as_f64().unwrap();
             let stock = chipwise_cam::authoring::MAX_REAM_STOCK_MM;
             assert!(
                 (diameter - 2.0 * stock..=diameter - 0.05).contains(&pilot),

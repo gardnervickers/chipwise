@@ -18,3 +18,6 @@ chipwise-geom = { path = "../../../crates/chipwise-geom" }
 chipwise-ops-prismatic = { path = "../../../crates/chipwise-ops-prismatic" }
 chipwise-stockview = { path = "../../../crates/chipwise-stockview" }
 chipwise-toolpath = { path = "../../../crates/chipwise-toolpath" }
+
+[dev-dependencies]
+chipwise-kinematics = { path = "../../../crates/chipwise-kinematics" }

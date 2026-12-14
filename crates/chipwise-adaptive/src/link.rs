@@ -5,6 +5,43 @@ use std::collections::BinaryHeap;
 
 use crate::field::P;
 
+/// Pull a checked fine route taut again after smoothing. A coarse grid
+/// staircase can survive every simplification tolerance even in open air.
+/// Look ahead geometrically to avoid scanning the full suffix at every
+/// bend. Visibility can come and go, so the search needn't find the very
+/// last visible point. Only a tested chord can replace original edges.
+pub(super) fn shortcut(mut path: Vec<P>, clear: impl Fn(P, P) -> bool) -> Vec<P> {
+    if path.len() < 3 {
+        return path;
+    }
+    let last = path.len() - 1;
+    let (mut anchor, mut kept) = (0, 1);
+    while anchor < last {
+        let mut best = anchor + 1;
+        while best < last {
+            let mut trial = (best + (best - anchor)).min(last);
+            if clear(path[anchor], path[trial]) {
+                best = trial;
+                continue;
+            }
+            while best + 1 < trial {
+                let mid = best.midpoint(trial);
+                if clear(path[anchor], path[mid]) {
+                    best = mid;
+                } else {
+                    trial = mid;
+                }
+            }
+            break;
+        }
+        path[kept] = path[best];
+        kept += 1;
+        anchor = best;
+    }
+    path.truncate(kept);
+    path
+}
+
 struct Open(f32, u32);
 
 impl PartialEq for Open {
@@ -168,4 +205,31 @@ pub fn route(
         k += 1;
     }
     Some(taut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_chords_replace_stairs_but_never_bridge_an_island() {
+        let stairs: Vec<_> = (0..=32).map(|i| [f64::from(i), f64::from(i % 2)]).collect();
+        assert_eq!(
+            shortcut(stairs.clone(), |_, _| true),
+            [stairs[0], stairs[32]]
+        );
+        assert_eq!(shortcut(stairs.clone(), |_, _| false), stairs);
+        // A square island occupies the middle of the diagonal. Endpoints
+        // alone are insufficient to decide whether a chord misses it.
+        let detour: Vec<_> = (0..=8)
+            .map(|y| [0., f64::from(y)])
+            .chain((1..=8).map(|x| [f64::from(x), 8.]))
+            .collect();
+        let clear = |a: P, b: P| a[1] >= 7. || b[0] <= 1.;
+        let path = shortcut(detour.clone(), clear);
+        assert_eq!(path.first(), detour.first());
+        assert_eq!(path.last(), detour.last());
+        assert!(path.len() >= 3 && path.len() < detour.len());
+        assert!(path.windows(2).all(|w| clear(w[0], w[1])));
+    }
 }

@@ -22,12 +22,13 @@ async function launch() {
   return {browser, page};
 }
 
-// The cube with one top setup and the given toolpath, planned.
-async function cube(page, add) {
+// A STEP with one top setup and the given toolpath, planned.
+const cube = (page, add) => sample(page, add, '../../../fixtures/step-units/cube-mm.step');
+async function sample(page, add, step) {
   const jobs = new URL('/api/jobs', url).href;
-  const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
+  const buffer = await readFile(new URL(step, import.meta.url));
   const opened = await expectOk(await page.request.post(jobs, {multipart:{
-    file:{name:'cube-mm.step', mimeType:'application/step', buffer},
+    file:{name:step.split('/').at(-1), mimeType:'application/step', buffer},
   }}));
   const {jobId} = await opened.json();
   for (let i = 0; i < 90; i++) {
@@ -36,11 +37,19 @@ async function cube(page, add) {
     assert.ok(!current.readError, current.readError);
     await page.waitForTimeout(100);
   }
-  await expectOk(await page.request.post(`${jobs}/${jobId}/commands`, {data:{commands:[
+  const create = {action:'add', body:{setup:'top', ...add}};
+  const commands = [
     {action:'settings', body:{machine:{profileId:'generic-mill'}}},
     {action:'setup', body:{side:'top'}},
-    {action:'add', body:{setup:'top', ...add}},
-  ]}}));
+  ];
+  // Explicit picks are checked against the planned setup.
+  if (!add.targets) commands.push(create);
+  const send = async (commands) => expectOk(await page.request.post(`${jobs}/${jobId}/commands`, {data:{commands}}));
+  await send(commands);
+  if (add.targets) {
+    await jobWhen(page, url, jobId, (job) => job.setups.length === 1);
+    await send([create]);
+  }
   const start = await jobWhen(page, url, jobId, (job) => job.setups[0]?.ops.length === 1);
   return {jobId, start, op:start.setups[0].ops[0]};
 }
@@ -238,6 +247,82 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
     await page.waitForFunction(() => !window.__workbench.S.preview);
     assert.equal(await foot.count(), 0, 'no foot without a preview');
     assert.equal(await S('selected'), face.id, 'the toolpath stays open');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('one click replaces a numeric setting and a second click can position the caret', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await cube(page, {kind:'facing', name:'Coupon face'});
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Coupon face/}).click();
+    await page.getByRole('tab', {name:'Passes', exact:true}).click();
+    const step = page.getByLabel('Stepover', {exact:true});
+    const selected = (field) => field.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+    const before = await step.inputValue();
+    assert.ok(Number(before) > 0);
+    await step.click();
+    assert.equal(await selected(step), before);
+    await page.keyboard.insertText('2');
+    assert.equal(await step.inputValue(), '2');
+    await step.press('Escape');
+
+    await page.getByRole('tab', {name:'Tool', exact:true}).click();
+    const spindle = page.getByLabel('Spindle', {exact:true});
+    const rpm = await spindle.inputValue();
+    assert.ok(Number(rpm) > 0);
+    await spindle.click();
+    assert.equal(await selected(spindle), rpm);
+    await spindle.click();
+    assert.equal(await selected(spindle), '');
+    await spindle.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await selected(spindle), rpm);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('split off a deselected floor in one preview step with the pinned cutter and settings', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {kind:'flatFinish', name:'Seats', toolId:'em6',
+      targets:{faces:['face-6','face-26','face-28']}, params:{stepover:1.75,leaveWalls:0.2}}, '../../../samples/bracket.step');
+    const original = await documentOf(page, url, jobId);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Seats/}).click();
+    await page.getByRole('tab', {name:/Geometry/}).click();
+    await page.getByRole('button', {name:'3 faces', exact:true}).click();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.length && S.geo?.editor.draft?.faces.length === 3;
+    });
+    // The wide shoulder between two pilots in setup coordinates, projected through the current view.
+    const [x,y] = await page.evaluate(() => {
+      const {viewport} = window.__workbench;
+      const r = viewport.canvas.getBoundingClientRect(), p = viewport.project([102,52,-11]);
+      return [r.left+p.x, r.top+p.y];
+    });
+    await page.mouse.click(x,y);
+    await page.getByRole('button', {name:'Split off 1 face', exact:true}).click();
+    const preview = await previewStarted(page);
+    const result = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops.length === 2);
+    const [kept, moved] = result.setups[0].ops;
+    assert.equal(kept.id, op.id);
+    assert.deepEqual(kept.targets.faces, ['face-6','face-28']);
+    assert.deepEqual(moved.targets.faces, ['face-26']);
+    assert.equal(moved.toolId, 'em6');
+    assert.equal(moved.params.stepover.value, 1.75);
+    assert.equal(moved.params.leaveWalls.value, 0.2);
+    assert.deepEqual(await page.evaluate(() => {
+      const {S} = window.__workbench;
+      return [S.selected, S.preview.steps];
+    }), [moved.id, 1]);
+    await assertBaseUntouched(page, url, preview, original);
+    await discardPreview(page, url, preview);
+    assert.deepEqual(await documentOf(page, url, jobId), original);
   } finally {
     await browser.close();
   }
