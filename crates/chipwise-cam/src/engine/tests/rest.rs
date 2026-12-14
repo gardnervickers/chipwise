@@ -719,7 +719,7 @@ pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     let first = job
         .operations
         .iter_mut()
-        .find(|op| op.kind == "waterline_finish")
+        .find(|op| op.kind == crate::spec::targets::STEEP_SHALLOW_FINISH)
         .unwrap();
     first.overrides.extend([
         ("tool".into(), json!("bm6")),

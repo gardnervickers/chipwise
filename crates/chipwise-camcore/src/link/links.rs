@@ -473,11 +473,17 @@ impl State {
                 for access in entry::candidates(checks, pass, index, cutting_lead.then_some(lead))?
                 {
                     stats::link_candidate();
-                    if checks.station_air(access.start, margin)?
-                        && checks.path(&access.moves, true, 0.0)?
+                    let dbg = std::env::var_os("CHIPWISE_ENTRY_DEBUG").is_some();
+                    let air = checks.station_air(access.start, margin)?;
+                    let path = air && checks.path(&access.moves, true, 0.0)?;
+                    if dbg {
+                        eprintln!("ENTRYDBG cand style={index} start={:.2?} air={air} path={path}", access.start.tip);
+                    }
+                    if path
                         && let Some(connection) =
                             self.access(checks, surface, &access, tag, None)?
                     {
+                        if dbg { eprintln!("ENTRYDBG chosen"); }
                         return Ok(Some(connection));
                     }
                 }

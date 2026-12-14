@@ -28,7 +28,7 @@ use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_ra
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    CROSSOVER_SLOPE, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, SLOPE_OVERLAP, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
+    CROSSOVER_SLOPE, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, SLOPE_OVERLAP, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
     SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
     STOCK_TO_LEAVE, ramp_angle_deg,
 };
@@ -54,6 +54,16 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
             | EntryStyle::RampFollowingPass { ramp_angle } => *ramp_angle = angle,
             _ => {}
         }
+    }
+}
+
+/// The piece order the operation asks for. Nearest first stays on the
+/// feature it is cutting while uncut pieces remain close by, rather than
+/// crossing the part for the next row or level in turn.
+fn link_order(operation: &crate::Operation, pattern: OrderingMode) -> OrderingMode {
+    match LINK_ORDER.decode(operation.overrides.get(LINK_ORDER.key())) {
+        Some("pattern") => pattern,
+        _ => OrderingMode::ShortestLink,
     }
 }
 
@@ -290,6 +300,7 @@ impl NextPlanner for FinishingPlanner {
                     0.0
                 });
             let mut options = LinkOptions {
+                ordering: link_order(operation, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 ..LinkOptions::default()
@@ -336,7 +347,7 @@ impl NextPlanner for FinishingPlanner {
                     .prefix(WATERLINE_ENTRY_PROBE_PASSES),
                 WATERLINE_ENTRY_PROBE_PASSES,
                 LinkOptions {
-                    ordering: OrderingMode::ByRegion,
+                    ordering: link_order(operation, OrderingMode::ByRegion),
                     stock_linking: StockLinking::Incoming,
                     ..LinkOptions::default()
                 },

@@ -15,6 +15,9 @@ use super::{
 const LEAD_SCALES: [f64; 3] = [1.0, 0.5, 0.25];
 const MAX_ENTRY_TURNS: u32 = 256;
 const MAX_RAMP_MOVES: usize = 4096;
+/// Lowest ramp start height tried above a two-stage entry, doubling up to
+/// the stock top.
+const ENTRY_LADDER_START_MM: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
@@ -366,10 +369,24 @@ pub(super) fn candidates(
                 heights.push(near.tip.distance(target.tip).max(4.0 * CURVE_EPS));
             }
         }
+        if checks.options.two_stage_axial_moves && checks.options.finish_stock.is_none() && std::env::var_os("CHIPWISE_NO_LADDER").is_none() {
+            // A ramp starts away from the entry, where the surface often
+            // lies lower than over the entry itself. Lower starts let the
+            // fed descent drop straight through air and ramp only into
+            // stock; the caller keeps the lowest whose start is in air.
+            let mut height = ENTRY_LADDER_START_MM;
+            while height < rise {
+                heights.push(height);
+                height *= 2.0;
+            }
+        }
         heights.retain(|&height| height < rise);
         heights.sort_by(f64::total_cmp);
         heights.dedup_by(|later, earlier| *later <= *earlier);
         heights.push(rise);
+        if std::env::var_os("CHIPWISE_ENTRY_DEBUG").is_some() {
+            eprintln!("ENTRYDBG tip={:.2?} rise={rise:.3} heights={heights:.3?} two_stage={} finish_stock={}", target.tip, checks.options.two_stage_axial_moves, checks.options.finish_stock.is_some());
+        }
         Ok::<_, PlanError>(heights)
     };
     let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
