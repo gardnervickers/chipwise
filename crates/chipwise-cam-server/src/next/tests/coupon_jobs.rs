@@ -190,6 +190,15 @@ async fn coupon_outside_profile_reports_the_vise_limit() {
         op["name"] == "Mill outside profile"
     })
     .await;
+    // Only the outside profile runs. Check the disabled count against the
+    // actual input, independent of which other operations the fixture includes.
+    let operations = draft["engine"]["operations"].as_array().unwrap();
+    let disabled = operations
+        .iter()
+        .filter(|op| op["enabled"] == false)
+        .count();
+    assert_eq!(operations.len() - disabled, 1);
+    assert!(disabled > 1, "exercise the plural unfinished summary");
     // A controller with a set corner tolerance, so the job's only warning is
     // the one this test is about.
     draft["settings"]["machine"]["cornerBlendMm"] = json!(0.05);
@@ -229,7 +238,7 @@ async fn coupon_outside_profile_reports_the_vise_limit() {
     assert_eq!(readiness["state"], "incomplete", "{readiness}");
     assert_eq!(
         readiness["unfinished"],
-        json!(["5 operations switched off"]),
+        json!([format!("{disabled} operations switched off")]),
         "{readiness}"
     );
     assert_eq!(
@@ -392,10 +401,18 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
 // collision that blocks export. Limiting one clears only its own collision.
 #[tokio::test]
 async fn coupon_through_drills_need_the_gap_under_the_stock() {
-    let draft = draft_running("holes.step", HOLES, |op| {
+    let mut draft = draft_running("holes.step", HOLES, |op| {
         op["id"].as_str().unwrap().starts_with("top-holes-")
     })
     .await;
+    // Drill the blind control as well as the through holes. A flat-end
+    // helical bore is a different process with different reach limits.
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        if op["enabled"] == true && op["name"] == "Machine 1 × Ø4.2 mm" {
+            op["overrides"]["tool"] = json!("drill4.2");
+            op.as_object_mut().unwrap().remove("recipe");
+        }
+    }
     let app = router_for(App::open_with_registry(None, None).unwrap());
     let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
     let setup = &snapshot["setups"][0];
@@ -414,7 +431,18 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let drills: Vec<&Value> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
     let summary: Vec<String> = drills
         .iter()
-        .map(|op| format!("{} {} zMin {}", op["name"], op["status"], op["zMin"]))
+        .map(|op| {
+            format!(
+                "{} {} {} zMin {} {} mounting {} cycle {}",
+                op["name"],
+                op["toolId"],
+                op["status"],
+                op["zMin"],
+                op["reason"],
+                op["params"]["stickout"],
+                op["params"]["cycle"]
+            )
+        })
         .collect();
     let mut through = Vec::new();
     for drill in drills {
@@ -947,7 +975,7 @@ async fn coupon_drill_added_to_a_fresh_job_seats_the_stock_on_parallels() {
 }
 
 #[tokio::test]
-async fn coupon_thread_mill_adds_a_pilot_before_the_m5_thread() {
+async fn coupon_thread_mill_runs_after_an_explicit_pilot_before_the_m5_thread() {
     let draft = draft_running("holes.step", HOLES, |op| {
         op["id"].as_str().unwrap().starts_with("top-facing-")
     })
@@ -987,18 +1015,20 @@ async fn coupon_thread_mill_adds_a_pilot_before_the_m5_thread() {
             .contains("setup X"),
         "{thread}"
     );
-    let fix = &thread["refusal"]["actions"][0];
-    assert_eq!(fix["commands"][0]["body"]["before"], thread["id"]);
-    assert_eq!(
-        fix["commands"][0]["body"]["targets"]["features"],
-        json!(["holes:7"])
-    );
+    assert!(!refusal["actions"].as_array().is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action["commands"][0]["action"] == "add")
+    }));
     let edit = call(
         &app,
         "POST",
         &format!("{job}/commands"),
         json!({
-            "rev":blocked["rev"],"commands":fix["commands"]
+            "rev":blocked["rev"], "commands":[{"action":"add","body":{
+                "kind":"drilling","setup":"top","toolId":"drill4.2","before":thread["id"],
+                "targets":{"features":["holes:7"]},"params":{"pilotDiameter":4.2}
+            }}]
         }),
         StatusCode::OK,
     )

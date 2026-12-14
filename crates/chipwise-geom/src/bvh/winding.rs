@@ -94,13 +94,17 @@ impl Bvh<'_> {
 
     /// Tests whether the direct winding number is at least 0.5.
     ///
-    /// The fast traversal accumulates a conservative Taylor remainder for
+    /// For closed meshes a transverse ray gives the signed integer winding.
+    /// For open meshes and ambiguous rays, the traversal bounds the error for
     /// accepted nodes. If its interval, widened by another 0.005 winding
     /// units for floating-point error, contains 0.5, the direct sum decides.
     /// A non-finite point is classified as outside.
     pub fn is_inside(&self, p: Point3) -> bool {
         if !p.is_finite() {
             return false;
+        }
+        if let Some(n) = self.closed_winding(p) {
+            return n > 0;
         }
         let estimate = self.winding_estimate(p, f64::INFINITY);
         let value = estimate.sum.value() / FULL_SPHERE;
@@ -110,6 +114,34 @@ impl Bvh<'_> {
         } else {
             self.winding_number_exact(p) >= INSIDE_THRESHOLD
         }
+    }
+
+    // On an oriented cycle, the winding number is the algebraic intersection
+    // count of any transverse ray to infinity. Multiplicity and sign matter
+    // for nested, reversed and overlapping shells. Open meshes can have
+    // fractional winding and must still use the solid angle sum.
+    fn closed_winding(&self, p: Point3) -> Option<i64> {
+        if !self.oriented_boundary_edges().is_empty() {
+            return None;
+        }
+        let mut winding = Some(0_i64);
+        self.visit_candidates(
+            |b| {
+                b.max.z >= p.z
+                    && b.min.x <= p.x
+                    && b.max.x >= p.x
+                    && b.min.y <= p.y
+                    && b.max.y >= p.y
+            },
+            |i| {
+                if winding.is_none() || self.mesh.triangle_normal(i).is_none() {
+                    return;
+                }
+                let triangle = self.mesh.triangle(i).expect("BVH primitive");
+                winding = winding.and_then(|n| Some(n + vertical_crossing(triangle, p)?));
+            },
+        );
+        winding
     }
 
     /// Returns inside tests in input order.
@@ -187,6 +219,45 @@ impl CompensatedSum {
 struct Estimate {
     sum: CompensatedSum,
     error: CompensatedSum,
+}
+
+// Signed intersection with the positive Z ray. The three projected edge
+// functions are unnormalized barycentric coordinates at the ray. Opposite
+// signs exclude a hit. Otherwise their common sign gives the orientation,
+// and the weighted height determines which half of the line contains it.
+fn vertical_crossing(triangle: [Point3; 3], p: Point3) -> Option<i64> {
+    let [a, b, c] = triangle.map(|v| v - p);
+    let scale = a.abs().max(b.abs()).max(c.abs()).max_element();
+    // Keep squared and cubed bounds normal. Each product in a projected
+    // determinant is bounded by scale², and the six terms of the height
+    // determinant by scale³. Leave room for the coordinate subtractions,
+    // products and sums. A tie, including a shared edge, vertex, parallel
+    // face or probe on the surface, goes back to generalized winding.
+    if !(1e-90..1e90).contains(&scale) {
+        return None;
+    }
+    let tolerance = 64.0 * f64::EPSILON * scale * scale;
+    let side = |u: Vec3, v: Vec3| u.x * v.y - u.y * v.x;
+    let ab = side(a, b);
+    let bc = side(b, c);
+    let ca = side(c, a);
+    let lo = ab.min(bc).min(ca);
+    let hi = ab.max(bc).max(ca);
+    if lo < -tolerance && hi > tolerance {
+        return Some(0);
+    }
+    if lo <= tolerance && hi >= -tolerance {
+        return None;
+    }
+    let height = ab * c.z + bc * a.z + ca * b.z;
+    if height.abs() <= tolerance * scale {
+        return None;
+    }
+    Some(match (lo > 0.0, height > 0.0) {
+        (true, true) => 1,
+        (false, false) => -1,
+        _ => 0,
+    })
 }
 
 fn solid_angle(mesh: &TriMesh, index: u32, p: Point3) -> f64 {

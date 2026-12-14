@@ -3,7 +3,7 @@
 // manifest's description of it: where its records come from, which fields
 // to show in which groups, and how a record is chosen for the job.
 import { api } from '../api.ts';
-import { fitting, matches, rankTools } from '../../contracts/drawer.js';
+import { fitting, matches } from '../../contracts/drawer.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { edit } from './edits.ts';
@@ -146,14 +146,24 @@ async function saveToShop(sec: any, id: string, body: any, {select = false, reap
   redraw();
 }
 
+// A Shop PUT writes a whole record. Resolve each edit against the most
+// recent reply even if the operator tabs straight into another field.
+let shopEdits = Promise.resolve();
+
 // A field of a record changed: a saved record is stored in the shop, a
 // job's tool is edited in the job.
 export function editRecord(sec: any, record: any, patch: any) {
   if (record?.mine && sec.store) {
-    const {store} = sec;
-    const body: any = store.base ? {[store.base]:record[store.base]} : {};
-    for (const f of store.fields) body[f] = record[f] ?? null;
-    void saveToShop(sec, record.id, {...body, ...patch}, {reapply:inJob(sec).includes(record.id)});
+    shopEdits = shopEdits.then(async () => {
+      const {store} = sec;
+      const current = records(sec).find(row => row.mine && row.id === record.id);
+      if (!current) return;
+      const body: any = store.base ? {[store.base]:current[store.base]} : {};
+      for (const f of store.fields) body[f] = current[f] ?? null;
+      const next = {...body, ...patch};
+      if (patch.recipe) next.recipe = {...current.recipe, ...patch.recipe};
+      await saveToShop(sec, record.id, next, {reapply:inJob(sec).includes(record.id)});
+    }).catch(error => { toast(error.message); });
     return;
   }
   if (!S.job || !record || sec.write?.route !== 'tool') return;
@@ -243,7 +253,7 @@ export function drawerShown() {
   const d = S.drawer!;
   const {section:sec, records:all, used, fits} = drawerSource();
   const found = all.filter((r) => matches(sec, r, d.query, d.filters, used));
-  if (!d.fitOnly || !fits?.length || d.query.trim()) return rankTools(found, used, d.types);
+  if (!d.fitOnly || !fits?.length || d.query.trim()) return found;
   return fitting(found, fits, d.chosen);
 }
 

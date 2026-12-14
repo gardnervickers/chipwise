@@ -569,15 +569,11 @@ impl OperationCache {
         let records = registration.reuse.records_settings();
         // A plan whose stores are on may stamp settings it
         // only writes out; with the stores off, it plans with the values.
-        let first = if !records {
-            SettingReads::everything()
-        } else if self.is_enabled() {
-            SettingReads::stamping()
-        } else {
+        let settings = if records {
             SettingReads::default()
+        } else {
+            SettingReads::everything()
         };
-        let plain = SettingReads::default();
-        let mut settings = &first;
         let shapes = match unstocked {
             Some(index) if records => self.shapes.candidates(index),
             _ => vec![Arc::new(Shape::Everything)],
@@ -706,7 +702,7 @@ impl OperationCache {
         if costly && let Some(local) = local {
             self.costly_checks.insert(local);
         }
-        let plan_operation = PlanOperation::new(operation, settings);
+        let plan_operation = PlanOperation::new(operation, &settings);
         let inputs = JobInputs {
             setup: &setup,
             ..inputs
@@ -766,44 +762,38 @@ impl OperationCache {
                     && super::spec::spec(operation.kind.as_str())
                         .is_some_and(|spec| spec.direct_submission)
             });
+            let covered = SettingReads::default();
             let mut result = super::run_observed(
                 planner,
-                plan_operation,
+                if records && self.is_enabled() {
+                    plan_operation.with_stamps(&covered)
+                } else {
+                    plan_operation
+                },
                 target,
                 inputs,
                 stock,
                 &reads,
                 draft,
             );
-            // Record ordinary setting reads on refusal or when the path
-            // does not follow the planner's declared feed policy.
+            // Refusals and paths with an unaccounted rate still describe
+            // the requested values. Keep their exact setting dependencies
+            // instead of rerunning the strategy to rediscover those reads.
             let stamped = settings.stamped();
-            if !stamped.is_empty()
+            if !inputs.cancellation.is_cancelled()
+                && !stamped.is_empty()
                 && result
                     .as_ref()
                     .map_or(true, |planned| !stamped.clean(planned))
-                // Only a live request needs the ordinary setting reads.
-                // The cancellation path below discards this attempt.
-                && !inputs.cancellation.is_cancelled()
             {
                 if crate::timing::enabled() {
                     eprintln!(
-                        "chipwise-cam timing: {} planned again without stamps",
+                        "chipwise-cam timing: {} retained exact settings",
                         operation.id
                     );
                 }
-                settings = &plain;
-                result = super::run_observed(
-                    planner,
-                    PlanOperation::new(operation, settings),
-                    target,
-                    inputs,
-                    stock,
-                    &reads,
-                    draft,
-                );
+                settings.pin(covered);
             }
-            let plan_operation = PlanOperation::new(operation, settings);
             // A canceled plan can surface as any refusal. None of it is kept.
             if inputs.cancellation.is_cancelled() {
                 let result = result.and_then(|_| {

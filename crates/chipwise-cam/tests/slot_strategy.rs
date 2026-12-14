@@ -152,7 +152,6 @@ fn a_picked_square_keyway_on_a_round_journal_plans_as_a_slot() {
         .as_u64()
         .unwrap();
     let mut setup = chipwise_cam::Setup::default();
-    setup.suggest = false;
     setup.axes.z = chipwise_cam::SetupAxis::along([0., 0., -1.]);
     let op = Operation {
         id: "f822f54b-2018-44ff-9469-068484b99af8".into(),
@@ -161,6 +160,7 @@ fn a_picked_square_keyway_on_a_round_journal_plans_as_a_slot() {
             faces: vec![floor],
             ..Default::default()
         }),
+        overrides: [("tool".into(), json!("em2"))].into_iter().collect(),
         ..Operation::new(OpKind::Slot)
     };
     let job = Job {

@@ -29,19 +29,12 @@ mod help;
 #[path = "workbench/issues.rs"]
 mod issues;
 pub(crate) use issues::{collect as collect_issues, round_numbers};
-#[path = "workbench/proposals.rs"]
-mod proposals;
 #[path = "workbench/shop.rs"]
 pub(crate) mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/manifest", get(|| async { Json(manifest()) }))
-        .route("/api/jobs/{id}/proposals", post(proposals::proposals))
-        .route(
-            "/api/jobs/{id}/proposals/time",
-            post(proposals::option_time),
-        )
         .route("/api/jobs/{id}/commands", post(commands))
         .route("/api/jobs/{id}/issues", get(issues::issues))
         .merge(shop::router())
@@ -285,7 +278,7 @@ fn entity_kinds() -> Value {
                 with(field("top","Top allowance","number","stock.top",settings("stock.top")), with(mm.clone(), job.clone())),
                 with(field("bottom","Bottom allowance","number","stock.bottom",settings("stock.bottom")), with(mm.clone(), job.clone())),
             ],
-            "proposals": ["auto-stock"],
+
         },
         "machine": {
             "label": "Machine",
@@ -300,15 +293,10 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
             ],
         },
-        // The job as a whole: how hard its automatic feeds push, and how
-        // finely its simulation samples the stock.
         "job": {
             "label": "Job",
-            "summary": "Feeds {feedsFeel}",
+            "summary": "Stock accuracy {stockAccuracy}",
             "fields": [
-                with(field("feedsFeel","Feeds","choice","prefs.feedsFeel",settings("prefs.feedsFeel")), json!({"scope":"job",
-                    "default":"normal",
-                    "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
                 with(field("stockAccuracy","Stock accuracy","choice","simulation.accuracy",settings("simulation.accuracy")), json!({"scope":"job",
                     "default":"normal",
                     "choices":choices(&[("normal","Normal"),("fine","Fine"),("finest","Finest"),("custom","Custom")])})),
@@ -338,7 +326,7 @@ fn entity_kinds() -> Value {
                 with(field("underStockClearance","Clearance under stock","number","fixtures.vise.underStockClearance",setup_setting("vise.underStockClearance")),
                     with(mm.clone(), json!({"scope":"setup","tier":"standard","source":"fixtures.vise.underStockClearanceSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
             ],
-            "proposals": ["auto-fixture"],
+
         },
         "setup": {
             "label": "Setup",
@@ -465,6 +453,13 @@ fn shop_sections() -> Value {
                     f("flute_length","Flute length","mm"), f("corner_radius","Corner radius","mm"),
                     f("point_angle","Point angle","°"),
                 ]},
+                {"label": "Default cutting recipe", "section":"recipe", "fields": [
+                    f("rpm","Spindle","rpm"),
+                    with(f("feed","Cutting","mm/min"),json!({"except":["tap"]})),
+                    with(f("plunge","Plunge / ramp","mm/min"),json!({"except":["tap","drill","spot_drill","reamer","thread_mill"]})),
+                    with(f("stepdown","Stepdown / peck","mm"),json!({"except":["tap","spot_drill","reamer","thread_mill"]})),
+                    with(f("stepover","Stepover","mm"),json!({"except":["tap","drill","spot_drill","reamer","thread_mill"]})),
+                ]},
                 {"label": "In the holder", "fields": [
                     f("stickout","Stickout","mm"), f("overall_length","Overall length","mm"),
                     f("shank_diameter","Shank","mm"),
@@ -481,7 +476,7 @@ fn shop_sections() -> Value {
             "list": {"library": "materials"}, "title": "{name}", "summary": "{group}",
             "current": "material",
             "use": {"route": "settings", "path": "material", "label": "Use for this job"},
-            "note": "Tools read the material to work out their starting speeds and feeds.",
+            "note": "The cutting calculator uses this material when requested.",
             "groups": [
                 {"label": "Material", "fields": [text("group","Family"), text("recommendedCoolant","Coolant"),
                     with(text("description","Notes"), json!({"wide":true}))]},
@@ -507,15 +502,6 @@ fn layer_types() -> Value {
         {"id":"paths","format":"segments","label":"Toolpath","default":true},
         {"id":"fixtures","format":"glb","label":"Workholding","default":true},
         {"id":"lens","format":"scalar","label":"Depth lens","default":true},
-    ])
-}
-
-fn providers() -> Value {
-    json!([
-        {"id":"machine-feature","selection":["features","faces"],"status":"route","route":"/api/jobs/{id}/proposals"},
-        {"id":"fix-issue","selection":["issue"],"status":"route","route":"/api/jobs/{id}/proposals"},
-        {"id":"auto-stock","selection":["part"],"status":"future"},
-        {"id":"auto-fixture","selection":["setup"],"status":"future"},
     ])
 }
 
@@ -969,7 +955,7 @@ pub(crate) fn manifest() -> &'static Value {
             "featureKinds": feature_kinds(),
             "layerTypes": layer_types(),
             "shop": shop_sections(),
-            "providers": providers(),
+
             "libraries": {
                 "materials": libraries["materials"],
                 "machines": libraries["machines"],
@@ -1506,7 +1492,11 @@ mod tests {
             .unwrap();
         for group in tools["groups"].as_array().unwrap() {
             for field in group["fields"].as_array().unwrap() {
-                let key = field["key"].as_str().unwrap();
+                let key = group
+                    .get("section")
+                    .unwrap_or(&field["key"])
+                    .as_str()
+                    .unwrap();
                 assert!(shop::TOOL_FIELDS.contains(&key), "{key}");
             }
         }

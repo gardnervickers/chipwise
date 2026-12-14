@@ -62,6 +62,20 @@ pub struct EntryRunway {
     pub inside: Point3,
 }
 
+/// Short finishing step proposed in part coordinates. A split, reversal or
+/// new endpoint invalidates the offer. The shared linker checks the sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FinishLink {
+    /// Pass that ends at the start of this step.
+    pub from: u32,
+    /// End of the preceding cut.
+    pub start: Point3,
+    /// A point on a circular step. Absent for a straight step.
+    pub via: Option<Point3>,
+    /// Start of the next cut.
+    pub end: Point3,
+}
+
 /// Metadata shared by all sources of pass geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PassInfo {
@@ -80,10 +94,14 @@ pub struct PassInfo {
     /// Measured depth below the closed rim at a roughing component.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_cavity_depth_mm: Option<f64>,
-    /// Preceding pass whose end can connect to this start within the pattern's
-    /// finishing region. The linker still checks the swept assembly and stock.
+    /// Part-frame seam of a cut that may start anywhere along its loop.
+    /// Any prefix before the first visit to this point is an optional
+    /// run-in. Only a complete return to the same pose can close the loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_link_from: Option<u32>,
+    pub loop_seam: Option<Point3>,
+    /// A step within the pattern's finishing region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_link: Option<FinishLink>,
     /// An optional approach across the pattern's interior at this start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_runway: Option<EntryRunway>,
@@ -105,7 +123,8 @@ impl PassInfo {
             direction: DirectionHint::Forward,
             prepared_entry: false,
             closed_cavity_depth_mm: None,
-            finish_link_from: None,
+            loop_seam: None,
+            finish_link: None,
             entry_runway: None,
             wear: None,
             section: None,

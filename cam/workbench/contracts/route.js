@@ -9,9 +9,9 @@ export const STAGES = [['setup', 'Setup'], ['toolpaths', 'Toolpaths'], ['check',
 // The step that gates a setup's toolpaths: its zero.
 export const gateStep = (manifest) => manifest.setupRoute?.find((s) => s.gate)?.id ?? null;
 
-// Whether a setup's zero is set, and the zero suggested for it.
+// Whether the setup already has an origin.
 export function zeroOf(setup) {
-  return {set:Boolean(setup?.zero?.set), suggested:setup?.zero?.suggested ?? null};
+  return {set:Boolean(setup?.zero?.set)};
 }
 
 // The first setup whose zero is not set yet.
@@ -40,11 +40,7 @@ export function stepSections(manifest, doc, setupId, step) {
   })).filter((s) => s.fields.length);
 }
 
-// The rotary axis in words: where it came from and which way it runs.
-const FROM = {bar:'The bar stock\'s axis', cylinder:'The largest round face\'s axis', longestAxis:'The part\'s longest axis'};
-
-// Whether a value a step needs is in use yet: a suggested rotary axis that
-// is not the bar's own is shown but not used until it is set.
+// A rotary's axis comes from the chosen setup or its round stock.
 export const inUse = (value) => value?.zeroOnAxis !== false;
 
 // What the work zero must respect on this setup, said by the values its
@@ -53,7 +49,7 @@ export function zeroNotes(manifest, record) {
   return routeOf(manifest, record).filter((s) => s.needs).map((s) => get(record, s.needs)?.zeroNote).filter(Boolean);
 }
 
-// The setupSettings value that sets a suggested axis as it is.
+// The setupSettings value that sets an axis from the current pick.
 export function axisBody(axis) {
   return axis?.face ? {face:axis.face} : axis?.edge ? {edge:axis.edge} : {point:axis?.point, direction:axis?.direction};
 }
@@ -62,19 +58,8 @@ export function describeAxis(axis) {
   const d = axis.direction ?? [];
   const at = d.findIndex((v) => Math.abs(v) > 0.999);
   const along = at >= 0 ? `along ${'XYZ'[at]}` : 'at an angle';
-  if (axis.source === 'suggested') return `${FROM[axis.suggestedFrom] ?? 'Suggested'}, ${along}`;
+  if (axis.source === 'unset') return '';
+  if (axis.source === 'stock') return `The bar stock's axis, ${along}`;
   const what = axis.face ? 'From a round face' : axis.edge ? 'From an edge' : 'Set by hand';
   return `${what}, ${along}`;
-}
-
-// Where the zero is now, and the button that picks it in the view: a
-// corner, edge middle or centre of the stock or model box, or a point on
-// the part.
-const SNAP_FROM = [['stock', 'Stock box'], ['part', 'Model box'], ['point', 'Point on part']];
-
-// The setupSettings body that sets the suggested zero, on the work offset the
-// setup already has.
-export function zeroBody(setup) {
-  const zero = zeroOf(setup);
-  return {origin:zero.suggested?.origin, wcs:setup.wcs ?? zero.suggested?.wcs};
 }

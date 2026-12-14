@@ -13,12 +13,20 @@ fn unnamed(reason: &str) -> &str {
 }
 
 /// Explain a known entry blocker and any measured stock height.
-pub(crate) fn entry_detail(block: Option<&str>, stock_above_tip_mm: Option<f64>) -> String {
+pub(crate) fn entry_detail(
+    block: Option<&str>,
+    stock_above_tip_mm: Option<f64>,
+    required_clearance_mm: Option<f64>,
+) -> String {
     let mut detail = match block {
-        Some("holder") => "The shank or holder cannot clear stock at this entry. Use a longer stickout, or face or rough the top first.",
-        Some("withdrawal") => "The tool cannot withdraw from the previous piece. Use a tool with longer flutes or reach, or rough that area first.",
-        _ => "",
-    }.to_owned();
+        Some("holder") => "Check shank or holder clearance at the start of this pass. Longer flutes move the shank back. Extra stickout moves the holder back.".into(),
+        Some("withdrawal") => {
+            let margin = required_clearance_mm.filter(|mm| *mm > 0.)
+                .map_or_else(String::new, |mm| format!("{mm:.2} mm of "));
+            format!("Could not verify {margin}clearance from stock above the flutes when retracting from the previous pass. Check the tool profile and remaining wall stock.")
+        }
+        _ => String::new(),
+    };
     if let Some(height) = stock_above_tip_mm.filter(|height| *height > 0.) {
         if !detail.is_empty() {
             detail.push(' ');
@@ -79,7 +87,8 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             let stock = diagnostic["stockAboveTipMm"]
                 .as_f64()
                 .filter(|height| *height > 0.);
-            detail = entry_detail(diagnostic["entryBlock"].as_str(), stock);
+            let block = diagnostic["entryBlock"].as_str();
+            detail = entry_detail(block, stock, diagnostic["requiredClearanceMm"].as_f64());
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
@@ -93,10 +102,11 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 }
                 actions.push(field("Review cutter…", "toolId"));
             }
-            if stock.is_some() {
-                "Stock is in the way at the entry"
-            } else {
-                "No clear approach to the cut"
+            match block {
+                Some("holder") => "Entry clearance is unverified",
+                Some("withdrawal") => "Retract clearance unverified",
+                _ if stock.is_some() => "Stock is in the way at the entry",
+                _ => "No clear approach to the cut",
             }
         }
         "thread_pilot_missing" => {
@@ -130,6 +140,9 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Fixture blocks drill breakthrough"
         }
         "hole_part_collision" => "The part blocks this hole",
+        "finish_stock" if diagnostic["finishStockLimit"] == "equivalentWidth" => {
+            "High flank contact during finishing"
+        }
         "finish_stock" => "Too much stock for finishing",
         "finish_stock_unresolved" => "Could not verify stock for finishing",
         "stock_clearance" => "Could not verify shank and holder clearance from stock",
@@ -299,15 +312,23 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "finishStockLimit",
             "finishStockLimitMm",
             "finishStockCheckedLimitMm",
+            "flankContactDegrees",
+            "flankContactLimitDegrees",
+            "flankSampleHeightMm",
         ] {
             if let Some(value) = diagnostic.get(key) {
                 result[key] = value.clone();
             }
         }
-        if code == "finish_stock"
-            && let Some(value) = diagnostic.get("finishStockObservedMm")
-        {
-            result["finishStockObservedMm"] = value.clone();
+        if code == "finish_stock" {
+            let measure = if diagnostic["finishStockLimit"] == "equivalentWidth" {
+                "equivalentSideWidthMm"
+            } else {
+                "finishStockObservedMm"
+            };
+            if let Some(value) = diagnostic.get(measure) {
+                result[measure] = value.clone();
+            }
         }
     }
     if !technical.is_empty() {
@@ -512,6 +533,32 @@ mod tests {
     }
 
     #[test]
+    fn equivalent_width_preserves_the_angular_witness_on_a_refused_finish() {
+        let labels = DiagnosticLabels::new(None, None);
+        let outcome = json!({"status":"refused","diagnostic":{
+            "code":"finish_stock", "detail":"Estimated 90° of contact.",
+            "finishStockLimit":"equivalentWidth","finishStockLimitMm":1.,
+            "finishStockCheckedLimitMm":1.03,"equivalentSideWidthMm":3.,
+            "flankContactLimitDegrees":49.,
+            "flankContactDegrees":90., "flankSampleHeightMm":0.55,
+        }});
+        let info = refusal(&outcome, "floor_finish", &labels);
+        assert_eq!(info["title"], "High flank contact during finishing");
+        assert!(info.get("finishStockObservedMm").is_none());
+        for key in [
+            "finishStockLimit",
+            "finishStockLimitMm",
+            "finishStockCheckedLimitMm",
+            "equivalentSideWidthMm",
+            "flankContactDegrees",
+            "flankContactLimitDegrees",
+            "flankSampleHeightMm",
+        ] {
+            assert_eq!(info[key], outcome["diagnostic"][key], "{key}");
+        }
+    }
+
+    #[test]
     fn unresolved_finishing_refusal_does_not_claim_an_excess() {
         let labels = DiagnosticLabels::new(None, None);
         let outcome = json!({"status":"refused","diagnostic":{
@@ -603,19 +650,20 @@ mod tests {
             (
                 Some("withdrawal"),
                 None,
-                "No clear approach to the cut",
-                "cannot withdraw from the previous piece",
+                "Retract clearance unverified",
+                "0.35 mm of clearance from stock above the flutes",
             ),
             (
                 Some("holder"),
                 Some(4.25),
-                "Stock is in the way at the entry",
+                "Entry clearance is unverified",
                 "4.25 mm above the tool tip",
             ),
         ] {
             let outcome = json!({"status":"refused","diagnostic":{
                 "code":"entry_blocked","stage":"Linking","at":at,"entryBlock":block,
-                "stockAboveTipMm":stock,"detail":"Incoming stock stands 99 mm above the entry.",
+                "stockAboveTipMm":stock,"requiredClearanceMm":0.35,
+                "detail":"Incoming stock stands 99 mm above the entry.",
             }});
             let info = refusal(&outcome, "waterline", &DiagnosticLabels::new(None, None));
             assert_eq!(info["code"], "entry_blocked");

@@ -3,8 +3,12 @@
 // at a time, each tab's fields drawn from the kind's schema. What went wrong
 // sits under the tab, where it can grow without moving the fields under the
 // cursor. Every edit applies at once and undoes.
-import { kindChoice } from '../../contracts/proposals.js';
+import { useEffect, useState } from 'preact/hooks';
+import { api } from '../api.ts';
+import { previewEdit } from '../app/preview.ts';
+import { kindChoice } from '../../contracts/features.js';
 import { compound } from '../../contracts/compound.js';
+import { fluteLength, sharesMount } from '../../contracts/drawer.js';
 import { widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
 import { depthLine } from '../../contracts/planes.js';
@@ -84,10 +88,7 @@ function Direction({op}: {op: any}) {
   </div>;
 }
 
-// The toolpath's tool as one row; choosing another opens the tool library.
-// A tool the plan chose is not a choice: the library opens with none
-// chosen, so taking that same tool pins it. A draft shows no tool until one
-// is picked.
+// A draft shows no tool until the operator picks one.
 const chosenTool = (op: any) => op.toolSource === 'override' ? op.toolId : null;
 const openTools = (op: any) => opAction({...op, toolId:chosenTool(op)}, 'tool-drawer');
 function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
@@ -95,7 +96,7 @@ function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) 
   const shown = draft ? chosenTool(op) : op.toolId;
   const t = shown && (S.job!.toolLibrary ?? []).find((tool: any) => tool.id === shown);
   return <button id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
-    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : op.enabled === false && op.toolSource === 'auto' && !draft ? 'Automatic' : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
+    <span>{t ? `T${t.number} · ${t.description ?? t.name}` : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
   </button>;
 }
 
@@ -108,7 +109,9 @@ function Status({op, kind}: {op: any, kind: any}) {
   // What stopped the feeds being worked out (a stickout the tool can't
   // reach to, say) comes first: it is usually why the plan failed.
   const calcNotes = off || op.status === 'generated' ? [] : op.calculationNotes ?? [];
-  const r = op.refusal;
+  const r = !updating(op.id) && op.refusal;
+  const located = r?.at?.frame === 'setup' && r.at.xyz;
+  const reach = r?.entryBlock === 'holder' || r?.entryBlock === 'withdrawal';
   const items: any[] = [];
   if (!available) items.push(<div class="callout">{kind?.name ?? op.kind} can't be planned here: {why}</div>);
   if (off) items.push(<div class="callout info">{op.switchedOff || 'This toolpath is switched off.'}</div>);
@@ -116,13 +119,14 @@ function Status({op, kind}: {op: any, kind: any}) {
   if (r && !off) {
     items.push(<div class="callout">
       <span><b>{r.title}</b>{r.detail && <><br />{r.detail}</>}</span>
-      {(r.at?.xyz || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
-        {r.at?.xyz && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>Show where</button>}
+      {(reach || located || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
+        {located && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>Zoom to location</button>}
+        {reach && <button class="btn small" onClick={() => openTools(op)}>Compare cutters…</button>}
         {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup || a.commands ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
       </div>}
       {r.technical && <details><summary>Details</summary><p class="note">{r.technical}</p></details>}
     </div>);
-  } else if (op.reason && !off && op.status !== 'generated') items.push(<div class="callout">{op.reason}</div>);
+  } else if (op.reason && !off && op.status !== 'generated' && !updating(op.id)) items.push(<div class="callout">{op.reason}</div>);
   // Collisions on a path it still made: one line each, which puts the
   // playhead on that move and lights its mark.
   // Each angle of a 3+2 roughing that cut nothing or could not plan.
@@ -136,6 +140,59 @@ function Status({op, kind}: {op: any, kind: any}) {
     <button key={i} class="opt err" onClick={() => opAction(op, 'collision', {index:i})}><span class="n">!</span><span><b>{e.text}</b></span></button>)}</div>);
   if (!items.length) return null;
   return <div class="sec">{items}</div>;
+}
+
+type CutValue = {key: string, label: string, unit: string, value: number};
+
+// Mounted for exactly one operation revision. A late response cannot be
+// applied to another tool, job, preview or revision.
+function CutCalculator({op, ready}: {op: any, ready: boolean}) {
+  const {jobId, rev} = S.job!;
+  const [request, setRequest] = useState<AbortController | null>(null);
+  const [rows, setRows] = useState<CutValue[] | null>(null);
+  const [failure, setFailure] = useState('');
+  useEffect(() => () => request?.abort(), [request]);
+  const calculate = async () => {
+    const controller = new AbortController();
+    setRequest(controller);
+    setFailure('');
+    try {
+      const report = await api.calculateCut(jobId, op.id, rev, controller.signal);
+      if (!controller.signal.aborted && report.rev === rev) setRows(report.values);
+    } catch (e: any) {
+      if (!controller.signal.aborted) setFailure(e.message);
+    } finally {
+      if (!controller.signal.aborted) setRequest(null);
+    }
+  };
+  const apply = () => {
+    if (!rows || S.job?.jobId !== jobId || S.job.rev !== rev) return;
+    const params = Object.fromEntries(rows.map(({key, value}) => [key, value]));
+    setRows(null);
+    void previewEdit('Calculated cutting values', id => {
+      if (id === jobId) return api.editOp(id, op.id, {params}, rev);
+      if (S.preview?.baseId !== jobId || S.preview.baseRev !== rev) {
+        throw new Error('The job changed. Calculate again for this revision.');
+      }
+      return api.editOp(id, op.id, {params});
+    });
+  };
+  return <div class="cut-recipe">
+    <div class="recipe-line">
+      <strong>{op.recipe?.name ?? 'Default'} recipe</strong>
+      {ready && !rows && <button class="btn small" type="button" disabled={!!request} onClick={calculate}
+        title="Calculate cutting values for this tool, material and machine">{request ? 'Calculating…' : 'Calculate…'}</button>}
+    </div>
+    {failure && <div role="alert" class="callout">{failure}</div>}
+    {rows && <div role="group" aria-label="Calculated cutting values" class="cut-result">
+      {rows.map(row => <div key={row.key} class="kv"><span>{row.label}</span>
+        <span class="num">{num(row.value, 3)} {row.unit}</span></div>)}
+      <div class="acts">
+        <button class="btn small primary" type="button" onClick={apply}>Use values</button>
+        <button class="btn small" type="button" onClick={() => setRows(null)}>Cancel</button>
+      </div>
+    </div>}
+  </div>;
 }
 
 export function OpPane({op: raw}: {op: any}) {
@@ -170,6 +227,10 @@ export function OpPane({op: raw}: {op: any}) {
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
   const passes = op.readouts?.contourPasses ?? op.readouts?.borePasses;
   const cutter = S.job!.toolLibrary?.find((tool: any) => tool.id === op.toolId);
+  const siblings = S.job!.setups.find(s => s.id === setup)?.ops ?? [];
+  const length = fluteLength(cutter);
+  const mount = [length != null && `${num(length, 2)} mm flute length`,
+    sharesMount(siblings, op) && 'Shared stickout in this setup'].filter(Boolean).join(' · ');
   const programmed = op.status === 'generated' ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
@@ -186,10 +247,13 @@ export function OpPane({op: raw}: {op: any}) {
       {step.targets && <GeometryWorkflow op={op} />}
       {lead.length > 0 && <div class="sec">
         <Fields fields={lead} values={values} ctx={fctx} />
+        {!needs.tool && mount && <p class="note">{mount}</p>}
         {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
       </div>}
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
+        {chosenTool(op) &&
+          <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
         <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live />
         {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
           {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}

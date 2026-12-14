@@ -1,7 +1,5 @@
-//! The whole-part integration tests: one per sample part in cam/samples/,
-//! each planning its default job once and holding every check that needs
-//! that part. Everything else is tested on the cube or a coupon (AGENTS.md
-//! "Tests"). Adding a test here means removing or speeding up another.
+//! Run the complete API and replay on existing, authored sample jobs.
+//! The raw STEP import contract is covered by raw_samples_start_with_empty_jobs.
 
 #[allow(dead_code)] // This binary uses a subset of the helpers shared by tests/api.rs.
 #[path = "api/common.rs"]
@@ -20,12 +18,68 @@ use std::time::Duration;
 
 const SAMPLE_PLAN_WAIT: Duration = Duration::from_secs(480);
 
-/// Plan the sample's default job once, post it and replay it, and run the
-/// checks every sample shares on it and on each posted program. Returns the
-/// settled snapshot. A sample is planned with its default settings only, and
-/// each check of a particular behaviour belongs on the cube or a coupon.
-async fn check_sample(name: &'static str) -> Value {
-    let job = Job::sample(name).await;
+// Large examples share one planner.
+static ACTIVE_SAMPLES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+struct ThreadCallout {
+    pilot: f64,
+    count: usize,
+    major: f64,
+    pitch: f64,
+    tool: &'static str,
+}
+
+/// Author the drawing's thread callout explicitly. Neither the STEP name
+/// nor a matching pilot diameter asks for threading in a new job.
+async fn check_sample(name: &'static str, thread: Option<ThreadCallout>) -> Value {
+    let _sample = ACTIVE_SAMPLES.acquire().await.unwrap();
+    let file = format!("{name}.step");
+    let step = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cam/samples")
+            .join(&file),
+    )
+    .unwrap();
+    let part = chipwise_cam::analyse_step(&step).unwrap();
+    assert!(chipwise_cam::verification::threaded_holes(&part).is_empty());
+    let mut draft = common::authored::draft(&file, &part, false);
+    if let Some(ThreadCallout {
+        pilot: diameter,
+        count: expected,
+        major,
+        pitch,
+        tool,
+    }) = thread
+    {
+        let pilots: Vec<String> = rows(&part.analysis["features"])
+            .filter(|f| {
+                f["family"] == "holes"
+                    && f["record"]["bottom"] != "through"
+                    && f["record"]["diameter"]
+                        .as_f64()
+                        .is_some_and(|d| (d - diameter).abs() < 1e-6)
+            })
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(pilots.len(), expected);
+        draft
+            .engine
+            .add_operation(
+                "threadMill",
+                "top",
+                chipwise_cam::OperationTargets {
+                    features: pilots,
+                    ..Default::default()
+                },
+                None,
+                common::json!({"tool":tool, "thread_major_mm":major,"pitch_mm":pitch})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+    }
+    let job = Job::upload(&file, &step, Some(serde_json::to_value(draft).unwrap())).await;
     // The mold plans for about four minutes on a busy host. Stay under the
     // ten minutes after which the test runner stops a test.
     let plan = job.plan_within(1, test_wait().max(SAMPLE_PLAN_WAIT)).await;
@@ -37,11 +91,10 @@ async fn check_sample(name: &'static str) -> Value {
         assert_program_never_dwells_or_feeds_nowhere(file["name"].as_str().unwrap(), &program);
         assert_spindle_on_for_every_cut(file["name"].as_str().unwrap(), &program);
     }
-    assert_default_job_is_complete(name, &proof.snapshot);
-    assert_held_adequately(name, &proof.snapshot);
+    assert_job_is_complete(name, &proof.snapshot);
+    assert_holding_geometry(name, &proof.snapshot);
     let verification = job.verify(rev(&plan)).await;
-    // The mold's default job leaves stock for the operator to accept; the
-    // others pass outright. None gouges, collides or rapids into stock.
+    // Check all programs for gouges, collisions and rapids into stock.
     if name == "mold" {
         assert_simulation_available(&verification);
     } else {
@@ -59,20 +112,20 @@ async fn check_sample(name: &'static str) -> Value {
     proof.snapshot
 }
 
-/// Every setup of a sample's default job is held well enough for its
-/// heaviest cut: classified OK, with a safety factor of at least one.
-fn assert_held_adequately(name: &str, snapshot: &Value) {
+/// The vise must support each setup. Without a load calculation there is
+/// no evidence for a specific holding factor.
+fn assert_holding_geometry(name: &str, snapshot: &Value) {
     for setup in snapshot["setups"].as_array().unwrap() {
         let adequacy = &setup["workholdingAdequacy"];
         assert_eq!(
-            adequacy["classification"], "OK",
+            adequacy["classification"], "UNRATED",
             "{name} {}: {adequacy}",
             setup["id"]
         );
+        assert!(adequacy["safetyFactor"].is_null(), "{name} {adequacy}");
         assert!(
-            adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
-            "{name} {}: {adequacy}",
-            setup["id"]
+            adequacy["supportPercent"].as_f64().is_some_and(|p| p > 0.),
+            "{name} {adequacy}"
         );
     }
 }
@@ -81,7 +134,7 @@ fn assert_held_adequately(name: &str, snapshot: &Value) {
 /// off says why without repeating its own name, and the job says so once,
 /// naming them all. Hole operations are only switched off for holes an
 /// earlier operation already cleared.
-fn assert_default_job_is_complete(name: &str, snapshot: &Value) {
+fn assert_job_is_complete(name: &str, snapshot: &Value) {
     assert_no_rubbing(name, snapshot);
     assert_eq!(snapshot["programEmpty"], false, "{name}");
     let enabled: Vec<_> = ops(snapshot).filter(|op| op["enabled"] == true).collect();
@@ -129,7 +182,7 @@ const HOLE_KINDS: [&str; 8] = [
     "threadMill",
 ];
 
-/// The enabled thread operations. A default job mills its threads, since
+/// The enabled thread operations. The sample job mills its threads, since
 /// the default machine does not tap rigidly.
 fn assert_threads(name: &str, snapshot: &Value, expected: Option<(&str, f64)>) {
     let enabled = || ops(snapshot).filter(|op| op["enabled"] == true);
@@ -157,12 +210,20 @@ fn assert_threads(name: &str, snapshot: &Value, expected: Option<(&str, f64)>) {
 }
 
 #[tokio::test]
-async fn default_bracket() {
-    let snapshot = check_sample("bracket").await;
-    // The example jobs thread their known tap-drill holes by default
-    // (operation_geometry::default_sample_thread).
+async fn authored_bracket() {
+    let snapshot = check_sample(
+        "bracket",
+        Some(ThreadCallout {
+            pilot: 4.2,
+            count: 3,
+            major: 5.,
+            pitch: 0.8,
+            tool: "tm3-long",
+        }),
+    )
+    .await;
     assert_threads("bracket", &snapshot, Some(("M5×0.8", 0.8)));
-    // The default job thread-mills its M5 holes, so none is noted as not
+    // The example job thread-mills its M5 holes, so none is noted as not
     // threaded, and it reads ready.
     let readiness = &snapshot["readiness"];
     assert_eq!(readiness["state"], "ready", "{readiness}");
@@ -176,13 +237,23 @@ async fn default_bracket() {
 }
 
 #[tokio::test]
-async fn default_manifold() {
-    let snapshot = check_sample("manifold").await;
+async fn authored_manifold() {
+    let snapshot = check_sample(
+        "manifold",
+        Some(ThreadCallout {
+            pilot: 6.8,
+            count: 4,
+            major: 8.,
+            pitch: 1.25,
+            tool: "tm6",
+        }),
+    )
+    .await;
     assert_threads("manifold", &snapshot, Some(("M8×1.25", 1.25)));
 }
 
 #[tokio::test]
-async fn default_mold() {
-    let snapshot = check_sample("mold").await;
+async fn authored_mold() {
+    let snapshot = check_sample("mold", None).await;
     assert_threads("mold", &snapshot, None);
 }

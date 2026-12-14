@@ -12,19 +12,7 @@
 .btn.labtoggle { gap: 5px; color: var(--text-3); }
 .btn.labtoggle[aria-pressed="true"] { color: var(--lab); background: rgba(201, 166, 255, .12); border-color: rgba(201, 166, 255, .4); }
 .labtoggle .flask { width: 10px; height: 10px; }
-.btn.sugbtn { justify-content: space-between; color: var(--text-2); }
-.sugbtn svg { width: 14px !important; height: 14px !important; transition: transform .15s; }
-.btn.sugbtn[aria-expanded="true"] { color: var(--text); border-color: var(--line-2); background: var(--bg-3); }
-.sugbtn[aria-expanded="true"] svg { transform: rotate(180deg); }
 
-.sugset { display: grid; gap: 2px; padding: 8px 12px 12px; border-bottom: 1px solid var(--line); background: var(--bg-0); }
-.sugrow > .check { display: flex; align-items: flex-start; gap: 10px; padding: 5px 6px; border-radius: var(--r); color: var(--text); }
-.sugrow > .check:hover { background: var(--hover); }
-.sugrow > .check input { margin-top: 2px; flex: none; }
-.sugrow b { display: block; font-weight: 500; }
-.sugrow small { display: block; color: var(--text-3); font-size: 12px; }
-.sugset > .btn { margin-top: 6px; position: sticky; bottom: 8px; }
-.sugset > .note { padding: 4px 6px; }
 
 .cmds { padding: 6px; display: grid; gap: 1px; }
 .cmd { border-radius: var(--r); }
@@ -46,8 +34,6 @@
 .kindrow .expand:hover { background: var(--press); color: var(--text); }
 .kindrow .expand svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
 .kindrow .expand[aria-expanded="true"] svg { transform: rotate(180deg); }
-.fitchip { flex: none; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid rgba(116, 198, 255, .4); color: var(--accent); font-size: 11.5px; white-space: nowrap; }
-.fitchip:hover, .fitchip:focus-visible { background: var(--accent-bg); border-color: var(--accent); }
 
 .methods { margin: 0 0 0 26px; padding-left: 6px; border-left: 1px solid var(--line); display: grid; gap: 1px; }
 .kindrow.method { padding-right: 32px; }

@@ -28,8 +28,7 @@ fn bar_document(machine: &str, custom: bool) -> Document {
             "id": "top",
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
-            "origin": (if custom { json!({"custom": [0.0, 0.0, 0.0]}) } else { json!({}) }),
-            "suggest": false
+            "origin": (if custom { json!({"custom": [0.0, 0.0, 0.0]}) } else { json!({}) })
         }],
         "workholding": "none",
         "operations": [{
@@ -177,8 +176,7 @@ fn roughing_plans_around_the_chuck_holding_the_bar() {
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
             "origin": {"custom": [0.0, 0.0, 0.0]},
-            "chuck": {"stickOut": 10.0},
-            "suggest": false
+            "chuck": {"stickOut": 10.0}
         }],
         "workholding": "none",
         "operations": [{
@@ -249,7 +247,7 @@ fn short_bar(angles: &[f64]) -> Document {
     draft
         .setup_settings
         .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
-    draft.engine.setups[0].suggest = false;
+    draft.engine.setups[0].fixture_program = false;
     draft.engine.operations.push(
         serde_json::from_value(json!({
             "id":"44403918-f89e-53fe-b80c-ed4b06589b85", "setup":"top",

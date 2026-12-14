@@ -15,7 +15,7 @@ import { clockState, lightOp, noteReorder, opConsequence } from '../app/feedback
 import { signed } from '../../contracts/feedback.js';
 import { needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
-import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
+import { openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
 import { indexA } from '../app/angle.ts';
@@ -106,20 +106,14 @@ function StockAccuracy({field, value}: {field: any, value: any}) {
   </div>;
 }
 
-// The job in one line: tools and changes, features still waiting for a
-// toolpath (not a measure of what was machined), and the job's own choices
-// (how hard automatic feeds push).
 function JobLine() {
   version.value;
   const job = S.job!;
-  const sum = jobSummary({manifest:S.manifest, job, features:S.features});
+  const sum = jobSummary({job});
   const fields = S.manifest!.entity('job').fields.filter((f: any) => f.choices?.length && f.editable !== false);
-  if (!sum.tools && !sum.openFeatures && !fields.length) return null;
-  const n = sum.openFeatures;
+  if (!sum.tools && !fields.length) return null;
   return <div class="jobline">
     {sum.tools > 0 && <span>{plural(sum.tools, 'tool')} · {plural(sum.changes, 'change')}</span>}
-    {n > 0 && <button class="open" title="Show toolpaths for features without an assignment"
-      onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>Toolpaths for {plural(n, 'feature')}</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
       if (field.key === 'stockAccuracy') return <StockAccuracy key={job.jobId} field={field} value={value} />;
@@ -267,7 +261,9 @@ export function Browser() {
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
       <h2>Job</h2>
       {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag === 'so far' || reading.tag === 'previous' || reading.tag === 'partial') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
-      {job && <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => openAdder(S.focus ?? viewport.active ?? job.setups[0]?.id)} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>}
+      {job && (job.setups.length
+        ? <button class="btn small" onClick={() => openAdder(S.focus ?? viewport.active ?? job.setups[0].id)} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
+        : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}
     </div>
     {job && S.manifest && <>
       <JobHead />

@@ -272,7 +272,17 @@ fn finish_stock_allows_a_shallow_skin_and_refuses_a_deeper_full_width_slot() {
             );
             assert!(error.location.is_some());
             let evidence = error.finish_stock.expect("width evidence");
-            assert_eq!(evidence.dimension, FinishStockLimit::Width);
+            let FinishStockLimit::EquivalentWidth {
+                contact_rad,
+                checked_angle_rad,
+                sample_height_mm,
+            } = evidence.dimension
+            else {
+                panic!("expected angular engagement, got {evidence:?}");
+            };
+            assert!(contact_rad > 0. && contact_rad <= std::f64::consts::PI);
+            assert!(sample_height_mm > 0.0 && sample_height_mm < height);
+            assert!(checked_angle_rad > 0. && checked_angle_rad < contact_rad);
             let immersion = evidence.observed_mm.unwrap();
             assert!((0.415..0.425).contains(&immersion), "{evidence:?}");
             assert_eq!(evidence.configured_limit_mm, 0.2);
@@ -282,9 +292,14 @@ fn finish_stock_allows_a_shallow_skin_and_refuses_a_deeper_full_width_slot() {
             assert_eq!(finding.observed, Some(immersion));
             assert_eq!(finding.limit, Some(0.2));
             assert!(
-                error
-                    .message
-                    .contains("Incoming stock engages 0.42 mm of cutter width"),
+                error.message.contains("flank contact")
+                    && error
+                        .message
+                        .contains(&format!("{:.1}°", contact_rad.to_degrees()))
+                    && error
+                        .message
+                        .contains(&format!("{:.1}°", checked_angle_rad.to_degrees()))
+                    && !error.message.contains("0.42 mm"),
                 "{error}"
             );
         } else {

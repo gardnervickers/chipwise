@@ -147,7 +147,7 @@ fn inserting_a_path_claims_its_place_in_both_the_draft_and_native_job() {
             ..Operation::new(kind)
         });
     }
-    assert!(!base.prepare(&part).unwrap().prefs.keep_operation_order);
+    assert!(base.prepare(&part).unwrap().prefs.keep_operation_order);
     for (action, source, body, expected) in [
         ("add", None, json!({"kind":"drill","setup":"top"}), 2),
         (
@@ -217,7 +217,11 @@ fn planar_pattern_edits_replace_saved_linking() {
         draft
             .edit_op(Some(&part), "cut", &json!({"reset":["pattern"]}))
             .unwrap();
-        assert!(draft.prepare(&part).unwrap().operations.is_empty());
+        assert!(
+            draft.prepare(&part).unwrap().operations[0]
+                .overrides
+                .is_empty()
+        );
     }
 }
 
@@ -344,7 +348,11 @@ fn rotary_orientation_can_be_authored_restored_and_cleared() {
     restored
         .edit_op(None, "generated", &json!({"orientation":null}))
         .unwrap();
-    assert!(restored.prepare(&part).unwrap().operations.is_empty());
+    assert!(
+        restored.prepare(&part).unwrap().operations[0]
+            .orientation
+            .is_none()
+    );
 
     restored.engine.setups.push(Setup::default());
     let added = restored
@@ -668,7 +676,7 @@ fn corner_blend_override_survives_projection_and_clears_to_profile() {
 fn settings_patch_projects_e3_job_fields() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
-    assert_eq!(draft.settings["coolant"], "auto");
+    assert_eq!(draft.settings["coolant"], "off");
     draft
         .edit(
             "settings",
@@ -706,8 +714,8 @@ fn settings_patch_projects_e3_job_fields() {
     assert!(prepared.tools.restrict);
     assert_eq!(prepared.tools.allowed, ["T1"]);
     assert_eq!(prepared.tools.shortest_stickout, Some(false));
-    assert_eq!(prepared.prefs.plastic_finish, Some(true));
-    assert!(matches!(prepared.coolant, Coolant::Auto));
+    assert_eq!(prepared.prefs.plastic_finish, Some(false));
+    assert!(matches!(prepared.coolant, Coolant::Off));
 }
 
 #[test]
@@ -774,7 +782,11 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
     draft
         .edit_op(None, "profile", &json!({"reset":["containment"]}))
         .unwrap();
-    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+    assert!(
+        draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .is_empty()
+    );
 }
 
 #[test]
@@ -796,7 +808,11 @@ fn flat_finish_containment_reaches_the_planner_until_cleared() {
     draft
         .edit_op(None, "floor", &json!({"reset":["containment"]}))
         .unwrap();
-    assert!(draft.prepare(&part).unwrap().operations.is_empty());
+    assert!(
+        draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .is_empty()
+    );
 }
 
 #[test]
@@ -982,7 +998,11 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
         draft
             .edit_op(Some(&part), "finish", &json!({"reset":["slopeMax"]}))
             .unwrap();
-        assert!(draft.prepare(&part).unwrap().operations.is_empty());
+        assert!(
+            draft.prepare(&part).unwrap().operations[0]
+                .overrides
+                .is_empty()
+        );
     }
 }
 
@@ -1122,11 +1142,9 @@ fn authored_dwell_maps_to_native_dwell_seconds() {
     }
 }
 
-/// A suggestion the planner switched off is left for the next plan to
-/// suggest again (#291). Operations the operator disabled, deleted or
-/// disabled by hand in the file stay switched off.
+/// No disabled item is regenerated on a settings edit or reopen.
 #[test]
-fn switched_off_suggestions_are_suggested_again() {
+fn disabled_rows_remain_in_place_with_their_original_cause() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     for id in ["switched-off", "operator-off", "deleted", "off-by-hand"] {
@@ -1163,6 +1181,7 @@ fn switched_off_suggestions_are_suggested_again() {
     assert_eq!(
         statuses,
         [
+            ("switched-off".into(), false, Some("disabled".into())),
             ("operator-off".into(), false, None),
             ("deleted".into(), false, None),
             ("off-by-hand".into(), false, None),
@@ -1220,11 +1239,8 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
     );
 }
 
-/// A plan with floor rests renumbers the setup's order. The next plan gives
-/// suggestions their recognition order again, as it gives the suggestions it
-/// regenerates, unless the operator ordered them (#104).
 #[test]
-fn unordered_suggestions_take_their_recognition_order_again() {
+fn every_saved_row_keeps_its_order_even_without_overrides() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     for (index, id) in ["suggested", "ordered", "authored"].into_iter().enumerate() {
@@ -1248,7 +1264,7 @@ fn unordered_suggestions_take_their_recognition_order_again() {
     assert_eq!(
         orders,
         [
-            ("suggested".into(), None),
+            ("suggested".into(), Some(7)),
             ("ordered".into(), Some(8)),
             ("authored".into(), Some(9)),
         ]
@@ -1795,16 +1811,30 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
     assert!(!overrides.contains_key("reach_point"), "{overrides:?}");
 }
 
-/// Switching off the work a suggestion waited on switches the suggestion off
-/// with it. Once that work is back, the next plan offers the suggestion again
-/// and plans it (#291).
+/// A populated document from before blank imports. Keep its exact rows.
+fn pocket_document(part: &Part) -> Draft {
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let mut planner = chipwise_cam::Planner::default();
+    let job = planner
+        .with_suggested_setups(part, draft.prepare(part).unwrap())
+        .unwrap();
+    let plan = planner.outline(part, job, crate::plan::registry()).unwrap();
+    draft.reconcile(&plan);
+    for op in &mut draft.engine.operations {
+        if let Some(tool) = op.calculated.as_ref().and_then(|c| c["tool"].as_str()) {
+            op.overrides.insert("tool".into(), json!(tool));
+        }
+    }
+    draft
+}
+
 #[test]
-fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
+fn a_saved_disabled_row_cannot_enable_itself_during_a_replan() {
     let part = chipwise_cam::analyse_step(include_bytes!(
         "../../../../cam/fixtures/coupons/pocket.step"
     ))
     .unwrap();
-    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let mut draft = pocket_document(&part);
     let plan =
         |draft: &Draft| plan_for_part(&part, draft.prepare_for_plan(&part).unwrap()).unwrap();
     let planned = plan(&draft);
@@ -1828,115 +1858,124 @@ fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
         .iter()
         .find(|op| op.id == id)
         .unwrap();
-    assert!(wall.enabled, "{:?}", wall.reason);
-    assert_eq!(wall.status.as_deref(), Some("planned"), "{:?}", wall.reason);
+    assert!(!wall.enabled, "{:?}", wall.reason);
+    draft.edit_op(None, &id, &json!({"enabled":true})).unwrap();
+    assert!(
+        draft
+            .prepare(&part)
+            .unwrap()
+            .operations
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap()
+            .enabled
+    );
 }
 
 #[test]
-fn checked_suggestions_stay_requested_and_unticked_ones_do_not_cut() {
+fn changing_stock_or_machine_keeps_every_authored_setup() {
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/shaft-groove.step"))
+            .unwrap();
+    let mut draft = Draft::new("shaft.step", &part.sha256);
+    draft.settings["workholding"] = json!("none");
+    draft.settings["stock"] = json!({"mode":"cylinder", "axis":"x","diameter":24., "ends":1.});
+    let top = draft.add_setup("top", None).unwrap();
+    let bottom = draft.add_setup("bottom", None).unwrap();
+    let mut planner = chipwise_cam::Planner::default();
+    for machine in ["generic-mill", "xyza-table", "generic-mill"] {
+        draft.settings["machine"]["profileId"] = json!(machine);
+        let job = draft.prepare_for_plan(&part).unwrap();
+        let outline = planner
+            .outline(&part, job, crate::plan::registry())
+            .unwrap();
+        assert_eq!(
+            outline.job.setups.iter().map(|s| &s.id).collect::<Vec<_>>(),
+            [&top, &bottom],
+            "{machine}"
+        );
+        assert!(outline.job.operations.is_empty());
+        draft.reconcile(&outline);
+        draft = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn new_rows_follow_the_document_when_order_is_implicit_or_tied() {
     let part = chipwise_cam::analyse_step(include_bytes!(
-        "../../../../cam/fixtures/coupons/pocket.step"
+        "../../../../cam/fixtures/step-units/cube-mm.step"
     ))
     .unwrap();
-    let mut draft = Draft::new("pocket.step", &part.sha256);
-    draft.every_face = false;
-    let setup = draft.add_setup("top", None).unwrap();
-    let mut preview = draft.prepare(&part).unwrap();
-    preview.setups[0].suggest = true;
-    let preview = chipwise_cam::Planner::default()
-        .outline(&part, preview, crate::plan::registry())
-        .unwrap();
-    let wall = preview
-        .job
-        .operations
-        .iter()
-        .find(|op| op.kind == OpKind::WallFinish)
-        .unwrap()
-        .id
-        .clone();
-    let skip: Vec<_> = preview
-        .job
-        .operations
-        .iter()
-        .filter(|op| op.id != wall)
-        .map(|op| op.id.clone())
-        .collect();
-    assert!(!skip.is_empty());
-    draft
-        .edit(
-            "autoToolpaths",
-            Some(&setup),
-            &json!({"skip":skip}),
-            None,
-            &part,
-        )
-        .unwrap();
-    for _ in 0..2 {
-        let input = draft.prepare(&part).unwrap();
-        assert_eq!(
-            input
-                .operations
-                .iter()
-                .filter(|op| op.enabled)
-                .map(|op| &op.id)
-                .collect::<Vec<_>>(),
-            [&wall]
-        );
-        let planned = plan_for_part(&part, input).unwrap();
-        assert!(
-            planned
-                .job
-                .operations
-                .iter()
-                .all(|op| op.id == wall || !op.enabled)
-        );
-        draft.reconcile(&planned);
-        let op = draft
-            .engine
-            .operations
-            .iter()
-            .find(|op| op.id == wall)
-            .unwrap();
-        assert!(op.enabled, "{:?}", op.reason);
-        assert_eq!(op.status.as_deref(), Some("refused"), "{:?}", op.reason);
-        assert!(op.reason.is_some());
+    let mut original = Draft::new("order.step", &part.sha256);
+    original.add_setup("top", None).unwrap();
+    let ids = [
+        "ffffffff-ffff-4fff-9fff-ffffffffffff",
+        "00000000-0000-4000-8000-000000000001",
+    ];
+    for id in ids {
+        original.engine.operations.push(Operation {
+            id: id.into(),
+            setup: "top".into(),
+            targets: Some(OperationTargets::default()),
+            enabled: false,
+            ..Operation::new(OpKind::Facing)
+        });
     }
+    for order in [None, Some(5)] {
+        let mut draft = original.clone();
+        for op in &mut draft.engine.operations {
+            op.order = order;
+        }
+        assert_eq!(draft.visible_in_setup("top"), ids);
+        let outline = chipwise_cam::Planner::default()
+            .outline(
+                &part,
+                draft.prepare_for_plan(&part).unwrap(),
+                crate::plan::registry(),
+            )
+            .unwrap();
+        draft.reconcile(&outline);
+        let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+        assert_eq!(restored.visible_in_setup("top"), ids);
+        assert!(restored.engine.operations.iter().all(|o| !o.enabled));
+    }
+}
 
-    // The rest was unticked along with its rougher. Re-offering the
-    // rougher alone cannot silently machine the rest as a side effect.
-    let rest = skip
-        .iter()
-        .find(|id| id.contains("-roughing-rest-"))
-        .unwrap();
-    let accept = |draft: &mut Draft| {
-        draft
-            .edit("autoToolpaths", Some(&setup), &json!({}), None, &part)
-            .unwrap();
-        let input = draft.prepare(&part).unwrap();
-        let plan = chipwise_cam::Planner::default()
-            .outline(&part, input, crate::plan::registry())
-            .unwrap();
-        draft.reconcile(&plan);
-    };
-    accept(&mut draft);
-    assert!(draft.is_deleted(rest));
-    assert!(
-        draft
-            .engine
-            .operations
-            .iter()
-            .any(|op| &op.id == rest && !op.enabled)
-    );
-    // With its inputs back, the rest is offered and can be accepted.
-    accept(&mut draft);
-    assert!(!draft.is_deleted(rest));
-    assert!(
-        draft
-            .engine
-            .operations
-            .iter()
-            .any(|op| &op.id == rest && op.enabled)
-    );
+#[test]
+fn importing_and_adding_a_setup_never_create_toolpaths() {
+    for bytes in [
+        include_bytes!("../../../../cam/samples/bracket.step").as_slice(),
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
+    ] {
+        let part = chipwise_cam::analyse_step(bytes).unwrap();
+        let mut draft = Draft::new("part.step", &part.sha256);
+        let empty = draft.prepare_for_plan(&part).unwrap();
+        assert!(empty.setups.is_empty() && empty.operations.is_empty());
+        let setup = draft.add_setup("top", None).unwrap();
+        for action in ["suggest", "autoToolpaths"] {
+            assert!(
+                draft
+                    .edit(action, Some(&setup), &json!({}), None, &part)
+                    .is_err()
+            );
+        }
+        let mut file = serde_json::to_value(&draft).unwrap();
+        file["every_face"] = json!(true);
+        file["engine"]["setups"][0]["suggest"] = json!(true);
+        let mut restored = read_draft(file).unwrap();
+        for current in [&mut draft, &mut restored] {
+            let outline = chipwise_cam::Planner::default()
+                .outline(
+                    &part,
+                    current.prepare_for_plan(&part).unwrap(),
+                    crate::plan::registry(),
+                )
+                .unwrap();
+            current.reconcile(&outline);
+            assert_eq!(current.engine.setups.len(), 1);
+            assert!(current.engine.operations.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -1945,7 +1984,7 @@ fn a_floor_rest_that_loses_its_rougher_stays_listed_until_it_returns() {
         "../../../../cam/fixtures/coupons/pocket.step"
     ))
     .unwrap();
-    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let mut draft = pocket_document(&part);
     let outline = |draft: &Draft| {
         chipwise_cam::Planner::default()
             .outline(
@@ -2176,4 +2215,170 @@ fn a_saved_workbench_pin_cannot_disappear_when_the_editor_is_removed() {
         reset_op_param(&mut op, &mut edit.clone(), key);
         assert_eq!(authoring::option_problem(&op), None);
     }
+}
+
+#[test]
+fn selecting_a_tool_snapshots_the_recipe_and_keeps_authored_changes() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let add = |d: &mut Draft, tool: &str| {
+        d.edit(
+            "add",
+            None,
+            &json!({"kind":"roughing", "setup":"top","toolId":tool}),
+            None,
+            &part,
+        )
+        .unwrap()["opId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let old = add(&mut draft, "em6");
+    let mut recipe = draft.engine.operations[0].recipe.unwrap();
+    let before = recipe;
+    draft
+        .edit(
+            "edit",
+            Some(&old),
+            &json!({"params":{"feed":321.5}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    recipe.rpm = 4321.;
+    recipe.feed = 532.;
+    recipe.stepdown = 1.25;
+    draft
+        .save_tool("em6", &json!({"recipe":{"rpm":recipe.rpm}}))
+        .unwrap();
+    draft
+        .save_tool(
+            "em6",
+            &json!({"recipe":{"feed":recipe.feed,"stepdown":recipe.stepdown}}),
+        )
+        .unwrap();
+    assert!(
+        draft
+            .save_tool("em6", &json!({"recipe":{"rpm":null}}))
+            .is_err()
+    );
+    assert!(
+        draft
+            .save_tool("em6", &json!({"recipe":{"feed":-1}}))
+            .is_err()
+    );
+    let new = add(&mut draft, "em6");
+    let mut draft = read_draft(json!(draft)).unwrap();
+    let job = draft.prepare(&part).unwrap();
+    let pick = |job: &Job, id: &str| {
+        job.operations
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap()
+            .recipe
+            .unwrap()
+    };
+    assert_eq!(pick(&job, &old), before);
+    assert_eq!(pick(&job, &new), recipe);
+    let index = draft
+        .engine
+        .operations
+        .iter()
+        .position(|op| op.id == old)
+        .unwrap();
+    let pending = &mut draft.engine.operations[index];
+    pending.calculated = Some(json!({"tool":"em6","feed_mm_min":321.5}));
+    pending.params = json!({"stepdown_mm":{"value":3.0}});
+    pending.readouts = json!({"chipLoad":0.012});
+    draft
+        .edit("edit", Some(&old), &json!({"toolId":"em4"}), None, &part)
+        .unwrap();
+    let changed = &draft.engine.operations[index];
+    assert!(changed.calculated.is_none());
+    assert!(changed.params.is_null() && changed.readouts.is_null());
+    let job = draft.prepare(&part).unwrap();
+    assert_eq!(pick(&job, &old).stepdown, 2.);
+    assert_eq!(
+        job.operations
+            .iter()
+            .find(|o| o.id == old)
+            .unwrap()
+            .overrides["feed_mm_min"],
+        321.5
+    );
+    draft
+        .edit(
+            "edit",
+            Some(&old),
+            &json!({"reset":["toolId"]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let restored = draft.prepare(&part).unwrap();
+    let op = restored.operations.iter().find(|o| o.id == old).unwrap();
+    assert!(op.recipe.is_none());
+    assert!(op.overrides.get("tool").is_none());
+}
+
+#[test]
+fn ordinary_planning_uses_the_recipe_even_when_the_calculator_would_choose_differently() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let registry = crate::plan::registry();
+    let mut planner = chipwise_cam::Planner::default();
+    let id = draft
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"facing","setup":"top","toolId":"em6"}),
+            None,
+            &part,
+        )
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let recipe = draft.engine.operations[0].recipe.unwrap();
+    let mut doc = draft.prepare(&part).unwrap();
+    for (material, machine) in [("aluminum", "generic-mill"), ("titanium", "generic-mill")] {
+        doc.material = material.into();
+        doc.machine = machine.into();
+        let plan = planner.outline(&part, doc.clone(), registry).unwrap();
+        assert_eq!(plan.job.operations.len(), 1);
+        let op = &plan.job.operations[0];
+        let values = op.calculated.as_ref().unwrap();
+        assert_eq!(values["recipe"], "Default", "{values}");
+        assert_eq!(values["spindle_rpm"], recipe.rpm);
+        assert_eq!(values["feed_mm_min"], recipe.feed);
+        assert_eq!(values["stepdown_mm"], recipe.stepdown);
+        assert_eq!(values["stepover_mm"], recipe.stepover);
+        assert!(!op.readouts["powerKw"].is_number());
+    }
+    let before = json!(draft);
+    let report = draft.calculate_cut(&part, &id, registry).unwrap();
+    assert!(
+        report
+            .iter()
+            .any(|field| field["key"] == "rpm" && field["value"] != recipe.rpm),
+        "{report:?}"
+    );
+    assert_eq!(json!(draft), before);
+    let mut unset = draft.prepare(&part).unwrap();
+    unset.operations[0].overrides.remove("tool");
+    let held = planner.outline(&part, unset, registry).unwrap();
+    let op = &held.job.operations[0];
+    assert!(op.calculated.as_ref().is_none_or(|c| c["tool"].is_null()));
+    assert!(
+        op.readouts["calculationNote"]
+            .as_str()
+            .unwrap()
+            .contains("Choose a tool")
+    );
 }

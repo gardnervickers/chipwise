@@ -122,12 +122,23 @@ impl PlanErrorKind {
 }
 
 /// The dimension of a finishing stock limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FinishStockLimit {
     /// Axial stock depth above the programmed floor.
     Depth,
-    /// Radial stock engagement on the cutter's flank.
+    /// Radial penetration of stock into the cutter's flank.
     Width,
+    /// Straight-side width with the same sampled contact arc. A shallow
+    /// crescent or several separate contacts can span a large angle.
+    EquivalentWidth {
+        /// Sum of occupied angular intervals on the leading flank.
+        contact_rad: f64,
+        /// Contact threshold for this ring, including the finishing tolerance
+        /// and the slotting threshold on a bull-nose corner.
+        checked_angle_rad: f64,
+        /// Axial height of the sampled ring above the cutter tip.
+        sample_height_mm: f64,
+    },
 }
 
 impl FinishStockLimit {
@@ -136,16 +147,20 @@ impl FinishStockLimit {
         match self {
             Self::Depth => "depth",
             Self::Width => "width",
+            Self::EquivalentWidth { .. } => "equivalentWidth",
         }
     }
 }
 
 /// What keeps every entry from a piece, when the linker can tell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EntryBlock {
     /// The tool cannot be lifted out of the end of the previous piece.
-    Withdrawal,
-    /// The shank or holder meets stock where the piece starts.
+    Withdrawal {
+        /// Extra stock margin required above the flutes, in millimetres.
+        clearance_mm: f64,
+    },
+    /// The start did not clear the shank and holder stock check.
     Holder,
 }
 
@@ -154,10 +169,10 @@ impl EntryBlock {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::Holder => {
-                "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+                "Could not verify shank or holder clearance at the start of the pass. Check flute length for shank clearance and stickout for holder clearance."
             }
-            Self::Withdrawal => {
-                "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+            Self::Withdrawal { .. } => {
+                "Could not verify clearance above the flutes while lifting out of the previous pass. Try longer flutes or rough the wall first."
             }
         }
     }
@@ -188,7 +203,7 @@ pub enum LinkRefusal {
     /// No admissible approach was found. Stock height is a measurement
     /// along the tool axis when available, in mm.
     Entry {
-        /// Specific obstruction when the linker proved one.
+        /// Specific clearance check that prevented the entry, when known.
         block: Option<EntryBlock>,
         /// Measured stock height above the tip along the tool axis, in mm.
         stock_above_tip_mm: Option<f64>,
@@ -210,7 +225,7 @@ pub mod plan_code {
     pub const SCOPE: &str = "plan";
     /// No entry reaches the piece, for a reason the linker could not name.
     pub const ENTRY_BLOCKED: &str = "entry_blocked";
-    /// The shank or holder meets stock where the piece starts.
+    /// The shank or holder could not be cleared at the start of the piece.
     pub const ENTRY_HOLDER: &str = "entry_holder";
     /// The tool cannot be lifted out of the end of the previous piece.
     pub const ENTRY_WITHDRAWAL: &str = "entry_withdrawal";
@@ -329,7 +344,7 @@ impl PlanError {
                         ..
                     }) => plan_code::ENTRY_HOLDER,
                     Some(LinkRefusal::Entry {
-                        block: Some(EntryBlock::Withdrawal),
+                        block: Some(EntryBlock::Withdrawal { .. }),
                         ..
                     }) => plan_code::ENTRY_WITHDRAWAL,
                     _ => plan_code::ENTRY_BLOCKED,
@@ -361,10 +376,14 @@ impl PlanError {
             finding.limit = Some(budget.limit() as f64);
         }
         if let Some(LinkRefusal::Entry {
-            stock_above_tip_mm, ..
+            block,
+            stock_above_tip_mm,
         }) = self.link_refusal
         {
             finding.observed = stock_above_tip_mm;
+            if let Some(EntryBlock::Withdrawal { clearance_mm }) = block {
+                finding.limit = Some(clearance_mm);
+            }
         }
         finding.at = self.location.map(|point| At {
             frame: Frame::Part,

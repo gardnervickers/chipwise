@@ -194,6 +194,9 @@ pub fn tool_views(tools: &Value) -> Vec<Value> {
             let mut item = tool.clone();
             item["kind"] = json!(kind);
             item["description"] = json!(tool_description(tool));
+            if let Ok(recipe) = cutting::CutRecipe::for_tool(tool) {
+                item["recipe"] = json!(recipe);
+            }
             item["fluteLength"] = tool["flute_length"].clone();
             item["cornerRadius"] = tool["corner_radius"].clone();
             item["pointAngle"] = tool["point_angle"].clone();

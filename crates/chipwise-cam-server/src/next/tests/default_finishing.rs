@@ -130,12 +130,11 @@ async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
     }
 }
 
-/// A job saved in an older automatic order, every finish ahead of the slot
-/// that prepares the shoulder wall (the Smoke WB1 saved jobs): restored, the
-/// 12 mm slot moves ahead of the wall and every operation plans.
+/// Restoring a saved job preserves a shoulder finish ahead of its slot.
+/// The operator can explicitly move the slot first to clear that wall.
 #[test]
-fn a_restored_job_mills_the_slot_before_the_wall_finish_it_prepares() {
-    restores_preparation_before_finishes(
+fn a_restored_job_keeps_the_wall_finish_ahead_of_its_slot_until_reordered() {
+    checks_authored_preparation_order(
         "slots.step",
         SLOTS,
         "Mill 12 mm slot",
@@ -143,11 +142,11 @@ fn a_restored_job_mills_the_slot_before_the_wall_finish_it_prepares() {
     );
 }
 
-/// The same for a bore that opens into a pocket floor: restored, the hole is
-/// machined ahead of the pocket's floor and wall finishes.
+/// A pilot opens into the pocket floor. Placing it after the finish
+/// leaves stock that the finish must not try to remove.
 #[test]
-fn a_restored_job_machines_the_floor_hole_before_the_pocket_finishes() {
-    restores_preparation_before_finishes(
+fn a_restored_job_keeps_the_pocket_finish_ahead_of_its_pilot_until_reordered() {
+    checks_authored_preparation_order(
         "pocket-hole.step",
         POCKET_HOLE,
         "Machine 1 × Ø6 mm",
@@ -155,25 +154,21 @@ fn a_restored_job_machines_the_floor_hole_before_the_pocket_finishes() {
     );
 }
 
-/// Plan the coupon's suggested job in an older automatic order, every floor
-/// and wall finish moved ahead of every slot and hole operation. Restored,
-/// every operation plans and the `prepare` operation, given by its name,
-/// comes before the recessed `finished` ones. Kept in that order, those finishes are refused
-/// for the stock the preparation would have removed.
-fn restores_preparation_before_finishes(
+fn checks_authored_preparation_order(
     filename: &str,
     step: &[u8],
     prepare: &str,
     finished: &[&str],
 ) {
     let part = analyse_step(step).unwrap();
-    let job = Draft::new(filename, &part.sha256)
+    let job = crate::authored::draft(filename, &part, false)
         .prepare_for_plan(&part)
         .unwrap();
-    let mut job = Planner::default()
+    let prepared = Planner::default()
         .outline(&part, job, NextRegistry::production())
         .unwrap()
         .job;
+    let mut job = prepared.clone();
     let finish = |kind: OpKind| matches!(kind, targets::FLAT_FINISH | targets::WALL_FINISH);
     let late = |kind: OpKind| !finish(kind) && !matches!(kind, targets::ROUGHING | targets::FACING);
     let mut order: Vec<_> = job
@@ -202,9 +197,13 @@ fn restores_preparation_before_finishes(
         .collect();
     assert!(!recessed.is_empty(), "{filename}: no {finished:?}");
 
-    job.prefs.keep_operation_order = false;
-    let restored = crate::plan_for_part(&part, filename, job.clone()).unwrap();
-    for outcome in &restored.operation_outcomes {
+    let restored = crate::plan_for_part(&part, filename, prepared).unwrap();
+    for id in preparing.iter().chain(&recessed) {
+        let outcome = restored
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id.as_str())
+            .unwrap();
         assert_eq!(outcome["status"], "planned", "{filename}: {outcome:?}");
     }
     let program = &restored.programs[0];
@@ -219,7 +218,9 @@ fn restores_preparation_before_finishes(
     let first_finish = recessed.iter().map(position).min().unwrap();
     assert!(last_preparation < first_finish, "{filename}");
 
-    job.prefs.keep_operation_order = true;
+    // Even a document with the retired automatic-order preference must
+    // preserve the operator's order.
+    job.prefs.keep_operation_order = false;
     let kept = crate::plan_for_part(&part, filename, job).unwrap();
     for id in &recessed {
         let outcome = kept
@@ -227,9 +228,12 @@ fn restores_preparation_before_finishes(
             .iter()
             .find(|outcome| outcome["id"] == id.as_str())
             .unwrap();
-        let reason = outcome["reason"].as_str().unwrap_or_default();
         assert!(
-            outcome["status"] == "refused" && reason.contains("Incoming stock stands"),
+            outcome["status"] == "refused"
+                && matches!(
+                    outcome["diagnostic"]["code"].as_str(),
+                    Some("finish_stock_unresolved" | "finish_stock")
+                ),
             "{filename}: {outcome:?}"
         );
     }
@@ -301,7 +305,9 @@ fn finishes_after_roughing(
         } else {
             filename.to_owned()
         };
-        let job = draft.prepare_for_plan(&part).unwrap();
+        let job = Planner::default()
+            .with_suggested_setups(&part, draft.prepare_for_plan(&part).unwrap())
+            .unwrap();
         let mut planner = Planner::default();
         let outline = planner
             .outline(&part, job.clone(), NextRegistry::production())
@@ -475,7 +481,7 @@ fn a_bore_cut_halfway_from_each_end_authorizes_its_half_of_the_wall() {
         .setup_settings
         .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
     let mut job = draft.prepare(&part).unwrap();
-    job.setups[0].suggest = false;
+    job.setups[0].fixture_program = false;
     let hole = part.analysis["features"]
         .as_array()
         .unwrap()
@@ -500,6 +506,7 @@ fn a_bore_cut_halfway_from_each_end_authorizes_its_half_of_the_wall() {
             }),
             ..Operation::new(OpKind::Bore)
         };
+        operation.overrides.insert("tool".into(), json!("em6"));
         operation.overrides.insert("floor_z_mm".into(), json!(-0.5));
         operation
     };

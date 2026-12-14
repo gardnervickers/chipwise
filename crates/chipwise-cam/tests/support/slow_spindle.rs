@@ -13,7 +13,9 @@ fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
     let tools = Library::new(&tool_library).unwrap();
     let part = analyse_step(TALL_BLOCK).unwrap();
     let mut planner = Planner::default();
-    let defaults = planner.with_suggested_setups(&part, Job::default()).unwrap();
+    let defaults = planner
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
     let outline = planner
         .outline(&part, defaults.clone(), NextRegistry::production())
         .unwrap();
@@ -36,6 +38,8 @@ fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
     let machine = cutting::machine_profile("tormach_770").unwrap();
     let coolant_details = json!({"source": "job"});
     let context = CutContext {
+        calculator: None,
+        choose_tools: true,
         tools: &tools,
         job_material: "aluminum",
         machine: &machine,

@@ -76,7 +76,7 @@ Follow the copy's event stream while editing. The server can reclaim unattended 
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
-A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops,canRestoreSuggestions`. The flag is true when `POST /suggest` can restore skipped or deleted suggestions for that setup. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
+A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. A STEP or sample starts with no setups or operations. A saved document carries its authored selections and operations. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
 Planner warnings in `readiness.notes` carry a stable `warningCode` on each
 target. An operation warning has `op`, a feature warning has `feature`, and
@@ -115,7 +115,7 @@ For `breakthrough_fixture`, actions can open the fixture editor to clear the
 exit or limit drill tip depth when a single shallower depth applies to the operation.
 
 Each parameter appears as `{value,source,calc,valid,unit,message,suggested,reason,explanations}`
-with optional values where available. Sources are `calc`, `override`, `job`
+with optional values where available. Sources are `recipe`, `calc`, `override`, `job`
 and `auto`. Display parameters use whole RPM and mm/min, hundredths of a
 millimetre for lengths and tenths of a percent. Calculations and saved edits
 retain full precision. Readouts include chip load, surface speed, material
@@ -193,23 +193,13 @@ to leave room for server events. The server accepts up to 64 live Lab
 session IDs per process. Entries use numeric measurements and allowlisted
 labels. Job names, file names, arbitrary error text and geometry are excluded.
 
-### Fixed-index suggestions
+### Tool recipes
 
-`tool` is an ID from the effective job catalog. Omit `setup` for the first
-resolved setup and `faces` for the whole part. Face IDs use the same integers
-as the part mesh. `allowedNormalAngleRad` is in radians and `minGainFraction`
-is a fraction of the selected area. The calculation uses the selected machine
-profile, setup mount, fixture envelopes, and catalog tool assembly. It estimates
-surface coverage at fixed orientations on the finished part geometry.
+A tool carries one `recipe` named `Default`. Its `rpm` is in revolutions per minute, `feed` and `plunge` in mm/min, and `stepdown` and `stepover` in mm. Values must be positive and finite. Partial tool edits preserve the remaining fields. The built-in values are starting points for preview. Check them against the tool and setup before cutting.
 
-The response includes `rev`, `setup`, `tool`, `suggestions`, `sampledAreaMm2`,
-`coveredAreaMm2`, `coveredFraction`, `uncoveredAreaMm2`, `uncovered`, `work`,
-and `timings`. Each suggestion includes an authored `orientation` and a
-resolved `index` with a part-frame unit `axis`, XYZABC `joints` in mm and
-degrees, and the column-major `partFromIndex` frame. Its area, fraction, and
-faces describe the additional coverage at that rank. Uncovered faces carry
-weighted areas and reasons. The route leaves the job revision, operations,
-and undo history intact.
+Selecting `toolId` copies the current tool recipe onto the operation. A shop edit leaves existing copies unchanged. Operation overrides win over the copy and stay in effect when the operator changes tools. Resetting a parameter restores its inherited value. A rigid tap follows the thread pitch at the chosen RPM.
+
+`GET /api/jobs/{id}/ops/{opId}/calculate?rev=N` requests cutting data for one configured operation. It returns `{rev,values:[{key,label,unit,value}]}`. The response is valid for that revision. The request leaves the document unchanged. The workbench applies accepted fields through the normal revisioned preview and edit routes.
 
 ## Editing routes
 
@@ -218,16 +208,15 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | Method and path | Request | Additional response fields |
 | --- | --- | --- |
 | `PATCH /settings` | Partial settings, with nested objects merged and arrays replaced. `origin.custom` replaces axis-based origin selection. | `job` |
-| `PUT /tools/{toolId}` | Add or update a job cutter with flat metric geometry. Optional `copyFrom` names a library cutter to duplicate into a new ID. | `toolId,job` |
+| `PUT /tools/{toolId}` | Add or update a job cutter with flat metric geometry and an optional partial `recipe`. Optional `copyFrom` names a library cutter to duplicate into a new ID. | `toolId,job` |
 | `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
-| `POST /ops` | `{kind,setup,after?,targets?,params?,orientation?}` | `op,job` |
+| `POST /ops` | `{kind,setup,after?,toolId?,targets?,params?,orientation?}` | `op,job` |
 | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
 | `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
 | `POST /ops/{opId}/axis-preview` | `{face,flip?}` or `{orientation}`, with optional `If-Match` or `rev`. | `rev,orientation,axis,nearestAxis,previousAngles,angles,errorDeg,inTravel,codes` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
-| `POST /suggest` | `{setup,keepEdited:true}` | `diff:{added,removed,changed},job` |
 | `POST /setups` | `{side:"bottom",fixture:"vise"}` | `setup,job` |
 | `POST /api/undo`, `POST /api/redo` | `{jobId}` | `label,job` |
 | `GET /file` | | Opaque workbench job JSON |
@@ -371,7 +360,7 @@ representation in `overrides.avoid`.
 
 Machine IDs come from the shared chipwise-tools catalog. Saved jobs with the `generic-vmc-linuxcnc` profile use `generic-mill`, a 300–24000 RPM mill with a 12-pocket carousel and an 8-second estimated tool change. Saved jobs can retain the `machine.rigidTap` preference.
 
-Coolant defaults to `auto`. The material profile recommends flood for aluminium and titanium, air for acetal, and dry cutting for cast iron. Automatic selection uses the recommendation when both the machine profile and selected post dialect declare it. An unavailable air recommendation falls back to Off for dry cutting. For an unavailable flood recommendation, the planner tries mist, air, then Off. Readiness and the setup sheet explain any fallback. The snapshot exposes effective coolant in `settings.coolantStatus` with `value`, `source`, `recommended` and, for automatic selection, `reason`. `settings.coolant` preserves the authored choice. Verify reports unsupported explicit choices as `unsupported_coolant` blockers on the affected operations.
+New jobs start with coolant off. Selecting `auto` explicitly enables the material policy. The material profile recommends flood for aluminium and titanium, air for acetal, and dry cutting for cast iron. Automatic selection uses the recommendation when both the machine profile and selected post dialect declare it. An unavailable air recommendation falls back to Off for dry cutting. For an unavailable flood recommendation, the planner tries mist, air, then Off. Readiness and the setup sheet explain any fallback. The snapshot exposes effective coolant in `settings.coolantStatus` with `value`, `source`, `recommended` and, for automatic selection, `reason`. `settings.coolant` preserves the authored choice. Verify reports unsupported explicit choices as `unsupported_coolant` blockers on the affected operations.
 
 LinuxCNC TCP defaults to mist on M7. A job configured with `post_options.air_via_m7: true` declares that its LinuxCNC controller delivers air on M7. The machine profile must also list air.
 Verify checks the post selected in job settings. Change that setting to recalculate coolant and verify the new selection.
@@ -380,7 +369,7 @@ Stock offsets use `sides`, `top`, `bottom` and optional `perSide` values `minX`,
 
 Each setup's own settings are a `POST /api/jobs/{id}/commands` command `{"action":"setupSettings","target":"<setup id>","body":{origin?,wcs?,fixture?,note?}}`. `origin` takes the `settings.origin` shape, `wcs` is G54 through G59.3 and must differ from every other setup's authored offset, `fixture` is `vise`, `clamps`, `plate` or `none`, and `note` is text. For the first setup, `origin` and `wcs` write `settings.origin` and `settings.wcs`. Other setups store them per setup and report them in the snapshot as `setupSettings`. A `null` value restores the fallback: the job default for the first setup, the planner's choice otherwise.
 
-On a machine whose table rotary carries the part, `rotaryAxis` names the part's line that turns on it: `{"face":"face-N"}` for a picked cylindrical or conical face's axis, `{"edge":"edge-N"}` for a picked straight edge's line or a round edge's axis, or `{"point":[x,y,z],"direction":[x,y,z]}` in STEP model coordinates. `null` returns to the suggestion. Each such setup's snapshot carries `rotaryAxis: {point, direction, source, zeroOnAxis, zeroNote?}`. `source` is `set`, with the `face` or `edge` that was picked, or `suggested`, with `suggestedFrom`: `bar` (the bar stock's axis), `cylinder` (the largest cylindrical face, named in `face`) or `longestAxis` (the longest side of the part's box, through its centre). When `zeroOnAxis` is true (a set line, or bar stock's own axis) the planner places the work zero's Y and Z on the line through the rotary's pivot, as a rotary is touched off, and keeps only the zero's position along the line. A line that does not run along the rotary in that setup's frame is a plan blocker.
+On a machine whose table rotary carries the part, `rotaryAxis` names the part's line that turns on it: `{"face":"face-N"}` for a picked cylindrical or conical face's axis, `{"edge":"edge-N"}` for a picked straight edge's line or a round edge's axis, or `{"point":[x,y,z],"direction":[x,y,z]}` in STEP model coordinates. `null` clears the pick. The setup reports a `rotaryAxis` source of `set` for an explicit line, `stock` for round stock’s own axis and `unset` otherwise. When `zeroOnAxis` is true (a set line, or bar stock's own axis) the planner places the work zero's Y and Z on the line through the rotary's pivot, as a rotary is touched off, and keeps only the zero's position along the line. A line that does not run along the rotary in that setup's frame is a plan blocker.
 
 The Job setup workholding setting is `settings.workholding` with `none`, `vise`, `clamps`, or `plate`. Explicit setup overrides remain scoped to their setup. Fixture definitions resolve in each active setup's work frame. The fixture mesh defaults to the first setup. The accepted item kinds are `clamp`, `keepout`, and `box`. Every item has an `id` and may have a display `name`. `appliesTo` defaults to `"all"` and also accepts an array of operation IDs to limit which toolpaths avoid the box. An item may name `setup` as one setup ID or an array of them; without it the item applies in every setup. Unknown setup IDs are rejected. Items are in each setup's work frame by default (`frame:"work"`), so they move with that setup's origin. With `frame:"model"`, `center`, `size`, `zMin` and `zMax` are an axis-aligned box in STEP model coordinates, the same space as a setup's `frame.originModel`, where model = Rᵀ·work + originModel. Such an item stays fixed to the part, and each setup checks collisions against the work-frame box around its transformed corners (exact for the axis-aligned STEP setups, conservative for a tilted one). Keep-outs and boxes add to a setup's automatic vise and its parallels, on every setup including the automatic flip. A clamp, a `vise` configuration or legacy boxes define the holding instead: a clamp in a setup replaces its automatic vise, and the automatic flip keeps its default vise model only while no clamp applies outside the first setup and no vise configuration or legacy box is authored. Otherwise the flip is not generated, and its readiness warning names the fixtures responsible. Each snapshot setup lists the `setupSettings` fields it accepts in `settable`, and `settableReasons` gives the reason for each refused field, the same text the command returns. An authored item that overlaps a setup's stock is also a blocker. The automatic flip setup accepts its own `origin` and `wcs`; it is always held in the vise, so `setupSettings` refuses a `fixture` for it.
 

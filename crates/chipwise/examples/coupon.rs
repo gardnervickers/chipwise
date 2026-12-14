@@ -36,10 +36,7 @@ pub fn run(step: &[u8], name: &str, floor_face: usize) -> Result<Run, Error> {
     let floor = part.face_reference(floor_face).ok_or_else(|| {
         Error::InvalidJob(format!("Pocket floor face {floor_face} is unresolved."))
     })?;
-    let setup = Setup {
-        suggest: false,
-        ..Setup::default()
-    };
+    let setup = Setup::default();
     let setup_id = setup.id.clone();
     let mut job = Job {
         stock: Stock::Relative {
@@ -59,14 +56,13 @@ pub fn run(step: &[u8], name: &str, floor_face: usize) -> Result<Run, Error> {
         ..Job::default()
     };
     job.step.filename = name.into();
+    let cutter = || {
+        [("tool".to_owned(), serde_json::json!("em8"))]
+            .into_iter()
+            .collect()
+    };
     let facing = job
-        .add_operation(
-            "facing",
-            &setup_id,
-            Default::default(),
-            None,
-            Default::default(),
-        )
+        .add_operation("facing", &setup_id, Default::default(), None, cutter())
         .map_err(Error::InvalidJob)?;
     let roughing = job
         .add_operation(
@@ -77,7 +73,7 @@ pub fn run(step: &[u8], name: &str, floor_face: usize) -> Result<Run, Error> {
                 ..OperationTargets::default()
             },
             Some(&facing),
-            Default::default(),
+            cutter(),
         )
         .map_err(Error::InvalidJob)?;
 

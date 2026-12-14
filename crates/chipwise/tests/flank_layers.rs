@@ -148,7 +148,7 @@ fn divided_plan(
         "schema_version":2, "machine":"xyzbc-head-table", "postprocessor":"iso-tcp",
         "material":"aluminum", "workholding":"none",
         // Setup X across the wall: a tilt across the wall is a B rotation.
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[-1.,0.,0.]}},
           "origin":{"custom":[0.,0.,0.]}}]
     }))

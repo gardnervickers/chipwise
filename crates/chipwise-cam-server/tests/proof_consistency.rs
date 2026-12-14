@@ -20,16 +20,10 @@ fn unaccepted_blockers(snapshot: &common::Value) -> usize {
         .count()
 }
 
-/// The job's snapshot once its first plan is listed. The cases below edit
-/// the job then, without waiting for a verification they do not read.
+/// Imported documents already list the saved operations. Editing geometry
+/// needs the matching part and plan, but does not require verification.
 async fn listed(job: &Job) -> common::Value {
-    loop {
-        let snapshot = get(&job.route).await;
-        if ops(&snapshot).next().is_some() {
-            return snapshot;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    job.planned(1).await
 }
 
 #[tokio::test]

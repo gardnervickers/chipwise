@@ -20,7 +20,7 @@ const BOSS_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/boss-po
 /// so no start on it is open air below the top of the stock. The tool used
 /// to ramp down along the loop from the top of the stock, 103 mm of ramp
 /// in a spiral round the boss. It now drops straight down beside the wall:
-/// the pocket is 4 mm deep under 1 mm of stock, so all the ramping of the
+/// the pocket is 4 mm deep under 1 mm of stock, so all the entry travel of the
 /// floor finish together is two drops of less than 5 mm, one to the rows
 /// and one to the loop, less what of them is fed through air as a link.
 #[test]
@@ -47,19 +47,19 @@ fn a_floor_loop_beside_a_wall_is_entered_by_a_drop_not_a_spiral() {
         .flat_map(|program| &program.toolpaths)
         .find(|path| path.op.0 == floor)
         .unwrap();
-    let ramped: f64 = path
+    let entered: f64 = path
         .spans
         .iter()
         .flat_map(|span| match span {
             Span::ConstantAxis { moves, .. } => moves.as_slice(),
             _ => &[],
         })
-        .filter(|motion| motion.kind == MoveKind::Ramp)
+        .filter(|motion| matches!(motion.kind, MoveKind::Ramp | MoveKind::Plunge))
         .map(|motion| motion.curve.length())
         .sum();
     assert!(
-        ramped > 0.0 && ramped < 10.0,
-        "the floor finish ramps {ramped:.1} mm"
+        entered > 0.0 && entered < 10.0,
+        "the floor finish descends {entered:.1} mm"
     );
 }
 
@@ -98,18 +98,24 @@ fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &s
         .iter()
         .find(|op| op.id == finish)
         .unwrap();
-    let notes = op.readouts["limitNotes"]
+    let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
+    let notes: Vec<_> = planned.readiness["notes"]
         .as_array()
-        .cloned()
-        .unwrap_or_default();
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == "finish_engagement" && n["target"]["op"] == finish)
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let note = notes[0];
+    assert_eq!(note["severity"], "warning");
+    assert_eq!(note["diagnostic"], *warning);
+    assert_eq!(note["target"]["setup"], op.setup);
+    assert_eq!(note["diagnostic"]["at"]["frame"], "setup");
     assert!(
-        notes.iter().filter_map(|note| note.as_str()).any(|note| {
-            note.starts_with(
-                "Finishing through more stock than a finish takes. Incoming stock stands ",
-            ) && note.contains(" setup X")
-        }),
-        "{}: {notes:?}",
-        op.name
+        note["text"].as_str().is_some_and(
+            |text| text.starts_with("Incoming stock stands ") && text.contains(" setup X")
+        ),
+        "{note}"
     );
 }
 
@@ -141,10 +147,20 @@ fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
     );
     let refused = outcome(&planned, &floor);
     assert_eq!(refused["status"], "refused", "{refused}");
+    assert!(
+        !planned.readiness["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "finish_engagement" && n["target"]["op"] == floor)
+    );
     let diagnostic = &refused["diagnostic"];
-    assert_eq!(diagnostic["code"], "finish_stock_unresolved", "{refused}");
+    // The uncut pocket stands 4 mm above the floor. This is measured
+    // excess at an entry, even when the first coarse stock bound overlaps.
+    assert_eq!(diagnostic["code"], "finish_stock", "{refused}");
     assert_eq!(diagnostic["finishStockLimit"], "depth");
-    assert_eq!(diagnostic["finishStockLimitMm"], 3.0);
-    assert_eq!(diagnostic["finishStockCheckedLimitMm"], 3.1);
-    assert!(diagnostic.get("finishStockObservedMm").is_none());
+    assert_eq!(diagnostic["finishStockLimitMm"], 0.2);
+    assert!((diagnostic["finishStockCheckedLimitMm"].as_f64().unwrap() - 0.3).abs() < 1e-10);
+    let observed = diagnostic["finishStockObservedMm"].as_f64().unwrap();
+    assert!((observed - 4.).abs() < 0.1, "{refused}");
 }

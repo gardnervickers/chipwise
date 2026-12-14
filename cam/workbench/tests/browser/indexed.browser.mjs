@@ -1,6 +1,7 @@
 // Run against an isolated candidate workbench with the sample STEP jobs.
 // Set CHIPWISE_DIAL_SCREENSHOT to save the bearing block dial before the drag.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { hasPlan } from '../../contracts/status.js';
@@ -17,10 +18,14 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     const page = await browser.newPage({viewport:{width:1600, height:1000}});
     page.setDefaultTimeout(180000);
     page.on('pageerror', (error) => console.error(error));
-    await page.goto(url);
-    await page.locator('[data-sample="bearing-block"]').click();
-    await page.waitForFunction(() => sessionStorage.getItem('chipwise.workbench.job'));
-    const jobId = await page.evaluate(() => sessionStorage.getItem('chipwise.workbench.job'));
+    // This exercises the saved four-sided program. The STEP alone opens blank.
+    const sample = (suffix) => readFile(new URL('../../../samples/bearing-block.' + suffix, import.meta.url));
+    const opened = await expectOk(await page.request.post(new URL('/api/jobs', url).href, {multipart:{
+      file:{name:'bearing-block.step', mimeType:'application/step', buffer:await sample('step')},
+      saved:(await sample('job.json')).toString(),
+    }}));
+    const {jobId} = await opened.json();
+    await page.goto(url + '#job=' + jobId);
     const api = new URL(`/api/jobs/${jobId}`, url);
     // Edits to an existing toolpath land in a preview job until Apply; `id`
     // reads that job (or the one a function names at each read) instead of the base.

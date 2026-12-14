@@ -156,8 +156,6 @@ export class Viewport extends EventTarget {
     this.working = [];
     this.lit = [[], [], []];
     this.litMeshes = [];
-    // Features no toolpath cuts yet: their faces outlined, dashed amber.
-    this.openMaterial = new THREE.LineDashedMaterial({color:0xf5a524,dashSize:1.4,gapSize:1,transparent:true,opacity:.95});
     this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
     this.grid.rotation.x = Math.PI/2;
     this.grid.material.transparent = true;
@@ -386,7 +384,6 @@ export class Viewport extends EventTarget {
     const scene = await this.loadMesh(bytes);
     if (s.part) { s.group.remove(s.part); dispose(s.part); }
     for (const face of s.faces?.values() ?? []) {
-      if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
       if (face.mesh) { s.group.remove(face.mesh); face.mesh.geometry.dispose(); }
     }
     const part = new THREE.Group();
@@ -404,7 +401,6 @@ export class Viewport extends EventTarget {
     dispose(scene);
     s.part = part;
     s.group.add(part);
-    this.applyOpen(s);
     if (id === this.active) this.setHighlight(...this.lit);
   }
 
@@ -622,43 +618,11 @@ export class Viewport extends EventTarget {
   markAt(x, y) {
     const s = this.setups.get(this.active);
     const r = this.canvas.getBoundingClientRect();
-    const dots = [...(s?.errors?.children ?? []), ...(this.marker.visible ? [this.marker] : [])];
+    const dots = [...(s?.errors?.children ?? []), ...(this.explicitMark?.setup === this.active && this.marker.visible ? [this.marker] : [])];
     return dots.some((dot) => {
       const p = dot.getWorldPosition(new V3()).project(this.camera);
       return Math.hypot((p.x+1)/2*r.width + r.left - x, (1-p.y)/2*r.height + r.top - y) < 10;
     });
-  }
-
-  // Outlines the faces of features no toolpath cuts yet on one setup; they
-  // show with that setup. An empty list clears them.
-  setOpen(id, faces = []) {
-    const s = this.setup(id);
-    if (faces.join() === (s.openFaces ?? []).join()) return;
-    s.openFaces = faces;
-    this.applyOpen(s);
-  }
-
-  // Shows a setup's open outlines; again once its part mesh arrives.
-  applyOpen(s) {
-    for (const face of s.faces?.values() ?? []) if (face.outline) face.outline.visible = false;
-    for (const id of s.openFaces ?? []) { const line = this.faceOutline(s, id); if (line) line.visible = true; }
-    this.dirty();
-  }
-
-  faceOutline(s, id) {
-    const face = s.faces.get(id);
-    if (!face) return null;
-    if (!face.outline) {
-      const mesh = this.faceMesh(s, id);
-      if (!mesh) return null;
-      // Edges of the face's own triangles: its boundary and any sharp crease.
-      face.outline = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 60), this.openMaterial);
-      face.outline.computeLineDistances();
-      face.outline.renderOrder = 5;
-      face.outline.visible = false;
-      s.group.add(face.outline);
-    }
-    return face.outline;
   }
 
   // Marks the faces the planner is working on; an empty list clears them.
@@ -887,6 +851,7 @@ export class Viewport extends EventTarget {
     const from = this.active && this.setups.get(this.active);
     const to = this.setup(id);
     this.active = id;
+    this.syncMarker();
     if (from !== to) this.setHighlight(...this.lit);
     if (!animate || !from || !from.frame || !to.frame || from === to) {
       this.transition = null;
@@ -951,7 +916,9 @@ export class Viewport extends EventTarget {
   // way of its part and path until the playhead is moved or played. Once the
   // sim has been played, opening a toolpath keeps its stock in view: the
   // part with its holes drawn open would say they are cut.
-  setEditing(on) {
+  setEditing(on, refusal = null) {
+    this.refusal = refusal;
+    this.syncMarker();
     if (this.editing === Boolean(on)) return;
     this.editing = Boolean(on);
     this.syncVisibility();
@@ -1263,9 +1230,18 @@ export class Viewport extends EventTarget {
     return s?.volume ? s.volume.thicknessAt(point,normal) : null;
   }
 
+  // A picked point or issue takes priority. The passive location of the
+  // selected refusal is visible through stock and never steals a face pick.
   setMarker(point) {
-    this.marker.visible = Boolean(point);
-    if (point) this.marker.position.fromArray(Array.isArray(point) ? point : point.toArray());
+    this.explicitMark = point && {setup:this.active, xyz:Array.isArray(point) ? point : point.toArray()};
+    this.syncMarker();
+  }
+
+  syncMarker() {
+    const mark = this.explicitMark && this.explicitMark.setup === this.active ? this.explicitMark : this.refusal;
+    const xyz = mark?.setup === this.active && mark?.xyz;
+    this.marker.visible = Boolean(xyz);
+    if (xyz) this.marker.position.fromArray(xyz);
     this.dirty();
   }
 

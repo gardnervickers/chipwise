@@ -5,13 +5,9 @@ use chipwise::{Document, Engine, EngineOptions, Error, Job, Part, PlanControl};
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 
-/// A job the host set up itself: one setup, top face up, with the
-/// operations its features offer.
-fn top_up() -> Job {
-    let mut job = Job::default();
-    job.setups = vec![chipwise::job::Setup::default()];
-    job
-}
+#[path = "support/pocket.rs"]
+mod pocket;
+use pocket::top_up;
 
 fn assert_shared<T: Send + Sync>() {}
 

@@ -226,6 +226,7 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
     let dome = include_bytes!("../../../../cam/fixtures/coupons/dome.step");
     let part = analyse_step(dome).unwrap();
     let mut draft = Draft::new("dome.step", "");
+    draft.add_setup("top", None).unwrap();
     let mut planner = Planner::default();
     let job = draft.prepare_for_plan(&part).unwrap();
     draft.engine = planner
@@ -254,7 +255,10 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
                 ..Default::default()
             },
             None,
-            serde_json::from_value(json!({"floor_z_mm": -1.25, "tool": "bull6r1"})).unwrap(),
+            serde_json::from_value(
+                json!({"floor_z_mm": -1.25, "tool": "bull6r1", "stepover_mm":0.72}),
+            )
+            .unwrap(),
         )
         .unwrap();
     let job = draft.prepare(&part).unwrap();
@@ -272,8 +276,7 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
         .find(|op| op.id == id)
         .unwrap();
     let calculated = finish.calculated.as_ref().unwrap();
-    // The radial chip-thinning solve returns the stepover to floating precision.
-    assert!((calculated["stepover_mm"].as_f64().unwrap() - 0.72).abs() < 1e-5);
+    assert_eq!(calculated["params"]["stepover_mm"]["value"], 0.72);
     assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);
 
     let evidence =
@@ -798,7 +801,7 @@ fn replay_evidence_tracks_inputs_even_when_instructions_match() {
     };
     let mut job: chipwise_cam::Job = serde_json::from_value(json!({
         "machine":"test-mill", "material":"aluminum", "workholding":"none",
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":"facing",
           "enabled":true,"targets":{},"overrides":{"tool":"em4"}}]

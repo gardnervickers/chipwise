@@ -175,6 +175,18 @@ pub fn read_job_value(value: Value) -> Result<Job, JobFileError> {
     }
     check_version(&value)?;
     let mut value = value;
+    // Only written operations participate in a saved program. Discard the
+    // retired auto-populate bit before interpreting the setup itself.
+    for setup in value
+        .get_mut("setups")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(fields) = setup.as_object_mut() {
+            fields.remove("suggest");
+        }
+    }
     derive_kinds(&mut value)?;
     let mut job: Job = serde_json::from_value(value)
         .map_err(|error| JobFileError::Malformed(error.to_string()))?;

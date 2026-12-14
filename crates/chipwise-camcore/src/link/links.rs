@@ -664,11 +664,21 @@ impl State {
         approaches: &[Approach],
         tag: &MoveTag,
     ) -> Result<(Option<(Lead, Connection)>, Option<Rejection>), PlanError> {
+        // Consider every requested lead before returning an otherwise
+        // reachable entry's stock refusal. A different approach can fit.
+        let mut limited = None;
+        let mut connect =
+            |lead, approach| match self.connect(checks, surface, pass, lead, tag, approach) {
+                Err(error) if error.kind.is_finish_stock_refusal() => {
+                    limited.get_or_insert(error);
+                    Ok(None)
+                }
+                result => result,
+            };
         let mut selected = if let Some(lead) = bare
             && valid_lead(checks, lead, true, false)?
         {
-            self.connect(checks, surface, pass, lead, tag, Approach::Normal)?
-                .map(|connection| (lead, connection))
+            connect(lead, Approach::Normal)?.map(|connection| (lead, connection))
         } else {
             None
         };
@@ -686,15 +696,18 @@ impl State {
                     lead_block(checks, lead, true, cutting, lead_in_blocked.is_none())?
                 {
                     lead_in_blocked.get_or_insert(block);
-                } else if let Some(connection) =
-                    self.connect(checks, surface, pass, lead, tag, approach)?
-                {
+                } else if let Some(connection) = connect(lead, approach)? {
                     selected = Some((lead, connection));
                     break;
                 } else {
                     lead_in_blocked.get_or_insert((LeadBlock::Approach, None));
                 }
             }
+        }
+        if selected.is_none()
+            && let Some(error) = limited
+        {
+            return Err(error);
         }
         Ok((selected, lead_in_blocked))
     }
@@ -748,7 +761,12 @@ impl State {
             && let Some(previous) = self.end
             && checks.stock_above_flutes(previous.pose())
         {
-            return Ok(checks.blocked_entry(previous.pose(), Some(EntryBlock::Withdrawal)));
+            return Ok(checks.blocked_entry(
+                previous.pose(),
+                Some(EntryBlock::Withdrawal {
+                    clearance_mm: checks.options.stock.margin,
+                }),
+            ));
         }
         if let Some(error) = checks.machine_refusal(without_machine)? {
             return Ok(error);
@@ -919,6 +937,7 @@ impl State {
         // The first entry that is clear only with the cut's tolerance in the
         // part. It is used when no entry stays out of the part.
         let mut within_tolerance = None;
+        let mut limited = None;
         // A start that stands beside stock, with the cutter's rim on it, has
         // no column a plunge is proved down. That holds as much for a pass
         // that brings its own ramp as for one the linker enters.
@@ -974,9 +993,23 @@ impl State {
                     if checks.station_air(access.start, margin)?
                         && let Some(out_of_part) =
                             checks.entry_fit(at(&pass.samples[0]), &access.moves)?
-                        && (!matches!(style, EntryStyle::RampThroughSkin { .. })
-                            || runway::within_limits(checks, &access.moves)?)
                     {
+                        if matches!(style, EntryStyle::RampThroughSkin { .. })
+                            && let Err(error) = runway::check_limits(checks, &access.moves)
+                        {
+                            if !error.kind.is_finish_stock_refusal() {
+                                return Err(error);
+                            }
+                            // A blocked transfer is not evidence of excess
+                            // engagement. Prove access before naming it as
+                            // the only obstacle to an otherwise valid ramp.
+                            if limited.is_none()
+                                && self.access(checks, surface, &access, tag, None)?.is_some()
+                            {
+                                limited = Some(error);
+                            }
+                            continue;
+                        }
                         if !out_of_part {
                             within_tolerance.get_or_insert(access);
                         } else if let Some(connection) =
@@ -1040,10 +1073,11 @@ impl State {
             && checks
                 .entry_fit(at(&pass.samples[0]), &access.moves)?
                 .is_some()
+            && let Some(link) = self.access(checks, surface, &access, tag, None)?
         {
-            return self.access(checks, surface, &access, tag, None);
+            return Ok(Some(link));
         }
-        Ok(None)
+        limited.map_or(Ok(None), Err)
     }
 
     /// From the end of the previous piece to `lead` at or near the cutting
@@ -1191,6 +1225,41 @@ impl State {
                 return Ok(None);
             }
         }
+        // An offered step belongs to this pair of endpoints only. In
+        // particular the chord of an arc can pass straight through an island.
+        let proposed = pass.info.finish_link.filter(|link| {
+            link.from == previous.pass
+                && !previous.reversed
+                && previous.split.is_none()
+                && pass.split_before.is_none()
+                && link.start.distance(from.tip) <= CURVE_EPS
+                && link.end.distance(to.tip) <= CURVE_EPS
+                && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
+        });
+        let curved = pass.info.finish_link.is_some_and(|link| link.via.is_some());
+        if previous.cut_here
+            && previous.lead.motion.is_none()
+            && lead.motion.is_none()
+            && d > CURVE_EPS
+            && let Some(via) = proposed.and_then(|link| link.via)
+            && let Some(stock) = checks.finish_stock
+            && let Ok(curve @ Curve3::Arc { normal, .. }) =
+                Curve3::arc_through(from.tip, via, to.tip, CURVE_EPS)
+            && normal.get().cross(from.axis.get()).length() <= ANGULAR_EPS
+            && curve.length() <= checks.options.transfers.cutting_step_max_length
+        {
+            stats::link_candidate();
+            let motion = Motion {
+                axis: from.axis,
+                curve,
+                kind: MoveKind::Lead,
+            };
+            if stock.link_clear(curve, from.axis)? && checks.checked(motion, true, 0.0)? {
+                let mut connection = Connection::new(LinkKind::StayDown);
+                connection.add([motion], checks, tag);
+                return Ok(Some(connection));
+            }
+        }
         // Rows that cut both ways step from the end of one to the start of
         // the next. The step is a cut like the rows themselves: the flutes
         // may meet stock, and the rest of the tool and the part are checked
@@ -1199,6 +1268,7 @@ impl State {
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
             && d > CURVE_EPS
+            && !curved
             && d <= checks.options.transfers.cutting_step_max_length
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
@@ -1275,15 +1345,12 @@ impl State {
             }
         }
         if let Some(stock) = checks.finish_stock
-            && pass.info.finish_link_from == Some(previous.pass)
-            && !previous.reversed
+            && proposed.is_some()
+            && !curved
             && previous.cut_here
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
-            && previous.split.is_none()
-            && pass.split_before.is_none()
             && d <= checks.options.stay_down_reach()
-            && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
             stats::link_candidate();

@@ -63,7 +63,7 @@ const setAside = (document, id) => ({...document, ops:{...document.ops, [id]:{..
 test('edits to a toolpath preview until Apply, Discard keeps the job, and one Undo takes Apply back', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId, start, op:face} = await cube(page, {kind:'facing', name:'Coupon face'});
+    const {jobId, start, op:face} = await cube(page, {kind:'facing', toolId:'fm25', name:'Coupon face'});
     const params = (job) => job.setups[0].ops.find((op) => op.id === face.id).params;
     const rpm0 = face.params.rpm.value, step0 = face.params.stepover.value;
     assert.ok(rpm0 > 0 && step0 > 0, JSON.stringify(face.params));
@@ -177,7 +177,7 @@ function flush(l, what) {
 test('a preview\'s Discard and Apply stand once, at the foot of the properties pane, whatever it shows and at any width', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId, op:face} = await cube(page, {kind:'facing', name:'Coupon face'});
+    const {jobId, op:face} = await cube(page, {kind:'facing', toolId:'fm25', name:'Coupon face'});
     // Short enough that the toolpath's inspector scrolls.
     await page.setViewportSize({width:1400, height:400});
     await page.goto(`${url}#job=${jobId}`);
@@ -255,7 +255,7 @@ test('a preview\'s Discard and Apply stand once, at the foot of the properties p
 test('one click replaces a numeric setting and a second click can position the caret', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId} = await cube(page, {kind:'facing', name:'Coupon face'});
+    const {jobId} = await cube(page, {kind:'facing', toolId:'fm25', name:'Coupon face'});
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Coupon face/}).click();
     await page.getByRole('tab', {name:'Passes', exact:true}).click();
@@ -280,6 +280,32 @@ test('one click replaces a numeric setting and a second click can position the c
     await spindle.press('Tab');
     await page.keyboard.press('Shift+Tab');
     assert.equal(await selected(spindle), rpm);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('clearing the last floor set never promotes old face outlines into editable chains', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {kind:'flatFinish', name:'Seats', toolId:'em6',
+      targets:{faces:['face-54','face-46','face-47','face-3']}}, '../../../samples/manifold.step');
+    assert.ok(op.resolvedTargets.chains.length > 1);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Seats/}).first().click();
+    await page.getByRole('tab', {name:/Geometry/}).click();
+    const request = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/commands'));
+    await page.getByRole('button', {name:'Remove 4 faces', exact:true}).click();
+    await expectOk(await request);
+    await page.waitForFunction(id => {
+      const op = window.__workbench.S.doc.ops.get(id);
+      return op && !op.targetsAuthored && !op.targets?.faces?.length;
+    }, op.id);
+    assert.equal(await page.locator('.geo-item.chain').count(), 0);
+    const preview = await previewStarted(page);
+    const settled = await jobWhen(page, url, preview.jobId, job => !job.planning);
+    assert.deepEqual(settled.setups[0].ops[0].targets, {});
+    assert.equal(await page.locator('.geo-item.chain').count(), 0);
   } finally {
     await browser.close();
   }
@@ -331,7 +357,7 @@ test('split off a deselected floor in one preview step with the pinned cutter an
 test('a floor shows the inherited entry without starting an edit', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId} = await cube(page, {kind:'flatFinish', name:'Coupon floor'});
+    const {jobId} = await cube(page, {kind:'flatFinish', toolId:'em6', name:'Coupon floor'});
     const before = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Coupon floor/}).click();
@@ -354,7 +380,7 @@ test('a floor shows the inherited entry without starting an edit', {skip:!url &&
 test('every advertised sketch renders on a real inspector row without clipping or editing', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId} = await cube(page, {kind:'flatFinish', name:'Coupon floor'});
+    const {jobId} = await cube(page, {kind:'flatFinish', toolId:'em6', name:'Coupon floor'});
     const before = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Coupon floor/}).click();
@@ -417,7 +443,7 @@ test('every advertised sketch renders on a real inspector row without clipping o
 test('feed and height help follows the focused control and yields to editing', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId} = await cube(page, {kind:'adaptive', name:'Coupon roughing'});
+    const {jobId} = await cube(page, {kind:'adaptive', toolId:'em6', name:'Coupon roughing'});
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Coupon roughing/}).click();
     await page.getByRole('tab', {name:/^Tool$/}).click();
@@ -450,7 +476,7 @@ test('feed and height help follows the focused control and yields to editing', {
 test('inspecting the tab profiles keeps the active preview and the chosen shape', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId} = await cube(page, {kind:'contour', name:'Coupon profile'});
+    const {jobId} = await cube(page, {kind:'contour', toolId:'em6', name:'Coupon profile'});
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Coupon profile/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
@@ -491,7 +517,7 @@ test('inspecting the tab profiles keeps the active preview and the chosen shape'
 test('Apply refuses a preview whose job changed elsewhere, keeping that change', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId, start, op:profile} = await cube(page, {kind:'contour', name:'Coupon profile'});
+    const {jobId, start, op:profile} = await cube(page, {kind:'contour', toolId:'em6', name:'Coupon profile'});
     const opOf = (job) => job.setups[0].ops.find((op) => op.id === profile.id);
     const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);

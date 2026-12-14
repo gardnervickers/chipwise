@@ -8,13 +8,12 @@ use chipwise::{Document, Engine, EngineOptions, PostRequest};
 fn hosts_agree_on_emitted_motion_omission_and_changed_instructions() {
     let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
     let mut authored = Draft::new("cube.step", "");
-    authored.every_face = false;
     authored.settings["machine"]["profileId"] = json!("pm728vt");
     authored.settings["material"] = json!("aluminum");
     authored.engine = serde_json::from_value(json!({
         "schema_version":2, "step":{"filename":"cube.step"},
         "machine":"pm728vt", "material":"aluminum", "workholding":"none",
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
             "origin":{"custom":[0.,0.,0.]}}],
         "operations":[

@@ -12,6 +12,22 @@ use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
+
+async fn saved_rotary(app: &Router, name: &str) -> String {
+    let (file, step): (&[u8], &[u8]) = match name {
+        "shaft" => (
+            include_bytes!("../../../../../cam/samples/shaft.job.json"),
+            include_bytes!("../../../../../cam/samples/shaft.step"),
+        ),
+        "bearing-block" => (
+            include_bytes!("../../../../../cam/samples/bearing-block.job.json"),
+            include_bytes!("../../../../../cam/samples/bearing-block.step"),
+        ),
+        _ => unreachable!(),
+    };
+    let saved: Value = serde_json::from_slice(file).unwrap();
+    submit_step(app, &format!("{name}.step"), step, Some(&saved)).await
+}
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 use chipwise_cam::{
     rotary_plan::AxisSetting,
@@ -79,17 +95,7 @@ async fn shaft_wrapped(
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let job = match step {
-        None => {
-            let created = call(
-                &app,
-                "POST",
-                "/api/jobs",
-                json!({"sample":"shaft"}),
-                StatusCode::ACCEPTED,
-            )
-            .await;
-            format!("/api/jobs/{}", created["jobId"].as_str().unwrap())
-        }
+        None => saved_rotary(&app, "shaft").await,
         Some(step) => {
             let (job, _) = upload(&app, "shaft-groove.step", step, None).await;
             call(
@@ -139,13 +145,13 @@ async fn shaft_wrapped(
         .unwrap();
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     // The sample opens on round bar stock, on the bar's axis, on the PM728.
-    // The suggested zero keeps that point on the rotary's centreline.
+    // The saved zero keeps that point on the rotary's centreline.
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     assert_eq!(
-        snapshot["setups"][0]["zero"]["suggested"]["origin"]["custom"],
+        snapshot["setups"][0]["origin"]["custom"],
         json!([0., 0., 0.]),
         "{}",
-        snapshot["setups"][0]["zero"]
+        snapshot["setups"][0]["origin"]
     );
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
@@ -372,25 +378,24 @@ async fn shaft_wrapped(
 }
 
 /// A setup on a machine whose table rotary carries the part says which
-/// line turns on it: suggested from the bar, set from a pick or a line, and
+/// line turns on it: taken from the bar, set from a pick or a line, and
 /// the work zero's Y and Z sit on it. On the bar coupon, whose face-0 is a
 /// side of the bar.
 #[tokio::test]
-async fn the_bar_coupons_rotary_axis_is_suggested_set_and_seats_the_zero() {
+async fn the_bar_coupons_stock_axis_can_be_replaced_and_seats_the_zero() {
     let (app, job) = bar_coupon_job();
-    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
+    stock_axis_can_be_replaced_and_seats_the_zero(&app, &job).await;
 }
 
-/// The setup's rotary axis is suggested from the bar, set from a picked face
+/// The setup's rotary axis is taken from the bar, set from a picked face
 /// (face-0, a side of the bar) or a line, and the zero's Y and Z follow the
 /// line. A line across the rotary is refused with the reason, null returns
-/// to the suggestion, and a setting that is neither a pick nor a line is
+/// to the stock axis, and a setting that is neither a pick nor a line is
 /// refused.
-async fn rotary_axis_is_suggested_set_and_seats_the_zero(app: &axum::Router, job: &str) {
+async fn stock_axis_can_be_replaced_and_seats_the_zero(app: &axum::Router, job: &str) {
     let snapshot = wait_for_plan(app, job).await;
     let axis = &snapshot["setups"][0]["rotaryAxis"];
-    assert_eq!(axis["source"], "suggested", "{axis}");
-    assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
+    assert_eq!(axis["source"], "stock", "{axis}");
     assert_eq!(axis["direction"], json!([1., 0., 0.]), "{axis}");
     assert_eq!(axis["zeroOnAxis"], true, "{axis}");
     let set = |axis: Value| json!({"commands":[{"action":"setupSettings","target":"top","body":{"rotaryAxis":axis}}]});
@@ -473,10 +478,7 @@ async fn rotary_axis_is_suggested_set_and_seats_the_zero(app: &axum::Router, job
         StatusCode::OK,
     )
     .await;
-    assert_eq!(
-        edited["job"]["setups"][0]["rotaryAxis"]["source"],
-        "suggested"
-    );
+    assert_eq!(edited["job"]["setups"][0]["rotaryAxis"]["source"], "stock");
     // A shape that is neither a pick nor a line is refused.
     call(
         &app,
@@ -573,7 +575,6 @@ fn bar_server(name: &str, step: &[u8]) -> (std::sync::Arc<App>, axum::Router, St
     let app = super::super::super::router_for(server.clone());
     let session = server
         .create_with(name, step.to_vec(), |draft| {
-            draft.every_face = false;
             let settings = &mut draft.settings;
             settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
             settings["machine"]["profileId"] = json!("pm728vt");
@@ -613,7 +614,7 @@ async fn bar_flat_finish_after_roughing_on_bar_stock() {
             &app,
             "POST",
             &format!("{job}/ops"),
-            json!({"kind":kind,"setup":setup}),
+            json!({"kind":kind,"setup":setup,"toolId":"em4"}),
             StatusCode::OK,
         )
         .await;
@@ -664,15 +665,7 @@ async fn bar_flat_finish_after_roughing_on_bar_stock() {
 async fn shaft_default_plan_turns_the_bar() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let job = saved_rotary(&app, "shaft").await;
     let snapshot = wait_for_plan(&app, &job).await;
     assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
@@ -847,15 +840,7 @@ async fn groove_line_is_engraved_around_the_bar() {
 async fn surface_edge_engraving_asks_for_a_depth() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let job = saved_rotary(&app, "shaft").await;
     wait_for_plan(&app, &job).await;
     // edge-0 is the bar's end circle, on its 12 mm surface.
     let added = call(
@@ -901,15 +886,7 @@ async fn surface_edge_engraving_asks_for_a_depth() {
 async fn shaft_heights_are_radii_about_the_rotary() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let job = saved_rotary(&app, "shaft").await;
     let snapshot = wait_for_plan(&app, &job).await;
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap().clone();
     let wrapped = ops.iter().find(|op| op["kind"] == WRAPPED_POCKET).unwrap();
@@ -981,15 +958,7 @@ async fn shaft_heights_are_radii_about_the_rotary() {
 async fn bearing_blocks_are_cut_from_round_bar() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"bearing-block"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let job = saved_rotary(&app, "bearing-block").await;
     let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
     let draft = call(
         &app,
@@ -1185,8 +1154,14 @@ async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
         })
         .collect();
     // Rapids only in and out: the flat's arcs never lift between them.
-    let first_cut = moves.iter().position(|(kind, _)| *kind == MoveKind::Cut).unwrap();
-    let last_cut = moves.iter().rposition(|(kind, _)| *kind == MoveKind::Cut).unwrap();
+    let first_cut = moves
+        .iter()
+        .position(|(kind, _)| *kind == MoveKind::Cut)
+        .unwrap();
+    let last_cut = moves
+        .iter()
+        .rposition(|(kind, _)| *kind == MoveKind::Cut)
+        .unwrap();
     assert!(
         moves[first_cut..last_cut]
             .iter()

@@ -91,12 +91,12 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
+        .route("/api/jobs/{id}/ops/{op}/calculate", get(calculate_cut))
         .route(
             "/api/jobs/{id}/ops/{op}/rotary-estimates",
             get(rotary_estimates),
         )
         .route("/api/jobs/{id}/ops/{op}/method", post(change_method))
-        .route("/api/jobs/{id}/suggest", post(suggest))
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/bodies", get(bodies).put(pick_bodies))
         .route(
@@ -108,14 +108,6 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
             patch(edit_setup).delete(delete_setup),
         )
         .route("/api/jobs/{id}/setups/{setup}/preview", post(setup_preview))
-        .route(
-            "/api/jobs/{id}/setups/{setup}/auto-toolpaths",
-            post(auto_toolpaths),
-        )
-        .route(
-            "/api/jobs/{id}/setups/{setup}/auto-toolpaths/preview",
-            get(suggestions),
-        )
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route("/api/jobs/{id}/sim", get(simulation))
@@ -309,7 +301,6 @@ async fn create(
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
         let mut step = None;
         let mut saved = None;
-        let mut every_face = false;
         while let Some(field) = multipart
             .next_field()
             .await
@@ -333,14 +324,9 @@ async fn create(
                 continue;
             }
             if field.name() == Some("autoToolpaths") {
-                // Open with setups and suggested toolpaths for every face
-                // the part is cut from, instead of an empty job.
-                every_face = field
-                    .text()
-                    .await
-                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?
-                    == "true";
-                continue;
+                return Err(ApiError::invalid(
+                    "Automatic toolpaths have been removed. Upload the STEP and add a setup.",
+                ));
             }
             if field.name() != Some("file") {
                 continue;
@@ -367,17 +353,7 @@ async fn create(
         if let Some(draft) = saved {
             (app.reopen(draft, Some(bytes))?, false)
         } else {
-            (
-                app.create_with(&filename, bytes, |draft| {
-                    draft.every_face = every_face;
-                    // An empty job starts with no machine picked.
-                    if !every_face {
-                        draft.settings["machine"]["profileId"] = Value::Null;
-                    }
-                    Ok(())
-                })?,
-                true,
-            )
+            (app.create(&filename, bytes)?, true)
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
@@ -403,24 +379,7 @@ async fn create(
                     }
                 };
                 let filename = format!("{sample}.step");
-                // Each rotary sample opens as an authored job: its bar, the
-                // owner's 4th-axis mill, its zero on the bar's axis and every
-                // toolpath at the angle it was written at. Nothing is added.
-                let authored: Option<&[u8]> = match sample.as_str() {
-                    "shaft" => Some(include_bytes!("../../../cam/samples/shaft.job.json")),
-                    "bearing-block" => Some(include_bytes!(
-                        "../../../cam/samples/bearing-block.job.json"
-                    )),
-                    _ => None,
-                };
-                let session = if let Some(job) = authored {
-                    app.reopen(crate::read_saved_draft(job)?, Some(step.to_vec()))?
-                } else if TWO_SIDED_SAMPLES.contains(&sample.as_str()) {
-                    app.create_with(&filename, step.to_vec(), both_sides)?
-                } else {
-                    app.create(&filename, step.to_vec())?
-                };
-                (session, true)
+                (app.create(&filename, step.to_vec())?, true)
             }
             Import::Saved(draft) => (
                 app.reopen(
@@ -608,6 +567,34 @@ async fn mesh(
     .map_err(ApiError::internal)?
     .map_err(ApiError::invalid)?;
     Ok(glb(bytes))
+}
+
+#[derive(Deserialize)]
+struct CutQuery {
+    rev: u64,
+}
+
+/// Calculate a possible edit without changing the draft, its revision, or its
+/// preview. Applying it is an ordinary, undoable operation edit.
+async fn calculate_cut(
+    State(app): State<Arc<App>>,
+    Path((id, op)): Path<(String, String)>,
+    Query(CutQuery { rev }): Query<CutQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let session = app.find_job(&id).await?;
+    let (part, draft) = {
+        let state = session.lock()?;
+        check_rev(&state, Some(rev))?;
+        (state.whole_part()?, state.draft.clone())
+    };
+    let report =
+        tokio::task::spawn_blocking(move || draft.calculate_cut(&part, &op, app.registry()))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::invalid)?;
+    let state = session.lock()?;
+    check_rev(&state, Some(rev))?;
+    Ok(Json(json!({"rev":rev,"values":report})))
 }
 
 #[derive(Deserialize)]
@@ -1131,6 +1118,7 @@ async fn mutate(
             }
             if let (Some(preview), Some(preview_state)) = (&applying, applying_state.as_deref_mut())
             {
+                state.apply_work(preview_state);
                 preview.close(preview_state);
             }
             state.focus = focus;
@@ -1219,7 +1207,6 @@ job_edit!(fixtures, "fixtures", "Change fixtures");
 job_edit!(add_op, "add", "Add operation");
 job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
 job_edit!(reorder, "reorder", "Reorder operations");
-job_edit!(suggest, "suggest", "Suggest operations");
 job_edit!(setup, "setup", "Add setup");
 
 async fn save_tool(
@@ -1365,20 +1352,6 @@ async fn bodies(
     })))
 }
 targeted_edit!(delete_setup, "setupDelete", "Delete setup");
-targeted_edit!(auto_toolpaths, "autoToolpaths", "Add suggested toolpaths");
-
-/// The operations a setup's auto-toolpaths would add, for a checklist
-/// before anything is added. Adds nothing.
-async fn suggestions(
-    State(app): State<Arc<App>>,
-    Path((id, setup)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    let result = tokio::task::spawn_blocking(move || app.suggestions(&id, &setup))
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(result))
-}
-
 /// A setup as an edit would leave it, for live dragging and hovering. Reads
 /// the job and applies nothing.
 async fn setup_preview(
@@ -2179,28 +2152,4 @@ async fn setup_sheet(
         );
     }
     Ok(response)
-}
-
-/// These examples open with their second side set up: nothing turns a part
-/// over on its own (#45).
-const TWO_SIDED_SAMPLES: [&str; 2] = ["bracket", "mold"];
-
-fn both_sides(draft: &mut crate::draft::Draft) -> Result<(), String> {
-    draft.add_setup("top", None)?;
-    draft.add_setup("bottom", None).map(drop)
-}
-
-#[cfg(test)]
-#[test]
-fn two_sided_examples_open_with_the_top_and_its_second_side() {
-    let mut draft = crate::draft::Draft::new("bracket.step", "");
-    both_sides(&mut draft).unwrap();
-    let setups: Vec<_> = draft
-        .engine
-        .setups
-        .iter()
-        .map(|setup| (setup.axes.face(), setup.secondary_roughing))
-        .collect();
-    assert_eq!(setups, [(Some("top"), false), (Some("bottom"), true)]);
-    assert_eq!(TWO_SIDED_SAMPLES, ["bracket", "mold"]);
 }

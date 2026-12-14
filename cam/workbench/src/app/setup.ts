@@ -6,7 +6,7 @@ import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
 import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue, loadBodies, pickProduct } from './session.ts';
-import { closePanel, loadSuggestion, openAdder, openPanel } from './select.ts';
+import { closePanel, openPanel } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { useRecord, materialRecords, materialSection } from './shop.ts';
 import { update } from './view.ts';
@@ -33,8 +33,7 @@ export function pickSetupAxisDone() {
   update();
 }
 
-// Open the setup on its WCS tab. The initial machine choice can still make
-// the nominal top setup, and the browser can request another model side.
+// Only the operator adds a setup, with its model side or a picked axis.
 export async function addSetup(side?: string) {
   if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
   const jobId = S.jobId;
@@ -50,15 +49,6 @@ export async function addSetup(side?: string) {
     const added = result?.setup?.id ?? result?.setupId;
     if (!added || S.jobId !== jobId) return;
     openPanel({kind:'setup', id:added, tab:'wcs'});
-    if (side) return;
-    // A turned part on a machine with a rotary starts on the 4th axis: its
-    // own round faces give the axis, and its section across that axis is
-    // about as wide as it is deep.
-    const setup = S.job?.setups.find((x) => x.id === added);
-    const line = setup?.rotaryAxis, axis = lineAxis(line?.direction);
-    if (setup && axis && rotaryOf(setup).machine && ['cylinder', 'bar'].includes(line.suggestedFrom) && roundSection(modelBounds(), axis)) {
-      turnOnBar(setup, axis, '4th-axis setup');
-    }
   });
 }
 
@@ -82,14 +72,6 @@ export function shortestBar(setup: Setup, stock: any) {
   if (!rotaryOf(setup).on || !b || stock.mode !== 'cylinder') return null;
   const k = 'xyz'.indexOf(stock.axis ?? 'z');
   return b.max[k] - b.min[k] + (setup.chuck?.grip ?? 0) + (setup.chuck?.stickOut ?? 0);
-}
-
-// Whether a part's section across a model axis is near square, as a part
-// turned from bar is.
-function roundSection(bounds: any, axis: string) {
-  if (!bounds) return false;
-  const [a, b] = [0, 1, 2].filter((i) => i !== 'xyz'.indexOf(axis)).map((i) => bounds.max[i] - bounds.min[i]);
-  return Math.min(a, b) > 0 && Math.max(a, b) / Math.min(a, b) < 1.25;
 }
 
 // An edit to the open setup.
@@ -187,7 +169,7 @@ export function rotaryOf(setup: Setup | undefined) {
   const id = S.job?.settings?.machine?.profileId;
   const machine = !!S.manifest!.library('machines').find((m: any) => m.id === id)?.rotaryAxes?.length;
   const axis = setup?.rotaryAxis ?? null;
-  return {machine:machine && !!axis, on:!setup?.threeAxis && !!axis?.zeroOnAxis, sign:S.job?.settings?.rotarySignStatus ?? null, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
+  return {machine:machine && !!axis, on:!setup?.threeAxis && !!axis?.zeroOnAxis, sign:S.job?.settings?.rotarySignStatus ?? null, bar:axis?.source === 'stock', axis};
 }
 
 // The origin as the setup has it, to edit one part of it.
@@ -251,7 +233,7 @@ export function panelAction(act: string, v?: any) {
       if (!first) toast(`Machine changed from ${named(was)} to ${named(v)}. Undo puts it back.`);
       if (!first || S.job?.setups.length) return;
       if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
-      else addSetup();
+      else closePanel();
     });
     redraw();
     return;
@@ -279,15 +261,6 @@ export function panelAction(act: string, v?: any) {
   }
   const setup = setupNow(setupOf());
   if (!setup) return;
-  if (act === 'suggest') {
-    openAdder(setup.id);
-    void loadSuggestion(setup.id);
-    return;
-  }
-  if (act === 'restore') {
-    void enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
-    return;
-  }
   const rot = setup.frame?.rotation;
   const stock = stockNow();
   if (act === 'tab') { S.panel = {...panel, tab:v}; disarm(); S.zeroPick = null; update(); syncSnaps(); return; }
@@ -328,7 +301,7 @@ export function panelAction(act: string, v?: any) {
       void editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
-    turnOnBar(setup, defaultBarAxis(setup.rotaryAxis?.candidates, stock), '4th-axis setup');
+    turnOnBar(setup, defaultBarAxis(stock), '4th-axis setup');
     return;
   }
   if (act === 'abar') { disarm(); turnOnBar(setup, v, `A along the part's ${v.toUpperCase()}`); return; }

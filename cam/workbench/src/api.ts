@@ -31,7 +31,7 @@ const previews = new Map<string, string>();
 export const PREVIEW_OPEN = 'Apply or discard the preview first.';
 const OP_ACTIONS = new Set(['add', 'edit', 'delete', 'duplicate', 'reorder']);
 // Requests that ask without changing the job.
-const ASKS = /^\/(ops\/[^/]+\/axis-preview|proposals(\/time)?|verify)$/;
+const ASKS = /^\/(ops\/[^/]+\/axis-preview|verify)$/;
 const TOOLPATH_EDITS = /^\/(ops(\/reorder|\/[^/]+(\/method|\/duplicate)?)?|tools\/[^/]+)$/;
 
 export const toolpathsOnly = (commands: any[]) => commands.every((c) => OP_ACTIONS.has(c?.action));
@@ -184,24 +184,20 @@ export const api = {
   settings: (id: Id, body: any) => request(job(id, '/settings'), {method: 'PATCH', body}),
   fixtures: (id: Id, body: any) => request(job(id, '/fixtures'), {method: 'PUT', body}),
   addOp: (id: Id, body: any) => request(job(id, '/ops'), {method: 'POST', body}),
-  editOp: (id: Id, opId: string, body: any) => request(op(id, opId), {method: 'PATCH', body}),
+  calculateCut: (id: Id, opId: string, rev: number, signal: AbortSignal) =>
+    request(query(op(id, opId, '/calculate'), {rev}), {signal}),
+  editOp: (id: Id, opId: string, body: any, rev?: number) => request(op(id, opId), {method: 'PATCH', body, rev}),
   deleteOp: (id: Id, opId: string) => request(op(id, opId), {method: 'DELETE'}),
   // Another method of the same command, in place: the id, order and shared settings stay.
   changeMethod: (id: Id, opId: string, body: any) => request(op(id, opId, '/method'), {method: 'POST', body}),
   duplicateOp: (id: Id, opId: string) => request(op(id, opId, '/duplicate'), {method: 'POST', body: {}}),
   axisPreview: (id: Id, opId: string, body: any) => request(op(id, opId, '/axis-preview'), {method: 'POST', body}),
   reorder: (id: Id, body: any) => request(job(id, '/ops/reorder'), {method: 'POST', body}),
-  suggest: (id: Id, body: any) => request(job(id, '/suggest'), {method: 'POST', body}),
-  proposals: (id: Id, body: any, signal?: AbortSignal) => request(job(id, '/proposals'), {method: 'POST', body, signal}),
-  optionTime: (id: Id, body: any, signal?: AbortSignal) => request(job(id, '/proposals/time'), {method: 'POST', body, signal}),
   issues: (id: Id) => request(job(id, '/issues')),
   accept: (id: Id, key: string) => request(job(id, `/verify/problems/${encodeURIComponent(key)}/accept`), {method: 'POST', body: {}}),
   commands: (id: Id, commands: any[]) => request(job(id, '/commands'), {method: 'POST', body: {commands}}),
   addSetup: (id: Id, body: any) => request(job(id, '/setups'), {method: 'POST', body}),
   editSetup: (id: Id, setup: string, body: any) => request(job(id, `/setups/${encodeURIComponent(setup)}`), {method: 'PATCH', body}),
-  autoToolpaths: (id: Id, setup: string, skip: string[] = []) =>
-    request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths`), {method: 'POST', body: {keepEdited: true, skip}}),
-  suggestedToolpaths: (id: Id, setup: string) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths/preview`)),
   deleteSetup: (id: Id, setup: string, body: any) => request(job(id, `/setups/${encodeURIComponent(setup)}`), {method: 'DELETE', body}),
   bodies: (id: Id) => request(job(id, '/bodies')),
   pickBodies: (id: Id, body: any) => request(job(id, '/bodies'), {method: 'PUT', body}),

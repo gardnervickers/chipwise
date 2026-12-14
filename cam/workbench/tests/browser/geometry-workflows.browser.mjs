@@ -35,8 +35,8 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     await expectOk(await page.request.post(`${job}/commands`, {data:{commands:[
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
-      {action:'add', body:{kind:'contour', setup:'top', name:'Guide'}},
-      {action:'add', body:{kind:'drill', setup:'top', name:'Holes op'}},
+      {action:'add', body:{kind:'contour', setup:'top', toolId:'em6', name:'Guide'}},
+      {action:'add', body:{kind:'drill', setup:'top', toolId:'drill6', name:'Holes op'}},
     ]}}));
     await page.goto(`${url}#job=${jobId}`);
     const spec = (kind) => page.evaluate((k) => window.__workbench.S.manifest.kind(k).schema.targets.geometry, kind);

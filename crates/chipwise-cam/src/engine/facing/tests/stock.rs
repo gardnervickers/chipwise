@@ -11,7 +11,10 @@ fn face_mill_rechecks_shank_clearance_after_earlier_levels() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = Job {
-        setups: vec![JobSetup::default()],
+        setups: vec![JobSetup {
+            fixture_program: true,
+            ..Default::default()
+        }],
         stock: Stock::grown([2.5, 2.5, 1.0], [2.5, 2.5, 5.0]),
         workholding: Some(Workholding::None),
         ..Job::default()
@@ -47,7 +50,10 @@ fn face_mill_rechecks_shank_clearance_after_earlier_levels() {
 fn facing_one_way_returns_above_oversize_stock() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
-        setups: vec![JobSetup::default()],
+        setups: vec![JobSetup {
+            fixture_program: true,
+            ..Default::default()
+        }],
         stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
@@ -113,7 +119,10 @@ fn facing_one_way_returns_above_oversize_stock() {
 fn facing_committed_stock_matches_posted_replay() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
-        setups: vec![JobSetup::default()],
+        setups: vec![JobSetup {
+            fixture_program: true,
+            ..Default::default()
+        }],
         stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
@@ -236,6 +245,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
                 z: OriginZ::PartTop,
                 ..Origin::default()
             },
+            fixture_program: true,
             ..JobSetup::default()
         })
         .to_vec();
@@ -305,6 +315,7 @@ fn an_added_facing_cuts_any_side_the_blank_covers_and_is_suggested_on_none() {
         .map(|side| JobSetup {
             id: side.into(),
             axes: crate::SetupAxes::facing(side).unwrap(),
+            fixture_program: true,
             ..JobSetup::default()
         })
         .to_vec();

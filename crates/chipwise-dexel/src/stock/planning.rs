@@ -268,9 +268,10 @@ pub fn sweep_prepared_reusing(
 
 /// [sweep_prepared_reusing], or [sweep_prepared_with_cutting_inset]
 /// without `tiles`, taking rays from `audited` instead of sweeping them
-/// when `audited` is `previous` cut by exactly the sweeps of these moves'
-/// first moves, in this order, and by nothing else, in commits whose
-/// budgets solve each sweep as this one commit would. Only the sweeps after
+/// when the audit proves the same ordered prefix of removals from the
+/// same predecessor. Extra audit sweeps may be omitted only if they own
+/// no removal on any ray. The budgets of both streams must solve each
+/// sweep as this one commit would. Only the sweeps after
 /// those are solved, on `audited`'s rays. A ray's history then holds the
 /// same removals, numbered by the same sweeps, as the sweep would leave.
 /// Everything else, the recorded moves and their timing, the motion block,
@@ -425,13 +426,11 @@ fn sweep_continuation(
     let (rays, sparse_remaining) = if let Some(tiles) = prepared {
         let predecessor =
             planning_predecessor.ok_or("Prepared replay requires predecessor stock")?;
-        let taken = audited
-            .and_then(|audited| Some((audited, audited.cut_from(predecessor, &sweeps)?)))
-            .filter(|&(_, covered)| covered > 0 && super::solved_alike_in_runs(grid, &sweeps));
+        let taken = audited.and_then(|a| a.cut_from(predecessor, moves.len(), &sweeps));
         let (rays, summary) = match taken {
-            Some((audited, covered)) => {
-                adopted = covered;
-                sparse::adopt_rays(predecessor, audited, covered, &mut totals)?
+            Some(prefix) => {
+                adopted = prefix.covered;
+                sparse::adopt_rays(predecessor, prefix, &mut totals)?
             }
             None => sparse::continue_rays(predecessor, &mut totals, tiles)?,
         };
@@ -763,27 +762,31 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
-    /// How many of `sweeps`, the sweeps of a continuation of `previous`
-    /// numbered from its moves, cut `previous` into this stock and nothing
-    /// else: a first run of them that is all a first run of the moves
-    /// sweeps. This stock descends from `previous`'s blank through motion
-    /// blocks of exactly those moves to `previous`'s own, and the sweeps it
-    /// appended are that run, bit for bit and in order. Stocks of one blank
-    /// and one chain of motion blocks hold the same rays, so this stock
-    /// holds the rays that run leaves on `previous`, each sweep solved as
-    /// here. `None` for any other stock.
-    fn cut_from(&self, previous: &PlanningStock, sweeps: &[RecordedSweep]) -> Option<usize> {
-        let (offset, motion) = (previous.stock.sweeps.len(), previous.stock.moves.len());
-        let covered = self.stock.sweeps.len().checked_sub(offset)?;
-        let moves = self.stock.moves.len().checked_sub(motion)?;
+    /// A common root and the exact predecessor motion chain establish the
+    /// starting rays. Only a prefix ending between moves is eligible, since
+    /// a turn's last sweep can be recorded after the next move begins.
+    fn cut_from(
+        &self,
+        previous: &PlanningStock,
+        requested_moves: usize,
+        sweeps: &[RecordedSweep],
+    ) -> Option<sparse::AuditedPrefix> {
+        let moves = self
+            .stock
+            .moves
+            .len()
+            .checked_sub(previous.stock.moves.len())?;
         if !Arc::ptr_eq(&self.root, &previous.root)
             || self.stock.grid.dims != previous.stock.grid.dims
-            || covered > sweeps.len()
-            // Those sweeps are all the first moves sweep: a move's last
-            // turn can be recorded after the next move begins.
-            || sweeps[..covered].iter().any(|sweep| sweep.motion >= moves)
-            || sweeps[covered..].iter().any(|sweep| sweep.motion < moves)
+            || moves > requested_moves
         {
+            return None;
+        }
+        let covered = sweeps
+            .iter()
+            .position(|s| s.motion >= moves)
+            .unwrap_or(sweeps.len());
+        if covered == 0 || sweeps[covered..].iter().any(|s| s.motion < moves) {
             return None;
         }
         let mut block = self.geometry.as_ref();
@@ -797,16 +800,13 @@ impl PlanningStock {
             (None, None) => true,
             _ => false,
         };
-        (counted == moves
-            && same_start
-            && sweeps[..covered].iter().enumerate().all(|(index, sweep)| {
-                let sweep = RecordedSweep {
-                    motion: sweep.motion + motion,
-                    ..*sweep
-                };
-                sweep.same(&self.stock.sweeps[offset + index])
-            }))
-        .then_some(covered)
+        if counted != moves
+            || !same_start
+            || !super::solved_alike_in_runs(previous.stock.grid, sweeps)
+        {
+            return None;
+        }
+        sparse::audited_prefix(previous, self, &sweeps[..covered])
     }
 
     /// Ask the next continuation for its changed ray projections. A concurrent

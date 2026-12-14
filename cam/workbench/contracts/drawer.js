@@ -4,28 +4,29 @@
 // uses come first, then the rest of the job's library, then the shop's.
 // Choosing one is a finishing act: the drawer closes and the Tool step folds.
 // When the plan says which tools fit the toolpath, the drawer opens on just
-// those, best first; one chip shows the whole library.
+// those in tool library order; one chip shows the whole library.
 import { template } from '../src/lib/format.ts';
 import { choicesOf } from './shop.js';
 
-// Where a record sits in the drawer: used by a toolpath, in the job, or only
-// kept in the shop.
-const rank = (record, used) => used.has(record.id) ? 0 : record.mine ? 2 : 1;
-
-// The tools that fit, in the plan's order (best first), with the one in use
-// kept at the end when it is not among them.
-export function fitting(records, fits, current) {
-  const at = new Map(fits.map((id, i) => [id, i]));
-  const out = records.filter((r) => at.has(r.id)).sort((a, b) => at.get(a.id) - at.get(b.id));
-  const mine = records.find((r) => r.id === current && !at.has(r.id));
-  return mine ? [...out, mine] : out;
+// The drawing may estimate a missing dimension. The numbers a machinist
+// compares must come from the actual tool record.
+export function fluteLength(tool) {
+  const length = tool?.flute_length ?? tool?.fluteLength;
+  return Number.isFinite(length) && length > 0 ? length : null;
 }
 
-// The toolpath's own tool types come first, in its order (a drill before an
-// end mill for holes), then by where each sits.
-export function rankTools(records, used, types = []) {
-  const kind = (r) => types.includes(r.type) ? types.indexOf(r.type) : types.length;
-  return records.map((r, i) => [r, i]).sort(([a, i], [b, j]) => kind(a) - kind(b) || rank(a, used) - rank(b, used) || i - j).map(([r]) => r);
+// One physical mount per tool in a setup. A different setup may mount the
+// same tool at another length. Count only operations that request it.
+export function sharesMount(ops, op) {
+  return Boolean(op.toolId && op.enabled !== false && ops.some(other =>
+    other.id !== op.id && other.enabled !== false && other.toolId === op.toolId));
+}
+
+// Filtering never reorders the library. Keep the current cutter visible
+// even if a later change to the geometry rules it out.
+export function fitting(records, fits, current) {
+  const allowed = new Set(fits);
+  return records.filter(r => allowed.has(r.id) || r.id === current);
 }
 
 // The fields a drawer offers as filter chips: the section's choice fields,

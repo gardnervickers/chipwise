@@ -448,6 +448,7 @@ pub struct WorkholdingAdequacy {
 #[serde(rename_all = "UPPERCASE")]
 pub enum WorkholdingClassification {
     Ok,
+    Unrated,
     Warn,
     Refuse,
 }

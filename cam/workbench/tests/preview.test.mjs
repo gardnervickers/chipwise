@@ -214,7 +214,7 @@ test('while previewing, job and setup writes are refused before they are sent; t
   assert.equal(ok('c', '/commands', 'POST', {commands:[{action:'edit'}, {action:'setupSettings'}]}), false);
   for (const [tail, method] of [['/settings', 'PATCH'], ['/fixtures', 'PUT'], ['/setups', 'POST'], ['/setups/top', 'PATCH'],
     ['/setups/top', 'DELETE'], ['/post', 'POST'], ['/bodies', 'PUT'], ['/model', 'POST'], ['/file', 'PUT'],
-    ['/suggest', 'POST'], ['/setups/top/auto-toolpaths', 'POST'], ['/verify/problems/k/accept', 'POST']]) {
+    ['/verify/problems/k/accept', 'POST']]) {
     assert.equal(previewRefusal('c', tail, method, {}), PREVIEW_OPEN, `${method} ${tail}`);
   }
   assert.equal(ok('c', '', 'POST', {history:true}), true);
@@ -222,7 +222,6 @@ test('while previewing, job and setup writes are refused before they are sent; t
   assert.equal(ok('b', '/ops/rough', 'PATCH'), false);
   assert.equal(ok('b', '/preview/apply', 'POST'), true);
   assert.equal(ok('b', '/ops/rough/axis-preview', 'POST'), true);
-  assert.equal(ok('b', '/proposals', 'POST'), true);
   assert.equal(ok('other', '/settings', 'PATCH'), true);
   assert.equal(ok('c', '', 'GET'), true);
   api.previewClosed('c');

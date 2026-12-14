@@ -18,7 +18,7 @@ const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.ste
 fn facing_job() -> Job {
     serde_json::from_value(json!({
         "machine":"pm728vt", "material":"aluminum", "workholding":"none",
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
             "origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":FACE,"setup":"top","kind":"facing","enabled":true,
@@ -190,28 +190,23 @@ fn parallel_roughing_edit_on_a_quarter_mm_grid_matches_fresh() {
     pool(4).install(|| check_roughing_edit(true));
 }
 
+#[path = "support/pocket.rs"]
+mod pocket;
+
 fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
     use sha2::{Digest, Sha256};
     use std::time::Instant;
 
     const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
-    let mut job = Job::default();
+    let mut job = pocket::top_up();
     if quarter_mm_grid {
         job.stock = serde_json::from_value(json!({
             "kind":"fixed", "size":[64.0, 32.0, 12.0]
         }))
         .unwrap();
     }
-    job.setups = vec![chipwise::job::Setup::default()];
     let engine = Engine::new(EngineOptions::default());
     let mut document = Document::new(Part::from_step(POCKET).unwrap(), job);
-    let offered = engine.plan(&document, &PlanControl::default()).unwrap();
-    document.edit(|job| {
-        *job = offered.job().clone();
-        job.setups[0].suggest = false;
-        job.operations
-            .retain(|op| matches!(op.kind.as_str(), "facing" | "roughing"));
-    });
     let setup = document.job().setups[0].id.clone();
     let initial = engine.plan(&document, &PlanControl::default()).unwrap();
     document.edit(|job| {

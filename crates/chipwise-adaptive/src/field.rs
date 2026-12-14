@@ -228,11 +228,25 @@ impl Domain {
 
     /// Exact distance to the boundary when it is within one bucket.
     fn exact_unsigned(&self, p: P) -> Option<f64> {
+        self.distance_within(p, 1)
+    }
+
+    /// Exact radius of a disc centred at p, bounded by the caller's search.
+    pub fn inscribed_radius(&self, p: P, limit: f64) -> Option<f64> {
+        if !self.inside(p) {
+            return None;
+        }
+        let reach = (limit / self.bucket_cells as f64).ceil() as i64;
+        let reach = reach.min(self.bucket_width.max(self.bucket_height) as i64);
+        self.distance_within(p, reach).filter(|&d| d <= limit)
+    }
+
+    fn distance_within(&self, p: P, reach: i64) -> Option<f64> {
         let bx = (p[0] / self.bucket_cells as f64).floor() as i64;
         let by = (p[1] / self.bucket_cells as f64).floor() as i64;
         let mut best = f64::INFINITY;
-        for y in by - 1..=by + 1 {
-            for x in bx - 1..=bx + 1 {
+        for y in by - reach..=by + reach {
+            for x in bx - reach..=bx + reach {
                 if x < 0 || y < 0 || x >= self.bucket_width as i64 || y >= self.bucket_height as i64
                 {
                     continue;
@@ -248,7 +262,7 @@ impl Domain {
                 }
             }
         }
-        (best <= self.bucket_cells as f64).then_some(best)
+        (best <= reach as f64 * self.bucket_cells as f64).then_some(best)
     }
 
     /// Signed clearance at `p` (coarse cells), exact within two cells of the

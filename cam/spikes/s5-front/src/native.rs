@@ -1399,6 +1399,7 @@ impl LivePattern<'_> {
         drive::level(
             level,
             judge,
+            || ctx.cancellation.is_cancelled(),
             |judge, from, to| {
                 let turn = chipwise_stockview::Region::FlatCutterSweep {
                     from,
@@ -1478,11 +1479,6 @@ impl LivePattern<'_> {
             heights,
             first_pass,
             &mut |judge, from, path, pass| {
-                // Once cancelled, every way is refused unread; the
-                // check after the level ends the operation.
-                if ctx.cancellation.is_cancelled() {
-                    return Err(0);
-                }
                 self.recipe.check_landing(ctx, judge, level, from, path)?;
                 prepared.offer_checked(
                     judge,

@@ -73,7 +73,9 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
     assert_ne!(op["params"]["stepover"]["valid"], false, "{op}");
     let message = op["params"]["stepover"]["warning"].as_str().unwrap();
     assert!(
-        message.contains("5.10 mm") && message.contains("cutter width"),
+        message.contains("flank contact")
+            && message.contains('°')
+            && !message.contains("cutter width"),
         "{message}"
     );
 }

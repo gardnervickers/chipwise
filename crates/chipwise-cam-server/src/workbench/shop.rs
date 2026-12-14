@@ -41,6 +41,7 @@ pub(crate) const TOOL_FIELDS: &[&str] = &[
     "shank_diameter",
     "holder_diameter",
     "holder_length",
+    "recipe",
 ];
 
 /// Machine fields a saved machine may change; the job's machine overrides.
@@ -216,6 +217,9 @@ fn view(store: &Value) -> Value {
         .flatten()
         .map(|tool| {
             let mut shown = tool.clone();
+            if let Ok(recipe) = chipwise_cam::cutting::CutRecipe::for_tool(tool) {
+                shown["recipe"] = json!(recipe);
+            }
             shown["mine"] = json!(true);
             shown
         })
@@ -236,6 +240,13 @@ fn validate_tool(id: &str, body: &Value) -> Result<Value, String> {
         }
         let ok = match key.as_str() {
             "name" | "type" => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+            "recipe" => {
+                let recipe: chipwise_cam::cutting::CutRecipe =
+                    serde_json::from_value(value.clone())
+                        .map_err(|e| format!("Invalid cutting recipe. {e}"))?;
+                recipe.validate()?;
+                true
+            }
             "diameter" => value.as_f64().is_some_and(|n| n.is_finite() && n > 0.),
             _ => value.as_f64().is_some_and(|n| n.is_finite() && n >= 0.),
         };

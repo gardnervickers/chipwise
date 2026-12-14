@@ -6,6 +6,10 @@ license = "Apache-2.0"
 description = "Native STEP recognition and checked CAM planning"
 publish = false
 
+[features]
+# Only the regression corpus can request generated jobs. No production defaults.
+test-programs = []
+
 [dependencies]
 chipwise-adaptive = { path = "../chipwise-adaptive" }
 chipwise-camcore = { path = "../chipwise-camcore" }
@@ -34,6 +38,7 @@ specify-core = { path = "../../cam/vendor/specify-core", default-features = fals
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+chipwise-cam = { path = ".", features = ["test-programs"] }
 chipwise-gate = { path = "../chipwise-gate" }
 chipwise-dexel = { path = "../chipwise-dexel" }
 rayon.workspace = true

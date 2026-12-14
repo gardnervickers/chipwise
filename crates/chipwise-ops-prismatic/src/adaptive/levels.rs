@@ -6,15 +6,17 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{
     Aabb2, BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh,
-    Unit3,
+    Unit3, UnitIn,
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
     tolerance::ToleranceStage,
 };
-use chipwise_stockview::{PlaneFrame, StockError};
+use chipwise_stockview::{PlaneFrame, Region, StockError, StockView};
 use rayon::prelude::*;
 use serde::Deserialize;
 
 use super::{MAX_LEVELS, RoughingParams};
+
+mod bore;
 
 /// One interval in the level schedule, in signed chart millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,7 +117,7 @@ pub struct PlanarLevels<'a> {
 }
 
 /// A cylindrical bore section to leave for the dedicated hole operation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PlanarBore {
     /// Centre in chart millimetres.
     pub centre: Point2,
@@ -125,6 +127,8 @@ pub struct PlanarBore {
     pub top: f64,
     /// Nominal lower end in the chart.
     pub bottom: f64,
+    // Upper trim in chart coordinates, only for non-planar mouths.
+    rim: Vec<[Point3; 2]>,
 }
 
 /// Upward-facing horizontal shelf in the setup.
@@ -157,7 +161,7 @@ impl PlanarLevels<'_> {
             Point3::Z * depth,
         )?
         .then(frame);
-        projected_shadow(self.part, level, &[], depth, 0.0, options)
+        projected_shadow(self.part, level, &[], depth, 0.0, options, Vec::new())
     }
 
     /// Keep stock within dedicated cylindrical bore regions.
@@ -378,6 +382,7 @@ impl LevelFamily for PlanarLevels<'_> {
                 z,
                 0.0,
                 OffsetOptions { tolerance_mm },
+                Vec::new(),
             )
             .map_err(|error| geometry_error(ctx, z, error.to_string()))?;
             Ok::<_, PlanError>(
@@ -564,6 +569,20 @@ impl PlanarLevels<'_> {
             tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
         };
         let tol = options.tolerance_mm;
+        // Treat a hole as filled only up to its rim. At a broken mouth,
+        // close the standing wall across each exposed gap before offsetting,
+        // so both part and cutter respect the same wall allowance.
+        let mut caps = Vec::new();
+        let mut pending = Vec::new();
+        let flute = ctx.cutter.flute_length();
+        for bore in bores {
+            if bore.in_reach(level.depth, flute)
+                && !opened_bore(incoming, frame, level.depth, flute, bore, tol)
+                && !bore.close_exposed_rim(level.depth, &mut caps)
+            {
+                pending.push(bore);
+            }
+        }
         let shadow = projected_shadow(
             self.part,
             frame,
@@ -571,6 +590,7 @@ impl PlanarLevels<'_> {
             level.depth,
             params.bottom_allowance,
             options,
+            caps,
         )
         .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
         let shadow_time = started.elapsed() - stock_time;
@@ -610,15 +630,8 @@ impl PlanarLevels<'_> {
                 .map_err(|err| geometry(format!("Combining roughing sections ({op:?}): {err}")))
         };
         let reserve_bores = |region, radius| {
-            reserve_bores(
-                region,
-                bores,
-                level.depth,
-                ctx.cutter.flute_length(),
-                radius,
-                options,
-            )
-            .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
+            reserve_bores(region, &pending, radius, options)
+                .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
         };
         let part_reserved =
             reserve_bores(expand(&shadow, params.radial_allowance + reserve)?, 0.0)?;
@@ -756,7 +769,11 @@ pub fn standing_above(
     pitch: f64,
 ) -> Result<Region2, PlanError> {
     let read = |error: StockError| {
-        geometry_error(ctx, depth, format!("Reading the stock above a level: {error}"))
+        geometry_error(
+            ctx,
+            depth,
+            format!("Reading the stock above a level: {error}"),
+        )
     };
     let band = stock.sampling_error();
     let above = stock
@@ -854,13 +871,20 @@ pub fn stock_section(
         .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
     let read_error = |err: StockError, what: &str| match err {
         StockError::LimitExceeded(reason) => {
-            let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
+            let location = ctx
+                .region
+                .map_or(Point2::ZERO, |region| region.bounds().center());
             PlanError::new(
                 ctx.op,
                 Stage::Pattern,
-                ctx.chart.lift(location, depth).ok().map(|point| point.point),
+                ctx.chart
+                    .lift(location, depth)
+                    .ok()
+                    .map(|point| point.point),
                 PlanErrorKind::StockSectionLimit,
-                format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
+                format!(
+                    "{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."
+                ),
             )
         }
         _ => geometry_error(ctx, depth, format!("Reading the {what}: {err}")),
@@ -931,21 +955,46 @@ pub fn stock_section(
     union(ctx, depth, &visible, &near)
 }
 
+/// A reserved hole protects the material still waiting for its hole tool.
+/// Only the part of the cylinder within flute reach matters on this level.
+/// A stationary flat cutter describes that volume in any setup. The native
+/// query must prove it clear to section tolerance. Partial pilots and
+/// unsupported stock models retain the reservation.
+fn opened_bore(
+    stock: &dyn StockView,
+    frame: PlaneFrame,
+    depth: f64,
+    flute: f64,
+    bore: &PlanarBore,
+    tolerance: f64,
+) -> bool {
+    let bottom = depth.max(bore.bottom);
+    let height = bore.top.min(depth + flute) - bottom;
+    if height <= 2. * tolerance || bore.radius <= tolerance {
+        return false;
+    }
+    let tip = frame
+        .apply_point(PointIn::new(bore.centre.extend(bottom - depth)))
+        .into_inner();
+    let column = Region::FlatCutterSweep {
+        from: tip,
+        to: tip,
+        axis: frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner(),
+        flute: height,
+        radius: bore.radius,
+    };
+    stock.proves_clear(&column, tolerance)
+}
+
 fn reserve_bores(
     mut protected: Region2,
-    bores: &[PlanarBore],
-    depth: f64,
-    flute_length: f64,
+    bores: &[&PlanarBore],
     tool_radius: f64,
     options: OffsetOptions,
 ) -> Result<Region2, Plane2dError> {
-    // A roughing level can leave only a partial bore when the modeled
-    // shoulder falls between its depths. Reserve the complete cylindrical
-    // footprint even where a neighboring pocket interrupts the rim.
     let tol = options.tolerance_mm;
     let mut discs: Vec<_> = bores
         .iter()
-        .filter(|bore| depth < bore.top && depth + flute_length > bore.bottom)
         // Dilating a union is equivalent to unioning the dilations. Build
         // the discs after the part offset so any tiny openings between an
         // inscribed mesh and the analytic cylinder are already closed.
@@ -1037,6 +1086,7 @@ fn projected_shadow(
     depth: f64,
     bottom_allowance: f64,
     options: OffsetOptions,
+    mut triangles: Vec<[Point2; 3]>,
 ) -> Result<Region2, Plane2dError> {
     let inverse = frame.inverse();
     let local: Vec<_> = mesh
@@ -1044,7 +1094,6 @@ fn projected_shadow(
         .iter()
         .map(|&point| inverse.apply_point(PointIn::new(point)).into_inner())
         .collect();
-    let mut triangles = Vec::new();
     let mut clip = Vec::with_capacity(4);
     let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
     let axial_roundoff = 16.0

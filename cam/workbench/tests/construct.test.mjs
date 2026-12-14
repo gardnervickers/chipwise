@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { kindChoice } from '../contracts/proposals.js';
+import { kindChoice } from '../contracts/features.js';
 import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, needsLine, newToolpath, scopeOf } from '../contracts/construct.js';
 
 const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
@@ -73,9 +73,9 @@ test('a new toolpath takes nothing from other toolpaths and is a switched-off dr
   assert.deepEqual(newToolpath(manifest, job, 's1', 'probe'), {body:{kind:'probe', setup:'s1'}, needs:NONE});
 });
 
-test('a preset adds its kind with its settings, its own name, and its place among toolpaths planned the same way', () => {
+test('a preset adds its kind, name and settings without choosing its place in the job', () => {
   const {body} = newToolpath(manifest, job, 's1', 'rough_hsm');
-  assert.deepEqual(body, {kind:'rough', setup:'s1', params:{strategy:'hsm'}, name:'Rough HSM', after:'face', enabled:false});
+  assert.deepEqual(body, {kind:'rough', setup:'s1', params:{strategy:'hsm'}, name:'Rough HSM', enabled:false});
   const named = {setups:[{id:'s1', ops:[{id:'x', kind:'probe', name:'Rough HSM'}]}]};
   assert.equal(newToolpath(manifest, named, 's1', 'rough_hsm').body.name, 'Rough HSM 2');
   // First in the setup, or alone of its planner: no place to take.
@@ -87,7 +87,7 @@ test('a new toolpath goes after the toolpath selected in its setup, else last', 
   assert.equal(newToolpath(manifest, job, 's1', 'rough_hsm', [], 'r1').body.after, 'r1');
   // One from another setup, or gone, places nothing.
   assert.equal(newToolpath(manifest, job, 's1', 'finish', [], 'elsewhere').body.after, undefined);
-  assert.equal(newToolpath(manifest, job, 's1', 'rough_hsm', [], 'elsewhere').body.after, 'face');
+  assert.equal(newToolpath(manifest, job, 's1', 'rough_hsm', [], 'elsewhere').body.after, undefined);
 });
 
 test('a tool the plan chose is no choice, and a scope counts only where the kind\'s schema offers one', () => {

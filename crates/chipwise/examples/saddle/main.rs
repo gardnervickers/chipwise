@@ -265,7 +265,7 @@ fn prepare<'a>(
     let mut job: Job = serde_json::from_value(json!({
         "machine":machine,"material":"aluminum","workholding":"none",
         "stock":{"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":0.},
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":kind.as_str(),
           "enabled":true,"targets":{"faces":coupon.faces()},"overrides":settings}]

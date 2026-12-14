@@ -287,18 +287,6 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     assert_eq!(op(&restored, &proof)["name"], "Proof pass");
     assert_eq!(op(&restored, &copy)["enabled"], false);
 
-    let suggested = job
-        .edit(
-            "POST",
-            "/suggest",
-            json!({"setup": setup, "keepEdited": true}),
-        )
-        .await;
-    for change in ["added", "removed", "changed"] {
-        assert!(suggested["diff"][change].is_array(), "{change}");
-    }
-    assert_eq!(op(&job.planned().await, &proof)["name"], "Proof pass");
-
     let add_setup = job
         .edit("POST", "/setups", json!({"side":"bottom","fixture":"vise"}))
         .await;

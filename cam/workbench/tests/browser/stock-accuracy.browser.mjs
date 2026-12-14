@@ -16,7 +16,7 @@ test('Stock accuracy follows the replay grid across edits and reloads', {skip:!u
     const jobs = new URL('/api/jobs', url).href;
     const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
     const opened = await page.request.post(jobs, {multipart:{
-      autoToolpaths:'true',file:{name:'cube-mm.step', mimeType:'application/step', buffer},
+      file:{name:'cube-mm.step', mimeType:'application/step', buffer},
     }});
     assert.ok(opened.ok(), await opened.text());
     const {jobId} = await opened.json();
@@ -28,6 +28,12 @@ test('Stock accuracy follows the replay grid across edits and reloads', {skip:!u
       assert.ok(!current.readError, current.readError);
       await page.waitForTimeout(100);
     }
+    const prepare = await page.request.post(`${job}/commands`, {data:{commands:[
+      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
+      {action:'setup', body:{side:'top'}},
+      {action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}},
+    ]}});
+    assert.ok(prepare.ok(), await prepare.text());
     const errors=[]; page.on("pageerror", e=>errors.push(e.message));
     await page.goto(`${url}#job=${jobId}`);
 

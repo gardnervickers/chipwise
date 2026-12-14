@@ -696,6 +696,7 @@ pub(super) fn clear_above(
 pub(super) fn level<J: ?Sized>(
     level: &Level,
     judge: &mut J,
+    abandoned: impl Fn() -> bool,
     room: impl Fn(&J, Point3, Point3) -> bool,
     outside: impl Fn(&J, Point) -> Option<Point>,
     side_lead: impl Fn(&J, Point) -> Option<Point>,
@@ -710,6 +711,22 @@ pub(super) fn level<J: ?Sized>(
     first_pass: usize,
     offer: &mut Offer<'_, J>,
 ) -> Result<Driven, String> {
+    // A stopped judge has no answer. Counting its refusal as a missed
+    // pass would make every subsequent pass compute its share of a growing
+    // skipped load, even though the entire schedule will be discarded.
+    let check = || {
+        if abandoned() {
+            Err("Roughing level cancelled".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let mut try_offer = |judge: &mut J, from, path: &[PathPoint], pass| {
+        check()?;
+        let answer = offer(judge, from, path, pass);
+        check()?;
+        Ok::<_, String>(answer)
+    };
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
     let mut accepted = 0;
@@ -725,7 +742,9 @@ pub(super) fn level<J: ?Sized>(
     let mut level_footprint: Option<Option<Region2>> = None;
     let mut withheld = 0;
     for index in 0..=passes.len() {
+        check()?;
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
+            check()?;
             on_plan = false;
             let mut entered = false;
             // Start just above the stock the helix can meet: where the live
@@ -773,7 +792,7 @@ pub(super) fn level<J: ?Sized>(
                     let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
                     path.extend_from_slice(&descent[1..]);
-                    match offer(judge, *tail, &path, first_pass + accepted) {
+                    match try_offer(judge, *tail, &path, first_pass + accepted)? {
                         Ok(()) => {
                             *tail = path.last().copied();
                             entered = true;
@@ -819,6 +838,7 @@ pub(super) fn level<J: ?Sized>(
                 .chain(skipped_orbits.iter().map(Vec::as_slice))
                 .chain(lost.iter().map(Vec::as_slice))
                 .collect();
+            check()?;
             if takes_skipped_load(level.tool_radius, &earlier, &missed, cut) {
                 skipped.push(index);
                 on_plan = false;
@@ -838,6 +858,7 @@ pub(super) fn level<J: ?Sized>(
         let mut whole = true;
         let mut cut_any = false;
         while let Some(piece) = pieces.pop_front() {
+            check()?;
             let stay_down = stay_down.filter(|_| whole);
             let mut refused_at = None;
             let mut cut_ok = false;
@@ -899,7 +920,7 @@ pub(super) fn level<J: ?Sized>(
                             .iter()
                             .map(|&point| at(point, depth, MoveKind::Cut)),
                     );
-                    match offer(judge, *tail, &path, first_pass + accepted) {
+                    match try_offer(judge, *tail, &path, first_pass + accepted)? {
                         Ok(()) => {
                             *tail = path.last().copied();
                             cut_ok = true;
@@ -939,7 +960,7 @@ pub(super) fn level<J: ?Sized>(
                             .map(|&point| at(point, depth, MoveKind::Cut)),
                     )
                     .collect();
-                match offer(judge, *tail, &path, first_pass + accepted) {
+                match try_offer(judge, *tail, &path, first_pass + accepted)? {
                     Ok(()) => {
                         *tail = path.last().copied();
                         cut_ok = true;
@@ -1002,6 +1023,7 @@ pub(super) fn level<J: ?Sized>(
         }
         on_plan = whole;
     }
+    check()?;
     if entries.next().is_some() {
         return Err("Level entry order does not match its passes".into());
     }
@@ -1095,6 +1117,55 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_an_offer_never_becomes_a_skipped_pass() {
+        use std::cell::Cell;
+        // Stop in an arrival, after an approved pass, or in a helix.
+        // There must be no further offers, split retries or partial result.
+        for (orbit, stop_at) in [(false, 1), (false, 2), (true, 1)] {
+            let calls = Cell::new(0);
+            let entries = if orbit {
+                vec![HelixEntry {
+                    before_pass: 0,
+                    orbit: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]],
+                }]
+            } else {
+                vec![]
+            };
+            let result = super::level(
+                &level(),
+                &mut (),
+                || calls.get() >= stop_at,
+                |_, _, _| true,
+                |_, _| None,
+                |_, _| None,
+                |_, _, _| false,
+                |_, _, _, [_, top]| top,
+                |_| Some(Region2::default()),
+                vec![
+                    vec![[0., 0.], [8., 0.]],
+                    vec![[8., 1.], [0., 1.]],
+                    vec![[0., 2.], [8., 2.]],
+                ],
+                entries,
+                vec![],
+                &mut None,
+                heights(),
+                0,
+                &mut |_, _, _, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() >= stop_at {
+                        Err(0)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(calls.get(), stop_at);
+            assert!(matches!(result, Err(reason) if reason.contains("cancelled")));
+        }
+    }
+
+    #[test]
     fn a_lift_with_a_tight_arrival_yields_but_remains_available_after_a_refusal() {
         let mut source = chipwise_kinematics::profiles::named("xyz")
             .unwrap()
@@ -1171,6 +1242,7 @@ mod tests {
             let driven = super::level(
                 &level,
                 &mut accepted,
+                || false,
                 |_, _, _| true,
                 |_, _| None,
                 |_, _| None,
@@ -1302,6 +1374,7 @@ mod tests {
             let result = super::level(
                 &level,
                 &mut stock,
+                || false,
                 |_, _, _| true,
                 outside,
                 |_, _| None,
@@ -1473,6 +1546,7 @@ mod tests {
         let result = super::level(
             &level,
             &mut stock,
+            || false,
             |_, _, _| true,
             outside,
             |_, _| None,
@@ -1697,6 +1771,7 @@ mod tests {
             let driven = super::level(
                 &level(),
                 &mut (),
+                || false,
                 |_, _, _| true,
                 |_, _| None,
                 |_, _| None,
@@ -1770,6 +1845,7 @@ mod tests {
             let result = super::level(
                 &level,
                 &mut (),
+                || false,
                 |_, _, _| true,
                 |_, _| None,
                 |_, _| None,
@@ -1869,6 +1945,7 @@ mod tests {
             let result = super::level(
                 &level,
                 &mut stock,
+                || false,
                 |_, _, _| true,
                 |_, _| None,
                 |_, _| None,
@@ -1958,6 +2035,7 @@ mod tests {
         let driven = super::level(
             level,
             &mut stock,
+            || false,
             |_, _, _| true,
             |stock, start| outside_start(stock.as_ref(), &frame, start, radius, 0.1),
             |_, _| None,

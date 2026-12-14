@@ -7,7 +7,7 @@ import { applyPreview, assertBaseUntouched, expectOk, inputsOf, jobWhen, preview
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
-test('wrapped engraving offers compatible tools and resets to automatic choice', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+test('wrapped engraving offers compatible tools and clears the cutter on reset', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const { chromium } = require('playwright');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
     args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
@@ -50,7 +50,7 @@ test('wrapped engraving offers compatible tools and resets to automatic choice',
     const fits = await page.locator('.drow').evaluateAll(rows => rows.map(row => row.dataset.dpick));
     assert.ok(fits.includes('em3'));
     assert.ok(!fits.includes('bm3'));
-    assert.deepEqual(fits, op.readouts.toolFits);
+    assert.deepEqual(fits.slice().sort(), op.readouts.toolFits.slice().sort(), 'the library lists exactly the compatible tools');
     await page.keyboard.press('Escape');
     // The reset is previewed in a child job; the base keeps its override until Apply.
     const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith(`/ops/${op.id}`) && r.request().method() === 'PATCH');
@@ -59,21 +59,22 @@ test('wrapped engraving offers compatible tools and resets to automatic choice',
     assert.deepEqual(reset.request().postDataJSON(), {reset:['toolId']});
     const preview = await previewStarted(page);
     assert.equal(new URL(reset.url()).pathname, `/api/jobs/${preview.jobId}/ops/${op.id}`, 'the reset goes to the preview');
-    const automatic = (job) => {
+    const unselected = (job) => {
       const engrave = job.setups[0].ops.find(o => o.id === op.id);
-      assert.equal(engrave.toolSource, 'auto');
-      assert.equal(engrave.toolId, 'em3');
-      assert.equal(engrave.status, 'generated', engrave.reason);
+      assert.equal(engrave.toolSource, 'unset');
+      assert.equal(engrave.toolId, null);
+      assert.equal(engrave.recipe, null);
+      assert.notEqual(engrave.status, 'generated', engrave.reason);
     };
-    const child = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops.find(o => o.id === op.id)?.toolSource === 'auto');
-    automatic(child);
-    assert.deepEqual(inputsOf(child), inputsOf(snapshot).map(o => o.id === op.id ? {...o, toolSource:'auto', toolId:null} : o), 'the preview changes only the tool');
+    const child = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops.find(o => o.id === op.id)?.toolSource === 'unset');
+    unselected(child);
+    assert.deepEqual(inputsOf(child), inputsOf(snapshot).map(o => o.id === op.id ? {...o, toolSource:'unset', toolId:null} : o), 'the preview changes only the tool');
     const base = await assertBaseUntouched(page, url, preview);
     assert.equal(base.setups[0].ops[0].toolSource, 'override');
     assert.equal(base.setups[0].ops[0].toolId, 'em2');
     await applyPreview(page, url, preview);
     snapshot = await settled();
-    automatic(snapshot);
+    unselected(snapshot);
     assert.deepEqual(inputsOf(snapshot), inputsOf(child), 'Apply commits what was previewed');
   } finally {
     await browser.close();

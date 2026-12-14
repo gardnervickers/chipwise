@@ -200,8 +200,8 @@ export function FeedTable({fields, values, scope, onEdit, readOnly = false, live
           onRestore={() => onEdit(field, set ? state.value : {source:'calc'}, !set)}
           onCommit={(t) => { if (live || t !== shown) onEdit(field, share(field, t)); }} />
         <span class="u">{unit}</span>
-        {set && editable ? <button type="button" class="reset" title={`Back to ${num(state.calc, 1)}${unit ? ` ${unit}` : ''}`} aria-label="Hand back to the plan"
-          onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button> : <span class="auto">auto</span>}
+        {set && editable ? <button type="button" class="reset" title={`Back to ${num(state.calc, 1)}${unit ? ` ${unit}` : ''}`} aria-label={`Reset ${field.label} to its default`}
+          onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button> : <span class="auto" title={state.source === 'recipe' ? 'Tool recipe' : undefined}>{state.source === 'recipe' ? '' : 'auto'}</span>}
         {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}</div>}
       </div>;
     })}

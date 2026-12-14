@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { facesTake } from '../contracts/proposals.js';
+import { facesTake } from '../contracts/features.js';
 import { alongAxis, entriesOf, entryWords, pickAt, picksOf, withoutEntries } from '../contracts/picks.js';
 
 const manifest = new Manifest({

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderModel, fitWords, machineNeed, opIsExperimental, suggestionSkipped } from '../contracts/adder.js';
+import { selectionKinds } from '../contracts/features.js';
+import { adderModel, machineNeed, opIsExperimental } from '../contracts/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -44,19 +45,11 @@ const features = [
 const model = (args = {}) => adderModel({manifest, job, setup, features, ...args});
 const listed = (args) => model(args).commands.map((c) => [c.command.id, c.shown.map((r) => r.kind.id)]);
 
-test('fit counts come from the features no toolpath in the program targets yet', () => {
-  const {fits} = model();
-  assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
-  assert.equal(fitWords(manifest, fits.get('k3')), '1 hole');
-  assert.equal(fits.has('k0'), false);
-  const cut = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', status:'generated', targets:{features:['p1']}}]}]};
-  assert.equal(fitWords(manifest, adderModel({manifest, job:cut, setup:cut.setups[0], features}).fits.get('k1')), '1 pocket');
-  // Only a toolpath in the program cuts what it targets: one that failed or
-  // is switched off leaves its features open.
-  for (const op of [{status:'refused'}, {status:'blocked'}, {status:'generated', enabled:false}]) {
-    const failed = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', targets:{features:['p1']}, ...op}]}]};
-    assert.equal(fitWords(manifest, adderModel({manifest, job:failed, setup:failed.setups[0], features}).fits.get('k1')), '2 pockets', JSON.stringify(op));
-  }
+test('the picker is independent of matching geometry, prior cuts and a saved fits preference', () => {
+  const base = model();
+  const changed = {setups:[{...setup, ops:[{kind:'k1', targets:{features:['p1']}, status:'generated'}]}]};
+  assert.deepEqual(model({job:changed, features:[], view:'fits'}), base);
+  assert.ok(base.commands.flatMap(c => c.rows).every(row => !('targetIds' in row)));
 });
 
 test('a search names a command, or opens the methods it names under their command', () => {
@@ -65,22 +58,8 @@ test('a search names a command, or opens the methods it names under their comman
   assert.deepEqual(listed({filter:'peck drill'}), [['c2', ['k4']]]);
   assert.deepEqual(listed({filter:'bigger than'}), [['c2', ['k3']]]);
   assert.deepEqual(listed({filter:'nothing'}), []);
-  assert.deepEqual(listed({view:'fits'}).map(([id]) => id), ['c1', 'c2']);
   assert.deepEqual(model({lab:false}).commands[0].rows.map((r) => r.kind.id), ['k1']);
   assert.equal(model({lab:false}).hiddenLab, 1);
-});
-
-test('a fit chip leads with the feature kind fewest toolpaths cut', () => {
-  const rank = new Map([['f1', 2], ['f2', 9]]);
-  const fit = [features[2], {id:'h2', kind:'f2'}, {id:'h3', kind:'f2'}, features[0]];
-  assert.equal(fitWords(manifest, fit, rank), '1 pocket +3');
-  assert.equal(fitWords(manifest, fit), '3 holes +1');
-});
-
-test('taking a row in Fits carries the features its fit chip names', () => {
-  const fits = model({view:'fits'}).commands;
-  assert.deepEqual(fits.find(({command}) => command.id === 'c2').best.targetIds, ['h1']);
-  assert.deepEqual(model({view:'all'}).commands.find(({command}) => command.id === 'c2').best.targetIds, []);
 });
 
 test('a toolpath an experimental preset added is experimental in the job', () => {
@@ -128,7 +107,7 @@ test("a tapping kind is off on a machine that doesn't tap rigidly, with one reas
   assert.equal(machineNeed({schema:{taps:false}}, [], false), null);
 });
 
-test('seat and thread chips only add matching holes on this axis, even after drilling', () => {
+test('explicit hole picks match a method only if it accepts the whole selection', () => {
   const manifest = new Manifest({
     commands:[{id:'holes', methods:['any', 'stepped', 'threaded'].map((kind) => ({id:kind, kind}))}],
     featureKinds:[{id:'hole', address:'features', generic:false}],
@@ -136,11 +115,11 @@ test('seat and thread chips only add matching holes on this axis, even after dri
       id, name:id, schema:{targets:{...targets(['hole']), holeKinds:[id]}},
     })),
   });
-  const setup = {id:'s', frame:{rotation:[[1,0,0],[0,1,0],[0,0,1]]},
-    ops:[{kind:'any', status:'generated', targets:{features:['pilot']}}]};
-  const hole = (id, holeKinds, axis = [0,0,-1]) => ({id, kind:'hole', holeKinds, axis});
-  const features = [hole('plain', []), hole('pilot',['threaded']), hole('seat',['stepped']), hole('side',['threaded'],[1,0,0])];
-  const {fits} = adderModel({manifest, job:{setups:[setup]}, setup, features});
-  assert.deepEqual(fits.get('threaded').map((f) => f.id), ['pilot']);
-  assert.deepEqual(fits.get('stepped').map((f) => f.id), ['seat']);
+  const hole = (id, holeKinds) => ({id, kind:'hole', holeKinds});
+  const seat = hole('seat',['stepped']), pilot = hole('pilot',['threaded']);
+  const declared = (...features) => selectionKinds(manifest, features).map(k => k.id);
+  assert.deepEqual(declared(seat), ['any', 'stepped']);
+  assert.deepEqual(declared(pilot), ['any', 'threaded']);
+  assert.deepEqual(declared(seat, pilot), ['any']);
+  assert.deepEqual(declared(hole('plain', [])), ['any']);
 });

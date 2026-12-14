@@ -247,6 +247,115 @@ fn a_short_stroke_needs_a_contained_runway_or_a_bounded_number_of_legs() {
 }
 
 #[test]
+fn a_reachable_ramp_crossing_a_rib_reports_stock_instead_of_a_missing_entry() {
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    // The row just skims the rib with its side. The short stroke cannot
+    // take the ramp itself. A transverse approach crosses the full rib.
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([-1., 0.30, -1.], [1., 1.2, 0.44])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let link = |side, options| {
+        linked_pattern(
+            &assembly,
+            Some(&stock),
+            &[back_wall()],
+            DQuat::IDENTITY,
+            options,
+            None,
+            &ShortRow {
+                length: 0.2,
+                runway: Some(EntryRunway {
+                    join: START,
+                    inside: Vec3::Y * side,
+                }),
+            },
+        )
+    };
+    let error = link(2.5, ramp_options()).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock, "{error:?}");
+    assert!(error.finish_stock.is_some(), "{error:?}");
+    let (path, _) = link(-2.5, ramp_options()).unwrap();
+    assert!(fixed_moves(&path).any(|m| m.kind == MoveKind::Ramp && m.curve.start().y < 0.));
+    let mut wider = ramp_options();
+    wider.stock.finish.as_mut().unwrap().max_depth_mm = 0.50;
+    wider.stock.finish.as_mut().unwrap().max_width_mm = 0.81;
+    let (path, _) = link(2.5, wider).unwrap();
+    assert!(fixed_moves(&path).any(|m| m.kind == MoveKind::Ramp && m.curve.start().y > 0.));
+}
+
+#[test]
+fn a_larger_stock_limit_preserves_a_short_interior_approach() {
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let stock = slab(DQuat::IDENTITY);
+    let mut options = ramp_options();
+    // The surface has a light skin, but other cuts in the same operation
+    // can need a larger engagement limit. Neither the cut nor the runway
+    // has room for a descent from the full permitted depth.
+    let limits = options.stock.finish.as_mut().unwrap();
+    limits.skin_mm = 1.0;
+    limits.max_depth_mm = 1.0;
+    let approach = EntryRunway {
+        join: START,
+        inside: 2.5 * Vec3::Y,
+    };
+    let (path, _) = linked_pattern(
+        &assembly,
+        Some(&stock),
+        &[back_wall()],
+        DQuat::IDENTITY,
+        options,
+        None,
+        &ShortRow {
+            length: 0.2,
+            runway: Some(approach),
+        },
+    )
+    .unwrap();
+    let ramp = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Ramp)
+        .unwrap();
+    assert_eq!(ramp.curve.end(), START);
+    let from = ramp.curve.start();
+    assert!(from.y > 0.0 && from.y <= approach.inside.y && from.z > 0.);
+    assert!(chipwise_trig::atan2(from.z, from.y) <= ANGLE + 1e-9);
+    assert!(fixed_moves(&path).all(|m| m.kind != MoveKind::Plunge));
+}
+
+#[test]
+fn a_fed_axial_retract_can_start_within_the_travel_margin_of_a_tall_wall() {
+    for tilt in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+    ] {
+        // A 0.15 mm gap to material at the flute/shank joint. Too close
+        // to rapid away, but the shank has already passed that wall.
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3::from_points([
+                tilt * Point3::new(END.x + 0.4, -0.8, -0.2),
+                tilt * Point3::new(8.0, 0.8, 2.55),
+            ])),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let cutter = tool(CutterShape::Flat { diameter: 0.5 });
+        let (path, _) = linked(&cutter, Some(&stock), &[], tilt, LinkOptions::default()).unwrap();
+        let mut exit = fixed_moves(&path)
+            .skip_while(|m| m.kind != MoveKind::Cut)
+            .skip(1);
+        let feed = exit.next().unwrap();
+        assert_eq!(feed.kind, MoveKind::Lead);
+        assert_ne!(feed.feed, Feed::Rapid);
+        assert!(feed.curve.start().distance(tilt * END) < 1e-9);
+        assert!((feed.curve.end() - tilt * END).dot(tilt * Vec3::Z) >= 2.55);
+        for m in exit.filter(|m| m.kind == MoveKind::Rapid) {
+            assert!((m.curve.start() - tilt * END).dot(tilt * Vec3::Z) >= 2.55);
+        }
+    }
+}
+
+#[test]
 fn a_blocked_withdrawal_can_rise_over_the_finished_stroke_without_shortening_it() {
     let assembly = tool(CutterShape::Flat { diameter: 0.8 });
     let stock = slab(DQuat::IDENTITY);
@@ -407,6 +516,90 @@ fn open_circular_entries_and_exits_follow_the_arc_in_the_cut_plane() {
                 }
                 z = Some(p.z);
             }
+        }
+    }
+}
+
+#[test]
+fn a_curved_finish_step_needs_its_original_endpoints_and_a_clear_sweep() {
+    use chipwise_camcore::pattern::FinishLink;
+    struct Pair(DQuat, FinishLink);
+    impl Pattern for Pair {
+        fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            let axis = Unit3::new(self.0 * Vec3::Z).unwrap();
+            let offset = 3. * Vec3::Y;
+            Ok([[START, END], [END + offset, offset]]
+                .into_iter()
+                .enumerate()
+                .map(|(i, points)| Pass::Poses {
+                    info: PassInfo {
+                        finish_link: (i == 1).then_some(self.1),
+                        ..PassInfo::cut(i as u32, 0.)
+                    },
+                    samples: Row::new(points.map(|p| self.0 * p), axis).0,
+                })
+                .collect())
+        }
+    }
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    for tilt in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+    ] {
+        let stock = slab(tilt);
+        let offer = FinishLink {
+            from: 0,
+            start: tilt * END,
+            via: Some(tilt * Point3::new(5.25, 1.5, 0.)),
+            end: tilt * (END + Vec3::Y * 3.),
+        };
+        let try_step = |link: FinishLink, fixtures: &[Aabb3], max, retract| {
+            let mut options = ramp_options();
+            options.transfers.cutting_step_max_length = max;
+            options.transfers.full_retract_between_pieces = retract;
+            let (path, _) = linked_pattern(
+                &assembly,
+                Some(&stock),
+                fixtures,
+                tilt,
+                options,
+                Some(&stock),
+                &Pair(tilt, link),
+            )
+            .unwrap();
+            let count = fixed_moves(&path)
+                .filter(|m| m.kind == MoveKind::Lead && matches!(m.curve, Curve3::Arc { .. }))
+                .count();
+            assert_eq!(
+                fixed_moves(&path)
+                    .filter(|m| m.kind == MoveKind::Cut)
+                    .count(),
+                2
+            );
+            count
+        };
+        assert_eq!(try_step(offer, &[], 4., false), 1);
+        // This clamp touches the proposed bend, well clear of both rows.
+        let clamp = bounds([5.1, 1.4, -0.2], [5.4, 1.6, 0.35]);
+        assert_eq!(try_step(offer, &[clamp], 4., false), 0);
+        assert_eq!(try_step(offer, &[], 3.1, false), 0);
+        assert_eq!(try_step(offer, &[], 4., true), 0);
+        for altered in [
+            FinishLink { from: 2, ..offer },
+            FinishLink {
+                start: offer.start + tilt * Vec3::X,
+                ..offer
+            },
+            FinishLink {
+                end: offer.end + tilt * Vec3::X,
+                ..offer
+            },
+            FinishLink {
+                via: offer.via.map(|p| p + tilt * Vec3::Z),
+                ..offer
+            },
+        ] {
+            assert_eq!(try_step(altered, &[], 4., false), 0);
         }
     }
 }

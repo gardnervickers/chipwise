@@ -119,7 +119,7 @@ function bareViewport() {
   Object.assign(view, {
     work:new THREE.Group(), fixtures:new THREE.Group(), tool:new THREE.Group(), setups:new Map(), active:null,
     layers:{stock:true, paths:true, fixtures:true}, working:[], lit:[[], [], []], litMeshes:[],
-    highlight:look(LOOKS.saved), lineOverlay:new LineOverlay(),
+    highlight:look(LOOKS.saved), marker:new THREE.Object3D(), lineOverlay:new LineOverlay(),
   });
   view.work.matrixAutoUpdate = view.fixtures.matrixAutoUpdate = false;
   view.lines = view.lineOverlay.group;
@@ -186,4 +186,27 @@ test('setLines keeps its saved-lines meaning and adds draft and proposed', () =>
   assert.deepEqual(bands(view.lineOverlay).map((m) => hex(m.material)), [LOOKS.saved, LOOKS.draft, LOOKS.draft, LOOKS.proposed]);
   view.setLines();
   assert.equal(view.lines.children.length, 0);
+});
+
+test('a refusal marker follows its setup without stealing face picks or masking an explicit mark', async () => {
+  const view = bareViewport();
+  await withPart(view, 'a');
+  await withPart(view, 'b');
+  view.activate('a', false);
+  view.camera = new THREE.PerspectiveCamera(90,1,.1,100);
+  view.canvas = {getBoundingClientRect:() => ({top:0,left:0,width:400,height:400})};
+  view.setEditing(true, {setup:'a',xyz:[0,0,-10]});
+  assert.equal(view.marker.visible, true);
+  assert.equal(view.markAt(200,200), false);
+  view.setMarker([0,0,-20]);
+  assert.equal(view.markAt(200,200), true);
+  assert.equal(view.marker.position.z, -20);
+  view.setMarker(null);
+  assert.equal(view.marker.position.z, -10);
+  view.activate('b',false);
+  assert.equal(view.marker.visible, false);
+  view.activate('a',false);
+  assert.equal(view.marker.visible, true);
+  view.setEditing(true);
+  assert.equal(view.marker.visible, false);
 });

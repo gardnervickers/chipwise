@@ -436,7 +436,10 @@ fn a_plate_thinner_than_the_sampling_error_across_a_level_is_stock() {
                 .unwrap()
                 .signed_clearance(at)
                 > 0.,
-            stock_section(&ctx, &stock, depth).unwrap().signed_clearance(at) > 0.,
+            stock_section(&ctx, &stock, depth)
+                .unwrap()
+                .signed_clearance(at)
+                > 0.,
         )
     };
     assert_eq!(read(2.), (true, true));
@@ -772,19 +775,64 @@ fn open_stock_beside_a_wall_has_a_full_strip_of_air() {
 }
 
 #[test]
+fn bore_reservations_follow_actual_cut_depth_and_diameter_in_the_level_frame() {
+    let (_, _, tools) = coupon();
+    let origin = Point3::new(3., 3., 2.);
+    let analytic = AnalyticStock::new(box_stock(Point3::new(6., 6., 5.)), 0.05).unwrap();
+    let blank = DexelStock::from_analytic(
+        &analytic,
+        DexelSettings {
+            spacing: Some(0.08),
+            finish_tolerance: 0.05,
+        },
+    )
+    .unwrap();
+    let bore = PlanarBore::cylinder(Point2::ZERO, 0.8, 1., -3.);
+    for tilt in [0., 0.35] {
+        let turn = DQuat::from_rotation_x(tilt);
+        // An earlier slot, on a different trajectory to a drill, can open
+        // the required volume all the same. Test a fresh and a partial
+        // column too, independently of the operation's label.
+        let after = cut_along_x(&blank, &tools, origin, turn * Point3::Z);
+        let opened = |stock: &dyn StockView, depth, bore: &PlanarBore| {
+            let frame =
+                PlaneFrame::from_rotation_translation(turn, origin + turn * (Point3::Z * depth))
+                    .unwrap();
+            opened_bore(stock, frame, depth, 2., bore, 0.001)
+        };
+        assert!(!opened(&blank, 0.1, &bore));
+        assert!(opened(&after, 0.1, &bore));
+        assert!(!opened(&after, -0.25, &bore));
+        assert!(!opened(
+            &after,
+            0.1,
+            &PlanarBore::cylinder(Point2::new(0., -0.9), 1.3, 1., -3.)
+        ));
+        assert!(!opened(&after, 1., &bore));
+    }
+}
+
+#[test]
 fn reserve_a_bore_that_opens_into_an_adjacent_pocket() {
     let shadow = Region2::rectangle(Point2::new(0.0, -4.0), Point2::new(7.0, 4.0)).unwrap();
-    let bore = PlanarBore {
-        centre: Point2::new(-1.0, 0.0),
-        radius: 2.0,
-        top: 0.0,
-        bottom: -4.0,
-    };
+    let bore = PlanarBore::cylinder(Point2::new(-1.0, 0.), 2., 0., -4.);
     let options = OffsetOptions {
         tolerance_mm: 0.001,
     };
-    let protected =
-        |depth| reserve_bores(shadow.clone(), &[bore], depth, 2.0, 0.0, options).unwrap();
+    let bores = [&bore];
+    let protected = |depth| {
+        reserve_bores(
+            shadow.clone(),
+            if bore.in_reach(depth, 2.0) {
+                &bores
+            } else {
+                &[]
+            },
+            0.0,
+            options,
+        )
+        .unwrap()
+    };
     let inside_bore = bore.centre - 1.9 * Point2::X;
     let just_outside = bore.centre - 2.1 * Point2::X;
     assert!(protected(1.0).signed_clearance(inside_bore) < 0.0);
@@ -829,6 +877,79 @@ fn regional_levels_follow_directional_stock_under_remounting() {
         assert_eq!(
             family.levels(&ctx, &below).unwrap_err().kind,
             PlanErrorKind::InvalidInput
+        );
+    }
+}
+
+/// An interrupted bore spans two terraces. Its wall, retained in two
+/// different faces, has an opening plane through its diameter. A rigid
+/// remount must preserve the chord and both limiting sections.
+#[test]
+fn a_split_mouth_closes_only_the_wall_that_reaches_each_level() {
+    use chipwise_geom::{FaceInfo, MeshBuildOptions, SurfaceHint};
+    let c = Point2::new(6.2, -4.8);
+    for rot in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(0.8) * DQuat::from_rotation_z(0.37),
+    ] {
+        let origin = Point3::new(-23., 74., 11.);
+        let frame = PlaneFrame::from_rotation_translation(rot, origin).unwrap();
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        let mut face_of = Vec::new();
+        let mut faces = Vec::new();
+        for half in 0..2 {
+            let start = vertices.len() as u32;
+            let face = FaceId(13 + half);
+            faces.push(FaceInfo {
+                id: face,
+                hint: SurfaceHint::Freeform,
+            });
+            for index in 0..=8 {
+                let v = c + 2.
+                    * Point2::from_angle((index + half * 8) as f64 * std::f64::consts::PI / 8.);
+                for z in [if half == 0 { 4. } else { 1. }, -3.] {
+                    vertices.push(origin + rot * v.extend(z));
+                }
+                if index != 0 {
+                    let j = start + index * 2;
+                    triangles.extend([[j - 2, j, j - 1], [j, j + 1, j - 1]]);
+                    face_of.extend([face, face]);
+                }
+            }
+        }
+        let mesh = TriMesh::new(
+            vertices,
+            triangles,
+            face_of,
+            faces,
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let bore = || PlanarBore::cylinder(c, 2., 4., -3.);
+        let wall = bore().with_wall(&mesh, frame, &[FaceId(14), FaceId(13)]);
+        let mut caps = Vec::new();
+        assert!(!wall.close_exposed_rim(0.99, &mut caps));
+        assert!(wall.close_exposed_rim(1.01, &mut caps));
+        let plug = Region2::union_triangles(
+            &caps,
+            OffsetOptions {
+                tolerance_mm: 0.001,
+            },
+        )
+        .unwrap();
+        // A through-drill still owns the stock up to the standing wall.
+        assert!((plug.signed_clearance(c + Point2::Y * 0.5) - 0.5).abs() < 0.002);
+        assert!((plug.signed_clearance(c - Point2::Y * 0.5) + 0.5).abs() < 0.002);
+        assert!(
+            !bore()
+                .with_wall(&mesh, frame, &[FaceId(14)])
+                .close_exposed_rim(2., &mut Vec::new())
+        );
+        assert!(
+            !PlanarBore::cylinder(c, 3., 4., -3.)
+                .with_wall(&mesh, frame, &[FaceId(13), FaceId(14)])
+                .close_exposed_rim(2., &mut Vec::new())
         );
     }
 }

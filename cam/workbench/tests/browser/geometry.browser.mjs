@@ -36,7 +36,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await expectOk(await page.request.post(`${job}/commands`, {data:{commands:[
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
-      {action:'add', body:{kind:'contour', setup:'top', name:'Profile'}},
+      {action:'add', body:{kind:'contour', setup:'top', toolId:'em6', name:'Profile'}},
     ]}}));
     const profileOf = (snapshot) => snapshot.setups.flatMap((s) => s.ops).find((op) => op.name === 'Profile');
     const targets = async (id = jobId) => profileOf(await readJob(page, url, id)).targets ?? null;

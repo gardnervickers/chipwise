@@ -151,17 +151,22 @@ fn document_with_picks(
     kind: &str,
     targets: OperationTargets,
 ) -> (Document, String, String) {
-    let setup = Setup {
-        suggest: false,
-        ..Default::default()
-    };
+    let setup = Setup::default();
     let setup_id = setup.id.clone();
     let mut job = Job {
         setups: vec![setup],
         ..Job::default()
     };
     let operation = job
-        .add_operation(kind, &setup_id, targets, None, Default::default())
+        .add_operation(
+            kind,
+            &setup_id,
+            targets,
+            None,
+            [("tool".into(), serde_json::json!("em4"))]
+                .into_iter()
+                .collect(),
+        )
         .unwrap();
     let document = Document::new(part, job);
     // Exercise the saved authored reference, as well as the in-memory type.

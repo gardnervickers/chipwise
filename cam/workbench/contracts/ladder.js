@@ -8,7 +8,7 @@
 // neighbours and edge angles, recognized features, edges with their ends),
 // so no kind id is named here.
 
-import { accepts } from './proposals.js';
+import { accepts } from './features.js';
 
 // Neighbouring faces meet tangent when their normals differ by less than this.
 const TANGENT_DEG = 1;

@@ -314,15 +314,13 @@ function Rotary({setup, rotary}: {setup: any, rotary: any}) {
   const picking = S.armed === 'a';
   const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
   const bars = rotary.axis?.candidates ?? [];
-  const reach = (b: any) => b.holes ? `${b.holesReached} of ${b.holes} hole${b.holes === 1 ? '' : 's'} in reach` : '';
   return <>
     <Sec label="A axis along">
       {bars.length > 0 && <div class="jp-bars" role="group" aria-label="Bar along">
         {bars.map((b: any) => <button type="button" key={b.axis} aria-pressed={along === b.axis} onClick={act('abar', b.axis)}
-          title={`A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long${b.holes ? `; indexing about it: ${reach(b)}` : ''}`}>
+          title={`A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long`}>
           <b>Part {b.axis.toUpperCase()}</b>
           <small class="num">Ø{mm(Math.ceil(b.barDiameter * 10) / 10)} × {mm(b.length)}</small>
-          {b.holes > 0 && <small class={cx(b.holesReached < b.holes && 'warn')}>{reach(b)}</small>}
         </button>)}
       </div>}
       <div class="jp-axis">
@@ -618,17 +616,7 @@ function SetupPanel() {
     <div class="pbody jp-setup" key={tab}>
       {tab === 'stock' ? <StockTab setup={setup} index={index} rotary={rotary} />
         : tab === 'hold' ? <HoldTab setup={setup} rotary={rotary} />
-          : <>
-            <WcsTab setup={setup} rotary={rotary} />
-            {setup.canRestoreSuggestions ? (
-              <div class="sec"><button type="button" class="btn" onClick={act('restore')}>Restore suggested toolpaths</button></div>
-            ) : !setup.ops.length && (
-              <div class="sec">
-                <p class="note">No toolpaths to restore. Review suggestions before adding them.</p>
-                <button type="button" class="btn" onClick={act('suggest')}>Suggest a set for this setup</button>
-              </div>
-            )}
-          </>}
+          : <WcsTab setup={setup} rotary={rotary} />}
     </div>
     <div class="jp-foot">
       <button type="button" class="btn quiet danger" onClick={act('delete')}><Icon name="trash" />Delete setup</button>

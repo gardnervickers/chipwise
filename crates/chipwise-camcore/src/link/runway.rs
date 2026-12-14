@@ -126,6 +126,20 @@ pub(super) fn skin_ramps(
                 }
             }
         }
+        // The pattern found this column using the requested skin. A retry
+        // for excess stock can permit a deeper cut than this runway spans.
+        // Keep the original approach available at its own rise. The column,
+        // actual material and every move still have to pass the link checks.
+        if let Some(line) = across {
+            let rise = line.length() * slope * legs as f64;
+            if rise > CURVE_EPS
+                && rise <= limits.max_depth_mm + tolerance + CURVE_EPS
+                && rises.iter().all(|r| (r - rise).abs() > CURVE_EPS)
+                && let Some(moves) = ramp_on_runway(&[line], rise, legs, target.axis)
+            {
+                offer(moves);
+            }
+        }
     }
 }
 
@@ -250,18 +264,24 @@ pub(super) fn rising_exits(
     })
 }
 
-/// Reject a proposal outside the finishing limits before selecting it,
-/// while a different way into or out of the same cut is still available.
+/// Verify the entire proposed ramp. A connection can have free access
+/// and still be unsuitable for the requested finishing engagement.
+pub(super) fn check_limits(checks: &Checks<'_, '_, '_>, moves: &[Motion]) -> Result<(), PlanError> {
+    if let Some(finish) = checks.finish_stock {
+        for motion in moves {
+            finish.check_link(motion.curve, motion.axis)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn within_limits(
     checks: &Checks<'_, '_, '_>,
     moves: &[Motion],
 ) -> Result<bool, PlanError> {
-    if let Some(finish) = checks.finish_stock {
-        for motion in moves {
-            if !finish.link_clear(motion.curve, motion.axis)? {
-                return Ok(false);
-            }
-        }
+    match check_limits(checks, moves) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
+        Err(error) => Err(error),
     }
-    Ok(true)
 }

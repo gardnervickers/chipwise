@@ -5,7 +5,7 @@
 mod coupon;
 
 use chipwise::{
-    Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, SimControl,
+    Document, Engine, EngineOptions, Error, Part, PlanControl, PostRequest, SimControl,
     job::{FaceReference, Stock, StockAccuracy},
     post::program_identity,
 };
@@ -16,13 +16,9 @@ const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step"
 /// The pocket floor in this STEP import.
 const POCKET_FLOOR: usize = 14;
 
-/// A job the host set up itself: one setup, top face up, with the
-/// operations its features offer.
-fn top_up() -> Job {
-    let mut job = Job::default();
-    job.setups = vec![chipwise::job::Setup::default()];
-    job
-}
+#[path = "support/pocket.rs"]
+mod pocket;
+use pocket::top_up;
 
 /// The pocket holds 20 x 14 x 4 mm less its four 3 mm corner fillets.
 const POCKET_MM3: f64 = (20. * 14. - (4. - std::f64::consts::PI) * 9.) * 4.;
@@ -34,7 +30,7 @@ fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
     let [setup] = job.setups.as_slice() else {
         panic!("one authored setup");
     };
-    assert!(!setup.suggest);
+    assert!(!setup.fixture_program);
     let [facing, roughing] = job.operations.as_slice() else {
         panic!("two authored operations");
     };
@@ -177,7 +173,10 @@ fn a_finer_stock_accuracy_replays_the_same_plan_on_a_finer_grid() {
         let (pitch, removed) = replay(accuracy);
         for axis in 0..3 {
             let ratio = normal[axis] / pitch[axis];
-            assert!((ratio - refinement).abs() < 0.1, "{accuracy:?} axis {axis}: {ratio}");
+            assert!(
+                (ratio - refinement).abs() < 0.1,
+                "{accuracy:?} axis {axis}: {ratio}"
+            );
         }
         // The same toolpaths take out the same material, sampled finer.
         assert!(

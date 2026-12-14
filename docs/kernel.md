@@ -2,6 +2,16 @@
 
 A host should be able to change how a surface is swept without taking responsibility for machine motion, stock history or permission to post. The [indexed slicer client](../crates/chipwise/examples/slicer_client.rs) exercises that boundary. It changes facing direction and rotary index separately, then compares edited and fresh plans on two machines.
 
+## Authoring and cutting data
+
+Import supplies geometry and selectable features. A new job has no machine selection, setups or toolpaths. The host authors each setup, operation, target and tool choice. The planner respects the operation order. Recognition can resolve a selected feature or a geometric limit without choosing work for the operator. An empty operation list stays empty across planning, saving and reopening. Regression programs generated under the test-only `test-programs` feature are never requested by an imported document.
+
+Each tool has one named [Default recipe](../crates/chipwise-cam/src/cutting/recipe.rs). An operation stores a copy when the cutter is selected. The saved cut can be understood without the current shop library. Explicit operation settings take precedence. A new tool selection refreshes the copy. Editing the catalog or changing material leaves existing values alone. Derived quantities still follow their definitions, including pitch-synchronized tapping feed. The workbench [Calculate action](../cam/API.md#tool-recipes) is a separate read on one revision. Applying its values creates ordinary operation edits.
+
+## Reuse after editing a cut
+
+Plan dependencies include the settings read by the strategy, stock queries and geometric decisions made in the chain. A planner can identify feed and spindle fields that it only writes to the result. During generation, [setting reads](../crates/chipwise-cam/src/engine/setting_reads.rs) for those fields and their decision predicates go into a second record. When the output can be rewritten and all predicates still hold, an edit can reuse the geometry. On refusal or incomplete coverage of the output fields, the cache folds those reads into the ordinary key and retains the exact result. This avoids repeating generation to discover dependencies. A canceled attempt cannot publish a result.
+
 ## Axes are constraints
 
 **Define the machining problem once. The machine constrains which solutions are feasible and what they cost.** This principle applies to roughing, finishing and future strategies.

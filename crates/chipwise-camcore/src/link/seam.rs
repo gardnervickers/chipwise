@@ -21,8 +21,8 @@ pub(super) fn mark_loops(passes: &[ResolvedPass], schedule: &mut [PieceOrder]) {
     let mut fixed = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for pass in passes {
-        if let Some(from) = pass.info.finish_link_from {
-            fixed.insert(from);
+        if let Some(link) = pass.info.finish_link {
+            fixed.insert(link.from);
             fixed.insert(pass.info.id);
         }
         if !seen.insert(pass.info.id) {

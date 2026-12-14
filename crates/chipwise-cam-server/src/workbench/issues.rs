@@ -156,6 +156,14 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
         {
             continue;
         }
+        let diagnostic = &note["diagnostic"];
+        let evidence = &diagnostic["findingEvidence"];
+        let location = &diagnostic["at"];
+        let point = if location["frame"] == "setup" && location["xyz"].is_array() {
+            json!({"setup":note["target"]["setup"], "xyz":location["xyz"]})
+        } else {
+            Value::Null
+        };
         out.push(json!({
             "id": format!("note:{}", out.len()),
             "severity": if note["severity"] == "warning" { "warn" } else { "info" },
@@ -173,7 +181,9 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "coolantCause": note["coolantCause"],
             "diagnostic": note["diagnostic"],
             "cause": note["cause"],
-            "at": Value::Null,
+            "at": point,
+            "finding": evidence["id"],
+            "code": evidence["code"],
             "acceptable": false,
         }));
     }

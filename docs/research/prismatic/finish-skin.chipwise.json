@@ -100,8 +100,7 @@
           "axis": "X",
           "jawThickness": 15.0
         },
-        "three_axis": true,
-        "suggest": false
+        "three_axis": true
       }
     ],
     "workholding": "vise",

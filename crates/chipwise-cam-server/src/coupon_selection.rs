@@ -33,7 +33,7 @@ struct Bench {
 impl Bench {
     fn open(name: &str, step: &[u8]) -> Self {
         let part = analyse_step(step).unwrap();
-        let mut draft = Draft::new(name, &part.sha256);
+        let mut draft = crate::authored::draft(name, &part, false);
         let outline = Planner::default()
             .outline(
                 &part,
@@ -316,7 +316,11 @@ fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
         .client_kinds[0]
         .id;
     let id = bench
-        .edit("add", None, json!({"kind":contour,"setup":"top","targets":{}}))
+        .edit(
+            "add",
+            None,
+            json!({"kind":contour,"setup":"top","targets":{}}),
+        )
         .unwrap()["opId"]
         .as_str()
         .unwrap()
@@ -328,7 +332,11 @@ fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
         (3, "3 picked walls have", "3"),
     ] {
         let refused = bench
-            .edit("edit", Some(&id), json!({"targets":{"faces":&walls[..picked]}}))
+            .edit(
+                "edit",
+                Some(&id),
+                json!({"targets":{"faces":&walls[..picked]}}),
+            )
             .unwrap_err();
         let shown = labels.edit_text(&refused);
         assert!(

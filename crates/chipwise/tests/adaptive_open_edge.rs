@@ -20,7 +20,6 @@ fn rough(
 ) {
     let part = Part::from_step(step).unwrap();
     let setup = Setup {
-        suggest: false,
         origin: Origin {
             z: OriginZ::Custom,
             custom: Some([0.; 3]),

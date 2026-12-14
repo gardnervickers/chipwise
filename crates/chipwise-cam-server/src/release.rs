@@ -66,6 +66,7 @@ pub(crate) struct Released {
     pub files: Vec<(String, String)>,
     pub response: Value,
     /// Each setup's decision, held or not.
+    #[cfg(test)]
     pub decisions: Vec<chipwise::release::SetupDecision>,
     /// One line for each hold of each program held back, naming its file.
     pub held: Vec<String>,
@@ -114,6 +115,7 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
     Ok(Released {
         files: posted.files,
         response: posted.response,
+        #[cfg(test)]
         decisions: posted.decisions,
         held,
     })
@@ -211,7 +213,7 @@ mod tests {
         let mut job = Planner::default()
             .outline(
                 &part,
-                Draft::new("cube.step", "")
+                crate::authored::draft("cube.step", &part, false)
                     .prepare_for_plan(&part)
                     .unwrap(),
                 chipwise_cam::engine::NextRegistry::production(),
@@ -257,7 +259,7 @@ mod tests {
         // A pocket on each side: two setups that plan in seconds.
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
         let part = analyse_step(flip).unwrap();
-        let mut draft = Draft::new("flip.step", "");
+        let mut draft = crate::authored::draft("flip.step", &part, false);
         let mut planner = Planner::default();
         let mut job = planner
             .outline(
@@ -346,7 +348,7 @@ mod tests {
     fn a_toolpath_that_cannot_be_lowered_fails_alone_and_blocks_release() {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::authored::draft("cube.step", &part, false);
         let mut planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -481,7 +483,7 @@ mod tests {
 
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::authored::draft("cube.step", &part, false);
         let mut planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -618,7 +620,7 @@ mod tests {
     fn an_overcut_beyond_tolerance_is_located_and_blocks_release() {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::authored::draft("cube.step", &part, false);
         let mut planner = Planner::default();
         let mut job = draft.prepare_for_plan(&part).unwrap();
         job.finish_tolerance_mm = 0.05;
@@ -691,7 +693,7 @@ mod tests {
 
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let mut draft = Draft::new("cube.step", "");
+        let mut draft = crate::authored::draft("cube.step", &part, false);
         let mut job = Planner::default()
             .outline(
                 &part,
@@ -764,6 +766,12 @@ mod tests {
             clean["readiness"]
         );
         assert_eq!(clean["readiness"]["warnings"], 0);
+        // Without an explicit load calculation the seating geometry is
+        // still available, but a holding margin cannot be inferred.
+        let holding = &clean["setups"][0]["workholdingAdequacy"];
+        assert_eq!(holding["classification"], "UNRATED", "{holding}");
+        assert!(holding["safetyFactor"].is_null(), "{holding}");
+        assert!(holding["supportPercent"].is_number(), "{holding}");
 
         // One finding added to the replay's report, as the replay words it.
         let with = |finding: Finding| {
@@ -880,7 +888,7 @@ mod tests {
 
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
         let part = analyse_step(flip).unwrap();
-        let mut draft = Draft::new("flip.step", "");
+        let mut draft = crate::authored::draft("flip.step", &part, false);
         let mut job = Planner::default()
             .outline(
                 &part,

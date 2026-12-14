@@ -16,7 +16,6 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
     ))
     .unwrap();
     let setup = Setup {
-        suggest: false,
         origin: Origin {
             z: OriginZ::Custom,
             custom: Some([0.; 3]),

@@ -308,6 +308,10 @@ details > summary:hover { color: var(--text); }
 .toolpick.need { border-color: var(--accent); }
 .toolpick.need span { color: var(--text-3); }
 .toolpick.need em { background: var(--accent); color: var(--accent-ink); padding: 3px 10px; border-radius: var(--r); }
+.cut-recipe { display: grid; gap: 8px; margin-bottom: 9px; }
+.recipe-line { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--text-2); font-size:12px; }
+.cut-result { display:grid; gap:6px; padding:10px; border:1px solid var(--line); border-radius:7px; }
+.cut-result .acts { display:flex; gap:8px; margin-top:3px; }
 .ftable { display: grid; grid-template-columns: minmax(0, 1fr) 96px 52px 26px; align-items: center; gap: 6px 6px; }
 .ftable > label { color: var(--text-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ftable .input { text-align: right; }

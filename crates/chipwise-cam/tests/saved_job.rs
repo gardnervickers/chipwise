@@ -19,7 +19,7 @@ fn rest_tool(job: &Job) -> &str {
     let rest = job
         .operations
         .iter()
-        .find(|op| op.name == "Rough floor rest Z-5")
+        .find(|op| op.name == "Rest roughing Z-5")
         .expect("floor rest cut");
     rest.params["tool"]["value"].as_str().unwrap()
 }
@@ -86,7 +86,12 @@ fn floor_rest_is_added_only_when_suggestions_are_requested() {
         .id
         .clone();
     for setup in &mut job.setups {
-        setup.suggest = false;
+        setup.fixture_program = false;
+    }
+    for op in &mut job.operations {
+        if let Some(tool) = op.params["tool"]["value"].as_str() {
+            op.overrides.insert("tool".into(), tool.into());
+        }
     }
     let mut saved = planner.outline(&part, job, registry).unwrap().job;
     assert_eq!(rest_tool(&saved), "em6");
@@ -98,7 +103,7 @@ fn floor_rest_is_added_only_when_suggestions_are_requested() {
         .iter_mut()
         .find(|s| s.id == "top")
         .unwrap()
-        .suggest = true;
+        .fixture_program = true;
     let again = planner.outline(&part, manual, registry).unwrap().job;
     assert_eq!(rest_tool(&again), "em6");
     assert_eq!(

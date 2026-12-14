@@ -194,6 +194,8 @@ struct Planner {
     cw: usize,
     ch: usize,
     helix_discs: Vec<(P, f64)>,
+    /// Exact opening discs by containing cell, with centre and radius in mm.
+    compact: Vec<(usize, P, f64)>,
     /// Where the latest entry's discs start in `helix_discs`.
     entry_from: usize,
     scratch: link::Scratch,
@@ -357,6 +359,7 @@ pub fn plan(input: &Input) -> Output {
         cw,
         ch,
         helix_discs: Vec::new(),
+        compact: Vec::new(),
         entry_from: 0,
         scratch: link::Scratch::default(),
         rollout: None,
@@ -367,6 +370,14 @@ pub fn plan(input: &Input) -> Output {
     };
     planner.out.target_area = planner.material.count() as f64 * c * c;
     let mut whole = planner.material.clone();
+    // Correct subcell openings even when slot loops are turned off.
+    let inset = planner.wall_clearance.max(WALL_MARGIN + cg);
+    let minimum = (0.5 * min_width).max(inset + MIN_ORBIT * r);
+    let limit = (0.5 * input.trochoid_width.unwrap_or(0.)).max(minimum + cg);
+    for ring in &input.domain {
+        let (lo, hi) = bounds(std::slice::from_ref(ring));
+        planner.open_compact(ring, lo, hi, minimum, limit);
+    }
     if let Some(width) = input.trochoid_width {
         planner.trochoids(width);
     }
@@ -970,10 +981,54 @@ impl Planner {
                     }
                 }
             }
+            if self.compact.iter().any(|(n, _, _)| strip.contains(n)) {
+                continue;
+            }
             if let Some(path) = self.trochoid(&strip) {
                 self.cut_trochoid(path);
             }
         }
+    }
+
+    /// A grid node can miss the minimum opening by a fraction of a cell.
+    /// In a compact pocket the principal axis of the raster can also turn
+    /// with grid phase, taking a travelling loop through a wall. Try the
+    /// polygon bounds centre for an ordinary engagement-controlled front.
+    /// The disc must fit the entire domain including any islands, and
+    /// account for the component within the resolution of drop_unreachable.
+    fn open_compact(&mut self, ring: &[P], lo: P, hi: P, minimum: f64, limit: f64) {
+        if lo[0] > hi[0] || lo[1] > hi[1] {
+            return;
+        }
+        let centre = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let span = ring.iter().map(|&p| dist(centre, p)).fold(0.0, f64::max);
+        if span < minimum || span > limit + REACH_CELLS * self.cg {
+            return;
+        }
+        let (a, b) = (self.coarse(lo), self.coarse(hi));
+        if a[0] < 0. || a[1] < 0. || b[0] >= self.cw as f64 || b[1] >= self.ch as f64 {
+            return;
+        }
+        let c = self.coarse(centre);
+        let Some(room) = self.domain.inscribed_radius(c, limit / self.cg) else {
+            return;
+        };
+        let radius = room * self.cg;
+        if radius < minimum || span > radius + REACH_CELLS * self.cg {
+            return;
+        }
+        // Only extend the opening. Keep the signed wall field unchanged.
+        for j in a[1] as usize..=b[1] as usize {
+            for i in a[0] as usize..=b[0] as usize {
+                let d = dist(c, [i as f64 + 0.5, j as f64 + 0.5]);
+                if d <= room {
+                    let opened = &mut self.domain.opened.values[j * self.cw + i];
+                    *opened = opened.min(d as f32);
+                }
+            }
+        }
+        let index = c[0] as usize + self.cw * c[1] as usize;
+        self.compact.push((index, centre, radius));
     }
 
     /// The trochoid for one strip of coarse nodes: its entry circle and its
@@ -1783,12 +1838,22 @@ impl Planner {
             }
         }
         let (clearance, n) = best?;
+        // Use the exact opening only while its centre still touches material
+        // in this same inaccessible component.
+        let (centre, clearance) = self
+            .compact
+            .iter()
+            .find(|&&(k, _, _)| self.components[k] == self.components[n] && dm.values[k] <= touch)
+            .map(|&(_, centre, radius)| (centre, radius))
+            .unwrap_or_else(|| {
+                let node = [(n % w) as f64 + 0.5, (n / w) as f64 + 0.5];
+                (self.world(node), f64::from(clearance) * self.cg)
+            });
         // Keep the orbit inside the wall by the caller's clearance, so its
         // check of the descent sees the pocket the level above cut and not
         // the uncut skin on the wall.
         let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
-        let room = f64::from(clearance) * self.cg - inset;
-        let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
+        let room = clearance - inset;
         let orbit = (0.9 * self.r).min(room);
         let (points, discs) = if orbit >= MIN_ORBIT * self.r {
             (round_orbit(centre, orbit), vec![(centre, self.r + orbit)])
@@ -1916,6 +1981,7 @@ mod tests {
                 cw,
                 ch,
                 helix_discs: Vec::new(),
+                compact: Vec::new(),
                 entry_from: 0,
                 scratch: link::Scratch::default(),
                 rollout: None,

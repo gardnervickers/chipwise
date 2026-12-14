@@ -26,6 +26,7 @@ fn production_facing_uses_the_bottom_mount() {
         setups: vec![JobSetup {
             id: "bottom".into(),
             axes: crate::SetupAxes::facing("bottom").unwrap(),
+            fixture_program: true,
             ..JobSetup::default()
         }],
         ..Job::default()

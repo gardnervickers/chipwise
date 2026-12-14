@@ -1,74 +1,23 @@
-// An isolated workbench can run this smoke without planning the sample job's
-// full toolpath list. CHIPWISE_WB_URL points at that workbench's /wb/ URL.
+// CHIPWISE_WB_URL points at the isolated workbench’s /wb/ URL.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { withBlankJob } from './blank.mjs';
 import test from 'node:test';
+import { discardPreview, jobWhen, previewStarted } from './preview.mjs';
 
-const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
-test('workbench keeps typed text through redraws and opens its controls', {skip:!url && 'set CHIPWISE_WB_URL', timeout:35000}, async () => {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
-    args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
-  try {
-    const page = await browser.newPage({viewport:{width:1400,height:850}});
-    page.setDefaultTimeout(5000);
-    const jobs = new URL('/api/jobs', url).href;
-    const buffer = await readFile(new URL('../../../fixtures/step-units/cube-mm.step', import.meta.url));
-    const opened = await page.request.post(jobs, {multipart:{
-      file:{name:'cube-mm.step', mimeType:'application/step', buffer},
-    }});
-    assert.ok(opened.ok(), await opened.text());
-    const {jobId} = await opened.json();
-    const job = `${jobs}/${jobId}`;
-    const edit = async (commands) => {
-      const result = await page.request.post(`${job}/commands`, {data:{commands}});
-      assert.ok(result.ok(), await result.text());
-      return result.json();
-    };
+const enabled = {skip:!url && 'set CHIPWISE_WB_URL', timeout:35000};
+test('import and machine selection leave setup and operation choices to the user', enabled,
+  () => withBlankJob('../../../samples/manifold.step', async ({page}) => {
+    await page.locator('.addrow').first().click();
+    await page.locator('.kindpick').first().waitFor();
+  }));
 
-    // A new setup offers a preview without creating toolpaths or a history entry.
-    for (let i = 0; i < 90; i++) {
-      const current = await (await page.request.get(job)).json();
-      if (current.file?.modelBounds || current.file?.bounds) break;
-      assert.ok(!current.readError, current.readError);
-      await page.waitForTimeout(100);
-    }
-    const initial = await edit([
-      {action:'settings', body:{machine:{profileId:'generic-mill'}}},
-      {action:'setup', body:{side:'top'}},
-    ]);
-    await page.goto(`${url}#job=${jobId}`);
-    await page.locator('.srow').first().click();
-    const restore = page.getByRole('button', {name:'Restore suggested toolpaths'});
-    await page.getByText('No toolpaths to restore.', {exact:false}).waitFor();
-    assert.equal(await restore.count(), 0);
-    const auto = `${job}/setups/top/auto-toolpaths`;
-    const preview = page.waitForResponse(`${auto}/preview`);
-    await page.getByRole('button', {name:'Suggest a set for this setup'}).click();
-    const {suggested} = await (await preview).json();
-    await page.locator('.sugrow').first().waitFor();
-    assert.equal(await page.locator('.sugrow').count(), suggested.length);
-    const current = await (await page.request.get(job)).json();
-    assert.equal(current.rev, initial.rev);
-    assert.deepEqual(current.setups[0].ops, []);
-
-    // Skipped suggestions are restorable even if the setup has no visible rows.
-    const skipped = await page.request.post(auto, {data:{skip:suggested.map(op => op.id)}});
-    assert.ok(skipped.ok(), await skipped.text());
-    await page.reload();
-    await page.locator('.srow').first().click();
-    await restore.waitFor({state:'visible'});
-    await page.route(`${job}/suggest`, (route) => route.fulfill({json:{}}));
-    const restoring = page.waitForRequest(`${job}/suggest`);
-    await restore.click();
-    assert.deepEqual((await restoring).postDataJSON(), {setup:'top', keepEdited:true});
-
+test('the workbench keeps typed text and opens setup, tool, post and shop controls', enabled,
+  () => withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, job, jobId, edit}) => {
     await page.goto('about:blank');
     await edit([
-      {action:'add', body:{kind:'facing', setup:'top', name:'Facing smoke'}},
+      {action:'add', body:{kind:'facing', setup:'top', name:'Facing smoke', toolId:'em6'}},
     ]);
 
     await page.goto(`${url}#job=${jobId}`);
@@ -97,7 +46,83 @@ test('workbench keeps typed text through redraws and opens its controls', {skip:
     await page.keyboard.press('Escape');
     await page.getByRole('button', {name:'Shop', exact:true}).click();
     await page.getByRole('dialog', {name:'Shop'}).waitFor({state:'visible'});
-  } finally {
-    await browser.close();
-  }
-});
+  }));
+
+test('cutter recipes are copied once and Calculate only changes an explicit preview', enabled,
+  () => withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, job, jobId, edit, requests}) => {
+    const add = name => edit([{action:'add', body:{kind:'facing', setup:'top', name, toolId:'em6'}}]);
+    const byName = (snapshot, name) => snapshot.setups[0].ops.find(op => op.name === name);
+    const calls = () => requests.filter(u => u.includes('/calculate?')).length;
+    await add('First pass');
+    const original = await jobWhen(page, url, jobId, row => byName(row, 'First pass')?.status === 'generated', 60);
+    const first = byName(original, 'First pass');
+    assert.equal(first.recipe.name, 'Default');
+    assert.equal(first.params.rpm.value, first.recipe.rpm);
+    await page.reload();
+    await page.getByRole('button', {name:/First pass/}).click();
+    const calculate = page.getByRole('button', {name:'Calculate…', exact:true});
+    const results = page.getByRole('group', {name:'Calculated cutting values'});
+    await calculate.waitFor();
+    assert.equal(calls(), 0);
+    await calculate.click();
+    await results.waitFor();
+    await results.getByRole('button', {name:'Cancel'}).click();
+    assert.equal(calls(), 1);
+    assert.equal((await (await page.request.get(job)).json()).rev, original.rev);
+
+    await calculate.click();
+    await results.getByRole('button', {name:'Use values'}).click();
+    const child = await previewStarted(page);
+    const preview = await jobWhen(page, url, child.jobId, row => byName(row, 'First pass')?.params.rpm.source === 'override', 60);
+    assert.notEqual(byName(preview, 'First pass').params.rpm.value, first.recipe.rpm);
+    await discardPreview(page, url, child);
+    assert.equal((await (await page.request.get(job)).json()).rev, original.rev);
+
+    await page.getByRole('button', {name:'Edit this tool in the Shop'}).click();
+    const shop = page.getByRole('dialog', {name:'Shop'});
+    const rpm = shop.getByLabel('Spindle', {exact:true});
+    await rpm.fill('4150');
+    await rpm.press('Enter');
+    const feed = shop.getByLabel('Cutting', {exact:true});
+    await feed.fill('715');
+    await feed.press('Enter');
+    const edited = await jobWhen(page, url, jobId, row => {
+      const recipe = row.toolLibrary.find(tool => tool.id === 'em6')?.recipe;
+      return recipe?.rpm === 4150 && recipe.feed === 715;
+    }, 60);
+    assert.deepEqual(byName(edited, 'First pass').recipe, first.recipe);
+    await add('Next pass');
+    const final = await jobWhen(page, url, jobId, row => byName(row, 'Next pass')?.recipe?.feed === 715, 60);
+    assert.equal(byName(final, 'Next pass').params.rpm.value, 4150);
+    assert.equal(byName(final, 'First pass').params.rpm.value, first.recipe.rpm);
+    assert.equal(calls(), 2);
+  }));
+
+test('opening a refused cut locates the witness and switching cuts clears it', enabled,
+  () => withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, jobId, job, edit}) => {
+    await edit(['Upper face', 'Lower face'].map(name =>
+      ({action:'add', body:{kind:'facing', setup:'top', name, toolId:'em6'}})));
+    const snapshot = await jobWhen(page, url, jobId, row => row.setups[0].ops.length === 2, 60);
+    // Deliver the witness at the document boundary on every refresh. A
+    // late verification read can replace a mutation of the live view model.
+    const op = snapshot.setups[0].ops.find(x => x.name === 'Upper face');
+    op.status = 'refused';
+    op.refusal = {code:'finish_stock', title:'Too much stock for finishing',
+      at:{frame:'setup', setup:snapshot.setups[0].id, xyz:[4,8,-3]}};
+    await page.route(location => location.origin + location.pathname === job,
+      route => route.request().method() === 'GET' ? route.fulfill({json:snapshot}) : route.continue());
+    await page.reload();
+    const cut = name => page.getByRole('button', {name});
+    await cut(/Upper face/).waitFor();
+    await page.waitForFunction(() => window.__workbench.S.timeline.spans.length > 0);
+    await cut(/Upper face/).click();
+    const position = () => page.evaluate(() => {
+      const {marker} = window.__workbench.viewport;
+      return marker.visible ? marker.position.toArray() : null;
+    });
+    await cut('Zoom to location').waitFor();
+    assert.deepEqual(await position(), [4,8,-3]);
+    await cut('Zoom to location').click();
+    await cut(/Lower face/).click();
+    assert.equal(await position(), null);
+  }));

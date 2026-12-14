@@ -98,7 +98,7 @@ export function jobState(jobId: string | null) {
     // The open toolpath's tabs, and compound entries not yet complete.
     ostep:null, drafts:new Map(),
     menu:null, adding:null, drawer:null,
-    fresh:null, openRequest:null, anglesPending:null, suggestion:null,
+    fresh:null, openRequest:null, anglesPending:null,
     reimport:null, issues:null, pill:null, progress:null, ready:0,
     // The Geometry tab: the draft and list (app/geometry.ts), what is
     // pointed at in the list and on the part, a draft being saved and a

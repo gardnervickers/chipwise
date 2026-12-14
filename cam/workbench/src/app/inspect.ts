@@ -36,7 +36,7 @@ export function targetSpec(op: any) {
 // The tabs of a toolpath: each with the fields it shows.
 export function opGroups(op: any) {
   const {fields, yields, lists} = targetSpec(op);
-  const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
+  const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource}};
   for (const f of fields) {
     // The plan can omit an inherited choice. Resolve it on the inspector copy
     // before testing visibility, using only a default offered by this strategy.

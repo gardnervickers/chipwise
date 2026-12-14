@@ -229,7 +229,7 @@ async fn pocket_floor_finish_plans_after_an_added_adaptive() {
             "POST",
             "/ops",
             json!({
-                "kind": "adaptive", "setup": top["id"], "after": rough["id"],
+                "kind": "adaptive", "setup": top["id"], "toolId":"em6", "after": rough["id"],
                 "targets": finish["targets"]
             }),
             rev(&disabled),
@@ -765,7 +765,7 @@ async fn custom_stock_accuracy_tracks_actual_grid_and_rejects_invalid_values() {
 
 /// Check the producer-to-workbench handoff independently of post formatting.
 #[tokio::test]
-async fn thin_chip_evidence_follows_the_edited_cut_and_clears_on_restore() {
+async fn manual_feed_edits_leave_chip_predictions_to_the_calculator() {
     let job = Job::cube().await;
     let plan = job.plan(1).await;
     let op = facing(&plan);
@@ -790,14 +790,9 @@ async fn thin_chip_evidence_follows_the_edited_cut_and_clears_on_restore() {
             rev(&plan),
         )
         .await;
-    let notes = rubbing(&low["job"]);
-    assert_eq!(notes.len(), 1, "{}", low["op"]);
-    let cause = &notes[0]["cause"];
-    assert_eq!(cause["code"], "feeds.thin_chip");
-    assert_eq!(cause["unit"], "mm");
-    let actual = cause["observed"].as_f64().unwrap();
-    assert!(actual > 0. && actual < cause["limit"].as_f64().unwrap());
-    assert_eq!(notes[0]["targets"][0]["cause"], *cause);
+    assert!(rubbing(&low["job"]).is_empty(), "{}", low["op"]);
+    assert_eq!(low["op"]["params"]["feed"]["value"], (feed / 100.).round());
+    assert_eq!(low["op"]["params"]["feed"]["source"], "override");
     let restored = job
         .edit("PATCH", &path, json!({"params":{"feed":feed}}), rev(&low))
         .await;

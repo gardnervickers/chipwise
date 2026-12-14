@@ -675,7 +675,7 @@ async fn turned_floor_picks_resolve_at_their_index() {
             &app,
             "POST",
             &format!("{job}/ops"),
-            json!({"kind":kind,"setup":"top"}),
+            json!({"kind":kind,"setup":"top","toolId":"em6"}),
             StatusCode::OK,
         )
         .await;
@@ -742,7 +742,7 @@ fn round_stock_job(step: &[u8], diameter: f64) -> (chipwise_cam::Part, chipwise_
         .setup_settings
         .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
     let mut job = draft.prepare(&part).unwrap();
-    job.setups[0].suggest = false;
+    job.setups[0].fixture_program = false;
     (part, job)
 }
 

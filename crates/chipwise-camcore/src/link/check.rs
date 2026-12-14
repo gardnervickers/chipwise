@@ -70,6 +70,22 @@ pub(super) struct Motion {
 }
 
 impl Motion {
+    /// A fed descent beside a wall can use the ramp feed down to the
+    /// finishing skin. Report the geometry of that move independently of
+    /// its feed. A helical ramp can also end directly below its start.
+    pub(super) fn movement_kind(self) -> MoveKind {
+        if self.kind == MoveKind::Ramp
+            && let Curve3::Line { from, to } = self.curve
+        {
+            let delta = to - from;
+            let axis = self.axis.get();
+            if delta.dot(axis) < 0.0 && delta.cross(axis).length() <= ANGULAR_EPS * delta.length() {
+                return MoveKind::Plunge;
+            }
+        }
+        self.kind
+    }
+
     pub(super) fn line(from: Point3, to: Point3, axis: Unit3, kind: MoveKind) -> Option<Self> {
         (from != to && from.is_finite() && to.is_finite()).then_some(Self {
             axis,
@@ -614,7 +630,7 @@ impl<'a> Checks<'a, '_, '_> {
             PlanErrorKind::NoAdmissibleEntry,
             &format!("{NO_ENTRY} {why}"),
         );
-        let stock_above_tip_mm = if block == Some(EntryBlock::Withdrawal) {
+        let stock_above_tip_mm = if matches!(block, Some(EntryBlock::Withdrawal { .. })) {
             None
         } else {
             self.incoming_stock
@@ -1233,13 +1249,17 @@ impl<'a> Checks<'a, '_, '_> {
             return true;
         };
         let a = axis.get();
+        // A fixed-axis column has a direct cylinder proof on the stock
+        // snapshot. For the non-cutting assembly this works even when
+        // the operation has no mesh fallback. A longer withdrawal in air
+        // must not be needed to certify the same passage past the wall.
+        let axial = self.local_stock.is_some()
+            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&a.abs())
+            && tip_bounds.extent() * (Vec3::ONE - a.abs()) == Vec3::ZERO;
         let local = self
             .local_stock
             .as_ref()
-            .filter(|stock| stock.allows_boundary_fallback());
-        let axial = local.is_some()
-            && [Vec3::X, Vec3::Y, Vec3::Z].contains(&a.abs())
-            && tip_bounds.extent() * (Vec3::ONE - a.abs()) == Vec3::ZERO;
+            .filter(|stock| stock.allows_boundary_fallback() || (only_noncutting && axial));
         let cross = if local.is_some() {
             Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y))
         } else {
@@ -1456,9 +1476,9 @@ impl<'a> Checks<'a, '_, '_> {
 
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
         self.above_stock(motion, margin, cutting)
-            || cutting
-                && self.env.scene.authorized_removal().has_cylinders()
-                && self.circular_stock_clear(motion, margin)
+            // The incoming stock can prove a shank orbit clear regardless of
+            // which shapes the cutter is authorized to remove from the part.
+            || cutting && self.circular_stock_clear(motion, margin)
             || self.bands_disjoint(motion.curve.bounds(), motion.axis, margin, cutting)
     }
 
@@ -2136,12 +2156,21 @@ impl<'a> Checks<'a, '_, '_> {
         let axial = d.dot(from.axis.get());
         let is_withdrawal = axial > 0.0 && (d - from.axis.get() * axial).length() <= 1e-10 * axial;
         let stock_top = self.stock_top(from);
-        if cut_here
+        let leaving_cut = cut_here && is_withdrawal;
+        let travel_gap = leaving_cut
             && ordinary
-            && is_withdrawal
             && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
-            && self.stock_clear(motion, true, margin)?
-        {
+            && self.stock_clear(motion, true, margin)?;
+        // A fed exit may start closer than the travel margin. For a solid
+        // that widens through the top of the stock, every section swept by
+        // the rising tool was occupied at the end of the cut. Still check
+        // the entire non-cutting assembly against live stock as for a cut.
+        // This proof says nothing about fixtures or permission to rapid.
+        let inside_cut = leaving_cut
+            && !travel_gap
+            && self.env.assembly.profile().widens_upward_to(stock_top)
+            && self.uncached_stock_clear(motion, true, 0.0)?;
+        if travel_gap || inside_cut {
             if !self.line_clear(motion)? {
                 return Ok(None);
             }
@@ -2179,7 +2208,7 @@ impl<'a> Checks<'a, '_, '_> {
                     );
                 tip_in_air && self.stock_clear(motion, false, execution_margin)?
             };
-            if clear_rapid {
+            if travel_gap && clear_rapid {
                 return Ok(Some(vec![motion]));
             }
             let rise = (stock_top + margin + 4.0 * CURVE_EPS).max(0.0);
@@ -2210,30 +2239,8 @@ impl<'a> Checks<'a, '_, '_> {
     /// swept: on an earlier straight cut or straight above it, with a tool
     /// that gets no narrower upward. See [CutTrack].
     pub(super) fn over_own_cut(&self, pose: ToolPose) -> bool {
-        self.cut_track.covers(pose) && self.widens_upward()
-    }
-
-    fn widens_upward(&self) -> bool {
-        let assembly = self.env.assembly;
-        let (low, high) = assembly.profile().z_range();
-        let mut heights: Vec<f64> = (0..=256)
-            .map(|step| low + (high - low) * f64::from(step) / 256.0)
-            .collect();
-        // Either side of every joint, where a radius can step.
-        for band in &assembly.bounding_cylinders() {
-            for joint in [band.z_low, band.z_high] {
-                heights.extend([joint - 1e-6, joint + 1e-6]);
-            }
-        }
-        heights.retain(|height| (low..=high).contains(height));
-        heights.sort_by(f64::total_cmp);
-        let mut widest = 0.0_f64;
-        heights.into_iter().all(|height| {
-            let radius = assembly.radius_at(height).unwrap_or(widest);
-            let widens = radius >= widest - 1e-9;
-            widest = widest.max(radius);
-            widens
-        })
+        let profile = self.env.assembly.profile();
+        self.cut_track.covers(pose) && profile.widens_upward_to(profile.z_range().1)
     }
 
     fn motion_execution_margin(&self) -> f64 {
@@ -3146,6 +3153,21 @@ fn meets_stock_bound(
 mod tests {
     use super::*;
     use chipwise_geom::{Part, PointIn, Rigid, glam::DQuat};
+
+    #[test]
+    fn an_axial_descent_at_ramp_feed_is_a_plunge_in_the_tool_frame() {
+        let start = Point3::new(1.0, -3.0, 4.0);
+        for axis in [Unit3::Z, Unit3::new(Vec3::new(-3., 2., 1.)).unwrap()] {
+            let end = start - axis.get() * 7.0;
+            let kind = |to| {
+                Motion::line(start, to, axis, MoveKind::Ramp)
+                    .unwrap()
+                    .movement_kind()
+            };
+            assert_eq!(kind(end), MoveKind::Plunge);
+            assert_eq!(kind(end + 0.01 * Vec3::X), MoveKind::Ramp);
+        }
+    }
 
     /// The box of a cylinder of radius `radius` from `start` to `end`, as
     /// the linker reads it from the stock.

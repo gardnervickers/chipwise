@@ -19,7 +19,6 @@ struct Posted {
 
 fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
     let setup = Setup {
-        suggest: false,
         ..Default::default()
     };
     let setup_id = setup.id.clone();
@@ -39,6 +38,11 @@ fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
     .unwrap();
     let settings = &mut job.operations[0].overrides;
     settings.insert("tool".into(), json!("em6"));
+    // Exercise the deep, narrow roughing regime explicitly. A shallow
+    // starting recipe can divide the draft into several separate slabs.
+    let diameter = 6.0;
+    settings.insert("stepdown_mm".into(), json!(1.75 * diameter));
+    settings.insert("stepover_mm".into(), json!(0.08 * diameter));
     if let Some(traversal) = traversal {
         settings.insert("traversal".into(), json!(traversal));
     }

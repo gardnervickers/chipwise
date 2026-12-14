@@ -110,11 +110,11 @@ pub fn job(part: &Part, file_name: &str, choices: &Choices) -> Result<Job, Error
                   "zMin": BOTTOM_MM, "zMax": TOP_MM},
         "fixtures": {"items": [riser(part.bounds())]},
         "setups": [{
-            "id": ROTARY, "fixture": "none", "suggest": false, "work_offset": "G54",
+            "id": ROTARY, "fixture": "none", "work_offset": "G54",
             "axes": {"z": {"direction": [0., 0., 1.]}, "x": {"direction": [1., 0., 0.]}},
             "origin": {"reference": "part", "x": "center", "y": "center", "z": "partTop"}
         }, {
-            "id": VISE, "three_axis": true, "suggest": false, "work_offset": "G55",
+            "id": VISE, "three_axis": true, "work_offset": "G55",
             "axes": {"z": {"direction": [0., 0., -1.]}, "x": {"direction": [1., 0., 0.]}}
         }],
         "operations": [

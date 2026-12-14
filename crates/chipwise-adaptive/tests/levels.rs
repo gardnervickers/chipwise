@@ -479,3 +479,106 @@ fn an_entry_orbit_near_an_axis_ends_where_it_starts() {
         assert!(centre.abs() < 0.1, "{centre}");
     }
 }
+
+/// Moving one of two round pockets changes its phase on the planning grid.
+/// A fitting entry and opening disc do not depend on which way a principal
+/// axis happens to point in the raster.
+#[test]
+fn compact_pockets_use_the_adaptive_front_across_grid_phases() {
+    // Give the polygon itself the required inscribed radius. Its vertices
+    // sit farther out than the sides by the chord sag.
+    for (radius, extra) in [(3., 0.06), (4., 0.12)] {
+        let cell = radius / 32.;
+        let clearance = 0.05 + 2.5 * radius / 24.;
+        let minimum = (0.5 * min_clearing_width(radius)).max(0.25 * radius + clearance);
+        let apothem = minimum + extra * cell;
+        let room = apothem / (std::f64::consts::PI / 128.).cos();
+        for i in [0, 1, 7, 11, 13, 25] {
+            let dx = cell * f64::from(i) / 32.;
+            let dy = cell * f64::from((i * 13) % 32) / 32.;
+            let centres = [[0., 0.], [4. * radius + dx, 4. * radius + dy]];
+            let rings = |r: f64| {
+                centres
+                    .map(|[x, y]| {
+                        (0..128)
+                            .map(|k| {
+                                let a = f64::from(k) * std::f64::consts::TAU / 128.;
+                                [x + r * a.cos(), y + r * a.sin()]
+                            })
+                            .collect()
+                    })
+                    .to_vec()
+            };
+            for enabled in [true, false] {
+                let out = plan(&Input {
+                    radius,
+                    width_of_cut: 0.18 * radius,
+                    domain: rings(room),
+                    material: rings(room + radius),
+                    cell: None,
+                    min_clearing_width: Some(min_clearing_width(radius)),
+                    link_clearance: Some(clearance),
+                    trochoid_width: enabled.then_some(1.25 * radius),
+                });
+                let case = format!("radius {radius}, shift {dx}/{dy}, trochoids {enabled}");
+                let entries: Vec<_> = out
+                    .motions
+                    .iter()
+                    .filter(|m| m.kind == Kind::Helix)
+                    .collect();
+                assert_eq!(entries.len(), 2, "{case}");
+                for [x, y] in centres {
+                    let distance = |p: &P| (p[0] - x).hypot(p[1] - y);
+                    let entry = entries
+                        .iter()
+                        .find(|m| distance(&m.points[0]) < room)
+                        .unwrap_or_else(|| panic!("{case}"));
+                    assert!(
+                        entry
+                            .points
+                            .iter()
+                            .all(|p| distance(p) <= apothem - clearance + 1e-9),
+                        "{case}"
+                    );
+                    assert!(
+                        cuts(&out).any(|p| distance(p) > apothem - 0.1 && distance(p) < room),
+                        "{case}"
+                    );
+                }
+                assert!(!out.load.is_empty() && max_load(&out) <= 1.25, "{case}");
+                assert!(
+                    out.left_area < 0.05 * out.target_area,
+                    "{case}: {} mm² left",
+                    out.left_area
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_notched_pocket_cannot_enter_through_the_notch() {
+    // A notch runs from the top edge past the centroid. No arm has
+    // enough room to open a 2.25 mm disc.
+    let out = plan(&Input {
+        radius: 3.,
+        width_of_cut: 0.56,
+        domain: vec![vec![
+            [-1.15, -1.15],
+            [1.15, -1.15],
+            [1.15, 1.15],
+            [0.3, 1.15],
+            [0.3, -0.35],
+            [-0.3, -0.35],
+            [-0.3, 1.15],
+            [-1.15, 1.15],
+        ]],
+        material: vec![rect(-4.15, -4.15, 4.15, 4.15)],
+        cell: None,
+        min_clearing_width: Some(2.25),
+        link_clearance: Some(0.3625),
+        trochoid_width: Some(3.75),
+    });
+    assert!(out.motions.is_empty());
+    assert_eq!(out.left_area, out.target_area);
+}

@@ -10,7 +10,7 @@ import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { collisions, hasPlan, issues, pill, rechecking, restAt, restOn, stopBetween, stopId } from '../contracts/status.js';
-import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
+import { featureTargets, selectionKinds, machinedBy } from '../contracts/features.js';
 import { clock, rotaryDirection, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -18,7 +18,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = new Manifest({
   commands:[{id:'c1', methods:[{kind:'k1'}, {kind:'k2'}, {kind:'k3', available:false}]}],
   toolpathKinds: [
-    {id:'k1', name:'Spiral', schema:{fields:[{key:'a', tier:'essential'}, {key:'b', tier:'hidden'}]}},
+    {id:'k1', name:'Spiral', schema:{targets:{featureKinds:['f1']}, fields:[{key:'a', tier:'essential'}, {key:'b', tier:'hidden'}]}},
     {id:'k2', name:'Contour', schema:{fields:[]}},
     {id:'k3', name:'Wrapped', available:false, reason:'Needs a rotary axis.'},
     {id:'k4', name:'Inspector-only cut', schema:{targets:{featureKinds:['f1']}}},
@@ -329,38 +329,19 @@ test('with warnings standing the pill says it can post, never plain ready', () =
   assert.equal(at({state:'ready', blockers:[], warnings:0}).text, 'Ready to post');
 });
 
-test('proposals address features the way the manifest says', () => {
+test('selected operations address features the way the manifest says', () => {
   assert.deepEqual(featureTargets(manifest, {id:'h1', kind:'f1', faces:[1]}), {features:['h1']});
   assert.deepEqual(featureTargets(manifest, {id:'x', kind:'f2', faces:[3, 4]}), {faces:[3, 4]});
   assert.deepEqual(featureTargets(manifest, {id:'e9', kind:'f3', faces:[5]}), {edges:['e9']});
   assert.deepEqual(machinedBy(job(), {id:'x', kind:'f2', faces:[3]}).map((m) => m.op.id), ['c']);
   const features = [{id:'h1', kind:'f1', faces:[1]}, {id:'h2', kind:'f1', faces:[2]}];
-  const {suggested, others} = machineFeature(manifest, job(), features, features[1], 's1');
-  assert.deepEqual(suggested.map((p) => p.kind), ['k1']);
-  assert.deepEqual(suggested[0].commands, [{action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
-  assert.deepEqual(others.map((p) => p.kind), ['k2']);
-});
-
-test('a feature is offered the runs of toolpaths that machine its kind, same size first', () => {
-  const at = {setups:[{id:'s1', ops:[
-    {id:'a', kind:'k2', targets:{features:['h1', 'h2', 'h3']}},
-    {id:'b', kind:'k1', targets:{features:['h1', 'h2']}},
-    {id:'c', kind:'k3', targets:{features:['h3']}},
-    {id:'d', kind:'k1', enabled:false, targets:{features:['h3']}},
-    {id:'e', kind:'k1', targets:{features:['h5']}},
-    {id:'f', kind:'k2', targets:{features:['h5']}},
-    {id:'g', kind:'k1', targets:{features:['h6']}},
-    {id:'h', kind:'k4', targets:{features:['h6']}},
-  ]}]};
-  const features = [['h1', 5], ['h2', 5], ['h3', 9], ['h4', 9], ['h5', 9], ['h6', 9]].map(([id, dia]) => ({id, kind:'f1', faces:[], dia}));
-  const plans = featurePlans(manifest, at, features, features[3], 's1');
-  assert.deepEqual(plans.map((p) => [p.label, p.score]), [['Spiral + Contour', 1201], ['Contour + Spiral', 202]]);
-  assert.deepEqual(plans[1].commands, [
-    {action:'add', body:{kind:'k2', setup:'s1', targets:{features:['h4']}}},
-    {action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h4']}}},
-  ]);
-  assert.deepEqual(featurePlans(manifest, at, features.slice(0, 1), features[0], 's1'), []);
-  assert.deepEqual(featurePlans(manifest, at, features, {id:'x', kind:'f2', faces:[1]}, 's1'), []);
+  const kinds = selectionKinds(manifest, features);
+  assert.deepEqual(kinds.map((k) => k.id), ['k1']);
+  assert.deepEqual(selectionKinds(manifest, []), []);
+  assert.deepEqual(selectionKinds(manifest, [...features].reverse()), kinds);
+  const mixed = selectionKinds(manifest, [...features, {kind:'f2', faces:[5]}]);
+  assert.deepEqual(mixed, []);
+  assert.deepEqual(selectionKinds(manifest, [{kind:'unknown'}]), []);
 });
 
 // The hard rule: the workbench draws whatever the manifest describes and
@@ -391,7 +372,7 @@ test('workbench code names no kind ids', () => {
 });
 
 test('targets gain and lose features by their address', async () => {
-  const { withTarget, withoutTarget } = await import('../contracts/proposals.js');
+  const { withTarget, withoutTarget } = await import('../contracts/features.js');
   const face = {id:'x', kind:'f2', faces:[3, 4]};
   const bore = {id:'h1', kind:'f1', faces:[1]};
   assert.deepEqual(withTarget(manifest, {faces:[3]}, face), {faces:[3, 4]});

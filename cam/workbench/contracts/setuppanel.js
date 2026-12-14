@@ -175,17 +175,13 @@ export function rotaryWords(axis) {
   const k = [0, 1, 2].find((i) => Math.abs(axis.direction?.[i] ?? 0) > 0.999);
   const along = k != null ? `along Model ${AX[k]}` : 'at an angle';
   if (axis.source === 'set') return `${axis.edge != null ? 'Edge' : axis.face != null ? 'Face' : 'Set'} · ${along}`;
-  const from = {bar: 'The bar', cylinder: 'Largest round face', longestAxis: 'Longest side'}[axis.suggestedFrom] ?? 'Suggested';
-  return `${from} · ${along}`;
+  return axis.source === 'stock' ? `The bar · ${along}` : '';
 }
 
-// The axis a 4th-axis setup turns the part about by default: round stock's
-// own axis, else the server's candidate that reaches the most holes, then
-// the longest, as a bar is held.
-export function defaultBarAxis(candidates, stock) {
-  if (stock?.mode === 'cylinder' && stock.axis) return stock.axis;
-  if (!candidates?.length) return 'x';
-  return candidates.reduce((a, b) => (b.holesReached > a.holesReached || b.holesReached === a.holesReached && b.length > a.length + 1e-6 ? b : a)).axis;
+// Round stock already has an axis. Otherwise the explicit 4th-axis
+// command starts along X, independent of faces, holes and proportions.
+export function defaultBarAxis(stock) {
+  return stock?.mode === 'cylinder' && stock.axis ? stock.axis : 'x';
 }
 
 // The model axis a line runs along, or null when it runs at an angle.

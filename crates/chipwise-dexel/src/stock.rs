@@ -1561,9 +1561,12 @@ const MAX_SWEEP_REFERENCES: usize = 64_000_000;
 /// A sweep's grid cells: the first, the last, and the axis of a band.
 type Footprint = ([usize; 3], [usize; 3], Option<usize>);
 
-fn footprints(grid: Grid, sweeps: &[RecordedSweep]) -> Vec<Footprint> {
+fn footprints<'a>(
+    grid: Grid,
+    sweeps: impl IntoIterator<Item = &'a RecordedSweep>,
+) -> Vec<Footprint> {
     sweeps
-        .iter()
+        .into_iter()
         .map(|record| {
             let swept = record.sweep;
             (
@@ -1620,7 +1623,10 @@ fn broad_references(axis: usize, min: [usize; 3], max: [usize; 3]) -> usize {
 /// Whether one commit of `sweeps` solves each of them as a commit of any
 /// run of them does: [sweep_tiles] spends its row cache and its reference
 /// limit over a whole commit, and here neither runs out.
-fn solved_alike_in_runs(grid: Grid, sweeps: &[RecordedSweep]) -> bool {
+fn solved_alike_in_runs<'a>(
+    grid: Grid,
+    sweeps: impl IntoIterator<Item = &'a RecordedSweep>,
+) -> bool {
     let footprints = footprints(grid, sweeps);
     (0..3).all(|axis| {
         !cached_rows(axis, &footprints).1

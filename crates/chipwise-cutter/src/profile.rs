@@ -488,6 +488,40 @@ impl Profile {
         &self.segments
     }
 
+    /// At each height through `z`, the solid includes every smaller-height
+    /// cross section. Translating it along +Z therefore sweeps no new
+    /// volume at or below that height. A neck above `z` does not matter.
+    pub fn widens_upward_to(&self, z: f64) -> bool {
+        if !z.is_finite() || z > self.z_range().1 {
+            return false;
+        }
+        // Profiles are continuous and ordered by increasing Z. A radial
+        // face belongs to the wider section, so stop before the closing cap.
+        for &segment in self.segments() {
+            let start = segment.start();
+            if start.z >= z {
+                break;
+            }
+            let end = segment.end();
+            let widens = match segment {
+                ProfileSegment::Line { .. } => end.r >= start.r,
+                // On the outer branch radius increases up to the equator,
+                // on the inner branch only after it. Endpoint radii alone
+                // miss a turning point in the interior of an arc.
+                ProfileSegment::Arc {
+                    center, ccw: true, ..
+                } => end.z.min(z) <= center.z,
+                ProfileSegment::Arc {
+                    center, ccw: false, ..
+                } => start.z >= center.z,
+            };
+            if !widens {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Heap storage charged when retaining this profile for a stock query.
     /// The bound includes the derived arc for every segment.
     pub fn retained_bytes(&self) -> usize {
@@ -939,6 +973,65 @@ fn arc_moments(half: f64, s: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use crate::{Cutter, CutterShape};
+
+    #[test]
+    fn the_axial_envelope_checks_shoulders_and_the_interior_of_arcs() {
+        use super::{Profile, ProfilePoint as P, ProfileSegment as S, SegmentRole::Cutting};
+        let line = |start, end| S::Line {
+            start,
+            end,
+            role: Cutting,
+        };
+        let start = P::new(0.8, 0.);
+        let arc = |r, ccw| {
+            Profile::new(vec![
+                line(P::new(0., 0.), start),
+                S::Arc {
+                    start,
+                    end: P::new(0.8, 1.2),
+                    center: P::new(r, 0.6),
+                    ccw,
+                    role: Cutting,
+                },
+            ])
+            .unwrap()
+        };
+        let outer = arc(0., true);
+        assert!(outer.widens_upward_to(0.6));
+        assert!(!outer.widens_upward_to(0.60001));
+        assert!(!outer.widens_upward_to(1.2));
+        assert!(!arc(1.6, false).widens_upward_to(0.01));
+
+        // The radial step at the neck narrows the tool above the shoulder.
+        // A top closure at the queried height does not narrow it below.
+        let steps = [
+            (0., 0.),
+            (1., 0.),
+            (1., 2.),
+            (0.7, 2.),
+            (0.7, 2.00001),
+            (1., 2.00001),
+            (1., 5.),
+            (0., 5.),
+        ];
+        let profile = |end: usize| {
+            Profile::new(
+                steps[..end]
+                    .windows(2)
+                    .map(|w| line(P::new(w[0].0, w[0].1), P::new(w[1].0, w[1].1)))
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let neck = profile(steps.len());
+        assert!(neck.widens_upward_to(2.));
+        assert!(!neck.widens_upward_to(2.000001));
+        assert!(!neck.widens_upward_to(5.));
+        let capped = profile(4);
+        assert!(capped.widens_upward_to(2.));
+        assert!(!capped.widens_upward_to(2.1));
+        assert!(!capped.widens_upward_to(f64::NAN));
+    }
 
     #[test]
     fn cached_arc_radii_match_segment_queries_at_and_between_ends() {

@@ -214,7 +214,11 @@ fn slope_limits(angles: &[f64]) -> Vec<f64> {
 }
 
 fn finish_settings(tool: &str, cusp: f64) -> Value {
-    let (feed, plunge) = if tool == "bm6" { (590., 40.) } else { (235., 20.) };
+    let (feed, plunge) = if tool == "bm6" {
+        (590., 40.)
+    } else {
+        (235., 20.)
+    };
     json!({"tool":tool, "feed_mm_min":feed, "plunge_mm_min":plunge, "ramp_mm_min":plunge,
         "spindle_rpm":4000., "max_cusp_height_mm":cusp})
 }
@@ -255,7 +259,7 @@ fn job(a: &Approach, lobe: u64, cusp: f64) -> Result<Job, Box<dyn Error>> {
         "schema_version":2, "machine":a.machine, "material":"aluminum", "workholding":"none",
         "finish_tolerance_mm":a.tolerance,
         "stock":{"kind":"round", "axis":"x", "diameter":{"fixed":2. * BAR_RADIUS}, "length":{"grow":0.5}},
-        "setups":[{"id":"top", "suggest":false, "work_offset":"G54",
+        "setups":[{"id":"top",  "work_offset":"G54",
           "axes":{"z":{"direction":[0., 0., 1.]}, "x":{"direction":[1., 0., 0.]}},
           "origin":{"custom":[0., 0., 0.]}}],
         "operations":ops
@@ -265,7 +269,9 @@ fn job(a: &Approach, lobe: u64, cusp: f64) -> Result<Job, Box<dyn Error>> {
 // The STEP face matching the analytic lobe. Selection only; the measured
 // surface is the constant reference above.
 fn lobe_face(part: &Part) -> Result<u64, Box<dyn Error>> {
-    let faces = part.inner().analysis["faces"].as_array().ok_or("no faces")?;
+    let faces = part.inner().analysis["faces"]
+        .as_array()
+        .ok_or("no faces")?;
     let near = |v: &Value, x: f64| v.as_f64().is_some_and(|v| (v - x).abs() < 1e-6);
     let lobe: Vec<_> = faces
         .iter()
@@ -294,9 +300,9 @@ fn rung(
         .as_array()
         .into_iter()
         .flatten()
-        .map(|o| {
-            json!({"id":o["id"], "kind":o["kind"], "status":o["status"], "reason":o["reason"]})
-        })
+        .map(
+            |o| json!({"id":o["id"], "kind":o["kind"], "status":o["status"], "reason":o["reason"]}),
+        )
         .collect();
     let finishing: Vec<String> = doc
         .job()
@@ -362,7 +368,11 @@ fn rung(
     let mut machine_by_role = BTreeMap::<&str, f64>::new();
     for (id, s) in &replay.machine_ops {
         *machine_by_role
-            .entry(if finishing.contains(id) { "finish" } else { "rough" })
+            .entry(if finishing.contains(id) {
+                "finish"
+            } else {
+                "rough"
+            })
             .or_default() += s;
     }
     let cuts = || {
@@ -429,11 +439,13 @@ fn evaluate(a: &Approach) -> Result<Value, Box<dyn Error>> {
             break;
         }
     }
-    Ok(json!({"angles_deg":a.angles, "machine":a.machine, "tool":a.tool, "mesh_limit_mm":a.mesh,
+    Ok(
+        json!({"angles_deg":a.angles, "machine":a.machine, "tool":a.tool, "mesh_limit_mm":a.mesh,
         "job_tolerance_mm":a.tolerance, "ladder_stop":STOP.name(),
         "triangles":part.inner().mesh["indices"].as_array().map(|v| v.len() / 3),
         "deflection_mm":part.inner().mesh["deflection_mm"],
-        "spacing_mm":a.spacing, "target_mm":TARGET, "lobe_face":lobe, "rungs":rungs}))
+        "spacing_mm":a.spacing, "target_mm":TARGET, "lobe_face":lobe, "rungs":rungs}),
+    )
 }
 
 pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
@@ -487,7 +499,10 @@ mod tests {
         assert_eq!(slope_limits(&[0., 120., 240.]), [65.; 3]);
         // Uneven indexes take half the wider gap beside each; one index
         // cannot see past the side of the lobe.
-        assert_eq!(slope_limits(&[0., 60., 180.]), [95f64.min(90.), 65., 95f64.min(90.)]);
+        assert_eq!(
+            slope_limits(&[0., 60., 180.]),
+            [95f64.min(90.), 65., 95f64.min(90.)]
+        );
         assert_eq!(slope_limits(&[30.]), [90.]);
     }
 
@@ -534,7 +549,11 @@ mod tests {
         // A 0.1 mm roughing probe 60 µm below the design at x = 10, θ = 30°.
         // Every station within 0.065 mm of it reads over 30 µm deep.
         let t = 30f64.to_radians();
-        let c = along([10., 0., AXIS_Z], [0., t.cos(), t.sin()], RADIUS + 0.1 - 0.06);
+        let c = along(
+            [10., 0., AXIS_Z],
+            [0., t.cos(), t.sin()],
+            RADIUS + 0.1 - 0.06,
+        );
         let defect = Source {
             finish: false,
             op: Some(0),
@@ -584,7 +603,11 @@ mod tests {
         // local defect fails only the strict screen, located on both grids.
         let mut items = rings(-1e-7);
         let t = 120f64.to_radians();
-        let c = along([10., 0., AXIS_Z], [0., t.cos(), t.sin()], RADIUS + 1. - 0.005);
+        let c = along(
+            [10., 0., AXIS_Z],
+            [0., t.cos(), t.sin()],
+            RADIUS + 1. - 0.005,
+        );
         let probe = Source {
             finish: false,
             op: Some(0),

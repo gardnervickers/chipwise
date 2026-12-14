@@ -747,6 +747,18 @@ pub(super) fn resolve_passes(
                 passes.push(piece);
             }
         };
+        // Join a clipped cycle before testing each remaining stretch for
+        // minimum length. A short tail may belong to the longest stretch.
+        let collect_cycle = work.info.loop_seam.is_some()
+            && (checked.trim_fixtures_after_selection || checked.passes.len() > 1);
+        let mut cycle = Vec::new();
+        let mut emit = |piece| {
+            if collect_cycle {
+                cycle.push(piece)
+            } else {
+                keep(piece)
+            }
+        };
         for piece in checked.passes.into_iter().map(|piece| piece.pass) {
             if checked.trim_fixtures_after_selection {
                 measure_stage(
@@ -757,13 +769,17 @@ pub(super) fn resolve_passes(
                             context.context,
                             piece,
                             &mut fixture_leftovers,
-                            &mut keep,
+                            &mut emit,
                         )
                     },
                 )?;
             } else {
-                keep(piece);
+                emit(piece);
             }
+        }
+        if collect_cycle {
+            fixtures::join_cycle(&mut cycle);
+            cycle.into_iter().for_each(keep);
         }
     }
     if passes.is_empty() {

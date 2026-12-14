@@ -90,8 +90,7 @@
      "tailstockDiameter": 40.0,
      "tailstockLength": 80.0
     },
-    "secondary_roughing": false,
-    "suggest": false
+    "secondary_roughing": false
    }
   ],
   "fixtures": [],

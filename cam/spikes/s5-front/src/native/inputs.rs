@@ -353,7 +353,7 @@ impl<'a> Recipe<'a> {
         // boundary, orientation or other toolpaths. Reserving holes leaves
         // each recognized hole along the tool axis for its hole operation.
         let bores = if reserve_holes {
-            reserved_bores(input.part, frame)
+            reserved_bores(input.part, part, frame)
         } else {
             Vec::new()
         };
@@ -1012,53 +1012,52 @@ impl<'a> Recipe<'a> {
         cut_below: bool,
         cut_above: &Polylines,
     ) -> Result<(), String> {
-        let now = if cut_here || cut_below {
-            self.standing(ctx, judge, level, cut_here)?
-        } else {
-            level.section.stock_polylines.clone()
-        };
-        // Read before the section is limited, over the scheduled stock. A
-        // limit on the tool centres is the slab's limit too; it is left out.
-        // A level stepping up after a deeper cut has no slab of its own:
-        // the scheduled stock above it is mostly cut, and what stands is in
-        // `now`.
-        let slab = if cut_here || cut_below || self.centre_limit.is_some() {
-            Vec::new()
-        } else {
-            self.slab_stock(
-                ctx,
-                judge,
-                level,
-                &now,
-                &level.section.protected_polylines,
-                cut_above,
-            )?
-        };
-        let section = &mut level.section;
-        section.stock_polylines = standing(&section.stock_polylines, &now);
-        // The stock is sampled at this pitch; see `stock_section`.
         let pitch = if cut_here {
             standing_pitch(ctx, judge.stock().sampling_error())
         } else {
             ctx.tolerance.total().min(0.1)
         };
-        let (removable, now) = if slab.is_empty() {
-            (section.removable_polylines.clone(), now)
-        } else {
-            section.stock_polylines = joined(&section.stock_polylines, &slab);
-            // The centres that reach it, as the section's own air margin.
-            let radius = level.tool_radius;
-            let margin = radius + (0.5 * radius).max(4.0 * pitch);
-            section.centre_domain_polylines = joined(
-                &section.centre_domain_polylines,
-                &approached(&slab, margin, &section.wall_offset_polylines),
+        if cut_here || cut_below {
+            // A step up after a deeper cut has no slab of its own. Read
+            // what stands, even when all the stock is now gone.
+            let now = self.standing(ctx, judge, level, cut_here)?;
+            clip_recut(level, &now, pitch);
+        } else if judge.stock().sampling_error() > 0. {
+            // A preceding operation can have cut the same plane too. Look
+            // for that cut above the floor in the actual tool frame.
+            let height = level.depth + 0.5 * pitch.min(level.stepdown());
+            crate::polygon_flow::prior_cut_fringe(
+                &mut level.section.removable_polylines,
+                pitch,
+                |[x, y]| {
+                    let p = self
+                        .frame
+                        .frame
+                        .apply_point(PointIn::new(Point3::new(x, y, height)))
+                        .into_inner();
+                    judge.stock().proves_clear(
+                        &chipwise_stockview::Region::CutHistoryBox(chipwise_geom::Aabb3 {
+                            min: p,
+                            max: p,
+                        }),
+                        0.,
+                    )
+                },
             );
-            (
-                joined(&section.removable_polylines, &slab),
-                joined(&now, &slab),
-            )
-        };
-        section.removable_polylines = standing_removable(&removable, &now, 1.5 * pitch);
+        }
+        if !cut_here && !cut_below && self.centre_limit.is_none() {
+            // Read over the scheduled stock. A tool-centre limit would
+            // already bound the slab, so only unbounded levels need it.
+            let slab = self.slab_stock(
+                ctx,
+                judge,
+                level,
+                &level.section.stock_polylines,
+                &level.section.protected_polylines,
+                cut_above,
+            )?;
+            include_overhang(level, &slab, pitch);
+        }
         self.keep_collars_clear(ctx, judge, level)
     }
 
@@ -1195,6 +1194,33 @@ impl<'a> Recipe<'a> {
         level.validate(&[]).map_err(str::to_owned)?;
         Ok(level)
     }
+}
+
+/// Only a new cut at or below this floor can leave a resampling fringe.
+/// Keep the fringe in collision geometry, but do not target it for recutting.
+fn clip_recut(level: &mut Level, now: &Polylines, pitch: f64) {
+    let section = &mut level.section;
+    section.stock_polylines = standing(&section.stock_polylines, now);
+    section.removable_polylines =
+        standing_removable(&section.removable_polylines, now, 1.5 * pitch);
+}
+
+/// The scheduled section is unchanged. Add only the overhanging material.
+/// A narrow component in the original section may be a full-height rib,
+/// even if narrower than the resampling margin.
+fn include_overhang(level: &mut Level, slab: &Polylines, pitch: f64) {
+    if slab.is_empty() {
+        return;
+    }
+    let section = &mut level.section;
+    section.stock_polylines = joined(&section.stock_polylines, slab);
+    section.removable_polylines = joined(&section.removable_polylines, slab);
+    let radius = level.tool_radius;
+    let margin = radius + (0.5 * radius).max(4.0 * pitch);
+    section.centre_domain_polylines = joined(
+        &section.centre_domain_polylines,
+        &approached(slab, margin, &section.wall_offset_polylines),
+    );
 }
 
 /// The part's outline seen along `frame`'s tool axis, in its chart, with
@@ -1660,7 +1686,11 @@ fn picks_reserved(picked: &Value, reserved: &[PlanarBore]) -> Result<bool, Strin
     }))
 }
 
-fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
+fn reserved_bores(
+    part: &Part,
+    mesh: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Vec<PlanarBore> {
     let inverse = frame.frame.inverse();
     let mut bores = Vec::new();
     for feature in part.analysis["features"].as_array().into_iter().flatten() {
@@ -1689,18 +1719,31 @@ fn reserved_bores(part: &Part, frame: OperationFrame) -> Vec<PlanarBore> {
             .filter_map(|step| Some((step["diameter"].as_f64()?, step["depth"].as_f64()?)))
             .collect();
         steps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let faces: Vec<_> = feature["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|face| {
+                u32::try_from(face.as_u64()?)
+                    .ok()
+                    .map(chipwise_geom::FaceId)
+            })
+            .collect();
         let mut end = mouth.z;
         for (diameter, depth) in steps.into_iter().chain([(diameter, depth)]) {
             if !(diameter > 0.0 && depth > 0.0) {
                 continue;
             }
             let next = end + axis.z * depth;
-            bores.push(PlanarBore {
-                centre: mouth.truncate(),
-                radius: diameter / 2.0,
-                top: end.max(next),
-                bottom: end.min(next),
-            });
+            bores.push(
+                PlanarBore::cylinder(
+                    mouth.truncate(),
+                    diameter / 2.0,
+                    end.max(next),
+                    end.min(next),
+                )
+                .with_wall(mesh, frame.frame, &faces),
+            );
             end = next;
         }
     }
@@ -1858,6 +1901,41 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_scheduled_rib_is_not_a_resampling_fringe() {
+        let strip = |lo, hi| vec![[0., lo], [8., lo], [8., hi], [0., hi]];
+        let rib = strip(2., 2.18);
+        let slab = strip(6., 7.);
+        let mut level = Level {
+            level: 0,
+            top: 4.,
+            depth: 0.,
+            tool_radius: 1.,
+            stepover: 0.25,
+            max_engagement_rad: 1.,
+            trochoid: false,
+            section: Section {
+                stock_polylines: vec![rib.clone()],
+                removable_polylines: vec![rib.clone()],
+                centre_domain_polylines: Vec::new(),
+                wall_offset_polylines: Vec::new(),
+                protected_polylines: Vec::new(),
+            },
+        };
+        include_overhang(&mut level, &Vec::new(), 0.1);
+        assert_eq!(level.section.removable_polylines, [rib.clone()]);
+        include_overhang(&mut level, &vec![slab.clone()], 0.1);
+        assert_eq!(level.section.removable_polylines.len(), 2);
+        assert!(!level.section.centre_domain_polylines.is_empty());
+        // A new reading after a cut leaves a one-cell fringe on the slab.
+        // Keep it in the collision geometry even though no pass targets it.
+        clip_recut(&mut level, &vec![strip(6.9, 7.)], 0.1);
+        assert_eq!(level.section.stock_polylines.len(), 1);
+        assert!(level.section.removable_polylines.is_empty());
+        clip_recut(&mut level, &Vec::new(), 0.1);
+        assert!(level.section.stock_polylines.is_empty());
+    }
+
+    #[test]
     fn runout_stays_on_the_picked_side_of_a_web() {
         let rect =
             |x0, x1| Region2::rectangle(Point2::new(x0, -20.), Point2::new(x1, 20.)).unwrap();
@@ -1933,12 +2011,8 @@ mod tests {
     /// above whose floor is the counterbore's mouth, does not.
     #[test]
     fn a_picked_bore_conflicts_only_where_it_would_cut_a_reserved_hole() {
-        let bore = |x, radius, top, bottom| PlanarBore {
-            centre: Point2::new(x, 0.),
-            radius,
-            top,
-            bottom,
-        };
+        let bore =
+            |x, radius, top, bottom| PlanarBore::cylinder(Point2::new(x, 0.), radius, top, bottom);
         let reserved = [bore(0., 7., 12., 8.), bore(0., 3., 8., -1.)];
         let pick = |x: f64, radius: f64, floor: f64| {
             json!([{

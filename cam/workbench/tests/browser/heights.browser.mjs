@@ -31,8 +31,8 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     const added = await page.request.post(`${job}/commands`, {data:{commands:[
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
-      {action:'add', body:{kind:'facing', setup:'top', name:'First face'}},
-      {action:'add', body:{kind:'contour', setup:'top', name:'Profile'}},
+      {action:'add', body:{kind:'facing', setup:'top', toolId:'em6', name:'First face'}},
+      {action:'add', body:{kind:'contour', setup:'top', toolId:'em6', name:'Profile'}},
     ]}});
     assert.ok(added.ok(), await added.text());
     await page.goto(`${url}#job=${jobId}`);

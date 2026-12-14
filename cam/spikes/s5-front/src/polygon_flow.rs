@@ -103,6 +103,88 @@ pub(crate) fn standing_removable(
         .collect()
 }
 
+/// A sampled footprint can run a cell into an area cut by a preceding
+/// operation. Only remove a target if it has no resolvable core and the
+/// entire border follows cuts recorded at this depth. Width alone cannot
+/// distinguish a real thin rib from a sampling fringe. These witnesses
+/// affect targeting only. The stock used for collisions is unchanged.
+pub(crate) fn prior_cut_fringe(
+    target: &mut Vec<Vec<Point>>,
+    pitch: f64,
+    swept: impl Fn(Point) -> bool,
+) {
+    let rim = 1.5 * pitch;
+    let mut changed = false;
+    let mut retained = Vec::new();
+    for component in pocket::components(&rings(target)) {
+        let thin = offset(&component, -rim, EndType::Polygon).is_empty();
+        if thin
+            && component
+                .iter()
+                .all(|ring| follows_cut(ring, pitch, &swept))
+        {
+            changed = true;
+        } else {
+            retained.extend(component);
+        }
+    }
+    if changed {
+        *target = polylines(&retained);
+    }
+}
+
+fn follows_cut(path: &Path64, pitch: f64, swept: &impl Fn(Point) -> bool) -> bool {
+    let mut overlaps = false;
+    for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
+        let [x, y] = mm(a);
+        let [u, v] = mm(b);
+        let n = ((u - x).hypot(v - y) / pitch).ceil() as usize;
+        for step in 0..n {
+            let t = step as f64 / n as f64;
+            let p = [x + (u - x) * t, y + (v - y) * t];
+            if swept(p) {
+                overlaps = true;
+            } else if ![[1., 0.], [-1., 0.], [0., 1.], [0., -1.]]
+                .into_iter()
+                .any(|[dx, dy]| swept([p[0] + dx * pitch * 1.5, p[1] + dy * pitch * 1.5]))
+            {
+                return false;
+            }
+        }
+    }
+    overlaps
+}
+
+#[test]
+fn thin_targets_require_a_nearby_cut_along_the_whole_patch() {
+    // A long strip touching earlier motion at only one end, and a rib
+    // between two earlier cuts. Neither is a resampling fringe.
+    let strip = |a, b| vec![[0., a], [12., a], [12., b], [0., b]];
+    let rib = strip(4., 4.18);
+    let fringe = strip(9., 9.11);
+    let broad = strip(12., 13.);
+    let mut targets = vec![rib.clone(), fringe.clone(), broad.clone()];
+    prior_cut_fringe(&mut targets, 0.1, |[_, y]| {
+        y < 4. || y > 4.18 && y <= 9. || y >= 12.
+    });
+    assert_eq!(targets.len(), 2);
+    assert!(!standing(&targets, std::slice::from_ref(&rib)).is_empty());
+    assert!(standing(&targets, std::slice::from_ref(&fringe)).is_empty());
+    assert!(!standing(&targets, std::slice::from_ref(&broad)).is_empty());
+    let mut strip = vec![rib];
+    prior_cut_fringe(&mut strip, 0.1, |[x, _]| x < 5. || x > 7.);
+    assert_eq!(strip.len(), 1);
+    prior_cut_fringe(&mut strip, 0.1, |_| false);
+    assert_eq!(strip.len(), 1);
+}
+
+#[test]
+fn a_diagonal_fringe_is_measured_in_the_cut_plane() {
+    let mut target = vec![vec![[0., 0.], [4., 4.], [3.9, 4.1], [-0.1, 0.1]]];
+    prior_cut_fringe(&mut target, 0.1, |[x, y]| y - x < 0.1);
+    assert!(target.is_empty());
+}
+
 /// `section` under stock that an earlier level left because no pass could
 /// arrive at it: the tool would have to come down through that stock, so
 /// nothing under it is to be removed, and the tool centre keeps its radius

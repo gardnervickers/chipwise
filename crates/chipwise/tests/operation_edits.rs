@@ -7,9 +7,7 @@ use chipwise::{
 
 fn cube() -> (Document, String) {
     let mut job = Job::default();
-    let mut setup = Setup::default();
-    setup.suggest = false;
-    job.setups.push(setup);
+    job.setups.push(Setup::default());
     let part = Part::from_step(include_bytes!(
         "../../../cam/fixtures/step-units/cube-mm.step"
     ))
@@ -83,6 +81,13 @@ fn typed_edits_are_atomic_and_survive_a_document_round_trip() {
 #[test]
 fn resolution_uses_the_matching_snapshot_and_expands_the_top_filter() {
     let (mut doc, id) = cube();
+    let cutter = OptionValue::Text("em4".into());
+    doc.apply(Edit::Set {
+        operation: &id,
+        setting: &settings::TOOL,
+        value: cutter.clone(),
+    })
+    .unwrap();
     let feed = OptionValue::Number(123.45);
     doc.apply(Edit::Set {
         operation: &id,
@@ -102,8 +107,8 @@ fn resolution_uses_the_matching_snapshot_and_expands_the_top_filter() {
     assert!(op.requested_targets.as_ref().unwrap().filter.is_some());
     assert_eq!(op.targets.as_ref().unwrap().faces.len(), 1, "{op:?}");
     let tool = op.option(&settings::TOOL).unwrap();
-    assert!(tool.effective.is_some());
-    assert_eq!(tool.source, OptionSource::Automatic);
+    assert_eq!(tool.effective.as_ref(), Some(&cutter));
+    assert_eq!(tool.source, OptionSource::Override);
     assert!(
         op.option(&settings::TOTAL_DEPTH)
             .unwrap()
@@ -112,12 +117,25 @@ fn resolution_uses_the_matching_snapshot_and_expands_the_top_filter() {
     );
     let mut with_tool = Document::load(doc.part().clone(), &doc.save()).unwrap();
     with_tool
-        .apply(Edit::Set {
+        .apply(Edit::Reset {
             operation: &id,
             setting: &settings::TOOL,
-            value: tool.effective.clone().unwrap(),
         })
         .unwrap();
+    let cleared = engine.plan(&with_tool, &PlanControl::default()).unwrap();
+    assert!(cleared.toolpaths("top").is_empty());
+    assert!(
+        with_tool
+            .resolve(&cleared)
+            .unwrap()
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap()
+            .option(&settings::TOOL)
+            .unwrap()
+            .effective
+            .is_none()
+    );
     let mut other = Document::load(doc.part().clone(), &doc.save()).unwrap();
     while other.rev() < doc.rev() {
         other.edit(|_| ());

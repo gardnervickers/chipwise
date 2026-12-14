@@ -1,11 +1,4 @@
-// Proposals: ranked, applicable suggestions for a selection. A proposal's
-// commands are exactly the edit the workbench would make itself.
-//
-// The server's evaluated options replace these local estimates. Both draw
-// their candidates from authored methods, while the local ranking uses
-// manifest targets and how this job cuts similar features.
-
-import { get } from '../src/lib/format.ts';
+// The feature addresses an operator can pass to a chosen toolpath.
 import { faceKey, keepFaceSets } from './picks.js';
 
 // How a toolpath addresses a feature comes from the manifest: by its id, by
@@ -39,7 +32,10 @@ export function declares(manifest, kind, feature) {
   const address = manifest.feature(feature.kind)?.address;
   if (address === 'faces') return Boolean(t.faces?.length) && facesTake(t.faces, feature);
   if (address === 'edges') return Boolean(t.edges?.length);
-  return Boolean(t.featureKinds?.includes(feature.kind));
+  if (!t.featureKinds?.includes(feature.kind)) return false;
+  const wants = t.holeKinds ?? [];
+  return !wants.length || !feature.holeKinds || wants.includes('any')
+    || wants.some(k => feature.holeKinds.includes(k));
 }
 
 // Whether a kind's face targets take this face, by which way it looks in
@@ -58,66 +54,12 @@ export function facesTake(targets, face) {
   return true;
 }
 
-export function machineFeature(manifest, job, features, feature, setupId) {
-  const kindOf = new Map(features.map((f) => [f.id, f.kind]));
-  const usage = new Map();
-  for (const setup of job.setups) for (const op of setup.ops) {
-    for (const id of op.targets?.features ?? []) {
-      if (kindOf.get(id) !== feature.kind) continue;
-      usage.set(op.kind, (usage.get(op.kind) ?? 0)+1);
-    }
-  }
-  const options = [];
-  for (const kind of manifest.authoringKinds.values()) {
-    const declared = declares(manifest, kind, feature);
-    if (declared === false && Array.isArray(kind.targets)) continue;
-    const score = declared ? 100 : usage.get(kind.id) ?? 0;
-    options.push({
-      id:`${kind.id}:${feature.id}`, kind:kind.id, label:kind.name, available:true, score,
-      commands:[{action:'add', body:{kind:kind.id, setup:setupId, targets:featureTargets(manifest, feature)}}],
-    });
-  }
-  options.sort((a, b) => (b.score-a.score) || a.label.localeCompare(b.label));
-  const suggested = options.filter((o) => o.score > 0);
-  const others = options.filter((o) => o.score <= 0);
-  return {suggested, others};
-}
-
-// Plans for a feature: each run of toolpath kinds that machines other
-// features of its kind in this setup, in machining order, offered as one
-// proposal that adds them all. Only runs of two or more kinds (one kind is an
-// option of its own). Runs on features of the same size come first, then the
-// most common. A generic face or edge is cut by too many kinds of toolpath for
-// a run to mean anything.
-export function featurePlans(manifest, job, features, feature, setupId) {
-  const spec = manifest.feature(feature.kind);
-  if (spec?.generic !== false) return [];
-  const sizes = [...(spec.dimensions ?? '').matchAll(/\{([\w.]+)\}/g)].map((m) => m[1]);
-  const near = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.05 : a === b;
-  const sameSize = (other) => sizes.length > 0 && sizes.every((path) => near(get(other, path), get(feature, path)));
-  const ops = job.setups.find((s) => s.id === setupId)?.ops.filter((op) => op.enabled !== false) ?? [];
-  const runs = new Map();
-  for (const other of features) {
-    if (other.kind !== feature.kind || other.id === feature.id) continue;
-    const run = [...new Set(ops.filter((op) => machinedBy({setups:[{ops:[op]}]}, other).length).map((op) => op.kind))];
-    if (run.length < 2) continue;
-    const key = run.join('+');
-    const seen = runs.get(key) ?? {run, count:0, like:0};
-    seen.count += 1;
-    if (sameSize(other)) seen.like += 1;
-    runs.set(key, seen);
-  }
-  const plans = [];
-  for (const {run, count, like} of runs.values()) {
-    const kinds = run.map((id) => manifest.authoringKinds.get(id));
-    if (kinds.some((k) => !k || declares(manifest, k, feature) === false)) continue;
-    plans.push({
-      id:`plan:${run.join('+')}:${feature.id}`, provider:'plan', kinds:run, label:kinds.map((k) => k.name).join(' + '),
-      available:true, score:200 + 1000 * like + count,
-      commands:run.map((kind) => ({action:'add', body:{kind, setup:setupId, targets:featureTargets(manifest, feature)}})),
-    });
-  }
-  return plans.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
+// Match the complete selection to declared inputs in catalogue order.
+// Multiple picks are one request. Never drop the picks a kind cannot take.
+export function selectionKinds(manifest, features) {
+  if (!features.length) return [];
+  return [...manifest.authoringKinds.values()].filter((kind) =>
+    features.every((f) => declares(manifest, kind, f) === true));
 }
 
 // A toolpath's targets with a feature added or taken away, addressed the way
@@ -170,14 +112,4 @@ export function cutsFeature(targetsOf, feature) {
   if (feature.edges) return feature.edges.every((id) => targetsOf.edges?.includes(id));
   if (feature.synthetic) return feature.faces.every((id) => targetsOf.faces?.includes(id));
   return machinedBy({setups:[{ops:[{targets:targetsOf}]}]}, feature).length > 0;
-}
-
-// A proposal for one feature, aimed at every selected feature its kind takes.
-export function aimAt(manifest, proposal, features) {
-  return proposal.commands.map((command) => {
-    if (command.action !== 'add' || !features.length) return command;
-    let aimed = command.body.targets ?? {};
-    for (const f of features) if (accepts(manifest, command.body.kind, f)) aimed = withTarget(manifest, aimed, f);
-    return {...command, body:{...command.body, targets:aimed}};
-  });
 }

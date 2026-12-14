@@ -319,7 +319,9 @@ const ENCLOSURE_GAP_MM: f64 = 0.01;
 /// failure counts as open.
 fn floor_enclosure(part: &[Tri], z: f64, faces: &[(u64, &[Tri])]) -> (Vec<Vec<u64>>, bool) {
     use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2};
-    let options = OffsetOptions { tolerance_mm: 0.005 };
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
     let flat = |triangle: &Tri| triangle.map(|[x, y, _]| Point2::new(x, y));
     let open = (Vec::new(), false);
     let footprint: Vec<_> = faces.iter().flat_map(|(_, t)| t.iter().map(flat)).collect();
@@ -837,28 +839,6 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn default_sample_thread(
-    analysis: &Value,
-    record: &Value,
-    guess: &chipwise_part_insight::ThreadGuess,
-) -> Option<&'static str> {
-    // The example jobs intentionally thread only their known tap-drill holes.
-    // Other diameter-inferred features remain available for explicit selection.
-    let (designation, spec) = match analysis["binding"]["source_sha256"].as_str() {
-        Some("118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf") => {
-            ("M5×0.8", "M5")
-        }
-        Some("00076182e0a5488ab1c2200235d182e58a6e028860585df1d63a591cf0ad5028") => {
-            ("M8×1.25", "M8")
-        }
-        _ => return None,
-    };
-    (record["bottom"] != "through"
-        && guess.basis == chipwise_part_insight::ThreadBasis::TapDrillDiameter
-        && guess.designation == designation)
-        .then_some(spec)
-}
-
 /// Recognize a bottom silhouette enclosed by its vertical outline.
 pub(super) fn outer_wall_target(
     mesh: &Value,
@@ -1129,7 +1109,11 @@ mod enclosure_boundary_tests {
         thin.extend(flat(-3., -3., 13., -0.2, -3.));
         assert_eq!(enclosure(thin), walled);
         // A blend at the foot of any radius: here rising 0.002 mm over 2 mm.
-        let blend = [flat(12., 0., 15., 10., 5.), quad(10., 0., 12., 10., 0., 0.002)].concat();
+        let blend = [
+            flat(12., 0., 15., 10., 5.),
+            quad(10., 0., 12., 10., 0., 0.002),
+        ]
+        .concat();
         assert_eq!(enclosure(frame(5., blend)), walled);
         // A 0.1 mm opening down to a lower floor, and a step down.
         let slot = [
@@ -1188,7 +1172,12 @@ mod enclosed_floor_tests {
             .unwrap()
             .iter()
             .filter(|op| op["kind"] == crate::spec::OpKind::FlatFinish)
-            .map(|op| (op["top_face"] == true, op["flat_levels"][0]["enclosed"] == true))
+            .map(|op| {
+                (
+                    op["top_face"] == true,
+                    op["flat_levels"][0]["enclosed"] == true,
+                )
+            })
             .collect::<Vec<_>>()
     }
 
@@ -1198,13 +1187,31 @@ mod enclosed_floor_tests {
     #[test]
     fn only_floors_walled_in_on_every_side_are_enclosed() {
         let recessed = |floors: Vec<(bool, bool)>| -> Vec<bool> {
-            assert!(floors.iter().filter(|(top, _)| *top).all(|(_, enclosed)| !enclosed));
-            floors.into_iter().filter(|(top, _)| !top).map(|(_, enclosed)| enclosed).collect()
+            assert!(
+                floors
+                    .iter()
+                    .filter(|(top, _)| *top)
+                    .all(|(_, enclosed)| !enclosed)
+            );
+            floors
+                .into_iter()
+                .filter(|(top, _)| !top)
+                .map(|(_, enclosed)| enclosed)
+                .collect()
         };
         for (step, enclosed) in [
-            (include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(), true),
-            (include_bytes!("../../../../cam/fixtures/coupons/deep-boss-pocket.step").as_slice(), true),
-            (include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(), false),
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
+                true,
+            ),
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/deep-boss-pocket.step").as_slice(),
+                true,
+            ),
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(),
+                false,
+            ),
         ] {
             let floors = recessed(floors(step));
             assert!(!floors.is_empty());

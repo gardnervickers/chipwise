@@ -1262,11 +1262,10 @@ pub(crate) fn threads(
             }
             continue;
         };
-        let sample = operation_geometry::default_sample_thread(analysis, record, &guess);
         found.insert(
             id.to_owned(),
             Thread {
-                spec: sample.unwrap_or(&guess.designation).to_owned(),
+                spec: guess.designation.clone(),
                 designation: guess.designation,
                 major,
                 pitch,
@@ -1275,7 +1274,7 @@ pub(crate) fn threads(
                 basis: guess.basis,
                 confidence: guess.confidence,
                 hand: thread_hand(&analysis["recognized_threads"][id]),
-                optional: sample.is_none() && guess.basis != ThreadBasis::AuthoredThread,
+                optional: guess.basis != ThreadBasis::AuthoredThread,
             },
         );
     }

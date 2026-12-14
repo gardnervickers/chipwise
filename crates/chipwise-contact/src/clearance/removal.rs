@@ -216,6 +216,18 @@ impl Check<'_> {
         if self.removal.iter().any(|cell| cell.covers_box(bounds)) {
             return None;
         }
+        // A connected box with no boundary in it has constant occupancy
+        // on a closed solid. This proves long cells beside a wall where
+        // the circumscribed ball would reach the part. An empty boundary
+        // query alone also occurs deep inside solid material. On open
+        // meshes winding can cross the threshold away from any triangle.
+        if self.source.signed_distance_is_lipschitz()
+            && let Some(bvh) = self.source.boundary_bvh()
+            && let Ok(false) = bvh.any_triangle_in_aabb(&bounds.expanded(roundoff))
+            && !self.source.contains(point)
+        {
+            return None;
+        }
         // An elongated cell beside a selected chain rarely fits an
         // exterior ball. Split it first and keep the same exterior proof
         // on local cells.
@@ -274,6 +286,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn long_cells_in_a_pocket_need_no_splits_but_solid_and_boundary_still_block() {
+        // Pocket walls are at x = ±1.25 mm. A 6 mm long sweep just
+        // inside the wall cannot fit an exterior ball. Its box fits.
+        let mesh = crate::clearance::test_support::pocket();
+        let source = MeshSource::new(&mesh);
+        let tool = assembly(
+            Cutter::new(CutterShape::Flat { diameter: 0.4 }, 0.5).unwrap(),
+            2.0,
+            0.4,
+        );
+        let cutting = prepare_assembly(&tool).unwrap().cutting;
+        let check = |x| {
+            let placed = PlacedTool::new(ToolPose {
+                tip: Point3::new(x, -3.0, 2.0),
+                axis: Unit3::Z,
+            });
+            let bounds = Aabb3 {
+                min: Point3::new(x - 0.2, -3.2, 2.0),
+                max: Point3::new(x + 0.2, 3.2, 2.5),
+            };
+            Check {
+                source: &source,
+                removal: &[],
+                placed: &placed,
+                solid: &cutting[0],
+                reserve: 0.,
+                remaining: 0,
+                world_axes_in_tool: Vec3::AXES,
+                travel: Vec3::Y * 6.,
+                split_weight: Vec3::ONE,
+            }
+            .blocked(bounds)
+        };
+        assert!(check(1.04).is_none(), "0.01 mm clear");
+        assert!(check(1.05).is_some(), "touching the wall");
+        assert!(check(1.06).is_some(), "crossing with center in air");
+        assert!(
+            check(-2.5).is_some(),
+            "inside a wall with no boundary in the cell"
+        );
+    }
 
     #[test]
     fn short_tangential_bore_chamfer_sweep_keeps_its_clearance_bound() {

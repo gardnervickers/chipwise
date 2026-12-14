@@ -4,7 +4,7 @@
 import { S, redraw, viewport } from './state.ts';
 import { redo, saveJob, undo } from './session.ts';
 import { stepSpeed, togglePlay } from './plan.ts';
-import { closeMenu, closePanel, deselect, leaveAdding, openAdder, setFocus, setSelection, takeFirstProposal } from './select.ts';
+import { closeMenu, closePanel, deselect, leaveAdding, openAdder, setFocus, setSelection } from './select.ts';
 import { openOp, pickBox, removeLastPick, selectionFaces, stepRung } from './picking.ts';
 import { disarm } from './setup.ts';
 import { opAct } from './edits.ts';
@@ -65,7 +65,6 @@ export function onKey(e: KeyboardEvent) {
   if ((e.key === 'Delete' || e.key === 'Backspace') && deletesToolpath(target)) { e.preventDefault(); opAct('delete'); return; }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (target.closest?.('button')) return;
-  if (e.key === 'Enter' && S.sel && !S.selected) { takeFirstProposal(); return; }
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();
 }

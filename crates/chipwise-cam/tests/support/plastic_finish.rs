@@ -22,7 +22,9 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
     let tools = Library::new(&tool_library).unwrap();
     let part = analyse_step(TALL_BLOCK).unwrap();
     let mut planner = Planner::default();
-    let defaults = planner.with_suggested_setups(&part, Job::default()).unwrap();
+    let defaults = planner
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
     let outline = planner
         .outline(&part, defaults.clone(), NextRegistry::production())
         .unwrap();
@@ -49,6 +51,8 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
     let machine = cutting::machine_profile("generic-mill").unwrap();
     let coolant_details = json!({"source": "job"});
     let context = CutContext {
+        calculator: None,
+        choose_tools: true,
         tools: &tools,
         job_material: material,
         machine: &machine,
@@ -80,6 +84,13 @@ fn default_prefs() -> JobPreferences {
     Job::default().prefs
 }
 
+fn full_depth_prefs() -> JobPreferences {
+    JobPreferences {
+        plastic_finish: Some(true),
+        ..default_prefs()
+    }
+}
+
 fn notes(result: &Value) -> Vec<&str> {
     result["notes"]
         .as_array()
@@ -91,7 +102,7 @@ fn notes(result: &Value) -> Vec<&str> {
 
 #[test]
 fn acetal_finishes_the_wall_in_one_full_depth_pass_with_no_spring_passes() {
-    let acetal = outside_profile("acetal", &default_prefs(), json!({}));
+    let acetal = outside_profile("acetal", &full_depth_prefs(), json!({}));
     let result = acetal.result.unwrap();
     assert_eq!(result["full_depth_finish"], true);
     assert_eq!(result["stepdown_mm"], acetal.depth);
@@ -110,6 +121,7 @@ fn acetal_finishes_the_wall_in_one_full_depth_pass_with_no_spring_passes() {
 #[test]
 fn the_plastic_finish_preference_overrides_the_material() {
     let mut prefs = default_prefs();
+    assert!(!prefs.full_depth_finish());
     prefs.plastic_finish = Some(false);
     let acetal = outside_profile("acetal", &prefs, json!({}));
     assert!(acetal.result.unwrap()["full_depth_finish"].is_null());
@@ -129,7 +141,7 @@ fn a_cutter_shorter_than_the_wall_is_refused_for_a_full_depth_finish() {
     let stepdown = aluminum.result.unwrap()["stepdown_mm"].as_f64().unwrap();
     assert!(stepdown < aluminum.depth, "{stepdown}");
 
-    let acetal = outside_profile("acetal", &default_prefs(), wanted);
+    let acetal = outside_profile("acetal", &full_depth_prefs(), wanted);
     let error = acetal.result.unwrap_err();
     assert!(
         error.starts_with(&format!(
@@ -143,7 +155,7 @@ fn a_cutter_shorter_than_the_wall_is_refused_for_a_full_depth_finish() {
 
 #[test]
 fn an_authored_stepdown_turns_full_depth_off_and_keeps_the_wall_springless() {
-    let acetal = outside_profile("acetal", &default_prefs(), json!({"stepdown_mm":5.0}));
+    let acetal = outside_profile("acetal", &full_depth_prefs(), json!({"stepdown_mm":5.0}));
     let result = acetal.result.unwrap();
     assert!(result["full_depth_finish"].is_null(), "{result}");
     assert_eq!(result["stepdown_mm"], 5.0);
@@ -153,7 +165,7 @@ fn an_authored_stepdown_turns_full_depth_off_and_keeps_the_wall_springless() {
 #[test]
 fn authored_spring_passes_are_kept_in_plastic_with_a_rubbing_note() {
     let wanted = json!({"spring_passes":2});
-    let acetal = outside_profile("acetal", &default_prefs(), wanted.clone());
+    let acetal = outside_profile("acetal", &full_depth_prefs(), wanted.clone());
     let result = acetal.result.unwrap();
     assert_eq!(
         acetal.operation.params["spring_passes"],
@@ -172,6 +184,5 @@ fn authored_spring_passes_are_kept_in_plastic_with_a_rubbing_note() {
     assert!(
         notes(&result).iter().all(|note| !note.contains("may rub")),
         "{result}"
-
     );
 }

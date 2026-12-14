@@ -492,7 +492,9 @@ pub(crate) fn parameters(values: &Value, overrides: &serde_json::Map<String, Val
     ];
     for (key, name, unit) in mappings {
         if let Some(value) = values.get(key) {
-            let source = values["sources"][key].as_str().unwrap_or("calc");
+            let source = values["sources"][key]
+                .as_str()
+                .unwrap_or_else(|| crate::cutting::CutRecipe::parameter_source(values, key));
             let mut field = json!({"value":value,"source":source,"unit":unit,"valid":true});
             if key == "coolant"
                 && let Some(reason) = values["coolant_reason"].as_str()

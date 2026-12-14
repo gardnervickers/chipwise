@@ -64,7 +64,18 @@ async fn json_request(
     serde_json::from_slice(&bytes).unwrap()
 }
 
+#[path = "support/authored.rs"]
+mod authored;
+
 async fn upload(app: &Router, step: &[u8], saved: Option<&Value>, status: StatusCode) -> Value {
+    let program = saved
+        .is_none()
+        .then(|| authored::program("uploaded.step", step, false))
+        .flatten();
+    import(app, step, saved.or(program.as_ref()), status).await
+}
+
+async fn import(app: &Router, step: &[u8], saved: Option<&Value>, status: StatusCode) -> Value {
     let boundary = "chipwise-workspace-import";
     let mut body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"uploaded.step\"\r\n\r\n",
@@ -79,13 +90,6 @@ async fn upload(app: &Router, step: &[u8], saved: Option<&Value>, status: Status
             .as_bytes(),
         );
     }
-    // These tests start from the suggested setups and toolpaths.
-    body.extend_from_slice(
-        format!(
-            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue"
-        )
-        .as_bytes(),
-    );
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let bytes = request(
         app,
@@ -344,11 +348,11 @@ async fn importing_an_edited_step_again_offers_the_edited_job() {
     let workspace = tempfile::tempdir().unwrap();
     for root in [Some(workspace.path().to_owned()), None] {
         let app = router(root.clone()).unwrap();
-        let first = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        let first = import(&app, CUBE, None, StatusCode::ACCEPTED).await;
         assert!(first["earlier"].is_null());
         let job = route(&first);
         wait_for_plan(&app, &job).await;
-        let again = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        let again = import(&app, CUBE, None, StatusCode::ACCEPTED).await;
         assert!(again["earlier"].is_null(), "an unedited job is not offered");
 
         let edit = json_request(
@@ -365,7 +369,7 @@ async fn importing_an_edited_step_again_offers_the_edited_job() {
         } else {
             app
         };
-        let created = upload(&app, CUBE, None, StatusCode::ACCEPTED).await;
+        let created = import(&app, CUBE, None, StatusCode::ACCEPTED).await;
         assert_eq!(created["earlier"]["jobId"], first["jobId"]);
         assert_eq!(created["earlier"]["rev"], edit["rev"]);
         let kept = wait_for_plan(&app, &job).await;

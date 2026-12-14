@@ -23,7 +23,7 @@ fn job() -> Job {
     let mut job: Job = serde_json::from_value(json!({
         "machine":HOST,"material":"aluminum","workholding":"none",
         "stock":{"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":0.02},
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},"origin":{"custom":[0.,0.,0.]}}],
         "operations":[operation(PREP, 0.45, 0.1), operation(FINISH, 0.22, 0.002)]
     }))

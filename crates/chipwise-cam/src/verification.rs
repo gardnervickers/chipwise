@@ -57,12 +57,9 @@ pub struct ThreadedHole {
     pub depth: f64,
 }
 
-/// The part's holes that are meant to be threaded, read from the part alone:
-/// those the plan threads whether or not they are picked. A Specify answer,
-/// a thread the STEP file authors or a sample's known tap drill makes one.
-/// A hole that only has a tap drill's diameter is a thread candidate to
-/// pick, and may as well be plain: it is not one. No toolpath is consulted,
-/// so a job is judged against these whatever it cuts.
+/// A STEP annotation or an explicit Specify answer requests a thread.
+/// Tap-drill diameters can be picked for threading but carry no intent.
+/// Job toolpaths are checked separately by [picked_threaded_holes].
 pub fn threaded_holes(part: &crate::Part) -> Vec<ThreadedHole> {
     let threads = crate::plan::threads(&part.analysis, &mut Vec::new());
     hole_features(part)
@@ -232,10 +229,7 @@ mod tests {
             .to_owned()
     }
 
-    /// A tap drill's diameter alone, coarse or fine, is a thread candidate
-    /// to pick, not a thread the part asks for. A sample's known tap drill,
-    /// a Specify answer and a thread the STEP names do ask for one, on any
-    /// hole the thread fits.
+    /// File identity and diameter are insufficient to request a thread.
     #[test]
     fn only_explicit_intent_means_a_hole_is_threaded() {
         let thread = |part: &crate::Part, id: &str| {
@@ -254,8 +248,9 @@ mod tests {
         let binding = part.analysis["binding"]["source_sha256"].take();
         part.analysis["binding"]["source_sha256"] =
             json!("118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf");
-        let sample = thread(&part, &blind).expect("a sample's M5 tap drill");
-        assert_eq!(sample.0, "M5×0.8");
+        // The same tap-drill diameter under a formerly special source hash.
+        assert_eq!(thread(&part, &blind), None);
+        assert_eq!(thread(&part, &through), None);
         part.analysis["binding"]["source_sha256"] = binding;
 
         // Ø3.5 and Ø4.5, the fine M4×0.5 and M5×0.5 tap drills, are also

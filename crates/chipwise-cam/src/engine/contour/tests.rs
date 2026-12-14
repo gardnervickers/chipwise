@@ -235,6 +235,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
         setups: vec![Setup {
             id: "bottom".into(),
             axes: crate::SetupAxes::facing("bottom").unwrap(),
+            fixture_program: true,
             ..Setup::default()
         }],
         ..Job::default()
@@ -422,7 +423,10 @@ fn bracket_wear_profiles_through_the_app() {
     let part = analyse_step(step).unwrap();
     let mut planner = Planner::default();
     let job = Job {
-        setups: vec![Setup::default()],
+        setups: vec![Setup {
+            fixture_program: true,
+            ..Default::default()
+        }],
         ..Job::default()
     };
     let registry = NextRegistry::default();
@@ -1382,7 +1386,9 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
         };
         if !operation_side.is_null() {
             let key = super::params::SIDE.key();
-            operation.overrides.insert(key.into(), operation_side.clone());
+            operation
+                .overrides
+                .insert(key.into(), operation_side.clone());
         }
         let target = operation_targets::geometry(&operation, templates, &surface)?;
         let [boundary] = boundaries(&target, &operation_side, 1e-6)?
@@ -1399,7 +1405,9 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
     let grown = |d: f64| length * length + 4. * length * d + std::f64::consts::PI * d * d;
     let shrunk = |d: f64| (length - 2. * d).powi(2);
     // Without its own side, the chain takes the operation's, unmoved.
-    let plain = resolve(OpKind::OutsideProfile, rim.clone(), json!("on")).unwrap().1;
+    let plain = resolve(OpKind::OutsideProfile, rim.clone(), json!("on"))
+        .unwrap()
+        .1;
     assert_eq!(plain.side, Side::On);
     assert!((plain.contour.signed_area().abs() - shrunk(0.)).abs() < 1e-9);
     for (side, offset, reversed, operation_side, area) in [
@@ -1420,7 +1428,10 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
         };
         assert_eq!(boundary.side, expected);
         let contour = &boundary.contour;
-        assert!((contour.signed_area().abs() - area).abs() < 1e-4, "{chain:?}");
+        assert!(
+            (contour.signed_area().abs() - area).abs() < 1e-4,
+            "{chain:?}"
+        );
         // The loop keeps the direction it was picked in.
         let same = chain.reversed == rim.reversed;
         assert_eq!(contour.is_ccw() == plain.contour.is_ccw(), same);
@@ -1498,7 +1509,10 @@ fn tabs_and_wear_change_the_profile_motion() {
     let mut planner = Planner::default();
     // On a plate the profile can cut through and leave the part on its tabs.
     let job = Job {
-        setups: vec![Setup::default()],
+        setups: vec![Setup {
+            fixture_program: true,
+            ..Default::default()
+        }],
         workholding: Some(crate::Workholding::Plate),
         ..Job::default()
     };
@@ -1594,7 +1608,9 @@ fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
     .unwrap()
     .unwrap();
     assert!(matches!(tabs.placement, chipwise_geom::plane2d::TabPlacement::Spacing(s) if s == 40.));
-    assert!(matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.));
+    assert!(
+        matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.)
+    );
     assert!(super::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err());
 }
 

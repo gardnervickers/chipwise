@@ -115,7 +115,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Spindle speed",
             "",
-            "Revolutions per minute. At a fixed cutting feed, increasing spindle speed reduces the feed per tooth. A percentage here scales the automatic speed.",
+            "Revolutions per minute. At a fixed cutting feed, increasing spindle speed reduces the feed per tooth. A percentage scales the starting speed.",
         ),
     ),
     (
@@ -123,7 +123,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Programmed feed",
             "",
-            "Distance the tool advances per minute. Enter a percentage such as 80% to scale the automatic feed. The result is saved as a speed.",
+            "Distance the tool advances per minute. Enter a percentage such as 80% to scale the starting feed. The result is saved as a speed.",
         ),
     ),
     (
@@ -131,7 +131,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Tool stickout",
             "toolReach",
-            "Measure from the holder nose to the tool tip. More stickout moves the holder away from the work but increases tool deflection. Flute length stays the same.",
+            "Distance from the holder nose to the tip. Every operation using this tool in the setup shares the same mount. More stickout moves the holder back and increases deflection. Flute length stays the same.",
         ),
     ),
     (

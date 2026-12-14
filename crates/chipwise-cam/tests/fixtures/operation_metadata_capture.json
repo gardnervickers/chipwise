@@ -138,7 +138,7 @@
     {"case":"name/finish/rest","input":{"kind":"finish","geometry":{"floor_rest_tool":"em3","sharp_pocket":{},"top_face":true,"flat_levels":[{"z":-4}]}},"result":"Finish"},
     {"case":"name/wall_finish/pocket","input":{"kind":"wall_finish","geometry":{"target_key":"pocket-1","floor_z":-4}},"result":"Finish pocket wall Z-4"},
     {"case":"name/wall_finish/island","input":{"kind":"wall_finish","geometry":{"target_key":"island-1","floor_z":-4}},"result":"Finish island wall Z-4"},
-    {"case":"name/wall_finish/shoulder","input":{"kind":"wall_finish","geometry":{"target_key":"shoulder-1","floor_z":-8}},"result":"Finish stepped shoulder Z-8"},
+    {"case":"name/wall_finish/shoulder","input":{"kind":"wall_finish","geometry":{"target_key":"shoulder-1","floor_z":-8}},"result":"Finish shoulder wall Z-8"},
     {"case":"name/wallFinish/pocket","input":{"kind":"wallFinish","geometry":{"target_key":"pocket-1","floor_z":-4}},"result":"WallFinish"},
     {"case":"name/wallFinish/island","input":{"kind":"wallFinish","geometry":{"target_key":"island-1","floor_z":-4}},"result":"WallFinish"},
     {"case":"name/wallFinish/shoulder","input":{"kind":"wallFinish","geometry":{"target_key":"shoulder-1","floor_z":-8}},"result":"WallFinish"},

@@ -50,8 +50,6 @@ pub(crate) struct SettingReads(Mutex<Read>);
 struct Read {
     everything: bool,
     keys: BTreeMap<Source, BTreeSet<String>>,
-    /// Whether the plan may stamp values and ask questions.
-    stamping: bool,
     stamped: Stamped,
 }
 
@@ -64,11 +62,24 @@ impl SettingReads {
         reads
     }
 
-    /// A record for a plan that may write stamps and ask questions.
-    pub(crate) fn stamping() -> Self {
-        let reads = Self::default();
-        reads.lock().stamping = true;
-        reads
+    /// Keep ordinary dependencies when an operation cannot safely rewrite
+    /// stamped outputs. Both records came from the same planning attempt.
+    /// The private record can be consumed once all planning workers return.
+    pub(crate) fn pin(&self, covered: Self) {
+        let covered = covered
+            .0
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut read = self.lock();
+        read.stamped = Stamped::default();
+        read.everything |= covered.everything;
+        if read.everything {
+            read.keys.clear();
+        } else {
+            for (source, keys) in covered.keys {
+                read.keys.entry(source).or_default().extend(keys);
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Read> {
@@ -349,6 +360,8 @@ pub struct PlanOperation<'a> {
     operation: &'a Operation,
     reads: &'a SettingReads,
     resolved_targets: Option<&'a OperationTargets>,
+    // Reads eligible for feed substitution or guarded by a predicate.
+    covered: Option<&'a SettingReads>,
 }
 
 impl<'a> PlanOperation<'a> {
@@ -357,7 +370,13 @@ impl<'a> PlanOperation<'a> {
             operation,
             reads,
             resolved_targets: None,
+            covered: None,
         }
+    }
+
+    pub(crate) fn with_stamps(mut self, covered: &'a SettingReads) -> Self {
+        self.covered = Some(covered);
+        self
     }
 
     /// The operation outside a plan, where what is read is not kept.
@@ -365,7 +384,6 @@ impl<'a> PlanOperation<'a> {
         static UNRECORDED: SettingReads = SettingReads(Mutex::new(Read {
             everything: true,
             keys: BTreeMap::new(),
-            stamping: false,
             stamped: Stamped {
                 stamps: Vec::new(),
                 questions: Vec::new(),
@@ -502,12 +520,12 @@ impl<'a> PlanOperation<'a> {
 
     /// Whether this plan may stamp values and ask questions.
     pub fn stamping(self) -> bool {
-        self.reads.lock().stamping
+        self.covered.is_some()
     }
 
     /// The operation for settings the plan decides with only under a
-    /// question it asks: when the plan may stamp, read without a record,
-    /// and otherwise as usual. Every decision made with what is read here
+    /// question it asks. The read is provisional while stamping is possible.
+    /// Every decision made with what is read here
     /// must be one an asked question repeats.
     pub fn read_for_questions(self) -> Self {
         if self.stamping() {
@@ -517,9 +535,10 @@ impl<'a> PlanOperation<'a> {
         }
     }
 
-    /// The operation read without a record, for a stamp or question.
+    /// Record these reads separately so ordinary lookup can take over
+    /// without planning again. Resolvers themselves never stamp.
     fn covered(self) -> Self {
-        Self::unrecorded(self.operation)
+        Self::new(self.operation, self.covered.expect("stamping enabled"))
     }
 
     fn map(self, source: Source) -> SettingMap<'a> {
@@ -668,5 +687,58 @@ mod tests {
         };
         assert_eq!(set("feed_mm_min", 810.0), before);
         assert_ne!(set("floor_z_mm", -1.0), before);
+    }
+
+    #[test]
+    fn pinning_keeps_reads_from_resolvers_and_questions_alongside_direct_reads() {
+        let mut operation = Operation::new(OpKind::Facing);
+        operation.overrides.insert("rpm".into(), json!(1800));
+        let reads = SettingReads::default();
+        let provisional = SettingReads::default();
+        let op = PlanOperation::new(&operation, &reads).with_stamps(&provisional);
+        assert!(!op.overrides().contains_key("depth"));
+        assert!(op.ask(Arc::new(|op| op.overrides().get("turn").is_none())));
+        assert_eq!(
+            op.stamp_spindle_speed(Arc::new(|op| op.overrides()["rpm"].as_f64())),
+            Some(1800.)
+        );
+        assert!(
+            op.stamp(
+                &[MoveKind::Cut],
+                Arc::new(|op| op.overrides().get("cut")?.as_f64())
+            )
+            .is_none()
+        );
+        let key = |shape: &Shape, field: &str| {
+            let mut changed = operation.clone();
+            changed.overrides.insert(field.into(), json!(2000));
+            shape.key(&changed).unwrap()
+        };
+        let before = reads.shape();
+        assert_eq!(before.key(&operation).unwrap(), key(&before, "rpm"));
+        assert!(!reads.stamped().is_empty());
+        reads.pin(provisional);
+        assert!(reads.stamped().is_empty());
+        let pinned = reads.shape();
+        for field in ["rpm", "turn", "depth", "cut"] {
+            assert_ne!(
+                pinned.key(&operation).unwrap(),
+                key(&pinned, field),
+                "{field}"
+            );
+        }
+        assert_eq!(pinned.key(&operation).unwrap(), key(&pinned, "unrelated"));
+    }
+
+    #[test]
+    fn a_whole_map_used_by_a_question_pins_every_setting_on_refusal() {
+        let operation = Operation::new(OpKind::Roughing);
+        let reads = SettingReads::default();
+        let provisional = SettingReads::default();
+        let op = PlanOperation::new(&operation, &reads).with_stamps(&provisional);
+        assert!(op.ask(Arc::new(|op| op.overrides().to_value().is_object())));
+        assert_eq!(reads.shape(), Shape::Keys(Vec::new()));
+        reads.pin(provisional);
+        assert_eq!(reads.shape(), Shape::Everything);
     }
 }

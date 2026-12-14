@@ -19,7 +19,6 @@ const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 /// hole floors' own levels at 8.2 and 6.2 cut them to their allowance.
 fn job(settings: &[(&str, Value)]) -> Job {
     let setup = Setup {
-        suggest: false,
         origin: Origin {
             z: OriginZ::Custom,
             custom: Some([0.; 3]),

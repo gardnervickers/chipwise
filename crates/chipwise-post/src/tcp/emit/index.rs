@@ -72,13 +72,20 @@ impl<'a> Writer<'a> {
             return Ok(0);
         }
         let gauge = self.gauge(first)?;
-        let position = |tip, angles| {
-            grid(
-                self.linear,
-                pivot::carriage(self.plan.kin.as_ref(), tip, angles, gauge),
+        // Project each tip back onto the carriage. A stationary axis can
+        // straddle a rounding tie as the table turns. Use the same modal
+        // rule as a straight rapid, anchored at the start of the entire
+        // turn so sub-quantum changes can never accumulate unnoticed.
+        let position = |j| {
+            pivot::carriage(
+                self.plan.kin.as_ref(),
+                self.plan.frame.work_point(xyz(j)),
+                abc(j),
+                gauge,
             )
-            .map_err(|e| self.bad(e))
         };
+        let anchor = position(first.from);
+        let words = grid(self.linear, anchor).map_err(|e| self.bad(e))?;
         let mut previous = first.from;
         let mut count = 0;
         for motion in moves {
@@ -97,7 +104,10 @@ impl<'a> Writer<'a> {
             }
             let [from, to] = [motion.from, motion.to].map(|j| self.plan.frame.work_point(xyz(j)));
             let angles = [abc(motion.from), abc(motion.to)];
-            if position(from, angles[0])? != position(to, angles[1])?
+            let next = position(motion.to);
+            let target = grid(self.linear, next).map_err(|e| self.bad(e))?;
+            let held = held_axes(anchor, next, self.linear);
+            if (0..3).any(|axis| target[axis] != words[axis] && !held[axis])
                 || pivot::chord_bound(self.request.machine, gauge, [from, to], angles)
                     > self.plan.posted.checks.rapid_chord_mm
             {

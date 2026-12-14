@@ -25,12 +25,27 @@ async fn floor_with(params: Value) -> (Vec<Move>, Value) {
     .await;
     draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        let name = op["name"].as_str().unwrap_or_default();
-        op["enabled"] = json!(name.starts_with("Rough ") || name == FLOOR);
+        op["enabled"] = json!(
+            matches!(op["kind"].as_str(), Some("roughing" | "adaptive")) || op["name"] == FLOOR
+        );
     }
     let state = App::open_with_registry(None, None).unwrap();
     let app = router_for(state.clone());
     let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
+    let rough = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["enabled"] == true && op["name"] != FLOOR)
+        .collect::<Vec<_>>();
+    assert!(!rough.is_empty());
+    for op in rough {
+        assert_eq!(
+            op["status"], "generated",
+            "{} {} {}",
+            op["name"], op["toolId"], op["reason"]
+        );
+    }
     let floor = snapshot["setups"]
         .as_array()
         .unwrap()
@@ -103,10 +118,14 @@ async fn coupon_floor_finish_ramps_through_the_skin_when_asked_to() {
 
 #[tokio::test]
 async fn ramp_keeps_every_directed_finish_stroke_of_an_enclosed_floor() {
-    for (angle, direction) in [(90_f64, "climb"), (35., "conventional")] {
+    for (angle, direction, spacing) in [
+        (90_f64, "climb", 1.5),
+        (35., "conventional", 1.5),
+        (35., "conventional", 0.75),
+    ] {
         let params = |entry: &str| {
             json!({
-                "pattern":"parallel", "passAngle":angle, "cutDirection":direction,
+                "pattern":"parallel", "passAngle":angle, "cutDirection":direction, "stepover":spacing,
                 "boundaryCleanup":false, "floorEntry":entry
             })
         };
@@ -120,10 +139,16 @@ async fn ramp_keeps_every_directed_finish_stroke_of_an_enclosed_floor() {
         let (automatic, _) = floor_with(params("auto")).await;
         let expected = strokes(&automatic);
         assert!(expected.len() >= 2);
+        // Diagonal rows clip to short segments at the corners. Those
+        // need a ramped entry and the same complete stroke as long rows.
+        assert!(expected.iter().any(|(a, b)| (*b - *a).length() > 1.));
+        if angle == 35. && spacing == 1.5 {
+            assert!(expected.iter().any(|(a, b)| (*b - *a).length() < 1.));
+        }
         let (sin, cos) = chipwise_trig::sin_cos(angle.to_radians());
         for &(a, b) in &expected {
             let delta = b - a;
-            assert!(delta.length() > 1.0);
+            assert!(delta.length() > 1e-6, "{angle}°: {a:?} to {b:?}");
             assert!((delta.x * sin - delta.y * cos).abs() < 1e-7);
             assert_eq!(delta.x * cos + delta.y * sin < 0., direction == "climb");
         }

@@ -6,6 +6,10 @@ use chipwise_gcode_cli::{simulate_aligned_program, simulate_chain};
 use serde::Deserialize;
 use serde_json::Value;
 
+#[allow(dead_code)]
+#[path = "support/authored.rs"]
+mod authored;
+
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 
 #[derive(Deserialize)]
@@ -26,7 +30,7 @@ struct Setup {
 /// The job's operations as the planner lists them, without their toolpaths,
 /// so a test can enable only the cuts it needs before it plans.
 fn outlined(part: &chipwise_cam::Part, job: Job) -> Job {
-    chipwise_cam::Planner::default()
+    let mut authored = chipwise_cam::Planner::default()
         .outline(
             part,
             chipwise_cam::Planner::default()
@@ -35,7 +39,9 @@ fn outlined(part: &chipwise_cam::Part, job: Job) -> Job {
             chipwise_cam::engine::NextRegistry::production(),
         )
         .unwrap()
-        .job
+        .job;
+    authored::pin_tools(&mut authored);
+    authored
 }
 
 fn cam(args: &[&str]) {

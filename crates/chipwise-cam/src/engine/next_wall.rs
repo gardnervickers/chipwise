@@ -244,10 +244,7 @@ impl NextPlanner for Planner {
             floor_clearance_mm: floor_clearance,
             flute_length_mm: flute.min(stickout),
             full_depth: !operation.overrides().contains_key(STEPDOWN.key())
-                && input
-                    .job()
-                    .prefs()
-                    .full_depth_finish(input.job().material()),
+                && input.job().prefs().full_depth_finish(),
             spring_pass,
             direction,
             lead_radius_mm: default_lead,
@@ -483,6 +480,7 @@ pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanErr
             let [x, y, z] = transform(point.to_array());
             message.push_str(&format!(" Check setup X{x:.2}, Y{y:.2}, Z{z:.2} mm."));
         }
+        message.push_str(super::finish_excess::stock_advice(source, setup));
     }
     error
 }

@@ -46,10 +46,10 @@ fn floor_fixtures_plan_deterministically_with_budget() {
         );
         assert_eq!(finish, again, "{} planning changed", case.id);
         let mut depths = Vec::new();
-        let mut ramps = 0;
+        let mut entries = 0;
         let mut stay_down = 0;
         let mut cut_seconds = 0.0;
-        let mut ramp_seconds = 0.0;
+        let mut entry_seconds = 0.0;
         let mut total_seconds = 0.0;
         for span in &finish.path.spans {
             if let Span::ConstantAxis { moves, .. } = span {
@@ -66,9 +66,9 @@ fn floor_fixtures_plan_deterministically_with_budget() {
                             depths.push(motion.curve.end().z);
                             cut_seconds += seconds;
                         }
-                        MoveKind::Ramp => {
-                            ramps += 1;
-                            ramp_seconds += seconds;
+                        MoveKind::Ramp | MoveKind::Plunge => {
+                            entries += 1;
+                            entry_seconds += seconds;
                         }
                         MoveKind::Lead
                             if (motion.curve.start().z - motion.curve.end().z).abs() < 1e-9 =>
@@ -80,10 +80,10 @@ fn floor_fixtures_plan_deterministically_with_budget() {
                 }
             }
         }
-        assert!(ramps > 0, "{} has 0.4 mm of axial stock to cut", case.id);
+        assert!(entries > 0, "{} has 0.4 mm of axial stock to cut", case.id);
         assert!(stay_down > 0, "{} should connect passes at depth", case.id);
         eprintln!(
-            "{} cycle at programmed feeds: {ramp_seconds:.2} s ramps in {total_seconds:.2} s total, {cut_seconds:.2} s cutting",
+            "{} cycle at programmed feeds: {entry_seconds:.2} s entries in {total_seconds:.2} s total, {cut_seconds:.2} s cutting",
             case.id
         );
         // The island breaks the rows into short pieces beside its fillet
@@ -91,8 +91,8 @@ fn floor_fixtures_plan_deterministically_with_budget() {
         // straight drop to the skin; a ramp from the top of the blank for
         // each took 80 s of this coupon's 118 s (#208).
         assert!(
-            ramp_seconds < 0.5 * cut_seconds,
-            "{} spends {ramp_seconds:.1} s in entry ramps against {cut_seconds:.1} s cutting",
+            entry_seconds < 0.5 * cut_seconds,
+            "{} spends {entry_seconds:.1} s entering against {cut_seconds:.1} s cutting",
             case.id
         );
         depths.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
@@ -242,9 +242,10 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
         let mut drops = 0;
         for span in &entered.path.spans {
             if let Span::ConstantAxis { moves, .. } = span {
-                for ramp in moves.iter().filter(|m| m.kind == MoveKind::Ramp) {
-                    let (from, to) = (ramp.curve.start(), ramp.curve.end());
-                    assert_eq!((from.x, from.y), (to.x, to.y), "a ramp that is not a drop");
+                for drop in moves.iter().filter(|m| m.kind == MoveKind::Plunge) {
+                    let (from, to) = (drop.curve.start(), drop.curve.end());
+                    assert_eq!((from.x, from.y), (to.x, to.y));
+                    assert!(from.z > to.z);
                     drops += 1;
                 }
             }

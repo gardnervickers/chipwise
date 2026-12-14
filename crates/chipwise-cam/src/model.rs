@@ -505,10 +505,10 @@ pub struct Setup {
     /// machine with one.
     #[serde(skip_serializing_if = "is_false")]
     pub three_axis: bool,
-    /// Whether the planner adds the operations it recognizes for this
-    /// setup. Off, only the operator's own operations plan.
-    #[serde(skip_serializing_if = "is_true")]
-    pub suggest: bool,
+    /// Regression corpus only. A document cannot request generated operations.
+    #[cfg(feature = "test-programs")]
+    #[serde(skip)]
+    pub fixture_program: bool,
     /// The clearance (safe) and retract heights this setup's operations
     /// use unless they set their own.
     #[serde(skip_serializing_if = "SetupHeights::is_empty")]
@@ -556,10 +556,6 @@ impl SetupHeights {
         }
         Ok(())
     }
-}
-
-fn is_true(value: &bool) -> bool {
-    *value
 }
 
 /// How a setup holds the part: the machine's X and Z axes as directions in
@@ -745,6 +741,19 @@ impl RotaryLine {
     }
 }
 
+impl Setup {
+    pub(crate) fn builds_fixture(&self) -> bool {
+        #[cfg(feature = "test-programs")]
+        {
+            self.fixture_program
+        }
+        #[cfg(not(feature = "test-programs"))]
+        {
+            false
+        }
+    }
+}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -760,7 +769,8 @@ impl Default for Setup {
             rotary_reversed: false,
             chuck: None,
             three_axis: false,
-            suggest: true,
+            #[cfg(feature = "test-programs")]
+            fixture_program: false,
             heights: SetupHeights::default(),
         }
     }
@@ -865,6 +875,9 @@ pub struct Operation {
     pub orientation: Option<crate::Orientation>,
     #[serde(default)]
     pub overrides: Map<String, Value>,
+    /// Copy of the tool's starting cut. Individual overrides take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<crate::cutting::CutRecipe>,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
@@ -920,6 +933,7 @@ impl Operation {
             planned_order: None,
             orientation: None,
             overrides: Map::new(),
+            recipe: None,
             legacy_engine: (),
             targets: None,
             unresolved_targets: None,

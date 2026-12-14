@@ -3,7 +3,7 @@
 
 use chipwise_camcore::{
     link::{FinishStockLimits, LinkOptions},
-    pipeline::PlanErrorKind,
+    pipeline::{FinishStockLimit, PlanError, PlanErrorKind},
 };
 use chipwise_finding::{Class, Finding, FindingEvidence, Severity};
 use serde_json::{Value, json};
@@ -57,7 +57,7 @@ pub(super) fn plan<T>(
     describe: impl Fn(NextPlanError) -> NextPlanError,
 ) -> Result<(T, Option<Warning>), NextPlanError> {
     let refusal = match plan(links.clone()) {
-        Err(error) if finish_stock_kind(&error).is_some() => name_the_fix(describe(error), setup),
+        Err(error) if finish_stock_kind(&error).is_some() => describe(error),
         result => return result.map(|planned| (planned, None)).map_err(describe),
     };
     let mut links = links;
@@ -73,7 +73,7 @@ pub(super) fn plan<T>(
             return Err(refusal);
         }
         Err(error) if finish_stock_kind(&error).is_some() => {
-            return Err(name_the_fix(describe(error), setup));
+            return Err(describe(error));
         }
         Err(error) => return Err(describe(error)),
     };
@@ -95,8 +95,7 @@ pub(super) struct Warning {
     finding: Finding,
 }
 
-/// Add a warning from [`plan`] to the toolpath's notes and to the limit
-/// notes the job's readiness shows as warnings.
+/// Keep the original, located limit diagnostic on the successful finish.
 pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<Warning>) {
     let Some(Warning {
         mut diagnostic,
@@ -110,7 +109,9 @@ pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<Warning>) {
         notes: Vec::new(),
     });
     let detail = diagnostic["detail"].as_str().unwrap_or_default();
-    let warning = if finding.class == Class::Excess {
+    let warning = if diagnostic["finishStockLimit"] == "equivalentWidth" {
+        detail.to_owned()
+    } else if finding.class == Class::Excess {
         format!("Finishing through more stock than a finish takes. {detail}")
     } else {
         format!("Stock could not be verified at the requested finishing limit. {detail}")
@@ -119,64 +120,43 @@ pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<Warning>) {
     diagnostic["limit"] = diagnostic["finishStockLimit"].clone();
     diagnostic["findingEvidence"] = json!(FindingEvidence::from(&finding));
     execution.readouts[WARNING_READOUT] = diagnostic;
-    let limits = &mut execution.readouts[super::next_wall::LIMIT_NOTES];
-    if !limits.is_array() {
-        *limits = serde_json::json!([]);
-    }
-    limits
-        .as_array_mut()
-        .expect("limit notes are a list")
-        .push(warning.clone().into());
     execution.notes.push(warning);
 }
 
 /// Readout naming the finishing limit a planned finish's stock passed.
 pub const WARNING_READOUT: &str = "finishStockWarning";
 
-/// Advice the finishes end a stock refusal with.
-const ROUGH_FIRST: [&str; 2] = [
-    "Rough this area first by adding or enabling a roughing operation.",
-    "Rough this first.",
-];
-
-/// Stock beside the part, in the blank's side allowance, is outside what
-/// roughing aimed at the part cuts: say so, rather than to rough first.
-fn name_the_fix(mut error: NextPlanError, setup: &Value) -> NextPlanError {
-    let NextPlanError::Pipeline {
-        source, message, ..
-    } = &mut error
-    else {
-        return error;
-    };
+/// Only direct measurements of excessive stock support advice to rough.
+/// A contact arc alone cannot tell us how much material remains.
+pub(super) fn stock_advice(source: &PlanError, setup: &Value) -> &'static str {
     if source.kind != PlanErrorKind::ExcessFinishStock {
-        return error;
+        return "";
     }
-    let bounds = &setup["part_bounds"];
-    let (Some(point), Ok(to_setup)) = (source.location, crate::plan::setup_transform(setup)) else {
-        return error;
+    let advice = match source.finish_stock.map(|s| s.dimension) {
+        Some(FinishStockLimit::Depth) => {
+            " Rough this area first by adding or enabling a roughing operation."
+        }
+        Some(FinishStockLimit::Width) => " Rough this first.",
+        Some(FinishStockLimit::EquivalentWidth { .. }) | None => return "",
     };
+    let (Some(point), Ok(to_setup)) = (source.location, crate::plan::setup_transform(setup)) else {
+        return advice;
+    };
+    let bounds = &setup["part_bounds"];
     let [x, y, _] = to_setup(point.to_array());
     let outside = |value: f64, axis: usize| {
-        let min = bounds["min"][axis].as_f64();
-        let max = bounds["max"][axis].as_f64();
-        min.zip(max).is_some_and(|(min, max)| {
-            value < min - OUTSIDE_PART_MM || value > max + OUTSIDE_PART_MM
-        })
+        bounds["min"][axis]
+            .as_f64()
+            .zip(bounds["max"][axis].as_f64())
+            .is_some_and(|(min, max)| {
+                value < min - OUTSIDE_PART_MM || value > max + OUTSIDE_PART_MM
+            })
     };
-    if !(outside(x, 0) || outside(y, 1)) {
-        return error;
+    if outside(x, 0) || outside(y, 1) {
+        " The cutter center is outside the part. Check for stock in the blank's side allowance. Rough the whole blank, or set the stock's side allowance to 0 if the blank is already to size."
+    } else {
+        advice
     }
-    let advice = "This stock is outside the part, in the blank's side allowance, where roughing \
-        aimed at the part does not cut. Rough the whole blank, or set the stock's side \
-        allowance to 0 if the blank is already to size.";
-    match ROUGH_FIRST.iter().find(|rough| message.contains(*rough)) {
-        Some(rough) => *message = message.replacen(rough, advice, 1),
-        None => {
-            message.push(' ');
-            message.push_str(advice);
-        }
-    }
-    error
 }
 
 /// How far past the part's box a point must lie to be in the side allowance.
@@ -292,32 +272,41 @@ mod tests {
             "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             "part_bounds": {"min": [0, 0, -10], "max": [10, 10, 0]},
         });
-        let refusal = |x: f64| {
-            let message = "Incoming stock stands 1.17 mm above the floor. Rough this area first by adding or enabling a roughing operation.";
-            let source = PlanError::new(
+        let refusal = |x: f64, dimension| {
+            let mut source = PlanError::new(
                 &OpId("floor".into()),
                 Stage::Linking,
                 Some(Point3::new(x, 5.0, -10.0)),
                 PlanErrorKind::ExcessFinishStock,
-                message,
+                "Unrelated wording",
             );
-            let NextPlanError::Pipeline { message, .. } = name_the_fix(
-                NextPlanError::Pipeline {
-                    linear_lead_proven: false,
-                    source: Box::new(source),
-                    stage: "Linking".into(),
-                    message: message.into(),
-                },
-                &setup,
-            ) else {
-                unreachable!()
-            };
-            message
+            source.finish_stock = Some(chipwise_camcore::pipeline::FinishStockEvidence {
+                dimension,
+                configured_limit_mm: 0.2,
+                checked_limit_mm: 0.23,
+                observed_mm: Some(1.17),
+                stock_above_tip_mm: None,
+            });
+            stock_advice(&source, &setup)
         };
-        let beside = refusal(11.0);
+        for x in [5.0, 11.0] {
+            assert_eq!(
+                refusal(
+                    x,
+                    FinishStockLimit::EquivalentWidth {
+                        contact_rad: std::f64::consts::FRAC_PI_2,
+                        checked_angle_rad: std::f64::consts::FRAC_PI_4,
+                        sample_height_mm: 0.35,
+                    }
+                ),
+                ""
+            );
+        }
+        assert_eq!(refusal(5.0, FinishStockLimit::Width), " Rough this first.");
+        let beside = refusal(11.0, FinishStockLimit::Depth);
         assert!(beside.contains("in the blank's side allowance"), "{beside}");
         assert!(!beside.contains("Rough this area first"), "{beside}");
-        let over = refusal(5.0);
+        let over = refusal(5.0, FinishStockLimit::Depth);
         assert!(
             over.ends_with("Rough this area first by adding or enabling a roughing operation."),
             "{over}"

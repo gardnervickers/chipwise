@@ -352,7 +352,21 @@ impl NextPlanner for Planner {
             .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
         let mut rough_rpm = rpm;
         let mut finish_feed = feed;
-        let cutting = if stock_profile {
+        let cutting = if stock_profile && calculated.get("recipe").is_some() {
+            // The initial full-width cut uses the programmed roughing pass.
+            // There is no load model to rescale its rates or the finish feed.
+            let rough_feed = sizing(&params::ROUGHING_FEED)?;
+            let rough_stepdown = sizing(&params::ROUGHING_STEPDOWN)?;
+            Some(StockCutting {
+                finish_stepover: finishing
+                    .map_or(sizing(&params::STEPOVER)?, |finish| finish.stepover),
+                rough_stepover: sizing(&params::ROUGHING_STEPOVER)?,
+                rough_stepdown,
+                rough_feed,
+                slot_stepdown: rough_stepdown,
+                slot_feed: rough_feed,
+            })
+        } else if stock_profile {
             let modeled = |param: &Param<f64>| {
                 number(param, param.get(calculated), param.label()).map_err(invalid)
             };

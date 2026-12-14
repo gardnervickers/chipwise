@@ -2,9 +2,11 @@
 
 Status: design for implementation by Codex. Mockups: `mockups/01-workbench` … `05-post` (`.html` + `.png`, 1600×1000). `mockups/chipwise.css` is the normative style sheet. Copy its tokens and component classes rather than re-inventing them.
 
+This document records the early mockups. For current authoring behavior, see the [workbench API](../API.md#tool-recipes).
+
 ## 0. Principles
 
-1. **Auto first, then edit.** Opening a STEP file runs: units check → feature recognition → stock → setups → default material, machine and post → suggested operations with tools and feeds/speeds → **background verification (simulation + collision/gouge check)**. Best case is **2 clicks from STEP to G-code**: *Open STEP…* → *Post G-code → / Download*.
+1. **Explicit authoring.** STEP import provides selectable geometry. The operator adds each setup and toolpath, picks a cutter and can edit its copied Default recipe.
 2. **Always show the next step and what blocks it.** A readiness strip under the top bar always says READY TO POST / NOT READY / RE-PLANNING / VERIFYING. It lists each blocker as a button that jumps to the fix.
 3. **Every setting is a labelled form control.** The viewport is a convenience. Each canvas action (pick a face, draw a keep-out, set the origin) also has a form or button path.
 4. **State is text.** Colour always comes with a text tag (`OK`, `Note`, `Problem`, `Calc`, `Override`, `Job`, `Auto`, `Invalid`).
@@ -32,7 +34,7 @@ Tokens (from `chipwise.css`): ground `#0e1217`, panel `#151a21`, raised `#1c232c
 |---|---|---|
 | 0 | Empty state: centre card "Open a STEP file to start" with **Open STEP…** button, drag-and-drop zone, and 3 **Try a sample** buttons (bracket, manifold, mold) | — |
 | 1 | Opens `bracket.step` | Full-screen progress overlay with named phases and a % each: *Reading STEP → Recognising features → Planning 10 operations → Calculating feeds → Verifying*. The overlay closes after *Planning*; verification continues in the readiness strip. |
-| 2 | — | Lands on step **2 Toolpaths** (01-workbench). Info note in the viewport: "Imported bracket.step. Generator suggested 10 operations for 14 features with feeds for Al 6061-T6. Verified in background: no collisions." |
+| 2 | — | The part opens with a blank job. Pick a machine, add a setup, and use Add toolpath to start the first operation. |
 | 3 | Reviews ops; optionally edits | Inspector on the right. Each edit → op shows `re-planning…` → strip shows VERIFYING n% |
 | 4 | Clicks **Next: Simulate →** (optional) | Step 3. Stock-removal playback. Problems list. |
 | 5 | Clicks **Post G-code →** in the strip, or **Next: Post** | Step 4. LinuxCNC preselected; checks list; **Download** |
@@ -73,9 +75,9 @@ Each blocker is a `button.issue` with a tag (`Fix`, `Collision`, `Gouge`, `Wait`
 - meta line: tool and key parameter;
 - status line: tag plus words: `OK generated` | `Note 1 note` | `Problem <reason>` | `New re-planning…` | `Disabled` | `No tool` | `Refused: <reason>`. The left edge bar carries the same colour.
 - The selected row shows an always-visible action row: `↑ Up`, `↓ Down`, `Duplicate`, `Disable`/`Enable`, `Delete`. No hover-only affordances. Drag-to-reorder is an extra, not the only way.
-- Below each setup: `+ Add operation…` (menu, see 3.6) and `Re-suggest all` (re-runs the generator for this setup, keeping locked/edited ops; confirm dialog lists what changes). After the last setup: `+ Add setup` (dialog: side Top/Bottom/Front/Back/Left/Right, fixture).
+- Below each setup: `+ Add operation…` (menu, see 3.6). After the last setup: `+ Add setup` (dialog: side Top/Bottom/Front/Back/Left/Right, fixture).
 
-Disabled ops are struck through and excluded from post. Ops edited by the user show a small `Edited` tag. `Re-suggest` keeps them unless the user ticks "replace edited ops too".
+Disabled ops are struck through and excluded from post. Ops edited by the user show a small `Edited` tag.
 
 ### 3.4 Viewport (centre)
 - Top-left: **Select** segmented control `Faces | Edges | Features` (keys 1/2/3). In Simulate, this is replaced by display toggles `Stock (removal)`, `Tool + holder`, `Toolpath trail`.
@@ -254,7 +256,6 @@ PATCH /api/jobs/{id}/ops/{opId}      {params:{feed:2400, ...}, reset?:["feed"]|"
   → {rev, op}   (invalid values are kept: op.params.feed = {value:1400, source:"override", valid:false, message, suggested:1120})
 POST /api/jobs/{id}/ops/{opId}/duplicate → {rev, op}     DELETE /api/jobs/{id}/ops/{opId} → {rev}
 POST /api/jobs/{id}/ops/reorder      {setup, order:[opIds]} → {rev}
-POST /api/jobs/{id}/suggest          {setup, keepEdited:true} → {rev, diff:{added, removed, changed}}
 POST /api/jobs/{id}/setups           {side:"bottom", fixture:"vise"} → {rev, setup}
 POST /api/jobs/{id}/verify           {} → 202; result on SSE then GET /verify
 GET  /api/jobs/{id}/verify           → {rev, current:true, problems:[{id:1, kind:"collision|gouge|left|limit", severity:"error|warning|note", blocksPost?,

@@ -31,7 +31,7 @@ test('Show seeks to the same cut as the replay marker', {skip:!url && 'set CHIPW
     const added = await page.request.post(`${job}/commands`, {data:{commands:[
       {action:'settings', body:{machine:{profileId:'generic-mill'}}},
       {action:'setup', body:{side:'top'}},
-      {action:'add', body:{kind:'facing', setup:'top', name:'First face'}},
+      {action:'add', body:{kind:'facing', setup:'top', toolId:'em6', name:'First face'}},
     ]}});
     assert.ok(added.ok(), await added.text());
     await page.goto(`${url}#job=${jobId}`);

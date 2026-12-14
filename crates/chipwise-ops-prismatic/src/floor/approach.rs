@@ -34,8 +34,16 @@ pub(super) fn interior_runway(
     let max_run = region.bounds().extent().length();
     // Look for a single descent first. Only then consider the shorter
     // footprint of a return over the same line.
+    // On sampled stock the nominal top of the skin can lie in an
+    // occupied cell. Offer room for one extra cell along the same
+    // contained approach. The linker can still use a shorter prefix.
+    let nominal = skin + ctx.tolerance.total();
+    let pitch = ctx
+        .stock
+        .and_then(|stock| stock.sampling_pitch())
+        .unwrap_or(0.);
     for legs in 1..=3 {
-        for height in [skin + ctx.tolerance.total(), skin] {
+        for height in [nominal + pitch, nominal, skin] {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let run = height / (slope * f64::from(legs));
             if run <= 1e-9 || run > max_run {

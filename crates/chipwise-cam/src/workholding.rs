@@ -424,6 +424,7 @@ fn union_area(patches: &[Aabb2]) -> f64 {
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum Classification {
     Ok,
+    Unrated,
     Warn,
     Refuse,
 }
@@ -899,6 +900,7 @@ pub(crate) fn assess(
     let (mut overhang, mut axial_overhang) = (0.0_f64, 0.0_f64);
     let mut has_cut = false;
     let mut missing_load = false;
+    let mut unmodeled_cut = false;
     let mut missing_holding = false;
     let mut tabs = false;
     for path in &program.toolpaths {
@@ -928,7 +930,18 @@ pub(crate) fn assess(
         );
         if demand.has_cut {
             has_cut = true;
-            missing_load |= demand.missing_load;
+            // A cutter recipe contains no force prediction. Preserve checks
+            // on physical contact, support and overhang independently.
+            if demand.missing_load
+                && op
+                    .calculated
+                    .as_ref()
+                    .is_some_and(|cut| cut["recipe"].is_string())
+            {
+                unmodeled_cut = true;
+            } else {
+                missing_load |= demand.missing_load;
+            }
             missing_holding |= holding.is_none();
             tabs |= op.overrides.get("tabs").is_some_and(Value::is_object);
             overhang = overhang.max(demand.overhang);
@@ -1053,7 +1066,11 @@ pub(crate) fn assess(
     let classification =
         if cog_margin.is_some_and(|margin| margin < 0.) || (overload && !provisional_overload) {
             Classification::Refuse
-        } else if !findings.is_empty() || safety_factor.is_none() {
+        } else if !findings.is_empty() {
+            Classification::Warn
+        } else if unmodeled_cut {
+            Classification::Unrated
+        } else if safety_factor.is_none() {
             Classification::Warn
         } else {
             Classification::Ok
@@ -1089,6 +1106,8 @@ pub(crate) fn assess(
     }
     if !has_cut {
         summary.push_str(" No checked cuts to rate.");
+    } else if unmodeled_cut {
+        summary.push_str(" Cutting load was not calculated for every cut.");
     } else if safety_factor.is_none() {
         summary.push_str(" Holding factor unavailable.");
     }
@@ -1100,6 +1119,14 @@ pub(crate) fn assess(
         findings.push(Finding {
             class: Class::Skipped,
             ..caution(code::NO_CHECKED_CUTS, "No checked cuts to rate.")
+        });
+    } else if unmodeled_cut {
+        findings.push(Finding {
+            class: Class::Skipped,
+            ..caution(
+                code::HOLDING_FACTOR_UNKNOWN,
+                "Holding factor was not calculated for every cut.",
+            )
         });
     } else if safety_factor.is_none() {
         findings.push(caution(
@@ -1201,7 +1228,10 @@ mod tests {
             })
         };
         let held = |value: &Value| chuck_held(value).map(|(class, _, _)| class);
-        assert_eq!(held(&setup(&["chuck", "tailstock"], 150.)), Some(Classification::Ok));
+        assert_eq!(
+            held(&setup(&["chuck", "tailstock"], 150.)),
+            Some(Classification::Ok)
+        );
         assert_eq!(held(&setup(&["chuck"], 90.)), Some(Classification::Ok));
         let (class, text, findings) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
         assert_eq!(findings[0].code, code::CHUCK_OVERHANG);
@@ -1277,7 +1307,12 @@ mod tests {
         // 100 N × 10 mm lateral height plus 100 N × 5 mm overhang.
         // Slide uses 1/4 of friction. The yaw and tip cases each use 3/8.
         let load = demand
-            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
+            .rate(
+                &Operation::new(crate::spec::OpKind::Roughing),
+                &seat,
+                Some(&holding),
+                0.2,
+            )
             .unwrap();
         close(load.seat_moment_nm.unwrap(), 1.5);
         close(load.seat_moment_capacity_nm.unwrap(), 4.);
@@ -1299,7 +1334,12 @@ mod tests {
             Some(&holding),
         );
         let load = centered
-            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
+            .rate(
+                &Operation::new(crate::spec::OpKind::Roughing),
+                &seat,
+                Some(&holding),
+                0.2,
+            )
             .unwrap();
         // 100 N downward at X0 Y0 stabilizes each edge by 1000 N mm.
         // The separate lateral slip check still sees 100 N.

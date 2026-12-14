@@ -603,7 +603,7 @@ async fn a_preview_opened_or_applied_mid_plan_carries_its_draft() {
         &format!("{preview}/commands"),
         Some(2),
         true,
-        json!({"commands": [{"action": "add", "body": {"kind": FACING, "setup": setup, "after": facing, "targets": {"filter": "allTopFaces"}}}]}),
+        json!({"commands": [{"action": "add", "body": {"kind": FACING, "setup": setup, "toolId": "T31", "after": facing, "targets": {"filter": "allTopFaces"}}}]}),
         StatusCode::OK,
     )
     .await;

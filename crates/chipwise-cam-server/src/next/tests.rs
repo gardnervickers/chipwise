@@ -1,3 +1,4 @@
+use crate::authored;
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -49,8 +50,6 @@ mod heights;
 mod indexed;
 #[path = "tests/operation_preview.rs"]
 mod operation_preview;
-#[path = "tests/option_time.rs"]
-mod option_time;
 #[path = "tests/picked_facing.rs"]
 mod picked_facing;
 #[path = "tests/picked_roughing.rs"]
@@ -182,16 +181,16 @@ async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&V
     )
     .into_bytes();
     body.extend_from_slice(step);
-    if let Some(saved) = saved {
+    let program = saved
+        .is_none()
+        .then(|| authored::program(filename, step, false))
+        .flatten();
+    if let Some(saved) = saved.or(program.as_ref()) {
         body.extend_from_slice(
             format!("\r\n--test\r\nContent-Disposition: form-data; name=\"saved\"\r\n\r\n{saved}")
                 .as_bytes(),
         );
     }
-    // These tests start from the suggested setups and toolpaths.
-    body.extend_from_slice(
-        b"\r\n--test\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
-    );
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,
@@ -295,7 +294,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
         })
         .expect("spindle speed command");
     assert!(
-        commanded_rpm < finishing_rpm,
+        commanded_rpm == finishing_rpm,
         "{commanded_rpm} vs {finishing_rpm}"
     );
     assert_eq!(
@@ -390,7 +389,7 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
     .await;
     let mut wall_id = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        let enabled = op["kind"] == "wall_finish" && op["name"] == "Finish stepped shoulder Z-7";
+        let enabled = op["kind"] == "wall_finish" && op["name"] == "Finish shoulder wall Z-7";
         op["enabled"] = json!(enabled);
         if enabled {
             wall_id = op["id"].as_str().map(str::to_owned);
@@ -415,7 +414,10 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
     let observed = refusal["finishStockObservedMm"].as_f64().unwrap();
     let checked = refusal["finishStockCheckedLimitMm"].as_f64().unwrap();
     assert!(observed >= checked, "{refusal}");
-    assert!(refusal["stockAboveTipMm"].as_f64().unwrap() > 0.0, "{refusal}");
+    assert!(
+        refusal["stockAboveTipMm"].as_f64().unwrap() > 0.0,
+        "{refusal}"
+    );
     let detail = refusal["detail"].as_str().unwrap();
     assert!(
         detail.contains("Incoming stock stands") && detail.contains("Rough this first"),

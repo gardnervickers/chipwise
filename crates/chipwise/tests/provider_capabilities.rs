@@ -144,7 +144,6 @@ fn plan_cell(
 ) -> CellPlan {
     assert_eq!(axis, AxisMode::Fixed, "the gate requests one fixed axis");
     let setup = Setup {
-        suggest: false,
         origin: Origin {
             z: OriginZ::Custom,
             custom: Some([0.; 3]),

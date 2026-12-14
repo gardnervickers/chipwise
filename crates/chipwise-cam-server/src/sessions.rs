@@ -14,8 +14,7 @@ use std::{
 
 use axum::http::StatusCode;
 use chipwise_cam::{
-    CancellationToken, Part, PlanBuilt, PlanProgress, Planned, Planner, analyse_step,
-    engine::NextRegistry,
+    CancellationToken, Part, PlanBuilt, PlanProgress, Planned, Planner, engine::NextRegistry,
 };
 use chipwise_camcheck::gate::Gate;
 use serde::{Deserialize, Serialize};
@@ -36,6 +35,8 @@ use crate::{
     simulation::Simulations,
     write_atomic,
 };
+
+mod in_flight;
 
 const RETAINED_PARTS: usize = 8;
 /// Idle jobs kept in memory when they can be reopened from the workspace.
@@ -388,7 +389,10 @@ impl App {
         filename: &str,
         bytes: Vec<u8>,
     ) -> Result<Arc<Session>, ApiError> {
-        self.create_with(filename, bytes, |_| Ok(()))
+        self.create_with(filename, bytes, |draft| {
+            draft.settings["machine"]["profileId"] = Value::Null;
+            Ok(())
+        })
     }
 
     /// Import a STEP file with job settings adjusted before the first plan.
@@ -431,48 +435,6 @@ impl App {
             self.workspace_step(&step.filename, &step.sha256)?
         };
         self.create_session(draft, bytes, "reopen")
-    }
-
-    /// The operations a setup's auto-toolpaths would add, without adding
-    /// them: the setup is outlined with its suggestions on. Each comes with
-    /// its ID, kind, name and what it cuts. Blocks while it outlines.
-    pub fn suggestions(self: &Arc<Self>, id: &str, setup: &str) -> Result<Value, ApiError> {
-        let job = self.find(id)?;
-        let (mut draft, part, rev) = {
-            let state = job.lock()?;
-            let part = state.read_part()?;
-            (state.draft.clone(), part, state.rev)
-        };
-        let present: BTreeSet<String> = draft
-            .engine
-            .operations
-            .iter()
-            .filter(|op| !draft.is_deleted(&op.id))
-            .map(|op| op.id.clone())
-            .collect();
-        let target = draft
-            .engine
-            .setups
-            .iter_mut()
-            .find(|candidate| candidate.id == setup)
-            .ok_or_else(|| ApiError::invalid(format!("unknown setup {setup:?}")))?;
-        target.suggest = true;
-        let input = draft.prepare(&part).map_err(ApiError::invalid)?;
-        let outlined = Planner::default()
-            .outline(&part, input, self.registry())
-            .map_err(ApiError::invalid)?;
-        let suggested: Vec<Value> = outlined
-            .job
-            .operations
-            .iter()
-            .filter(|op| op.setup == setup && !present.contains(&op.id))
-            .map(|op| {
-                json!({"id":op.id, "kind":op.kind, "name":op.name,
-                    "features":op.targets.as_ref().map(|t| &t.features),
-                    "faces":op.targets.as_ref().map(|t| &t.faces)})
-            })
-            .collect();
-        Ok(json!({"rev": rev, "setup": setup, "suggested": suggested}))
     }
 
     /// Match a changed STEP, or another product of the job's STEP picked as
@@ -522,9 +484,11 @@ impl App {
         report["canApply"] = json!(candidate.is_some());
         let mut result = json!({"report": report, "preview": {"model": key}});
         if apply {
-            let mut draft = candidate.ok_or_else(|| ApiError::invalid(
-                "Remove or replace the detached geometry picks before applying this model."
-            ))?;
+            let mut draft = candidate.ok_or_else(|| {
+                ApiError::invalid(
+                    "Remove or replace the detached geometry picks before applying this model.",
+                )
+            })?;
             draft.engine.step.product = product;
             draft.engine.step.filename = check_filename(&filename).map_err(ApiError::invalid)?;
             draft.engine.step.sha256 = sha.clone();
@@ -945,7 +909,6 @@ impl App {
             part: Arc::new(part),
             engine: Arc::new(Mutex::new(engine)),
             import_plan: Arc::default(),
-            timing: Arc::default(),
         };
         parts.push_front((key, analyzed.clone()));
         parts.truncate(RETAINED_PARTS);
@@ -1003,7 +966,7 @@ impl App {
             if job.lock().is_ok_and(|state| state.settling) {
                 tokio::time::sleep(EDIT_SETTLE).await;
             }
-            if !job.lock().is_ok_and(|state| state.rev == rev) {
+            if !job.lock().is_ok_and(|state| state.accepts_revision(rev)) {
                 let _ = done.send(None);
                 return;
             }
@@ -1027,7 +990,7 @@ impl App {
                         break Ok(Err("job state unavailable".into()));
                     };
                     let turn = tokio::select! {
-                        turn = app.planners.background(token) => Some(turn),
+                        turn = app.planners.background((*token).clone()) => Some(turn),
                         _ = viewed.wait_for(|viewed| *viewed) => None,
                     };
                     let Some(turn) = turn else {
@@ -1060,9 +1023,11 @@ impl App {
                     if turn.as_ref().is_some_and(Turn::preempted) {
                         drop(turn);
                         let retry = job.lock().is_ok_and(|mut state| {
-                            let current = state.rev == rev && state.cancellation.is_cancelled();
+                            let current =
+                                state.accepts_revision(rev) && state.cancellation.is_cancelled();
                             if current {
-                                state.cancellation = CancellationToken::default();
+                                state.cancellation = Arc::default();
+                                state.in_flight = None;
                             }
                             current
                         });
@@ -1106,7 +1071,7 @@ impl App {
         let Ok(state) = job.lock() else {
             return false;
         };
-        if state.rev != rev || state.working || state.error.is_some() || state.closed {
+        if !state.accepts_revision(rev) || state.working || state.error.is_some() {
             return false;
         }
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
@@ -1148,7 +1113,7 @@ impl App {
                 let Ok(mut state) = job.lock() else {
                     return;
                 };
-                if state.rev != rev {
+                if !state.accepts_revision(rev) {
                     return;
                 }
                 job.record(rev, "playback_published", || json!({"setup":setup}));
@@ -1165,7 +1130,7 @@ impl App {
     /// that will be planned.
     fn analyze(&self, job: &Session, rev: u64, sha: &str, bytes: &[u8]) -> Result<(), String> {
         let mut state = job.lock().map_err(|error| error.message)?;
-        if state.rev != rev {
+        if !state.accepts_revision(rev) {
             return Ok(());
         }
         let draft = state.draft.clone();
@@ -1195,7 +1160,7 @@ impl App {
         });
         log_timing(rev, "outline", started);
         let mut state = job.lock().map_err(|error| error.message)?;
-        if state.rev != rev {
+        if !state.accepts_revision(rev) {
             return Ok(());
         }
         state.part = Some(analyzed.part.clone());
@@ -1214,7 +1179,7 @@ impl App {
 
     fn plan(&self, job: &Arc<Session>, rev: u64, editing: bool) -> Result<Option<Value>, String> {
         let mut state = job.lock().map_err(|error| error.message)?;
-        if state.rev != rev {
+        if !state.accepts_revision(rev) {
             return Ok(None);
         }
         job.record(rev, "plan_started", || json!({}));
@@ -1227,15 +1192,15 @@ impl App {
             drop(state);
             analyzed = self.part(rev, &sha, draft.engine.step.product, &bytes)?;
             state = job.lock().map_err(|error| error.message)?;
-            if state.rev != rev {
+            if !state.accepts_revision(rev) {
                 return Ok(None);
             }
             state.analyzed = Some(analyzed.clone());
         }
         // The bodies the job machines; the stock and fixture bodies are not
         // part of what it cuts or checks.
-        let machined = chipwise_cam::bodies::machined(&analyzed.part, &draft.engine.bodies)?
-            .map(Arc::new);
+        let machined =
+            chipwise_cam::bodies::machined(&analyzed.part, &draft.engine.bodies)?.map(Arc::new);
         let prior = state.plan.clone();
         let prior_input = state.input.as_ref().and_then(|input| input.ordered);
         let cancellation = state.cancellation.clone();
@@ -1245,7 +1210,8 @@ impl App {
 
         let started = Instant::now();
         let input = draft.prepare_for_plan(part)?;
-        let prepared = PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
+        let prepared =
+            PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
         let ordered = prepared.ordered;
         log_timing(rev, "prepare", started);
         let started = Instant::now();
@@ -1283,15 +1249,25 @@ impl App {
         let plan = if let Some(plan) = prior.or(import_plan).or(disk_hit) {
             plan
         } else {
-            // A job's own plan goes ahead of any option being timed.
-            if let Ok(timing) = analyzed.timing.lock() {
-                timing.cancel();
-            }
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
+            // Another revision can supersede a request while it waits for this
+            // part's planner. Only an operation that actually started may finish.
+            if cancellation.is_cancelled()
+                || !job.lock().is_ok_and(|state| state.accepts_revision(rev))
+            {
+                return Ok(None);
+            }
             let observer = Arc::downgrade(job);
+            let stop = cancellation.clone();
+            let reuse = self.reuse_plans;
             engine.set_progress(Some(Box::new(move |progress| {
-                if let Some(job) = observer.upgrade() {
-                    job.plan_progress(rev, progress);
+                if !observer
+                    .upgrade()
+                    .is_some_and(|job| job.plan_progress(rev, progress, reuse))
+                {
+                    // The engine checks this token immediately after progress,
+                    // before the next operation or assembly retry starts.
+                    stop.cancel();
                 }
             })));
             let observer = Arc::downgrade(job);
@@ -1300,11 +1276,15 @@ impl App {
                     job.plan_built(rev, built);
                 }
             })));
-            engine.set_cancellation(cancellation.clone());
+            engine.set_cancellation((*cancellation).clone());
             let plan = engine.plan_with_stock_checks(part, input, self.registry());
             engine.set_progress(None);
             engine.set_built(None);
             engine.set_cancellation(CancellationToken::default());
+            drop(engine);
+            if !job.lock().is_ok_and(|state| state.accepts_revision(rev)) {
+                return Ok(None);
+            }
             match plan {
                 Err(_) if cancellation.is_cancelled() => return Ok(None),
                 plan => Arc::new(plan?),
@@ -1347,7 +1327,7 @@ impl App {
 
         let started = Instant::now();
         let mut state = job.lock().map_err(|error| error.message)?;
-        if state.rev != rev {
+        if !state.accepts_revision(rev) {
             return Ok(None);
         }
         state.part = Some(part.clone());
@@ -1355,7 +1335,7 @@ impl App {
         if let Some(summary) = motion_summary {
             state.motion_summary = Arc::new(summary);
             // Compare against the same prepared engine fields next time, excluding calculated
-            // values and treating the newly resolved automatic setups as the current inputs.
+            // values and taking the reconciled setup inputs as current.
             state.input = state
                 .draft
                 .prepare(part)
@@ -1430,7 +1410,7 @@ impl App {
         let Ok(mut state) = job.lock() else {
             return false;
         };
-        if state.rev != rev || state.working || state.error.is_some() || state.closed {
+        if !state.accepts_revision(rev) || state.working || state.error.is_some() {
             return false;
         }
         let (Some(plan), Some(part)) = (state.plan.clone(), state.part.clone()) else {
@@ -1466,7 +1446,10 @@ impl App {
                     log_timing(rev, "verification queue", queued_at);
                     let cache_write = {
                         let mut state = progress_job.lock().ok()?;
-                        if state.rev != rev || !state.verifying || !worker_run.is_current() {
+                        if !state.accepts_revision(rev)
+                            || !state.verifying
+                            || !worker_run.is_current()
+                        {
                             return None;
                         }
                         cache.zip(state.plan_cache_keys.take())
@@ -1542,7 +1525,7 @@ impl App {
         let Ok(mut state) = job.lock() else {
             return;
         };
-        if state.rev != rev || !state.verifying {
+        if !state.accepts_revision(rev) || !state.verifying {
             return;
         }
         if let Some((plan, run)) = source
@@ -1625,8 +1608,6 @@ struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
     import_plan: Arc<Mutex<Option<([u8; 32], Arc<Planned>)>>>,
-    /// Stops an option's timing plan so a job's own plan takes the planner.
-    timing: Arc<Mutex<CancellationToken>>,
 }
 
 /// What the first plan of a job will contain, shown until it is ready.
@@ -1778,7 +1759,9 @@ pub(crate) struct JobState {
     /// setup. Its setup is the one on screen, and plays first.
     pub(crate) focus: Option<String>,
     /// Stops this revision's plan.
-    cancellation: CancellationToken,
+    cancellation: Arc<CancellationToken>,
+    /// A native operation still running for this draft or an earlier draft.
+    in_flight: Option<in_flight::Operation>,
     pub error: Option<String>,
     /// The operation being planned when the plan failed, if it had started one.
     pub error_operation: Option<String>,
@@ -1836,6 +1819,12 @@ pub(crate) struct PartialSimulation {
 }
 
 impl JobState {
+    // Closing a preview leaves its revision unchanged. Both must agree
+    // before a queued worker starts or reports anything to that session.
+    fn accepts_revision(&self, rev: u64) -> bool {
+        !self.closed && self.rev == rev
+    }
+
     /// The simulation of the toolpaths made so far for the revision being
     /// planned: the outline of the first plan (or the last plan) with those
     /// toolpaths in its programs. Made again when another toolpath is done.
@@ -1948,7 +1937,8 @@ impl JobState {
             working: self.working,
             settling: false,
             focus: self.focus.clone(),
-            cancellation: CancellationToken::default(),
+            cancellation: Arc::default(),
+            in_flight: None,
             error: self.error.clone(),
             error_operation: self.error_operation.clone(),
             verification_pct: if verification.is_some() { 100 } else { 0 },
@@ -2045,7 +2035,8 @@ impl JobState {
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
         if let Some(error) = &self.verification_error {
-            snapshot["verification"]["error"] = json!(presentation::motion_message(error).unwrap_or(error));
+            snapshot["verification"]["error"] =
+                json!(presentation::motion_message(error).unwrap_or(error));
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
@@ -2072,16 +2063,6 @@ impl JobState {
             "redo":self.redo.back().map(|(label, _)| label),
         });
         snapshot
-    }
-
-    /// The part's planner, whose caches hold this job's planned operations,
-    /// and the token a job's own plan cancels to take it from option timing.
-    pub(crate) fn option_planner(
-        &self,
-    ) -> Option<(Arc<Mutex<Planner>>, Arc<Mutex<CancellationToken>>)> {
-        self.analyzed
-            .as_ref()
-            .map(|analyzed| (analyzed.engine.clone(), analyzed.timing.clone()))
     }
 
     /// The draft an edit changes. Before the first plan its operations are in the outline.
@@ -2313,7 +2294,8 @@ impl Session {
             working: true,
             settling: false,
             focus: None,
-            cancellation: CancellationToken::default(),
+            cancellation: Arc::default(),
+            in_flight: None,
             verifying: false,
             verification_run: VerificationRun::default(),
             part: None,
@@ -2366,7 +2348,7 @@ impl Session {
             self.record(state.rev, "preview_closed", || json!({}));
         }
         state.closed = true;
-        state.cancellation.cancel();
+        state.stop_work();
         state.verification_run.supersede();
         state.verifying = false;
         state.stop_partial();
@@ -2495,7 +2477,8 @@ impl Session {
         log.server_batch(Some(&self.id), Some(state.rev), events);
     }
 
-    /// Start a revision. A plan still running for the previous one stops.
+    /// Invalidate the previous revision immediately. Its current native
+    /// operation can finish for the cache if only later steps changed.
     pub fn begin_revision(&self, state: &mut JobState, draft: Draft, rev: u64) {
         self.record(state.rev, "plan_superseded", || json!({"by_revision":rev}));
         if state.working {
@@ -2512,8 +2495,7 @@ impl Session {
                 || json!({"reason":"superseded", "by_revision":rev}),
             );
         }
-        state.cancellation.cancel();
-        state.cancellation = CancellationToken::default();
+        state.replace_work(&draft);
         state.settling = state.working;
         state.focus = None;
         state.verification_run.supersede();
@@ -2546,7 +2528,7 @@ impl Session {
 
     fn fail_plan(&self, rev: u64, reason: &str, code: &str, editing: bool) -> Option<Value> {
         if let Ok(mut state) = self.lock()
-            && state.rev == rev
+            && state.accepts_revision(rev)
         {
             state.working = false;
             let reason =
@@ -2601,10 +2583,15 @@ impl Session {
         );
     }
 
-    fn plan_progress(&self, rev: u64, progress: PlanProgress) {
-        let Ok(mut state) = self.lock() else { return };
-        if state.rev != rev || !state.working {
-            return;
+    fn plan_progress(&self, rev: u64, progress: PlanProgress, reusable: bool) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        if !state.accepts_revision(rev) || !state.working {
+            return false;
+        }
+        if reusable {
+            state.track_operation(progress.operation);
         }
         // 100 announces the published plan.
         let pct = (100 * progress.done / progress.total.max(1)).min(99);
@@ -2614,6 +2601,7 @@ impl Session {
             json!({"type":"phase", "rev":rev, "phase":"planning", "pct":pct, "op":progress.operation,
                 "done":progress.done, "total":progress.total, "pass":progress.pass}),
         );
+        true
     }
 
     fn plan_built(&self, rev: u64, built: PlanBuilt) {
@@ -2622,7 +2610,7 @@ impl Session {
         };
         let path = built.path.map(|path| Arc::new(path.clone()));
         let Ok(mut state) = self.lock() else { return };
-        if state.rev != rev || !state.working {
+        if !state.accepts_revision(rev) || !state.working {
             return;
         }
         let result = presentation::built_result(
@@ -2665,7 +2653,7 @@ impl Session {
 
     fn verify_progress(&self, rev: u64, pct: u8) {
         if let Ok(mut state) = self.lock()
-            && state.rev == rev
+            && state.accepts_revision(rev)
             && state.verifying
             && pct > state.verification_pct
         {
@@ -2690,13 +2678,17 @@ mod tests {
     fn idle_jobs_past_the_limit_are_evicted_least_recently_used_first() {
         let session = |n: usize| {
             let id = format!("job-{n}");
-            let job = Arc::new(Session::new(id.clone(), 1, Draft::new("part.step", &"0".repeat(64)), None));
+            let job = Arc::new(Session::new(
+                id.clone(),
+                1,
+                Draft::new("part.step", &"0".repeat(64)),
+                None,
+            ));
             std::thread::sleep(Duration::from_millis(2));
             (id, job)
         };
-        let jobs = || -> HashMap<String, Arc<Session>> {
-            (0..RETAINED_JOBS + 3).map(session).collect()
-        };
+        let jobs =
+            || -> HashMap<String, Arc<Session>> { (0..RETAINED_JOBS + 3).map(session).collect() };
         let workspace = tempfile::tempdir().unwrap();
         let app = App::open(Some(workspace.path().into()), None, Some("off".into())).unwrap();
         let mut open = jobs();
@@ -2830,10 +2822,10 @@ mod tests {
         use tower::ServiceExt;
 
         let app = App::open(None, None, None).unwrap();
-        let permit = app.planners.permit().await;
+        let permit = app.planners.hold_all().await;
         let _verification_permit = app.verifiers.acquire().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = open_program(&app, "cube.step", cube, false);
         let router = crate::api::router_for(app.clone());
         let request = |method, tail, expected| {
             let router = router.clone();
@@ -2897,9 +2889,17 @@ mod tests {
                 .unwrap();
             }
             assert!(state.require_plan().is_err(), "an outline has no toolpaths");
-            assert!(
-                state.draft.engine.operations.is_empty(),
-                "edits and reopened jobs must not see planner suggestions as authored"
+            let saved: Vec<_> = state
+                .draft
+                .engine
+                .operations
+                .iter()
+                .map(|op| &op.id)
+                .collect();
+            let displayed: Vec<_> = outline.job.operations.iter().map(|op| &op.id).collect();
+            assert_eq!(
+                saved, displayed,
+                "the outline preserves every authored operation"
             );
             kinds(&shown)
         };
@@ -2985,7 +2985,7 @@ mod tests {
         let (registry, started, finish) = held_facing();
         let app = App::open(None, Some(registry), Some(root.path().to_owned())).unwrap();
         let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", bytes.to_vec()).unwrap();
+        let job = open_program(&app, "cube.step", bytes, false);
         running(started).await;
         let revise = |rev| {
             let mut state = job.lock().unwrap();
@@ -3047,12 +3047,12 @@ mod tests {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let saved = {
             let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            app.create("saved.step", cube.to_vec()).unwrap().id.clone()
+            open_program(&app, "saved.step", cube, false).id.clone()
         };
         let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-        let held = app.planners.permit().await;
+        let held = app.planners.hold_all().await;
         let resumed = app.find(&saved).unwrap();
-        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        let opened = open_program(&app, "cube.step", cube, false);
         drop(held);
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -3137,7 +3137,7 @@ mod tests {
             None,
         )
         .unwrap();
-        names.map(|name| app.create(name, cube.to_vec()).unwrap().id.clone())
+        names.map(|name| open_program(&app, name, cube, false).id.clone())
     }
 
     async fn running(started: std::sync::mpsc::Receiver<()>) {
@@ -3159,7 +3159,7 @@ mod tests {
         let resumed = app.find(&saved).unwrap();
         running(started).await;
         let stopped = resumed.lock().unwrap().cancellation.clone();
-        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        let opened = open_program(&app, "cube.step", cube, false);
         assert!(stopped.is_cancelled(), "the running plan was not stopped");
         finish.send(()).unwrap();
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
@@ -3186,10 +3186,13 @@ mod tests {
         // Facing is planned for real. The floor finish after it is held, so
         // the plan is known to be unfinished with one toolpath made.
         let mut registry = NextRegistry::with_builtin_strategies();
-        let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH.as_str());
+        let (started, finish) = hold(
+            &mut registry,
+            chipwise_cam::spec::targets::FLAT_FINISH.as_str(),
+        );
         let app = App::open(None, Some(registry), None).unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = open_program(&app, "cube.step", cube, false);
         running(started).await;
         let (rev, planned, simulations, part, built) = {
             let mut state = job.lock().unwrap();
@@ -3254,7 +3257,7 @@ mod tests {
         // Nothing is verified while this is held.
         let verifier = app.verifiers.clone().acquire_owned().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = open_program(&app, "cube.step", cube, false);
         let (past, mut live) = job.subscribe().unwrap();
         let mut ready = past
             .iter()
@@ -3356,13 +3359,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
-        let job = app
-            .create_with("flip.step", flip.to_vec(), |draft| {
-                draft.add_setup("top", None)?;
-                draft.add_setup("bottom", None)?;
-                Ok(())
-            })
-            .unwrap();
+        let job = open_program(&app, "flip.step", flip, true);
         let (past, mut live) = job.subscribe().unwrap();
         let mut ready = past
             .iter()
@@ -3460,7 +3457,7 @@ mod tests {
 
         let app = App::open(None, None, None).unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = open_program(&app, "cube.step", cube, false);
         let (past, mut live) = job.subscribe().unwrap();
         let mut ready = past
             .iter()
@@ -3507,7 +3504,9 @@ mod tests {
             let plan = state.require_plan().unwrap();
             let setup = &plan.programs[0].setup;
             let simulations = app.replayed(&job.id, state.rev).unwrap();
-            let played = simulations.playback(state.rev, setup, state.part.as_ref().unwrap(), &plan).unwrap();
+            let played = simulations
+                .playback(state.rev, setup, state.part.as_ref().unwrap(), &plan)
+                .unwrap();
             let labels = presentation::DiagnosticLabels::new(None, Some(&plan));
             played.manifest(state.rev, setup, String::new(), 64, None, &labels)
         };
@@ -3618,11 +3617,46 @@ mod tests {
         assert!(background.lock().unwrap().error.is_none());
     }
 
+    fn open_program(app: &Arc<App>, name: &str, bytes: &[u8], flip: bool) -> Arc<Session> {
+        let part = chipwise_cam::analyse_step(bytes).unwrap();
+        let draft = crate::authored::draft(name, &part, flip);
+        app.reopen(draft, Some(bytes.to_vec())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_closed_preview_cannot_start_or_report_a_queued_plan_at_the_same_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
+        let permit = app.planners.hold_all().await;
+        let job = Arc::new(Session::new(
+            Uuid::new_v4().to_string(),
+            3,
+            Draft::new("queued.step", ""),
+            app.event_log.clone(),
+        ));
+        let done = app.start_plan(&job, 3, None, "preview");
+        tokio::task::yield_now().await;
+        job.close(&mut job.lock().unwrap());
+        drop(permit);
+        assert!(done.await.unwrap().is_none());
+        // A worker already dispatched when the close arrived must also
+        // leave without reading the missing STEP or publishing a failure.
+        assert!(app.plan(&job, 3, true).unwrap().is_none());
+        assert!(job.fail_plan(3, "late", "planner_error", true).is_none());
+        let state = job.lock().unwrap();
+        assert_eq!(state.rev, 3);
+        assert!(state.error.is_none());
+        let events = fs::read_to_string(root.path().join(&job.id).join("events.jsonl")).unwrap();
+        assert!(events.contains("preview_closed"));
+        assert!(!events.contains("plan_started"));
+        assert!(!events.contains("plan_failed"));
+    }
+
     #[tokio::test]
     async fn event_log_records_cancellation_of_a_superseded_queued_plan() {
         let root = tempfile::tempdir().unwrap();
         let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
-        let permit = app.planners.permit().await;
+        let permit = app.planners.hold_all().await;
         let job = Arc::new(Session::new(
             Uuid::new_v4().to_string(),
             1,
@@ -3722,13 +3756,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_plan_names_the_operation_it_stopped_on() {
         let app = App::open_with_registry(None, None).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = chipwise_cam::analyse_step(bytes).unwrap();
         let job = Arc::new(Session::new(
             "test".into(),
             1,
-            Draft::new("cube.step", ""),
+            crate::authored::draft("cube.step", &part, false),
             None,
         ));
-        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         app.analyze(&job, 1, "cube", bytes).unwrap();
         app.plan(&job, 1, false).unwrap();
         let (op, setup) = {
@@ -3751,6 +3786,7 @@ mod tests {
                 total: 1,
                 pass: 0,
             },
+            false,
         );
         let failed = job
             .fail_plan(2, "The vise cannot grip this stock", "planner_error", true)
@@ -3816,7 +3852,7 @@ mod tests {
     fn in_flight_simulation_is_shared_after_results_cache_eviction() {
         let app = App::open_with_registry(None, None).unwrap();
         let run = VerificationRun::default();
-        let part = analyse_step(include_bytes!(
+        let part = chipwise_cam::analyse_step(include_bytes!(
             "../../../cam/fixtures/step-units/cube-mm.step"
         ))
         .unwrap();
@@ -3867,7 +3903,7 @@ mod tests {
     #[test]
     fn a_previewed_revision_keeps_its_replays_until_the_preview_goes() {
         let app = App::open_with_registry(None, None).unwrap();
-        let part = analyse_step(include_bytes!(
+        let part = chipwise_cam::analyse_step(include_bytes!(
             "../../../cam/fixtures/step-units/cube-mm.step"
         ))
         .unwrap();

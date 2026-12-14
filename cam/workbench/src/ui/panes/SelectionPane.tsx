@@ -1,32 +1,16 @@
-// The properties pane for a selection made on the part with nothing open:
-// what is picked, which toolpaths already cut it, and the planner's
-// suggestions for it, best first. Pointing at a chip lights its feature.
+// Show the complete selection, existing work and methods that explicitly
+// accept all picks. The operator chooses one method and then its cutter.
 import '../../styles/adder.css';
-import { machinedBy } from '../../../contracts/proposals.js';
+import { machinedBy, selectionKinds } from '../../../contracts/features.js';
 import { S, litSig, version, viewport } from '../../app/state.ts';
-import { addProposal, select, setSelection } from '../../app/select.ts';
+import { select, setSelection } from '../../app/select.ts';
 import { featureById, selectionFaces } from '../../app/picking.ts';
 import { featureLabel } from '../../app/inspect.ts';
-import { clock } from '../../lib/format.ts';
+import { draftToolpath } from '../../app/construct.ts';
+import { machineNeed, pickerName } from '../../../contracts/adder.js';
 import { IconButton, cx } from '../kit.tsx';
 
 const lightFeature = (id: string | null) => viewport.setHighlight(selectionFaces(), id ? featureById(id)?.faces ?? [] : []);
-
-const OptionIcon = () => <svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="10" /><path d="M17 7v20M7 17h20" stroke-dasharray="2 3" /></svg>;
-
-// One toolpath that can be added, aimed at the selection. Its machine time
-// sits in a column of its own, kept from the start, so the list does not
-// move as the times arrive. Only the suggested options are timed.
-function Option({p, timing = false}: {p: any, timing?: boolean}) {
-  const plan = p.provider === 'plan';
-  const time = Number.isFinite(p.seconds) ? clock(p.seconds) : timing && p.available ? '…' : '';
-  const sub = p.available ? plan ? `${p.commands.length} toolpaths` : p.hint ?? '' : p.why;
-  return <button type="button" class={cx('opt timed', plan && 'plan')} disabled={!p.available} title={p.available ? undefined : p.why} onClick={() => addProposal(p.id)}>
-    <OptionIcon />
-    <span><b>{p.label}{p.score >= 100 && !plan && <span class="tag info">Suggested</span>}</b><small>{sub}</small></span>
-    <span class="t num">{time}</span>
-  </button>;
-}
 
 export function SelectionPane() {
   version.value;
@@ -37,14 +21,9 @@ export function SelectionPane() {
   const by = [...new Map(picked.flatMap((f: any) => machinedBy(S.job, f)).map(({op}: any) => [op.id, S.doc?.ops.get(op.id) ?? op])).values()] as any[];
   const names = picked.map((f: any) => featureLabel(S.manifest, f));
   const first = names.at(-1);
-  // Plans come first, so Enter takes the first of them; a plan that does
-  // not fit is simply not offered.
-  const options: any[] = sel.options ?? [];
-  const plans = options.filter((o) => o.provider === 'plan' && o.available);
-  const single = options.filter((o) => o.provider !== 'plan');
-  const suggested = [...plans, ...single.filter((o) => o.available && o.score > 0)];
-  const fits = single.filter((o) => o.available && !(o.score > 0));
-  const unfit = single.filter((o) => !o.available);
+  const manifest = S.manifest;
+  const job = S.job;
+  const kinds = selectionKinds(manifest, picked);
   return <>
     <div class="phead">
       <h2>{first ? `${first.name}${first.dims ? ` ${first.dims}` : ''}` : 'Selection'}{names.length > 1 && <small>+ {names.length - 1} more</small>}</h2>
@@ -71,17 +50,16 @@ export function SelectionPane() {
         </div>
       </div>}
       <div class="sec">
-        <span class="label">{by.length ? 'Add a toolpath' : 'Not machined yet · add a toolpath'}</span>
-        {suggested.length > 0 && <div class="stack">{suggested.map((o) => <Option key={o.id} p={o} timing={sel.timing} />)}</div>}
-        {fits.length > 0 && <details class="more" open={!suggested.length}>
-          <summary>{suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}<span class="count">{fits.length}</span></summary>
-          <div class="stack">{fits.map((o) => <Option key={o.id} p={o} />)}</div>
-        </details>}
-        {unfit.length > 0 && !sel.checking && <details class="more">
-          <summary>Won't fit<span class="count">{unfit.length}</span></summary>
-          <div class="stack">{unfit.map((o) => <Option key={o.id} p={o} />)}</div>
-        </details>}
-        {sel.checking && <p class="note checking">Checking which toolpaths fit…</p>}
+        <span class="label">Add a toolpath</span>
+        <div class="stack">{kinds.map((kind: any) => {
+          const available = manifest.availability(kind.id);
+          const reason = available.available ? machineNeed(kind, job.rotaryAxes, job.rigidTap !== false) : available.why;
+          return <button type="button" class="opt" key={kind.id} disabled={!available.available || Boolean(reason)}
+            onClick={() => draftToolpath(sel.setup, kind.id, picked)}>
+            <span><b>{pickerName(kind)}</b><small>{reason || kind.picker?.summary}</small></span>
+          </button>;
+        })}</div>
+        {!kinds.length && <p class="note">No toolpath accepts this selection.</p>}
       </div>
     </div>
   </>;

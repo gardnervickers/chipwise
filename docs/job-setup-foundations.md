@@ -1,12 +1,8 @@
 # Job and setup foundations
 
-Proposal for the model and API, 2026-12-08.
+Original proposal for the model and API, 2026-12-08. The [current workbench API](../cam/API.md) describes the implemented routes.
 
-The flow (Gardner): a new job starts empty. Pick a machine. Create a setup:
-orient the model, make stock (box or round, fixed or relative, or an existing
-body), set the WCS (stock point, model point, compass flips, picked
-faces/edges for X/Y/Z). Then create toolpaths, with auto-create offered, not
-forced. Agreed additions: body selection, re-import keeping ops linked,
+A new job starts empty. Pick a machine, create a setup, orient the model, define stock and workholding, and set the WCS. Then add each toolpath and choose its geometry and cutter. Agreed additions: body selection, re-import keeping ops linked,
 per-side relative stock and stock carried from the previous setup, per-setup
 workholding (#45, landed), the WCS number with snap points, per-setup safe and
 retract heights, a rotary setup, undo.
@@ -14,7 +10,7 @@ retract heights, a rotary setup, undo.
 No backwards compatibility: old drafts and job files are refused, not
 migrated.
 
-## 1. What exists today (main at 300aea76)
+## 1. Historical baseline at 300aea76
 
 | Area | Today | Gap |
 | --- | --- | --- |
@@ -194,7 +190,6 @@ starts only on toolpath edits or an explicit plan.
 | `PATCH /api/jobs/{id}/setups/{setup}` | Partial edit of any field above, e.g. `{"orientation":{"z":{"pick":"face-12"}}}`, `{"orientation":{"flip":"x"}}`, `{"origin":{"box":{"of":"stock","x":"min","y":"max","z":"max"}}}`, `{"stock":{"round":{...}}}` |
 | `DELETE /api/jobs/{id}/setups/{setup}` | Refused while ops use it unless `?withOps=true`. |
 | `POST /api/jobs/{id}/setups/{setup}/preview` | Same body as PATCH, applies nothing, returns the resolved frame. For live drag/hover; target under 20 ms. |
-| `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths` | Opt-in: add the recognized operations for this setup. |
 | `PUT /api/jobs/{id}/model` | Re-import; returns the match report (matched, moved, unmatched picks). |
 | `/api/undo`, `/api/redo` | Unchanged. |
 
@@ -238,22 +233,7 @@ Resolved setup (what the viewport draws):
   {x,y,z}` (model directions), `stock` and `part` boxes in the setup frame,
   and `snaps {stock, model}`: 27 points each, `{x,y,z: min|center|max,
   point: [model xyz]}`, and the job `rev`.
-- `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
-  operations for that setup (`keepEdited`, default true; `skip`: IDs from
-  the dry run to leave out).
-- `GET /api/jobs/{id}/setups/{setup}/auto-toolpaths/preview`: the dry run,
-  `{rev, setup, suggested:[{id, kind, name, features, faces}]}`, adding
-  nothing (#206).
-
-- Opening a part (`POST /api/jobs` multipart with only `file`) gives an
-  empty job: no setups, nothing planned. A multipart field
-  `autoToolpaths=true` opens it the old way, with setups and suggested
-  toolpaths for every face it cuts (the samples still open that way). A
-  setup created in an empty job offers no toolpaths until
-  `.../auto-toolpaths` (`Setup.suggest`). In the engine a job with no
-  setups plans nothing (#190). An upload that asks for automatic
-  toolpaths first requests setup suggestions through
-  `Planner::with_suggested_setups`.
+- Opening a STEP gives an empty job. Creating a setup keeps it empty until the operator adds a toolpath. A saved job restores its authored operations.
 
 - A zero can sit on a picked feature: setup origin `{"pick":"face-3"}` (or
   `edge-7`) puts X0 Y0 on its centre (a hole's centre line, a planar face's
@@ -281,8 +261,6 @@ Resolved setup (what the viewport draws):
   with no match keeps its number and is listed, never moved to another
   face. With `apply=true` the job opens on the new model as a new job
   (`jobId`); the old one is untouched, so going back is opening it.
-  Suggested toolpaths whose geometry changed are recognized afresh, so
-  edits made to them do not carry over.
 
 - Machine first (#196): an empty job opens with `settings.machine.profileId`
   null. It plans nothing until it has setups, and creating or planning a
@@ -293,9 +271,7 @@ Resolved setup (what the viewport draws):
 - Tilted setups (#195): any right-handed frame is accepted; axes within a
   millionth of a model axis snap to it. The planner holds the blank as the
   box round it in the setup's frame, which is larger than the blank, so a
-  tilted setup faces and clears some air (conservative). Recognized
-  suggestions are only made for features square to the setup; operations
-  the operator adds plan as usual. Tight oriented boxes are a follow-up.
+  tilted setup faces and clears some air (conservative). Tight oriented boxes are a follow-up.
 
 - Workbench stock setting `{"mode":"cylinder","axis":"x|y|z", ...}` takes
   either `"diameter"` (fixed) or `"grow"` (radial allowance round the part,
@@ -338,8 +314,8 @@ the job settings (#194, waits for the new setup panel).
    frames keyed by setup id instead of side. Drop `side`, `SETUPS` names,
    job-level `stock`/`wcs`/`origin`, `Draft.settings` stock/origin/wcs,
    `setup_settings`, `compat`. Coupon tests on the resolver.
-2. **Empty job and opt-in toolpaths** (cam-server): open gives an empty job;
-   machine unset until picked; suggestions only via `auto-toolpaths`.
+2. **Empty job** (cam-server). The operator picks the machine, creates the setups and adds toolpaths.
+
 3. **Setup API** (cam-server): CRUD + preview above, server tests only for
    what the server adds.
 4. **Bodies**: body list from the loader, part/stock/fixture roles, body stock.

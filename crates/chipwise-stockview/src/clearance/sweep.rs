@@ -598,15 +598,13 @@ fn swept_above(
     match sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius)) {
         Cell::Clear => StockAbove::Clear { top_bound_mm: top },
         Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
-        // Cardinal axes keep the sweep's answer; tilted ones may still find
-        // stock by sampling.
-        Cell::Unresolved if !is_cardinal(axis) => {
-            match sampled_stock_above(stock, path, height, top, radius) {
-                Some((tip, point)) => StockAbove::Occupied { tip, point },
-                None => StockAbove::Unresolved,
-            }
-        }
-        Cell::Unresolved => StockAbove::Unresolved,
+        // An inconclusive subdivision can still have a direct material
+        // witness, including along an inclined move with a cardinal tool.
+        // No number of missed samples proves absence.
+        Cell::Unresolved => match sampled_stock_above(stock, path, height, top, radius) {
+            Some((tip, point)) => StockAbove::Occupied { tip, point },
+            None => StockAbove::Unresolved,
+        },
     }
 }
 

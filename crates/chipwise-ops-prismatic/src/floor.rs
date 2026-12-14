@@ -5,15 +5,15 @@ mod geometry;
 
 use approach::{RAMP_ANGLE, interior_runway};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
     axis::{AxisCtx, AxisFreedom, PassPoint},
     chart::StandardChart,
     link::{EntryStyle, FinishStockLimits, LinkOptions, StockLinking},
     pattern::{
-        ChartPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, PassSection,
-        Pattern, PatternCtx,
+        ChartPath, DirectionHint, FinishLink, LineDirection, ParallelLines, Pass, PassInfo,
+        PassSection, Pattern, PatternCtx,
     },
     pipeline::{
         CollisionResponse, FingerprintHasher, OpInput, PlanEnv, PlanError, PlanErrorKind,
@@ -557,15 +557,18 @@ impl FloorFinish {
         if self.one_way() {
             return Ok(());
         }
-        if matches!(
+        let rows = if matches!(
             self.options.pattern,
             FloorPattern::Parallel { zigzag: true, .. }
         ) {
             order_zigzag_rows(ctx, region, stepover, &mut passes[first..])?;
-        }
+            passes.len() - first
+        } else {
+            0
+        };
         contours(ctx, region, !self.climb(), passes)?;
         let mut previous = None;
-        for pass in &mut passes[first..] {
+        for (i, pass) in passes[first..].iter_mut().enumerate() {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let Pass::Chart { info, path, .. } = pass else {
                 unreachable!("floor passes are chart paths");
@@ -576,16 +579,35 @@ impl FloorFinish {
                 path.segments = start_near(std::mem::take(&mut path.segments), from, options)
                     .map_err(|error| planar(ctx, error))?;
             }
+            let lift = |p| {
+                ctx.chart
+                    .lift(p, ctx.depth)
+                    .map(|sample| sample.point)
+                    .map_err(|e| invalid(ctx, e.to_string()))
+            };
             let to = path.segments[0].from();
             if let Some((id, from)) = previous
-                && can_link(region, from, to, stepover)
+                && let Some(step) = finish_step(region, from, to, stepover, i < rows)
             {
-                info.finish_link_from = Some(id);
-            } else if let Some(grown) = run_out {
-                // An independent loop needs a fresh entry. Its seam can move
-                // without changing the requested offset order or cut direction.
-                prefer_open_entry(region, grown, &mut path.segments, options)
-                    .map_err(|error| planar(ctx, error))?;
+                info.finish_link = Some(FinishLink {
+                    from: id,
+                    start: lift(from)?,
+                    via: matches!(step, Seg2::Arc { .. })
+                        .then(|| lift(step.point_at(0.5)))
+                        .transpose()?,
+                    end: lift(to)?,
+                });
+            } else {
+                // The approach to a loop is optional. Preserve the seam
+                // separately so clipping can keep its whole connected cut.
+                let closed = to == path.segments.last().unwrap().to();
+                if let Some(grown) = run_out {
+                    prefer_open_entry(region, grown, &mut path.segments, options)
+                        .map_err(|error| planar(ctx, error))?;
+                }
+                if closed {
+                    info.loop_seam = Some(lift(path.segments.last().unwrap().to())?);
+                }
             }
             previous = Some((info.id, path.segments.last().unwrap().to()));
         }
@@ -924,14 +946,49 @@ fn prefer_open_entry(
     Ok(())
 }
 
-fn can_link(region: &Region2, from: Point2, to: Point2, stepover: f64) -> bool {
-    let connector = Seg2::Line { from, to };
-    let length = connector.length();
-    length > 1e-9
-        && length <= 2.0 * stepover
-        && region.segment_intervals(connector).is_ok_and(|intervals| {
-            matches!(intervals.as_slice(), [whole] if whole.start == 0.0 && whole.end == 1.0)
-        })
+/// Shortest admissible connector from a bounded family. Try the chord
+/// first. At a convex island, bow away from the obstacle, up to a quarter
+/// turn. Test each complete arc against all clips and holes in the region.
+fn finish_step(
+    region: &Region2,
+    from: Point2,
+    to: Point2,
+    stepover: f64,
+    bend: bool,
+) -> Option<Seg2> {
+    let chord = Seg2::Line { from, to };
+    let max = 2.0 * stepover;
+    if chord.length() <= 1e-9 || chord.length() > max {
+        return None;
+    }
+    let inside = |seg| {
+        region.segment_intervals(seg).is_ok_and(|intervals| {
+        matches!(intervals.as_slice(), [whole] if whole.start == 0.0 && whole.end == 1.0)
+    })
+    };
+    if inside(chord) {
+        return Some(chord);
+    }
+    if bend {
+        let delta = to - from;
+        for scale in [0.125, 0.25, 0.5, 1.] {
+            for sign in [1., -1.] {
+                // Bulge is tan(sweep / 4).
+                let b = sign * scale * (std::f64::consts::SQRT_2 - 1.);
+                let center = from + delta * 0.5 + delta.perp() * (0.25 / b - 0.25 * b);
+                let arc = Seg2::Arc {
+                    from,
+                    to,
+                    center,
+                    ccw: b > 0.,
+                };
+                if arc.length() <= max && inside(arc) {
+                    return Some(arc);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn order_zigzag_rows(
@@ -943,7 +1000,6 @@ fn order_zigzag_rows(
     // Near islands, a row can have multiple pieces. Continue along the same
     // side when a short connector stays in the region. Preserve each row's
     // direction and keep wall passes after the fill.
-    const NEIGHBORHOOD: usize = 8;
     let endpoints: Vec<_> = rows
         .iter()
         .map(|row| match row {
@@ -953,6 +1009,19 @@ fn order_zigzag_rows(
             _ => unreachable!("parallel lines are chart paths"),
         })
         .collect();
+    // Index starts by physical reach. The number of row pieces between
+    // two neighbours in the original list depends on the number of islands.
+    let cell = |p: Point2| {
+        let key = |x: f64| (x / (2. * stepover)).floor() as i64;
+        (key(p.x), key(p.y))
+    };
+    let mut starts = BTreeMap::new();
+    for (i, &(start, _)) in endpoints.iter().enumerate() {
+        starts
+            .entry(cell(start))
+            .or_insert_with(BTreeSet::new)
+            .insert(i);
+    }
     let mut pending: BTreeSet<_> = (0..rows.len()).collect();
     let mut previous: Option<usize> = None;
     let mut order = Vec::with_capacity(rows.len());
@@ -961,12 +1030,33 @@ fn order_zigzag_rows(
         let next = previous
             .and_then(|i| {
                 let from = endpoints[i].1;
-                pending
-                    .range(i.saturating_sub(NEIGHBORHOOD)..=i.saturating_add(NEIGHBORHOOD))
-                    .copied()
-                    .find(|&j| can_link(region, from, endpoints[j].0, stepover))
+                let (x, y) = cell(from);
+                let mut best = None;
+                let mut shortest = f64::INFINITY;
+                for x in x.saturating_sub(1)..=x.saturating_add(1) {
+                    for y in y.saturating_sub(1)..=y.saturating_add(1) {
+                        let Some(indices) = starts.get(&(x, y)) else {
+                            continue;
+                        };
+                        for &j in indices {
+                            let to = endpoints[j].0;
+                            if from.distance(to) <= shortest
+                                && let Some(step) = finish_step(region, from, to, stepover, true)
+                                && (step.length(), j) < (shortest, best.unwrap_or(usize::MAX))
+                            {
+                                best = Some(j);
+                                shortest = step.length();
+                            }
+                        }
+                    }
+                }
+                best
             })
             .unwrap_or(first);
+        starts
+            .get_mut(&cell(endpoints[next].0))
+            .unwrap()
+            .remove(&next);
         pending.remove(&next);
         previous = Some(next);
         order.push(next);
@@ -985,7 +1075,7 @@ fn order_zigzag_rows(
 
 impl Pattern for FloorFinish {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/4");
+        h.write_str("chipwise/floor-finish/5");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1175,6 +1265,40 @@ mod tests {
     use chipwise_toolpath::OpId;
 
     use super::*;
+
+    #[test]
+    fn a_bend_around_an_island_must_fit_the_entire_strip() {
+        let center = Point2::new(1.5, -2.75);
+        let disc = Region2::circle(center, 5.).unwrap();
+        let cut = |radius| {
+            Region2::circle(center, radius)
+                .unwrap()
+                .boolean(&disc, BooleanOp::Difference, OffsetOptions::default())
+                .unwrap()
+                .region
+        };
+        // On a circle of radius 5, points at (4,+/-3) are separated by a
+        // chord of length 6. Reversing or rotating the stroke must not
+        // change the side the connector takes.
+        for normal in [Vec2::X, Vec2::new(-0.8, 0.6)] {
+            let pair = [1., -1.].map(|side| center + normal * 4. + normal.perp() * (side * 3.));
+            for [a, b] in [pair, [pair[1], pair[0]]] {
+                assert!(finish_step(&cut(6.), a, b, 4., false).is_none());
+                let step = finish_step(&cut(6.), a, b, 4., true).unwrap();
+                assert!(matches!(step, Seg2::Arc { .. }));
+                for i in 0..=100 {
+                    let radius = step.point_at(i as f64 / 100.).distance(center);
+                    assert!((5. - 1e-8..=6. + 1e-8).contains(&radius));
+                }
+                assert!(finish_step(&cut(6.), a, b, 3., true).is_none());
+                assert!(finish_step(&cut(5.1), a, b, 4., true).is_none());
+                assert_eq!(
+                    finish_step(&disc, a, b, 4., true),
+                    Some(Seg2::Line { from: a, to: b })
+                );
+            }
+        }
+    }
 
     /// A floor's wall loop runs beside a wall that still carries its
     /// allowance, where no start is open air below the top of the stock.

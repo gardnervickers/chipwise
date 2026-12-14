@@ -85,6 +85,7 @@ fn tilted_job() -> (Job, f64, f64) {
             z: SetupAxis::along([0., -s, c]),
             x: SetupAxis::along([1., 0., 0.]),
         },
+        fixture_program: true,
         ..Setup::default()
     };
     let job = Job {

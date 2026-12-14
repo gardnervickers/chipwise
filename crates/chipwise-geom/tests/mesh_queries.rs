@@ -423,6 +423,75 @@ fn closed_coupons_have_integer_winding_away_from_boundary() {
 }
 
 #[test]
+fn signed_crossings_keep_multiplicity_orientation_and_cavities() {
+    let cube = coupons::cube();
+    let center = Point3::new(0.17, -0.33, 0.12);
+    let shell = Point3::new(0.64, -0.23, 0.54);
+    let outside = Point3::new(0.17, -0.33, -1.25);
+    for (outer, inner, expected) in [
+        (1, 1, [2., 1., 0.]),
+        (1, -1, [0., 1., 0.]),
+        (-1, -1, [-2., -1., 0.]),
+        (-1, 1, [0., -1., 0.]),
+    ] {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for (scale, orientation) in [(1.0, outer), (0.5, inner)] {
+            let offset = vertices.len() as u32;
+            vertices.extend(cube.vertices().iter().map(|v| *v * scale));
+            for indices in cube.triangles() {
+                let mut t = indices.map(|i| i + offset);
+                if orientation < 0 {
+                    t.swap(1, 2);
+                }
+                triangles.push(t);
+            }
+        }
+        let face = FaceId(0);
+        let mesh = TriMesh::new(
+            vertices,
+            triangles,
+            vec![face; 2 * cube.triangles().len()],
+            vec![FaceInfo {
+                id: face,
+                hint: SurfaceHint::Freeform,
+            }],
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let bvh = Bvh::new(&mesh);
+        assert!(bvh.oriented_boundary_edges().is_empty());
+        for (p, n) in [center, shell, outside].into_iter().zip(expected) {
+            near(bvh.winding_number_exact(p), n, 1e-13);
+            assert_eq!(bvh.is_inside(p), n >= 0.5);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_rays_and_tilted_surface_probes_match_solid_angles() {
+    for mesh in [coupons::cube(), coupons::tilted_cube()] {
+        let bvh = Bvh::new(&mesh);
+        let mut points = Vec::new();
+        for i in 0..mesh.triangles().len() as u32 {
+            let [a, b, c] = mesh.triangle(i).unwrap();
+            for q in [a, (a + b) / 2., (a + b + c) / 3.] {
+                for dz in [-3., -0.25, -1e-11, 0., 1e-11] {
+                    points.push(q + dz * Point3::Z);
+                }
+            }
+        }
+        for point in points {
+            assert_eq!(
+                bvh.is_inside(point),
+                bvh.winding_number_exact(point) >= 0.5,
+                "{point:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn winding_accuracy_can_be_tightened_to_the_exact_sum() {
     let mesh = coupons::torus(3.0, 1.0, 48, 24);
     let bvh = Bvh::new(&mesh);

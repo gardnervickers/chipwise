@@ -96,6 +96,16 @@ impl PlanQueue {
         let _ = idle.wait_for(|count| *count == 0).await;
     }
 
+    /// Keep a submitted job queued until the test releases the whole pool.
+    #[cfg(test)]
+    pub(crate) async fn hold_all(&self) -> OwnedSemaphorePermit {
+        self.planners
+            .clone()
+            .acquire_many_owned(PLANNERS as u32)
+            .await
+            .expect("planner queue")
+    }
+
     pub(crate) async fn permit(&self) -> OwnedSemaphorePermit {
         self.planners
             .clone()
@@ -152,7 +162,7 @@ mod tests {
     async fn two_plans_run_at_once() {
         let queue = Arc::new(PlanQueue::default());
         let _long = queue.permit().await;
-        tokio::time::timeout(Duration::from_secs(1), queue.permit())
+        let _second = tokio::time::timeout(Duration::from_secs(1), queue.permit())
             .await
             .expect("a second plan runs beside a long one");
     }

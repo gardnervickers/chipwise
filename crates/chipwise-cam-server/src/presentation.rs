@@ -135,7 +135,11 @@ pub(crate) fn snapshot(
                     // A saved operation that did not load has no plan outcome.
                     let unloaded = (outcome.is_none() && op.status.as_deref() == Some("refused"))
                         .then(|| json!({"id":op.id, "status":"refused", "reason":op.reason}));
+                    // Old times can stay visible during replanning. Old resolved
+                    // faces and loops cannot become editable picks on the new
+                    // revision (in particular just after clearing a face set).
                     let geometry = rows(&native["operations"])
+                        .filter(|_| !stale)
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
                     let input = RowInputs::new(
@@ -249,7 +253,7 @@ pub(crate) fn snapshot(
             let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
                 "rotaryReversed":setup.rotary_reversed,
                 "wcs":setup.work_offset,
-                "canRestoreSuggestions":job.operations.iter().any(|op| op.setup == setup.id && draft.is_deleted(&op.id)),
+
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
@@ -298,20 +302,8 @@ pub(crate) fn snapshot(
                 .setup_settings
                 .get(&setup.id)
                 .is_some_and(|values| !values["origin"].is_null());
-            // The suggestion is the zero the planner already uses, so the usual
-            // answer is one click.
-            let origin = &view["origin"];
-            let suggested = if origin.is_object() && origin["custom"].is_null() {
-                json!({"x":origin["x"], "y":origin["y"], "z":origin["z"], "ref":origin["reference"]})
-            } else if let Some(custom) = origin["custom"].as_array().filter(|point| point.len() == 3) {
-                // A zero placed at a model point, such as on a bar's rotary
-                // centreline, stays where it is.
-                json!({"custom":custom, "ref":"stock"})
-            } else {
-                json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
-            };
-            view["zero"] = json!({"set":true, "chosen":chosen, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
-            // The line that turns on a table rotary, set or suggested.
+            view["zero"] = json!({"set":true, "chosen":chosen});
+            // Show the rotary line resolved for this setup.
             if let Some(part) = part {
                 let effective = planned.map_or(job, |plan| &plan.job);
                 let setting = draft
@@ -708,7 +700,11 @@ pub(crate) fn names_features_without_cut(note: &Value) -> bool {
 fn listed_plan_note(note: &Value, verified: bool) -> bool {
     match note["kind"].as_str() {
         Some(
-            "coolant_fallback" | "workholding_adequacy_warning" | "vise_grip" | "chip_evacuation",
+            "coolant_fallback"
+            | "workholding_adequacy_warning"
+            | "vise_grip"
+            | "chip_evacuation"
+            | "finish_engagement",
         ) => true,
         Some("rubbing") => serde_json::from_value::<chipwise_feeds::Cause>(note["cause"].clone())
             .is_ok_and(|cause| calculator_notes::is_problem(cause.code)),
@@ -805,7 +801,9 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
         });
         // A cutter that rubs is its toolpath's, with that toolpath's fix.
         let scope = match kind.as_str() {
-            "chip_evacuation" | "leftOut" | "rubbing" => note["target"]["op"].as_str(),
+            "chip_evacuation" | "leftOut" | "rubbing" | "finish_engagement" => {
+                note["target"]["op"].as_str()
+            }
             "workholding_adequacy_warning" | "vise_grip" | "machine_fit" => {
                 note["target"]["setup"].as_str()
             }
@@ -1019,7 +1017,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     {
         "override"
     } else {
-        "auto"
+        "unset"
     };
 
     // Values derived from other settings read them as planned, with this
@@ -1041,6 +1039,28 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         calculated,
         tool,
     );
+    // Disabled drafts have no computed cut yet. Show the actual copied
+    // recipe immediately, without resolving a tool or inferring a target.
+    if let Some(recipe) = op.recipe {
+        for (field, value) in [
+            (&fields::SPINDLE_RPM, recipe.rpm),
+            (&fields::FEED, recipe.feed),
+            (&fields::PLUNGE, recipe.plunge),
+            (
+                &fields::STEPDOWN,
+                recipe.pass_depth(flat_finish_stock_limits),
+            ),
+            (&fields::STEPOVER, recipe.stepover),
+        ] {
+            if native_param(op.kind.as_str(), field.client).is_some()
+                && !(client_display.feed_from_pitch && matches!(field.client, "feed" | "plunge"))
+            {
+                params
+                    .entry(field.client)
+                    .or_insert_with(|| parameter(json!(value), "recipe", unit(field.client)));
+            }
+        }
+    }
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
@@ -1129,7 +1149,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             if outcome["status"] == "refused" && outcome["diagnostic"]["code"] == "finish_stock" {
                 match outcome["diagnostic"]["finishStockLimit"].as_str() {
                     Some("depth") => Some("stepdown"),
-                    Some("width") => Some("stepover"),
+                    Some("width" | "equivalentWidth") => Some("stepover"),
                     _ => None,
                 }
             } else {
@@ -1140,7 +1160,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
         let warned_field = match warning["limit"].as_str() {
             Some("depth") => Some("stepdown"),
-            Some("width") => Some("stepover"),
+            Some("width" | "equivalentWidth") => Some("stepover"),
             _ => None,
         };
         for key in ["stepdown", "stepover"] {
@@ -1218,7 +1238,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
                 note["fix"] = outcome["fix"].clone();
             } else if !param["suggested"].is_null() {
                 note["fix"] = json!({
-                    "label":format!("Use calculated {field}"),
+                    "label":format!("Reset {field} to default"),
                     "patch":{"op":op.id,"params":{field:{"source":"calc"}}}
                 });
             }
@@ -1476,7 +1496,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":Value::Null,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "recipe":op.recipe, "time":Value::Null,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
@@ -1503,30 +1523,6 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             || outcome["diagnostic"]["code"] == "breakthrough_fixture")
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
-        if view["refusal"]["code"] == "thread_pilot_missing" {
-            let groups = geometry["regions"]
-                .as_array()
-                .map_or(std::slice::from_ref(geometry), Vec::as_slice);
-            let features: Vec<_> = groups
-                .iter()
-                .flat_map(|group| rows(&group["features"]))
-                .collect();
-            if let Some(pilot) = groups
-                .first()
-                .and_then(|group| group["start_diameter"].as_f64())
-                && !features.is_empty()
-                && groups
-                    .iter()
-                    .all(|group| group["start_diameter"].as_f64() == Some(pilot))
-            {
-                let mut body = json!({"kind":spec::OpKind::Drilling, "setup":op.setup, "before":op.id,
-                    "targets":{"features":features}, "params":{(fields::PILOT_DIAMETER.client):pilot}});
-                if let Some(axis) = &op.orientation {
-                    body["orientation"] = json!(axis);
-                }
-                view["refusal"]["actions"] = json!([{"label":"Add pilot drill before", "commands":[{"action":"add","body":body}]}]);
-            }
-        }
         if let Some(action) = &input.fixture_action {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action.clone());
@@ -1645,11 +1641,19 @@ fn calculated_params(
         ("passAngle", "pass_angle_deg"),
         ("stickout", "stickout_mm"),
     ] {
-        add(key, &calculated[native], "calc");
+        add(
+            key,
+            &calculated[native],
+            chipwise_cam::cutting::CutRecipe::parameter_source(calculated, native),
+        );
     }
-    chipwise_cam::authoring::derived_parameters(op, stock, geometry, tool, |field, value, source| {
-        add(field.client, value, source)
-    });
+    chipwise_cam::authoring::derived_parameters(
+        op,
+        stock,
+        geometry,
+        tool,
+        |field, value, source| add(field.client, value, source),
+    );
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
@@ -1840,15 +1844,6 @@ fn readouts(
 pub(crate) struct MotionSummary {
     setup_times: HashMap<String, f64>,
     operations: HashMap<String, OperationMotionSummary>,
-}
-
-impl MotionSummary {
-    /// An operation's machine time, including its tool change, in seconds.
-    pub(crate) fn seconds(&self, operation: &str) -> Option<f64> {
-        self.operations
-            .get(operation)
-            .map(OperationMotionSummary::seconds)
-    }
 }
 
 #[derive(Default)]
@@ -2666,6 +2661,50 @@ mod tests {
     }
 
     #[test]
+    fn finish_engagement_follows_each_cut_through_verification() {
+        let note = |id: &str, code: &str, frame: &str| {
+            json!({
+                "kind":"finish_engagement", "severity":"warning","text":"Check the preceding cut.",
+                "target":{"op":id,"setup":"side"},
+                "diagnostic":{"finishStockLimit":"width","code":code,
+                    "at":{"frame":frame,"xyz":[3.,5.,-9.]},
+                    "findingEvidence":{"code":"plan.finish_stock","id":format!("cause-{id}")}}
+            })
+        };
+        let notes = [
+            note("a", "finish_stock", "setup"),
+            note("b", "finish_stock_unresolved", "part"),
+        ];
+        for verified in [false, true] {
+            let retained = group_notes(
+                notes
+                    .iter()
+                    .filter(|n| listed_plan_note(n, verified))
+                    .cloned()
+                    .collect(),
+            );
+            let snapshot = json!({"setups":[{"id":"side","ops":[{"id":"a"},{"id":"b"}]}],
+                "readiness":{"notes":retained}});
+            let verification = json!({"problems":[]});
+            let issues = crate::api::collect_issues(&snapshot, verified.then_some(&verification));
+            assert_eq!(issues.len(), 2);
+            for (row, original) in issues.iter().zip(&notes) {
+                assert_eq!(row["severity"], "warn");
+                assert_eq!(row["op"]["id"], original["target"]["op"]);
+                assert_eq!(row["diagnostic"], original["diagnostic"]);
+                assert_eq!(
+                    row["code"],
+                    original["diagnostic"]["findingEvidence"]["code"]
+                );
+            }
+            assert_eq!(issues[0]["at"]["setup"], "side");
+            assert_eq!(issues[0]["at"]["xyz"], json!([3., 5., -9.]));
+            assert!(issues[1]["at"].is_null());
+            assert_ne!(issues[0]["title"], issues[1]["title"]);
+        }
+    }
+
+    #[test]
     fn rotary_machine_picker_exposes_joint_addresses() {
         let machine = |id| {
             rows(&libraries()["machines"])
@@ -3143,7 +3182,7 @@ mod tests {
             .expect("entry issue");
         assert_eq!(
             entry["title"],
-            "Stock is in the way at the entry, so it is not in the program"
+            "Entry clearance is unverified, so it is not in the program"
         );
         let detail = entry["detail"].as_str().unwrap();
         assert!(
@@ -3350,7 +3389,8 @@ mod tests {
         );
         assert_eq!(view["warning"]["text"], stop);
         assert!(notes.iter().any(|note| note["kind"] == "rotary_stop"
-            && note["target"]["op"] == "journal" && note["text"] == stop));
+            && note["target"]["op"] == "journal"
+            && note["text"] == stop));
     }
 
     #[test]

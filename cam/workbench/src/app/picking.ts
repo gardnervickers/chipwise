@@ -1,12 +1,12 @@
 // The part: one live selection. What a click on the part means depends only
 // on what is open, and the tag at the cursor says it before the click. With
 // a toolpath open, a click adds a feature to what it cuts, or takes a picked
-// one away. With nothing open, clicks build a selection whose toolpath
-// suggestions fill the settings pane. Picking a zero, an axis, a value off
+// one away. With nothing open, clicks build the selection for a
+// toolpath the operator chooses. Picking a zero, an axis, a value off
 // the part or a height works the same way, each while its box is on.
 import { api } from '../api.ts';
 import { alongAxis, faceKey, keepFaceSets, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
-import { accepts, withTarget } from '../../contracts/proposals.js';
+import { accepts, withTarget } from '../../contracts/features.js';
 import { chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
 import { compound } from '../../contracts/compound.js';
@@ -1059,7 +1059,7 @@ export function syncPlanes() {
   // presents it, so its heights sit above the part as they do on the machine.
   const setup = S.job!.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
   const line = setup?.rotaryAxis;
-  const angle = line && indexTurn(chart, info.frame?.rotation, line.direction);
+  const angle = line?.direction && indexTurn(chart, info.frame?.rotation, line.direction);
   if (angle) {
     const point = toWork(info.frame, line.point);
     const tip = toWork(info.frame, line.point.map((v: number, i: number) => v + line.direction[i]));

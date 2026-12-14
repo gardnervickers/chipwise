@@ -232,7 +232,7 @@ fn a_strategy_posts_a_cut_using_a_custom_cone_chart_and_axis_policy() {
         "machine": "xyzbc-head-head", "postprocessor": "iso-tcp",
         "material": "aluminum", "workholding": "none",
         "stock": {"kind":"relative","xMin":0.,"xMax":0.,"yMin":0.,"yMax":0.,"zMin":0.,"zMax":3.},
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
           "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
           "origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":"47c64c77-c46b-4f1d-94c1-b5fe700bb133","setup":"top","kind":"facing",

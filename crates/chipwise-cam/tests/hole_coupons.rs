@@ -99,11 +99,20 @@ fn multiple_indexed_holes_spot_and_drill_at_the_selected_angle() {
     let mut setup = chipwise_cam::Setup::default();
     let (sin, cos) = 28_f64.to_radians().sin_cos();
     setup.axes.z = chipwise_cam::SetupAxis::along([0., -sin, cos]);
-    setup.suggest = false;
     let operation = |id: &str, kind| Operation {
         id: id.into(),
         setup: setup.id.clone(),
         targets: Some(paired_holes(&coupon)),
+        overrides: [(
+            "tool".into(),
+            if kind == OpKind::Spot {
+                json!("spot1")
+            } else {
+                json!("drill5")
+            },
+        )]
+        .into_iter()
+        .collect(),
         orientation: Some(chipwise_cam::Orientation::ToolAxis {
             axis: [0., 0., 1.],
             from: None,
@@ -146,13 +155,13 @@ fn a_pilot_before_its_seat_clears_stock_to_the_back_of_the_blank() {
     // cutter. The full 20.5 mm in this blank takes the Ø6 instead.
     let mut setup = chipwise_cam::Setup::default();
     setup.origin.xy = chipwise_cam::OriginXY::Center;
-    setup.suggest = false;
     let mut job = chipwise_cam::Job {
         stock: chipwise_cam::Stock::grown([0., 0., 0.5], [0., 0., 0.]),
         workholding: Some(chipwise_cam::Workholding::None),
         operations: vec![Operation {
             id: TAP.into(),
             setup: setup.id.clone(),
+            overrides: [("tool".into(), json!("em6"))].into_iter().collect(),
             geometry: Some(json!({"centers":[[-10.,-7.]], "diameter":6.6,
                 "top_z":0., "bore_top_z":-10., "bottom_z":-20., "bottom":"through"})),
             ..Operation::new(OpKind::Holes)

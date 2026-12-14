@@ -79,7 +79,6 @@ struct Operations {
 
 fn author(part: &Part, mount: Mount) -> Result<(Document, Operations), Error> {
     let mut setup = Setup {
-        suggest: false,
         three_axis: true,
         origin: Origin {
             z: OriginZ::Custom,

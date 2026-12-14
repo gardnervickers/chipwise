@@ -40,8 +40,8 @@ Object.assign(api, {
 const settle = async () => { for (let i = 0; i < 60; i++) await new Promise(setImmediate); };
 const clone = (x) => structuredClone(x);
 
-// Jobs by id with their undo stacks, as the server keeps them. An added
-// toolpath gets the tool the plan would choose (toolSource 'auto').
+// Jobs by id with their undo stacks, as the server keeps them. A new toolpath
+// stays empty until the operator selects a cutter.
 function server(t) {
   const jobs = new Map(), log = [], holds = new Map();
   let copies = 0, made = 0;
@@ -61,10 +61,10 @@ function server(t) {
   };
   const ops = (snap) => snap.setups[0].ops;
   const editOp = (o, body) => {
-    if ('toolId' in body) Object.assign(o, {toolId:body.toolId ?? 'T7', toolSource:body.toolId ? 'override' : 'auto'});
+    if ('toolId' in body) Object.assign(o, {toolId:body.toolId ?? null, toolSource:body.toolId ? 'override' : 'unset'});
     if ('targets' in body) o.targets = body.targets ?? {};
     if ('enabled' in body) o.enabled = body.enabled;
-    if (body.reset?.includes('toolId')) Object.assign(o, {toolId:'T7', toolSource:'auto'});
+    if (body.reset?.includes('toolId')) Object.assign(o, {toolId:null, toolSource:'unset'});
   };
   const fail = (status, error = 'Conflict') => Response.json({error}, {status});
   async function fetch(url, init = {}) {
@@ -105,7 +105,7 @@ function server(t) {
       let op;
       for (const c of body.commands) {
         if (c.action === 'add') {
-          op = {id:`new${++made}`, name:S.manifest.kindLabel(c.body.kind), kind:c.body.kind, toolId:'T7', toolSource:'auto', targets:{}, params:{}, enabled:true};
+          op = {id:`new${++made}`, name:S.manifest.kindLabel(c.body.kind), kind:c.body.kind, toolId:null, toolSource:'unset', targets:{}, params:{}, enabled:true};
           editOp(op, c.body);
           ops(snap).push(op);
         } else if (c.action === 'edit') editOp(ops(snap).find((o) => o.id === c.target), c.body);

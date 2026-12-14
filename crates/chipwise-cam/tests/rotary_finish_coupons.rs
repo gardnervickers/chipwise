@@ -53,8 +53,7 @@ fn finish_job(part: &Part, tool: &str, stepover: Option<f64>) -> (Job, String) {
             "id": "top",
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
-            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
-            "suggest": false
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"}
         }],
         "workholding": "none"
     }))
@@ -287,8 +286,7 @@ fn flat_path(overrides: Value) -> chipwise_toolpath::Toolpath {
             "id": "top",
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
-            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
-            "suggest": false
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"}
         }],
         "workholding": "none"
     }))

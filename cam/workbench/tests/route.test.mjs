@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument } from '../contracts/document.js';
-import { axisBody, describeAxis, firstUnzeroed, routeOf, gateStep, zeroBody, zeroOf } from '../contracts/route.js';
+import { axisBody, describeAxis, firstUnzeroed, routeOf, gateStep, zeroOf } from '../contracts/route.js';
 
 const manifest = new Manifest({
   toolpathKinds:[], featureKinds:[],
@@ -27,10 +27,9 @@ const manifest = new Manifest({
   },
 });
 
-const suggested = (wcs) => ({origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}, wcs});
 const job = {file:{name:'mold.step', featureCount:31}, settings:{stock:{sides:2}}, setups:[
-  {id:'top', name:'Top', wcs:'G54', origin:{z:'stockTop'}, ops:[], zero:{set:true, suggested:suggested('G54')}},
-  {id:'bottom', name:'Bottom', wcs:'G55', origin:{z:'stockTop'}, ops:[], zero:{set:false, suggested:suggested('G55')}},
+  {id:'top', name:'Top', wcs:'G54', origin:{z:'stockTop'}, ops:[], zero:{set:true}},
+  {id:'bottom', name:'Bottom', wcs:'G55', origin:{z:'stockTop'}, ops:[], zero:{set:false}},
 ]};
 const doc = buildDocument(manifest, job);
 
@@ -40,8 +39,3 @@ test('zero is the gate, and the first setup without one is where the job starts'
   assert.equal(firstUnzeroed(job).id, 'bottom');
   assert.equal(firstUnzeroed({setups:[job.setups[0]]}), null);
 });
-
-test('accepting the suggestion sets the zero in one command body', () => {
-  assert.deepEqual(zeroBody(job.setups[1]), {origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}, wcs:'G55'});
-});
-

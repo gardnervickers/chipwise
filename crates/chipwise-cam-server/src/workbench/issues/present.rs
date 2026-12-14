@@ -479,6 +479,22 @@ fn explain(
         }
     };
 
+    if row["kind"] == "finish_engagement" {
+        let diagnostic = &row["diagnostic"];
+        issue["diagnostic"] = diagnostic.clone();
+        let title = match (
+            diagnostic["code"].as_str(),
+            diagnostic["finishStockLimit"].as_str(),
+        ) {
+            (Some("finish_stock_unresolved"), _) => "Finishing engagement could not be confirmed",
+            (_, Some("equivalentWidth")) => "High flank contact during finishing",
+            (_, Some("width")) => "Cut wider than the finishing limit",
+            (_, Some("depth")) => "Cut deeper than the finishing limit",
+            _ => "More stock than expected for finishing",
+        };
+        return (title.into(), text.into());
+    }
+
     // A toolpath that failed to plan: the refusal row and the readiness
     // blocker are one problem.
     if row["source"] == "planner" {
@@ -556,7 +572,10 @@ fn explain(
         let height = row["stockAboveTipMm"]
             .as_f64()
             .or_else(|| refusal["stockAboveTipMm"].as_f64());
-        let detail = crate::presentation::entry_detail(block, height);
+        let clearance = row["requiredClearanceMm"]
+            .as_f64()
+            .or_else(|| refusal["requiredClearanceMm"].as_f64());
+        let detail = crate::presentation::entry_detail(block, height, clearance);
         let detail = if detail.is_empty() {
             ENTRY_ADVICE.to_owned()
         } else {
@@ -1213,7 +1232,7 @@ mod tests {
             (
                 "plan.entry_withdrawal",
                 None,
-                "withdraw from the previous piece",
+                "retracting from the previous pass",
             ),
         ] {
             let issues = present(

@@ -138,7 +138,7 @@ fn with_z(label: &str, value: &Value) -> String {
 
 fn roughing(geometry: &Value) -> String {
     if geometry["generated_rest"] == true {
-        with_z("Rough floor rest", &geometry["floor_z"])
+        with_z("Rest roughing", &geometry["floor_z"])
     } else {
         "Rough stock".into()
     }
@@ -170,7 +170,7 @@ fn wall(geometry: &Value) -> String {
     let label = if key.starts_with("island-") {
         "Finish island wall"
     } else if key.starts_with("shoulder-") {
-        "Finish stepped shoulder"
+        "Finish shoulder wall"
     } else {
         "Finish pocket wall"
     };

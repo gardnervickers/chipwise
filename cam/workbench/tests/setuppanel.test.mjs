@@ -72,17 +72,15 @@ test('a new version of the model reads as what changed and what loses a pick', (
 });
 
 test('the A axis says where it comes from and which way it runs', () => {
-  assert.equal(rotaryWords({direction: [1, 0, 0], source: 'suggested', suggestedFrom: 'bar'}), 'The bar · along Model X');
+  assert.equal(rotaryWords({direction: [1, 0, 0], source: 'stock'}), 'The bar · along Model X');
   assert.equal(rotaryWords({direction: [0, -1, 0], source: 'set', edge: 'edge-4'}), 'Edge · along Model Y');
   assert.equal(rotaryWords({direction: [0.6, 0.8, 0], source: 'set', face: 'face-2'}), 'Face · at an angle');
 });
 
-test('a part goes on the 4th axis as a bar along the axis that reaches most holes, or along its round stock', () => {
-  const candidates = [{axis: 'x', length: 50, holesReached: 1, holes: 2}, {axis: 'y', length: 36, holesReached: 2, holes: 2},
-    {axis: 'z', length: 36, holesReached: 0, holes: 2}];
-  assert.equal(defaultBarAxis(candidates, {mode: 'offset'}), 'y');
-  assert.equal(defaultBarAxis(candidates.map((c) => ({...c, holesReached: 0})), {mode: 'offset'}), 'x');
-  assert.equal(defaultBarAxis(candidates, {mode: 'cylinder', axis: 'z'}), 'z');
+test('an explicitly added rotary starts on the stock axis or model X', () => {
+  assert.equal(defaultBarAxis({mode:'offset'}), 'x');
+  assert.equal(defaultBarAxis({mode: 'cylinder', axis: 'z'}), 'z');
+  assert.equal(rotaryWords({source:'unset'}), '');
   assert.equal(lineAxis([0, -1, 0]), 'y');
   assert.equal(lineAxis([0.6, 0.8, 0]), null);
 });

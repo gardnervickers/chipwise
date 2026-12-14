@@ -431,69 +431,8 @@ pub(crate) fn axis_level(document: &Value) -> Option<f64> {
     Some((0..3).map(|i| (point[i] - origin[i]) * up[i]).sum())
 }
 
-/// Where a suggested rotary line comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SuggestedFrom {
-    /// The bar stock's axis.
-    Bar,
-    /// The axis of the part's largest cylindrical face that is not a bore.
-    Cylinder,
-    /// The longest side of the part's box, through its centre.
-    LongestAxis,
-}
-
-/// The rotary line suggested for a part, what it was taken from and, for a
-/// cylinder, which face.
-pub fn suggested_line(
-    job: &Job,
-    part: &Part,
-) -> Result<(crate::RotaryLine, SuggestedFrom, Option<String>), String> {
-    if let Some(line) = bar_line(job, part)? {
-        return Ok((line, SuggestedFrom::Bar, None));
-    }
-    // A bore's wall is not the part's outside: turning about it reaches
-    // nothing across it.
-    let bores: std::collections::BTreeSet<u64> = part.analysis["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
-        .flat_map(|feature| feature["faces"].as_array().into_iter().flatten())
-        .filter_map(Value::as_u64)
-        .collect();
-    let largest = part.analysis["faces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|face| face["kind"] == "cylinder")
-        .filter(|face| face["id"].as_u64().is_none_or(|id| !bores.contains(&id)))
-        .max_by(|a, b| {
-            let area = |f: &Value| f["area"].as_f64().unwrap_or(0.0);
-            area(a).total_cmp(&area(b))
-        })
-        .and_then(|face| face["id"].as_u64());
-    if let Some(face) = largest
-        && let Ok(line) = face_line(part, face as usize)
-    {
-        return Ok((line, SuggestedFrom::Cylinder, Some(format!("face-{face}"))));
-    }
-    let (min, max) = (part.bbox.min, part.bbox.max);
-    let longest = (0..3)
-        .max_by(|&a, &b| (max[a] - min[a]).total_cmp(&(max[b] - min[b])))
-        .unwrap_or(0);
-    let centre = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
-    let direction = std::array::from_fn(|i| f64::from(u8::from(i == longest)));
-    Ok((
-        crate::RotaryLine::new(centre, direction)?,
-        SuggestedFrom::LongestAxis,
-        None,
-    ))
-}
-
-/// A line the part could turn about: along one of the model's axes through
-/// the centre of the part's box, the smallest bar that holds the part on it,
-/// and the holes some angle about it points the tool down.
+/// Dimensions for a bar centered on a model axis. These are geometric
+/// measurements, independent of which features will be machined.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisCandidate {
@@ -504,22 +443,12 @@ pub struct AxisCandidate {
     /// The circle round the part's box across the axis, in mm.
     pub bar_diameter: f64,
     pub length: f64,
-    /// Holes whose axis is square to the line, which an index reaches.
-    pub holes_reached: usize,
-    pub holes: usize,
 }
 
 /// The three model axes as rotary lines, for choosing one.
 pub fn axis_candidates(part: &Part) -> Vec<AxisCandidate> {
     let (min, max) = (part.bbox.min, part.bbox.max);
     let centre: [f64; 3] = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
-    let hole_axes: Vec<[f64; 3]> = part.analysis["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
-        .filter_map(|feature| serde_json::from_value(feature["record"]["axis"].clone()).ok())
-        .collect();
     ["x", "y", "z"]
         .into_iter()
         .enumerate()
@@ -545,46 +474,38 @@ pub fn axis_candidates(part: &Part) -> Vec<AxisCandidate> {
                     .sum::<f64>()
                     .sqrt(),
             };
-            let holes_reached = hole_axes
-                .iter()
-                .filter(|axis| {
-                    let length = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
-                    length > 0. && (axis[along] / length).abs() < 1e-6
-                })
-                .count();
             AxisCandidate {
                 axis: name,
                 point: centre,
                 direction,
                 bar_diameter: across,
                 length: max[along] - min[along],
-                holes_reached,
-                holes: hole_axes.len(),
             }
         })
         .collect()
 }
 
-/// Whether a rotary line was set on the setup or suggested.
+/// A setup can have a picked line, a round blank with its own axis, or neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AxisSource {
     Set,
-    Suggested,
+    Stock,
+    Unset,
 }
 
 /// The snapshot echo of a setup's rotary line.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisView {
-    pub point: [f64; 3],
-    pub direction: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 3]>,
     pub source: AxisSource,
-    /// The picks a set line was made from, or a suggested cylinder's face.
+    /// Picks used for an explicitly set axis.
     #[serde(flatten)]
     pub picked: AxisSetting,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suggested_from: Option<SuggestedFrom>,
     /// The planner seats the zero on a set line, and on a bar's own axis.
     pub zero_on_axis: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -602,13 +523,14 @@ pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
         .rotaries()
         .first()
         .filter(|rotary| rotary.side == RotarySide::Table)?;
-    let (line, source, picked, suggested_from) = if setting.is_null() {
-        let (line, from, face) = suggested_line(job, part).ok()?;
-        let picked = AxisSetting {
-            face: face.map(Value::String),
-            ..AxisSetting::default()
+    let (line, source, picked) = if setting.is_null() {
+        let line = bar_line(job, part).ok()?;
+        let source = if line.is_some() {
+            AxisSource::Stock
+        } else {
+            AxisSource::Unset
         };
-        (line, AxisSource::Suggested, picked, Some(from))
+        (line, source, AxisSetting::default())
     } else {
         let line = rotary_line(part, setting).ok()?;
         let parsed = AxisSetting::parse(setting).ok()?;
@@ -617,15 +539,14 @@ pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
             edge: parsed.edge,
             ..AxisSetting::default()
         };
-        (line, AxisSource::Set, picked, None)
+        (Some(line), AxisSource::Set, picked)
     };
-    let zero_on_axis = !setting.is_null() || matches!(job.stock.bar(part.bbox), Ok(Some(_)));
+    let zero_on_axis = line.is_some();
     serde_json::to_value(AxisView {
-        point: line.point,
-        direction: line.direction,
+        point: line.as_ref().map(|l| l.point),
+        direction: line.map(|l| l.direction),
         source,
         picked,
-        suggested_from,
         zero_on_axis,
         zero_note: zero_on_axis.then_some(
             "The work zero sits on this axis, where a rotary is touched off. Its position along the axis is yours to choose.",
@@ -960,11 +881,7 @@ mod three_axis_tests {
     fn setup_only_toolpaths_refuse_a_locked_angle() {
         use crate::{Operation, Orientation, spec::OpKind};
 
-        let kinds = [
-            OpKind::SwarfFinish,
-            OpKind::Rest,
-            OpKind::Pencil,
-        ];
+        let kinds = [OpKind::SwarfFinish, OpKind::Rest, OpKind::Pencil];
         let part = analyse_step(include_bytes!(
             "../../../cam/fixtures/coupons/bar-flat.step"
         ))
@@ -989,10 +906,7 @@ mod three_axis_tests {
                 length: Size::Grow(0.),
                 stick_out: [0.; 2],
             },
-            setups: vec![Setup {
-                suggest: false,
-                ..Setup::default()
-            }],
+            setups: vec![Setup { ..Setup::default() }],
             operations: kinds
                 .iter()
                 .enumerate()
@@ -1158,10 +1072,17 @@ mod three_axis_tests {
         let drawn = &chuck_item["cylinder"];
         let span = (drawn["end"][0].as_f64().unwrap() - drawn["start"][0].as_f64().unwrap()).abs();
         assert!((span - 70.).abs() < 1e-9, "{span}");
-        let jaws: Vec<_> = fixtures.iter().filter(|item| item["partOf"] == "chuck").collect();
+        let jaws: Vec<_> = fixtures
+            .iter()
+            .filter(|item| item["partOf"] == "chuck")
+            .collect();
         assert_eq!(jaws.len(), 4);
         // Workholding, not keep-outs that transfers rise over.
-        assert!(fixtures.iter().all(|item| !crate::engine::environment::is_keep_out(item, "op")));
+        assert!(
+            fixtures
+                .iter()
+                .all(|item| !crate::engine::environment::is_keep_out(item, "op"))
+        );
         // Nothing that holds the bar overlaps it (the plan rounds the stock
         // to 0.1 µm).
         let stock = &planned.plan["setups"][0]["stock"];
@@ -1252,7 +1173,8 @@ mod three_axis_tests {
     fn a_grown_bar_is_measured_round_the_part() {
         let ring: Vec<f64> = (0..32)
             .flat_map(|step| {
-                let (sin, cos) = chipwise_trig::sin_cos(f64::from(step) * std::f64::consts::TAU / 32.);
+                let (sin, cos) =
+                    chipwise_trig::sin_cos(f64::from(step) * std::f64::consts::TAU / 32.);
                 [0., 12. * cos, 12. * sin, 40., 12. * cos, 12. * sin]
             })
             .collect();
@@ -1272,7 +1194,15 @@ mod three_axis_tests {
             length: Size::Grow(0.),
             stick_out: [0.; 2],
         };
-        let radius = |stock: Stock| stock.measured(&part).unwrap().bar(part.bbox).unwrap().unwrap().radius;
+        let radius = |stock: Stock| {
+            stock
+                .measured(&part)
+                .unwrap()
+                .bar(part.bbox)
+                .unwrap()
+                .unwrap()
+                .radius
+        };
         assert!((radius(grown(0.)) - 12.).abs() < 1e-9);
         assert!((radius(grown(1.5)) - 13.5).abs() < 1e-9);
         // Unmeasured, the bounds' circle stands.
@@ -1322,11 +1252,8 @@ mod three_axis_tests {
         assert!(crate::catalogs::job_rotary_model(&job(Some(0.5))).is_err());
     }
 
-    /// A block's bores are not its outside: the suggested rotary line is
-    /// the block's longest side, and each model axis is offered with the bar
-    /// it needs and the holes an index about it reaches.
     #[test]
-    fn a_rotary_line_is_not_suggested_along_a_bore() {
+    fn a_block_supplies_three_bar_dimensions_and_no_rotary_choice() {
         let part = analyse_step(include_bytes!(
             "../../../cam/fixtures/coupons/blind-hole.step"
         ))
@@ -1335,15 +1262,17 @@ mod three_axis_tests {
             machine: "pm728vt".into(),
             ..Job::default()
         };
-        let (line, from, _) = super::suggested_line(&job, &part).unwrap();
-        assert_eq!(from, super::SuggestedFrom::LongestAxis);
-        assert_eq!(line.direction, [1., 0., 0.]);
+        let view = super::axis_view(&job, &part, &serde_json::Value::Null).unwrap();
+        assert_eq!(view["source"], "unset");
+        for key in ["point", "direction", "face", "edge"] {
+            assert!(view[key].is_null(), "{view}");
+        }
+        assert_eq!(view["zeroOnAxis"], false);
         let candidates = super::axis_candidates(&part);
-        let reached: Vec<_> = candidates
-            .iter()
-            .map(|c| (c.axis, c.holes_reached, c.holes))
-            .collect();
-        assert_eq!(reached, [("x", 1, 1), ("y", 1, 1), ("z", 0, 1)]);
+        assert_eq!(
+            candidates.iter().map(|c| c.axis).collect::<Vec<_>>(),
+            ["x", "y", "z"]
+        );
         // The circle round the 30 x 12 section.
         assert!((candidates[0].bar_diameter - (30f64.powi(2) + 12f64.powi(2)).sqrt()).abs() < 1e-9);
     }

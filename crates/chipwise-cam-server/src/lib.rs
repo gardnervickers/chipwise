@@ -20,6 +20,9 @@ use tempfile::NamedTempFile;
 mod aligned_part;
 mod api;
 #[cfg(test)]
+#[path = "../tests/support/authored.rs"]
+mod authored;
+#[cfg(test)]
 mod coupon_selection;
 use chipwise::config as draft;
 mod event_log;

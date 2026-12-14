@@ -6,7 +6,13 @@ use crate::common::*;
 #[tokio::test]
 async fn automatic_coolant_replans_when_the_machine_or_override_changes() {
     let job = Job::cube().await;
-    let mut snapshot = job.plan(1).await;
+    let plan = job.plan(1).await;
+    // Pick a cutter that both spindles accept. A machine change no longer picks another.
+    let route = format!("/ops/{}", facing(&plan)["id"].as_str().unwrap());
+    let selected = job
+        .edit("PATCH", &route, json!({"toolId":"em6"}), rev(&plan))
+        .await;
+    let mut snapshot = job.plan(rev(&selected)).await;
     for (patch, expected, source, rigid_tap) in [
         (None, "flood", "auto", false),
         (

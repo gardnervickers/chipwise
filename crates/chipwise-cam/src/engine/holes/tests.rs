@@ -457,8 +457,20 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
 }
 
 #[test]
-fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
-    let part = analyse_step(BRACKET).unwrap();
+fn fixture_threads_follow_spindle_sync_only_for_an_explicit_thread_callout() {
+    let mut part = analyse_step(BRACKET).unwrap();
+    assert!(crate::verification::threaded_holes(&part).is_empty());
+    let holes: Vec<String> = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["family"] == "holes" && row["record"]["diameter"] == 4.2)
+        .map(|row| row["id"].as_str().unwrap().into())
+        .collect();
+    assert_eq!(holes.len(), 3);
+    for id in holes {
+        part.analysis["resume"]["answers"][format!("hole.function:{id}")] = json!("tapped:M5x0.8");
+    }
     let mut planner = JobPlanner::default();
     let registry = NextRegistry::default();
     let rigid = Job {
@@ -481,6 +493,7 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
             .any(|operation| operation.kind == OpKind::Tap)
     );
     job.rigid_tap = false;
+    job.machine_overrides.rigid_tap = Some(false);
 
     let fallback = planner
         .plan_preview_with_registry(
@@ -1560,7 +1573,9 @@ fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
         }],
         ..Job::default()
     };
-    job.setups[0].suggest = false;
+    job.operations[0]
+        .overrides
+        .insert("tool".into(), json!("drill5"));
     let mut drill = NextRegistry::default();
     drill.register(crate::spec::targets::HOLES, Planner);
     let outcome = |job: Job| {

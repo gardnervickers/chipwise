@@ -37,7 +37,7 @@ async fn manual_cube_facing_leaves_an_editable_top_skin() {
         "POST",
         &format!("{job}/ops"),
         json!({
-            "kind":"facing",
+            "kind":"facing","toolId":"fm25",
             "setup":setup["id"],
             "targets":{"faces":[face]},
             "params":{"totalDepth":0.5},

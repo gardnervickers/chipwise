@@ -224,10 +224,7 @@ mod tests {
         rim.side = Some(ChainSide::Outside);
         rim.offset = 1.0;
         let mut job = Job {
-            setups: vec![Setup {
-                suggest: false,
-                ..Setup::default()
-            }],
+            setups: vec![Setup { ..Setup::default() }],
             ..Job::default()
         };
         let planned = Planner::default().plan_preview(&part, job.clone()).unwrap();

@@ -6,8 +6,7 @@ const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dr
 
 /// Two sides the operator sets up each post in their own work offset, and
 /// the second side's replay starts from the stock the first left (#45). The
-/// flip coupon, a pocket on each side, plans in seconds; the Bracket and
-/// Mold examples open with the same two setups (api::both_sides).
+/// flip coupon has a pocket on each side.
 #[tokio::test]
 async fn two_sides_post_and_replay_in_their_own_offsets() {
     assert_two_sides(&Job::upload_step("flip.step", FLIP).await, "Flip coupon").await;
@@ -951,20 +950,21 @@ async fn keep_out_over_a_datum_pad_is_roughed_around() {
 /// Each setup starts on the default zero, the planner's own origin, and
 /// counts as chosen once a zero is sent back.
 #[tokio::test]
-async fn accepting_the_suggested_zero_sets_each_setup_zero() {
+async fn authored_zeroes_are_explicit_per_setup() {
     let (job, initial) = two_setup_cube().await;
     let mut snapshot = initial;
     for index in 0..2 {
         let setup = &snapshot["setups"][index];
         assert_eq!(setup["zero"]["set"], true, "{}", setup["zero"]);
         assert_eq!(setup["zero"]["chosen"], false, "{}", setup["zero"]);
-        let suggested = &setup["zero"]["suggested"];
-        assert_eq!(suggested["origin"]["z"], setup["origin"]["z"]);
-        assert_eq!(suggested["wcs"], setup["wcs"]);
+        assert!(setup["zero"].get("suggested").is_none());
         let id = setup["id"].as_str().unwrap().to_owned();
-        let body = json!({"origin":suggested["origin"], "wcs":suggested["wcs"]});
+        let x = if index == 0 { "min" } else { "max" };
+        let body =
+            json!({"origin":{"x":x,"y":"min","z":"stockTop","ref":"stock"}, "wcs":setup["wcs"]});
         snapshot = setup_settings(&job, &id, body, rev(&snapshot)).await;
         assert_eq!(snapshot["setups"][index]["zero"]["chosen"], true);
+        assert_eq!(snapshot["setups"][index]["origin"]["x"], x);
     }
     assert_eq!(snapshot["setups"][0]["zero"]["chosen"], true);
 }
@@ -1096,24 +1096,46 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     let planned = job.plan(rev(&added)).await;
     let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
     assert_eq!(count(&planned), 0, "{}", planned["setups"]);
-    let asked = job
-        .edit(
-            "POST",
-            "/setups/top/auto-toolpaths",
-            json!({}),
-            rev(&planned),
+    assert!(planned["setups"][0].get("canRestoreSuggestions").is_none());
+    for (method, path) in [
+        ("POST", "/setups/top/auto-toolpaths"),
+        ("GET", "/setups/top/auto-toolpaths/preview"),
+        ("POST", "/suggest"),
+        ("POST", "/proposals"),
+        ("POST", "/proposals/time"),
+    ] {
+        let res = request(
+            method,
+            &job.path(path),
+            "application/json",
+            "{}",
+            Some(rev(&planned)),
         )
         .await;
-    let planned = job.plan(rev(&asked)).await;
-    assert!(count(&planned) > 0, "{}", planned["setups"]);
+        assert!(
+            matches!(
+                res.status(),
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{path}"
+        );
+    }
+    assert_eq!(rev(&get(&job.route).await), rev(&planned));
 }
 
 #[tokio::test]
-async fn deleting_the_last_suggested_setup_leaves_the_job_empty() {
+async fn deleting_the_last_saved_setup_leaves_the_job_empty() {
     let job = Job::cube().await;
     let opened = job.plan(1).await;
     assert_eq!(opened["setups"].as_array().unwrap().len(), 1);
-    let deleted = job.edit("DELETE", "/setups/top", json!({"withOps":true}), rev(&opened)).await;
+    let deleted = job
+        .edit(
+            "DELETE",
+            "/setups/top",
+            json!({"withOps":true}),
+            rev(&opened),
+        )
+        .await;
     let empty = job.plan(rev(&deleted)).await;
     assert_eq!(empty["setups"], json!([]));
 }
@@ -1331,8 +1353,7 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
                 None,
             )
             .await;
-            serde_json::from_slice::<Value>(&response_bytes(response, expected).await)
-                .unwrap()
+            serde_json::from_slice::<Value>(&response_bytes(response, expected).await).unwrap()
         }
     };
     let checked = send(&job, false, StatusCode::OK).await;
@@ -1388,7 +1409,7 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
 #[tokio::test]
 async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
     const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
-    let job = Job::upload_step("bodies.step", BODIES).await;
+    let job = Job::upload_empty("bodies.step", BODIES).await;
     // Only the last revision is verified: the earlier ones are edited on.
     let opened = job.planned(1).await;
     let listed = get(&job.path("/bodies")).await;
@@ -1413,7 +1434,40 @@ async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
             rev(&opened),
         )
         .await;
-    let planned = job.planned(rev(&picked)).await;
+    let chosen = job
+        .settings(
+            json!({"machine":{"profileId":"generic-mill"}}),
+            rev(&picked),
+        )
+        .await;
+    let setup = job
+        .edit("POST", "/setups", json!({"side":"top"}), rev(&chosen))
+        .await;
+    // Expose the rim before drilling and deburring it. The picked stock
+    // body extends above the plate.
+    let faced = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "setup":setup["setup"]["id"], "kind":"facing","toolId":"fm25",
+            }),
+            rev(&setup),
+        )
+        .await;
+    assert_eq!(faced["op"]["status"], "generated", "{}", faced["op"]);
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "setup":setup["setup"]["id"], "kind":"drilling","toolId":"drill5",
+            "targets":{"features":["holes:6"]}
+            }),
+            rev(&faced),
+        )
+        .await;
+    let planned = job.planned(rev(&added)).await;
     // The drill stops above the fixture, as the refusal's own fix offers.
     let drill = planned["setups"][0]["ops"]
         .as_array()
@@ -1676,68 +1730,23 @@ async fn a_setup_switches_to_three_axes_and_takes_a_chuck() {
     assert!(refused.to_string().contains("threeAxis"), "{refused}");
 }
 
-/// A setup's suggested toolpaths are listed before any is added; adding
-/// them while skipping one leaves that one out.
 #[tokio::test]
-async fn suggestions_are_listed_before_they_are_added() {
-    let job = Job::upload_empty("test-cube.step", CUBE).await;
-    job.plan(1).await;
-    let picked = job
-        .edit(
-            "PATCH",
-            "/settings",
-            json!({"machine":{"profileId":"generic-mill"}}),
-            1,
-        )
-        .await;
-    let planned = job.plan(rev(&picked)).await;
-    let added = job.edit("POST", "/setups", json!({}), rev(&planned)).await;
-    let planned = job.plan(rev(&added)).await;
-    let enabled = |job: &Value| {
-        ops(job)
-            .filter(|op| op["enabled"] == true)
-            .map(|op| op["id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert!(enabled(&planned).is_empty());
-    assert_eq!(planned["setups"][0]["canRestoreSuggestions"], false);
-    let preview = get(&job.path("/setups/top/auto-toolpaths/preview")).await;
-    let suggested: Vec<String> = preview["suggested"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|op| op["id"].as_str().unwrap().to_owned())
-        .collect();
-    assert!(suggested.len() >= 2, "{preview}");
-    // Listing adds nothing.
-    assert_eq!(get(&job.path("")).await["rev"], planned["rev"]);
-    let skipped = suggested[0].clone();
-    let asked = job
-        .edit(
+async fn raw_samples_start_with_empty_jobs() {
+    for sample in ["bracket", "mold", "manifold", "shaft", "bearing-block"] {
+        let permit = ACTIVE_JOBS.acquire().await.unwrap();
+        let result = json_request(
             "POST",
-            "/setups/top/auto-toolpaths",
-            json!({"skip":[skipped]}),
-            rev(&planned),
+            "/api/jobs",
+            json!({"sample":sample}),
+            None,
+            StatusCode::ACCEPTED,
         )
         .await;
-    let planned = job.plan(rev(&asked)).await;
-    let now = enabled(&planned);
-    assert!(!now.contains(&skipped), "{now:?}");
-    assert!(
-        suggested[1..].iter().all(|id| now.contains(id)),
-        "{now:?} {suggested:?}"
-    );
-    assert_eq!(planned["setups"][0]["canRestoreSuggestions"], true);
-    let restored = job
-        .edit(
-            "POST",
-            "/suggest",
-            json!({"setup":"top","keepEdited":true}),
-            rev(&planned),
-        )
-        .await;
-    assert_eq!(restored["diff"]["added"], json!([skipped]));
-    assert_eq!(restored["job"]["setups"][0]["canRestoreSuggestions"], false);
+        let job = Job::created(result, permit);
+        let opened = job.plan(1).await;
+        assert_eq!(opened["setups"], json!([]), "{sample}");
+        assert_eq!(ops(&opened).count(), 0);
+    }
 }
 
 /// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
@@ -1822,7 +1831,7 @@ async fn a_tilted_face_is_a_floor_at_its_own_index() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"flatFinish", "setup":setup}),
+            json!({"kind":"flatFinish", "setup":setup, "toolId":"em6"}),
             rev(&at),
         )
         .await;
@@ -1872,7 +1881,7 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"chamfer", "setup":setup}),
+            json!({"kind":"chamfer", "setup":setup, "toolId":"cm10"}),
             rev(&hole),
         )
         .await;
@@ -1931,7 +1940,7 @@ async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
             .edit(
                 "POST",
                 "/ops",
-                json!({"kind":"chamfer", "setup":setup}),
+                json!({"kind":"chamfer", "setup":setup, "toolId":"cm10"}),
                 rev(&at),
             )
             .await;
@@ -1959,11 +1968,8 @@ async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
     }
 }
 
-/// Suggestions never choose an angle: the 30° hole of `angled-hole.step`
-/// is suggested neither on a trunnion, which could turn to it, nor on a
-/// three-axis machine. The user adds it at the angle they pick.
 #[tokio::test]
-async fn suggestions_leave_a_tilted_hole_to_the_user() {
+async fn adding_a_setup_leaves_the_tilted_hole_to_the_user() {
     for machine in ["generic-tcp-trunnion", "generic-mill"] {
         let job = Job::upload_empty(
             "angled-hole.step",
@@ -1978,15 +1984,8 @@ async fn suggestions_leave_a_tilted_hole_to_the_user() {
             )
             .await;
         let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
-        let setup = at["setup"]["id"].as_str().unwrap();
-        let preview = get(&job.path(&format!("/setups/{setup}/auto-toolpaths/preview"))).await;
-        let holes: Vec<_> = preview["suggested"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|op| op["kind"] == "holes")
-            .collect();
-        assert!(holes.is_empty(), "{machine}: {preview}");
+        let planned = job.plan(rev(&at)).await;
+        assert_eq!(ops(&planned).count(), 0, "{machine}");
     }
 }
 
@@ -2030,9 +2029,14 @@ async fn drill_along(
     hole: &str,
 ) -> Vec<String> {
     let mut ids = Vec::new();
-    for kind in ["spot", "drilling"] {
+    for (kind, tool) in [("spot", "spot1"), ("drilling", "drill5")] {
         *at = job
-            .edit("POST", "/ops", json!({"kind":kind, "setup":setup}), rev(at))
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind":kind, "setup":setup, "toolId":tool}),
+                rev(at),
+            )
             .await;
         let id = at["op"]["id"].as_str().unwrap().to_owned();
         *at = job
@@ -2087,7 +2091,7 @@ async fn added_contour_in_the_flipped_setup_gets_cutting_defaults() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"contour","setup":setup,"targets":{"chains":chains},
+            json!({"kind":"contour","setup":setup,"toolId":"em6","targets":{"chains":chains},
                    "params":{"floorZ":-1.5}}),
             rev(&bottom),
         )
@@ -2101,4 +2105,54 @@ async fn added_contour_in_the_flipped_setup_gets_cutting_defaults() {
             "{field}: {op}"
         );
     }
+}
+
+#[tokio::test]
+async fn calculating_is_read_only_and_scoped_to_the_requested_revision() {
+    let job = Job::upload_empty("cube.step", CUBE).await;
+    job.plan(1).await;
+    let chosen = job
+        .settings(json!({"machine":{"profileId":"generic-mill"}}), 1)
+        .await;
+    let setup = job.edit("POST", "/setups", json!({}), rev(&chosen)).await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"facing","setup":"top","toolId":"em6"}),
+            rev(&setup),
+        )
+        .await;
+    let r = rev(&added);
+    let snapshot = job.plan(r).await;
+    let op = ops(&snapshot).next().unwrap();
+    assert_eq!(op["toolId"], "em6");
+    assert_eq!(
+        op["params"]["feed"]["source"], "recipe",
+        "{}",
+        op["params"]["feed"]
+    );
+    let url = job.path(&format!(
+        "/ops/{}/calculate?rev={r}",
+        op["id"].as_str().unwrap()
+    ));
+    let proposed = get(&url).await;
+    assert_eq!(proposed["rev"], r);
+    assert!(
+        proposed["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["key"] == "rpm")
+    );
+    let after = get(&job.route).await;
+    assert_eq!(rev(&after), r);
+    assert_eq!(ops(&after).next().unwrap()["params"], op["params"]);
+    job.settings(json!({"material":"titanium"}), r).await;
+    let edited = job.plan(r + 1).await;
+    assert_eq!(
+        ops(&edited).next().unwrap()["params"]["feed"],
+        op["params"]["feed"]
+    );
+    json_request("GET", &url, Value::Null, None, StatusCode::CONFLICT).await;
 }

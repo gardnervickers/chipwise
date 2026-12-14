@@ -17,8 +17,7 @@ fn saved_rotary_rough_is_refused_before_motion() {
             "id": "top",
             "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
             "work_offset": "G54",
-            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
-            "suggest": false
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"}
         }],
         "workholding": "none"
     }))

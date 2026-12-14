@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { Ladder, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
-import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
+import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/features.js';
 
 const manifest = new Manifest({
   toolpathKinds: [

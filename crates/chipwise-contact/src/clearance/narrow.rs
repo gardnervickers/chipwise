@@ -812,41 +812,46 @@ impl Scan<'_> {
         }
         self.sample_group([radial_nearest, a, b, c], face);
 
-        // Exact planar slice minima for capped cylinders and annular discs.
-        // Cylinders are monotone in r at fixed z. An annulus attains its
-        // minimum at the intersection of its radial interval with the
-        // triangle's radial interval, or at the closest interval endpoint.
-        if self.fast
-            && self.exclusion.is_none()
-            && a.z == b.z
-            && a.z == c.z
-            && let Some(fast) = self.solid.fast
-        {
-            let witness = match fast {
-                Fast::Cylinder => radial_nearest,
-                Fast::Disc { inner } => {
-                    let farthest = points
-                        .into_iter()
-                        .max_by(|a, b| radial(*a).total_cmp(&radial(*b)));
-                    farthest.map_or(radial_nearest, |far| {
-                        point_on_radius(radial_nearest, far, inner)
-                    })
+        // In the tool frame each solid section is a filled disc. At a
+        // fixed height signed distance is nondecreasing in radius, even
+        // under an overhanging shoulder. Outside, moving out cannot get
+        // closer to any filled slice. Inside, it cannot get farther from
+        // the exterior of any slice. So the projected radial minimum
+        // bounds the entire face, including penetration. A zero-height
+        // annulus is the one exception. Its closest radius may lie between
+        // the radial extrema of the triangle.
+        if self.fast && self.exclusion.is_none() {
+            let z_low = a.z.min(b.z).min(c.z);
+            let z_high = a.z.max(b.z).max(c.z);
+            let span = z_high - z_low;
+            // Only collapse a true cross section. A short axial span
+            // on a flank can still spend the separation needed for the
+            // sweep. Keep the plane and support bounds in that case.
+            if span <= roundoff {
+                let low = radial_lower(points, radial_nearest);
+                let z = z_low.midpoint(z_high);
+                let lower = match self.solid.fast {
+                    Some(Fast::Disc { inner }) => {
+                        let far = points
+                            .into_iter()
+                            .max_by(|a, b| radial(*a).total_cmp(&radial(*b)))
+                            .unwrap();
+                        self.sample(point_on_radius(radial_nearest, far, inner), face);
+                        chipwise_trig::hypot(
+                            (low - self.solid.r_max).max(inner - radial(far)).max(0.0),
+                            z - self.solid.z_low,
+                        )
+                    }
+                    _ => self.solid.distance(Point3::new(low, 0.0, z), true).0,
+                };
+                // A face normal to an inclined tool may have a small
+                // nonzero axial span. Signed distance is 1-Lipschitz.
+                let bound = lower - (z_high - z).max(z - z_low) - roundoff;
+                if self.can_prune(bound) {
+                    self.lower = self.lower.min(bound);
+                    return;
                 }
-            };
-            self.sample(witness, face);
-            let low = radial_lower(points, radial_nearest);
-            let lower = match fast {
-                Fast::Cylinder => self.solid.distance(Point3::new(low, 0.0, a.z), true).0,
-                Fast::Disc { inner } => {
-                    let high = points.into_iter().map(radial).fold(0.0, f64::max);
-                    chipwise_trig::hypot(
-                        (low - self.solid.r_max).max(inner - high).max(0.0),
-                        a.z - self.solid.z_low,
-                    )
-                }
-            };
-            self.lower = self.lower.min(lower - roundoff);
-            return;
+            }
         }
 
         let plane_bound = if length.is_normal() {
@@ -922,6 +927,27 @@ impl Scan<'_> {
         }
     }
 
+    /// A narrow section can bound penetration into a wider neighbor.
+    /// Intersect the axial range with the solid. For every interior point,
+    /// moving to a height strictly inside any nonzero band and radially
+    /// just beyond its enclosing radius reaches the exterior. The limiting
+    /// distance bounds penetration, even across several shoulders. A flat
+    /// shoulder itself has no open height interval and cannot serve as an exit.
+    fn shoulder_bound(&self, z_low: f64, z_high: f64, radial_low: f64) -> f64 {
+        let low = z_low.max(self.solid.z_low);
+        let high = z_high.min(self.solid.z_high);
+        let mut bound = f64::NEG_INFINITY;
+        for band in &self.solid.cylinders {
+            if band.z_low >= band.z_high || band.r_max >= self.solid.r_max {
+                continue;
+            }
+            let dz = (band.z_low - low).max(high - band.z_high).max(0.);
+            let dr = (band.r_max - radial_low).max(0.);
+            bound = bound.max(-axis_hypot(dr, dz));
+        }
+        bound
+    }
+
     fn cell(
         &mut self,
         points: [Point3; 3],
@@ -960,6 +986,9 @@ impl Scan<'_> {
         let mut bound = plane_bound.max(cylinder_bound);
         if self.solid.cylinders.len() > 1 {
             bound = bound.max(self.band_bound(z_low, z_high, radial_low));
+        }
+        if bound < 0. && self.solid.cylinders.len() > 1 && !self.can_prune(bound - roundoff) {
+            bound = bound.max(self.shoulder_bound(z_low, z_high, radial_low));
         }
         let coarse = bound - roundoff;
         if self.can_prune(coarse) {
@@ -1283,10 +1312,145 @@ mod tests {
         }
     }
 
+    fn stepped_shoulder() -> Solid {
+        let p = ProfilePoint::new;
+        let line = |start, end| ProfileSegment::Line {
+            start,
+            end,
+            role: SegmentRole::Cutting,
+        };
+        Solid::new(
+            &[
+                line(p(0., 0.), p(2., 0.)),
+                line(p(2., 0.), p(2., 4.)),
+                line(p(2., 4.), p(8., 4.)),
+                line(p(8., 4.), p(8., 7.)),
+                line(p(8., 7.), p(1., 7.)),
+                line(p(1., 7.), p(1., 10.)),
+            ],
+            ComponentKind::Cutter,
+        )
+        .unwrap()
+    }
+
+    fn shoulder_scan(solid: &Solid) -> Scan<'_> {
+        Scan {
+            solid,
+            exclusion: None,
+            precision: Precision {
+                tolerance: 0.01,
+                cutoff: 0.,
+                motion: false,
+            },
+            threshold_only: false,
+            fast: true,
+            triangle_support: true,
+            arithmetic: pulp::Arch::Scalar,
+            nose_center: None,
+            best: None,
+            lower: f64::INFINITY,
+            remaining: MAX_CELLS,
+            work: Some(TriangleWork::default()),
+        }
+    }
+
+    #[test]
+    fn a_vertical_cell_can_exit_past_either_shoulder() {
+        let solid = stepped_shoulder();
+        let scan = shoulder_scan(&solid);
+        for (z0, z1, r, expected) in [
+            (3.6, 4.65, 1.5, -chipwise_trig::hypot(0.65, 0.5)),
+            (3.6, 4.65, 3., -0.65),
+            (6.625, 12., 3., -0.375),
+            (6.625, 8., 0.75, -chipwise_trig::hypot(0.375, 0.25)),
+        ] {
+            let bound = scan.shoulder_bound(z0, z1, r);
+            assert!((bound - expected).abs() < 1e-10, "{bound} vs {expected}");
+            for i in 0..=48 {
+                let z = z0 + (z1 - z0) * i as f64 / 48.;
+                for dr in [0., 0.2, 2., 7.] {
+                    let p = Point3::new(r + dr, 0., z);
+                    let (distance, _) = solid.distance(p, false);
+                    assert!(
+                        bound <= distance + 1e-10,
+                        "{p:?} {bound} exceeds {distance}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_just_inside_or_outside_a_shoulder_needs_no_subdivision() {
+        let solid = stepped_shoulder();
+        for (z, expected) in [
+            (4.65, -0.65),
+            (3.8, 0.2),
+            (7., 0.),
+            (6.625, -0.375),
+            (7.125, 0.125),
+        ] {
+            for tilt in [0., 1e-12] {
+                let mut scan = shoulder_scan(&solid);
+                // The middle of the long edge lies over the shoulder.
+                // None of the vertices do.
+                scan.triangle(
+                    [
+                        Point3::new(3., -40., z),
+                        Point3::new(3., 40., z + tilt),
+                        Point3::new(35., 0., z),
+                    ],
+                    None,
+                );
+                assert!(
+                    (scan.upper() - expected).abs() < 1e-10,
+                    "{z} {}",
+                    scan.upper()
+                );
+                assert!(scan.lower <= scan.upper() && scan.upper() - scan.lower < 1e-10);
+                assert_eq!(scan.work.unwrap().cells, 0, "{z}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_axially_short_flank_preserves_the_separating_plane_for_sweeps() {
+        let [cylinder, _] = cylinder_and_disc();
+        let stepped = stepped_shoulder();
+        // Each triangle lies on a supporting plane translated by the gap.
+        // Its axial span is smaller than tolerance, but it is not a section
+        // normal to the tool axis. The full gap pays for sweep travel.
+        for (solid, radius, z) in [(&cylinder, 0.8, 0.8), (&stepped, 8., 5.)] {
+            let mut scan = shoulder_scan(solid);
+            scan.precision.motion = true;
+            let gap = 0.012;
+            let x = radius + gap;
+            scan.triangle(
+                [
+                    Point3::new(x, -1., z),
+                    Point3::new(x, 1., z),
+                    Point3::new(x, 0., z + 0.008),
+                ],
+                None,
+            );
+            assert!((scan.upper() - gap).abs() < 1e-10);
+            assert!((scan.lower - gap).abs() < 1e-10, "{}", scan.lower);
+        }
+    }
+
     #[test]
     fn horizontal_fast_paths_match_certified_generic_solver() {
-        let solids = cylinder_and_disc();
-        for solid in &solids {
+        let [cylinder, disc] = cylinder_and_disc();
+        let bull = Cutter::new(
+            CutterShape::Bull {
+                diameter: 1.6,
+                corner_radius: 0.3,
+            },
+            1.6,
+        )
+        .unwrap();
+        let rounded = Solid::full_profile(bull.profile()).unwrap();
+        for solid in &[cylinder, disc, rounded] {
             for points in [
                 [(-1.0, -1.0), (1.0, -1.0), (0.0, 1.0)],
                 [(0.01, 0.0), (0.03, 0.04), (0.12, 0.0)],

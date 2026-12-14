@@ -14,7 +14,7 @@ import {
   removeRecord, section, sections, setShopOnly, showShop, useRecord, usedBy,
 } from '../app/shop.ts';
 import { choicesOf } from '../../contracts/shop.js';
-import { chipFields } from '../../contracts/drawer.js';
+import { chipFields, fluteLength } from '../../contracts/drawer.js';
 import { num, sentence, template } from '../lib/format.ts';
 import { useStrips } from '../lib/strips.ts';
 import { Check, Icon, IconButton, Input, NumberBox, Select, cx } from './kit.tsx';
@@ -137,11 +137,14 @@ function Form({sec, record, inJob}: {sec: any, record: any, inJob: boolean}) {
       // A group for some record types only, such as a tap's thread.
       if (group.types && !group.types.includes(record.type)) return null;
       // A field with a name for no value shows it rather than hiding.
-      const fields = group.fields.filter((f: any) => canEdit(f) || f.empty || (record[f.key] != null && record[f.key] !== ''));
+      const values = group.section ? record[group.section] : record;
+      if (!values) return null;
+      const fields = group.fields.filter((f: any) => !f.except?.includes(record.type)
+        && (canEdit(f) || f.empty || (values[f.key] != null && values[f.key] !== '')));
       if (!fields.length) return null;
       return <div class="sec" key={group.label}>
         <span class="label">{group.label}</span>
-        <div class="fields">{fields.map((f: any) => <ShopField key={f.key} sec={sec} f={f} record={record} editable={canEdit(f)} all={all} />)}</div>
+        <div class="fields">{fields.map((f: any) => <ShopField key={f.key} sec={sec} section={group.section} f={f} record={record} editable={canEdit(f)} all={all} />)}</div>
       </div>;
     })}
     {ops && <div class="sec">
@@ -153,10 +156,13 @@ function Form({sec, record, inJob}: {sec: any, record: any, inJob: boolean}) {
 
 // A field of a record: a choice, a check, or a box; read-only fields show
 // their value.
-function ShopField({sec, f, record, editable, all}: {sec: any, f: any, record: any, editable: boolean, all: any[]}) {
+function ShopField({sec, section, f, record, editable, all}: {sec: any, section?:string, f: any, record: any, editable: boolean, all: any[]}) {
   const id = `shop-${sec.id}-${f.key}`;
-  const value = record[f.key];
-  const commit = (v: any) => editRecord(sec, record, {[f.key]:v});
+  const values = section ? record[section] : record;
+  const value = values[f.key];
+  const commit = (v: any) => editRecord(sec, record, section
+    ? {[section]:{[f.key]:v}}
+    : {[f.key]:v});
   if (editable && f.key === 'cornerBlendMm') {
     return <div class="fld wide"><span class="label">{f.label}</span>
       <CornerBlend profile={record.base} value={value} commit={commit} />
@@ -232,8 +238,9 @@ function ToolDrawer() {
     return <button key={`${key}:${value}`} class={cx('chip', on && 'lit')} aria-pressed={on} onClick={() => drawerToggle(key, value)}>{label}</button>;
   };
   const chips = [
-    <button key="fit" class={cx('chip', short && 'lit')} aria-pressed={short} disabled={!fits?.length} onClick={() => drawerSet({fitOnly:!d.fitOnly})}>
-      {fits?.length ? `Fits this toolpath · ${fits.length}` : 'Fits this toolpath'}
+    <button key="fit" class={cx('chip', short && 'lit')} aria-pressed={short} disabled={!fits?.length} onClick={() => drawerSet({fitOnly:!d.fitOnly})}
+      title="Candidates for this operation. Planning checks reach and clearance with the selected tool.">
+      {fits?.length ? `Tool candidates · ${fits.length}` : 'Tool candidates'}
     </button>,
     ...(short ? [] : chipFields(sec, all).flatMap((f: any) => f.choices.map((c: any) => chip(f.key, c.value, c.label)))),
     ...(!short && used.size ? [chip('', '', 'In this job')] : []),
@@ -269,13 +276,14 @@ function ToolDrawer() {
     </div>}
     <div class="dlist" role="listbox" aria-label="Tools">
       {list.length ? <>
-        <div class="dcols label"><span>Tool</span><span title="Stickout, mm">Stickout</span></div>
+        <div class="dcols label"><span>Tool</span><span title="Flute length, mm">Flute</span><span title="Library stickout, mm. The setup may use a different length.">Stickout</span></div>
         {list.map((r: any) => <button key={r.id} class="drow" role="option" data-dpick={r.id} aria-selected={r.id === d.current} aria-pressed={r.id === d.current}
           onClick={() => pick(r.id)} onDblClick={drawerUse}>
           <b class="num">{r.mine ? '' : `T${r.number ?? ''}`}</b>
           <span class="dname"><span class="nm"><span>{r.name ?? r.id}</span>{used.has(r.id) ? <InJob /> : r.mine ? <Mine /> : null}</span>
             <small>{template(sec.summary, r)}</small></span>
-          <span class="num">{num(toolDims(r).stick, 1)}</span>
+          <span class="num">{fluteLength(r) == null ? '—' : num(fluteLength(r), 2)}</span>
+          <span class="num">{r.stickout > 0 ? num(r.stickout, 2) : '—'}</span>
         </button>)}
       </> : <p class="note empty">No tool matches</p>}
     </div>

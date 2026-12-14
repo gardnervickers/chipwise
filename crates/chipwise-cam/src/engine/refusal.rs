@@ -54,7 +54,7 @@ impl NextPlanError {
     }
 
     /// Common finishing advice, separate from any strategy-specific adjustment.
-    pub(super) fn entry_detail(link: Option<LinkRefusal>) -> Option<String> {
+    pub(super) fn entry_detail(link: Option<LinkRefusal>) -> Option<(String, bool)> {
         let LinkRefusal::Entry {
             block,
             stock_above_tip_mm,
@@ -69,7 +69,7 @@ impl NextPlanError {
                 " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
             ));
         }
-        Some(detail)
+        Some((detail, block.is_some()))
     }
 
     /// Whether the operation could cut none of the stock it was aimed at,
@@ -288,11 +288,23 @@ impl NextPlanError {
             && let Some(stock) = source.finish_stock
         {
             diagnostic["finishStockLimit"] = json!(stock.dimension.as_str());
-            diagnostic["finishStockLimitMm"] = json!(stock.configured_limit_mm);
-            diagnostic["finishStockCheckedLimitMm"] = json!(stock.checked_limit_mm);
-            if let Some(observed) = stock.observed_mm {
+            if let chipwise_camcore::pipeline::FinishStockLimit::EquivalentWidth {
+                contact_rad,
+                checked_angle_rad,
+                sample_height_mm,
+            } = stock.dimension
+            {
+                diagnostic["flankContactDegrees"] = json!(contact_rad.to_degrees());
+                diagnostic["flankContactLimitDegrees"] = json!(checked_angle_rad.to_degrees());
+                diagnostic["flankSampleHeightMm"] = json!(sample_height_mm);
+                if let Some(derived) = stock.observed_mm {
+                    diagnostic["equivalentSideWidthMm"] = json!(derived);
+                }
+            } else if let Some(observed) = stock.observed_mm {
                 diagnostic["finishStockObservedMm"] = json!(observed);
             }
+            diagnostic["finishStockLimitMm"] = json!(stock.configured_limit_mm);
+            diagnostic["finishStockCheckedLimitMm"] = json!(stock.checked_limit_mm);
             if let Some(height) = stock.stock_above_tip_mm {
                 diagnostic["stockAboveTipMm"] = json!(height);
             }
@@ -316,10 +328,14 @@ impl NextPlanError {
                     stock_above_tip_mm,
                 }) => {
                     if let Some(block) = block {
-                        diagnostic["entryBlock"] = json!(match block {
+                        let reason = match block {
                             EntryBlock::Holder => "holder",
-                            EntryBlock::Withdrawal => "withdrawal",
-                        });
+                            EntryBlock::Withdrawal { clearance_mm } => {
+                                diagnostic["requiredClearanceMm"] = json!(clearance_mm);
+                                "withdrawal"
+                            }
+                        };
+                        diagnostic["entryBlock"] = json!(reason);
                     }
                     if let Some(height) = stock_above_tip_mm {
                         diagnostic["stockAboveTipMm"] = json!(height);
@@ -574,7 +590,8 @@ mod tests {
         use chipwise_finding::Class;
         use chipwise_toolpath::OpId;
 
-        let wall = "No part of the selected wall is reachable with this cutter. Select a smaller cutter.";
+        let wall =
+            "No part of the selected wall is reachable with this cutter. Select a smaller cutter.";
         let resolved = "No continuous cutting motion remains in the selected region.";
         for (kind, code, class) in [
             (

@@ -2,14 +2,12 @@
 // panel, one setup to work in, a menu. Opening one closes the others.
 import { api } from '../api.ts';
 import { findEntity } from '../../contracts/document.js';
-import { aimAt, featurePlans, kindChoice, machineFeature } from '../../contracts/proposals.js';
+import { kindChoice } from '../../contracts/features.js';
 import { holdTool } from './inspect.ts';
-import { fitSentence } from '../../contracts/adder.js';
-import { suggestedOption } from '../../contracts/options.js';
 import { S, redraw, startSig, viewport } from './state.ts';
 import { enqueue, loadRecent, refreshSoon } from './session.ts';
 import { collisionStops, followScope, leaveScope, pauseForEdit, rebuildTimeline, seek, showCollision } from './plan.ts';
-import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
+import { selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { disarm } from './setup.ts';
 import { draftToolpath, openChange } from './construct.ts';
@@ -38,10 +36,9 @@ export function enqueueAdded(label: string, run: (id: string) => Promise<any>, o
 export function select(id: string | null) {
   dial.value = null;
   S.openRequest = null;
-  S.adding = S.suggestion = S.switching = S.change = null;
+  S.adding = S.switching = S.change = null;
   S.fresh = S.anglesPending = null;
   S.firstPlan = false;
-  S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
   // Selecting a toolpath, even the one open, starts on its Tool tab with
@@ -112,7 +109,6 @@ export function showSetup(setupId: string) {
 export function leaveAdding() {
   if (!S.adding) return false;
   S.adding = null;
-  S.suggestion = null;
   S.kindCard = null;
   S.change = null;
   // Switching a toolpath's kind and backing out goes back to that toolpath.
@@ -135,13 +131,11 @@ export function openAdder(setupId: string | null | undefined, switching: string 
   S.openRequest = null;
   S.stage = 'toolpaths';
   if (S.focus && setupId !== S.focus) setFocus(setupId);
-  S.sel?.abort.abort();
   S.sel = null;
   S.panel = null;
   viewport.pinned = null;
   pauseChain();
   S.valuePick = S.live = S.orientPick = null;
-  S.suggestion = null;
   S.change = null;
   S.adding = setupId;
   S.switching = switching;
@@ -159,32 +153,12 @@ export function changeKindOf(opId: string) {
   if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
 }
 
-export async function loadSuggestion(setup: string) {
-  const job = S.jobId;
-  const request = S.suggestion = {setup, rows:null, off:new Set()};
-  redraw();
-  try {
-    const {suggested} = await api.suggestedToolpaths(job!, setup);
-    if (S.suggestion !== request || S.jobId !== job) return;
-    S.suggestion.rows = suggested.map((op: any) => {
-      const features = (op.features ?? []).map(featureById).filter(Boolean);
-      return {id:op.id, label:op.name || S.manifest!.kindLabel(op.kind), why:features.length ? fitSentence(S.manifest, features) : ''};
-    });
-  } catch (error: any) {
-    if (S.suggestion !== request || S.jobId !== job) return;
-    S.suggestion.error = error.message;
-  }
-  redraw();
-}
-
-// The picker's view (all or only what fits this part) and whether it lists
-// experimental toolpaths stay as last chosen.
+// Remember the visibility of experimental methods only.
 const ADD_KEY = 'chipwise.wb.adder';
-try { Object.assign(S, {addView:'all', addLab:true}, JSON.parse(stored(ADD_KEY) ?? '{}')); } catch { S.addView = 'all'; S.addLab = true; }
-export function setAddView(view: string | null, lab: boolean | null = null) {
-  if (view) S.addView = view;
-  if (lab != null) S.addLab = lab;
-  store(ADD_KEY, JSON.stringify({addView:S.addView, addLab:S.addLab}));
+try { S.addLab = JSON.parse(stored(ADD_KEY) ?? '{}').addLab !== false; } catch { S.addLab = true; }
+export function setAddLab(lab: boolean) {
+  S.addLab = lab;
+  store(ADD_KEY, JSON.stringify({addLab:lab}));
   redraw();
 }
 
@@ -202,19 +176,6 @@ export function toggleCommand(id: string, open: boolean | null = null) {
   redraw();
 }
 
-// The toolpaths the part's features call for on this setup: listed and
-// ticked first, then the ticked ones added at once.
-export function toggleSuggestion(setup: string) {
-  if (S.suggestion?.setup === setup) { S.suggestion = null; redraw(); }
-  else void loadSuggestion(setup);
-}
-export function tickSuggestion(id: string, on: boolean) {
-  if (!S.suggestion) return;
-  S.suggestion.off = new Set(S.suggestion.off);
-  if (on) S.suggestion.off.delete(id); else S.suggestion.off.add(id);
-  redraw();
-}
-
 // The card beside the add pane for the row under the pointer or focus:
 // which kind, and where the pane measured the row to be.
 export interface KindCardAt {kind: string, top: number, right: number, floor: number}
@@ -225,29 +186,19 @@ export function setKindCard(card: KindCardAt | null) {
   redraw();
 }
 
-export function adderArgs(setup: any) {
+export function adderArgs() {
   const switching = S.switching && S.doc.ops.get(S.switching);
-  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter ?? '', view:S.addView, lab:S.addLab,
-    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching,
-    suggestion:S.suggestion?.setup === setup.id ? S.suggestion : null};
+  return {manifest:S.manifest, job:S.job, filter:S.addFilter ?? '', lab:S.addLab,
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null};
 }
 
 // A kind picked in the add pane: a draft of a new toolpath, or, for the
 // toolpath being changed, the card that asks Replace or Add after and what
 // carries (app/construct.ts).
-export function pickKind(kind: string, fits: string[] = []) {
+export function pickKind(kind: string) {
   S.kindCard = null;
   if (S.switching && S.doc.ops.get(S.switching)) { openChange(kind); return; }
-  draftToolpath(S.adding, kind, fits.map(featureById).filter(Boolean), S.addAfter);
-}
-
-// The suggested set, ticked, added at once.
-export function addSuggestion(skip: string[]) {
-  const {setup} = S.suggestion;
-  const n = S.job!.setups.findIndex((x) => x.id === setup) + 1;
-  S.suggestion = null;
-  leaveAdding();
-  void enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup, skip));
+  draftToolpath(S.adding, kind, [], S.addAfter);
 }
 
 // ---------- working in one setup ----------
@@ -274,7 +225,6 @@ export function setFocus(id: string | null) {
 export function openPanel(panel: Panel) {
   if (!panel || panel.kind === 'setup' && !S.job?.setups.some((s) => s.id === panel.id)) return;
   leaveAdding();
-  S.sel?.abort.abort();
   S.openRequest = null;
   S.sel = null;
   S.selected = null;
@@ -330,64 +280,18 @@ export function pickFree(feature: any, add: boolean) {
 
 export function setSelection(setup: string | null, ids: string[] = []) {
   S.openRequest = null;
-  S.sel?.abort.abort();
   if (!ids.length) {
     S.sel = null;
     viewport.setHighlight([]);
     update();
     return;
   }
-  const lead = featureById(ids.at(-1)!);
-  const features = S.features.get(setup!) ?? [];
-  const local = machineFeature(S.manifest, S.job, features, lead, setup);
-  const plans = featurePlans(S.manifest, S.job, features, lead, setup);
-  const sel = S.sel = {setup, ids, lead:lead.id, options:[...plans, ...local.suggested, ...local.others], checking:true, abort:new AbortController()} as any;
+  S.sel = {setup, ids};
   S.selected = null;
   S.adding = null;
   S.panel = null;
   viewport.setHighlight(selectionFaces());
   update();
-  // The server knows which toolpaths really fit; its answer replaces the local guess.
-  const rev = S.job!.rev;
-  api.proposals(S.job!.jobId, {setup, feature:lead.id, rev}, sel.abort.signal).then(async (result) => {
-    if (S.sel !== sel) return;
-    sel.options = result.proposals;
-    sel.checking = false;
-    sel.timing = true;
-    redraw();
-    // Each suggested option is planned on its own, so its time shows as
-    // soon as it is ready. While the job plans, the option waits its turn.
-    for (const option of sel.options.filter(suggestedOption)) {
-      for (let tries = 0; tries < 60 && S.sel === sel; tries++) {
-        const timed = await api.optionTime(S.job!.jobId, {rev, commands:option.commands}, sel.abort.signal);
-        if (!timed.busy) { option.seconds = timed.seconds; break; }
-        await new Promise((done) => setTimeout(done, 1000));
-      }
-      if (S.sel !== sel) return;
-      redraw();
-    }
-  }).catch(() => {}).finally(() => {
-    if (S.sel !== sel) return;
-    sel.checking = false;
-    sel.timing = false;
-    redraw();
-  });
-}
-
-// A suggestion for the selection taken: the toolpath added aimed at it.
-export function addProposal(id: string) {
-  const proposal = S.sel?.options.find((p: any) => p.id === id);
-  if (!proposal) return;
-  const commands = aimAt(S.manifest, proposal, S.sel.ids.map(featureById).filter(Boolean));
-  setSelection(null);
-  void enqueueAdded(`Add ${proposal.label}`, (job) => api.commands(job, commands));
-}
-
-// Enter takes the selection's first plan or suggested toolpath.
-export function takeFirstProposal() {
-  const options = S.sel?.options ?? [];
-  const first = options.find((o: any) => o.provider === 'plan' && o.available) ?? options.find((o: any) => o.available && o.score > 0);
-  if (first) addProposal(first.id);
 }
 
 // ---------- issues ----------
@@ -426,12 +330,6 @@ export function syncMark() {
   const op = m.op ? S.doc.ops.get(m.op) : null;
   if (m.op && !op) { S.mark = null; viewport.setMarker(null); return; }
   if (op?.enabled === false) { viewport.setMarker(null); return; }
-  if (m.kind === 'refusal') {
-    const xyz = op.refusal?.at?.xyz;
-    if (!xyz) S.mark = null;
-    viewport.setMarker(xyz ?? null);
-    return;
-  }
   if (S.issues?.asked !== S.job!.rev || S.issues.loading) { viewport.setMarker(null); return; }
   const issue = S.issues.issues?.find((i: any) => (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
   const at = m.item == null ? issue?.at : issue?.items?.find((x: any) => x.text === m.item)?.at;

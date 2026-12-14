@@ -5,7 +5,6 @@ import { Manifest } from '../../contracts/manifest.js';
 import { buildDocument } from '../../contracts/document.js';
 import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
-import { openWork } from '../../contracts/adder.js';
 import { S, STORE, clockSig, jobState, lensSig, litSig, redraw, startSig, tagsSig, toast, viewport } from './state.ts';
 import { beginGen, built, clearPlayback, collisionStops, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkGeometryReview } from './geometry.ts';
@@ -121,7 +120,7 @@ export async function attach(id: string, request = ++opening, model?: object) {
   S.unsubscribe = subscribe(api.events(id), (event) => { if (attached === session) onEvent(event); });
   apply(job);
   void loadBodies();
-  // A new job starts with its machine, then its first setup.
+  // A new job has no machine or setups.
   if (!job.settings?.machine?.profileId) openPanel({kind:'machine'});
 }
 
@@ -269,14 +268,8 @@ export function apply(job: Job) {
   else if (job.planning) beginGen(job.rev);
   syncMark();
   showWorking();
-  syncOpenWork();
   syncView();
   redraw();
-}
-
-// Faces of a setup that no toolpath cuts yet are outlined in the view.
-export function syncOpenWork() {
-  for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
 }
 
 // Part, fixtures and features only change when setups or the part do; another
@@ -310,7 +303,6 @@ async function loadGeometry(job: Job) {
   // An empty job has nothing to frame yet; its first setup does.
   if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
-  syncOpenWork();
   if (S.job?.rev === rev) { syncView(); redraw(); }
 }
 

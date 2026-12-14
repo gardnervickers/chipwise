@@ -1294,7 +1294,7 @@ fn motion_span(motion: Motion, job: &OpInput<'_>, tag: &MoveTag) -> Span {
 fn motion_move(motion: Motion, job: &OpInput<'_>, tag: MoveTag) -> Move {
     Move {
         curve: motion.curve,
-        kind: motion.kind,
+        kind: motion.movement_kind(),
         feed: job.feeds.for_kind(motion.kind),
         tag,
     }

@@ -711,10 +711,13 @@ type DraftFn = Arc<dyn Fn(DraftGeometry<'_>) + Send + Sync>;
 struct DraftPanic(Box<dyn std::any::Any + Send>);
 
 #[derive(Clone, Copy)]
-enum PlanScope {
+enum PlanScope<'a> {
     /// Setups, operations and tools without toolpaths.
     Outline,
+    /// A read-only calculation requested for one operation. No paths or commits.
+    Calculator(&'a str),
     /// Outline explicit candidate setups and keep the ones with work.
+    #[cfg(feature = "test-programs")]
     SetupSuggestions,
     Paths {
         final_stock: bool,
@@ -861,6 +864,7 @@ impl Planner {
         self.cancellation = cancellation;
     }
 
+    #[cfg(feature = "test-programs")]
     /// The setups a part calls for: the top, and each other face whose
     /// features only that face's tool reaches, named by the face, with the
     /// job's origin. A job given these setups and asked for its suggestions
@@ -878,6 +882,7 @@ impl Planner {
             .map(|face| Setup {
                 id: face.into(),
                 axes: SetupAxes::facing(face).expect("known setup direction"),
+                fixture_program: true,
                 ..Setup::default()
             })
             .collect();
@@ -900,13 +905,58 @@ impl Planner {
         Ok(setups)
     }
 
+    #[cfg(feature = "test-programs")]
     /// The job with [`Planner::suggest_setups`]'s setups when it has none of
     /// its own, each offering its suggested operations.
     pub fn with_suggested_setups(&mut self, part: &Part, mut job: Job) -> Result<Job, String> {
         if job.setups.is_empty() {
             job.setups = self.suggest_setups(part, &job, &engine::NextRegistry::default())?;
+        } else {
+            for setup in &mut job.setups {
+                setup.fixture_program = true;
+            }
         }
         Ok(job)
+    }
+
+    /// Run the cutting calculator for one chosen cutter and operation. The
+    /// document, authored overrides and planning defaults remain unchanged.
+    pub fn calculate_cut(
+        &mut self,
+        part: &Part,
+        job: Job,
+        operation: &str,
+        registry: &engine::NextRegistry,
+    ) -> Result<Operation, String> {
+        let planned = plan_with_assemblies(
+            part,
+            job,
+            self,
+            registry,
+            PlanScope::Calculator(operation),
+            &job_policy::SetupAssemblies::default(),
+        )?;
+        let op = planned
+            .job
+            .operations
+            .into_iter()
+            .find(|op| op.id == operation)
+            .ok_or("Choose an operation in this job.")?;
+        if op
+            .calculated
+            .as_ref()
+            .is_some_and(|c| c["tool"].is_string() && c["spindle_rpm"].is_number())
+        {
+            Ok(op)
+        } else {
+            Err(op.readouts["calculationNote"]
+                .as_str()
+                .or(op.reason.as_deref())
+                .unwrap_or(
+                    "Select one tool and complete the operation geometry before calculating.",
+                )
+                .to_owned())
+        }
     }
 
     pub fn outline(
@@ -1164,7 +1214,7 @@ fn plan_with_assemblies(
     job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
-    scope: PlanScope,
+    scope: PlanScope<'_>,
     assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
     plan_job(part, job, cache, registry, scope, assemblies)
@@ -1175,7 +1225,7 @@ fn plan_job(
     mut job: Job,
     cache: &mut Planner,
     registry: &engine::NextRegistry,
-    scope: PlanScope,
+    scope: PlanScope<'_>,
     assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
     for op in &mut job.operations {
@@ -1195,7 +1245,10 @@ fn plan_job(
     job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
+    #[cfg(feature = "test-programs")]
     let setup_suggestions = matches!(scope, PlanScope::SetupSuggestions);
+    #[cfg(not(feature = "test-programs"))]
+    let setup_suggestions = false;
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
     if job
@@ -1235,7 +1288,7 @@ fn plan_job(
     let rough_up = job.setups.first().map_or(Ok([0., 0., 1.]), |setup| {
         setup.axes.rows().map(|rows| rows[2])
     })?;
-    let plastic_finish = job.prefs.full_depth_finish(&job.material);
+    let plastic_finish = job.prefs.full_depth_finish();
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, rough_up);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
@@ -1275,11 +1328,11 @@ fn plan_job(
         })
         .map(|operation| operation.kind == strategy_targets::TAP_KIND)
         .max();
-    // A bar on a rotary is turned to its other sides in the one setup.
+    // Stock and kinematics constrain paths, never the authored setup list.
+    // Only the test generator may collapse its own trial orientations.
     let rotary_bar = rotary_plan::carries_bar(&job, part)?;
+    #[cfg(feature = "test-programs")]
     if rotary_bar {
-        // Side setups a three-axis plan made before the job was put on the
-        // rotary are dropped; one that holds an authored cut is kept.
         let authored: HashSet<_> = job
             .operations
             .iter()
@@ -1289,7 +1342,7 @@ fn plan_job(
         let mut index = 0;
         job.setups.retain(|setup| {
             index += 1;
-            index == 1 || authored.contains(&setup.id)
+            !setup.builds_fixture() || index == 1 || authored.contains(&setup.id)
         });
     }
     let options = plan::Options {
@@ -1332,10 +1385,7 @@ fn plan_job(
         part,
         production_registry.then_some(&tools),
     )?;
-    let shortest_stickout = job
-        .tools
-        .shortest_stickout
-        .unwrap_or(job.material == "titanium");
+    let shortest_stickout = job.tools.shortest_stickout.unwrap_or(false);
     let (workholding, workholding_source) = job.workholding_setting(None);
     // Which way the rotary turns for a positive angle. A profile's sign is
     // not measured on the machine, so it stays unverified until the job
@@ -1376,6 +1426,7 @@ fn plan_job(
     // does not declare it, by operation.
     let mut coolant_off = HashMap::new();
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
+    let mut engagement_notes = Vec::new();
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
@@ -1384,7 +1435,7 @@ fn plan_job(
     let mut carried_centers = HashMap::new();
     let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
-    let outline = matches!(scope, PlanScope::Outline | PlanScope::SetupSuggestions);
+    let outline = !matches!(scope, PlanScope::Paths { .. });
     let total = job.operations.iter().filter(|op| op.enabled).count();
     let mut done = 0;
     let bar = job
@@ -1472,6 +1523,15 @@ fn plan_job(
         }
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
+            calculator: if let PlanScope::Calculator(id) = scope {
+                Some(id)
+            } else {
+                None
+            },
+            choose_tools: job
+                .setups
+                .iter()
+                .any(|s| s.id == setup_id && s.builds_fixture()),
             tools: &tools,
             job_material: &job.material,
             machine: &machine_profile,
@@ -1844,6 +1904,13 @@ fn plan_job(
                     None
                 }
                 Ok(planner) => {
+                    // The pending stock transition belongs to the preceding
+                    // operation. Complete it while its audit is still owned
+                    // here, before announcing that the next operation begins.
+                    cache.check_canceled()?;
+                    if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
+                        failed_sweeps.push(error);
+                    }
                     if let PlanScope::Paths { pass, .. } = scope
                         && let Some(progress) = &cache.progress
                     {
@@ -1854,9 +1921,6 @@ fn plan_job(
                             pass,
                         });
                         cache.check_canceled()?;
-                    }
-                    if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
-                        failed_sweeps.push(error);
                     }
                     if std::mem::take(&mut measure_carried_center)
                         && let Some(stock) = job_stock.query_view()
@@ -2200,6 +2264,18 @@ fn plan_job(
                 adaptive_gaps = planned.adaptive_gaps;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
+                        // Only this plan's published cut can carry an engagement
+                        // warning. Keep its typed witness separate from general
+                        // planning notes and the final stock display.
+                        if published.is_some()
+                            && let Some(diagnostic) = readouts.get(engine::FINISH_STOCK_WARNING)
+                        {
+                            engagement_notes.push(json!({
+                                "kind":"finish_engagement", "severity":"warning",
+                                "text":diagnostic["detail"], "diagnostic":diagnostic,
+                                "target":{"op":operation.id, "setup":operation.setup},
+                            }));
+                        }
                         if let Some(leftovers) = readouts
                             .get("wallFinish")
                             .or_else(|| readouts.get("slot"))
@@ -2667,7 +2743,7 @@ fn plan_job(
                 target["op"] = json!(load.id);
             }
             match assessment.classification {
-                workholding::Classification::Ok => {},
+                workholding::Classification::Ok | workholding::Classification::Unrated => {},
                 workholding::Classification::Warn => adequacy_notes.push(json!({
                     "kind":"workholding_adequacy_warning", "severity":"warning", "text":text, "target":target,
                     "workholdingFindings":assessment.findings, "overhangMm":assessment.overhang_mm,
@@ -2733,6 +2809,7 @@ fn plan_job(
         .map(|warning| json!(warning.to_string()))
         .collect();
     notes.extend(adequacy_notes);
+    notes.extend(engagement_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
         && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");
     notes.extend(job.operations.iter().filter_map(|op| {
@@ -2882,7 +2959,20 @@ fn normalize_geometry(
     tools: Option<&job::Library<'_>>,
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
     let mut authored = HashMap::new();
+    let mut positions = HashMap::new();
+    let mut sequence = HashMap::<String, u32>::new();
     for mut operation in std::mem::take(&mut job.operations) {
+        // A UUID names a cut, never its priority. Resolve missing order
+        // before traversing any maps of geometry or operation identities.
+        let position = sequence.entry(operation.setup.clone()).or_default();
+        if !job
+            .setups
+            .iter()
+            .any(|s| s.id == operation.setup && s.builds_fixture())
+        {
+            operation.order.get_or_insert(*position);
+        }
+        *position += 1;
         if operation.kind != OpKind::Bore
             && (operation.targets.is_some()
                 || operation.geometry.is_some()
@@ -2902,6 +2992,7 @@ fn normalize_geometry(
             }
         }
         let key = operation.id.clone();
+        positions.insert(key.clone(), positions.len());
         if key.is_empty() || authored.insert(key, operation).is_some() {
             return Err("operation IDs must be nonempty and unique".into());
         }
@@ -3131,7 +3222,11 @@ fn normalize_geometry(
                 continue;
             }
             let mut saved = authored.remove(&template_id);
-            if saved.is_none() && kind == strategy_targets::THREAD && !rigid_tap {
+            if setup.builds_fixture()
+                && saved.is_none()
+                && kind == strategy_targets::THREAD
+                && !rigid_tap
+            {
                 let tap_id = operation_id(&id, strategy_targets::TAP_KIND.as_str(), &geometry);
                 if authored.get(&tap_id).is_some_and(|op| {
                     op.geometry.is_none()
@@ -3148,7 +3243,7 @@ fn normalize_geometry(
             }
             if saved.is_none() {
                 // A setup offers its recognized operations only once asked.
-                if !setup.suggest {
+                if !setup.builds_fixture() {
                     continue;
                 }
                 suggestions.insert(template_id.clone());
@@ -3164,7 +3259,7 @@ fn normalize_geometry(
             operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;
-            if strategy_targets::is_roughing(kind) {
+            if setup.builds_fixture() && strategy_targets::is_roughing(kind) {
                 suggested_roughing(&mut operation);
             }
             operation.order.get_or_insert(index as u32);
@@ -3205,7 +3300,7 @@ fn normalize_geometry(
             })
             .map(|op| op.id.clone())
             .collect::<Vec<_>>();
-        user_ids.sort();
+        user_ids.sort_by_key(|id| positions[id]);
         for operation_id in user_ids {
             let mut operation = authored
                 .remove(&operation_id)
@@ -3291,10 +3386,13 @@ fn normalize_geometry(
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
-        if !job.prefs.keep_operation_order {
+        if setup.builds_fixture() && !job.prefs.keep_operation_order {
             order_finish_preparation(&mut entries, part);
         }
-        if let Some(tools) = tools {
+        let rest_prefix = format!("{id}-roughing-rest-");
+        if (setup.builds_fixture() || authored.keys().any(|key| key.starts_with(&rest_prefix)))
+            && let Some(tools) = tools
+        {
             let targets = automatic_floor_rest(
                 &entries,
                 document,
@@ -3309,13 +3407,15 @@ fn normalize_geometry(
                 if saved.is_none() {
                     // A rest cut is a suggestion too. Replan a saved one, but
                     // do not recreate a deleted cut in a manual setup.
-                    if !setup.suggest {
+                    if !setup.builds_fixture() {
                         continue;
                     }
                     suggestions.insert(target_id.clone());
                 }
                 let mut operation = saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
-                suggested_roughing(&mut operation);
+                if setup.builds_fixture() {
+                    suggested_roughing(&mut operation);
+                }
                 operation.id = target_id;
                 operation.setup.clone_from(&id);
                 operation.kind = spec::OpKind::Roughing;
@@ -3327,15 +3427,16 @@ fn normalize_geometry(
                 entries.push((operation, geometry));
             }
         }
-        let rest_prefix = format!("{id}-roughing-rest-");
-        let is_generated_rest = |op: &Operation| op.id.starts_with(&rest_prefix);
+        let is_generated_rest =
+            |op: &Operation| setup.builds_fixture() && op.id.starts_with(&rest_prefix);
         entries.sort_by(|(a, _), (b, _)| {
             a.order
                 .cmp(&b.order)
                 .then_with(|| is_generated_rest(b).cmp(&is_generated_rest(a)))
+                .then_with(|| positions.get(&a.id).cmp(&positions.get(&b.id)))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        if entries.iter().any(|(op, _)| is_generated_rest(op)) {
+        if setup.builds_fixture() && entries.iter().any(|(op, _)| is_generated_rest(op)) {
             // Generated rest starts at its finish's position. Persist their
             // resolved order so a workbench insertion preserves the prefix.
             for (index, (op, _)) in entries.iter_mut().enumerate() {
@@ -3366,7 +3467,7 @@ fn normalize_geometry(
         document["operations"] = Value::Array(ops);
     }
     let mut stale: Vec<_> = authored.into_values().collect();
-    stale.sort_by(|a, b| a.id.cmp(&b.id));
+    stale.sort_by_key(|op| positions[&op.id]);
     for mut operation in stale {
         if operation.targets.is_none()
             && operation.geometry.is_none()
@@ -4516,7 +4617,12 @@ mod avoidance_tests {
         };
         assert!(refused(LinkRefusal::AvoidZone).contains("would cross a protected floor"));
         assert!(refused(LinkRefusal::FinalRetract).contains("end where the tool cannot lift out"));
-        let withdrawal = no_entry(at, Some(EntryBlock::Withdrawal), None, entry);
+        let withdrawal = no_entry(
+            at,
+            Some(EntryBlock::Withdrawal { clearance_mm: 0.2 }),
+            None,
+            entry,
+        );
         assert!(warning(&[band(withdrawal, 1, 4)]).contains("meet unroughed stock"));
         // Pieces alone make no coverage warning.
         assert!(super::coverage_warning(&[stock], &|xyz| xyz).is_none());

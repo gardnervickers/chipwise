@@ -23,6 +23,9 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod recipe;
+pub use recipe::{CutRecipe, RecipeName};
+
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
 pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;

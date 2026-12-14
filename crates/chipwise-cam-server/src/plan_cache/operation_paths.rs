@@ -54,7 +54,7 @@ mod tests {
         },
     };
 
-    use chipwise_cam::{Job, OperationPlanningSource, Planner, analyse_step};
+    use chipwise_cam::{OperationPlanningSource, Planner, analyse_step};
     use chipwise_geom::{Curve3, Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
     use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
     use serde_json::json;
@@ -123,12 +123,8 @@ mod tests {
         ))
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let saved_inputs = serde_json::to_vec(
-            &Planner::default()
-                .with_suggested_setups(&part, Job::default())
-                .unwrap(),
-        )
-        .unwrap();
+        let fixture = crate::authored::draft("cube.step", &part, false);
+        let saved_inputs = serde_json::to_vec(&fixture.prepare(&part).unwrap()).unwrap();
         let store = || {
             Arc::new(CountWrites {
                 files: OperationPaths::new(workspace.path()),

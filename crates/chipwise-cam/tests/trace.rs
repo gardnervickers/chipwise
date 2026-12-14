@@ -155,7 +155,7 @@ fn a_chamfer_too_wide_for_every_cone_keeps_the_tool() {
             "top",
             OperationTargets::default(),
             None,
-            Default::default(),
+            serde_json::from_value(json!({"tool":"cm10"})).unwrap(),
         )
         .unwrap();
     let planned = Planner::default().plan_preview(&part, job).unwrap();
@@ -169,11 +169,7 @@ fn a_chamfer_too_wide_for_every_cone_keeps_the_tool() {
         .calculated
         .as_ref()
         .and_then(|cut| cut["tool"].as_str());
-    assert!(
-        tool.is_some_and(|tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)),
-        "{:?}",
-        chamfer.calculated
-    );
+    assert!(tool == Some("cm10"), "{:?}", chamfer.calculated);
 }
 
 /// Fusion's tangential extension: a trace along an open chain runs on past
@@ -238,7 +234,12 @@ fn a_shortest_stickout_trace_keeps_its_holder_above_the_stock() {
         )
         .unwrap();
     let planned = Planner::default().plan_preview(&part, job).unwrap();
-    let op = planned.job.operations.iter().find(|op| op.id == id).unwrap();
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
     let calculated = op.calculated.as_ref().unwrap();
     let stickout = calculated["stickout_mm"].as_f64().unwrap();
     let flutes: f64 = 3.0;
@@ -280,5 +281,8 @@ fn a_trace_depth_picked_as_a_point_cuts_to_its_height() {
     };
     let typed = deepest(json!({"tool": "em2", "trace_depth_mm": 0.4}));
     let picked = deepest(json!({"tool": "em2", "trace_depth_to": [0.0, 0.0, top - 0.4]}));
-    assert!((typed - picked).abs() < 1e-6, "typed Z{typed}, picked Z{picked}");
+    assert!(
+        (typed - picked).abs() < 1e-6,
+        "typed Z{typed}, picked Z{picked}"
+    );
 }

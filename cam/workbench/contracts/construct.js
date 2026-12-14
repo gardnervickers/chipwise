@@ -7,7 +7,7 @@
 //
 // Every rule reads the kind's schema from the manifest (the host's answer);
 // no kind id is named here.
-import { cutsFeature, declares, kindChoice, withTarget, withoutTarget } from './proposals.js';
+import { cutsFeature, declares, kindChoice, withTarget, withoutTarget } from './features.js';
 import { widgetOf } from './fields.js';
 import { faceSetsOf } from './picks.js';
 import { pickerName } from './adder.js';
@@ -38,7 +38,7 @@ const toolField = (manifest, id) => manifest.fields(baseOf(manifest, id)).find((
 export const takesTool = (manifest, id) => Boolean(toolField(manifest, id));
 
 // What a toolpath still needs before it is planned: a tool, geometry, both
-// or neither. A tool the plan chose is no choice; `whole` is the operator's
+// or neither. `whole` is the operator's
 // choice of its kind's scope instead of picks, where it has one.
 export function draftNeeds(manifest, op, whole = false) {
   const scope = scopeOf(manifest, op.kind);
@@ -72,9 +72,9 @@ export function geometryWords(targets) {
 export function draftEdit(manifest, op, body, whole = false) {
   const next = {...op};
   const {toolId, targets, reset} = body;
-  if (toolId !== undefined) Object.assign(next, {toolId, toolSource:toolId ? 'override' : 'auto'});
+  if (toolId !== undefined) Object.assign(next, {toolId, toolSource:toolId ? 'override' : 'unset'});
   const toolKey = toolField(manifest, op.kind)?.key;
-  if (toolKey && reset?.includes(toolKey)) next.toolSource = 'auto';
+  if (toolKey && reset?.includes(toolKey)) Object.assign(next, {toolId:null, toolSource:'unset'});
   if (targets !== undefined) next.targets = targets;
   const all = whole || (op.enabled !== false && !explicitTargets(op.targets));
   const was = !incomplete(draftNeeds(manifest, op, all));
@@ -108,13 +108,8 @@ function pickerSettings(manifest, choice, carried = {}) {
   return structuredClone({...spec?.picker?.initialParams, ...carried, ...spec?.create?.params});
 }
 
-// The add command for a kind picked in the add pane: its kind's defaults,
-// aimed at the features of a fit chip if one was clicked, and nothing taken
-// from other toolpaths. Missing a tool or geometry, it is a draft, switched
-// off. It goes after `after` (the toolpath selected when the pane opened),
-// else last. A preset adds its kind with its settings, named for the entry
-// picked; with nothing selected it goes ahead of the setup's first toolpath
-// planned the same way, so it meets the stock they would.
+// Only explicit selections supply targets or insertion points. Every
+// method appends unless the operator selected a preceding path.
 export function newToolpath(manifest, job, setupId, choice, features = [], after = null) {
   const preset = manifest.kind(choice)?.create;
   const body = {kind:preset?.kind ?? choice, setup:setupId};
@@ -123,11 +118,6 @@ export function newToolpath(manifest, job, setupId, choice, features = [], after
   if (preset) body.name = freshName(job, pickerName(manifest.kind(choice)));
   const ops = job.setups.find((x) => x.id === setupId)?.ops ?? [];
   if (after && ops.some((op) => op.id === after)) body.after = after;
-  else if (preset) {
-    const planner = (id) => manifest.kind(id)?.nativeKind ?? '';
-    const at = ops.findIndex((op) => planner(op.kind) === planner(preset.kind));
-    if (at > 0) body.after = ops[at - 1].id;
-  }
   if (features.length) body.targets = features.reduce((t, f) => withTarget(manifest, t, f), {});
   const needs = draftNeeds(manifest, {kind:body.kind, targets:body.targets});
   if (incomplete(needs)) body.enabled = false;
@@ -232,7 +222,7 @@ export function changeCommands(manifest, setupId, op, choice, offer, {mode = 're
   const params = pickerSettings(manifest, choice, carry.settings ? offer.settings.params : {});
   if (Object.keys(params).length) body.params = params;
   const whole = Boolean(carry.geometry && offer.geometry?.whole);
-  const needs = draftNeeds(manifest, {kind:offer.kind, toolSource:body.toolId ? 'override' : 'auto', toolId:body.toolId, targets:body.targets}, whole);
+  const needs = draftNeeds(manifest, {kind:offer.kind, toolSource:body.toolId ? 'override' : 'unset', toolId:body.toolId, targets:body.targets}, whole);
   if (incomplete(needs)) body.enabled = false;
   const commands = [{action:'add', body}];
   if (mode === 'replace') commands.push({action:'delete', target:op.id});

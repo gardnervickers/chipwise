@@ -290,26 +290,23 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> N
                 (_, Some(at)) => format!("{} Check {at}.", source.message),
                 (_, None) => source.message.clone(),
             };
-            if source.kind == PlanErrorKind::ExcessFinishStock {
-                message
-                    .push_str(" Rough this area first by adding or enabling a roughing operation.");
-            }
+            message.push_str(super::finish_excess::stock_advice(source, setup));
             return error;
         }
         if source.kind != PlanErrorKind::NoAdmissibleEntry {
             return error;
         }
-        let Some(stock) = NextPlanError::entry_detail(source.link_refusal) else {
+        let Some((stock, known_blocker)) = NextPlanError::entry_detail(source.link_refusal) else {
             return error;
         };
-        let advice = if one_way {
-            "Clear an entry opening or leave room for the approach along the row or inside the selected floor."
-        } else {
-            "Rough an entry opening or select a cutter with room to ramp within the floor."
-        };
-        *message = format!(
-            "The cutter has no clear approach or withdrawal at this floor.{stock} {advice}"
-        );
+        *message = format!("The cutter has no clear approach or withdrawal at this floor.{stock}");
+        if !known_blocker {
+            message.push_str(if one_way {
+                " Clear an entry opening or leave room for the approach along the row or inside the selected floor."
+            } else {
+                " Rough an entry opening or select a cutter with room to ramp within the floor."
+            });
+        }
         if let Some(point) = source.location
             && let Ok(transform) = crate::plan::setup_transform(setup)
         {

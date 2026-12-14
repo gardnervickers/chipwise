@@ -866,11 +866,9 @@ mod tests {
         use chipwise_cam::{Planner, analyse_step};
         use chipwise_sim::motion::JointMove;
 
-        use crate::draft::Draft;
-
         let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
         let part = analyse_step(plate).unwrap();
-        let draft = Draft::new("drilled-plate.step", "");
+        let draft = crate::authored::draft("drilled-plate.step", &part, false);
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -891,10 +889,7 @@ mod tests {
         assert!(clearance.is_empty(), "{clearance:#?}");
 
         let lowered = &simulation.lowering.as_ref().expect("posted").setup();
-        let fixture = lowered
-            .fixtures
-            .first()
-            .expect("the plate sits in a vise");
+        let fixture = lowered.fixtures.first().expect("the plate sits in a vise");
         let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
         let bounds = fixture.mesh.bounds();
         let inside = frame.work(((bounds.min + bounds.max) * 0.5).to_array());
@@ -967,11 +962,11 @@ mod tests {
         use chipwise_cam::{Planner, analyse_step};
         use chipwise_sim::motion::JointMove;
 
-        use crate::{draft::Draft, program::LoweredSetup};
+        use crate::program::LoweredSetup;
 
         let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
         let part = analyse_step(plate).unwrap();
-        let draft = Draft::new("drilled-plate.step", "");
+        let draft = crate::authored::draft("drilled-plate.step", &part, false);
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -1058,11 +1053,11 @@ mod tests {
         use chipwise_cam::{Planner, analyse_step};
         use chipwise_sim::motion::JointMove;
 
-        use crate::{draft::Draft, program::LoweredSetup};
+        use crate::program::LoweredSetup;
 
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::authored::draft("cube.step", &part, false);
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -1144,11 +1139,9 @@ mod tests {
     fn a_drill_retracting_up_its_own_hole_is_not_contact() {
         use chipwise_cam::{Planner, analyse_step};
 
-        use crate::draft::Draft;
-
         let plate = include_bytes!("../../../cam/fixtures/coupons/holes.step");
         let part = analyse_step(plate).unwrap();
-        let draft = Draft::new("holes.step", "");
+        let draft = crate::authored::draft("holes.step", &part, false);
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare_for_plan(&part).unwrap())
             .unwrap();
@@ -1201,9 +1194,13 @@ mod tests {
             ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
         };
         let mut row = issue(&gouge);
-        let evidence: chipwise_finding::FindingEvidence =
-            serde_json::from_value(row.as_object_mut().unwrap().remove("findingEvidence").unwrap())
-                .unwrap();
+        let evidence: chipwise_finding::FindingEvidence = serde_json::from_value(
+            row.as_object_mut()
+                .unwrap()
+                .remove("findingEvidence")
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(evidence.id, gouge.id());
         assert_eq!(evidence.finding, gouge);
         assert_eq!(
@@ -1248,12 +1245,10 @@ mod tests {
     /// what earlier replays kept.
     #[test]
     fn two_setups_replay_and_play_the_same_at_one_and_four_threads() {
-        use crate::{draft::Draft, release};
+        use crate::release;
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
         let part = chipwise_cam::analyse_step(flip).unwrap();
-        let mut draft = Draft::new("flip.step", "");
-        draft.add_setup("top", None).unwrap();
-        draft.add_setup("bottom", None).unwrap();
+        let draft = crate::authored::draft("flip.step", &part, true);
         let planned = chipwise_cam::Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
@@ -1316,12 +1311,12 @@ mod tests {
             paths.remove(paths.len() - 1);
             let next = Simulations::new(Arc::default(), memo);
             let replay = next.get(2, top, &part, &edited).unwrap();
-            assert!(Arc::ptr_eq(&replay.stock, &prior.completed(top).unwrap().stock));
-            let playback = next.playback(2, top, &part, &edited).unwrap();
             assert!(Arc::ptr_eq(
-                &playback.stock,
-                &original.stock
+                &replay.stock,
+                &prior.completed(top).unwrap().stock
             ));
+            let playback = next.playback(2, top, &part, &edited).unwrap();
+            assert!(Arc::ptr_eq(&playback.stock, &original.stock));
         }
     }
 }

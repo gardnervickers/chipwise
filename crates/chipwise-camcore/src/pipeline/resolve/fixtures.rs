@@ -241,6 +241,153 @@ pub(super) fn relief_mm(context: ResolveCtx<'_, '_, '_>) -> f64 {
     TRIM_RELIEF_MM.min(context.env.assembly.cutter().profile().max_radius() / 4.0)
 }
 
+/// A fixture can open a closed contour on the far side of the seam. Its
+/// tail and head are then a single cut in that order. Only rotate geometry
+/// the pattern marked cyclic. Never draw a connector across a clipped gap.
+pub(super) fn join_cycle(pieces: &mut Vec<ResolvedPass>) {
+    let [first, .., last] = pieces.as_slice() else {
+        return;
+    };
+    let Some(seam) = first.info.loop_seam else {
+        return;
+    };
+    if first.split_before.is_some()
+        || last.split_after.is_some()
+        || first.split_after != Some(SplitReason::FixtureAvoid)
+        || last.split_before != Some(SplitReason::FixtureAvoid)
+        || first.info != last.info
+        || first.info.prepared_entry
+        || first.info.wear.is_some()
+        || first.info.closed_cavity_depth_mm.is_some()
+        || first.info.entry_runway.is_some()
+        || first.info.finish_link.is_some()
+        || first.curves.is_empty() != last.curves.is_empty()
+        || first.axis_decisions.is_empty() != last.axis_decisions.is_empty()
+        || first.guide_parameters.is_some() != last.guide_parameters.is_some()
+        || first.off_contact.is_empty() != last.off_contact.is_empty()
+    {
+        return;
+    }
+    let Some(start) = first.samples.iter().position(|sample| sample.tip == seam) else {
+        return;
+    };
+    let Some(end) = last.samples.last() else {
+        return;
+    };
+    if start + 1 >= first.samples.len()
+        || end.tip != seam
+        || end.axis != first.samples[start].axis
+        || end.contact != first.samples[start].contact
+    {
+        return;
+    }
+
+    let mut joined = pieces.pop().unwrap();
+    let head = &mut pieces[0];
+    // The destination of each chord carries its feed, kind and source.
+    // Guide parameters still refer to their original, unrotated stations.
+    joined.samples.extend(head.samples.drain(start + 1..));
+    joined
+        .curves
+        .extend(head.curves.iter().skip(start).copied());
+    if let (Some(dst), Some(src)) = (&mut joined.guide_parameters, &head.guide_parameters) {
+        dst.extend_from_slice(&src[start + 1..]);
+    }
+    joined
+        .axis_decisions
+        .extend(head.axis_decisions.iter().skip(start + 1).copied());
+    joined
+        .off_contact
+        .extend(head.off_contact.iter().skip(start + 1).copied());
+    joined.split_after = head.split_after;
+    joined.info.loop_seam = None;
+    *head = joined;
+}
+
+#[test]
+fn a_clipped_cycle_keeps_its_chords_and_never_bridges_a_gap() {
+    use crate::pattern::PassInfo;
+    use chipwise_toolpath::{Feed, MoveKind, MoveTag};
+
+    // A circle in the YZ plane. The fixture interrupts the far half.
+    let seam = Point3::Y;
+    let sample = |tip, station| PoseSample {
+        tip,
+        axis: Unit3::X,
+        kind: MoveKind::Cut,
+        feed: Feed::PerMinute(station),
+        contact: None,
+        tag: MoveTag::default(),
+    };
+    let arc = |from, to| Curve3::Arc {
+        from,
+        to,
+        center: Point3::ZERO,
+        normal: Unit3::X,
+    };
+    let split = Some(SplitReason::FixtureAvoid);
+    let fragment = |a, b, s: f64, before, after| ResolvedPass {
+        info: PassInfo {
+            loop_seam: Some(seam),
+            ..PassInfo::cut(3, 0.)
+        },
+        samples: vec![sample(a, s), sample(b, s + 1.)],
+        curves: vec![arc(a, b)],
+        guide_parameters: Some(vec![s, s + 1.]),
+        axis_decisions: Vec::new(),
+        off_contact: vec![None; 2],
+        split_before: before,
+        split_after: after,
+    };
+    let head = fragment(seam, Point3::Z, 1., None, split);
+    let tail = fragment(-Point3::Z, seam, 5., split, None);
+    let pair = vec![head, tail];
+    let mut joined = pair.clone();
+    join_cycle(&mut joined);
+    assert_eq!(joined.len(), 1);
+    let pass = &joined[0];
+    assert_eq!(pass.curves, [arc(-Point3::Z, seam), arc(seam, Point3::Z)]);
+    assert_eq!(
+        pass.samples,
+        [
+            sample(-Point3::Z, 5.),
+            sample(seam, 6.),
+            sample(Point3::Z, 2.)
+        ]
+    );
+    assert_eq!(pass.guide_parameters.as_deref().unwrap(), [5., 6., 2.]);
+    assert_eq!(pass.off_contact.len(), 3);
+    assert_eq!((pass.split_before, pass.split_after), (split, split));
+    for mut rejected in [
+        {
+            let mut p = pair.clone();
+            p[1].samples[1].tip.z = 1e-12;
+            p
+        },
+        {
+            let mut p = pair.clone();
+            p[0].samples[0].axis = Unit3::Y;
+            p
+        },
+        {
+            let mut p = pair.clone();
+            p[1].split_after = split;
+            p
+        },
+        {
+            let mut p = pair.clone();
+            for piece in &mut p {
+                piece.info.loop_seam = None;
+            }
+            p
+        },
+    ] {
+        let original = rejected.clone();
+        join_cycle(&mut rejected);
+        assert_eq!(rejected, original);
+    }
+}
+
 fn empty_fragment(pass: &ResolvedPass, before: Option<SplitReason>) -> ResolvedPass {
     let mut info = pass.info;
     if before == Some(SplitReason::FixtureAvoid) {

@@ -9,9 +9,9 @@ use crate::spec::{
     OpKind, Setting,
     settings::{
         FEED, FINISH_STRATEGY, MIN_REST_VOLUME, OFFSET_PASSES, PECK, PITCH, PLUNGE,
-        REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP,
-        REST_SLOPE, REST_SOURCE, REST_TOLERANCE, ROUGHING_FEED, ROUGHING_STEPDOWN,
-        ROUGHING_STEPOVER, SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, TOOL,
+        REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP, REST_SLOPE,
+        REST_SOURCE, REST_TOLERANCE, ROUGHING_FEED, ROUGHING_STEPDOWN, ROUGHING_STEPOVER,
+        SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, TOOL,
     },
 };
 
@@ -51,7 +51,7 @@ pub struct OperationPreferences {
     pub auto_chamfer: bool,
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,
-    /// How hard automatic feeds and speeds push: "gentle", "normal" or
+    /// Intent for explicit calculator requests: "gentle", "normal" or
     /// "push", through the feeds engine's intent presets.
     pub feeds_feel: Option<String>,
 }
@@ -81,8 +81,8 @@ impl OperationPreferences {
         }
     }
 
-    pub(crate) fn full_depth_finish(&self, material: &str) -> bool {
-        self.plastic_finish.unwrap_or(material == "acetal")
+    pub(crate) fn full_depth_finish(&self) -> bool {
+        self.plastic_finish.unwrap_or(false)
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -94,11 +94,7 @@ impl OperationPreferences {
             return Err("finish allowances must be finite and nonnegative".into());
         }
         if let Some(strategy) = &self.pocket_roughing {
-            enum_value(
-                &json!(strategy),
-                "pocketRoughing",
-                &["adaptive"],
-            )?;
+            enum_value(&json!(strategy), "pocketRoughing", &["adaptive"])?;
         }
         if let Some(direction) = &self.cut_direction {
             enum_value(
@@ -240,7 +236,8 @@ impl Settings {
                         tag["calc"] = value.clone();
                     }
                 } else {
-                    self.set(key, value.clone(), "calc");
+                    let origin = crate::cutting::CutRecipe::parameter_source(calculated, key);
+                    self.set(key, value.clone(), origin);
                 }
             }
         }
@@ -390,7 +387,12 @@ pub(crate) fn resolve_rest(
         settings.resolve(setting.native, wanted, &Value::Null, default);
     }
     if kind == OpKind::Rest {
-        settings.resolve(FINISH_STRATEGY.native, wanted, &Value::Null, json!("automatic"));
+        settings.resolve(
+            FINISH_STRATEGY.native,
+            wanted,
+            &Value::Null,
+            json!("automatic"),
+        );
         settings.resolve(REST_SLOPE.native, wanted, &Value::Null, json!(45.0));
     }
     if kind == OpKind::Pencil {

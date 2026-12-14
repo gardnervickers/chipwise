@@ -257,8 +257,7 @@ export function opAction(op: any, name: string, data: any = {}) {
     const at = op.refusal?.at;
     const setup = at?.setup ?? S.doc.opSetup.get(op.id);
     if (setup && setup !== viewport.active) viewport.activate(setup, true);
-    S.mark = {kind:'refusal', op:op.id};
-    if (at?.xyz) viewport.setMarker(at.xyz);
+    if (at?.xyz && at.frame === 'setup') viewport.dive([], [at.xyz]);
   }
 }
 

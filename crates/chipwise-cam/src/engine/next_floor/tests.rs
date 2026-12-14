@@ -29,6 +29,46 @@ const COUPONS: [(&str, &[u8], usize); 3] = [
 ];
 
 #[test]
+fn contact_is_an_equivalent_width_even_at_a_point_outside_the_part() {
+    use chipwise_camcore::pipeline::{PlanError, Stage};
+
+    let setup = json!({"origin_model":[1.,2.,3.],"rotation":[[1,0,0],[0,1,0],[0,0,1]],
+        "part_bounds":{"min":[0.,0.,-5.],"max":[3.,6.,0.]}});
+    let mut source = PlanError::new(
+        &OpId("floor".into()),
+        Stage::Linking,
+        Some(Point3::new(5., 7., 2.)),
+        PlanErrorKind::ExcessFinishStock,
+        "An angular observation.",
+    );
+    source.finish_stock = Some(FinishStockEvidence {
+        dimension: FinishStockLimit::EquivalentWidth {
+            contact_rad: std::f64::consts::FRAC_PI_2,
+            checked_angle_rad: std::f64::consts::FRAC_PI_4,
+            sample_height_mm: 0.42,
+        },
+        configured_limit_mm: 1.,
+        checked_limit_mm: 1.03,
+        observed_mm: Some(4.),
+        stock_above_tip_mm: None,
+    });
+    let diagnostic = floor_link_error(source.into(), &setup, true).diagnostic(&setup);
+    assert_eq!(diagnostic["finishStockLimit"], "equivalentWidth");
+    assert!(diagnostic.get("finishStockObservedMm").is_none());
+    assert_eq!(diagnostic["equivalentSideWidthMm"], 4.);
+    assert_eq!(diagnostic["flankContactLimitDegrees"], 45.);
+    assert_eq!(diagnostic["flankContactDegrees"], 90.);
+    assert_eq!(diagnostic["flankSampleHeightMm"], 0.42);
+    assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
+    let detail = diagnostic["detail"].as_str().unwrap();
+    assert!(detail.contains("An angular observation."), "{detail}");
+    assert!(
+        !detail.contains("Rough") && !detail.contains("allowance"),
+        "{detail}"
+    );
+}
+
+#[test]
 fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() {
     use chipwise_camcore::pipeline::{PlanError, Stage};
 

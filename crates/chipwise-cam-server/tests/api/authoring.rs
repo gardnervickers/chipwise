@@ -31,7 +31,7 @@ async fn reopen(file: Value) -> Job {
     )
     .await;
     let bytes = response_bytes(response, StatusCode::ACCEPTED).await;
-    Job::created(serde_json::from_slice(&bytes).unwrap(), permit, None)
+    Job::created(serde_json::from_slice(&bytes).unwrap(), permit)
 }
 
 #[tokio::test]
@@ -73,11 +73,12 @@ async fn authored_pins_survive_edits_history_and_reopen() {
     let initial = job.plan(1).await;
     let setup = initial["setups"][0]["id"].as_str().unwrap();
 
-    // Planning a fresh job pins nothing: suggestions carry no overrides.
+    // The authored program specifies only the cutter on each operation.
     let file = get(&job.path("/file")).await;
     assert_eq!(file["engine"]["schema_version"], 2);
     for op in file["engine"]["operations"].as_array().unwrap() {
-        assert_eq!(op["overrides"], json!({}), "{op}");
+        assert!(op["overrides"]["tool"].is_string(), "{op}");
+        assert_eq!(op["overrides"].as_object().unwrap().len(), 1, "{op}");
         assert!(op["command"].is_string(), "{op}");
     }
 

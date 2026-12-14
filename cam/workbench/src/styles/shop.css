@@ -122,10 +122,10 @@
 .drack b { font-size: 10.5px; font-weight: 500; color: var(--text-3); }
 .drack button[aria-pressed="true"] b { color: var(--accent); }
 .dlist { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.dcols, .drow { display: grid; grid-template-columns: 40px minmax(0, 1fr) 62px; gap: 8px; align-items: center; }
+.dcols, .drow { display: grid; grid-template-columns: 34px minmax(0, 1fr) 48px 62px; gap: 6px; align-items: center; }
 .dcols { padding: 6px 8px 4px; }
 .dcols span:first-child { grid-column: 1 / 3; }
-.dcols span:last-child, .drow > .num:last-child { text-align: right; }
+.dcols span:not(:first-child), .drow > span.num { text-align: right; }
 .drow { width: 100%; padding: 6px 8px; border-radius: var(--r); border: 1px solid transparent; }
 .drow:hover { background: var(--hover); }
 .drow[aria-pressed="true"] { background: var(--accent-bg); border-color: rgba(116, 198, 255, .4); }

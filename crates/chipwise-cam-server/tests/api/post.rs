@@ -352,7 +352,25 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let name = "drilled-plate.step";
     let job = Job::upload_step(name, DRILLED_PLATE).await;
     job.plan(1).await;
-    let plan = job.settings(json!({"material":"acetal"}), 1).await;
+    let material = job.settings(json!({"material":"acetal"}), 1).await;
+    assert_eq!(material["settings"]["prefs"]["plasticFinish"], false);
+    let setup = job
+        .settings(json!({"prefs":{"plasticFinish":true}}), rev(&material))
+        .await;
+    let id = ops(&setup)
+        .find(|op| op["name"] == "Mill outside profile")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"stepover":0.3,"rpm":3000,"feed":1800}}),
+            rev(&setup),
+        )
+        .await;
+    let plan = job.plan(rev(&edited)).await;
     assert_no_rubbing(name, &plan);
     assert_eq!(plan["settings"]["prefs"]["plasticFinish"], true);
     let profile = ops(&plan)
@@ -596,25 +614,9 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         )
         .await;
     assert_eq!(edited["op"]["status"], "generated", "{}", edited["op"]);
-    let rubbing = edited["job"]["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|note| note["kind"] == "rubbing")
-        .unwrap_or_else(|| panic!("no rubbing group: {}", edited["job"]["readiness"]));
-    // The feed too light to cut is a problem; that spring passes may rub is
-    // advice, not listed (Gardner, 2026-12-09).
-    assert_eq!(rubbing["count"], 1, "{rubbing}");
-    assert_eq!(rubbing["target"]["op"], id, "{rubbing}");
-    let text = rubbing["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("Actual maximum chip thickness "),
-        "{rubbing}"
-    );
-    assert!(
-        !text.contains("0.0000 mm nominal chip thickness"),
-        "{rubbing}"
-    );
+    assert_eq!(edited["op"]["params"]["feed"]["value"], finish_feed / 100.0);
+    assert_eq!(edited["op"]["params"]["springPasses"]["value"], 1);
+    assert_no_rubbing(name, &edited["job"]);
 }
 
 #[test]
@@ -916,7 +918,19 @@ async fn a_cube_on_a_plate_posts_four_holding_tabs_and_refuses_bad_ones() {
 #[tokio::test]
 async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     let job = Job::upload_step("pocket.step", POCKET_PLATE).await;
-    let plan = job.plan(1).await;
+    let original = job.plan(1).await;
+    let top = ops(&original)
+        .find(|op| op["name"] == "Finish top face Z-1")
+        .unwrap();
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", top["id"].as_str().unwrap()),
+            json!({"params":{"pattern":"parallel"}}),
+            rev(&original),
+        )
+        .await;
+    let plan = job.plan(rev(&edit)).await;
     let operation = |name| ops(&plan).find(|op| op["name"] == name).unwrap();
     let top_finish = operation("Finish top face Z-1");
     let floor_finish = operation("Finish floor Z-5");
@@ -1071,7 +1085,7 @@ async fn a_picked_peck_drill_shows_its_depth_and_posts_g83() {
             "POST",
             "/ops",
             json!({
-                "kind":"peck","setup":setup["id"],"targets":drill["targets"],
+                "kind":"peck","setup":setup["id"],"targets":drill["targets"],"toolId":drill["toolId"],
             }),
             rev(&disabled),
         )

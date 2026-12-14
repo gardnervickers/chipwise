@@ -139,7 +139,12 @@ fn an_approved_connection_pins_both_loops_even_with_a_shorter_lead() {
             Ok([1, 2]
                 .map(|id| Pass::Poses {
                     info: PassInfo {
-                        finish_link_from: (id == 2).then_some(1),
+                        finish_link: (id == 2).then_some(chipwise_camcore::pattern::FinishLink {
+                            from: 1,
+                            start: Point3::ZERO,
+                            via: None,
+                            end: Point3::ZERO,
+                        }),
                         ..PassInfo::cut(id, 0.)
                     },
                     samples: rectangle(DQuat::IDENTITY, 0.).0,

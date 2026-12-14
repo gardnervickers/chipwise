@@ -92,22 +92,123 @@ fn account(
     }
 }
 
-/// The rays of `audited`, a stock [PlanningStock::cut_from] proves is the
-/// predecessor cut by this continuation's first `covered` sweeps, cut by
-/// the rest of them, with this continuation's totals counted from every ray
-/// the predecessor had that these differ from.
+pub(super) struct AuditedPrefix {
+    pub covered: usize,
+    rays: [ReplayVec<Ray>; 3],
+}
+
+/// A batch-local optimization can elide retraces that were submitted in
+/// separate audit batches. Match every requested sweep in order, including
+/// its motion, layer and exact geometry. Every unmatched audit sweep must
+/// have been a no-op. A ray archives the first removal of each interval
+/// permanently, so even a later cut over the same area cannot hide a change.
+pub(super) fn audited_prefix(
+    previous: &PlanningStock,
+    audited: &PlanningStock,
+    requested: &[RecordedSweep],
+) -> Option<AuditedPrefix> {
+    let offset = previous.stock.sweeps.len();
+    let count = audited.stock.sweeps.len().checked_sub(offset)?;
+    let covered = requested.len();
+    let matches = |a: &RecordedSweep, b: &RecordedSweep| {
+        a.same(&RecordedSweep {
+            motion: previous.stock.moves.len() + b.motion,
+            ..*b
+        })
+    };
+    let history = |i| &audited.stock.sweeps[offset + i];
+    if count == covered {
+        return requested
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches(history(i), b))
+            .then(|| AuditedPrefix {
+                covered,
+                rays: audited.stock.rays.clone(),
+            });
+    }
+    // The audit's larger stream must itself fit the same solver budgets.
+    if count < covered
+        || !super::super::solved_alike_in_runs(previous.stock.grid, (0..count).map(history))
+    {
+        return None;
+    }
+    let mut next = 0;
+    let mut sources = Vec::with_capacity(count);
+    for a in (0..count).map(history) {
+        sources.push(if requested.get(next).is_some_and(|b| matches(a, b)) {
+            let source = (offset + next) as u32;
+            next += 1;
+            Some(source)
+        } else {
+            None
+        });
+    }
+    if next != covered {
+        return None;
+    }
+    let first = offset + sources.iter().position(Option::is_none)?;
+    let rebind = |axis: usize| {
+        let rays = &audited.stock.rays[axis];
+        let mut updates = Vec::new();
+        let mut valid = true;
+        rays.visit_changed(
+            &previous.stock.rays[axis],
+            |a, b| Arc::ptr_eq(&a.0, &b.0),
+            |index, _, ray| {
+                if !valid
+                    || ray
+                        .intervals
+                        .filtered(|s| s != UNCUT && s as usize >= first)
+                        .next()
+                        .is_none()
+                {
+                    return;
+                }
+                let map = |s: u32| {
+                    if (s as usize) < first {
+                        Some(s)
+                    } else {
+                        sources.get(s as usize - offset).copied().flatten()
+                    }
+                };
+                if ray
+                    .intervals
+                    .filtered(|s| s != UNCUT && map(s).is_none())
+                    .next()
+                    .is_some()
+                {
+                    valid = false;
+                    return;
+                }
+                let intervals = ray
+                    .intervals
+                    .map_sources(|s| map(s).expect("checked the immutable archive"));
+                updates.push((index, Ray::new(intervals, ray.material, ray.live_check)));
+            },
+        );
+        valid.then(|| rays.replace_sorted(updates))
+    };
+    Some(AuditedPrefix {
+        covered,
+        rays: [rebind(0)?, rebind(1)?, rebind(2)?],
+    })
+}
+
+/// Sweep any suffix on the proven rays. Account against the incoming stock
+/// in the continuation's own order, with its own timing and collision tags.
 pub(super) fn adopt_rays(
     predecessor: &PlanningStock,
-    audited: &PlanningStock,
-    covered: usize,
+    prefix: AuditedPrefix,
     totals: &mut ReplayTotals<'_>,
 ) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
+    let covered = prefix.covered;
     let grid = predecessor.stock.grid;
     let sweeps: &[RecordedSweep] = totals.sweeps;
     let rest = &sweeps[covered..];
     let offset = totals.offset + covered as u32;
     let cut = |axis: usize| -> Result<ReplayVec<Ray>, String> {
-        let rays = &audited.stock.rays[axis];
+        let rays = &prefix.rays[axis];
         Ok(if rest.is_empty() {
             rays.clone()
         } else {
@@ -220,7 +321,7 @@ mod tests {
     /// sweeps, in order; it sweeps the rest on them. It then equals the
     /// swept continuation in every ray, total, collision, fingerprint and
     /// historical query, however the audit grouped and timed the moves. A
-    /// gap, a reordering, a retrace split from what it retraces, another
+    /// gap, a reordering, an extra removal, another
     /// predecessor, another blank, another tool or an extra move is swept
     /// instead, with the same result.
     #[test]
@@ -387,14 +488,37 @@ mod tests {
             same(&taken, &format!("{moves} moves"));
         }
 
+        // The path compiler drops horizontal retraces within one submission.
+        // Across audit batches they remain, shifting every later source index.
+        // A reverse traversal and a change of tag still have the same rays
+        // if that discarded sweep removed nothing.
+        let mut reversed = audited.clone();
+        let motion = &mut reversed[1];
+        std::mem::swap(&mut motion.from, &mut motion.to);
+        motion.rapid = true;
+        for (label, path) in [("separate", &audited), ("reversed", &reversed)] {
+            let split = audit(&base, path, &[1, 5], &slabs);
+            assert!(split.stock.sweeps.len() > sweeps);
+            let taken = commit(&split);
+            assert_eq!(taken.adopted, sweeps, "{label}");
+            same(&taken, label);
+            // Remapped sources must also survive a new suffix swept on top.
+            let partial = commit(&audit(&base, &path[..3], &[1, 2], &slabs));
+            assert!(partial.adopted > 0 && partial.adopted < sweeps, "{label}");
+            same(&partial, label);
+        }
+
         let sibling = audit(&base, &timed(&[2], 0.0, 1), &[1], &slabs);
         let gap = timed(&[0, 1, 3, 4, 5], 0.0, 1);
         let order = timed(&[0, 2, 1, 3, 4, 5], 0.0, 1);
         let extra = timed(&[0, 1, 2, 3, 4, 5, 6], 0.0, 1);
         let refused = [
-            // One commit skips a cut that retraces one before it in the
-            // same commit; a commit of the retrace alone sweeps it.
-            ("retrace apart", audit(&base, &audited, &[1, 5], &slabs)),
+            // Matching the other moves is insufficient. The unmatched move
+            // removed material and owns intervals, even if later cuts cross it.
+            (
+                "extra removal",
+                audit(&base, &timed(&[0, 6, 2, 3, 4, 5], 0.0, 1), &[1, 5], &slabs),
+            ),
             ("gap", audit(&base, &gap, &[2, 3], &slabs)),
             ("order", audit(&base, &order, &[6], &slabs)),
             (

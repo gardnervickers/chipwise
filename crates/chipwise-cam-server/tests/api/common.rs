@@ -1,3 +1,5 @@
+#[path = "../support/authored.rs"]
+pub(crate) mod authored;
 use std::{sync::OnceLock, time::Duration};
 
 use axum::{
@@ -16,9 +18,6 @@ use tower::ServiceExt;
 pub(crate) const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 
 pub(crate) static ACTIVE_JOBS: Semaphore = Semaphore::const_new(2);
-
-// A sample can occupy the shared planner for much longer than a cube.
-pub(crate) static ACTIVE_SAMPLES: Semaphore = Semaphore::const_new(1);
 
 pub(crate) fn test_wait() -> Duration {
     std::env::var("CHIPWISE_CAM_TEST_WAIT_SECS")
@@ -99,15 +98,10 @@ pub(crate) struct Job {
     pub(crate) id: String,
     pub(crate) route: String,
     _permit: SemaphorePermit<'static>,
-    _sample_permit: Option<SemaphorePermit<'static>>,
 }
 
 impl Job {
-    pub(crate) fn created(
-        response: Value,
-        permit: SemaphorePermit<'static>,
-        sample_permit: Option<SemaphorePermit<'static>>,
-    ) -> Self {
+    pub(crate) fn created(response: Value, permit: SemaphorePermit<'static>) -> Self {
         assert_eq!(rev(&response), 1);
         assert!(response["changed"].is_object());
         let id = response["jobId"].as_str().unwrap().to_owned();
@@ -118,23 +112,7 @@ impl Job {
             id,
             route,
             _permit: permit,
-            _sample_permit: sample_permit,
         }
-    }
-
-    pub(crate) async fn sample(name: &str) -> Self {
-        // Wait for the sample slot before reserving a slot in the shared job queue.
-        let sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
-        let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let created = json_request(
-            "POST",
-            "/api/jobs",
-            json!({"sample": name}),
-            None,
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        Self::created(created, permit, Some(sample_permit))
     }
 
     pub(crate) async fn cube() -> Self {
@@ -146,25 +124,25 @@ impl Job {
     }
 
     pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
-        Self::upload(name, step, true).await
+        Self::upload(name, step, authored::program(name, step, false)).await
     }
 
     /// A part opened as the workbench opens it: an empty job.
     pub(crate) async fn upload_empty(name: &str, step: &[u8]) -> Self {
-        Self::upload(name, step, false).await
+        Self::upload(name, step, None).await
     }
 
-    async fn upload(name: &str, step: &[u8], auto_toolpaths: bool) -> Self {
+    pub(crate) async fn upload(name: &str, step: &[u8], saved: Option<Value>) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let mut data = format!(
             "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
         )
         .into_bytes();
         data.extend_from_slice(step);
-        // Most tests start from the suggested setups and toolpaths.
-        if auto_toolpaths {
+        if let Some(saved) = saved {
             data.extend_from_slice(
-                b"\r\n--step-boundary\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+                format!("\r\n--step-boundary\r\nContent-Disposition: form-data; name=\"saved\"\r\n\r\n{saved}")
+                    .as_bytes(),
             );
         }
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
@@ -177,7 +155,7 @@ impl Job {
         )
         .await;
         let bytes = response_bytes(response, StatusCode::ACCEPTED).await;
-        Self::created(serde_json::from_slice(&bytes).unwrap(), permit, None)
+        Self::created(serde_json::from_slice(&bytes).unwrap(), permit)
     }
 
     pub(crate) fn path(&self, tail: &str) -> String {

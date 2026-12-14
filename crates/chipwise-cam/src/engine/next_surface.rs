@@ -874,7 +874,7 @@ fn finishing_error(
         format!(
             "The remaining stock is too large to check at this job finish tolerance. Use stock closer to the finished size, or {adjustment} if the drawing allows it."
         )
-    } else if let Some(entry) = NextPlanError::entry_detail(source.link_refusal) {
+    } else if let Some((entry, known_blocker)) = NextPlanError::entry_detail(source.link_refusal) {
         let alternative = match kind {
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
@@ -885,9 +885,13 @@ fn finishing_error(
                 "Change the pass angle or the steep-from slope, or raise Floor Z."
             }
         };
-        format!(
-            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{entry} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
-        )
+        if known_blocker {
+            entry.trim().to_owned()
+        } else {
+            format!(
+                "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{entry} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+            )
+        }
     } else {
         return error;
     };
@@ -1723,14 +1727,11 @@ mod tests {
             Some(chipwise_camcore::pipeline::EntryBlock::Holder),
             Some(1.),
         );
-        assert!(
-            holder.starts_with(
-                "The cutter cannot reach a finishing pass with a clear approach or withdrawal. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm"
-            ),
-            "{holder}"
-        );
+        assert!(holder.contains("shank or holder clearance"), "{holder}");
+        assert!(holder.contains("Incoming stock stands 1.0 mm"), "{holder}");
+        assert!(!holder.contains("Rough an entry opening"), "{holder}");
         let plain = refused(None, None);
-        assert!(!plain.contains("What blocks it"), "{plain}");
+        assert!(plain.contains("Rough an entry opening"), "{plain}");
     }
 
     #[test]

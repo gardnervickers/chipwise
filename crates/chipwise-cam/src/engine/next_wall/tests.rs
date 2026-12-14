@@ -272,9 +272,9 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     .find(|op| target["id"] == op.id)
                     .unwrap();
                 let legacy_shoulder = match (sample, operation.name.as_str()) {
-                    ("bracket", "Finish stepped shoulder Z-11") => Some("7bb61e3b73327b70"),
-                    ("bracket", "Finish stepped shoulder Z-18") => Some("1d3ec655d9dc1d40"),
-                    ("manifold", "Finish stepped shoulder Z-7") => Some("ab76a849c9c21218"),
+                    ("bracket", "Finish shoulder wall Z-11") => Some("7bb61e3b73327b70"),
+                    ("bracket", "Finish shoulder wall Z-18") => Some("1d3ec655d9dc1d40"),
+                    ("manifold", "Finish shoulder wall Z-7") => Some("ab76a849c9c21218"),
                     _ => None,
                 };
                 if let Some(suffix) = legacy_shoulder {
@@ -356,8 +356,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     assert_eq!(execution.notes, [notes[0].as_str().unwrap()]);
                     eprintln!("{}: {}", operation.name, execution.notes[0]);
                 }
-                if (sample, operation.name.as_str()) == ("bracket", "Finish stepped shoulder Z-11")
-                {
+                if (sample, operation.name.as_str()) == ("bracket", "Finish shoulder wall Z-11") {
                     // The 12 mm open pocket needs clearance for an entry and exit.
                     assert_eq!(path.tool.0, "em10");
                     let radius = 5.0;

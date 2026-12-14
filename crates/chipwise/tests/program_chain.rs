@@ -22,7 +22,7 @@ const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.ste
 fn three_facings(machine: &str) -> (Document, Planned) {
     let job: Job = serde_json::from_value(json!({
         "machine": machine, "material":"aluminum", "workholding":"none",
-        "setups":[{"id":"top","suggest":false,"work_offset":"G54",
+        "setups":[{"id":"top","work_offset":"G54",
             "axes":{"z":{"direction":[0.,0.,1.]},"x":{"direction":[1.,0.,0.]}},
             "origin":{"custom":[0.,0.,0.]}}],
         "operations":[{"id":FACE,"setup":"top","kind":"facing","enabled":true,

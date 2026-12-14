@@ -235,6 +235,8 @@ fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Pl
 
     let start = Instant::now();
     let restored = serde_json::from_slice(&serde_json::to_vec(inputs).unwrap()).unwrap();
+    // The fixture request is intentionally absent from the serialized job.
+    let restored = planner.with_suggested_setups(part, restored).unwrap();
     let warm = planner.plan_preview(part, restored).unwrap();
     let warm_elapsed = start.elapsed();
     let mut path_hits = 0;
@@ -731,7 +733,7 @@ fn a_link_chosen_with_the_feed_is_planned_again_only_across_its_crossover() {
 }
 
 /// A planner that uses a stamped feed beyond its declared output is
-/// planned again with the value, and keyed by it.
+/// keyed by the settings used to compute it.
 #[test]
 fn a_stamp_used_beyond_writing_it_out_plans_with_the_value() {
     let test = Coupon::recorded(Stamping { leak: true });
@@ -2066,11 +2068,8 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                 .map(chipwise_finding::Finding::id)
                 .collect();
             assert!(
-                plan.readiness["blockers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|b| b["kind"] == "collision"
+                plan.readiness["blockers"].as_array().unwrap().iter().any(
+                    |b| b["kind"] == "collision"
                         && b["target"]["op"] == second
                         && b["text"]
                             .as_str()
@@ -2586,7 +2585,7 @@ fn interrupted_read_check_can_be_verified_again_without_replanning() {
 }
 
 #[test]
-fn canceled_stamped_attempt_never_runs_the_plain_retry() {
+fn canceled_and_published_plans_each_call_the_strategy_once() {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     struct StopFirst {
@@ -2599,7 +2598,7 @@ fn canceled_stamped_attempt_never_runs_the_plain_retry() {
             input: NextPlanInput<'_>,
             chain: &PlanChain<'_>,
         ) -> Result<PlannedOperation, NextPlanError> {
-            // The leaked stamp normally requires a second attempt.
+            // The leaked stamp requires the ordinary setting dependencies.
             let result = Stamping { leak: true }.plan(input, chain);
             if self.calls.fetch_add(1, Relaxed) == 0 {
                 self.token.cancel();
@@ -2629,12 +2628,10 @@ fn canceled_stamped_attempt_never_runs_the_plain_retry() {
     assert_eq!(calls.load(Relaxed), 1);
     cache.set_cancellation(Default::default());
     let retry = test.plan_final(&mut cache, &test.job);
-    // Without trace reuse the planner reads plain settings immediately.
-    let expected = if cache.operations.is_enabled() { 3 } else { 2 };
     assert_eq!(
         calls.load(Relaxed),
-        expected,
-        "an active request must retry exactly when it leaked a stamp"
+        2,
+        "one attempt per request, including leaked stamps"
     );
     assert_eq!(
         bytes(&retry),

@@ -10,7 +10,7 @@
 // previewEdit, and Apply waits for every draft to have its inputs.
 import { ApiError, api, shapeOpWrites } from '../api.ts';
 import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath, scopeOf } from '../../contracts/construct.js';
-import { kindChoice } from '../../contracts/proposals.js';
+import { kindChoice } from '../../contracts/features.js';
 import { previewEdit } from './preview.ts';
 import { S, redraw } from './state.ts';
 import type { Preview } from './state.ts';

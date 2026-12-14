@@ -835,8 +835,11 @@ fn saved_engine_fields_are_ignored_in_an_empty_program() {
     // Both camlib and next used to be persisted as strings.
     old["operations"][0]["engine"] = json!("next");
 
+    let restored = planner
+        .with_suggested_setups(&part, serde_json::from_value(old).unwrap())
+        .unwrap();
     let planned = planner
-        .plan_preview_with_registry(&part, serde_json::from_value(old).unwrap(), &registry)
+        .plan_preview_with_registry(&part, restored, &registry)
         .unwrap();
     let saved = serde_json::to_value(&planned.job).unwrap();
     assert!(saved.get("engine").is_none());

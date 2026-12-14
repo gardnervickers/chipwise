@@ -117,7 +117,17 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             .map_or(Ok(()), Err)
     }
 
+    /// Optional links can yield to another route on excess material. Preserve
+    /// the witness for required entries so the caller can explain a refusal.
     pub(super) fn link_clear(&self, curve: Curve3, axis: Unit3) -> Result<bool, PlanError> {
+        match self.check_link(curve, axis) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn check_link(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let key = match curve {
             Curve3::Line { from, to } => Some(directed_line_key(from, to, axis)),
@@ -125,18 +135,13 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         };
         let links = || self.links.lock().unwrap_or_else(|error| error.into_inner());
         if key.is_some_and(|key| links().contains(&key)) {
-            return Ok(true);
+            return Ok(());
         }
-        match self.curve(curve, axis) {
-            Ok(()) => {
-                if let Some(key) = key {
-                    links().insert(key);
-                }
-                Ok(true)
-            }
-            Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
-            Err(error) => Err(error),
+        self.curve(curve, axis)?;
+        if let Some(key) = key {
+            links().insert(key);
         }
+        Ok(())
     }
 
     fn axial_stock(
@@ -307,7 +312,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                             ..finish_width
                         },
                         format!(
-                            "Incoming stock stands {height:.2} mm above the programmed tip and extends at least {thickness:.2} mm into the cutter. The wall finishing radial stock limit is {width:.2} mm. Rough this first."
+                            "Incoming stock stands {height:.2} mm above the programmed tip and extends at least {thickness:.2} mm into the cutter. The wall finishing radial stock limit is {width:.2} mm."
                         ),
                     ));
                 }
@@ -391,7 +396,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             let results = self
                 .stock
                 .engaged_flanks_above(cutter, &queries, density, skin);
-            for ((pose, _), bands) in queries.into_iter().zip(results) {
+            'pose: for ((pose, _), bands) in queries.into_iter().zip(results) {
                 self.env.cancellation.check(&self.job.op, Stage::Linking)?;
                 let tip = pose.tip;
                 let bands = bands.map_err(|error| {
@@ -408,15 +413,48 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                         .map(|a| a.end_rad - a.start_rad)
                         .sum::<f64>()
                         .min(std::f64::consts::PI);
-                    let immersion = band.radius_mm * (1.0 - angle.cos());
-                    let corner_slot = angle >= 0.75 * std::f64::consts::PI;
-                    if immersion > width && (band.radius_mm == radius || corner_slot) {
+                    let immersion = band.radius_mm * (1.0 - chipwise_trig::cos(angle));
+                    let corner_limit = if band.radius_mm == radius {
+                        0.0
+                    } else {
+                        0.75 * std::f64::consts::PI
+                    };
+                    if immersion > width && angle >= corner_limit {
+                        // The whole curve may fail the thin-wall proof due
+                        // to stock at a different pose. Require that proof
+                        // at the actual witness before dismissing a long
+                        // contact arc. Unknown still counts as engagement.
+                        if floor_radius > thin + tolerance
+                            && matches!(
+                                self.axial_stock(
+                                    Curve3::Line { from: tip, to: tip },
+                                    axis,
+                                    skin,
+                                    floor_radius - thin,
+                                    0,
+                                )?,
+                                StockAbove::Clear { .. }
+                            )
+                        {
+                            continue 'pose;
+                        }
+                        // The radial width sets an angular threshold here. Report
+                        // the arc we actually measured. The conversion to a
+                        // straight cut can greatly overstate corner stock.
+                        let checked_angle_rad =
+                            chipwise_trig::acos((1.0 - width / band.radius_mm).clamp(-1.0, 1.0))
+                                .max(corner_limit);
                         return Err(self.refusal(tip, FinishStockEvidence {
+                            dimension: FinishStockLimit::EquivalentWidth {
+                                contact_rad: angle,
+                                checked_angle_rad,
+                                sample_height_mm: band.sample_z_mm,
+                            },
                             observed_mm: Some(immersion),
                             ..finish_width
                         }, format!(
-                            "Incoming stock engages {immersion:.2} mm of cutter width at {:.2} mm above the programmed tip. The finishing width limit is {width:.2} mm above the {skin:.2} mm floor skin.",
-                            band.sample_z_mm,
+                            "Estimated flank contact is {:.1}° at {:.2} mm above the tip. The finishing limit here is {:.1}°. Even a thin layer can wrap around the cutter in a corner.",
+                            angle.to_degrees(), band.sample_z_mm, checked_angle_rad.to_degrees(),
                         )));
                     }
                 }

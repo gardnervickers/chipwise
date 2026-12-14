@@ -1,4 +1,4 @@
-use chipwise_cam::{Job, effective_tool_library, job::Library};
+use chipwise_cam::{Job, cutting, effective_tool_library, job::Library};
 use serde_json::{Value, json};
 
 use super::{Draft, number, optional_text, string};
@@ -95,6 +95,7 @@ impl Draft {
             ("lead_mm", &["lead"]),
             ("neck_diameter", &["neck_diameter_mm"]),
             ("neck_length", &["neck_length_mm"]),
+            ("recipe", &[]),
         ];
         for (key, _) in body.as_object().expect("validated tool request") {
             if key != "copyFrom" && !fields.iter().any(|(field, _)| *field == key) {
@@ -115,7 +116,16 @@ impl Draft {
                         geometry.remove(*alias);
                     }
                 }
-                if value.is_null() {
+                if field == "recipe" && !value.is_null() {
+                    // Merge a single Shop field against the latest saved values.
+                    // Two queued edits must never overwrite each other.
+                    let mut recipe = json!(cutting::CutRecipe::for_tool(&Value::Object(
+                        record.clone()
+                    ))?);
+                    let patch = value.as_object().ok_or("Send the recipe as an object.")?;
+                    recipe.as_object_mut().unwrap().extend(patch.clone());
+                    record.insert(field.into(), recipe);
+                } else if value.is_null() {
                     record.remove(field);
                 } else {
                     record.insert(field.into(), value.clone());
@@ -172,6 +182,7 @@ impl Draft {
         tool["id"] = json!(id);
         tool["number"] = tool_number;
         validate_tool(&mut tool)?;
+        cutting::CutRecipe::for_tool(&tool)?;
         let records = &mut self.engine.tool_library.tools;
         if let Some(row) = records.iter_mut().find(|row| row["id"] == id) {
             *row = tool;
