@@ -1,0 +1,4697 @@
+{
+ "mold": {
+  "rapid_mm_min": 8000.0,
+  "max_feed_mm_min": 5000.0,
+  "ops": [
+   {
+    "id": "top-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 66.5,
+    "appTimeBreakdown": {
+     "cutting": 49.64,
+     "rapids": 0.11,
+     "ramps": 3.78,
+     "linking": 4.99,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1258.2,
+      "seconds_at_feed": 49.41,
+      "moves": 9
+     },
+     "link": {
+      "length_mm": 100.05,
+      "seconds_at_feed": 3.93,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 15.9,
+      "seconds_at_feed": 3.75,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 15.9,
+      "seconds_at_feed": 0.62,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 57.7,
+    "entries": {
+     "count": 9,
+     "length_mm": 15.9,
+     "seconds_at_feed": 3.7,
+     "mean_drop_mm": 1.77,
+     "mean_length_mm": 1.8,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 108.3,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 9,
+     "length_mm": 116.0,
+     "seconds_at_feed": 4.6,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 8,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 4.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-94b94e787248beee",
+    "name": "Rough stock",
+    "kind": "adaptive",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 601.5,
+    "appTimeBreakdown": {
+     "cutting": 435.11,
+     "rapids": 21.01,
+     "ramps": 12.03,
+     "linking": 125.37,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 9045.75,
+      "seconds_at_feed": 108.55,
+      "moves": 7536
+     },
+     "link": {
+      "length_mm": 3160.3,
+      "seconds_at_feed": 45.92,
+      "moves": 1381
+     },
+     "ramp": {
+      "length_mm": 94.52,
+      "seconds_at_feed": 7.94,
+      "moves": 382
+     },
+     "rapid": {
+      "length_mm": 2489.6,
+      "seconds_at_feed": 18.67,
+      "moves": 53
+     },
+     "retract": {
+      "length_mm": 491.76,
+      "seconds_at_feed": 5.9,
+      "moves": 34
+     }
+    },
+    "feedOnlySeconds": 187.0,
+    "entries": {
+     "count": 1,
+     "length_mm": 94.5,
+     "seconds_at_feed": 7.9,
+     "mean_drop_mm": 4.0,
+     "mean_length_mm": 94.5,
+     "feeds": [
+      714.1415624331206
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 3222.4,
+     "returns_chord_seconds_at_rapid": 15.8,
+     "runs": 158,
+     "length_mm": 3652.1,
+     "seconds_at_feed": 51.8,
+     "seconds_at_rapid": 27.4,
+     "seconds_at_max_feed": 43.8,
+     "histogram_runs": {
+      "<2": 1,
+      "2-10": 62,
+      "10-30": 56,
+      ">30": 39
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 10.1,
+      "10-30": 11.7,
+      ">30": 29.9
+     },
+     "returns_over_2D": 45,
+     "returns_length_mm": 2539.7,
+     "returns_seconds_at_feed": 31.8,
+     "returns_seconds_at_rapid": 19.0,
+     "longest_mm": 196.0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-b4aaaf31ed0983b2",
+    "name": "Finish top face Z-1",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 45.6,
+    "appTimeBreakdown": {
+     "cutting": 9.62,
+     "rapids": 5.81,
+     "ramps": 25.77,
+     "linking": 4.36,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 659.94,
+      "seconds_at_feed": 8.71,
+      "moves": 12
+     },
+     "lead": {
+      "length_mm": 16.8,
+      "seconds_at_feed": 0.22,
+      "moves": 12
+     },
+     "plunge": {
+      "length_mm": 138.0,
+      "seconds_at_feed": 13.65,
+      "moves": 12
+     },
+     "ramp": {
+      "length_mm": 120.0,
+      "seconds_at_feed": 11.87,
+      "moves": 12
+     },
+     "rapid": {
+      "length_mm": 719.32,
+      "seconds_at_feed": 5.39,
+      "moves": 11
+     },
+     "retract": {
+      "length_mm": 121.2,
+      "seconds_at_feed": 1.6,
+      "moves": 12
+     }
+    },
+    "feedOnlySeconds": 41.5,
+    "entries": {
+     "count": 12,
+     "length_mm": 258.0,
+     "seconds_at_feed": 25.5,
+     "mean_drop_mm": 11.5,
+     "mean_length_mm": 21.5,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 121.2,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 12,
+     "length_mm": 121.2,
+     "seconds_at_feed": 1.6,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 12,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 1.6,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-c4c5dd7eb1aa8c2b",
+    "name": "Finish floor Z-5",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 7.8,
+    "appTimeBreakdown": {
+     "cutting": 3.98,
+     "rapids": 0.2,
+     "ramps": 2.09,
+     "linking": 1.51,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 117.31,
+      "seconds_at_feed": 1.55,
+      "moves": 43
+     },
+     "lead": {
+      "length_mm": 29.15,
+      "seconds_at_feed": 0.38,
+      "moves": 4
+     },
+     "plunge": {
+      "length_mm": 15.2,
+      "seconds_at_feed": 1.5,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 5.73,
+      "seconds_at_feed": 0.57,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.13,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 4.1,
+    "entries": {
+     "count": 1,
+     "length_mm": 20.9,
+     "seconds_at_feed": 2.1,
+     "mean_drop_mm": 15.5,
+     "mean_length_mm": 20.9,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 10.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 1,
+     "length_mm": 10.1,
+     "seconds_at_feed": 0.1,
+     "seconds_at_rapid": 0.1,
+     "seconds_at_max_feed": 0.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 1,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.1,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-rest-329487de82d20555",
+    "name": "Rough floor rest Z-11",
+    "kind": "adaptive",
+    "tool": "em8",
+    "toolDiameter": 8.0,
+    "cutFeed": 5000,
+    "appSeconds": 304.3,
+    "appTimeBreakdown": {
+     "cutting": 191.9,
+     "rapids": 2.71,
+     "ramps": 0.0,
+     "linking": 101.71,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3439.77,
+      "seconds_at_feed": 41.28,
+      "moves": 3707
+     },
+     "link": {
+      "length_mm": 3164.67,
+      "seconds_at_feed": 40.35,
+      "moves": 1185
+     },
+     "rapid": {
+      "length_mm": 238.5,
+      "seconds_at_feed": 1.79,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 115.5,
+      "seconds_at_feed": 1.39,
+      "moves": 12
+     }
+    },
+    "feedOnlySeconds": 84.8,
+    "entries": {
+     "count": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "mean_drop_mm": 0.0,
+     "mean_length_mm": 0.0,
+     "feeds": [],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 2412.2,
+     "returns_chord_seconds_at_rapid": 14.3,
+     "runs": 128,
+     "length_mm": 3280.2,
+     "seconds_at_feed": 41.7,
+     "seconds_at_rapid": 24.6,
+     "seconds_at_max_feed": 39.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 65,
+      "10-30": 31,
+      ">30": 32
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 4.8,
+      "10-30": 6.3,
+      ">30": 30.7
+     },
+     "returns_over_2D": 46,
+     "returns_length_mm": 2765.1,
+     "returns_seconds_at_feed": 34.4,
+     "returns_seconds_at_rapid": 20.7,
+     "longest_mm": 187.6
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-rest-3232f58e64ff9385",
+    "name": "Rough floor rest Z-13",
+    "kind": "adaptive",
+    "tool": "em6",
+    "toolDiameter": 6.0,
+    "cutFeed": 5000,
+    "appSeconds": 257.4,
+    "appTimeBreakdown": {
+     "cutting": 190.68,
+     "rapids": 0.28,
+     "ramps": 56.54,
+     "linking": 1.88,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 2344.64,
+      "seconds_at_feed": 28.14,
+      "moves": 4719
+     },
+     "link": {
+      "length_mm": 82.87,
+      "seconds_at_feed": 0.99,
+      "moves": 6
+     },
+     "ramp": {
+      "length_mm": 303.39,
+      "seconds_at_feed": 25.49,
+      "moves": 2933
+     },
+     "rapid": {
+      "length_mm": 4.95,
+      "seconds_at_feed": 0.04,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 18.1,
+      "seconds_at_feed": 0.22,
+      "moves": 7
+     }
+    },
+    "feedOnlySeconds": 54.9,
+    "entries": {
+     "count": 7,
+     "length_mm": 303.4,
+     "seconds_at_feed": 25.5,
+     "mean_drop_mm": 1.88,
+     "mean_length_mm": 43.3,
+     "feeds": [
+      714.1424182581684
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 100.7,
+     "returns_chord_seconds_at_rapid": 0.8,
+     "runs": 7,
+     "length_mm": 101.0,
+     "seconds_at_feed": 1.2,
+     "seconds_at_rapid": 0.8,
+     "seconds_at_max_feed": 1.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 7,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 1.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 7,
+     "returns_length_mm": 101.0,
+     "returns_seconds_at_feed": 1.2,
+     "returns_seconds_at_rapid": 0.8,
+     "longest_mm": 17.8
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-b526a64d38cd0353",
+    "name": "Finish floor Z-13",
+    "kind": "flatFinish",
+    "tool": "em8",
+    "toolDiameter": 8.0,
+    "cutFeed": 3600,
+    "appSeconds": 13.3,
+    "appTimeBreakdown": {
+     "cutting": 1.07,
+     "rapids": 0.0,
+     "ramps": 3.63,
+     "linking": 0.56,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 47.73,
+      "seconds_at_feed": 0.8,
+      "moves": 5
+     },
+     "lead": {
+      "length_mm": 13.97,
+      "seconds_at_feed": 0.23,
+      "moves": 2
+     },
+     "plunge": {
+      "length_mm": 23.2,
+      "seconds_at_feed": 2.9,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 5.73,
+      "seconds_at_feed": 0.72,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.17,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 4.8,
+    "entries": {
+     "count": 1,
+     "length_mm": 28.9,
+     "seconds_at_feed": 3.6,
+     "mean_drop_mm": 23.5,
+     "mean_length_mm": 28.9,
+     "feeds": [
+      480.0
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 10.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 1,
+     "length_mm": 10.1,
+     "seconds_at_feed": 0.2,
+     "seconds_at_rapid": 0.1,
+     "seconds_at_max_feed": 0.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 1,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-parallel_finish-acce26915cf2086f",
+    "name": "Cross finish surface",
+    "kind": "parallel",
+    "tool": "bull6r1",
+    "toolDiameter": 6.0,
+    "cutFeed": 5000,
+    "appSeconds": 3035.2,
+    "appTimeBreakdown": {
+     "cutting": 137.95,
+     "rapids": 222.95,
+     "ramps": 2623.43,
+     "linking": 42.84,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 2038.34,
+      "seconds_at_feed": 24.46,
+      "moves": 2803
+     },
+     "lead": {
+      "length_mm": 2065.67,
+      "seconds_at_feed": 24.79,
+      "moves": 268
+     },
+     "plunge": {
+      "length_mm": 250.44,
+      "seconds_at_feed": 54.38,
+      "moves": 268
+     },
+     "ramp": {
+      "length_mm": 11624.14,
+      "seconds_at_feed": 2524.19,
+      "moves": 1001
+     },
+     "rapid": {
+      "length_mm": 20423.22,
+      "seconds_at_feed": 153.17,
+      "moves": 710
+     }
+    },
+    "feedOnlySeconds": 2781.0,
+    "entries": {
+     "count": 268,
+     "length_mm": 11874.6,
+     "seconds_at_feed": 2578.6,
+     "mean_drop_mm": 2.64,
+     "mean_length_mm": 44.3,
+     "feeds": [
+      276.30567689975356
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-outside_profile-3d44badbb7e2c4ec",
+    "name": "Mill outside profile",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 541.3,
+    "appTimeBreakdown": {
+     "cutting": 78.5,
+     "rapids": 0.1,
+     "ramps": 438.43,
+     "linking": 16.29,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3811.23,
+      "seconds_at_feed": 72.78,
+      "moves": 72
+     },
+     "lead": {
+      "length_mm": 147.4,
+      "seconds_at_feed": 1.77,
+      "moves": 6
+     },
+     "link": {
+      "length_mm": 994.3,
+      "seconds_at_feed": 11.93,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 15.0,
+      "seconds_at_feed": 4.32,
+      "moves": 9
+     },
+     "ramp": {
+      "length_mm": 1504.94,
+      "seconds_at_feed": 433.77,
+      "moves": 37
+     },
+     "retract": {
+      "length_mm": 77.1,
+      "seconds_at_feed": 0.93,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 525.5,
+    "entries": {
+     "count": 9,
+     "length_mm": 1519.9,
+     "seconds_at_feed": 438.1,
+     "mean_drop_mm": 24.94,
+     "mean_length_mm": 168.9,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 1007.6,
+     "returns_chord_seconds_at_rapid": 7.5,
+     "runs": 9,
+     "length_mm": 1071.4,
+     "seconds_at_feed": 12.9,
+     "seconds_at_rapid": 8.0,
+     "seconds_at_max_feed": 12.9,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 0,
+      ">30": 8
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.0,
+      ">30": 12.8
+     },
+     "returns_over_2D": 8,
+     "returns_length_mm": 1064.3,
+     "returns_seconds_at_feed": 12.8,
+     "returns_seconds_at_rapid": 8.0,
+     "longest_mm": 181.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "bottom-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 66.6,
+    "appTimeBreakdown": {
+     "cutting": 49.64,
+     "rapids": 0.11,
+     "ramps": 3.83,
+     "linking": 4.99,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1258.2,
+      "seconds_at_feed": 49.41,
+      "moves": 9
+     },
+     "link": {
+      "length_mm": 100.05,
+      "seconds_at_feed": 3.93,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 16.1,
+      "seconds_at_feed": 3.79,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 16.1,
+      "seconds_at_feed": 0.63,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 57.8,
+    "entries": {
+     "count": 9,
+     "length_mm": 16.1,
+     "seconds_at_feed": 3.8,
+     "mean_drop_mm": 1.79,
+     "mean_length_mm": 1.8,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 108.5,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 9,
+     "length_mm": 116.2,
+     "seconds_at_feed": 4.6,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 8,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 4.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-outside_profile-56cabc99dddb2139",
+    "name": "Mill outside profile",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 142.8,
+    "appTimeBreakdown": {
+     "cutting": 50.74,
+     "rapids": 0.1,
+     "ramps": 79.65,
+     "linking": 4.34,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 2537.79,
+      "seconds_at_feed": 46.78,
+      "moves": 48
+     },
+     "lead": {
+      "length_mm": 24.1,
+      "seconds_at_feed": 0.29,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 217.46,
+      "seconds_at_feed": 2.61,
+      "moves": 5
+     },
+     "plunge": {
+      "length_mm": 12.0,
+      "seconds_at_feed": 3.46,
+      "moves": 6
+     },
+     "ramp": {
+      "length_mm": 263.94,
+      "seconds_at_feed": 76.08,
+      "moves": 12
+     },
+     "retract": {
+      "length_mm": 24.65,
+      "seconds_at_feed": 0.3,
+      "moves": 6
+     }
+    },
+    "feedOnlySeconds": 129.5,
+    "entries": {
+     "count": 6,
+     "length_mm": 275.9,
+     "seconds_at_feed": 79.5,
+     "mean_drop_mm": 8.12,
+     "mean_length_mm": 46.0,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 225.8,
+     "returns_chord_seconds_at_rapid": 1.6,
+     "runs": 6,
+     "length_mm": 242.1,
+     "seconds_at_feed": 2.9,
+     "seconds_at_rapid": 1.8,
+     "seconds_at_max_feed": 2.9,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 1,
+      ">30": 4
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.3,
+      ">30": 2.5
+     },
+     "returns_over_2D": 5,
+     "returns_length_mm": 235.0,
+     "returns_seconds_at_feed": 2.8,
+     "returns_seconds_at_rapid": 1.8,
+     "longest_mm": 64.6
+    },
+    "setup": "bottom"
+   }
+  ]
+ },
+ "bracket": {
+  "rapid_mm_min": 8000.0,
+  "max_feed_mm_min": 5000.0,
+  "ops": [
+   {
+    "id": "top-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 70.1,
+    "appTimeBreakdown": {
+     "cutting": 53.17,
+     "rapids": 0.11,
+     "ramps": 3.78,
+     "linking": 4.99,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1348.2,
+      "seconds_at_feed": 52.94,
+      "moves": 9
+     },
+     "link": {
+      "length_mm": 100.05,
+      "seconds_at_feed": 3.93,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 15.9,
+      "seconds_at_feed": 3.75,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 15.9,
+      "seconds_at_feed": 0.62,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 61.2,
+    "entries": {
+     "count": 9,
+     "length_mm": 15.9,
+     "seconds_at_feed": 3.7,
+     "mean_drop_mm": 1.77,
+     "mean_length_mm": 1.8,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 108.3,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 9,
+     "length_mm": 116.0,
+     "seconds_at_feed": 4.6,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 8,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 4.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-94b94e787248beee",
+    "name": "Rough stock",
+    "kind": "adaptive",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 565.0,
+    "appTimeBreakdown": {
+     "cutting": 353.68,
+     "rapids": 7.43,
+     "ramps": 0.0,
+     "linking": 195.93,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 8266.66,
+      "seconds_at_feed": 99.2,
+      "moves": 5689
+     },
+     "link": {
+      "length_mm": 5946.4,
+      "seconds_at_feed": 73.47,
+      "moves": 2286
+     },
+     "rapid": {
+      "length_mm": 964.6,
+      "seconds_at_feed": 7.23,
+      "moves": 17
+     },
+     "retract": {
+      "length_mm": 181.8,
+      "seconds_at_feed": 2.18,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 182.1,
+    "entries": {
+     "count": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "mean_drop_mm": 0.0,
+     "mean_length_mm": 0.0,
+     "feeds": [],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 5357.4,
+     "returns_chord_seconds_at_rapid": 38.1,
+     "runs": 101,
+     "length_mm": 6128.2,
+     "seconds_at_feed": 75.7,
+     "seconds_at_rapid": 46.0,
+     "seconds_at_max_feed": 73.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 18,
+      "10-30": 15,
+      ">30": 68
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 3.2,
+      "10-30": 3.3,
+      ">30": 69.2
+     },
+     "returns_over_2D": 71,
+     "returns_length_mm": 5843.6,
+     "returns_seconds_at_feed": 70.1,
+     "returns_seconds_at_rapid": 43.8,
+     "longest_mm": 147.2
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-d66e49bb11d36682",
+    "name": "Finish top face Z-1",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 47.4,
+    "appTimeBreakdown": {
+     "cutting": 13.64,
+     "rapids": 6.48,
+     "ramps": 23.62,
+     "linking": 3.65,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 970.45,
+      "seconds_at_feed": 12.8,
+      "moves": 11
+     },
+     "lead": {
+      "length_mm": 15.4,
+      "seconds_at_feed": 0.2,
+      "moves": 11
+     },
+     "plunge": {
+      "length_mm": 126.5,
+      "seconds_at_feed": 12.52,
+      "moves": 11
+     },
+     "ramp": {
+      "length_mm": 110.0,
+      "seconds_at_feed": 10.88,
+      "moves": 11
+     },
+     "rapid": {
+      "length_mm": 985.36,
+      "seconds_at_feed": 7.39,
+      "moves": 10
+     },
+     "retract": {
+      "length_mm": 111.1,
+      "seconds_at_feed": 1.47,
+      "moves": 11
+     }
+    },
+    "feedOnlySeconds": 45.3,
+    "entries": {
+     "count": 11,
+     "length_mm": 236.5,
+     "seconds_at_feed": 23.4,
+     "mean_drop_mm": 11.5,
+     "mean_length_mm": 21.5,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 111.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 11,
+     "length_mm": 111.1,
+     "seconds_at_feed": 1.5,
+     "seconds_at_rapid": 0.8,
+     "seconds_at_max_feed": 1.3,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 11,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 1.5,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-f0fad318c0566cea",
+    "name": "Spot drill 3 holes",
+    "kind": "spot",
+    "tool": "spot-long",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 10.7,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.84,
+     "ramps": 0.58,
+     "linking": 1.3,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 8.57,
+      "seconds_at_feed": 0.53,
+      "moves": 3
+     }
+    },
+    "feedOnlySeconds": 0.5,
+    "entries": {
+     "count": 1,
+     "length_mm": 8.6,
+     "seconds_at_feed": 0.5,
+     "mean_drop_mm": 2.86,
+     "mean_length_mm": 8.6,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-c09dec7209e14905",
+    "name": "Spot drill 2 holes",
+    "kind": "spot",
+    "tool": "spot-long",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 2.9,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.76,
+     "ramps": 0.49,
+     "linking": 1.68,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 7.38,
+      "seconds_at_feed": 0.46,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 0.5,
+    "entries": {
+     "count": 1,
+     "length_mm": 7.4,
+     "seconds_at_feed": 0.5,
+     "mean_drop_mm": 3.69,
+     "mean_length_mm": 7.4,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-f0fad318c0566cea",
+    "name": "Machine 3 \u00d7 \u00d84.2 mm",
+    "kind": "drill",
+    "tool": "drill4.2",
+    "toolDiameter": 4.2,
+    "cutFeed": 1232,
+    "appSeconds": 12.2,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.85,
+     "ramps": 1.88,
+     "linking": 1.51,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 37.42,
+      "seconds_at_feed": 1.82,
+      "moves": 3
+     }
+    },
+    "feedOnlySeconds": 1.8,
+    "entries": {
+     "count": 1,
+     "length_mm": 37.4,
+     "seconds_at_feed": 1.8,
+     "mean_drop_mm": 12.47,
+     "mean_length_mm": 37.4,
+     "feeds": [
+      1232.1648370220062
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-c09dec7209e14905",
+    "name": "Machine 2 \u00d7 \u00d86 mm",
+    "kind": "drill",
+    "tool": "drill6",
+    "toolDiameter": 6.0,
+    "cutFeed": 863,
+    "appSeconds": 11.5,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.73,
+     "ramps": 1.63,
+     "linking": 1.15,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 22.98,
+      "seconds_at_feed": 1.6,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 1.6,
+    "entries": {
+     "count": 1,
+     "length_mm": 23.0,
+     "seconds_at_feed": 1.6,
+     "mean_drop_mm": 11.49,
+     "mean_length_mm": 23.0,
+     "feeds": [
+      862.5153859154044
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-thread-c0128579c13ab368",
+    "name": "Thread mill M5\u00d70.8 \u00d7 3",
+    "kind": "threadMill",
+    "tool": "tm3-long",
+    "toolDiameter": 3.0,
+    "cutFeed": 632,
+    "appSeconds": 36.7,
+    "appTimeBreakdown": {
+     "cutting": 22.18,
+     "rapids": 1.71,
+     "ramps": 0.0,
+     "linking": 4.84,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 224.24,
+      "seconds_at_feed": 21.29,
+      "moves": 36
+     },
+     "lead": {
+      "length_mm": 9.36,
+      "seconds_at_feed": 0.89,
+      "moves": 6
+     },
+     "link": {
+      "length_mm": 40.0,
+      "seconds_at_feed": 3.8,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 110.5,
+      "seconds_at_feed": 0.83,
+      "moves": 6
+     }
+    },
+    "feedOnlySeconds": 26.8,
+    "entries": {
+     "count": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "mean_drop_mm": 0.0,
+     "mean_length_mm": 0.0,
+     "feeds": [],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 40.0,
+     "returns_chord_seconds_at_rapid": 0.3,
+     "runs": 2,
+     "length_mm": 40.0,
+     "seconds_at_feed": 3.8,
+     "seconds_at_rapid": 0.3,
+     "seconds_at_max_feed": 0.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 3.8,
+      ">30": 0.0
+     },
+     "returns_over_2D": 2,
+     "returns_length_mm": 40.0,
+     "returns_seconds_at_feed": 3.8,
+     "returns_seconds_at_rapid": 0.3,
+     "longest_mm": 20.0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-7b510eb9549272b9",
+    "name": "Finish floor Z-11",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 19.3,
+    "appTimeBreakdown": {
+     "cutting": 6.01,
+     "rapids": 0.0,
+     "ramps": 2.69,
+     "linking": 2.57,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 355.97,
+      "seconds_at_feed": 4.7,
+      "moves": 18
+     },
+     "lead": {
+      "length_mm": 104.6,
+      "seconds_at_feed": 1.38,
+      "moves": 13
+     },
+     "plunge": {
+      "length_mm": 21.2,
+      "seconds_at_feed": 2.1,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 5.73,
+      "seconds_at_feed": 0.57,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.13,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 8.9,
+    "entries": {
+     "count": 1,
+     "length_mm": 26.9,
+     "seconds_at_feed": 2.7,
+     "mean_drop_mm": 21.5,
+     "mean_length_mm": 26.9,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 10.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 1,
+     "length_mm": 10.1,
+     "seconds_at_feed": 0.1,
+     "seconds_at_rapid": 0.1,
+     "seconds_at_max_feed": 0.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 1,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.1,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-slot-016296e3242698e0",
+    "name": "Mill 12 mm slot",
+    "kind": "slot",
+    "tool": "em10",
+    "toolDiameter": 10.0,
+    "cutFeed": 4011,
+    "appSeconds": 35.5,
+    "appTimeBreakdown": {
+     "cutting": 19.16,
+     "rapids": 0.11,
+     "ramps": 6.88,
+     "linking": 1.36,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1024.0,
+      "seconds_at_feed": 15.32,
+      "moves": 70
+     },
+     "plunge": {
+      "length_mm": 68.5,
+      "seconds_at_feed": 6.83,
+      "moves": 5
+     },
+     "retract": {
+      "length_mm": 68.5,
+      "seconds_at_feed": 1.02,
+      "moves": 5
+     }
+    },
+    "feedOnlySeconds": 23.2,
+    "entries": {
+     "count": 5,
+     "length_mm": 68.5,
+     "seconds_at_feed": 6.8,
+     "mean_drop_mm": 13.7,
+     "mean_length_mm": 13.7,
+     "feeds": [
+      601.6440763141757
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 68.5,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 5,
+     "length_mm": 68.5,
+     "seconds_at_feed": 1.0,
+     "seconds_at_rapid": 0.5,
+     "seconds_at_max_feed": 0.8,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 4,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.9,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 18.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-rest-e438222004d8e338",
+    "name": "Rough floor rest Z-18",
+    "kind": "adaptive",
+    "tool": "em8",
+    "toolDiameter": 8.0,
+    "cutFeed": 5000,
+    "appSeconds": 50.6,
+    "appTimeBreakdown": {
+     "cutting": 30.59,
+     "rapids": 0.43,
+     "ramps": 0.0,
+     "linking": 11.55,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 404.26,
+      "seconds_at_feed": 4.85,
+      "moves": 703
+     },
+     "link": {
+      "length_mm": 315.26,
+      "seconds_at_feed": 3.97,
+      "moves": 127
+     },
+     "rapid": {
+      "length_mm": 20.28,
+      "seconds_at_feed": 0.15,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 22.88,
+      "seconds_at_feed": 0.27,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 9.2,
+    "entries": {
+     "count": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "mean_drop_mm": 0.0,
+     "mean_length_mm": 0.0,
+     "feeds": [],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 332.3,
+     "returns_chord_seconds_at_rapid": 0.6,
+     "runs": 29,
+     "length_mm": 338.1,
+     "seconds_at_feed": 4.2,
+     "seconds_at_rapid": 2.5,
+     "seconds_at_max_feed": 4.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 13,
+      "10-30": 15,
+      ">30": 1
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 1.2,
+      "10-30": 2.4,
+      ">30": 0.7
+     },
+     "returns_over_2D": 2,
+     "returns_length_mm": 80.8,
+     "returns_seconds_at_feed": 1.0,
+     "returns_seconds_at_rapid": 0.6,
+     "longest_mm": 57.9
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-c4c5dd7eb1aa8c2b",
+    "name": "Finish floor Z-18",
+    "kind": "flatFinish",
+    "tool": "em8",
+    "toolDiameter": 8.0,
+    "cutFeed": 3600,
+    "appSeconds": 60.3,
+    "appTimeBreakdown": {
+     "cutting": 6.26,
+     "rapids": 0.2,
+     "ramps": 48.53,
+     "linking": 5.27,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 259.67,
+      "seconds_at_feed": 4.33,
+      "moves": 37
+     },
+     "lead": {
+      "length_mm": 114.49,
+      "seconds_at_feed": 1.91,
+      "moves": 18
+     },
+     "link": {
+      "length_mm": 74.09,
+      "seconds_at_feed": 1.23,
+      "moves": 1
+     },
+     "plunge": {
+      "length_mm": 28.6,
+      "seconds_at_feed": 3.58,
+      "moves": 2
+     },
+     "ramp": {
+      "length_mm": 351.31,
+      "seconds_at_feed": 43.91,
+      "moves": 129
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.17,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 55.1,
+    "entries": {
+     "count": 2,
+     "length_mm": 379.9,
+     "seconds_at_feed": 47.5,
+     "mean_drop_mm": 23.45,
+     "mean_length_mm": 190.0,
+     "feeds": [
+      480.0
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 84.2,
+     "returns_chord_seconds_at_rapid": 0.6,
+     "runs": 2,
+     "length_mm": 84.2,
+     "seconds_at_feed": 1.4,
+     "seconds_at_rapid": 0.6,
+     "seconds_at_max_feed": 1.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 1,
+      ">30": 1
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.2,
+      ">30": 1.2
+     },
+     "returns_over_2D": 1,
+     "returns_length_mm": 74.1,
+     "returns_seconds_at_feed": 1.2,
+     "returns_seconds_at_rapid": 0.6,
+     "longest_mm": 74.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-wall_finish-7bb61e3b73327b70",
+    "name": "Finish stepped shoulder Z-11",
+    "kind": "wallFinish",
+    "tool": "em10",
+    "toolDiameter": 10.0,
+    "cutFeed": 5000,
+    "appSeconds": 34.5,
+    "appTimeBreakdown": {
+     "cutting": 3.83,
+     "rapids": 1.35,
+     "ramps": 19.06,
+     "linking": 2.31,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 266.8,
+      "seconds_at_feed": 3.2,
+      "moves": 8
+     },
+     "lead": {
+      "length_mm": 18.73,
+      "seconds_at_feed": 0.22,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 72.2,
+      "seconds_at_feed": 19.05,
+      "moves": 4
+     },
+     "rapid": {
+      "length_mm": 191.04,
+      "seconds_at_feed": 1.43,
+      "moves": 3
+     },
+     "retract": {
+      "length_mm": 72.2,
+      "seconds_at_feed": 0.87,
+      "moves": 4
+     }
+    },
+    "feedOnlySeconds": 24.8,
+    "entries": {
+     "count": 4,
+     "length_mm": 72.2,
+     "seconds_at_feed": 19.0,
+     "mean_drop_mm": 18.05,
+     "mean_length_mm": 18.0,
+     "feeds": [
+      227.44956612975335
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 72.2,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 4,
+     "length_mm": 72.2,
+     "seconds_at_feed": 0.9,
+     "seconds_at_rapid": 0.5,
+     "seconds_at_max_feed": 0.9,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 4,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.9,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 18.0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-wall_finish-1d3ec655d9dc1d40",
+    "name": "Finish stepped shoulder Z-18",
+    "kind": "wallFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 26.6,
+    "appTimeBreakdown": {
+     "cutting": 2.09,
+     "rapids": 0.69,
+     "ramps": 14.45,
+     "linking": 1.42,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 160.0,
+      "seconds_at_feed": 1.92,
+      "moves": 2
+     },
+     "lead": {
+      "length_mm": 12.49,
+      "seconds_at_feed": 0.15,
+      "moves": 4
+     },
+     "plunge": {
+      "length_mm": 50.1,
+      "seconds_at_feed": 14.44,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 84.0,
+      "seconds_at_feed": 0.63,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 50.1,
+      "seconds_at_feed": 0.6,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 17.7,
+    "entries": {
+     "count": 2,
+     "length_mm": 50.1,
+     "seconds_at_feed": 14.4,
+     "mean_drop_mm": 25.05,
+     "mean_length_mm": 25.1,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 50.1,
+     "returns_chord_seconds_at_rapid": 0.4,
+     "runs": 2,
+     "length_mm": 50.1,
+     "seconds_at_feed": 0.6,
+     "seconds_at_rapid": 0.4,
+     "seconds_at_max_feed": 0.6,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.6,
+      ">30": 0.0
+     },
+     "returns_over_2D": 2,
+     "returns_length_mm": 50.1,
+     "returns_seconds_at_feed": 0.6,
+     "returns_seconds_at_rapid": 0.4,
+     "longest_mm": 25.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-33937eacb67c3637",
+    "name": "Spot drill 2 holes",
+    "kind": "spot",
+    "tool": "spot1",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 9.5,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.38,
+     "ramps": 0.47,
+     "linking": 0.64,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 7.02,
+      "seconds_at_feed": 0.43,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 4.98,
+      "seconds_at_feed": 0.04,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 0.5,
+    "entries": {
+     "count": 1,
+     "length_mm": 7.0,
+     "seconds_at_feed": 0.4,
+     "mean_drop_mm": 3.51,
+     "mean_length_mm": 7.0,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-25b144d8ea8f5041",
+    "name": "Spot drill 1 hole",
+    "kind": "spot",
+    "tool": "spot1",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 1.3,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.3,
+     "ramps": 0.23,
+     "linking": 0.75,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 3.51,
+      "seconds_at_feed": 0.22,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 0.2,
+    "entries": {
+     "count": 1,
+     "length_mm": 3.5,
+     "seconds_at_feed": 0.2,
+     "mean_drop_mm": 3.51,
+     "mean_length_mm": 3.5,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-33937eacb67c3637",
+    "name": "Machine 2 \u00d7 \u00d89 mm",
+    "kind": "peck",
+    "tool": "drill9",
+    "toolDiameter": 9.0,
+    "cutFeed": 739,
+    "appSeconds": 17.6,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 1.94,
+     "ramps": 4.96,
+     "linking": 2.66,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 58.43,
+      "seconds_at_feed": 4.74,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 4.98,
+      "seconds_at_feed": 0.04,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 4.8,
+    "entries": {
+     "count": 1,
+     "length_mm": 58.4,
+     "seconds_at_feed": 4.7,
+     "mean_drop_mm": 29.21,
+     "mean_length_mm": 58.4,
+     "feeds": [
+      739.2989022132037
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-25b144d8ea8f5041",
+    "name": "Machine 1 \u00d7 \u00d820 mm",
+    "kind": "bore",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 1250,
+    "appSeconds": 21.2,
+    "appTimeBreakdown": {
+     "cutting": 3.55,
+     "rapids": 0.46,
+     "ramps": 8.89,
+     "linking": 0.33,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 69.31,
+      "seconds_at_feed": 3.33,
+      "moves": 6
+     },
+     "lead": {
+      "length_mm": 6.45,
+      "seconds_at_feed": 0.31,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 109.12,
+      "seconds_at_feed": 8.73,
+      "moves": 5
+     },
+     "rapid": {
+      "length_mm": 16.04,
+      "seconds_at_feed": 0.12,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 12.5,
+    "entries": {
+     "count": 1,
+     "length_mm": 109.1,
+     "seconds_at_feed": 8.7,
+     "mean_drop_mm": 6.51,
+     "mean_length_mm": 109.1,
+     "feeds": [
+      749.9994862553863
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-counterbore-8f954bb3fcbebfb7",
+    "name": "Counterbore 2 \u00d7 \u00d815 mm",
+    "kind": "counterbore",
+    "tool": "em10",
+    "toolDiameter": 10.0,
+    "cutFeed": 1000,
+    "appSeconds": 34.8,
+    "appTimeBreakdown": {
+     "cutting": 5.49,
+     "rapids": 0.59,
+     "ramps": 17.21,
+     "linking": 3.46,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 85.56,
+      "seconds_at_feed": 5.13,
+      "moves": 12
+     },
+     "lead": {
+      "length_mm": 16.89,
+      "seconds_at_feed": 1.01,
+      "moves": 2
+     },
+     "link": {
+      "length_mm": 40.0,
+      "seconds_at_feed": 2.4,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 208.8,
+      "seconds_at_feed": 16.7,
+      "moves": 16
+     },
+     "rapid": {
+      "length_mm": 18.11,
+      "seconds_at_feed": 0.14,
+      "moves": 4
+     }
+    },
+    "feedOnlySeconds": 25.4,
+    "entries": {
+     "count": 2,
+     "length_mm": 208.8,
+     "seconds_at_feed": 16.7,
+     "mean_drop_mm": 8.51,
+     "mean_length_mm": 104.4,
+     "feeds": [
+      749.9962647179948
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 40.0,
+     "returns_chord_seconds_at_rapid": 0.3,
+     "runs": 1,
+     "length_mm": 40.0,
+     "seconds_at_feed": 2.4,
+     "seconds_at_rapid": 0.3,
+     "seconds_at_max_feed": 0.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 1
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 2.4
+     },
+     "returns_over_2D": 1,
+     "returns_length_mm": 40.0,
+     "returns_seconds_at_feed": 2.4,
+     "returns_seconds_at_rapid": 0.3,
+     "longest_mm": 40.0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-slot-78f234ceb06d9593",
+    "name": "Mill 6 mm slot",
+    "kind": "slot",
+    "tool": "em6",
+    "toolDiameter": 6.0,
+    "cutFeed": 3780,
+    "appSeconds": 27.2,
+    "appTimeBreakdown": {
+     "cutting": 5.6,
+     "rapids": 0.11,
+     "ramps": 11.74,
+     "linking": 1.78,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 304.96,
+      "seconds_at_feed": 4.84,
+      "moves": 12
+     },
+     "lead": {
+      "length_mm": 12.5,
+      "seconds_at_feed": 0.2,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 28.5,
+      "seconds_at_feed": 0.45,
+      "moves": 3
+     },
+     "plunge": {
+      "length_mm": 7.0,
+      "seconds_at_feed": 0.74,
+      "moves": 1
+     },
+     "ramp": {
+      "length_mm": 103.18,
+      "seconds_at_feed": 10.92,
+      "moves": 8
+     },
+     "retract": {
+      "length_mm": 28.4,
+      "seconds_at_feed": 0.45,
+      "moves": 4
+     }
+    },
+    "feedOnlySeconds": 17.6,
+    "entries": {
+     "count": 4,
+     "length_mm": 110.2,
+     "seconds_at_feed": 11.7,
+     "mean_drop_mm": 3.1,
+     "mean_length_mm": 27.5,
+     "feeds": [
+      567.0000000000001
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 14.3,
+     "returns_chord_seconds_at_rapid": 0.1,
+     "runs": 4,
+     "length_mm": 56.9,
+     "seconds_at_feed": 0.9,
+     "seconds_at_rapid": 0.4,
+     "seconds_at_max_feed": 0.7,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 3,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.8,
+      ">30": 0.0
+     },
+     "returns_over_2D": 3,
+     "returns_length_mm": 49.8,
+     "returns_seconds_at_feed": 0.8,
+     "returns_seconds_at_rapid": 0.4,
+     "longest_mm": 17.8
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-outside_profile-a4505e7fe97c2e80",
+    "name": "Mill outside profile",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 311.3,
+    "appTimeBreakdown": {
+     "cutting": 65.21,
+     "rapids": 0.1,
+     "ramps": 221.69,
+     "linking": 16.26,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3749.83,
+      "seconds_at_feed": 58.0,
+      "moves": 73
+     },
+     "lead": {
+      "length_mm": 82.0,
+      "seconds_at_feed": 0.98,
+      "moves": 5
+     },
+     "link": {
+      "length_mm": 1007.45,
+      "seconds_at_feed": 12.09,
+      "moves": 9
+     },
+     "plunge": {
+      "length_mm": 104.1,
+      "seconds_at_feed": 30.0,
+      "moves": 10
+     },
+     "ramp": {
+      "length_mm": 664.45,
+      "seconds_at_feed": 191.52,
+      "moves": 14
+     },
+     "retract": {
+      "length_mm": 114.6,
+      "seconds_at_feed": 1.38,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 294.0,
+    "entries": {
+     "count": 10,
+     "length_mm": 768.6,
+     "seconds_at_feed": 221.5,
+     "mean_drop_mm": 19.66,
+     "mean_length_mm": 76.9,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 1023.0,
+     "returns_chord_seconds_at_rapid": 7.6,
+     "runs": 10,
+     "length_mm": 1122.0,
+     "seconds_at_feed": 13.5,
+     "seconds_at_rapid": 8.4,
+     "seconds_at_max_feed": 13.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 0,
+      ">30": 9
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.0,
+      ">30": 13.4
+     },
+     "returns_over_2D": 9,
+     "returns_length_mm": 1114.9,
+     "returns_seconds_at_feed": 13.4,
+     "returns_seconds_at_rapid": 8.4,
+     "longest_mm": 172.5
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-edge_chamfer-64fab203ea8e4572",
+    "name": "Mill modeled chamfers Z-1",
+    "kind": "chamfer",
+    "tool": "cm10",
+    "toolDiameter": 10.0,
+    "cutFeed": 5000,
+    "appSeconds": 14.3,
+    "appTimeBreakdown": {
+     "cutting": 3.59,
+     "rapids": 0.1,
+     "ramps": 1.56,
+     "linking": 1.07,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 242.03,
+      "seconds_at_feed": 2.9,
+      "moves": 6
+     },
+     "lead": {
+      "length_mm": 10.3,
+      "seconds_at_feed": 0.12,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 8.7,
+      "seconds_at_feed": 0.1,
+      "moves": 1
+     },
+     "plunge": {
+      "length_mm": 11.92,
+      "seconds_at_feed": 1.55,
+      "moves": 2
+     },
+     "retract": {
+      "length_mm": 11.92,
+      "seconds_at_feed": 0.14,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 4.8,
+    "entries": {
+     "count": 2,
+     "length_mm": 11.9,
+     "seconds_at_feed": 1.5,
+     "mean_drop_mm": 5.96,
+     "mean_length_mm": 6.0,
+     "feeds": [
+      461.8773159656934
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 18.5,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 2,
+     "length_mm": 20.6,
+     "seconds_at_feed": 0.2,
+     "seconds_at_rapid": 0.2,
+     "seconds_at_max_feed": 0.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 1,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.1,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 11.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "bottom-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 70.1,
+    "appTimeBreakdown": {
+     "cutting": 53.17,
+     "rapids": 0.11,
+     "ramps": 3.83,
+     "linking": 4.99,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1348.2,
+      "seconds_at_feed": 52.94,
+      "moves": 9
+     },
+     "link": {
+      "length_mm": 100.05,
+      "seconds_at_feed": 3.93,
+      "moves": 8
+     },
+     "plunge": {
+      "length_mm": 16.1,
+      "seconds_at_feed": 3.79,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 16.1,
+      "seconds_at_feed": 0.63,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 61.3,
+    "entries": {
+     "count": 9,
+     "length_mm": 16.1,
+     "seconds_at_feed": 3.8,
+     "mean_drop_mm": 1.79,
+     "mean_length_mm": 1.8,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 108.5,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 9,
+     "length_mm": 116.2,
+     "seconds_at_feed": 4.6,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 8,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 4.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-outside_profile-56cabc99dddb2139",
+    "name": "Mill outside profile",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 186.0,
+    "appTimeBreakdown": {
+     "cutting": 79.13,
+     "rapids": 0.1,
+     "ramps": 86.89,
+     "linking": 11.87,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3902.11,
+      "seconds_at_feed": 72.89,
+      "moves": 76
+     },
+     "lead": {
+      "length_mm": 36.15,
+      "seconds_at_feed": 0.43,
+      "moves": 6
+     },
+     "link": {
+      "length_mm": 760.53,
+      "seconds_at_feed": 9.13,
+      "moves": 9
+     },
+     "plunge": {
+      "length_mm": 37.2,
+      "seconds_at_feed": 10.72,
+      "moves": 10
+     },
+     "ramp": {
+      "length_mm": 264.06,
+      "seconds_at_feed": 76.11,
+      "moves": 6
+     },
+     "retract": {
+      "length_mm": 37.8,
+      "seconds_at_feed": 0.45,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 169.7,
+    "entries": {
+     "count": 10,
+     "length_mm": 301.3,
+     "seconds_at_feed": 86.8,
+     "mean_drop_mm": 7.39,
+     "mean_length_mm": 30.1,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 768.4,
+     "returns_chord_seconds_at_rapid": 5.7,
+     "runs": 10,
+     "length_mm": 798.3,
+     "seconds_at_feed": 9.6,
+     "seconds_at_rapid": 6.0,
+     "seconds_at_max_feed": 9.6,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 0,
+      ">30": 9
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.0,
+      ">30": 9.5
+     },
+     "returns_over_2D": 9,
+     "returns_length_mm": 791.2,
+     "returns_seconds_at_feed": 9.5,
+     "returns_seconds_at_rapid": 5.9,
+     "longest_mm": 141.3
+    },
+    "setup": "bottom"
+   }
+  ]
+ },
+ "manifold": {
+  "rapid_mm_min": 8000.0,
+  "max_feed_mm_min": 5000.0,
+  "ops": [
+   {
+    "id": "top-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 57.0,
+    "appTimeBreakdown": {
+     "cutting": 40.98,
+     "rapids": 0.11,
+     "ramps": 3.54,
+     "linking": 4.4,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1038.4,
+      "seconds_at_feed": 40.78,
+      "moves": 8
+     },
+     "link": {
+      "length_mm": 87.54,
+      "seconds_at_feed": 3.44,
+      "moves": 7
+     },
+     "plunge": {
+      "length_mm": 14.9,
+      "seconds_at_feed": 3.51,
+      "moves": 8
+     },
+     "retract": {
+      "length_mm": 14.9,
+      "seconds_at_feed": 0.59,
+      "moves": 8
+     }
+    },
+    "feedOnlySeconds": 48.3,
+    "entries": {
+     "count": 8,
+     "length_mm": 14.9,
+     "seconds_at_feed": 3.5,
+     "mean_drop_mm": 1.86,
+     "mean_length_mm": 1.9,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 95.7,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 8,
+     "length_mm": 102.4,
+     "seconds_at_feed": 4.0,
+     "seconds_at_rapid": 0.8,
+     "seconds_at_max_feed": 1.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 7,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 3.7,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-94b94e787248beee",
+    "name": "Rough stock",
+    "kind": "adaptive",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 944.5,
+    "appTimeBreakdown": {
+     "cutting": 650.66,
+     "rapids": 14.29,
+     "ramps": 119.83,
+     "linking": 151.73,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 11473.38,
+      "seconds_at_feed": 137.68,
+      "moves": 14441
+     },
+     "link": {
+      "length_mm": 3859.22,
+      "seconds_at_feed": 49.64,
+      "moves": 1736
+     },
+     "ramp": {
+      "length_mm": 1063.37,
+      "seconds_at_feed": 89.34,
+      "moves": 2848
+     },
+     "rapid": {
+      "length_mm": 1618.8,
+      "seconds_at_feed": 12.14,
+      "moves": 39
+     },
+     "retract": {
+      "length_mm": 506.05,
+      "seconds_at_feed": 6.07,
+      "moves": 26
+     }
+    },
+    "feedOnlySeconds": 294.9,
+    "entries": {
+     "count": 12,
+     "length_mm": 1063.4,
+     "seconds_at_feed": 89.3,
+     "mean_drop_mm": 3.21,
+     "mean_length_mm": 88.6,
+     "feeds": [
+      714.1415624331206
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 4282.8,
+     "returns_chord_seconds_at_rapid": 12.6,
+     "runs": 401,
+     "length_mm": 4365.3,
+     "seconds_at_feed": 55.7,
+     "seconds_at_rapid": 32.7,
+     "seconds_at_max_feed": 52.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 324,
+      "10-30": 61,
+      ">30": 16
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 28.8,
+      "10-30": 15.0,
+      ">30": 11.9
+     },
+     "returns_over_2D": 44,
+     "returns_length_mm": 1755.7,
+     "returns_seconds_at_feed": 21.1,
+     "returns_seconds_at_rapid": 13.2,
+     "longest_mm": 91.8
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-1c463b762cb9d40d",
+    "name": "Finish top face Z-1",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 40.9,
+    "appTimeBreakdown": {
+     "cutting": 12.56,
+     "rapids": 5.53,
+     "ramps": 19.33,
+     "linking": 3.47,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 900.0,
+      "seconds_at_feed": 11.87,
+      "moves": 9
+     },
+     "lead": {
+      "length_mm": 12.6,
+      "seconds_at_feed": 0.17,
+      "moves": 9
+     },
+     "plunge": {
+      "length_mm": 103.5,
+      "seconds_at_feed": 10.24,
+      "moves": 9
+     },
+     "ramp": {
+      "length_mm": 90.0,
+      "seconds_at_feed": 8.91,
+      "moves": 9
+     },
+     "rapid": {
+      "length_mm": 881.88,
+      "seconds_at_feed": 6.61,
+      "moves": 8
+     },
+     "retract": {
+      "length_mm": 90.9,
+      "seconds_at_feed": 1.2,
+      "moves": 9
+     }
+    },
+    "feedOnlySeconds": 39.0,
+    "entries": {
+     "count": 9,
+     "length_mm": 193.5,
+     "seconds_at_feed": 19.1,
+     "mean_drop_mm": 11.5,
+     "mean_length_mm": 21.5,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 90.9,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 9,
+     "length_mm": 90.9,
+     "seconds_at_feed": 1.2,
+     "seconds_at_rapid": 0.7,
+     "seconds_at_max_feed": 1.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 9,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 1.2,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-07efe86e1bec07ec",
+    "name": "Spot drill 1 hole",
+    "kind": "spot",
+    "tool": "spot-long",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 8.8,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.36,
+     "ramps": 0.25,
+     "linking": 0.22,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 3.71,
+      "seconds_at_feed": 0.23,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 0.2,
+    "entries": {
+     "count": 1,
+     "length_mm": 3.7,
+     "seconds_at_feed": 0.2,
+     "mean_drop_mm": 3.71,
+     "mean_length_mm": 3.7,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-spot-d1a0092190b0e66c",
+    "name": "Spot drill 4 holes",
+    "kind": "spot",
+    "tool": "spot1",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 11.4,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 1.39,
+     "ramps": 0.95,
+     "linking": 1.07,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 14.32,
+      "seconds_at_feed": 0.89,
+      "moves": 4
+     },
+     "rapid": {
+      "length_mm": 121.26,
+      "seconds_at_feed": 0.91,
+      "moves": 6
+     }
+    },
+    "feedOnlySeconds": 1.8,
+    "entries": {
+     "count": 3,
+     "length_mm": 14.3,
+     "seconds_at_feed": 0.9,
+     "mean_drop_mm": 3.56,
+     "mean_length_mm": 4.8,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-07efe86e1bec07ec",
+    "name": "Machine 1 \u00d7 \u00d86 mm",
+    "kind": "drill",
+    "tool": "drill6",
+    "toolDiameter": 6.0,
+    "cutFeed": 863,
+    "appSeconds": 9.9,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 0.36,
+     "ramps": 1.18,
+     "linking": 0.32,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 16.7,
+      "seconds_at_feed": 1.16,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 1.2,
+    "entries": {
+     "count": 1,
+     "length_mm": 16.7,
+     "seconds_at_feed": 1.2,
+     "mean_drop_mm": 16.7,
+     "mean_length_mm": 16.7,
+     "feeds": [
+      862.5153859154044
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-holes-d1a0092190b0e66c",
+    "name": "Machine 4 \u00d7 \u00d86.8 mm",
+    "kind": "drill",
+    "tool": "drill6.8",
+    "toolDiameter": 6.8,
+    "cutFeed": 978,
+    "appSeconds": 16.2,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 1.39,
+     "ramps": 5.11,
+     "linking": 1.74,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 82.32,
+      "seconds_at_feed": 5.05,
+      "moves": 4
+     },
+     "rapid": {
+      "length_mm": 121.26,
+      "seconds_at_feed": 0.91,
+      "moves": 6
+     }
+    },
+    "feedOnlySeconds": 6.0,
+    "entries": {
+     "count": 3,
+     "length_mm": 82.3,
+     "seconds_at_feed": 5.0,
+     "mean_drop_mm": 20.56,
+     "mean_length_mm": 27.4,
+     "feeds": [
+      978.4838411645344
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-thread-cb6c76a1863773bc",
+    "name": "Thread mill M8\u00d71.25 \u00d7 4",
+    "kind": "threadMill",
+    "tool": "tm6",
+    "toolDiameter": 6.0,
+    "cutFeed": 754,
+    "appSeconds": 54.4,
+    "appTimeBreakdown": {
+     "cutting": 27.38,
+     "rapids": 1.59,
+     "ramps": 0.0,
+     "linking": 17.47,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 325.98,
+      "seconds_at_feed": 25.94,
+      "moves": 52
+     },
+     "lead": {
+      "length_mm": 12.49,
+      "seconds_at_feed": 0.99,
+      "moves": 8
+     },
+     "link": {
+      "length_mm": 204.0,
+      "seconds_at_feed": 16.23,
+      "moves": 3
+     },
+     "rapid": {
+      "length_mm": 87.8,
+      "seconds_at_feed": 0.66,
+      "moves": 8
+     }
+    },
+    "feedOnlySeconds": 43.8,
+    "entries": {
+     "count": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "mean_drop_mm": 0.0,
+     "mean_length_mm": 0.0,
+     "feeds": [],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 204.0,
+     "returns_chord_seconds_at_rapid": 1.5,
+     "runs": 3,
+     "length_mm": 204.0,
+     "seconds_at_feed": 16.2,
+     "seconds_at_rapid": 1.5,
+     "seconds_at_max_feed": 2.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 3
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 16.2
+     },
+     "returns_over_2D": 3,
+     "returns_length_mm": 204.0,
+     "returns_seconds_at_feed": 16.2,
+     "returns_seconds_at_rapid": 1.5,
+     "longest_mm": 88.0
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-rest-4819f79619d9570a",
+    "name": "Rough floor rest Z-16",
+    "kind": "adaptive",
+    "tool": "em6",
+    "toolDiameter": 6.0,
+    "cutFeed": 5000,
+    "appSeconds": 378.0,
+    "appTimeBreakdown": {
+     "cutting": 255.93,
+     "rapids": 0.28,
+     "ramps": 57.89,
+     "linking": 55.91,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3297.41,
+      "seconds_at_feed": 39.57,
+      "moves": 5704
+     },
+     "link": {
+      "length_mm": 1685.01,
+      "seconds_at_feed": 20.22,
+      "moves": 503
+     },
+     "ramp": {
+      "length_mm": 447.02,
+      "seconds_at_feed": 37.56,
+      "moves": 1896
+     },
+     "rapid": {
+      "length_mm": 4.95,
+      "seconds_at_feed": 0.04,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 21.23,
+      "seconds_at_feed": 0.25,
+      "moves": 8
+     }
+    },
+    "feedOnlySeconds": 97.6,
+    "entries": {
+     "count": 8,
+     "length_mm": 447.0,
+     "seconds_at_feed": 37.6,
+     "mean_drop_mm": 2.04,
+     "mean_length_mm": 55.9,
+     "feeds": [
+      714.1424182581684
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 1705.7,
+     "returns_chord_seconds_at_rapid": 1.3,
+     "runs": 208,
+     "length_mm": 1706.2,
+     "seconds_at_feed": 20.5,
+     "seconds_at_rapid": 12.8,
+     "seconds_at_max_feed": 20.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 200,
+      "10-30": 8,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 18.3,
+      "10-30": 2.1,
+      ">30": 0.0
+     },
+     "returns_over_2D": 8,
+     "returns_length_mm": 179.0,
+     "returns_seconds_at_feed": 2.1,
+     "returns_seconds_at_rapid": 1.3,
+     "longest_mm": 22.6
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-58b0a39e4c2da9ef",
+    "name": "Finish floor Z-16",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 75.4,
+    "appTimeBreakdown": {
+     "cutting": 1.07,
+     "rapids": 0.0,
+     "ramps": 64.92,
+     "linking": 1.42,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 45.97,
+      "seconds_at_feed": 0.61,
+      "moves": 7
+     },
+     "lead": {
+      "length_mm": 47.2,
+      "seconds_at_feed": 0.62,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 16.2,
+      "seconds_at_feed": 0.21,
+      "moves": 1
+     },
+     "plunge": {
+      "length_mm": 10.9,
+      "seconds_at_feed": 1.08,
+      "moves": 2
+     },
+     "ramp": {
+      "length_mm": 626.12,
+      "seconds_at_feed": 61.95,
+      "moves": 185
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.13,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 64.6,
+    "entries": {
+     "count": 2,
+     "length_mm": 637.0,
+     "seconds_at_feed": 63.0,
+     "mean_drop_mm": 21.45,
+     "mean_length_mm": 318.5,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 26.3,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 2,
+     "length_mm": 26.3,
+     "seconds_at_feed": 0.3,
+     "seconds_at_rapid": 0.2,
+     "seconds_at_max_feed": 0.3,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.3,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 16.2
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-roughing-rest-48e78a83a51f494d",
+    "name": "Rough floor rest Z-23",
+    "kind": "adaptive",
+    "tool": "em6",
+    "toolDiameter": 6.0,
+    "cutFeed": 5000,
+    "appSeconds": 553.8,
+    "appTimeBreakdown": {
+     "cutting": 387.64,
+     "rapids": 4.21,
+     "ramps": 7.47,
+     "linking": 146.46,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 4954.0,
+      "seconds_at_feed": 59.45,
+      "moves": 8788
+     },
+     "link": {
+      "length_mm": 4198.47,
+      "seconds_at_feed": 52.38,
+      "moves": 1626
+     },
+     "ramp": {
+      "length_mm": 57.76,
+      "seconds_at_feed": 4.85,
+      "moves": 245
+     },
+     "rapid": {
+      "length_mm": 384.93,
+      "seconds_at_feed": 2.89,
+      "moves": 13
+     },
+     "retract": {
+      "length_mm": 175.59,
+      "seconds_at_feed": 2.11,
+      "moves": 14
+     }
+    },
+    "feedOnlySeconds": 121.7,
+    "entries": {
+     "count": 1,
+     "length_mm": 57.8,
+     "seconds_at_feed": 4.9,
+     "mean_drop_mm": 2.13,
+     "mean_length_mm": 57.8,
+     "feeds": [
+      714.1424182581684
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 4144.2,
+     "returns_chord_seconds_at_rapid": 16.9,
+     "runs": 414,
+     "length_mm": 4374.1,
+     "seconds_at_feed": 54.5,
+     "seconds_at_rapid": 32.8,
+     "seconds_at_max_feed": 52.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 305,
+      "10-30": 89,
+      ">30": 20
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 22.4,
+      "10-30": 18.4,
+      ">30": 13.6
+     },
+     "returns_over_2D": 98,
+     "returns_length_mm": 2475.1,
+     "returns_seconds_at_feed": 30.6,
+     "returns_seconds_at_rapid": 18.6,
+     "longest_mm": 74.2
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-flat_finish-eb4d44c767ce479b",
+    "name": "Finish floor Z-23",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 143.5,
+    "appTimeBreakdown": {
+     "cutting": 12.71,
+     "rapids": 0.0,
+     "ramps": 116.56,
+     "linking": 6.28,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 317.18,
+      "seconds_at_feed": 4.18,
+      "moves": 174
+     },
+     "lead": {
+      "length_mm": 185.4,
+      "seconds_at_feed": 2.45,
+      "moves": 10
+     },
+     "link": {
+      "length_mm": 185.64,
+      "seconds_at_feed": 2.45,
+      "moves": 6
+     },
+     "plunge": {
+      "length_mm": 126.4,
+      "seconds_at_feed": 12.51,
+      "moves": 7
+     },
+     "ramp": {
+      "length_mm": 953.48,
+      "seconds_at_feed": 94.34,
+      "moves": 669
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.13,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 116.1,
+    "entries": {
+     "count": 7,
+     "length_mm": 1079.9,
+     "seconds_at_feed": 106.9,
+     "mean_drop_mm": 24.84,
+     "mean_length_mm": 154.3,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 195.7,
+     "returns_chord_seconds_at_rapid": 1.1,
+     "runs": 7,
+     "length_mm": 195.7,
+     "seconds_at_feed": 2.6,
+     "seconds_at_rapid": 1.5,
+     "seconds_at_max_feed": 2.3,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 3,
+      ">30": 4
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.6,
+      ">30": 2.0
+     },
+     "returns_over_2D": 4,
+     "returns_length_mm": 149.5,
+     "returns_seconds_at_feed": 2.0,
+     "returns_seconds_at_rapid": 1.1,
+     "longest_mm": 50.5
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-wall_finish-861bbf7cefcff9e0",
+    "name": "Finish island wall Z-23",
+    "kind": "wallFinish",
+    "tool": "em10",
+    "toolDiameter": 10.0,
+    "cutFeed": 5000,
+    "appSeconds": 29.0,
+    "appTimeBreakdown": {
+     "cutting": 3.34,
+     "rapids": 0.23,
+     "ramps": 15.86,
+     "linking": 1.54,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 165.38,
+      "seconds_at_feed": 1.98,
+      "moves": 10
+     },
+     "lead": {
+      "length_mm": 12.5,
+      "seconds_at_feed": 0.15,
+      "moves": 4
+     },
+     "plunge": {
+      "length_mm": 60.1,
+      "seconds_at_feed": 15.85,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 4.01,
+      "seconds_at_feed": 0.03,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 60.1,
+      "seconds_at_feed": 0.72,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 18.7,
+    "entries": {
+     "count": 2,
+     "length_mm": 60.1,
+     "seconds_at_feed": 15.9,
+     "mean_drop_mm": 30.05,
+     "mean_length_mm": 30.1,
+     "feeds": [
+      227.44956612975335
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 60.1,
+     "returns_chord_seconds_at_rapid": 0.5,
+     "runs": 2,
+     "length_mm": 60.1,
+     "seconds_at_feed": 0.7,
+     "seconds_at_rapid": 0.5,
+     "seconds_at_max_feed": 0.7,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 2
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.7
+     },
+     "returns_over_2D": 2,
+     "returns_length_mm": 60.1,
+     "returns_seconds_at_feed": 0.7,
+     "returns_seconds_at_rapid": 0.5,
+     "longest_mm": 30.1
+    },
+    "setup": "top"
+   },
+   {
+    "id": "top-outside_profile-c2fe3d919dd80eda",
+    "name": "Mill outside profile",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 415.6,
+    "appTimeBreakdown": {
+     "cutting": 53.04,
+     "rapids": 0.1,
+     "ramps": 343.35,
+     "linking": 11.12,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 2571.95,
+      "seconds_at_feed": 48.59,
+      "moves": 55
+     },
+     "lead": {
+      "length_mm": 158.55,
+      "seconds_at_feed": 1.9,
+      "moves": 6
+     },
+     "link": {
+      "length_mm": 609.97,
+      "seconds_at_feed": 7.32,
+      "moves": 6
+     },
+     "plunge": {
+      "length_mm": 47.1,
+      "seconds_at_feed": 13.58,
+      "moves": 7
+     },
+     "ramp": {
+      "length_mm": 1143.25,
+      "seconds_at_feed": 329.52,
+      "moves": 28
+     },
+     "retract": {
+      "length_mm": 47.7,
+      "seconds_at_feed": 0.57,
+      "moves": 6
+     }
+    },
+    "feedOnlySeconds": 401.5,
+    "entries": {
+     "count": 7,
+     "length_mm": 1190.3,
+     "seconds_at_feed": 343.1,
+     "mean_drop_mm": 29.46,
+     "mean_length_mm": 170.0,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 628.0,
+     "returns_chord_seconds_at_rapid": 4.7,
+     "runs": 7,
+     "length_mm": 657.7,
+     "seconds_at_feed": 7.9,
+     "seconds_at_rapid": 4.9,
+     "seconds_at_max_feed": 7.9,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 0,
+      ">30": 6
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 0.0,
+      ">30": 7.8
+     },
+     "returns_over_2D": 6,
+     "returns_length_mm": 650.6,
+     "returns_seconds_at_feed": 7.8,
+     "returns_seconds_at_rapid": 4.9,
+     "longest_mm": 132.3
+    },
+    "setup": "top"
+   },
+   {
+    "id": "bottom-facing-94b94e787248beee",
+    "name": "Face stock",
+    "kind": "facing",
+    "tool": "fm25",
+    "toolDiameter": 25.0,
+    "cutFeed": 1528,
+    "appSeconds": 57.0,
+    "appTimeBreakdown": {
+     "cutting": 40.98,
+     "rapids": 0.11,
+     "ramps": 3.54,
+     "linking": 4.4,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1038.4,
+      "seconds_at_feed": 40.78,
+      "moves": 8
+     },
+     "link": {
+      "length_mm": 87.54,
+      "seconds_at_feed": 3.44,
+      "moves": 7
+     },
+     "plunge": {
+      "length_mm": 14.9,
+      "seconds_at_feed": 3.51,
+      "moves": 8
+     },
+     "retract": {
+      "length_mm": 14.9,
+      "seconds_at_feed": 0.59,
+      "moves": 8
+     }
+    },
+    "feedOnlySeconds": 48.3,
+    "entries": {
+     "count": 8,
+     "length_mm": 14.9,
+     "seconds_at_feed": 3.5,
+     "mean_drop_mm": 1.86,
+     "mean_length_mm": 1.9,
+     "feeds": [
+      254.64790894703256
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 95.7,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 8,
+     "length_mm": 102.4,
+     "seconds_at_feed": 4.0,
+     "seconds_at_rapid": 0.8,
+     "seconds_at_max_feed": 1.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 7,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.3,
+      "10-30": 3.7,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 13.5
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-roughing-94b94e787248beee",
+    "name": "Rough stock",
+    "kind": "adaptive",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 162.8,
+    "appTimeBreakdown": {
+     "cutting": 107.03,
+     "rapids": 0.83,
+     "ramps": 24.56,
+     "linking": 22.35,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1729.59,
+      "seconds_at_feed": 20.76,
+      "moves": 2236
+     },
+     "link": {
+      "length_mm": 643.7,
+      "seconds_at_feed": 8.42,
+      "moves": 258
+     },
+     "ramp": {
+      "length_mm": 230.11,
+      "seconds_at_feed": 19.33,
+      "moves": 488
+     },
+     "rapid": {
+      "length_mm": 64.57,
+      "seconds_at_feed": 0.48,
+      "moves": 3
+     },
+     "retract": {
+      "length_mm": 28.46,
+      "seconds_at_feed": 0.34,
+      "moves": 3
+     }
+    },
+    "feedOnlySeconds": 49.3,
+    "entries": {
+     "count": 2,
+     "length_mm": 230.1,
+     "seconds_at_feed": 19.3,
+     "mean_drop_mm": 4.24,
+     "mean_length_mm": 115.1,
+     "feeds": [
+      714.1415624331206
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 669.0,
+     "returns_chord_seconds_at_rapid": 0.2,
+     "runs": 51,
+     "length_mm": 672.2,
+     "seconds_at_feed": 8.8,
+     "seconds_at_rapid": 5.0,
+     "seconds_at_max_feed": 8.1,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 18,
+      "10-30": 32,
+      ">30": 1
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 2.2,
+      "10-30": 6.2,
+      ">30": 0.4
+     },
+     "returns_over_2D": 1,
+     "returns_length_mm": 32.8,
+     "returns_seconds_at_feed": 0.4,
+     "returns_seconds_at_rapid": 0.2,
+     "longest_mm": 32.8
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-flat_finish-c52ce8de0bb5406e",
+    "name": "Finish top face Z-1",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 45.1,
+    "appTimeBreakdown": {
+     "cutting": 13.95,
+     "rapids": 6.2,
+     "ramps": 21.48,
+     "linking": 3.5,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1000.0,
+      "seconds_at_feed": 13.19,
+      "moves": 10
+     },
+     "lead": {
+      "length_mm": 14.0,
+      "seconds_at_feed": 0.18,
+      "moves": 10
+     },
+     "plunge": {
+      "length_mm": 115.0,
+      "seconds_at_feed": 11.38,
+      "moves": 10
+     },
+     "ramp": {
+      "length_mm": 100.0,
+      "seconds_at_feed": 9.89,
+      "moves": 10
+     },
+     "rapid": {
+      "length_mm": 992.12,
+      "seconds_at_feed": 7.44,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 101.0,
+      "seconds_at_feed": 1.33,
+      "moves": 10
+     }
+    },
+    "feedOnlySeconds": 43.4,
+    "entries": {
+     "count": 10,
+     "length_mm": 215.0,
+     "seconds_at_feed": 21.3,
+     "mean_drop_mm": 11.5,
+     "mean_length_mm": 21.5,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 101.0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 10,
+     "length_mm": 101.0,
+     "seconds_at_feed": 1.3,
+     "seconds_at_rapid": 0.8,
+     "seconds_at_max_feed": 1.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 10,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 1.3,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 10.1
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-roughing-rest-f775da63e95b22d8",
+    "name": "Rough floor rest Z-9",
+    "kind": "adaptive",
+    "tool": "em6",
+    "toolDiameter": 6.0,
+    "cutFeed": 5000,
+    "appSeconds": 191.6,
+    "appTimeBreakdown": {
+     "cutting": 146.0,
+     "rapids": 0.28,
+     "ramps": 6.72,
+     "linking": 30.61,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 1905.92,
+      "seconds_at_feed": 22.87,
+      "moves": 3228
+     },
+     "link": {
+      "length_mm": 1215.16,
+      "seconds_at_feed": 15.77,
+      "moves": 241
+     },
+     "ramp": {
+      "length_mm": 51.87,
+      "seconds_at_feed": 4.36,
+      "moves": 220
+     },
+     "rapid": {
+      "length_mm": 4.95,
+      "seconds_at_feed": 0.04,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 23.21,
+      "seconds_at_feed": 0.28,
+      "moves": 10
+     }
+    },
+    "feedOnlySeconds": 43.3,
+    "entries": {
+     "count": 1,
+     "length_mm": 51.9,
+     "seconds_at_feed": 4.4,
+     "mean_drop_mm": 1.83,
+     "mean_length_mm": 51.9,
+     "feeds": [
+      714.1424182581684
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 1213.7,
+     "returns_chord_seconds_at_rapid": 7.3,
+     "runs": 91,
+     "length_mm": 1238.4,
+     "seconds_at_feed": 16.0,
+     "seconds_at_rapid": 9.3,
+     "seconds_at_max_feed": 14.9,
+     "histogram_runs": {
+      "<2": 1,
+      "2-10": 48,
+      "10-30": 36,
+      ">30": 6
+     },
+     "histogram_seconds": {
+      "<2": 0.2,
+      "2-10": 2.6,
+      "10-30": 10.1,
+      ">30": 3.2
+     },
+     "returns_over_2D": 40,
+     "returns_length_mm": 1002.7,
+     "returns_seconds_at_feed": 13.1,
+     "returns_seconds_at_rapid": 7.5,
+     "longest_mm": 47.1
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-flat_finish-4892ae3a4ac4f246",
+    "name": "Finish floor Z-9",
+    "kind": "flatFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 4548,
+    "appSeconds": 37.5,
+    "appTimeBreakdown": {
+     "cutting": 3.51,
+     "rapids": 0.0,
+     "ramps": 24.8,
+     "linking": 1.24,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 225.97,
+      "seconds_at_feed": 2.98,
+      "moves": 7
+     },
+     "lead": {
+      "length_mm": 33.2,
+      "seconds_at_feed": 0.44,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 16.2,
+      "seconds_at_feed": 0.21,
+      "moves": 1
+     },
+     "plunge": {
+      "length_mm": 19.6,
+      "seconds_at_feed": 1.94,
+      "moves": 2
+     },
+     "ramp": {
+      "length_mm": 229.88,
+      "seconds_at_feed": 22.75,
+      "moves": 9
+     },
+     "retract": {
+      "length_mm": 10.1,
+      "seconds_at_feed": 0.13,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 28.5,
+    "entries": {
+     "count": 2,
+     "length_mm": 249.5,
+     "seconds_at_feed": 24.7,
+     "mean_drop_mm": 14.45,
+     "mean_length_mm": 124.7,
+     "feeds": [
+      606.3803331801213
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 26.3,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 2,
+     "length_mm": 26.3,
+     "seconds_at_feed": 0.3,
+     "seconds_at_rapid": 0.2,
+     "seconds_at_max_feed": 0.3,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.3,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 16.2
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-wall_finish-c106ed86c270b0bb",
+    "name": "Finish pocket wall Z-9",
+    "kind": "wallFinish",
+    "tool": "em10",
+    "toolDiameter": 10.0,
+    "cutFeed": 5000,
+    "appSeconds": 21.6,
+    "appTimeBreakdown": {
+     "cutting": 3.68,
+     "rapids": 0.23,
+     "ramps": 8.48,
+     "linking": 1.2,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 237.19,
+      "seconds_at_feed": 2.85,
+      "moves": 10
+     },
+     "lead": {
+      "length_mm": 12.49,
+      "seconds_at_feed": 0.15,
+      "moves": 4
+     },
+     "plunge": {
+      "length_mm": 32.1,
+      "seconds_at_feed": 8.47,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 4.01,
+      "seconds_at_feed": 0.03,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 32.1,
+      "seconds_at_feed": 0.39,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 11.9,
+    "entries": {
+     "count": 2,
+     "length_mm": 32.1,
+     "seconds_at_feed": 8.5,
+     "mean_drop_mm": 16.05,
+     "mean_length_mm": 16.0,
+     "feeds": [
+      227.44956612975335
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 32.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 2,
+     "length_mm": 32.1,
+     "seconds_at_feed": 0.4,
+     "seconds_at_rapid": 0.2,
+     "seconds_at_max_feed": 0.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.4,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 16.0
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-spot-e1b3be00e2997f84",
+    "name": "Spot drill 4 holes",
+    "kind": "spot",
+    "tool": "spot1",
+    "toolDiameter": 6.0,
+    "cutFeed": 970,
+    "appSeconds": 11.3,
+    "appTimeBreakdown": {
+     "cutting": 0.0,
+     "rapids": 1.14,
+     "ramps": 0.81,
+     "linking": 1.33,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "plunge": {
+      "length_mm": 12.04,
+      "seconds_at_feed": 0.74,
+      "moves": 4
+     },
+     "rapid": {
+      "length_mm": 89.96,
+      "seconds_at_feed": 0.67,
+      "moves": 5
+     }
+    },
+    "feedOnlySeconds": 1.4,
+    "entries": {
+     "count": 2,
+     "length_mm": 12.0,
+     "seconds_at_feed": 0.7,
+     "mean_drop_mm": 3.01,
+     "mean_length_mm": 6.0,
+     "feeds": [
+      970.2085330881941
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 0,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 0,
+     "length_mm": 0,
+     "seconds_at_feed": 0,
+     "seconds_at_rapid": 0.0,
+     "seconds_at_max_feed": 0.0,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 0
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-holes-e1b3be00e2997f84",
+    "name": "Machine 4 \u00d7 \u00d85 mm",
+    "kind": "bore",
+    "tool": "em4",
+    "toolDiameter": 4.0,
+    "cutFeed": 187,
+    "appSeconds": 153.9,
+    "appTimeBreakdown": {
+     "cutting": 9.91,
+     "rapids": 0.85,
+     "ramps": 63.9,
+     "linking": 71.29,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 30.27,
+      "seconds_at_feed": 9.73,
+      "moves": 24
+     },
+     "lead": {
+      "length_mm": 41.72,
+      "seconds_at_feed": 13.41,
+      "moves": 4
+     },
+     "link": {
+      "length_mm": 180.0,
+      "seconds_at_feed": 57.86,
+      "moves": 3
+     },
+     "ramp": {
+      "length_mm": 195.94,
+      "seconds_at_feed": 62.98,
+      "moves": 88
+     },
+     "rapid": {
+      "length_mm": 22.3,
+      "seconds_at_feed": 0.17,
+      "moves": 8
+     }
+    },
+    "feedOnlySeconds": 144.1,
+    "entries": {
+     "count": 4,
+     "length_mm": 195.9,
+     "seconds_at_feed": 63.0,
+     "mean_drop_mm": 10.51,
+     "mean_length_mm": 49.0,
+     "feeds": [
+      186.66666666666663
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 180.0,
+     "returns_chord_seconds_at_rapid": 1.3,
+     "runs": 3,
+     "length_mm": 180.0,
+     "seconds_at_feed": 57.9,
+     "seconds_at_rapid": 1.3,
+     "seconds_at_max_feed": 2.2,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 0,
+      ">30": 3
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.0,
+      ">30": 57.9
+     },
+     "returns_over_2D": 3,
+     "returns_length_mm": 180.0,
+     "returns_seconds_at_feed": 57.9,
+     "returns_seconds_at_rapid": 1.3,
+     "longest_mm": 80.0
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-outside_profile-4c07f128618fb415",
+    "name": "Rough outside wall stock",
+    "kind": "contour",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 72.6,
+    "appTimeBreakdown": {
+     "cutting": 44.34,
+     "rapids": 0.1,
+     "ramps": 16.84,
+     "linking": 3.31,
+     "toolChange": 8.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 3022.21,
+      "seconds_at_feed": 36.27,
+      "moves": 64
+     },
+     "lead": {
+      "length_mm": 43.7,
+      "seconds_at_feed": 0.52,
+      "moves": 8
+     },
+     "link": {
+      "length_mm": 117.58,
+      "seconds_at_feed": 1.41,
+      "moves": 7
+     },
+     "plunge": {
+      "length_mm": 50.8,
+      "seconds_at_feed": 4.57,
+      "moves": 8
+     },
+     "ramp": {
+      "length_mm": 134.37,
+      "seconds_at_feed": 12.09,
+      "moves": 8
+     },
+     "retract": {
+      "length_mm": 7.1,
+      "seconds_at_feed": 0.09,
+      "moves": 1
+     }
+    },
+    "feedOnlySeconds": 55.0,
+    "entries": {
+     "count": 8,
+     "length_mm": 185.2,
+     "seconds_at_feed": 16.7,
+     "mean_drop_mm": 6.35,
+     "mean_length_mm": 23.1,
+     "feeds": [
+      666.6665492332539
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 124.7,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 8,
+     "length_mm": 124.7,
+     "seconds_at_feed": 1.5,
+     "seconds_at_rapid": 0.9,
+     "seconds_at_max_feed": 1.5,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 1,
+      "10-30": 7,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.1,
+      "10-30": 1.4,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 16.8
+    },
+    "setup": "bottom"
+   },
+   {
+    "id": "bottom-wall_finish-94b94e787248beee",
+    "name": "Finish pocket wall Z-9",
+    "kind": "wallFinish",
+    "tool": "em12",
+    "toolDiameter": 12.0,
+    "cutFeed": 5000,
+    "appSeconds": 22.8,
+    "appTimeBreakdown": {
+     "cutting": 11.27,
+     "rapids": 0.33,
+     "ramps": 9.26,
+     "linking": 1.96,
+     "toolChange": 0.0,
+     "dwell": 0.0
+    },
+    "byKind": {
+     "cut": {
+      "length_mm": 757.12,
+      "seconds_at_feed": 9.09,
+      "moves": 18
+     },
+     "lead": {
+      "length_mm": 12.49,
+      "seconds_at_feed": 0.15,
+      "moves": 4
+     },
+     "plunge": {
+      "length_mm": 32.1,
+      "seconds_at_feed": 9.25,
+      "moves": 2
+     },
+     "rapid": {
+      "length_mm": 4.01,
+      "seconds_at_feed": 0.03,
+      "moves": 1
+     },
+     "retract": {
+      "length_mm": 32.1,
+      "seconds_at_feed": 0.39,
+      "moves": 2
+     }
+    },
+    "feedOnlySeconds": 18.9,
+    "entries": {
+     "count": 2,
+     "length_mm": 32.1,
+     "seconds_at_feed": 9.3,
+     "mean_drop_mm": 16.05,
+     "mean_length_mm": 16.0,
+     "feeds": [
+      208.16656393297237
+     ],
+     "entirely_above_stock_top": 0
+    },
+    "fedTravel": {
+     "chord_mm": 32.1,
+     "returns_chord_seconds_at_rapid": 0.0,
+     "runs": 2,
+     "length_mm": 32.1,
+     "seconds_at_feed": 0.4,
+     "seconds_at_rapid": 0.2,
+     "seconds_at_max_feed": 0.4,
+     "histogram_runs": {
+      "<2": 0,
+      "2-10": 0,
+      "10-30": 2,
+      ">30": 0
+     },
+     "histogram_seconds": {
+      "<2": 0.0,
+      "2-10": 0.0,
+      "10-30": 0.4,
+      ">30": 0.0
+     },
+     "returns_over_2D": 0,
+     "returns_length_mm": 0,
+     "returns_seconds_at_feed": 0,
+     "returns_seconds_at_rapid": 0.0,
+     "longest_mm": 16.0
+    },
+    "setup": "bottom"
+   }
+  ]
+ }
+}
