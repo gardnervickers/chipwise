@@ -8,7 +8,7 @@
 
 use chipwise_geom::{
     Aabb3, Point3, Vec3,
-    removal::{RemovalVolume, RemovalVolumes},
+    removal::{RemovalPlane, RemovalVolume, RemovalVolumes},
 };
 
 use super::{
@@ -78,47 +78,72 @@ pub(super) fn chord_clear(
     match blocked(source, removal, &placed, solid, travel, reserve) {
         None => true,
         Some(Blockage::Inside(_)) => false,
-        // A long chord splits its cells mostly across the travel, which
-        // can exhaust the cell budget beside a tilted axis. The swept
-        // volume of the chord is the union of those of consecutive
-        // pieces on it, so clear pieces prove the chord clear. Each piece
-        // is short enough to split its cells in every direction.
-        Some(Blockage::Unresolved) => {
-            let span = 2.0 * solid.r_max;
-            let length = travel.length();
-            if length.is_nan() || length <= span {
-                return false;
-            }
-            let mut pieces = (length / span).ceil();
-            if length / pieces > span {
-                pieces += 1.0;
-            }
-            if pieces > MAX_PIECES as f64 {
-                return false;
-            }
-            let pieces = pieces as usize;
-            let at = |i: usize| {
-                if i == pieces {
-                    end
-                } else {
-                    from.tip + travel * (i as f64 / pieces as f64)
-                }
-            };
-            (0..pieces).all(|i| {
-                let (start, stop) = (at(i), at(i + 1));
-                let placed = PlacedTool::new(ToolPose {
-                    tip: start,
-                    axis: from.axis,
-                });
-                blocked(source, removal, &placed, solid, stop - start, reserve).is_none()
-            })
-        }
+        Some(Blockage::Unresolved) => clear_in_pieces(source, removal, solid, from, end, reserve),
     }
+}
+
+// On long oblique sweeps one box hierarchy may run out of cells along
+// travel. The swept volume is the union of consecutive shorter chords,
+// each with the original reserve.
+fn clear_in_pieces(
+    source: &dyn DistanceSource,
+    removal: &RemovalVolumes,
+    solid: &Solid,
+    from: ToolPose,
+    end: Point3,
+    reserve: f64,
+) -> bool {
+    let travel = end - from.tip;
+    let span = 2.0 * solid.r_max;
+    let length = travel.length();
+    if length.is_nan() || length <= span {
+        return false;
+    }
+    let mut pieces = (length / span).ceil();
+    if length / pieces > span {
+        pieces += 1.0;
+    }
+    if pieces > MAX_PIECES as f64 {
+        return false;
+    }
+    let pieces = pieces as usize;
+    let at = |i: usize| {
+        if i == pieces {
+            end
+        } else {
+            from.tip + travel * (i as f64 / pieces as f64)
+        }
+    };
+    (0..pieces).all(|i| {
+        let (start, stop) = (at(i), at(i + 1));
+        let placed = PlacedTool::new(ToolPose {
+            tip: start,
+            axis: from.axis,
+        });
+        blocked(source, removal, &placed, solid, stop - start, reserve).is_none()
+    })
 }
 
 enum Blockage {
     Inside(Point3),
     Unresolved,
+}
+
+/// For each face of a convex permission, either the whole swept cutter
+/// or the current box must be on its inner side. Only the intersection
+/// can contain a cut. Keep the original volume for point witnesses.
+struct Candidate<'a> {
+    volume: &'a RemovalVolume,
+    remaining: Vec<RemovalPlane>,
+}
+
+impl Candidate<'_> {
+    fn covers_contact(&self, bounds: Aabb3) -> bool {
+        let enclosure = self.volume.bounds();
+        enclosure.contains_point(bounds.min)
+            && enclosure.contains_point(bounds.max)
+            && self.remaining.iter().all(|plane| plane.covers_box(bounds))
+    }
 }
 
 fn blocked(
@@ -144,10 +169,39 @@ fn blocked(
     let candidates: Vec<_> = removal
         .cells()
         .filter(|cell| cell.bounds().intersects(&region))
+        .map(|volume| {
+            // Support in a fixed direction adds under translation. Along
+            // a chord it is greatest at an endpoint. Include the entire
+            // radial reserve (trajectory error and required separation).
+            let covers_sweep = |plane: RemovalPlane| {
+                let n = plane.normal.get();
+                let scale = placed.tip().abs().max(plane.at.abs()).max_element() + travel.length();
+                let upper = (placed.tip() - plane.at).dot(n)
+                    + travel.dot(n).max(0.0)
+                    + solid.support(placed.local_vector(n)).0
+                    + reserve * n.length()
+                    + solid.roundoff(scale);
+                upper.is_finite() && upper < 0.0
+            };
+            Candidate {
+                volume,
+                remaining: volume
+                    .planes()
+                    .iter()
+                    .copied()
+                    .filter(|p| !covers_sweep(*p))
+                    .collect(),
+            }
+        })
         .collect();
+    let envelope = candidates
+        .iter()
+        .map(|cell| cell.volume.bounds())
+        .reduce(|a, b| a.union(&b));
     Check {
         source,
         removal: &candidates,
+        envelope,
         placed,
         solid,
         reserve,
@@ -168,7 +222,8 @@ fn blocked(
 
 struct Check<'a> {
     source: &'a dyn DistanceSource,
-    removal: &'a [&'a RemovalVolume],
+    removal: &'a [Candidate<'a>],
+    envelope: Option<Aabb3>,
     placed: &'a PlacedTool,
     solid: &'a Solid,
     reserve: f64,
@@ -213,7 +268,7 @@ impl Check<'_> {
         {
             return None;
         }
-        if self.removal.iter().any(|cell| cell.covers_box(bounds)) {
+        if self.removal.iter().any(|cell| cell.covers_contact(bounds)) {
             return None;
         }
         // A connected box with no boundary in it has constant occupancy
@@ -252,7 +307,7 @@ impl Check<'_> {
             // positive result only lets the subdivision fail sooner.
             let relative = local - self.travel * t;
             if self.solid.distance(relative, false).0 < -roundoff
-                && !self.removal.iter().any(|cell| cell.contains(point))
+                && !self.removal.iter().any(|cell| cell.volume.contains(point))
                 && distance_to_part > 0.0
                 && self.source.contains(point)
             {
@@ -264,10 +319,27 @@ impl Check<'_> {
         }
         self.remaining -= 1;
         let axis = (extent * self.split_weight).max_position();
+        // Isolate the exterior from the thin layer where a cut is allowed.
+        // Pure midpoint splits can leave every box along a rim straddling
+        // the same cap. Prefer a split one reserve inside the envelope if
+        // it is in the middle half. Both children still need their own proof.
+        let mut split = point[axis];
+        if let Some(envelope) = self.envelope {
+            let faces = [
+                envelope.min[axis] + self.reserve,
+                envelope.max[axis] - self.reserve,
+            ];
+            if let Some(face) = faces
+                .into_iter()
+                .find(|face| (face - split).abs() < extent[axis] * 0.25)
+            {
+                split = face;
+            }
+        }
         let mut first = bounds;
-        first.max[axis] = point[axis];
+        first.max[axis] = split;
         let mut second = bounds;
-        second.min[axis] = point[axis];
+        second.min[axis] = split;
         self.blocked(first).or_else(|| self.blocked(second))
     }
 }
@@ -275,7 +347,7 @@ impl Check<'_> {
 #[cfg(test)]
 mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
-    use chipwise_geom::{MeshBuildOptions, TriMesh, Unit3, removal::RemovalPlane};
+    use chipwise_geom::{MeshBuildOptions, TriMesh, Unit3};
 
     use crate::clearance::{
         ClearanceScene, LinearMove, SweepOptions, SweepStatus, clearance, gouge,
@@ -311,6 +383,7 @@ mod tests {
             Check {
                 source: &source,
                 removal: &[],
+                envelope: None,
                 placed: &placed,
                 solid: &cutting[0],
                 reserve: 0.,
@@ -328,6 +401,152 @@ mod tests {
             check(-2.5).is_some(),
             "inside a wall with no boundary in the cell"
         );
+    }
+
+    #[test]
+    fn recessed_bore_clears_at_each_azimuth_only_to_the_allowed_depth() {
+        // A radius 2.5 opening at Z7, below a radius 4.5 counterbore.
+        // Overlapping prisms model an annular bevel. Each outer face
+        // requires radial projection + depth <= 3.57 mm. At the top,
+        // the 45 degree tool reaches 2.2 + 0.25 + depth, independent
+        // of its full diameter. The shank stays inside the upper bore.
+        let part = crate::clearance::test_support::counterbored_hole();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("bore", &part, 0., 0.).unwrap();
+        let direction = |angle| {
+            let (sin, cos) = chipwise_trig::sin_cos(angle);
+            Vec3::new(cos, sin, 0.0)
+        };
+        for n in [48, 96] {
+            let radial = |i: f64| direction(i * std::f64::consts::TAU / n as f64);
+            let tangent = |i: f64| Vec3::Z.cross(radial(i));
+            let plane = |v: Vec3, dist: f64| {
+                let normal = Unit3::new(v).unwrap();
+                RemovalPlane {
+                    at: Vec3::Z * 7. + normal.get() * dist,
+                    normal,
+                }
+            };
+            let cells = (0..n)
+                .map(|i| {
+                    let i = i as f64;
+                    let mid = radial(i + 0.5);
+                    let a = mid * 2.5 + 7. * Vec3::Z;
+                    RemovalVolume::new(
+                        Aabb3 {
+                            min: a - Vec3::new(2., 2., 1.15),
+                            max: a + Vec3::new(2., 2., 0.055),
+                        },
+                        vec![
+                            plane(-mid, -2.44),
+                            plane(mid - Vec3::Z, 3.57 / std::f64::consts::SQRT_2),
+                            plane(-tangent(i), 0.057),
+                            plane(tangent(i + 1.), 0.057),
+                        ],
+                    )
+                    .unwrap()
+                })
+                .collect();
+            scene.set_authorized_removal(RemovalVolumes::new(cells));
+            for diameter in [3.5, 4.0] {
+                let tool = assembly(
+                    Cutter::new(
+                        CutterShape::Chamfer {
+                            diameter,
+                            tip_diameter: 0.5,
+                            half_angle: std::f64::consts::FRAC_PI_4,
+                        },
+                        diameter * 0.5,
+                    )
+                    .unwrap(),
+                    10.,
+                    diameter,
+                );
+                for (depth, clear) in [(1.01, true), (1.4, false)] {
+                    for i in [0, 1, 3, 6, 9] {
+                        let angle = std::f64::consts::PI / 24. * (i as f64);
+                        let tip = |v: f64| ToolPose {
+                            tip: direction(v) * 2.2 + Vec3::Z * (7.0 - depth),
+                            axis: Unit3::Z,
+                        };
+                        let path =
+                            LinearMove::new(tip(angle - 0.055), tip(angle + 0.055), &tool).unwrap();
+                        let check = swept_gouge(
+                            &scene,
+                            &tool,
+                            &path,
+                            SweepOptions {
+                                tolerance: 0.1,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        assert_eq!(
+                            matches!(check.status, SweepStatus::Clear),
+                            clear,
+                            "facets {n}, diameter {diameter}, depth {depth}, angle {angle}: {:?}",
+                            check.status
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_proof_keeps_the_chord_end_reserve_and_selection_limits() {
+        // Machine a straight edge with the cutter along part X. In the
+        // cutting frame the allowed wedge is x - z <= 1.5. The nominal
+        // cone reaches 1.46, leaving 0.04 / sqrt(2) normal clearance.
+        let part = box_mesh(Point3::new(-5., 0., -10.), Point3::new(0., 6., 10.));
+        let source = MeshSource::new(&part);
+        let allowed = RemovalVolumes::new(vec![
+            RemovalVolume::new(
+                Aabb3 {
+                    min: Point3::new(-1.7, -0.1, -7.),
+                    max: Point3::new(0.1, 1.7, 7.),
+                },
+                vec![RemovalPlane {
+                    at: Point3::Y * 1.5,
+                    normal: Unit3::new(Vec3::Y - Vec3::X).unwrap(),
+                }],
+            )
+            .unwrap(),
+        ]);
+        let tool = assembly(
+            Cutter::new(
+                CutterShape::Chamfer {
+                    diameter: 5.,
+                    tip_diameter: 0.4,
+                    half_angle: std::f64::consts::FRAC_PI_4,
+                },
+                4.,
+            )
+            .unwrap(),
+            10.,
+            5.,
+        );
+        let assembly = prepare_assembly(&tool).unwrap();
+        let start = Point3::new(-1.56, -0.3, -2.);
+        let end = start + Vec3::Z * 4.;
+        let clear = |a, b, reserve| {
+            chord_clear(
+                &source,
+                &allowed,
+                &assembly.cutting[0],
+                ToolPose {
+                    tip: a,
+                    axis: Unit3::X,
+                },
+                b,
+                reserve,
+            )
+        };
+        assert!(clear(start, end, 0.01));
+        assert!(clear(end, start, 0.01));
+        assert!(!clear(start, end, 0.05));
+        assert!(!clear(start, end + Vec3::Y * 0.15, 0.01));
+        assert!(!clear(start, end + Vec3::Z * 6., 0.01));
     }
 
     #[test]
@@ -471,7 +690,8 @@ mod tests {
         let reserve = 0.01;
         let withdrawn = tip + out * 10.47;
         for solid in &cutting {
-            // One chord runs out of cells. Its pieces are certified clear.
+            // The supporting plane now certifies the original withdrawal
+            // in one chord. Exercise the piecewise fallback independently.
             let single = blocked(
                 &source,
                 &removal,
@@ -480,13 +700,19 @@ mod tests {
                 withdrawn - tip,
                 reserve,
             );
-            assert!(matches!(single, Some(Blockage::Unresolved)));
+            assert!(single.is_none());
+            assert!(clear_in_pieces(
+                &source, &removal, solid, from, withdrawn, reserve
+            ));
             assert!(chord_clear(
                 &source, &removal, solid, from, withdrawn, reserve
             ));
             // Moving sideways under the top face cuts unauthorized
             // material. The pieces still refuse it.
             let sideways = tip + across * 10.47;
+            assert!(!clear_in_pieces(
+                &source, &removal, solid, from, sideways, reserve
+            ));
             assert!(!chord_clear(
                 &source, &removal, solid, from, sideways, reserve
             ));

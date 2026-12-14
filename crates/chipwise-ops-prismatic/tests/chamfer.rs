@@ -10,7 +10,7 @@ use chipwise_camcheck::{
 use chipwise_camcore::{
     axis::{Fixed, MachineAdmissible},
     chart::PlaneChart,
-    link::StandardLinker,
+    link::{LinkOptions, StandardLinker},
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
     select::{Avoid, AvoidGeometry, Selection, Target, ToolContainment},
 };
@@ -79,6 +79,26 @@ fn plan_with_authorization(
     stock: &dyn StockView,
     authorize: bool,
     local_stock: bool,
+) -> Result<(Toolpath, chipwise_geom::removal::RemovalVolumes), PlanError> {
+    plan_with_links(
+        case,
+        pattern,
+        chart_mount,
+        stock,
+        authorize,
+        local_stock,
+        Chamfer::link_options(0.65),
+    )
+}
+
+fn plan_with_links(
+    case: &Case,
+    pattern: &Chamfer,
+    chart_mount: Rigid<Part, Part>,
+    stock: &dyn StockView,
+    authorize: bool,
+    local_stock: bool,
+    mut options: LinkOptions,
 ) -> Result<(Toolpath, chipwise_geom::removal::RemovalVolumes), PlanError> {
     let mut scene = ClearanceScene::new();
     scene
@@ -159,7 +179,6 @@ fn plan_with_authorization(
         clearance_margin: 1.0,
         parameters: Default::default(),
     };
-    let mut options = Chamfer::link_options(0.65);
     options.stock.margin = 0.04;
     options.stock.local_clearance = local_stock;
     let linker = StandardLinker::new(options, Some(stock));
@@ -462,9 +481,10 @@ fn round_boss_agrees_at_compound_tilt() {
     // The inverse-mapped canonical cuts above still agree exactly.
     assert_pass_with_raster_allowance(&report, PITCH * 0.5);
     let arcs = cuts_posted(&tilted, options);
-    // The oblique part-frame plane is unavailable to G2/G3. The canonical
-    // path above preserves its arcs and lowering uses bounded chords.
-    assert_eq!(arcs, 0);
+    // The inverse setup brings the tilted cut plane back to machine XY.
+    // Posting should retain the same circular cuts as the upright setup.
+    assert!(arcs > 0);
+    assert_eq!(arcs, cuts_posted(&reference, XYZ));
     baseline(&report, "compound-tilt", arcs);
 }
 
@@ -861,4 +881,96 @@ fn native_sharp_boss_cuts_only_the_authorized_bevel() {
     assert!(gates.iter().all(|gate| gate.pass), "{gates:#?}");
     let unscoped = program.replay(&case, PITCH).unwrap();
     assert!(unscoped.measure(&case, PITCH).unwrap().gouge_max_mm > 0.0);
+}
+
+#[test]
+fn chamfer_stays_within_an_open_selection_with_side_leads() {
+    let (mut case, mut edges) = coupons::boss(false);
+    let StockShape::Box { min, max } = case.stock else {
+        unreachable!()
+    };
+    case.part = Fixture::box_from_bounds("sharp design", min.into(), max.into())
+        .unwrap()
+        .mesh;
+    // Both ends are in the middle of a longer wall. A tangent arc
+    // must extend well beyond the permitted strip before reaching air.
+    edges.truncate(1);
+    let side = edges[0].curve;
+    edges[0].curve = chipwise_geom::Seg2::Line {
+        from: side.point_at(0.2),
+        to: side.point_at(0.8),
+    };
+    let stock = blank(case.stock);
+    let run = |options| {
+        let pattern = pattern(edges.clone(), Selection::default()).protect_sharp_caps();
+        plan_with_links(
+            &case,
+            &pattern,
+            Rigid::identity(),
+            &stock,
+            true,
+            true,
+            options,
+        )
+    };
+    let (path, _) = run(Chamfer::default_link_options(WIDTH)).unwrap();
+    let leads: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        })
+        .filter(|m| m.kind == MoveKind::Lead)
+        .collect();
+    let [approach, departure] = leads.as_slice() else {
+        panic!("{leads:?}")
+    };
+    let delta = |m: &Move| m.curve.end() - m.curve.start();
+    assert!(delta(approach).y > WIDTH && delta(departure).y < -WIDTH);
+    for movement in leads {
+        assert!(delta(movement).x.abs() < 1e-9 && delta(movement).z.abs() < 1e-9);
+    }
+    // Explicit tangent settings and direct entry never opt into side leads.
+    for radius in [0.0, WIDTH + 0.65] {
+        let error = run(Chamfer::link_options(radius)).unwrap_err();
+        assert!(
+            matches!(error.kind, pipeline::PlanErrorKind::NoAdmissibleEntry),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn short_selection_reports_the_footprint_once_across_width_passes() {
+    let (case, mut edges) = coupons::boss(false);
+    edges.truncate(1);
+    let side = edges[0].curve;
+    edges[0].curve = chipwise_geom::Seg2::Line {
+        from: side.point_at(0.4),
+        to: side.point_at(0.6),
+    };
+    let length = edges[0].curve.length();
+    let pattern = Chamfer::new(
+        edges,
+        Settings {
+            width: WIDTH,
+            tip_offset: Some(TIP_OFFSET),
+            max_pass_width: Some(WIDTH / 3.),
+            stock_to_leave: 0.,
+        },
+        Selection::default(),
+    )
+    .protect_sharp_caps();
+    let error = plan(&case, &pattern, Rigid::identity(), &blank(case.stock)).unwrap_err();
+    assert!(
+        matches!(error.kind, pipeline::PlanErrorKind::RegionEmpty),
+        "{error:?}"
+    );
+    let notes = pattern.notes();
+    assert_eq!(notes.len(), 1);
+    let SkipReason::TooShort { path_mm, end_mm } = notes[0].reason else {
+        panic!("{notes:?}")
+    };
+    assert!((path_mm - length).abs() < 1e-9 && path_mm < 2. * end_mm);
 }

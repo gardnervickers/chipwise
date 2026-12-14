@@ -18,6 +18,13 @@ impl RemovalPlane {
         (point - self.at).dot(self.normal.get())
     }
 
+    /// The entire box is on the inner side of this half-space.
+    pub fn covers_box(self, bounds: Aabb3) -> bool {
+        let n = self.normal.get();
+        let support = Vec3::select(n.cmpge(Vec3::ZERO), bounds.max, bounds.min);
+        self.distance(support) <= 0.0
+    }
+
     fn transformed<A: Frame, B: Frame>(self, transform: &Rigid<A, B>) -> Self {
         Self {
             at: transform.apply_point(PointIn::new(self.at)).into_inner(),
@@ -64,11 +71,7 @@ impl RemovalVolume {
     pub fn covers_box(&self, bounds: Aabb3) -> bool {
         self.bounds.contains_point(bounds.min)
             && self.bounds.contains_point(bounds.max)
-            && self.planes.iter().all(|plane| {
-                let n = plane.normal.get();
-                let support = Vec3::select(n.cmpge(Vec3::ZERO), bounds.max, bounds.min);
-                plane.distance(support) <= 0.0
-            })
+            && self.planes.iter().all(|plane| plane.covers_box(bounds))
     }
 
     fn transformed<A: Frame, B: Frame>(&self, transform: &Rigid<A, B>) -> Option<Self> {

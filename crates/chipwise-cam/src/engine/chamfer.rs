@@ -159,11 +159,13 @@ impl NextPlanner for Planner {
             .filter_map(|edge| edge.modeled.map(|bevel| bevel.width))
             .reduce(f64::max)
             .unwrap_or(width);
-        let lead = settings(&[&params::CHAMFER_LEAD_RADIUS])?.unwrap_or(max_width + 0.65);
-        if lead < 0.0 {
-            return Err(invalid("Chamfer lead radius must be nonnegative".into()));
-        }
-        let mut link = Chamfer::link_options(lead);
+        let mut link = match settings(&[&params::CHAMFER_LEAD_RADIUS])? {
+            Some(radius) if radius < 0.0 => {
+                return Err(invalid("Chamfer lead radius must be nonnegative".into()));
+            }
+            Some(radius) => Chamfer::link_options(radius),
+            None => Chamfer::default_link_options(max_width),
+        };
         if !guides.is_empty() {
             link.leads.side = chipwise_camcore::link::LeadSide::Auto;
             link.schedule.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
@@ -329,7 +331,10 @@ impl NextPlanner for Planner {
             && planned.chamfer_notes.iter().any(|note| {
                 matches!(
                     note.reason,
-                    SkipReason::Clearance | SkipReason::NoAirEntry | SkipReason::CutterMismatch
+                    SkipReason::Clearance
+                        | SkipReason::NoAirEntry
+                        | SkipReason::CutterMismatch
+                        | SkipReason::TooShort { .. }
                 )
             })
         {
@@ -694,10 +699,15 @@ fn config(input: &NextPlanInput<'_>, location: Option<[f64; 3]>, message: String
 
 pub(crate) fn notes_json(notes: &[SkipNote]) -> Value {
     Value::Array(notes.iter().map(|note| {
+        let short;
         let (reason, message) = match note.reason {
             SkipReason::UnpreparedStock => ("unprepared_stock", "Prepare the wall and top at this edge before chamfering."),
             SkipReason::CutterMismatch => ("cutter_mismatch", "The selected tool cannot reach the bevel at its width and angle."),
             SkipReason::OffsetCollapse => ("offset_collapse", "The cutter cannot fit the compensated edge."),
+            SkipReason::TooShort { path_mm, end_mm } => {
+                short = format!("The {path_mm:.2} mm chamfer path is too short. The cutter needs {end_mm:.2} mm at each end.");
+                ("too_short", short.as_str())
+            }
             SkipReason::Clearance => ("clearance", "The edge portion could not be certified within clearance and selection limits."),
             SkipReason::NoAirEntry => ("no_air_entry", "The edge portion has no certified air entry."),
         };

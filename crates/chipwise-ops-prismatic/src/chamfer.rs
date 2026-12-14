@@ -57,7 +57,7 @@ pub struct Bevel {
 }
 
 /// Reason an edge or part of an edge was omitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SkipReason {
     /// Incoming material has no prepared wall/top intersection at this edge.
     UnpreparedStock,
@@ -65,6 +65,13 @@ pub enum SkipReason {
     CutterMismatch,
     /// The offset collapsed before reaching the requested path.
     OffsetCollapse,
+    /// No stroke remains between the two protected ends of an open edge.
+    TooShort {
+        /// Length of the compensated path before trimming.
+        path_mm: f64,
+        /// Cutter footprint reserved at each end.
+        end_mm: f64,
+    },
     /// The pipeline could not certify cutting or assembly clearance.
     Clearance,
     /// The resolved piece did not admit an air entry.
@@ -174,8 +181,21 @@ impl Chamfer {
             .clone()
     }
 
-    /// Checked leads on the free side and air-only entry against incoming stock.
+    /// Checked tangent leads of the requested radius, or direct entry for zero.
     pub fn link_options(lead_radius: f64) -> LinkOptions {
+        Self::leads(lead_radius, None)
+    }
+
+    /// Start in free space beyond the bevel. An arc can run past the cap
+    /// of a selected edge even when the whole cutting stroke fits. Try a
+    /// normal approach and departure there, subject to the same stock,
+    /// assembly and authorized-removal checks as the arcs.
+    pub fn default_link_options(width: f64) -> LinkOptions {
+        let reach = width + 0.65;
+        Self::leads(reach, Some(reach))
+    }
+
+    fn leads(lead_radius: f64, side_length: Option<f64>) -> LinkOptions {
         let mut leads = Vec::new();
         if lead_radius > 0.0 {
             leads.push(LeadStyle::TangentArc {
@@ -186,6 +206,9 @@ impl Chamfer {
                 radius: lead_radius,
                 vertical: true,
             });
+        }
+        if let Some(length) = side_length {
+            leads.push(LeadStyle::PerpendicularLine { length });
         }
         leads.push(LeadStyle::None);
         LinkOptions {
@@ -334,11 +357,17 @@ impl Chamfer {
                             let reach = (width * (2.0 * placement.offset + width)).sqrt();
                             let segments = edges::trim_ends(path, reach);
                             if segments.is_empty() {
-                                if let Some(at) = location {
+                                // The same footprint protects all width passes.
+                                if step == 1
+                                    && let Some(at) = location
+                                {
                                     notes.push(SkipNote {
                                         edge: String::new(),
                                         at,
-                                        reason: SkipReason::Clearance,
+                                        reason: SkipReason::TooShort {
+                                            path_mm: path.length(),
+                                            end_mm: reach,
+                                        },
                                         detail: None,
                                     });
                                 }
