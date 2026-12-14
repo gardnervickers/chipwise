@@ -1,0 +1,148 @@
+/* ---------- tokens (print-first: black ink, one grey, state always as text) ---------- */
+:root {
+  --ink:#111418; --ink-2:#3d444d; --ink-3:#6b737d; --rule:#c9ced4; --rule-strong:#111418;
+  --fill:#f1f3f5; --fill-2:#e3e7eb; --paper:#ffffff; --screen:#d9dde2;
+  --bad:#b3261e; --warn:#8a5a00; --ok:#1e6b34; --ovr:#6a3fb0;
+  --sans:"IBM Plex Sans","Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box; }
+html { background:var(--screen); }
+body { margin:0; color:var(--ink); font:9.5pt/1.35 var(--sans); -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+h1,h2,h3 { margin:0; font-weight:600; }
+.mono,td.n,.num { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.muted { color:var(--ink-2); } .faint { color:var(--ink-3); }
+
+/* ---------- page frame: content box 186 mm wide fits both Letter and A4 ---------- */
+@page { size:auto; margin:12mm 12mm 14mm; }
+.page { width:210mm; min-height:297mm; margin:8mm auto; padding:12mm; background:var(--paper); box-shadow:0 1px 4px #0003; display:flex; flex-direction:column; gap:5mm; }
+.page > .foot { margin-top:auto; display:flex; justify-content:space-between; font:7.5pt var(--mono); color:var(--ink-3); border-top:.3mm solid var(--rule); padding-top:1.5mm; }
+.box, figure, .signoff, .status, .facts { break-inside:avoid; }
+tr { break-inside:avoid; } thead { display:table-header-group; }
+h2.sec { break-after:avoid; }
+
+/* ---------- sheet header ---------- */
+.head { display:grid; grid-template-columns:1fr auto; gap:4mm; align-items:end; border-bottom:.6mm solid var(--rule-strong); padding-bottom:3mm; }
+.kicker { font:600 7.5pt var(--sans); letter-spacing:.14em; text-transform:uppercase; color:var(--ink-2); }
+.head h1 { font-size:20pt; line-height:1.1; letter-spacing:-.01em; }
+.head .sub { font-size:9pt; color:var(--ink-2); margin-top:1mm; }
+.head .ids { display:grid; grid-template-columns:auto auto; gap:.5mm 4mm; font-size:8.5pt; text-align:right; }
+.head .ids dt { color:var(--ink-3); } .head .ids dd { margin:0; font-family:var(--mono); }
+
+/* status: the first thing a machinist reads */
+.status { display:flex; align-items:center; gap:4mm; padding:2.5mm 3.5mm; border:.5mm solid var(--ink); }
+.status b { font:700 11pt var(--sans); letter-spacing:.06em; white-space:nowrap; }
+.status.ok b { color:var(--ok); }
+.status.bad { border-color:var(--bad); background:repeating-linear-gradient(135deg,#fff 0 3mm,#fbeaea 3mm 6mm); }
+.status.bad b { color:var(--bad); }
+.status span, .status ul { font-size:8.5pt; color:var(--ink-2); }
+.status ul { margin:0; padding-left:4mm; }
+.status.draft { border-color:var(--ink-3); background:var(--fill); }
+.status.draft b { color:var(--ink-2); }
+
+/* ---------- key facts ---------- */
+.facts { display:grid; grid-template-columns:repeat(4,1fr); border:.3mm solid var(--rule); }
+.facts div { padding:1.8mm 2.5mm; border-right:.3mm solid var(--rule); border-bottom:.3mm solid var(--rule); min-width:0; }
+.facts div:nth-child(4n) { border-right:0; }
+.facts div:nth-last-child(-n+4) { border-bottom:0; }
+.facts dt { font:600 6.8pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+.facts dd { margin:.4mm 0 0; font-size:9.5pt; font-weight:500; }
+.facts dd small { font-family:var(--sans); display:block; font-weight:400; font-size:7.8pt; color:var(--ink-2); }
+
+/* ---------- section headings ---------- */
+h2.sec { display:flex; align-items:baseline; justify-content:space-between; font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; border-bottom:.3mm solid var(--rule-strong); padding-bottom:1mm; margin-bottom:1.5mm; }
+h2.sec small { font:400 8pt var(--sans); letter-spacing:0; text-transform:none; color:var(--ink-2); }
+
+/* ---------- tables ---------- */
+table { width:100%; border-collapse:collapse; font-size:8.5pt; }
+th { text-align:left; font:600 6.8pt var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3); padding:1mm 1.5mm; border-bottom:.3mm solid var(--ink); white-space:nowrap; }
+td { padding:1.2mm 1.5mm; border-bottom:.2mm solid var(--rule); vertical-align:top; }
+th.r, td.r { text-align:right; }
+td.n { white-space:nowrap; }
+tbody tr:nth-child(even) td { background:#fafbfc; }
+tr.note td { padding-top:0; border-bottom:.2mm solid var(--rule); color:var(--ink-2); font-size:7.8pt; }
+tr.has-note td { border-bottom:0; }
+tfoot td { border-bottom:0; border-top:.3mm solid var(--ink); font-weight:600; }
+.box-cell { width:5mm; }
+.chk { display:inline-block; width:3.2mm; height:3.2mm; border:.3mm solid var(--ink); border-radius:.4mm; vertical-align:-.5mm; }
+.tn { font:700 9pt var(--mono); }
+.ovr { color:var(--ovr); font-weight:600; }
+sup.m { font:600 6.5pt var(--mono); color:var(--ovr); }
+
+/* text tags: state is always words; colour only reinforces */
+.tag { display:inline-block; font:600 6.5pt var(--mono); letter-spacing:.06em; text-transform:uppercase; padding:.2mm 1mm; border:.25mm solid currentColor; border-radius:.6mm; vertical-align:.2mm; white-space:nowrap; }
+.tag.ok { color:var(--ok); } .tag.note { color:var(--warn); } .tag.bad { color:var(--bad); } .tag.info { color:var(--ink-2); } .tag.ovr { color:var(--ovr); }
+
+/* ---------- lists of checks / notes ---------- */
+.checks { list-style:none; margin:0; padding:0; font-size:8.5pt; }
+.checks li { display:grid; grid-template-columns:13mm 1fr; gap:2mm; padding:1mm 0; border-bottom:.2mm solid var(--rule); }
+
+/* ---------- setup page ---------- */
+.setup-bar { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:4mm; background:var(--ink); color:#fff; padding:2.5mm 3.5mm; }
+.setup-bar .no { font:700 16pt var(--mono); line-height:1; }
+.setup-bar .no small { display:block; font:600 6.5pt var(--sans); letter-spacing:.12em; text-transform:uppercase; color:#b9c0c8; margin-bottom:.6mm; }
+.setup-bar h1 { font-size:14pt; }
+.setup-bar .meta { text-align:right; font:8.5pt var(--mono); color:#dfe3e7; line-height:1.45; }
+.setup-bar .meta b { color:#fff; }
+
+.box { border:.4mm solid var(--ink); padding:2.5mm 3.5mm; }
+.box.flip { border-width:.6mm; }
+.box h2 { font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; margin-bottom:1.5mm; display:flex; justify-content:space-between; }
+.box h2 small { font-weight:400; letter-spacing:0; text-transform:none; color:var(--ink-2); }
+ol.steps { margin:0; padding:0; list-style:none; counter-reset:s; display:grid; gap:1.2mm; font-size:9pt; }
+ol.steps.cols { display:block; columns:2; column-gap:6mm; }
+ol.steps.cols li { break-inside:avoid; margin-bottom:1.2mm; }
+ol.steps li { display:grid; grid-template-columns:5mm 5mm 1fr; gap:1.5mm; align-items:start; counter-increment:s; }
+ol.steps li::before { content:counter(s); font:700 9pt var(--mono); text-align:right; }
+ol.steps li .chk { margin-top:.4mm; }
+
+.twocol { display:grid; grid-template-columns:96mm 1fr; gap:5mm; }
+.stack { display:flex; flex-direction:column; gap:4mm; min-width:0; }
+figure { margin:0; border:.3mm solid var(--rule); padding:2mm; }
+figure svg { display:block; width:100%; height:auto; }
+figcaption { font-size:7.5pt; color:var(--ink-2); margin-top:1mm; }
+.view-label { font:600 6.5pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+
+dl.kv { margin:0; display:grid; grid-template-columns:24mm 1fr; gap:1.2mm 3mm; font-size:8.8pt; }
+dl.kv dt { color:var(--ink-3); font-size:7.5pt; text-transform:uppercase; letter-spacing:.07em; padding-top:.4mm; }
+dl.kv dd { margin:0; }
+dl.kv dd .big { font:700 11pt var(--mono); }
+
+.signoff { display:grid; grid-template-columns:repeat(4,1fr); gap:4mm; font-size:7.5pt; color:var(--ink-3); }
+.signoff div { border-bottom:.3mm solid var(--ink); padding-top:7mm; }
+
+/* screen-only toolbar */
+.toolbar { position:sticky; top:0; z-index:2; display:flex; gap:3mm; justify-content:center; align-items:center; padding:2mm; background:#111418; color:#e8ecf1; font:12px var(--sans); }
+.toolbar a, .toolbar button { color:#b0d4ff; font:inherit; background:none; border:1px solid #3a4452; border-radius:5px; padding:4px 10px; cursor:pointer; text-decoration:none; }
+
+.table-footnote { margin:1mm 0 0; font-size:7.5pt; color:var(--ink-3); }
+.front-view { margin-top:2mm; }
+.touch { white-space:pre-line; }
+.invalid { color:var(--bad); font-weight:600; }
+.head, .status, .setup-bar, table, .kv, .checks, .facts { overflow-wrap:anywhere; }
+
+/* ---------- print (last, so it wins over the screen rules above) ---------- */
+@media print {
+  html { background:none; }
+  .page { width:186mm; max-width:100%; min-height:0; margin:0; padding:0; box-shadow:none; }
+  .page + .page { break-before:page; }
+  .page > .foot { display:none; }            /* @page margin boxes carry the footer when printing */
+  .screen-only { display:none !important; }
+  body { font-size:8.8pt; }
+  .page { display:block; }
+  .page > * + * { margin-top:3mm; }
+  .setup-bar + .twocol figure svg { max-height:62mm; }
+  table { font-size:8.3pt; }
+  .run th:nth-child(5) { width:22%; }
+  #overview td { padding-top:.8mm; padding-bottom:.8mm; }
+  #overview .note td { padding-top:0; }
+  .checks li { padding:.7mm 0; }
+  td { padding:1mm 1.4mm; } th { padding:.7mm 1.4mm; }
+  .facts div { padding:1.2mm 2.2mm; }
+  .box { padding:2mm 3mm; }
+  ol.steps { gap:.8mm; font-size:8.4pt; }
+  .twocol { grid-template-columns:84mm 1fr; }
+  .head h1 { font-size:17pt; } .setup-bar { padding:1.8mm 3mm; } .setup-bar .no { font-size:13pt; } .setup-bar h1 { font-size:12pt; }
+  .signoff div { padding-top:3mm; }
+  dl.kv { gap:.6mm 3mm; font-size:8.2pt; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
+}

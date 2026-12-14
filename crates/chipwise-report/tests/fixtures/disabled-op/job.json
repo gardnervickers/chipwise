@@ -1,0 +1,24 @@
+{
+  "jobId": "disabled-op",
+  "rev": 5,
+  "file": {"name": "disabled-op.step", "size": [62, 48, 8]},
+  "settings": {
+    "material": {"name": "Al 6061-T6"},
+    "post": {"id": "linuxcnc", "programNumber": "O1020", "split": "perSetup"},
+    "coolant": "mist",
+    "stock": {"mode": "box", "size": [64, 50, 9]},
+    "wcs": "G56",
+    "origin": {"x": "max", "y": "max", "z": "bottom", "reference": "stock"}
+  },
+  "fixtures": {"vise": {"axis": "Y", "jawWidth": 75, "gripDepth": 3}},
+  "readiness": {"state": "ready"},
+  "setups": [
+    {
+      "id": "top", "name": "Top · vise", "side": "top", "parallels": true,
+      "ops": [
+        {"id": "op-6", "n": 6, "kind": "drill", "name": "Drill pilots", "status": "generated", "toolId": "T6", "time": 94, "params": {"rpm": 4000, "feed": 380, "zBottom": 1, "clearance": 30, "retract": 11}},
+        {"id": "op-7", "n": 7, "kind": "counterbore", "name": "Counterbore", "enabled": false, "status": "noTool", "reason": "Deferred for a second fixture.", "toolId": "T20", "time": 180, "params": {"rpm": 5600, "feed": 510, "zBottom": 2}}
+      ]
+    }
+  ]
+}

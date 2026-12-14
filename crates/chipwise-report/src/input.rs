@@ -1,0 +1,618 @@
+//! Wire types and compatibility rules for the CAM server's JSON snapshots.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReportInput {
+    pub job: Job,
+    pub post: Option<PostResult>,
+    pub verify: Option<Verification>,
+    pub tools: Library<Tool>,
+    pub machines: Library<Machine>,
+    pub materials: Library<Material>,
+    pub generated_at: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+pub enum Library<T> {
+    List(Vec<T>),
+    Map(BTreeMap<String, T>),
+    #[default]
+    Empty,
+}
+
+impl<T> Library<T> {
+    pub(crate) fn find(&self, id: &str, key: impl Fn(&T) -> &str) -> Option<&T> {
+        if id.is_empty() {
+            return None;
+        }
+        match self {
+            Self::List(items) => items.iter().find(|item| key(item) == id),
+            Self::Map(items) => items
+                .get(id)
+                .or_else(|| items.values().find(|item| key(item) == id)),
+            Self::Empty => None,
+        }
+    }
+
+    pub(crate) fn values(&self) -> Box<dyn Iterator<Item = &T> + '_> {
+        match self {
+            Self::List(items) => Box::new(items.iter()),
+            Self::Map(items) => Box::new(items.values()),
+            Self::Empty => Box::new(std::iter::empty()),
+        }
+    }
+}
+
+fn identifier<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(value) => value,
+        Value::Number(value) => value.to_string(),
+        _ => String::new(),
+    })
+}
+
+pub(crate) fn tool_number(id: &str) -> Option<u32> {
+    id.strip_prefix(['T', 't']).unwrap_or(id).parse().ok()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Job {
+    pub rev: Option<u64>,
+    pub file: PartFile,
+    pub settings: Settings,
+    pub fixtures: Fixtures,
+    pub readiness: Readiness,
+    pub setups: Vec<Setup>,
+    pub features: Vec<Feature>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PartFile {
+    pub name: String,
+    pub sha256: String,
+    pub size: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub material: Selection<Material>,
+    pub machine: Selection<Machine>,
+    pub post: Selection<PostSettings>,
+    pub coolant: String,
+    pub wcs: String,
+    pub origin: Origin,
+    pub stock: Stock,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+pub enum Selection<T> {
+    Id(String),
+    Details(T),
+    #[default]
+    Empty,
+}
+
+impl<T> Selection<T> {
+    pub(crate) fn details(&self) -> Option<&T> {
+        if let Self::Details(details) = self {
+            Some(details)
+        } else {
+            None
+        }
+    }
+    pub(crate) fn id<'a>(&'a self, key: impl FnOnce(&'a T) -> &'a str) -> &'a str {
+        match self {
+            Self::Id(id) => id,
+            Self::Details(details) => key(details),
+            Self::Empty => "",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Machine {
+    #[serde(alias = "profileId")]
+    pub id: String,
+    pub name: String,
+    pub power_kw: Option<f64>,
+    pub rpm_min: Option<f64>,
+    pub rpm_max: Option<f64>,
+    #[serde(alias = "toolChangeSeconds")]
+    pub tool_change_time: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Material {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PostSettings {
+    pub id: String,
+    pub name: String,
+    pub ext: String,
+    pub split: String,
+    pub program_number: String,
+    pub file_name: String,
+    pub options: Value,
+}
+
+impl Job {
+    /// Build the §8 POST body from settings. The caller controls whether to post.
+    pub fn post_request(&self) -> Value {
+        let selected = &self.settings.post;
+        let mut request = serde_json::Map::new();
+        let id = selected.id(|post| &post.id);
+        if !id.is_empty() {
+            request.insert("post".into(), id.into());
+        }
+        if let Some(post) = selected.details() {
+            for (key, value) in [
+                ("programNumber", &post.program_number),
+                ("fileName", &post.file_name),
+                ("split", &post.split),
+            ] {
+                if !value.is_empty() {
+                    request.insert(key.into(), value.as_str().into());
+                }
+            }
+            if !post.options.is_null() {
+                request.insert("options".into(), post.options.clone());
+            }
+        }
+        Value::Object(request)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Origin {
+    pub reference: String,
+    pub x: String,
+    pub y: String,
+    pub z: String,
+    pub custom: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Stock {
+    pub mode: String,
+    pub size: Option<[f64; 3]>,
+    pub diameter: Option<f64>,
+    pub height: Option<f64>,
+    pub sides: Option<f64>,
+    pub top: Option<f64>,
+    pub bottom: Option<f64>,
+    pub per_side: SideOffsets,
+    pub blank: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SideOffsets {
+    #[serde(alias = "xMin")]
+    pub left: Option<f64>,
+    #[serde(alias = "xMax")]
+    pub right: Option<f64>,
+    #[serde(alias = "yMin")]
+    pub front: Option<f64>,
+    #[serde(alias = "yMax")]
+    pub back: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Fixtures {
+    pub vise: Option<Vise>,
+    pub items: Vec<Fixture>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Vise {
+    pub axis: String,
+    pub jaw_width: Option<f64>,
+    pub grip_depth: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Fixture {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub center: Option<[f64; 2]>,
+    pub size: Option<[f64; 2]>,
+    pub height: Option<f64>,
+    pub z_min: Option<f64>,
+    pub z_max: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Readiness {
+    pub state: String,
+    pub blockers: Vec<Note>,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Note {
+    Text(String),
+    Details(NoteDetails),
+}
+
+impl Note {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Details(note) => &note.text,
+        }
+    }
+    pub(crate) fn status(&self) -> &str {
+        match self {
+            Self::Text(_) => "",
+            Self::Details(note) => &note.status,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct NoteDetails {
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Setup {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
+    pub name: String,
+    pub side: String,
+    pub fixture: String,
+    pub wcs: String,
+    pub origin: Option<Origin>,
+    pub fixtures: Option<Fixtures>,
+    pub remaining_stock: Option<[f64; 3]>,
+    pub finished_faces: Option<bool>,
+    pub parallels: Option<bool>,
+    pub features: Vec<Feature>,
+    pub ops: Vec<Op>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Feature {
+    pub kind: String,
+    pub center: Option<[f64; 2]>,
+    pub size: Option<[f64; 2]>,
+    pub dia: Option<f64>,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Op {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
+    pub n: Option<u32>,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub status: String,
+    pub reason: String,
+    #[serde(deserialize_with = "identifier")]
+    pub tool_id: String,
+    pub time: Option<f64>,
+    pub params: Params,
+    pub readouts: Readouts,
+}
+
+impl Default for Op {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            n: None,
+            kind: String::new(),
+            name: String::new(),
+            enabled: true,
+            status: String::new(),
+            reason: String::new(),
+            tool_id: String::new(),
+            time: None,
+            params: Params::default(),
+            readouts: Readouts::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Readouts {
+    pub power_pct: Option<f64>,
+    pub feed_reduction_pct: Option<f64>,
+    pub notes: Vec<Note>,
+    pub z_bottom: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub struct Params(BTreeMap<String, Param>);
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProgramParam {
+    Rpm,
+    Feed,
+    Ap,
+    Ae,
+    ZBottom,
+    Stickout,
+    Clearance,
+    Retract,
+    Pattern,
+    Angle,
+    Linking,
+    Direction,
+    Engagement,
+    Ra,
+    Cycle,
+    Peck,
+    GripLimit,
+    Passes,
+    Tabs,
+    Through,
+    ParallelsClearX,
+}
+
+impl ProgramParam {
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Rpm => &["rpm", "spindleRpm"],
+            Self::Feed => &["feed", "feedRate"],
+            Self::Ap => &["ap"],
+            Self::Ae => &["ae"],
+            Self::ZBottom => &["zBottom", "bottomZ"],
+            Self::Stickout => &["stickout"],
+            Self::Clearance => &["clearance", "clearanceHeight"],
+            Self::Retract => &["retract", "retractHeight"],
+            Self::Pattern => &["pattern"],
+            Self::Angle => &["angle"],
+            Self::Linking => &["linking"],
+            Self::Direction => &["direction"],
+            Self::Engagement => &["engagementPct", "maxEngagementPct"],
+            Self::Ra => &["ra"],
+            Self::Cycle => &["cycle"],
+            Self::Peck => &["peck"],
+            Self::GripLimit => &["toGripLimit"],
+            Self::Passes => &["passes"],
+            Self::Tabs => &["tabs"],
+            Self::Through => &["through"],
+            Self::ParallelsClearX => &["parallelsClearX"],
+        }
+    }
+}
+
+pub(crate) enum NumberStyle {
+    Integer,
+    Length,
+    Compact,
+}
+
+pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
+    use NumberStyle::*;
+    match key {
+        "rpm" | "spindleRpm" => ("spindle speed", Integer),
+        "feed" | "feedRate" => ("feed", Integer),
+        "ap" => ("axial depth", Length),
+        "ae" => ("radial engagement", Length),
+        "zBottom" | "bottomZ" => ("Z bottom", Length),
+        "stickout" => ("stickout", Length),
+        "clearance" | "clearanceHeight" => ("clearance", Length),
+        "retract" | "retractHeight" => ("retract", Length),
+        _ => (key, Compact),
+    }
+}
+
+impl Params {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Param)> {
+        self.0.iter().map(|(key, param)| (key.as_str(), param))
+    }
+
+    pub(crate) fn get(&self, key: ProgramParam) -> Option<&Param> {
+        key.keys().iter().find_map(|name| self.0.get(*name))
+    }
+
+    pub(crate) fn number(&self, key: ProgramParam) -> Option<f64> {
+        self.get(key)
+            .filter(|p| p.valid())
+            .and_then(|p| number(p.value()))
+    }
+
+    pub(crate) fn text(&self, key: ProgramParam) -> Option<&str> {
+        self.get(key)
+            .filter(|p| p.valid())
+            .and_then(|p| p.value().as_str())
+    }
+
+    pub(crate) fn flag(&self, key: ProgramParam) -> bool {
+        self.get(key)
+            .filter(|p| p.valid())
+            .and_then(|p| p.value().as_bool())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn detail<T: serde::de::DeserializeOwned>(&self, key: ProgramParam) -> Option<T> {
+        let param = self.get(key).filter(|p| p.valid())?;
+        serde_json::from_value(param.value().clone()).ok()
+    }
+}
+
+pub(crate) fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct Param(Value);
+
+impl Param {
+    pub(crate) fn value(&self) -> &Value {
+        self.0.get("value").unwrap_or(&self.0)
+    }
+    pub(crate) fn calc(&self) -> &Value {
+        self.0.get("calc").unwrap_or(&Value::Null)
+    }
+    pub(crate) fn valid(&self) -> bool {
+        self.0.get("valid").and_then(Value::as_bool).unwrap_or(true)
+    }
+    pub(crate) fn overridden(&self) -> bool {
+        self.0.get("source").and_then(Value::as_str) == Some("override")
+    }
+    pub(crate) fn message(&self) -> &str {
+        self.0.get("message").and_then(Value::as_str).unwrap_or("")
+    }
+    pub(crate) fn unit(&self) -> &str {
+        self.0.get("unit").and_then(Value::as_str).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Tabs {
+    pub count: Option<u32>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub placement: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tool {
+    #[serde(deserialize_with = "identifier")]
+    pub id: String,
+    pub number: Option<u32>,
+    pub description: String,
+    pub kind: String,
+    pub dia: Option<f64>,
+    pub flutes: Option<u32>,
+    pub flute_len: Option<f64>,
+    pub oal: Option<f64>,
+    pub holder: String,
+    pub stickout: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PostResult {
+    pub rev: Option<u64>,
+    pub files: Vec<ProgramFile>,
+    pub sections: Vec<Section>,
+    pub checks: Vec<Check>,
+    pub export: Export,
+    pub summary: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProgramFile {
+    pub name: String,
+    pub lines: Option<u64>,
+    #[serde(alias = "sizeBytes")]
+    pub bytes: Option<u64>,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    #[serde(alias = "programNumber")]
+    pub program: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Section {
+    #[serde(deserialize_with = "identifier")]
+    pub op: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    pub start_line: Option<u64>,
+    pub end_line: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Check {
+    pub status: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Export {
+    pub eligible: Option<bool>,
+    pub blocked_reasons: Vec<Note>,
+    pub limitations: Vec<Note>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Verification {
+    pub rev: Option<u64>,
+    pub current: Option<bool>,
+    pub summary: String,
+    pub problems: Vec<Problem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Problem {
+    pub kind: String,
+    pub severity: String,
+    #[serde(deserialize_with = "identifier")]
+    pub op: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
+    pub line: Option<u64>,
+    pub xyz: Option<[f64; 3]>,
+    pub what: String,
+    pub with: String,
+    pub depth: Option<f64>,
+    pub accepted: bool,
+    pub text: String,
+    pub acceptance_note: String,
+}
+
+/// Encode an identifier as one URL path segment.
+pub fn encode_segment(value: &str) -> String {
+    use std::fmt::Write;
+
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte.into());
+        } else {
+            write!(encoded, "%{byte:02X}").unwrap();
+        }
+    }
+    encoded
+}

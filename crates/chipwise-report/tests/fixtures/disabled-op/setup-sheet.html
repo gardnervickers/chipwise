@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup sheet · disabled-op</title>
+<style>
+@page {
+  @bottom-left { content:"disabled-op · O1020 · rev 5"; font:7.5pt var(--mono); color:#6b737d; }
+  @bottom-right { content:"Page " counter(page) " of " counter(pages); font:7.5pt var(--mono); color:#6b737d; }
+}
+/* ---------- tokens (print-first: black ink, one grey, state always as text) ---------- */
+:root {
+  --ink:#111418; --ink-2:#3d444d; --ink-3:#6b737d; --rule:#c9ced4; --rule-strong:#111418;
+  --fill:#f1f3f5; --fill-2:#e3e7eb; --paper:#ffffff; --screen:#d9dde2;
+  --bad:#b3261e; --warn:#8a5a00; --ok:#1e6b34; --ovr:#6a3fb0;
+  --sans:"IBM Plex Sans","Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box; }
+html { background:var(--screen); }
+body { margin:0; color:var(--ink); font:9.5pt/1.35 var(--sans); -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+h1,h2,h3 { margin:0; font-weight:600; }
+.mono,td.n,.num { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.muted { color:var(--ink-2); } .faint { color:var(--ink-3); }
+
+/* ---------- page frame: content box 186 mm wide fits both Letter and A4 ---------- */
+@page { size:auto; margin:12mm 12mm 14mm; }
+.page { width:210mm; min-height:297mm; margin:8mm auto; padding:12mm; background:var(--paper); box-shadow:0 1px 4px #0003; display:flex; flex-direction:column; gap:5mm; }
+.page > .foot { margin-top:auto; display:flex; justify-content:space-between; font:7.5pt var(--mono); color:var(--ink-3); border-top:.3mm solid var(--rule); padding-top:1.5mm; }
+.box, figure, .signoff, .status, .facts { break-inside:avoid; }
+tr { break-inside:avoid; } thead { display:table-header-group; }
+h2.sec { break-after:avoid; }
+
+/* ---------- sheet header ---------- */
+.head { display:grid; grid-template-columns:1fr auto; gap:4mm; align-items:end; border-bottom:.6mm solid var(--rule-strong); padding-bottom:3mm; }
+.kicker { font:600 7.5pt var(--sans); letter-spacing:.14em; text-transform:uppercase; color:var(--ink-2); }
+.head h1 { font-size:20pt; line-height:1.1; letter-spacing:-.01em; }
+.head .sub { font-size:9pt; color:var(--ink-2); margin-top:1mm; }
+.head .ids { display:grid; grid-template-columns:auto auto; gap:.5mm 4mm; font-size:8.5pt; text-align:right; }
+.head .ids dt { color:var(--ink-3); } .head .ids dd { margin:0; font-family:var(--mono); }
+
+/* status: the first thing a machinist reads */
+.status { display:flex; align-items:center; gap:4mm; padding:2.5mm 3.5mm; border:.5mm solid var(--ink); }
+.status b { font:700 11pt var(--sans); letter-spacing:.06em; white-space:nowrap; }
+.status.ok b { color:var(--ok); }
+.status.bad { border-color:var(--bad); background:repeating-linear-gradient(135deg,#fff 0 3mm,#fbeaea 3mm 6mm); }
+.status.bad b { color:var(--bad); }
+.status span, .status ul { font-size:8.5pt; color:var(--ink-2); }
+.status ul { margin:0; padding-left:4mm; }
+.status.draft { border-color:var(--ink-3); background:var(--fill); }
+.status.draft b { color:var(--ink-2); }
+
+/* ---------- key facts ---------- */
+.facts { display:grid; grid-template-columns:repeat(4,1fr); border:.3mm solid var(--rule); }
+.facts div { padding:1.8mm 2.5mm; border-right:.3mm solid var(--rule); border-bottom:.3mm solid var(--rule); min-width:0; }
+.facts div:nth-child(4n) { border-right:0; }
+.facts div:nth-last-child(-n+4) { border-bottom:0; }
+.facts dt { font:600 6.8pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+.facts dd { margin:.4mm 0 0; font-size:9.5pt; font-weight:500; }
+.facts dd small { font-family:var(--sans); display:block; font-weight:400; font-size:7.8pt; color:var(--ink-2); }
+
+/* ---------- section headings ---------- */
+h2.sec { display:flex; align-items:baseline; justify-content:space-between; font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; border-bottom:.3mm solid var(--rule-strong); padding-bottom:1mm; margin-bottom:1.5mm; }
+h2.sec small { font:400 8pt var(--sans); letter-spacing:0; text-transform:none; color:var(--ink-2); }
+
+/* ---------- tables ---------- */
+table { width:100%; border-collapse:collapse; font-size:8.5pt; }
+th { text-align:left; font:600 6.8pt var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3); padding:1mm 1.5mm; border-bottom:.3mm solid var(--ink); white-space:nowrap; }
+td { padding:1.2mm 1.5mm; border-bottom:.2mm solid var(--rule); vertical-align:top; }
+th.r, td.r { text-align:right; }
+td.n { white-space:nowrap; }
+tbody tr:nth-child(even) td { background:#fafbfc; }
+tr.note td { padding-top:0; border-bottom:.2mm solid var(--rule); color:var(--ink-2); font-size:7.8pt; }
+tr.has-note td { border-bottom:0; }
+tfoot td { border-bottom:0; border-top:.3mm solid var(--ink); font-weight:600; }
+.box-cell { width:5mm; }
+.chk { display:inline-block; width:3.2mm; height:3.2mm; border:.3mm solid var(--ink); border-radius:.4mm; vertical-align:-.5mm; }
+.tn { font:700 9pt var(--mono); }
+.ovr { color:var(--ovr); font-weight:600; }
+sup.m { font:600 6.5pt var(--mono); color:var(--ovr); }
+
+/* text tags: state is always words; colour only reinforces */
+.tag { display:inline-block; font:600 6.5pt var(--mono); letter-spacing:.06em; text-transform:uppercase; padding:.2mm 1mm; border:.25mm solid currentColor; border-radius:.6mm; vertical-align:.2mm; white-space:nowrap; }
+.tag.ok { color:var(--ok); } .tag.note { color:var(--warn); } .tag.bad { color:var(--bad); } .tag.info { color:var(--ink-2); } .tag.ovr { color:var(--ovr); }
+
+/* ---------- lists of checks / notes ---------- */
+.checks { list-style:none; margin:0; padding:0; font-size:8.5pt; }
+.checks li { display:grid; grid-template-columns:13mm 1fr; gap:2mm; padding:1mm 0; border-bottom:.2mm solid var(--rule); }
+
+/* ---------- setup page ---------- */
+.setup-bar { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:4mm; background:var(--ink); color:#fff; padding:2.5mm 3.5mm; }
+.setup-bar .no { font:700 16pt var(--mono); line-height:1; }
+.setup-bar .no small { display:block; font:600 6.5pt var(--sans); letter-spacing:.12em; text-transform:uppercase; color:#b9c0c8; margin-bottom:.6mm; }
+.setup-bar h1 { font-size:14pt; }
+.setup-bar .meta { text-align:right; font:8.5pt var(--mono); color:#dfe3e7; line-height:1.45; }
+.setup-bar .meta b { color:#fff; }
+
+.box { border:.4mm solid var(--ink); padding:2.5mm 3.5mm; }
+.box.flip { border-width:.6mm; }
+.box h2 { font:700 8pt var(--sans); letter-spacing:.12em; text-transform:uppercase; margin-bottom:1.5mm; display:flex; justify-content:space-between; }
+.box h2 small { font-weight:400; letter-spacing:0; text-transform:none; color:var(--ink-2); }
+ol.steps { margin:0; padding:0; list-style:none; counter-reset:s; display:grid; gap:1.2mm; font-size:9pt; }
+ol.steps.cols { display:block; columns:2; column-gap:6mm; }
+ol.steps.cols li { break-inside:avoid; margin-bottom:1.2mm; }
+ol.steps li { display:grid; grid-template-columns:5mm 5mm 1fr; gap:1.5mm; align-items:start; counter-increment:s; }
+ol.steps li::before { content:counter(s); font:700 9pt var(--mono); text-align:right; }
+ol.steps li .chk { margin-top:.4mm; }
+
+.twocol { display:grid; grid-template-columns:96mm 1fr; gap:5mm; }
+.stack { display:flex; flex-direction:column; gap:4mm; min-width:0; }
+figure { margin:0; border:.3mm solid var(--rule); padding:2mm; }
+figure svg { display:block; width:100%; height:auto; }
+figcaption { font-size:7.5pt; color:var(--ink-2); margin-top:1mm; }
+.view-label { font:600 6.5pt var(--sans); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-3); }
+
+dl.kv { margin:0; display:grid; grid-template-columns:24mm 1fr; gap:1.2mm 3mm; font-size:8.8pt; }
+dl.kv dt { color:var(--ink-3); font-size:7.5pt; text-transform:uppercase; letter-spacing:.07em; padding-top:.4mm; }
+dl.kv dd { margin:0; }
+dl.kv dd .big { font:700 11pt var(--mono); }
+
+.signoff { display:grid; grid-template-columns:repeat(4,1fr); gap:4mm; font-size:7.5pt; color:var(--ink-3); }
+.signoff div { border-bottom:.3mm solid var(--ink); padding-top:7mm; }
+
+/* screen-only toolbar */
+.toolbar { position:sticky; top:0; z-index:2; display:flex; gap:3mm; justify-content:center; align-items:center; padding:2mm; background:#111418; color:#e8ecf1; font:12px var(--sans); }
+.toolbar a, .toolbar button { color:#b0d4ff; font:inherit; background:none; border:1px solid #3a4452; border-radius:5px; padding:4px 10px; cursor:pointer; text-decoration:none; }
+
+.table-footnote { margin:1mm 0 0; font-size:7.5pt; color:var(--ink-3); }
+.front-view { margin-top:2mm; }
+.touch { white-space:pre-line; }
+.invalid { color:var(--bad); font-weight:600; }
+.head, .status, .setup-bar, table, .kv, .checks, .facts { overflow-wrap:anywhere; }
+
+/* ---------- print (last, so it wins over the screen rules above) ---------- */
+@media print {
+  html { background:none; }
+  .page { width:186mm; max-width:100%; min-height:0; margin:0; padding:0; box-shadow:none; }
+  .page + .page { break-before:page; }
+  .page > .foot { display:none; }            /* @page margin boxes carry the footer when printing */
+  .screen-only { display:none !important; }
+  body { font-size:8.8pt; }
+  .page { display:block; }
+  .page > * + * { margin-top:3mm; }
+  .setup-bar + .twocol figure svg { max-height:62mm; }
+  table { font-size:8.3pt; }
+  .run th:nth-child(5) { width:22%; }
+  #overview td { padding-top:.8mm; padding-bottom:.8mm; }
+  #overview .note td { padding-top:0; }
+  .checks li { padding:.7mm 0; }
+  td { padding:1mm 1.4mm; } th { padding:.7mm 1.4mm; }
+  .facts div { padding:1.2mm 2.2mm; }
+  .box { padding:2mm 3mm; }
+  ol.steps { gap:.8mm; font-size:8.4pt; }
+  .twocol { grid-template-columns:84mm 1fr; }
+  .head h1 { font-size:17pt; } .setup-bar { padding:1.8mm 3mm; } .setup-bar .no { font-size:13pt; } .setup-bar h1 { font-size:12pt; }
+  .signoff div { padding-top:3mm; }
+  dl.kv { gap:.6mm 3mm; font-size:8.2pt; } .stack { gap:3mm; } .box h2 { margin-bottom:1mm; }
+}
+</style>
+</head>
+<body>
+<nav class="toolbar screen-only" aria-label="Setup sheet actions">
+  <span>Setup sheet · disabled-op · rev 5 · 2 pages</span>
+  <button type="button" onclick="print()">Print</button>
+  <a href=".&#x2f;disabled-op-setup-sheet.txt" download>Download as text</a>
+</nav>
+<main>
+<article class="page" id="overview" aria-labelledby="t-job">
+  <header class="head">
+    <div>
+      <div class="kicker">Setup sheet</div>
+      <h1 id="t-job">disabled-op</h1>
+      <div class="sub">disabled-op.step · part 62.0 × 48.0 × 8.0 mm · 1 setup · 1:42 total</div>
+    </div>
+    <dl class="ids">
+      <dt>Programs</dt><dd>O1020</dd>
+      <dt>Job rev</dt><dd>5</dd>
+      <dt>Model</dt><dd>sha256 —</dd>
+      <dt>Generated</dt><dd>2026-11-27 14:02</dd>
+    </dl>
+  </header>
+
+  <div class="status ok" role="status" id="sheet-status">
+    <b>READY TO RUN</b>
+<span>Posted code re-simulated: matches toolpaths. 0 notes and 0 accepted items below.</span>
+  </div>
+
+  <dl class="facts" aria-label="Job facts">
+
+    <div><dt>Material</dt><dd>Al 6061-T6</dd></div>
+
+    <div><dt>Machine</dt><dd>—</dd></div>
+
+    <div><dt>Post</dt><dd>LinuxCNC<small>.ngc · one file per setup</small></dd></div>
+
+    <div><dt>Coolant</dt><dd>Mist (M7)</dd></div>
+
+    <div><dt>Stock</dt><dd class="num">64 × 50 × 9 mm<small>Box stock</small></dd></div>
+
+    <div><dt>Stock blank</dt><dd>—<small>check: ≥ 64 × 50 × 9 mm</small></dd></div>
+
+    <div><dt>Cycle time</dt><dd class="num">1:42<small>incl. 1 tool change × 8 s</small></dd></div>
+
+    <div><dt>Tools</dt><dd>1 tool<small>T6</small></dd></div>
+
+  </dl>
+
+  <section aria-labelledby="t-run">
+    <h2 class="sec" id="t-run">Run order <small>Run setups in this order. Each setup has its own page.</small></h2>
+    <table class="run">
+      <thead><tr><th>Setup</th><th>Side up</th><th>Holding</th><th>Work offset · origin</th><th>File · program</th><th class="r">Ops</th><th class="r">Time</th></tr></thead>
+      <tbody>
+
+        <tr><td class="n">1</td><td>Top</td><td>Vise, grip 3 mm</td>
+          <td><b class="mono">G56</b> · <span class="muted">stock back-right, Z0 stock bottom</span></td>
+          <td><span class="mono">disabled-op_setup1.ngc</span><br><span class="muted">O1020 · 55 lines</span></td>
+          <td class="r n">1</td><td class="r n">1:42</td></tr>
+
+      </tbody>
+      <tfoot><tr><td colspan="5">Total</td><td class="r n">1</td><td class="r n">1:42</td></tr></tfoot>
+    </table>
+  </section>
+
+  <section id="tools" aria-labelledby="t-tools">
+    <h2 class="sec" id="t-tools">Tools to load <small>Tick each tool as you load it. Dimensions in mm.</small></h2>
+    <table>
+      <thead><tr><th class="box-cell" aria-label="Loaded"></th><th>Tool</th><th>Description</th><th class="r">Ø</th><th class="r">Flute len</th><th class="r">Min stickout</th><th>Holder</th><th>Used in</th></tr></thead>
+      <tbody>
+
+        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T6</td><td>Ø5.5 carbide drill</td><td class="r n">5.5</td><td class="r n">16.0</td><td class="r n">20.0</td><td>ER20 collet</td><td class="mono">1: 6</td></tr>
+
+
+      </tbody>
+      <tfoot></tfoot>
+    </table>
+    <p class="table-footnote">"Used in" lists setup: operation numbers. Tool length offsets are read from the tool table (G43 H = tool number). Stickout is the minimum length out of the holder.</p>
+  </section>
+
+  <section id="checks" aria-labelledby="t-checks">
+    <h2 class="sec" id="t-checks">Checks and notes</h2>
+    <ul class="checks">
+<li><span class="tag ok">Pass</span><span>Posted code re-simulated: matches toolpaths.</span></li>
+
+    </ul>
+  </section>
+  <footer class="foot screen-only"><span>disabled-op · O1020 · rev 5</span><span>Page 1 of 2</span></footer>
+</article>
+
+
+<article class="page" id="setup-1" aria-labelledby="t-s1">
+  <header class="setup-bar">
+    <div class="no"><small>Setup</small>1/1</div>
+    <h1 id="t-s1">Top · vise</h1>
+    <div class="meta"><b>disabled-op_setup1.ngc</b> · O1020<br>G56 · 1 ops · <b>1:42</b></div>
+  </header>
+  <div class="twocol">
+    <figure aria-labelledby="cap-s1">
+      <div class="view-label">Top view · looking down −Z</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 270" role="img" aria-label="Top view of setup 1 looking down negative Z. The stock is 64 by 50 mm. The fixed and moving jaws run along Y. G56 X0 Y0 at stock back-right. X positive points right and Y positive points back. The operator side is at the front." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-1-top-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-1-top-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-1-top-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="111.00" y="96.50" width="128.00" height="100.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="113.00" y="98.50" width="124.00" height="96.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="91.00" y="71.50" width="20.00" height="150.00" fill="url(#diagram-1-top-jaw)" stroke="#111418"/><text x="101.00" y="233.50" text-anchor="middle">fixed jaw</text><rect x="239.00" y="71.50" width="20.00" height="150.00" fill="url(#diagram-1-top-jaw)" stroke="#111418"/><text x="249.00" y="233.50" text-anchor="middle">moving jaw</text><line x1="111.00" y1="30.00" x2="239.00" y2="30.00" stroke="#6b737d" stroke-width=".8"/><line x1="111.00" y1="26.00" x2="111.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="239.00" y1="26.00" x2="239.00" y2="34.00" stroke="#6b737d" stroke-width=".8"/><line x1="378.00" y1="96.50" x2="378.00" y2="196.50" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="96.50" x2="382.00" y2="96.50" stroke="#6b737d" stroke-width=".8"/><line x1="374.00" y1="196.50" x2="382.00" y2="196.50" stroke="#6b737d" stroke-width=".8"/><text x="175.00" y="26.00" font-family="ui-monospace,monospace" text-anchor="middle">stock 64</text><text x="365.00" y="146.50" font-family="ui-monospace,monospace" text-anchor="middle" transform="rotate(90 365 146.50)">stock 50</text><line x1="239.00" y1="96.50" x2="289.00" y2="96.50" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-1-top-arrow)"/><line x1="239.00" y1="96.50" x2="239.00" y2="46.50" stroke="#111418" stroke-width="1.6" marker-end="url(#diagram-1-top-arrow)"/><g transform="translate(239.00 96.50)"><circle r="6" fill="#fff" stroke="#111418" stroke-width="1.6"/><path d="M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z" fill="#111418"/></g><text x="293.00" y="99.50" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">X+</text><text x="232.00" y="39.50" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">Y+</text><text x="193.00" y="248.00" font-family="ui-monospace,monospace" font-weight="700" font-size="10" fill="#111418">G56 X0 Y0</text><line x1="223.00" y1="240.00" x2="236.00" y2="102.50" stroke="#111418" stroke-width=".8"/><text x="190.00" y="262.00" text-anchor="middle" font-weight="600" letter-spacing="1.5">FRONT · OPERATOR SIDE</text></svg>
+      <div class="view-label front-view">Front view · looking +Y</div>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 150" role="img" aria-label="Front view of setup 1 looking along positive Y. Height 9.0 mm. Z0 bottom of stock. Part top Z 8.0 mm. Vise grip 3.0 mm. On parallels · stock stands 6.0 mm proud of the jaws." font-family="system-ui,sans-serif" font-size="9" fill="#3d444d"><defs>
+        <pattern id="diagram-1-front-jaw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#6b737d" stroke-width="1.2"/></pattern>
+        <pattern id="diagram-1-front-keepout" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="#b3261e" stroke-width="1"/></pattern>
+        <marker id="diagram-1-front-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#111418"/></marker>
+        </defs><rect x="121.00" y="73.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="209.00" y="73.00" width="20.00" height="14.00" fill="#fff" stroke="#3d444d"/><rect x="111.00" y="55.00" width="128.00" height="18.00" fill="#f1f3f5" stroke="#111418" stroke-width="1.4" stroke-dasharray="5 3"/><rect x="113.00" y="57.00" width="124.00" height="16.00" fill="#fff" stroke="#111418" stroke-width="1.6"/><rect x="91.00" y="67.00" width="20.00" height="30.00" fill="url(#diagram-1-front-jaw)" stroke="#111418" opacity=".85"/><rect x="239.00" y="67.00" width="20.00" height="30.00" fill="url(#diagram-1-front-jaw)" stroke="#111418" opacity=".85"/><text x="392.00" y="75.00" font-family="ui-monospace,monospace" text-anchor="end">grip 3.0</text><line x1="20.00" y1="73.00" x2="360.00" y2="73.00" stroke="#111418"/><text x="20.00" y="68.00" font-family="ui-monospace,monospace" font-weight="700">Z0 bottom of stock</text><line x1="237.00" y1="57.00" x2="360.00" y2="57.00" stroke="#6b737d" stroke-width=".8"/><text x="396.00" y="52.00" font-family="ui-monospace,monospace" text-anchor="end">part top Z 8.0</text><text x="190.00" y="146.00" text-anchor="middle">On parallels · stock stands 6.0 mm proud of the jaws</text></svg>
+      <figcaption id="cap-s1">Dashed = stock, solid = part.</figcaption>
+    </figure>
+    <div class="stack">
+      <section class="box" aria-labelledby="t-s1-pre">
+        <h2 id="t-s1-pre">Before you start</h2>
+        <ol class="steps">
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Load T6 at the stickouts on page 1.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up, bottom 3 mm in the jaws, on parallels.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G56: X0 right face of stock, Y0 back face of stock, Z0 bottom of stock.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Mist coolant on. Run O1020 with single block for the first tool.</span></li>
+        </ol>
+      </section>
+      <section class="box" aria-labelledby="t-s1-hold">
+        <h2 id="t-s1-hold">Holding and origin</h2>
+        <dl class="kv">
+
+          <dt>Work offset</dt><dd><span class="big">G56</span></dd>
+
+          <dt>Touch off</dt><dd class="touch">X0 right face of stock
+Y0 back face of stock
+Z0 bottom of stock</dd>
+
+          <dt>Stock</dt><dd>64 × 50 × 9 mm</dd>
+
+          <dt>Vise</dt><dd>Jaws along Y, 75 mm wide. Grip bottom 3.0 mm. Stock stands 6.0 mm proud.</dd>
+
+          <dt>Clamps</dt><dd class="faint">None</dd>
+
+          <dt>Keep-outs</dt><dd class="faint">None</dd>
+
+          <dt>Clearance</dt><dd>Z 30.0 mm · retract Z 11.0 mm</dd>
+
+          <dt>Deepest cut</dt><dd>Z 1.0 mm (op 6, drill)</dd>
+
+        </dl>
+      </section>
+    </div>
+  </div>
+
+  <section aria-labelledby="t-s1-ops">
+    <h2 class="sec" id="t-s1-ops">Operations <small>F mm/min · ap/ae mm · Z bottom mm</small></h2>
+    <table class="operations">
+      <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
+      <tbody>
+
+        <tr><td class="n">6</td><td>Drill pilots</td><td class="tn">T6</td><td class="r n"><span>4000</span></td><td class="r n"><span>380</span></td><td class="r n">—</td><td class="r n"><span>1.0</span></td><td class="n">7–50</td><td class="r n">1:34</td></tr>
+
+
+      </tbody>
+      <tfoot><tr><td colspan="8">Setup 1 total · 1 tool change</td><td class="r n">1:42</td></tr></tfoot>
+    </table>
+
+<p class="table-footnote">Not run (disabled): 7 Counterbore.</p>
+  </section>
+
+
+  <section class="signoff" aria-label="Sign-off">
+    <div>Programmed by</div><div>Set up by</div><div>First part checked</div><div>Date</div>
+  </section>
+
+  <footer class="foot screen-only"><span>disabled-op · O1020 · rev 5</span><span>Page 2 of 2</span></footer>
+</article>
+
+</main>
+</body>
+</html>

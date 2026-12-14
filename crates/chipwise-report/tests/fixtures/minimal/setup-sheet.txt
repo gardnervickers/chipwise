@@ -1,0 +1,27 @@
+SETUP SHEET  - (-, part -)
+Programs - | job rev - | model sha256 - | generated 2026-11-27 14:02
+STATUS: DRAFT - NOT POSTED
+  - No posted program is available.
+
+Material    -
+Machine     -
+Post        -
+Coolant     -
+Stock       -
+Stock blank -
+Cycle time  - (incl. 0 tool changes x 8 s)
+Tools       0 tools
+
+RUN ORDER
+  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
+  Total                                                                                              0       -
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                       D   Flute    Stickout  Holder            Used in
+  -
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  -
+
+- | - | rev - | DRAFT - NOT POSTED | Page 1 of 1

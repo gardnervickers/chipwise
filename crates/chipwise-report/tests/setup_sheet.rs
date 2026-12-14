@@ -1,0 +1,303 @@
+use std::{
+    env,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use chipwise_report::{build_model, render_html, render_json, render_text, ReportInput};
+use serde_json::{json, Value};
+
+const GENERATED_AT: &str = "2026-11-27 14:02";
+const INPUTS: &[&str] = &["job", "post", "verify", "tools", "machines", "materials"];
+const CASES: &[(&str, usize, &str)] = &[
+    ("manifold", 2, "READY TO RUN"),
+    ("bracket-clamps", 1, "READY TO RUN"),
+    ("not-ready", 1, "NOT READY — DO NOT RUN"),
+    ("draft", 1, "DRAFT — NOT POSTED"),
+    ("disabled-op", 1, "READY TO RUN"),
+    ("minimal", 0, "DRAFT — NOT POSTED"),
+];
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn read_input(path: &Path) -> ReportInput {
+    let mut input = json!({ "generatedAt": GENERATED_AT });
+    for key in INPUTS {
+        let file = path.join(format!("{key}.json"));
+        if file.exists() {
+            let data = fs::read(&file).unwrap();
+            input[key] = serde_json::from_slice(&data)
+                .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        }
+    }
+    assert!(input.get("job").is_some(), "{}", path.display());
+    serde_json::from_value(input).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn assert_text_contract(case: &str, text: &str) {
+    for (line_index, line) in text.lines().enumerate() {
+        assert!(
+            line.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+            "{case} line {} is not printable ASCII: {line}",
+            line_index + 1
+        );
+        assert!(
+            line.len() <= 110,
+            "{case} line {} exceeds 110 columns: {line}",
+            line_index + 1
+        );
+    }
+}
+
+fn assert_html_contract(case: &str, html: &str, setups: usize) {
+    let lowercase = html.to_ascii_lowercase();
+    for forbidden in ["<script", "@font-face", "@import"] {
+        assert!(!lowercase.contains(forbidden), "{case} uses {forbidden}");
+    }
+    let without_namespaces = lowercase.replace("http://www.w3.org/2000/svg", "");
+    for protocol in ["http://", "https://"] {
+        assert!(
+            !without_namespaces.contains(protocol),
+            "{case} uses an external URL"
+        );
+    }
+    for id in ["sheet-status", "overview", "tools", "checks"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=setups).map(|number| format!("setup-{number}")))
+    {
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "{case} lacks the stable ID {id}"
+        );
+    }
+    assert_eq!(
+        html.matches("<article class=\"page\"").count(),
+        setups + 1,
+        "{case} page count"
+    );
+}
+
+fn compare_golden(path: &Path, actual: &str) {
+    if env::var_os("UPDATE_GOLDEN").as_deref() == Some(OsStr::new("1")) {
+        fs::write(path, actual).unwrap();
+    } else {
+        let expected =
+            fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert!(
+            actual == expected,
+            "{} differs from the rendered sheet. Run UPDATE_GOLDEN=1 cargo test -p chipwise-report --test setup_sheet",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn fixture_goldens_and_output_contracts() {
+    for &(case, setups, status) in CASES {
+        let path = fixture(case);
+        let model = build_model(&read_input(&path));
+        let html = render_html(&model);
+        let text = render_text(&model);
+        let json = render_json(&model);
+
+        assert!(html.contains(status), "{case} HTML status");
+        assert!(
+            text.contains(&status.replace('—', "-")),
+            "{case} text status"
+        );
+        assert_html_contract(case, &html, setups);
+        assert_text_contract(case, &text);
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::to_value(&model).unwrap(),
+            "{case} JSON must describe the model"
+        );
+        for (format, output) in [("html", html), ("txt", text), ("json", json)] {
+            compare_golden(&path.join(format!("setup-sheet.{format}")), &output);
+        }
+    }
+}
+
+struct OutputDir(PathBuf);
+
+impl OutputDir {
+    fn new() -> Self {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let dir = env::temp_dir().join(format!(
+            "chipwise-report-test-{}-{}",
+            std::process::id(),
+            stamp.as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for OutputDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn file_cli_writes_the_requested_formats_with_the_part_stem() {
+    let path = fixture("bracket-clamps");
+    let output_dir = OutputDir::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_chipwise-report"));
+    command.arg("setup-sheet");
+    for key in INPUTS {
+        command
+            .arg(format!("--{key}"))
+            .arg(path.join(format!("{key}.json")));
+    }
+    let result = command
+        .args(["--generated-at", GENERATED_AT, "--out"])
+        .arg(&output_dir.0)
+        .args(["--format", "html,txt,json"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    let model = build_model(&read_input(&path));
+    for (format, expected) in [
+        ("html", render_html(&model)),
+        ("txt", render_text(&model)),
+        ("json", render_json(&model)),
+    ] {
+        let path = output_dir.0.join(format!("bracket-setup-sheet.{format}"));
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn server_cli_skips_optional_404s_and_posts_only_on_request() {
+    use std::{
+        collections::BTreeSet,
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let output_dir = OutputDir::new();
+    let job = fs::read_to_string(fixture("draft").join("job.json")).unwrap();
+    let post = json!({
+        "rev": 2,
+        "files": [{"name": "draft_setup1.nc", "lines": 42}],
+        "export": {"eligible": true}
+    })
+    .to_string();
+    let application = thread::spawn(move || {
+        let mut requests = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while requests.len() < 7 && Instant::now() < deadline {
+            let (mut stream, _) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => panic!("test HTTP listener: {error}"),
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request = line
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            requests.push(request.clone());
+
+            let mut length = 0;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            if length != 0 {
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+            }
+
+            let (status, body) = match request.as_str() {
+                "GET /api/jobs/draft" => ("200 OK", job.as_str()),
+                "POST /api/jobs/draft/post" => ("200 OK", post.as_str()),
+                _ => ("404 Not Found", "{}"),
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            )
+            .unwrap();
+        }
+        requests
+    });
+
+    for (post_now, status) in [(false, "DRAFT - NOT POSTED"), (true, "READY TO RUN")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chipwise-report"));
+        command
+            .args(["setup-sheet", "--server", &server, "--job-id", "draft"])
+            .args(["--generated-at", GENERATED_AT, "--format", "txt", "--out"])
+            .arg(&output_dir.0);
+        if post_now {
+            command.arg("--post-now");
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let text = fs::read_to_string(output_dir.0.join("draft-setup-sheet.txt")).unwrap();
+        assert!(text.contains(status), "server run with post_now={post_now}");
+    }
+
+    let requests = application.join().unwrap();
+    let gets = BTreeSet::from([
+        "GET /api/jobs/draft",
+        "GET /api/jobs/draft/verify",
+        "GET /api/tools",
+    ]);
+    assert_eq!(
+        requests
+            .iter()
+            .take(3)
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        gets
+    );
+    let mut with_post = gets;
+    with_post.insert("POST /api/jobs/draft/post");
+    assert_eq!(
+        requests
+            .iter()
+            .skip(3)
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        with_post
+    );
+}

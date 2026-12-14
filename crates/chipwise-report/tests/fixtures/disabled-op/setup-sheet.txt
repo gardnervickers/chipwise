@@ -1,0 +1,58 @@
+SETUP SHEET  disabled-op (disabled-op.step, part 62.0 x 48.0 x 8.0 mm)
+Programs O1020 | job rev 5 | model sha256 - | generated 2026-11-27 14:02
+STATUS: READY TO RUN (Posted code re-simulated: matches toolpaths. 0 notes and 0 accepted items below.)
+
+Material    Al 6061-T6
+Machine     -
+Post        LinuxCNC (.ngc | one file per setup)
+Coolant     Mist (M7)
+Stock       64 x 50 x 9 mm (Box stock)
+Stock blank - (check: >= 64 x 50 x 9 mm)
+Cycle time  1:42 (incl. 1 tool change x 8 s)
+Tools       1 tool (T6)
+
+RUN ORDER
+  Setup  Side up            Holding           WCS    Origin                  File                  Ops    Time
+  1      Top                Vise, grip 3 mm   G56    stock back-right, Z0    disabled-op_setup1.n    1    1:42
+                                                     stock bottom            gc O1020 | 55 lines
+  Total                                                                                              1    1:42
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                       D   Flute    Stickout  Holder            Used in
+  [ ]  T6    D5.5 carbide drill             D5.5    16.0     >= 20.0  ER20 collet       1: 6
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  PASS      Posted code re-simulated: matches toolpaths.
+
+disabled-op | O1020 | rev 5 | Page 1 of 2
+
+==============================================================================================================
+SETUP 1/1 Top | vise
+  disabled-op_setup1.ngc | O1020 | G56 | 1 ops | 1:42
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Load T6 at the stickouts on page 1.
+  2 [ ] Clamp the blank top up, bottom 3 mm in the jaws, on parallels.
+  3 [ ] Set G56: X0 right face of stock, Y0 back face of stock, Z0 bottom of stock.
+  4 [ ] Mist coolant on. Run O1020 with single block for the first tool.
+HOLDING AND ORIGIN
+  Work offset  G56
+  Touch off    X0 right face of stock, Y0 back face of stock, Z0 bottom of stock
+  Stock        64 x 50 x 9 mm
+  Vise         Jaws along Y, 75 mm wide. Grip bottom 3.0 mm. Stock stands 6.0 mm proud.
+  Clamps       None
+  Keep-outs    None
+  Clearance    Z 30.0 mm | retract Z 11.0 mm
+  Deepest cut  Z 1.0 mm (op 6, drill)
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines         Time
+    6  Drill pilots                         T6       4000     380            -       1.0  7-50          1:34
+       Setup 1 total, 1 tool change                                                                     1:42
+  Not run (disabled): 7 Counterbore.
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+disabled-op | O1020 | rev 5 | Page 2 of 2

@@ -1,0 +1,7 @@
+{
+  "rev": 5,
+  "files": [{"name": "disabled-op_setup1.ngc", "lines": 55}],
+  "sections": [{"op": "op-6", "startLine": 7, "endLine": 50}],
+  "checks": [{"id": "check-path", "status": "pass", "text": "Posted code re-simulated: matches toolpaths."}],
+  "export": {"eligible": true, "blockedReasons": []}
+}

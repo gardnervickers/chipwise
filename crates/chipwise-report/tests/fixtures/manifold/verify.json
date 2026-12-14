@@ -1,0 +1,13 @@
+{
+  "rev": 14,
+  "current": true,
+  "summary": "Posted code re-simulated against the toolpaths: no collisions, no gouges.",
+  "problems": [
+    {
+      "id": 1, "kind": "left", "severity": "note", "op": "op-4", "line": 896,
+      "xyz": [18, 26, -24], "depth": 0.3, "accepted": true,
+      "text": "Material left 0.3 mm in the 3 mm corners of the island.",
+      "acceptanceNote": "Hand-finish."
+    }
+  ]
+}

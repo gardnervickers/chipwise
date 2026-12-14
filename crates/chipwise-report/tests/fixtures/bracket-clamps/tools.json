@@ -1,0 +1,4 @@
+[
+  {"id": "Ti-6-mm", "number": 3, "description": "3FL variable-helix endmill", "kind": "flat-endmill", "dia": 6, "flutes": 3, "fluteLen": 27, "oal": 65, "holder": "ER16 collet", "stickout": 31},
+  {"id": "Ti-10-mm", "number": 11, "description": "4FL carbide endmill", "kind": "flat-endmill", "dia": 10, "flutes": 4, "fluteLen": 26, "oal": 75, "holder": "ER16 collet", "stickout": 31}
+]

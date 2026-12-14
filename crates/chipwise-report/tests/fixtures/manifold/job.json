@@ -1,0 +1,159 @@
+{
+  "jobId": "manifold",
+  "rev": 14,
+  "file": {
+    "name": "manifold.step",
+    "sha256": "00076182e0a5488ab1c2200235d182e58a6e028860585df1d63a591cf0ad5028",
+    "size": [100, 70, 40]
+  },
+  "settings": {
+    "material": "al-6061-t6",
+    "machine": {"profileId": "1100mx", "powerKw": 1.1, "rpmMin": 100, "rpmMax": 10000, "rigidTap": true},
+    "post": {"id": "linuxcnc", "name": "LinuxCNC", "ext": ".ngc", "split": "perSetup", "programNumber": "O1001"},
+    "coolant": "flood",
+    "wcs": "G54",
+    "origin": {"x": "min", "y": "min", "z": "stockTop"},
+    "stock": {"mode": "offset", "sides": 2, "top": 2, "bottom": 2, "blank": "Saw-cut plate"}
+  },
+  "fixtures": {"vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X"}, "items": []},
+  "readiness": {
+    "state": "ready",
+    "notes": [{"text": "Setup 1 op 3 uses T2 at 26 mm stickout (L/D 6.5). Feeds reduced 20%."}]
+  },
+  "setups": [
+    {
+      "id": "setup-1",
+      "name": "Top · vise",
+      "side": "top",
+      "fixture": "vise",
+      "parallels": true,
+      "features": [
+        {"id": "F1", "kind": "pocket", "center": [44.5, 40], "size": [55, 40], "radius": 3},
+        {"id": "F2", "kind": "boss", "center": [44.5, 40], "dia": 14},
+        {"id": "F3", "kind": "hole", "center": [83, 64], "dia": 4.2},
+        {"id": "F4", "kind": "hole", "center": [83, 40], "dia": 4.2},
+        {"id": "F5", "kind": "hole", "center": [83, 16], "dia": 4.2},
+        {"id": "F6", "kind": "hole", "center": [93, 64], "dia": 4.2},
+        {"id": "F7", "kind": "hole", "center": [93, 40], "dia": 4.2},
+        {"id": "F8", "kind": "hole", "center": [93, 16], "dia": 4.2}
+      ],
+      "ops": [
+        {
+          "id": "op-1", "n": 1, "kind": "facing", "name": "Facing", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 48,
+          "params": {"rpm": 10000, "feed": 2130, "ap": 2, "ae": 6, "zBottom": -2, "pattern": "zigzag", "angle": 0, "direction": "climb", "clearance": 25, "retract": 3}
+        },
+        {
+          "id": "op-2", "n": 2, "kind": "adaptive", "name": "Adaptive roughing: deep pocket", "enabled": true, "edited": true,
+          "status": "generated", "toolId": "T1", "time": 252, "targets": {"features": ["F1"]},
+          "params": {
+            "rpm": 10000,
+            "feed": {"value": 2400, "source": "override", "calc": 2130, "valid": true, "unit": "mm/min"},
+            "ap": 21.8, "ae": 1, "zBottom": -23.8, "engagementPct": 10, "stickout": 38
+          },
+          "readouts": {"powerKw": 0.94, "powerPct": 85, "notes": ["Leaves 0.2 mm on the floor and 0.3 mm on the walls."]}
+        },
+        {
+          "id": "op-3", "n": 3, "kind": "rest", "name": "Rest roughing: pocket corners", "enabled": true,
+          "status": "generated", "toolId": "T2", "time": 125, "targets": {"features": ["F1"]},
+          "params": {"rpm": 10000, "feed": 900, "ap": 5, "ae": 0.4, "zBottom": -23.8, "stickout": {"value": 26, "source": "auto", "valid": true, "unit": "mm"}},
+          "readouts": {"feedReductionPct": 20}
+        },
+        {
+          "id": "op-4", "n": 4, "kind": "finish", "name": "Wall finish: pocket and island", "enabled": true,
+          "status": "generated", "toolId": "T2", "time": 100, "targets": {"features": ["F1", "F2"]},
+          "params": {"rpm": 10000, "feed": 1100, "ap": 22, "ae": 0.3, "zBottom": -24, "direction": "climb", "passes": 1, "stickout": 24}
+        },
+        {
+          "id": "op-5", "n": 5, "kind": "floor-finish", "name": "Floor finish: pocket", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 55, "targets": {"features": ["F1"]},
+          "params": {"rpm": 10000, "feed": 1800, "ap": 0.2, "ae": 4, "zBottom": -24, "ra": 1.6, "pattern": "offset"}
+        },
+        {
+          "id": "op-6", "n": 6, "kind": "spot-drill", "name": "Spot drill × 6", "enabled": true,
+          "status": "generated", "toolId": "T5", "time": 20,
+          "params": {"rpm": 5000, "feed": 500, "zBottom": -3.6}
+        },
+        {
+          "id": "op-7", "n": 7, "kind": "drill", "name": "Drill Ø4.2 × 6", "enabled": true,
+          "status": "generated", "toolId": "T6", "time": 35,
+          "params": {"rpm": 4500, "feed": 540, "zBottom": -14, "cycle": "peck", "peck": 2}
+        },
+        {
+          "id": "op-8", "n": 8, "kind": "tap", "name": "Tap M5 × 0.8 × 6", "enabled": true,
+          "status": "generated", "toolId": "T8", "time": 40,
+          "params": {"rpm": 500, "feed": 400, "zBottom": -12, "cycle": "rigid"}
+        },
+        {
+          "id": "op-9", "n": 9, "kind": "contour", "name": "Contour: outside", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 130,
+          "params": {"rpm": 10000, "feed": 1900, "ap": 12, "ae": 2, "zBottom": -37.5, "toGripLimit": true, "passes": 3}
+        },
+        {
+          "id": "op-10", "n": 10, "kind": "chamfer", "name": "Chamfer 0.5 × 45°: top edges and holes", "enabled": true,
+          "status": "generated", "toolId": "T9", "time": 65,
+          "params": {"rpm": 10000, "feed": 1200, "zBottom": -2.5}
+        }
+      ]
+    },
+    {
+      "id": "setup-2",
+      "name": "Bottom · vise, flipped",
+      "side": "bottom",
+      "fixture": "vise",
+      "finishedFaces": true,
+      "parallels": true,
+      "wcs": "G55",
+      "origin": {"x": "min", "y": "min", "z": "stockTop", "reference": "part"},
+      "remainingStock": [0, 0, 2],
+      "fixtures": {
+        "vise": {"gripDepth": 6, "jawWidth": 150, "axis": "X"},
+        "items": [{"id": "K1", "name": "datum pad", "kind": "keepout", "center": [10, 10], "size": [20, 20], "appliesTo": "all"}]
+      },
+      "features": [
+        {"id": "F9", "kind": "pocket", "center": [37.5, 37], "size": [35, 30], "radius": 2},
+        {"id": "F10", "kind": "hole", "center": [66, 60], "dia": 5.5},
+        {"id": "F11", "kind": "hole", "center": [66, 10], "dia": 5.5},
+        {"id": "F3", "kind": "hole", "center": [81, 8], "dia": 4.2, "hidden": true},
+        {"id": "F4", "kind": "hole", "center": [81, 32], "dia": 4.2, "hidden": true},
+        {"id": "F5", "kind": "hole", "center": [81, 56], "dia": 4.2, "hidden": true},
+        {"id": "F6", "kind": "hole", "center": [91, 8], "dia": 4.2, "hidden": true},
+        {"id": "F7", "kind": "hole", "center": [91, 32], "dia": 4.2, "hidden": true},
+        {"id": "F8", "kind": "hole", "center": [91, 56], "dia": 4.2, "hidden": true}
+      ],
+      "ops": [
+        {
+          "id": "op-11", "n": 1, "kind": "facing", "name": "Facing to thickness 40.0", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 52,
+          "params": {"rpm": 10000, "feed": 2130, "ap": 2, "ae": 6, "zBottom": -2, "pattern": "zigzag", "angle": 0, "clearance": 25, "retract": 3}
+        },
+        {
+          "id": "op-12", "n": 2, "kind": "adaptive", "name": "Adaptive roughing: bottom pocket", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 90, "targets": {"features": ["F9"]},
+          "params": {"rpm": 10000, "feed": 2130, "ap": 8, "ae": 1, "zBottom": -10}
+        },
+        {
+          "id": "op-13", "n": 3, "kind": "contour", "name": "Contour: outside, lower band", "enabled": true,
+          "status": "generated", "toolId": "T1", "time": 75,
+          "params": {"rpm": 10000, "feed": 1900, "ap": 5, "ae": 0.3, "zBottom": -7},
+          "readouts": {"notes": ["Overlaps the setup 1 contour by 0.5 mm. Expect a faint witness line 4.5 mm up from this face."]}
+        },
+        {
+          "id": "op-14", "n": 4, "kind": "spot-drill", "name": "Spot drill × 2", "enabled": true,
+          "status": "generated", "toolId": "T5", "time": 12, "targets": {"features": ["F10", "F11"]},
+          "params": {"rpm": 5000, "feed": 500, "zBottom": -3.8}
+        },
+        {
+          "id": "op-15", "n": 5, "kind": "drill", "name": "Drill Ø5.5 × 2 thru", "enabled": true,
+          "status": "generated", "toolId": "T7", "time": 18, "targets": {"features": ["F10", "F11"]},
+          "params": {"rpm": 4000, "feed": 560, "zBottom": -43.7, "cycle": "peck", "peck": 2, "through": true, "parallelsClearX": [60, 75]}
+        },
+        {
+          "id": "op-16", "n": 6, "kind": "chamfer", "name": "Chamfer 0.5 × 45°: bottom edges and holes", "enabled": true,
+          "status": "generated", "toolId": "T9", "time": 45,
+          "params": {"rpm": 10000, "feed": 1200, "zBottom": -2.5}
+        }
+      ]
+    }
+  ]
+}

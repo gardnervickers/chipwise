@@ -1,0 +1,3 @@
+[
+  {"id": "router-08", "name": "Small mill", "powerKw": 0.8, "rpmMin": 6000, "rpmMax": 24000, "toolChangeTime": 12}
+]

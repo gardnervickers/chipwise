@@ -1,0 +1,235 @@
+use serde_json::{json, Value};
+
+use super::*;
+
+fn build(value: Value) -> SheetModel {
+    build_model(&serde_json::from_value(value).unwrap())
+}
+
+fn ready() -> Value {
+    json!({
+        "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": { "state": "ready" } },
+        "post": { "rev": 14, "export": { "eligible": true } }
+    })
+}
+
+#[test]
+fn status_gates_on_readiness_post_and_verification() {
+    let mut value = ready();
+    assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    value["verify"] = json!({"rev":14, "current":true, "summary":"No collisions."});
+    assert_eq!(build(value.clone()).status.sentences[0], "No collisions.");
+    value["verify"]["current"] = false.into();
+    assert_eq!(build(value.clone()).status.class, "bad");
+    value["verify"] = json!({"rev":13, "current":true});
+    assert_eq!(build(value.clone()).status.class, "bad");
+    value["verify"] = Value::Null;
+    value["job"]["readiness"]["state"] = "working".into();
+    assert_eq!(build(value.clone()).status.class, "bad");
+    value["job"]["readiness"]["state"] = "ready".into();
+    value["post"]["rev"] = 15.into();
+    assert_eq!(build(value.clone()).status.class, "bad");
+    value["post"]["rev"] = 13.into();
+    assert_eq!(build(value.clone()).status.class, "draft");
+    value["post"] = Value::Null;
+    assert!(build(value.clone()).footer.contains("NOT POSTED"));
+    value["job"]["readiness"] = json!({"state":"blocked","blockers":[{"text":"Fix the feed"}]});
+    let model = build(value);
+    assert_eq!(model.status.class, "bad");
+    assert_eq!(model.status.sentences, ["Fix the feed."]);
+}
+
+#[test]
+fn status_lists_failed_checks_ineligible_export_and_error_problems() {
+    let mut value = ready();
+    value["post"]["export"] = json!({"eligible": false, "blockedReasons":["Export blocked"]});
+    value["post"]["checks"] = json!([{"status":"fail", "text":"Limit failed"}]);
+    value["verify"] = json!({"rev":14, "current":true, "problems":[
+        {"kind":"collision","severity":"error","with":"C1"}
+    ]});
+    let model = build(value.clone());
+    assert_eq!(model.status.class, "bad");
+    assert_eq!(
+        model.status.sentences,
+        ["Export blocked.", "Limit failed.", "Collision with C1."]
+    );
+    value["verify"]["problems"][0]["accepted"] = true.into();
+    value["post"]["checks"] = json!([{"status":"pass","text":"Within limits"}]);
+    value["post"]["export"] = json!({"eligible":true});
+    value["job"]["readiness"]["notes"] = json!(["Long reach"]);
+    value["verify"]["problems"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"left", "severity":"note"}));
+    let model = build(value);
+    assert_eq!(model.status.class, "ok");
+    assert_eq!(
+        model.checks.iter().map(|c| c.tag).collect::<Vec<_>>(),
+        ["Pass", "Note", "Accepted", "Note"]
+    );
+    assert!(model.status.sentences[1].contains("2 notes and 1 accepted item"));
+}
+
+#[test]
+fn invalid_override_is_a_blocker_and_has_calculation_when_valid() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([{"ops":[{"name":"Face","params":{
+        "feed": {"value": 1800, "source":"override", "calc":1600, "valid":false,"message":"Too fast"},
+        "rpm": "6500"
+    }}]}]);
+    let model = build(value.clone());
+    let op = &model.setups[0].ops[0];
+    assert_eq!(model.status.class, "bad");
+    assert_eq!(op.feed.text, "1800");
+    assert_eq!(op.rpm.text, "6500");
+    assert_eq!(op.notes[0].tag, "Invalid");
+    assert!(op.notes[0].text.contains("Too fast"));
+    value["job"]["setups"][0]["ops"][0]["params"]["feed"]["valid"] = true.into();
+    let model = build(value);
+    assert_eq!(model.status.class, "ok");
+    assert!(model.setups[0].ops[0].notes[0]
+        .text
+        .contains("calculated 1600"));
+}
+
+#[test]
+fn times_count_first_load_switches_and_each_setup() {
+    let model = build(json!({"job": {"setups":[
+        {"time":1, "ops":[{"toolId":"T1","time":20}, {"toolId":1,"time":10},
+            {"toolId":"T3","time":3}, {"toolId":"T1","time":3},
+            {"toolId":"T99","time":999,"enabled":false}]},
+        {"ops":[{"toolId":"T1","time":3600}]}
+    ]}}));
+    assert_eq!(model.setups[0].changes, 3);
+    assert_eq!(model.setups[0].time, "1:00");
+    assert_eq!(model.setups[1].changes, 1);
+    assert_eq!(model.setups[1].time, "1:00:08");
+    assert_eq!(model.total_time, "1:01:08");
+    assert_eq!(model.total_changes, 4);
+    assert_eq!(model.total_ops, 5);
+    assert!(model.facts[6].detail.contains("4 tool changes × 8 s"));
+}
+
+#[test]
+fn origin_words_include_positive_stock_top_and_custom_reference() {
+    let piece = stock_piece(
+        &serde_json::from_value(json!({"mode":"offset","sides":2,"top":2})).unwrap(),
+        Some([100.0, 70.0, 40.0]),
+    );
+    let origin = serde_json::from_value(json!({"x":"min","y":"min","z":"stockTop"})).unwrap();
+    let words = origin_words(&origin, piece, false, false);
+    assert_eq!(words.x, "left face of stock");
+    assert_eq!(words.y, "front face of stock");
+    assert_eq!(words.short, "stock front-left, Z0 stock top");
+    assert_eq!(words.zero, [Some(-2.0), Some(-2.0), Some(42.0)]);
+
+    let origin =
+        serde_json::from_value(json!({"reference":"part","x":"center","y":"max","z":"partTop"}))
+            .unwrap();
+    let words = origin_words(&origin, piece, true, false);
+    assert_eq!(words.x, "centre (finished)");
+    assert_eq!(words.y, "back face (finished)");
+    assert_eq!(words.stock_top, "Stock top is Z +2.0 mm.");
+
+    let origin = serde_json::from_value(json!({"reference":"part","custom":[3,4,-1]})).unwrap();
+    let words = origin_words(&origin, piece, false, false);
+    assert_eq!(words.short, "X+3.0 Y+4.0 Z−1.0 from part");
+    assert_eq!(words.zero, [Some(3.0), Some(4.0), Some(-1.0)]);
+}
+
+#[test]
+fn flip_steps_cover_both_vise_axes_and_side_faces() {
+    for (axis, instruction) in [
+        ("X", "left end stays left, back edge comes to the front"),
+        ("Y", "front stays front, left end goes right"),
+    ] {
+        let model = build(json!({"job": {
+            "file":{"size":[100,70,40]},
+            "settings":{"origin":{"x":"min","y":"min","z":"stockTop"}},
+            "fixtures":{"vise":{"axis":axis,"jawWidth":150,"gripDepth":6}},
+            "setups":[{"side":"top"}, {"side":"bottom","remainingStock":[0,0,2]}]
+        }}));
+        let setup = &model.setups[1];
+        assert_eq!(setup.steps_title, "Flip from setup 1");
+        assert_eq!(setup.side, format!("Bottom (flip about {axis})"));
+        assert!(setup.steps.join(" ").contains(instruction));
+        assert!(setup
+            .steps
+            .join(" ")
+            .contains("Z0 is 36.0 mm above the jaw tops. Final thickness 40.0 mm."));
+        assert!(setup.holding.contains("soft jaws"));
+    }
+    let model = build(json!({"job":{"setups":[{"side":"top"},{"side":"right"},{"side":"right"}]}}));
+    assert!(model.setups[1].steps.join(" ").contains(
+        "finished top face goes toward the left. Rotate 90° about Y to bring the right face up."
+    ));
+    assert_eq!(model.setups[2].steps_title, "Re-fixture from setup 2");
+    assert!(!model.setups[2].steps.join(" ").contains("Rotate"));
+}
+
+#[test]
+fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
+    let model = build(json!({
+        "tools":[{"number":2,"dia":5,"stickout":40},{"number":10,"dia":8,"stickout":30}],
+        "job":{"setups":[{"ops":[
+            {"id":"op1","n":4,"toolId":"T10","params":{"stickout":{"value":20}}},
+            {"id":"op2","n":6,"toolId":"T2","params":{"stickout":24},"readouts":{"feedReductionPct":20}},
+            {"id":"op3","n":7,"toolId":"T99","enabled":false,"status":"noTool","params":{"feed":{"value":-1,"valid":false}}}
+        ]},{"ops":[{"toolId":2},{"toolId":"T10","params":{"stickout":23}}]}]}
+    }));
+    assert_eq!(model.status.class, "draft");
+    assert_eq!(model.tools.len(), 2);
+    let t2 = &model.tools[0];
+    assert_eq!(t2.tool, "T2");
+    assert_eq!(t2.stickout, "40.0");
+    assert_eq!(t2.used_in, "1: 6 · 2: 1");
+    assert_eq!(t2.note, "Long reach, L/D 8.0. Feeds reduced 20 %.");
+    assert_eq!(model.tools[1].stickout, "23.0");
+    assert!(model.tools[1].note.is_empty());
+    assert_eq!(model.setups[0].disabled, ["7 —"]);
+}
+
+#[test]
+fn deepest_cut_uses_enabled_minimum_and_posts_only_current_lines() {
+    let mut value = ready();
+    value["job"]["fixtures"] = json!({"vise":{"axis":"X","jawWidth":150,"gripDepth":6}});
+    value["job"]["setups"] = json!([{"ops":[
+        {"id":"face","name":"Facing","params":{"zBottom":-2,"clearance":26,"retract":3}},
+        {"id":"drill","n":7,"kind":"drill","params":{"zBottom":{"value":-41.2},"through":true,"parallelsClearX":[60,75]}},
+        {"id":"stopped","enabled":false,"params":{"zBottom":-100}}
+    ]}]);
+    value["post"]["files"] = json!([{"name":"custom.ngc","bytes":123,"lines":99}]);
+    value["post"]["sections"] = json!([{"op":"drill","startLine":30,"endLine":40}]);
+    let model = build(value.clone());
+    let setup = &model.setups[0];
+    assert_eq!(setup.ops[1].lines, "30–40");
+    assert_eq!(setup.bytes, "123");
+    assert!(setup.hold[7].value.contains("Z −41.2 mm (op 7, drill)"));
+    assert!(setup.hold[7].value.contains("X 60–75 mm"));
+    assert_eq!(setup.hold[6].value, "Z 26.0 mm · retract Z 3.0 mm");
+    value["post"]["rev"] = 13.into();
+    value["job"]["settings"]["post"] = "linuxcnc".into();
+    let model = build(value);
+    let setup = &model.setups[0];
+    assert_eq!(setup.file, "work_setup1.ngc");
+    assert_eq!(setup.bytes, MISSING);
+    assert_eq!(setup.ops[1].lines, MISSING);
+}
+
+#[test]
+fn single_program_is_shared_and_op_hints_are_derived() {
+    let mut value = ready();
+    value["job"]["settings"]["post"] =
+        json!({"id":"linuxcnc","split":"single","programNumber":"O1234"});
+    value["job"]["setups"] = json!([{"ops":[{"params":{
+        "pattern":"zigzag","angle":45,"linking":"stay down","direction":"climb","ra":1.6,
+        "engagementPct":10,"cycle":"peck","peck":2,"toGripLimit":true,
+        "tabs":{"count":4,"width":3,"height":1}
+    }}]}, {}]);
+    value["post"]["files"] = json!([{"name":"combined.ngc", "lines":40}]);
+    let model = build(value);
+    assert_eq!(model.programs, "O1234");
+    assert_eq!(model.setups[1].file, "combined.ngc");
+    assert_eq!(model.setups[0].ops[0].hint,
+        "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm");
+}
