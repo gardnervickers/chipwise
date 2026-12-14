@@ -1,0 +1,2600 @@
+diff --git a/cam/API.md b/cam/API.md
+index c1119f068..2df606d0e 100644
+--- a/cam/API.md
++++ b/cam/API.md
+@@ -17,7 +17,9 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
+ | Method and path | Request | Response |
+ | --- | --- | --- |
+ | `POST /api/jobs` | Multipart with a STEP `file` and optional `saved` field containing a draft as JSON. JSON bodies accept `{"sample":"bracket"}` or `{"saved":draft}`. Samples are `bracket`, `manifold`, and `mold`. | **202** `{jobId,rev:1,progress,changed}` |
++| `GET /api/jobs/recent` | | `{jobs:[{jobId,file:{name,sha256}}]}` in most recently opened order, one entry per STEP SHA-256 |
+ | `GET /api/jobs/{id}` | | Current job snapshot |
++| `POST /api/jobs/{id}/resume` | Mark a successfully opened job as most recent in the workspace. | **204**, with the draft revision unchanged |
+ | `GET /api/jobs/{id}/events` | | SSE carrying unnamed JSON messages |
+ | `GET /api/jobs/{id}/mesh?what=part\|stock\|fixtures` | Defaults to `part`. Optional `setup`. | Self-contained GLB, with STEP face and edge IDs on part mesh nodes |
+ | `GET /api/jobs/{id}/features` | Optional `setup`. | Array of `{id,kind,name,faces,z,size,dia,depth,tags}` records, with geometric properties where available |
+@@ -31,9 +33,9 @@ Status values include `planning`, `generated`, `skipped`, `uncertain`, `refused`
+ 
+ Each parameter appears as `{value,source,calc,valid,unit,message,suggested,reason,explanations}`, with optional values where available. Sources are `calc`, `override`, `job`, and `auto`. Display parameters use whole rpm and mm/min, hundredths of a millimetre for lengths, and tenths of a percent. Calculations and saved edits retain full precision. Readouts report chip load in mm/tooth for milling or mm/rev for drilling, surface speed in m/min, material removal rate in cm³/min, and power in kW and percent of the available spindle power when the calculator supplies them. For cutting arcs and helices in the setup XY plane, `readouts.arcFeed` reports min/max ranges for `center`, `outerEdge` and `innerEdge` in mm/min. Edge values use the programmed move duration and the corresponding radial path. The inner range is null when no positive inner radius is available. Operation time estimates use the planned distances and programmed rates. `timeBreakdown` contains `cutting`, `rapids`, `ramps`, `linking`, `toolChange`, and `dwell` in seconds. Tool change duration comes from the machine profile. The total for an operation that changes tools is null when the profile omits the duration. `timeSharePct` compares the operation to the job total and `dominatesTime` flags shares of at least 35%. Controller acceleration, spindle startup, and operator work are outside the estimate.
+ 
+-Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. `safetyCritical` flags part contact, collisions, and machine-limit findings. `postDisposition` is `resolve` for blockers that require a correction, and `confirm` for findings that can be included in a typed override of an otherwise valid program. Notes include a `count` and `targets` list. Most notes are grouped by kind. The stock notes and blockers describe each region separately. Check post export eligibility as well as readiness before downloading a program.
++Readiness is `working`, `ready`, or `blocked`. Blockers carry a `kind`, `text`, and a `target` that can point to an operation, field, or verification problem. Repeated blockers in the same scope have one row with a `count` and a `targets` list of the individual occurrences. Each stock region retains its own ID for review and acceptance in Simulate. Verification issues identify a causal operation when the engine supplies one or an exact move belongs to it. A repair patch can provide a setup, geometry targets, a suggested tool and an insertion anchor. `safetyCritical` flags part contact, collisions, and machine-limit findings. `postDisposition` is `resolve` for blockers that require a correction, and `confirm` for findings that can be included in a typed override of an otherwise valid program. Notes include a `count` and `targets` list. Most notes are grouped by kind. Check post export eligibility as well as readiness before downloading a program.
+ 
+-The event stream replays a bounded history for the current revision and then follows live changes. Events are `{type:"phase",rev,phase,pct}` for `reading`, `features`, `planning`, `feeds`, or `posting`, `{type:"rev",rev,state}` for `planning`, `ready`, or `error`, and `{type:"verify",rev,pct}`. A ready revision event means the plan and sampled stock preview are available. Verification percent advances as stock comparisons and reference posts finish. The snapshot exposes `planning` and `verification:{pct,current}`. `current` becomes true after the completed result is published at 100%. `history:{undo,redo}` gives the server's next action labels or null. Re-read the snapshot after reconnecting and ignore events older than the last applied revision.
++The event stream replays a bounded history for the current revision and then follows live changes. Events are `{type:"phase",rev,phase,pct}` for `reading`, `features`, `planning`, `feeds`, or `posting`, `{type:"rev",rev,state}` for `planning`, `ready`, or `error`, and `{type:"verify",rev,pct}`. An operation edit also emits `{type:"plan-operation",rev,op,name}` identifying the authored operation that prompted the replan. A ready revision event means the plan and sampled stock preview are available. Verification percent advances as stock comparisons and reference posts finish. The snapshot exposes `planning` and `verification:{pct,current}`. `current` becomes true after the completed result is published at 100%. `history:{undo,redo}` gives the server's next action labels or null. Re-read the snapshot after reconnecting and ignore events older than the last applied revision.
+ 
+ The default meshes and display toolpaths use the first setup's work frame. Supply `?setup=<id>` on the mesh, features and toolpath routes to see the chosen setup in its own work coordinates, including the flipped part and only that setup's toolpaths. Operation display numbers stay job-wide when filtering by setup. The snapshot gives each planned setup's `frame:{originModel,rotation}` for transforming model coordinates. Posted coordinates are local to the program's setup.
+ 
+@@ -50,6 +52,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
+ | `PATCH /settings` | Partial settings, with nested objects merged and arrays replaced. `origin.custom` replaces axis-based origin selection. | `job` |
+ | `PUT /tools/{toolId}` | Add or update a job cutter with flat metric geometry. Optional `copyFrom` names a library cutter to duplicate into a new ID. | `toolId,job` |
+ | `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
++| `PUT /workholding` | `{mode,gripDepth?}`. Confirms the import prompt and optionally updates vise grip in the same revision. | `job` |
+ | `POST /ops` | `{kind,setup,after?,targets?,params?}` | `op,job` |
+ | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
+ | `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+@@ -58,13 +61,14 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
+ | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
+ | `POST /suggest` | `{setup,keepEdited:true}` | `diff:{added,removed,changed},job` |
+ | `POST /setups` | `{side:"bottom",fixture:"vise"}` | `setup,job` |
++| `PATCH /setups/{setupId}` | `{workOffset:"G55"}` or `{workOffset:null}` to restore automatic assignment. | `setup,job` |
+ | `POST /api/undo`, `POST /api/redo` | `{jobId}` | `label,job` |
+ | `GET /file` | | Opaque workbench job JSON |
+ | `PUT /file` | The JSON returned by `GET /file` for the same STEP fingerprint. | `job` |
+ 
+ A bulk scope is `{ops:[opIds]}`, `{tool:"T7"}` (or a library tool ID), or `{material:"titanium"}` for the current material. Fields are `rpm`, `surfaceSpeed` in m/min, `chipLoad` in mm/tooth, `feed` in mm/min, and `scaleSpeeds` as a percentage of the currently applied values. For example, 90 scales the editable RPM, feed and plunge to 90%. Speed and chip-load targets convert using each operation's effective cutting data. The edit skips incompatible operations with reasons and returns the applied operation IDs. An invalid converted value rejects the mutation before any operation is changed.
+ 
+-The snapshot's `toolLibrary` includes the complete job library before carousel filtering. Tool edits use `name,type,diameter,flutes,flute_length,overall_length,corner_radius,shank_diameter,stickout,holder_diameter,holder_length` and cutter-specific fields. A new tool receives an unused T number and is added to the job's allowed tool list. The job file stores additions and overrides and a subsequent revision replans against them. `GET /api/tools` remains the bundled reference catalog.
++The snapshot's `toolLibrary` includes the complete job library before carousel filtering. Tool edits use `name,type,diameter,flutes,flute_length,overall_length,corner_radius,shank_diameter,stickout,holder_diameter,holder_length` and cutter-specific fields. Set `number` to renumber a cutter. An occupied number requires `swapWith` containing the ID of the cutter currently in that pocket. Both numbers change in one revision, and operation tool IDs and explicit length registers are preserved. Omit `number` to retain the current assignment or allocate an unused T number for a new cutter. New cutters join the job's allowed tool list. The job file stores additions and overrides and a subsequent revision replans against them. The workbench compares carousel pocket numbers with the effective `machine.toolSlots`, using the profile capacity when the job has no override. `GET /api/tools` remains the bundled reference catalog.
+ 
+ Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. A filter array selects the union, so one chamfer operation can target both top-outer and hole edges. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. A parameter value of `{"source":"calc"}` also clears its override. The server retains failed edits so clients can display the original value and its validation result.
+ 
+@@ -87,7 +91,9 @@ The Job setup workholding setting is `settings.workholding` with `none`, `vise`,
+ - Use `{id,kind:"keepout",corner:"-X-Y",size:[sx,sy],depth:"all"}` to anchor a keep-out to the indicated part corner. Corner values are `-X-Y`, `+X-Y`, `-X+Y`, and `+X+Y`. A positive depth in millimetres starts at part top. An omitted depth or `"all"` protects the full stock depth.
+ - A `vise` setup defaults to the greater of 6 mm and 15% of its stock height for grip, with 150 mm jaws along X and 15 mm jaw thickness. Side cuts stop 1 mm above the jaw top by default. `fixtures.vise` can override `{gripDepth,jawWidth,axis,jawThickness,clearance}`. Explicit `gripDepth:0` turns off the jaw geometry and depth limit. The snapshot carries the resolved vise dimensions on each applicable setup. Tall fixtures raise clearance and retract heights.
+ 
+-The workbench JSON carries the native `engine` job, workbench settings, fixture definitions and operation edits. `--workspace DIR` persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. To open a portable draft as a new job, send `{"saved":draft}` using the draft returned by `GET /api/jobs/{id}/file`. The server validates the indexed STEP by SHA-256. If necessary, it also checks the original filename in the workspace and indexes a matching file. If neither file matches, the API returns **404** with `details.file:{name,sha256}`. Submit the selected STEP and draft together with multipart. A mismatched upload returns **422** with the same expected-file details. An existing job ID can also be opened after a restart. History and posted file URLs are scoped to the running server.
++The workbench JSON carries the native `engine` job, workbench settings, fixture definitions and operation edits. A workspace persists the authoring revision and draft in `<uuid>.job.json` and the STEP in `<sha256>.step`. `serve` uses a per-user state directory by default. Use `--workspace DIR` to choose a directory. A fresh browser session opens the most recent workspace job. The Recent jobs menu keeps up to 12 STEP fingerprints and points each fingerprint at its most recently opened job. A direct lookup by job ID can still reopen any saved revision.
++
++To open a portable draft as a new job, send `{"saved":draft}` using the draft returned by `GET /api/jobs/{id}/file`. The server validates the indexed STEP by SHA-256. If necessary, it also checks the original filename in the workspace and indexes a matching file. If neither file matches, the API returns **404** with `details.file:{name,sha256}`. Submit the selected STEP and draft together with multipart. A mismatched upload returns **422** with the same expected-file details. History and posted file URLs are scoped to the running server.
+ 
+ ## Verify, post, and report
+ 
+@@ -138,6 +144,8 @@ The plan cache retains up to 16 entries and 256 MiB, with a 64 MiB limit per ent
+ 
+ Set `CHIPWISE_CAM_TIMINGS=1` on the server to log the native operation timings and cache hits alongside the authoring, queue, prepare, native plan, motion summary, publish, response and verification stages. Plan times include any affected setup work and stock-dependent suffix. Verification progress reaches 100 after the current report is published. Superseded jobs waiting for the verifier release the slot without running their comparison or reference post.
+ 
++On the I2 macOS ARM64 release build with a fresh workspace, importing the bundled mold took 18.2 s through verification. Switching to Delrin (acetal) took 10.3 s to publish the plan and 11.9 s through verification. Three stepover edits on the generated 3 mm ball rest finish took 4.7–8.0 s to publish and 6.4–9.6 s through verification. Floor rest planning consumed 3.4–6.5 s of each edit. The edited cutter's native pass consumed 0.11–0.18 s and reference post readback took 1.5–1.6 s. SSE reported intermediate verification progress for each revision. Checked-plan cache writes run after report publication.
++
+ ## API integration tests
+ 
+ Set `CHIPWISE_CAM_TEST_WAIT_SECS` to a positive whole number of seconds to override the 300-second timeout for each plan, verification, or SSE completion wait. The tests run in parallel, with one sample job active at a time. The overlapping-import test can still run a sample and a cube job together.
+@@ -153,19 +161,20 @@ The API saves the complete authoring payload. Active unsupported machining const
+ | `machine.profileId` | Shared machine profile picker and native calculator/post limits. |
+ | `machine.powerKw/rpmMin/rpmMax/maxFeed` | Per-job limits used for cutting calculations, load readouts, readiness and posting. The planner targets up to 85% of rated spindle power and explains power-limited recommendations in the inspector. Readouts update from effective engagement and programmed feed. |
+ | `machine.rigidTap` | Selects LinuxCNC `G33.1` when enabled. The default uses LinuxCNC 2.9+ `G84` with a floating or tension-compression holder and feed equal to spindle RPM times thread pitch. |
+-| `machine.rapid/travelX/travelY/travelZ/toolSlots` | Machine profile values are available to the workbench. Per-job overrides remain saved pending native support. |
++| `machine.rapid/travelX/travelY/travelZ/toolSlots` | Machine profile values are available to the workbench. The tool library flags pocket numbers above the effective changer capacity and supports renumbering. I1 applies the capacity when assigning pockets to the posted tool inventory. |
+ | `stock.mode:offset/box/explicit`, per-side extents | Native rectangular stock. Facing, roughing, outer-contour planning and stock verification use the updated bounds. |
+ | `stock.mode:cylinder/body` | Shape is saved; exact curved and arbitrary stock removal depends on the engine. |
+-| `wcs`, `origin` | Native work offset through G59.3, independent XY choices, stock/part Z origins and custom model coordinates. The post uses the planned setup frame. |
++| `wcs`, `origin`, setup `workOffsetOverride` | Work offsets through G59.3. The job offset is the first setup default. Explicit setup choices take precedence, and other automatic setups use free offsets. The snapshot supplies each setup's `wcs`, `origin`, `frame` and the same `touchOff` text used for the post header. The Post summary flags a difference from the job setting. |
+ | `fixtures.items`, `items[].appliesTo` | Native physical boxes, scoped avoidance, and swept collision checks. Facing and roughing allow for the cutter, shank, and holder at reachable fixture heights. Fixture edits replan setups whose resolved workholding changed. |
+ | `fixtures.items[].corner/depth` | Native part-corner keep-outs. Protected hole centers are deferred individually so their groups can cut the remaining centers. |
+ | `settings.workholding` | Projects to the native job's `workholding` field with `none`, `vise`, `clamps`, or `plate`. The default is vise. `settings.workholdingStatus` and each setup's `workholding` carry the effective value and its source. Explicit setup choices apply in their own frames. Vise jaws and depth limits apply only to vise setups. Clamps and plate use the authored fixture geometry. |
+ | `fixtures.vise` | Native jaw geometry. `clearance` defaults to 1 mm above the grip top and sets the deepest side cut. An operation can use a shallower `floorZ`. |
++| `settings.underPart`, setup `underPart` | The job setting accepts `spoilboard`, `parallels`, or `air`. Native support is advertised as `underPartSupported`. The linked I1 planner resolves the support per setup and checks it before allowing breakthrough. A saved explicit value on an older planner blocks posting as an unsupported constraint. |
+ | `verify.problems`, `verify.problemGroups`, `verify/problems/{pid}/accept` | Native severity, locations, bounds, fingerprints, and repair patches. Native thin-stock groups supply `regionCount` and maximum thickness without re-grouping their checked regions in the API. The workbench uses the union bounds to frame and accept the finding. Refused facing cuts use the part top and requested cutting depth for display bounds. Review persists while the checked region evidence matches. |
+ | `tools.restrict/allowed` | Native restricted tool library, with stable library IDs or T-number aliases. |
+ | `toolLibrary` | Job-local cutter edits feed native selection, calculation, and verification. Holder authoring uses the native cylindrical collision envelope. |
+ | `features[].name` (edges) | Native setup-specific hole names identify diameter, lip type and Z, including counterbore floors. Other edges use shape, approximate polyline length and setup Z. |
+-| `tools.shortestStickout`, `tools.maxStickout`, op `stickout` | Selection checks feature fit, flute reach from remaining stock, and holder clearance. Refusals explain the limiting dimension in the inspector. Operations sharing a tool and length register share its physical stickout, which drives the deflection calculation and appears in the sheet and post. |
++| `tools.shortestStickout`, `tools.maxStickout`, op `stickout` | Selection checks feature fit, flute reach from remaining stock, and holder clearance. The inspector shows the reduction from catalog stickout and respects a valid explicit operation stickout. I1 tags explicit assembly measurements as overrides. Operations sharing a tool and length register share its physical stickout, which drives the deflection calculation and appears in the sheet and post. |
+ | `prefs.plasticFinish` | Applies a full-depth, springless contour finish when geometry and prior roughing permit it. Enabled by default for acetal. |
+ | `prefs.pocketRoughing`, `maxEngagementPct` | Native `adaptive`, `offset`, and `zigzag` strategies for pocket and 3D roughing. Max engagement caps roughing radial engagement. Floor finishing calculates its own stepover and wall cleanup uses a separate contour and allowance. |
+ | `prefs.keepOperationOrder` | The planner groups independent finishing passes by cutter where their order permits it. Keep operation order in Job setup preserves the authored sequence. |
+@@ -174,6 +183,8 @@ The API saves the complete authoring payload. Active unsupported machining const
+ | Finish Ra, pattern, pass angle, linking, 3D strategy and depth limit | Facing and flat finishing use the Ra target to bound feed marks while retaining the geometry-selected tool. Curved finishes also bound scallop spacing. The inspector identifies explicit feeds or spacing that take precedence over calculated values. Facing and flat finishes support parallel, zigzag, and offset patterns. 3D finishing supports parallel, waterline, and scallop strategies with face and setup-Z limits. |
+ | Rectangular containment | Native for outside profiles, which split into checked open segments at containment or fixture limits. Other unsupported uses remain visible with a readiness blocker. |
+ | Outside profile, holding tabs and chamfer/deburr | An outside profile defaults to part-bottom Z and zero breakthrough. An explicit `breakthrough` (`breakthrough_mm`) requires matching part and stock bottoms. Tabs require a closed contour and measure height above the stock bottom. Chamfer width and angle apply to selected edges or the top-outer and hole-edge filters. Presets display resolved native targets and `edgeNotes` for dropped or partly cut edges. |
++| `tabContour`, `tabPreview` | Outside-profile snapshots publish setup-XY contour loops as `[x,y,bulge]` vertices and the model top Z in the setup frame. The workbench snaps typed and picked positions to the contour. It shows provisional markers during edits and uses I1's resolved native `tabPreview` centers when available. |
++| Duplicate-cut and strategy-change notes | I1 reports duplicate cuts as `duplicateCut` verification warnings with both operations identified. Automatic drill-to-bore or bore-to-drill changes supply an operation `strategyChange` and the corresponding calculation note. |
+ | Hole cycles | Spot, drill, tap, counterbore, and helical bore use feature geometry. R planes follow the entry surface, pecks start at R, and links clear obstructing fixtures. Drilled flat bottoms can suggest a following helical cleanup. A compatible thread mill is offered as a tapping alternative. The job reports modeled bore depth, tip travel, and full-diameter depth. |
+ | Pencil, rest rough and rest pocket | The picker reports the missing native capability for each strategy. A kind becomes selectable when the native catalog supplies it. |
+ | Cycle time and arc feed | Operation and setup sheet totals share the native estimate, including dwell and configured tool-change time. Playback shows motion time. Arc edge feeds omit circles below machining tolerance. |
+diff --git a/cam/web-next/api.js b/cam/web-next/api.js
+index b40ed5fb8..d452130b8 100644
+--- a/cam/web-next/api.js
++++ b/cam/web-next/api.js
+@@ -82,6 +82,8 @@ export const api = {
+     return request('/api/jobs', { method:'POST', body:form, signal });
+   },
+   events(id, progress) { return new EventSource(url(progress || jobPath(id, '/events'))); },
++  recentJobs: () => request('/api/jobs/recent'),
++  resumeJob: (id) => request(jobPath(id, '/resume'), { method:'POST' }),
+   job: (id) => request(jobPath(id)),
+   mesh: (id, what) => request(jobPath(id, `/mesh?what=${what}`), { format:'arrayBuffer' }),
+   deviation: (path) => request(path, { format:'arrayBuffer' }),
+@@ -92,6 +94,7 @@ export const api = {
+   settings: (id, body) => request(jobPath(id, '/settings'), { method:'PATCH', body }),
+   saveTool: (id, tool, body) => request(jobPath(id, `/tools/${encodeURIComponent(tool)}`), { method:'PUT', body }),
+   fixtures: (id, body) => request(jobPath(id, '/fixtures'), { method:'PUT', body }),
++  workholding: (id, body) => request(jobPath(id, '/workholding'), { method:'PUT', body }),
+   addOp: (id, body) => request(jobPath(id, '/ops'), { method:'POST', body }),
+   bulkFeeds: (id, body) => request(jobPath(id, '/ops/bulk-feeds'), { method:'PATCH', body }),
+   editOp: (id, op, body) => request(opPath(id, op), { method:'PATCH', body }),
+@@ -100,6 +103,9 @@ export const api = {
+   reorder: (id, body) => request(jobPath(id, '/ops/reorder'), { method:'POST', body }),
+   suggest: (id, body) => request(jobPath(id, '/suggest'), { method:'POST', body }),
+   addSetup: (id, body) => request(jobPath(id, '/setups'), { method:'POST', body }),
++  setupOffset: (id, setup, workOffset) => request(jobPath(id, `/setups/${encodeURIComponent(setup)}`), {
++    method:'PATCH', body:{workOffset},
++  }),
+   verify: (id) => request(jobPath(id, '/verify'), { method:'POST', body:{} }),
+   verification: (id) => request(jobPath(id, '/verify')),
+   accept: (id, problem) => request(jobPath(id, `/verify/problems/${encodeURIComponent(problem)}/accept`), { method:'POST', body:{} }),
+diff --git a/cam/web-next/app.js b/cam/web-next/app.js
+index 4c0cf3662..e27f2bfb6 100644
+--- a/cam/web-next/app.js
++++ b/cam/web-next/app.js
+@@ -2,10 +2,11 @@ import { api } from './api.js';
+ import { Workbench } from './workbench.js';
+ import { Viewport } from './viewport.js';
+ import { atTime, positionAt } from './simulation.js';
+-import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase } from './ui.js';
+-import { keepoutDialog, setupPanel, stockModelBounds, stockSize, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
++import { snapTab, tabOperation, tabPreview } from './tabs.js';
++import { acceptanceScope, activeOp, allOps, blocksPosting, button, check, choices, featureTargets, field, finishAllowances, fmt, h, hasProblemMove, hint, nameFor, note, problemLocations, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
++import { keepoutDialog, pocketOccupant, pocketSwap, pocketWarning, setupPanel, stockModelBounds, stockSize, toolChanger, toolEditor, toolLibraryDialog, toolTypeFields } from './setup.js';
+ import { bulkFeedsDialog, featuresPanel, fillAddDialog, matchesFilter, opPanel, operationGroups, setupForOp } from './operations.js';
+-import { canDownload, defaultPostOptions, dock, moveOp, nowAt, postPanel, readiness, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
++import { canDownload, defaultPostOptions, dock, moveOp, nowAt, postPanel, readiness, readinessDestination, readinessDetails, simPanel, timelineStatus, topBar, tree, viewportControls } from './views.js';
+ 
+ const byId = (id) => document.getElementById(id);
+ const model = new Workbench();
+@@ -108,7 +109,8 @@ function render(reason) {
+   patch(byId('dock'),dock(s));
+   updatePlayButton();
+   if (modal?.kind === 'readiness') patch(byId('dialog-details'), currentReadinessDetails());
+-  if (modal?.kind === 'tool-library') patch(byId('dialog-details'),toolLibraryDialog(s.tools));
++  if (modal?.kind === 'tool-library' && s.job) patch(byId('dialog-details'),toolLibraryDialog(s.tools,toolChanger(s)));
++  if (modal?.kind === 'recent-jobs') patch(byId('dialog-details'),recentJobsDialog());
+   if (modal?.kind === 'targets' && modal.draft) updateTargetDialog();
+   if (modal?.kind === 'summary') byId('job-summary').textContent = s.summary || 'Loading job summary…';
+   if (modal?.kind === 'log') byId('job-log').textContent = s.log.join('\n');
+@@ -155,8 +157,11 @@ function reflectScene(reason) {
+     currentSelection = s.selected;
+   }
+   const sim = s.step === 'sim';
+-  const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive);
+-  viewport.setPicking(picking ? s.selectionMode : null,hoverGeometry);
++  const tabs = s.step === 'paths' && tabOperation(s,activeOp(s))?.params;
++  const placingTabs = tabs?.holdingTabs?.value && tabs?.tabPlacement?.value === 'pick';
++  const picking = !sim && !s.drawing && s.layers.Part && (s.geometryPick || s.selectionActive || placingTabs);
++  viewport.setPicking(picking ? (placingTabs && !s.geometryPick && !s.selectionActive ? 'Faces' : s.selectionMode) : null,hoverGeometry);
++  renderTabs();
+   if (sim && !s.playing && !seekTarget && (viewport.displayedHead !== s.playhead ||
+     (viewport.playback && viewport.playback.colour !== s.colour) ||
+     viewport.layers.Trail.visible !== s.simulation.trail)) seekTarget = s.playhead;
+@@ -181,7 +186,7 @@ model.addEventListener('mesh',async ({detail:{layer,bytes,guard,applied,settled}
+       if (!viewport.fitted) viewport.fit();
+       const finding = s.step === 'sim' && s.verified && problemById(s.problem);
+       if (finding) frameFinding(finding);
+-      viewport.origin(s.job.settings.wcs || 'G54');
++      viewport.origin(s.job.setups[0]?.wcs || s.job.settings.wcs || 'G54');
+       viewport.highlight(geometryHighlights(s.selected));
+       s.meshError = null;
+     }
+@@ -359,7 +364,7 @@ function editToolSelection(update) {
+ function settings(path,value) {
+   const [group,field,surface] = path.split('.');
+   const before = s.job?.settings.material;
+-  if (path === 'prefs.pocketRoughing' && value === '') value = null;
++  if (['prefs.pocketRoughing','underPart'].includes(path) && value === '') value = null;
+   const label = field === 'finishAllowance' && surface ? `finish allowance on ${surface}` : titleCase(path.split('.').at(-1)).toLowerCase();
+   if (group === 'stock') return editStock(`Change ${label}`,(job) => {
+     const patch = objectPath(path,value).stock;
+@@ -403,24 +408,30 @@ function editStock(label, patch) {
+ }
+ 
+ function openToolLibrary() {
+-  openDialog('Tool library',toolLibraryDialog(s.tools),{cancel:'Close',kind:'tool-library'});
++  openDialog('Tool library',toolLibraryDialog(s.tools,toolChanger(s)),{cancel:'Close',kind:'tool-library'});
+ }
+ 
+ function openToolEditor(mode, source, initial, error, id = mode === 'edit' ? source : `tool-${crypto.randomUUID()}`) {
+   const tool = s.tools.find((tool) => tool.id === source);
+-  const values = initial || (tool ? {...tool,name:mode === 'duplicate' ? `${tool.name} copy` : tool.name}
++  const values = initial || (tool ? {...tool,number:mode === 'duplicate' ? undefined : tool.number,name:mode === 'duplicate' ? `${tool.name} copy` : tool.name}
+     : {type:'end_mill',flutes:3});
+-  openDialog(`${titleCase(mode)} tool`,(error ? note(error,'bad') : '') + toolEditor(values),{
++  const occupant = pocketOccupant(values.number,id,s.tools);
++  openDialog(`${titleCase(mode)} tool`,(error ? note(error,'bad') : '') + toolEditor(values,toolChanger(s),occupant,mode === 'edit'),{
+     kind:'tool-editor',submitText:'Save tool',submit:(data) => {
+       const fields = Object.fromEntries([...data].map(([key,value]) =>
+-        [key,key === 'name' || key === 'type' ? value : value === '' ? null : Number(value)]));
++        [key,['name','type','swapWith'].includes(key) ? value : value === '' ? null : Number(value)]));
+       if (mode === 'duplicate') fields.copyFrom = source;
+-      model.enqueue(`${titleCase(mode)} tool · ${fields.name}`,(jobId) => api.saveTool(jobId,id,fields),{
++      const changes = mode === 'edit' ? Object.fromEntries(
++        Object.entries(fields).filter(([key,value]) => value !== (tool?.[key] ?? null)),
++      ) : fields;
++      if (!Object.keys(changes).length) return openToolLibrary();
++      model.enqueue(`${titleCase(mode)} tool · ${fields.name}`,(jobId) => api.saveTool(jobId,id,changes),{
+         after:() => { if (!modal) openToolLibrary(); },
+         failed:(error) => { if (!modal) openToolEditor(mode,source,fields,error.message,id); },
+       });
+     },
+   });
++  modal.toolId = mode === 'edit' ? id : undefined;
+ }
+ 
+ function editOp(id, patch, label, after) {
+@@ -595,10 +606,10 @@ function setSelection(mode,value,extend) {
+ }
+ 
+ function pick(hit, extend) {
+-  const op = activeOp(s);
++  const op = tabOperation(s,activeOp(s));
+   if (s.step === 'sim' || s.step === 'post') return;
+   if (!s.geometryPick && !s.selectionActive && op?.params?.holdingTabs?.value && op.params?.tabPlacement?.value === 'pick') {
+-    tabPosition((positions) => positions.push(hit.xyz.slice(0,2)));
++    tabPosition((positions) => positions.push(setupPoint(op,hit.xyz).slice(0,2)));
+     return;
+   }
+   const key = s.selectionMode.toLowerCase();
+@@ -646,8 +657,12 @@ function addOp(kind, setupId, selection = s.selected) {
+     openTargets(false,{kind,setup,label});
+     return;
+   }
++  enqueueAddOperation(label,{kind,setup,targets});
++}
++
++function enqueueAddOperation(label, patch) {
+   closeDialog();
+-  model.enqueue(`Add ${label}`,(id) => api.addOp(id,{kind,setup,targets}),{
++  model.enqueue(`Add ${label}`,(id) => api.addOp(id,patch),{
+     after:(result,job) => {
+       if (!result?.op) return;
+       s.op = result.op.id;
+@@ -706,13 +721,115 @@ function moveSelected(delta) {
+   });
+ }
+ 
+-function tabPosition(update,id = s.op) {
+-  model.enqueue('Edit holding tabs',(jobId,job) => {
+-    const op = allOps(job).find((entry) => entry.id === id);
+-    const positions = structuredClone(op.params?.tabPositions?.value || []);
+-    update(positions);
+-    return api.editOp(jobId,id,{params:{tabPositions:positions},reset:['tabCount']});
++const treeNode = byId('tree');
++let draggedOp;
++let dropRow;
++
++function clearOpDrag() {
++  dropRow?.classList.remove('drag-before','drag-after');
++  dropRow = null;
++}
++
++treeNode.addEventListener('dragstart',(event) => {
++  const row = event.target.closest('[data-action="op"][draggable=true]');
++  if (!row || s.pending) {
++    event.preventDefault();
++    return;
++  }
++  const {value:id} = row.dataset;
++  draggedOp = {id,setup:setupForOp(s.job,id)?.id};
++  event.dataTransfer.setData('application/x-chipwise-op',id);
++  event.dataTransfer.effectAllowed = 'move';
++});
++
++function opDropTarget(event) {
++  const row = event.target.closest('[data-action="op"]');
++  const target = row?.dataset.value;
++  if (!draggedOp || s.pending || !target || target === draggedOp.id ||
++      setupForOp(s.job,target)?.id !== draggedOp.setup) return null;
++  const bounds = row.getBoundingClientRect();
++  return {row,target,after:event.clientY >= bounds.top + bounds.height/2};
++}
++
++treeNode.addEventListener('dragover',(event) => {
++  clearOpDrag();
++  const drop = opDropTarget(event);
++  if (!drop) return;
++  event.preventDefault();
++  event.dataTransfer.dropEffect = 'move';
++  dropRow = drop.row;
++  dropRow.classList.add(drop.after ? 'drag-after' : 'drag-before');
++});
++treeNode.addEventListener('dragleave',(event) => {
++  if (!treeNode.contains(event.relatedTarget)) clearOpDrag();
++});
++treeNode.addEventListener('dragend',() => { clearOpDrag(); draggedOp = null; });
++treeNode.addEventListener('drop',(event) => {
++  const drop = opDropTarget(event);
++  clearOpDrag();
++  if (!drop) return;
++  event.preventDefault();
++  const {id:source,setup:setupId} = draggedOp;
++  draggedOp = null;
++  model.enqueue('Reorder operations',(id,job) => {
++    const setup = job.setups.find((entry) => entry.id === setupId);
++    const previous = setup?.ops.map(({id}) => id);
++    if (!previous?.includes(source) || !previous.includes(drop.target)) return {rev:job.rev,job};
++    const order = previous.filter((id) => id !== source);
++    order.splice(order.indexOf(drop.target) + Number(drop.after),0,source);
++    return order.every((id,index) => id === previous[index]) ? {rev:job.rev,job} : api.reorder(id,{setup:setupId,order});
+   });
++});
++
++function setupPoint(op, point, reverse = false, direction = false) {
++  const display = s.job.setups[0]?.frame;
++  const setup = setupForOp(s.job,op.id)?.frame;
++  const [from,to] = reverse ? [setup,display] : [display,setup];
++  if (!from || !to || from === to) return point;
++  const model = point.map((_,i) =>
++    (direction ? 0 : from.originModel[i]-to.originModel[i]) + point.reduce((sum,p,j) => sum+from.rotation[j][i]*p,0));
++  return to.rotation.map((row) => row.reduce((sum,p,j) => sum+p*model[j],0));
++}
++
++function renderTabs() {
++  const op = s.step === 'paths' ? tabOperation(s,activeOp(s)) : null;
++  const typed = (op?.params?.tabPositions?.value || []).map((xy,i) => xy.map((value,j) => {
++    const entered = drafts.get(`tab:${op.id}:${i}:${j}`);
++    return entered && Number.isFinite(Number(entered)) ? Number(entered) : value;
++  }));
++  const editing = op && [...drafts.keys()].some((key) => key.startsWith(`tab:${op.id}:`));
++  const points = tabPreview(op,editing ? typed : undefined);
++  viewport.tabMarkers(points.map(([x,y]) => setupPoint(op,[x,y,(op.tabContour.z ?? 0)+.1],true)));
++}
++
++function addTabAtViewCenter() {
++  const op = tabOperation(s,activeOp(s));
++  if (!op?.tabContour) return;
++  const center = setupPoint(op,viewport.center.toArray());
++  const eye = setupPoint(op,viewport.direction.toArray(),false,true);
++  const t = Math.abs(eye[2]) > .001 ? ((op.tabContour.z ?? 0)-center[2])/eye[2] : 0;
++  const xy = center.slice(0,2).map((value,i) => value+t*eye[i]);
++  tabPosition((positions) => positions.push(xy));
++}
++
++function editTabParams(id, params, reset, label) {
++  const pending = s.tabEdits.get(id) ?? new Map();
++  s.tabEdits.set(id,pending);
++  const changes = Object.entries(params).map(([key,value]) => [key,{value}]);
++  for (const [key, change] of changes) pending.set(key,change);
++  model.enqueue(label,(jobId) => api.editOp(jobId,id,{params,reset}),{settled:() => {
++    for (const [key,change] of changes) if (pending.get(key) === change) pending.delete(key);
++    if (!pending.size) s.tabEdits.delete(id);
++  }});
++}
++
++function tabPosition(update,id = s.op) {
++  const op = tabOperation(s,allOps(s.job).find((entry) => entry.id === id));
++  if (!op?.tabContour) return;
++  const positions = structuredClone(op.params?.tabPositions?.value || []);
++  update(positions);
++  const tabPositions = positions.map((point) => snapTab(op.tabContour,point)).filter(Boolean);
++  editTabParams(id,{tabPositions},['tabCount'],'Edit holding tabs');
+ }
+ 
+ function programLine() {
+@@ -910,10 +1027,14 @@ function nextMove(delta,byOp = false) {
+ function focusIssue(issue) {
+   const targets = issue?.targets || [];
+   if (targets.length > 1) {
+-    openDialog(issue.text,`${issue.detail ? hint(issue.detail) : ''}<ul>${targets.map((target,index) => {
++    openDialog(issue.target.regionDescription || issue.text,`${issue.detail ? hint(issue.detail) : ''}<ul class="readiness-occurrences">${targets.map((target,index) => {
+       const op = allOps(s.job).find(({id}) => id === target.op);
+-      const id = target.feature ?? (op && `Op ${op.n} ${op.name}`) ?? target.field ?? (target.problem == null ? null : `Problem ${target.problem}`);
+-      return `<li>${id == null ? '' : button(id,'dialog-readiness-target',{value:index})} ${h(target.text || '')} ${target.fix?.patch?.kind ? button(target.fix.label,'dialog-readiness-fix',{value:index,disabled:s.pending || !s.verified}) : ''}</li>`;
++      const location = target.xyz?.map((value,axis) => `${'XYZ'[axis]} ${value}`).join(', ');
++      const label = [op && `Op ${op.n} ${op.name}`,target.nearestFeature?.name ?? target.feature ?? target.field,location].filter(Boolean).join(' · ');
++      const destination = readinessDestination(target);
++      return `<li>${h(label || (target.problem == null ? '' : `Finding #${target.problem}`))} ${h(target.text || '')}
++        ${destination ? button(`Show in ${destination}`,'dialog-readiness-target',{value:index}) : ''}
++        ${target.fix?.patch?.kind ? button('Add op','dialog-readiness-fix',{value:index,disabled:s.pending || !s.verified}) : ''}</li>`;
+     }).join('')}</ul>`,{cancel:'Close'});
+     modal.noteTargets = targets;
+     return;
+@@ -921,6 +1042,40 @@ function focusIssue(issue) {
+   focusIssueTarget(targets[0] || issue?.target || {});
+ }
+ 
++function readinessIssue(value) {
++  const [kind,index] = value.split(':');
++  const readiness = s.job.readiness;
++  return (kind === 'blocker' ? readiness?.blockers : readiness?.notes)?.[index];
++}
++
++function openReadinessAdd(target) {
++  const patch = target?.fix?.patch;
++  if (!patch?.kind || !s.verified || s.pending) return;
++  const setup = patch.setup || target.setup || setupForOp(s.job,target.op)?.id || s.job.setups[0]?.id;
++  const label = s.operationKinds.find(({id}) => id === patch.kind)?.name || titleCase(patch.kind);
++  const allowed = s.job.settings.tools?.restrict ? s.job.settings.tools.allowed : null;
++  const tools = s.tools.filter((tool) => toolAllowed(tool,allowed) || tool.id === patch.toolId);
++  const region = target.xyz?.map((value,axis) => `${'XYZ'[axis]} ${value}`).join(', ');
++  const feature = target.feature
++    ? s.features.find(({id}) => id === target.feature)?.name ?? target.nearestFeature?.name
++    : target.nearestFeature?.name && `Near ${target.nearestFeature.name}`;
++  const targets = Object.entries(patch.targets || {}).filter(([,items]) => Array.isArray(items) && items.length)
++    .map(([kind,items]) => `${items.length} ${kind === 'filter' ? 'target filters' : items.length === 1 ? kind.slice(0,-1) : kind}`).join(' · ');
++  const scope = [nameFor(s.job.setups,setup), feature, region && `${region} mm`, targets].filter(Boolean).join(' · ');
++  const revision = s.job.rev;
++  openDialog('Add operation',`<p class="menu-caption">${h(label)}</p>${hint(scope)}
++    ${field('readiness-tool','Suggested tool',patch.toolId ?? '',{options:[['','Automatic · choose a compatible cutter'],...tools.map((tool) => [tool.id,toolName(tool)])]})}`,{
++    submitText:'Add operation',submit:(values) => {
++      if (s.job?.rev !== revision || s.pending || !s.verified) {
++        s.message = 'The job changed. Review the current finding before adding an operation.';
++        render();
++        return;
++      }
++      enqueueAddOperation(label,{...patch,setup,toolId:values.get('readiness-tool') || null});
++    },
++  });
++}
++
+ function focusIssueTarget(target) {
+   if (target.problem != null) return jumpProblem(target.problem);
+   if (target.feature) {
+@@ -1073,8 +1228,34 @@ function showCodeLine(line) {
+   node?.scrollIntoView({block:'start'});
+ }
+ 
++function recentJobsDialog() {
++  if (!s.recentJobs.length) return hint('No recent jobs in this workspace.');
++  return `<div class="dialog-menu">${s.recentJobs.map(({jobId,file}) => {
++    const sharedName = s.recentJobs.some((other) => other.jobId !== jobId && other.file.name === file.name);
++    return button(sharedName ? `${file.name} · ${file.sha256.slice(0,8)}` : file.name,'open-recent',{
++      value:jobId,disabled:jobId === model.jobId,extra:jobId === model.jobId ? 'aria-current="true"' : '',
++    });
++  }).join('')}</div>`;
++}
++
+ const actions = {
++  'confirm-workholding':() => {
++    const mode = s.workholdingChoice ?? 'vise';
++    const grip = byId('import-grip');
++    if (grip && !grip.reportValidity()) return;
++    const gripDepth = grip ? s.workholdingGrip : undefined;
++    model.enqueue('Choose workholding',(id) => api.workholding(id,{mode,gripDepth}));
++  },
+   open:() => byId('open-file').click(),
++  'recent-jobs':() => {
++    openDialog('Recent jobs',recentJobsDialog(),{cancel:'Close',kind:'recent-jobs'});
++    void model.refreshRecent();
++  },
++  'open-recent':(jobId) => {
++    closeDialog();
++    restorePending = null;
++    void model.reopen({jobId,selectedFromRecent:true});
++  },
+   sample:openInput,
+   'cancel-import':() => model.cancel(),
+   'cancel-dialog':() => { if (modal?.kind === 'restore') restorePending = null; closeDialog(); },
+@@ -1084,10 +1265,10 @@ const actions = {
+     else openDialog('Readiness details',currentReadinessDetails(),{kind:'readiness',cancel:'Close'});
+   },
+   'show-readiness-target':(value) => {
+-    const [kind,index] = value.split(':');
+     closeDialog();
+-    actions[kind === 'blocker' ? 'blocker' : 'readiness-note'](index);
++    focusIssue(readinessIssue(value));
+   },
++  'readiness-add-op':(value) => openReadinessAdd(readinessIssue(value)?.target),
+   'job-summary':() => openDialog('Job summary (text)',`<pre class="summary" id="job-summary" aria-label="Job summary as text">${h(s.summary || 'Loading job summary…')}</pre>`,{kind:'summary',cancel:'Close'}),
+   'job-log':() => openDialog('Log',`<pre class="summary" id="job-log">${h(s.log.join('\n'))}</pre>`,{kind:'log',cancel:'Close'}),
+   'op-actions':() => {
+@@ -1128,10 +1309,7 @@ const actions = {
+     focusIssueTarget(target);
+   },
+   'dialog-readiness-fix':(index) => {
+-    const fix = modal?.noteTargets?.[index]?.fix;
+-    if (!fix?.patch?.kind) return;
+-    closeDialog();
+-    model.enqueue(fix.label,(id) => api.addOp(id,fix.patch));
++    openReadinessAdd(modal?.noteTargets?.[index]);
+   },
+   'move-op':(value) => moveSelected(Number(value)),
+   duplicate:() => {
+@@ -1199,7 +1377,7 @@ const actions = {
+       if (reset.length) editOp(op.id,{reset},`Reset overrides on op ${op.n}`);
+     }
+   },
+-  'tab-add':() => tabPosition((positions) => positions.push([0,0])),
++  'tab-add':addTabAtViewCenter,
+   'tab-delete':(index) => tabPosition((positions) => positions.splice(Number(index),1)),
+   'selection-mode':(mode) => { s.selectionMode = mode; if (!s.geometryPick) s.selectionActive = true; render(); },
+   'clear-selection':() => {
+@@ -1232,7 +1410,7 @@ const actions = {
+   },
+   'sim-layer':(name) => { s.simulation[name] = !s.simulation[name]; render(); },
+   camera:(name) => { s.camera = name; if (name !== 'Top') s.drawing = false; render(); },
+-  fit:() => { viewport.fit(); viewport.origin(s.job?.settings.wcs || 'G54'); },
++  fit:() => { viewport.fit(); viewport.origin(s.job?.setups[0]?.wcs || s.job?.settings.wcs || 'G54'); },
+   clamp:() => addFixture('clamp'),
+   keepout:() => addFixture('keepout'),
+   corner:cornerDialog,
+@@ -1254,6 +1432,10 @@ const actions = {
+   tools:openToolLibrary,
+   'add-tool':() => openToolEditor('add'),
+   'edit-tool':(id) => openToolEditor('edit',id),
++  'renumber-tool':(id) => {
++    openToolEditor('edit',id);
++    byId('number')?.focus();
++  },
+   'duplicate-tool':(id) => openToolEditor('duplicate',id),
+   colour:(value) => {
+     s.colour = value;
+@@ -1358,12 +1540,28 @@ function handleBinding(el, typing = false) {
+   const bind = el.dataset.bind;
+   if (!bind || el.disabled) return;
+   const [type, first, second, third] = bind.split(':');
+-  if (typing && !['ui','target-search','scrub'].includes(type)) return;
++  if (type === 'tool-number') {
++    const warning = byId('pocket-warning');
++    warning.textContent = pocketWarning(el.value,toolChanger(s));
++    warning.hidden = !warning.textContent;
++    const swap = byId('pocket-swap');
++    const selected = swap.querySelector('input:checked')?.value;
++    patch(swap,pocketSwap(pocketOccupant(el.value,modal?.toolId,s.tools),Boolean(modal?.toolId),selected));
++    return;
++  }
++  if (typing && !['ui','target-search','scrub','workholding-grip','tab'].includes(type)) return;
+   if (el.type === 'radio' && !el.checked) return;
+   if (el.type === 'number' && (el.value === '' || el.validity.badInput)) return;
+   const value = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
+   if (type === 'ui') {
+     if (s[first] !== value) { s[first] = value; render(); }
++  } else if (type === 'tab' && typing) renderTabs();
++  else if (type === 'workholding-grip') {
++    s.workholdingGrip = value;
++    render();
++  } else if (type === 'setup-offset') {
++    const setup = bind.slice('setup-offset:'.length);
++    model.enqueue('Change setup work offset',(id) => api.setupOffset(id,setup,value || null));
+   } else if (['bulk-scope','bulk-field','bulk-op'].includes(type)) updateBulkFeedsDialog();
+   else if (type === 'tool-type') {
+     const data = Object.fromEntries(new FormData(el.form));
+@@ -1412,10 +1610,16 @@ function handleBinding(el, typing = false) {
+     if (second === 'finishStrategy' && value === '') editOp(first,{reset:[second]},'Reset finish strategy');
+     else {
+       const reset = second === 'tabPlacement' && value !== 'auto' ? ['tabCount'] : undefined;
+-      editOp(first,{params:{[second]:value},reset},`Change ${titleCase(second).toLowerCase()}`);
++      const label = `Change ${titleCase(second).toLowerCase()}`;
++      const params = {[second]:value};
++      if (second === 'holdingTabs' || second.startsWith('tab')) editTabParams(first,params,reset,label);
++      else editOp(first,{params,reset},label);
+     }
+   }
+-  else if (type === 'tab') tabPosition((positions) => { positions[Number(second)][Number(third)] = value; },first);
++  else if (type === 'tab') tabPosition((positions) => {
++    const point = positions[Number(second)];
++    if (point) point[Number(third)] = value;
++  },first);
+   else if (type === 'vise') mutateFixtures('Change vise',(fixtures) => { fixtures.vise = {...fixtures.vise,[first]:value}; });
+   else if (type === 'fixture') mutateFixtures(`Edit fixture ${first}`,(fixtures) => {
+     const item = fixtures.items.find(({id}) => id === first);
+diff --git a/cam/web-next/operations.js b/cam/web-next/operations.js
+index 1d5c0e260..bc7c044ba 100644
+--- a/cam/web-next/operations.js
++++ b/cam/web-next/operations.js
+@@ -1,4 +1,5 @@
+ import { activeOp, allOps, button, check, choices, coolantModes, directions, displayNumber, featureLabel, featureTargets, field, filters, finishAllowances, fmt, h, hint, link, nameFor, note, opState, operationTool, section, targetFilters, time, titleCase, toolAllowed, toolName } from './ui.js';
++import { tabOperation } from './tabs.js';
+ 
+ export const operationGroups = {
+   '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['rest','Rest pocket'],['contour','Contour'],
+@@ -93,7 +94,7 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
+   return field(`param-${key}`,label,value,{
+     ...attrs, type:synchronized ? 'text' : attrs.type, extra:value == null && attrs.type === 'number' ? `placeholder="${h(placeholder)}"` : undefined, disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
+     source, invalid:p?.valid === false,
+-  }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
++  }) + (source === 'override' && !p.assemblyOverride ? resetControl(key,label,key === 'stickout' && p.calc === p.value ? null : p.calc,attrs.unit || p.unit) : '') +
+     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
+       ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,attrs.unit ? ' '+attrs.unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
+ }
+@@ -121,8 +122,9 @@ function tabs(op) {
+       ${positions.map((xy, i) => `<tr><th>${i+1}</th>${['X','Y'].map((axis,j) =>
+         `<td><input type="number" step="any" id="tab-${i}-${j}" aria-label="Tab ${i+1} ${axis} (mm)" value="${h(displayNumber(xy[j],2))}" data-bind="tab:${op.id}:${i}:${j}"></td>`).join('')}
+         <td>${button('Delete','tab-delete',{name:`Delete tab ${i+1}`,value:i})}</td></tr>`).join('')}
+-      </tbody></table><p>${button('+ Typed position','tab-add')}</p>
+-      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click a location on the part, or type a position above.') : ''}` : ''}
++      </tbody></table><p>${button('+ Typed position','tab-add',{disabled:!op.tabContour})}</p>
++      ${op.params?.tabPositions?.source === 'override' ? resetControl('tabPositions','Tab positions') : ''}${placement === 'pick' ? hint('Click near the profile to place a tab.') : ''}
++      ${hint('Positions snap to the outside profile.')}` : ''}
+     </fieldset>`;
+ }
+ 
+@@ -133,7 +135,8 @@ function regions(s, op) {
+   const headings = ['Region','Tool',...(showStickout ? ['Stickout'] : []),'Spindle','Feed','Plunge','Status'];
+   return section('Machining regions',`<div class="table-scroll"><table class="t"><thead><tr>${headings.map((title) => `<th scope="col">${title}</th>`).join('')}</tr></thead>
+     <tbody>${op.regions.map((region) => `<tr><th scope="row">${h(region.name)}</th><td>${h(operationTool(s,region))}</td>
+-      ${showStickout ? `<td>${value(region.params?.stickout?.value,' mm')}</td>` : ''}
++      ${showStickout ? `<td>${value(region.params?.stickout?.value,' mm')}${region.params?.stickout?.catalogValue == null ? ''
++        : ` <span class="muted" title="Shortest stickout reduced the library value from ${h(fmt(region.params.stickout.catalogValue,' mm'))}">Shortest</span>`}</td>` : ''}
+       <td>${value(region.rpm,' rpm')}</td><td>${value(region.feed,' mm/min')}</td><td>${value(region.plunge,' mm/min')}</td>
+       <td>${h(titleCase(region.status))}${region.reason ? `<br>${h(region.reason)}` : ''}</td></tr>`).join('')}</tbody></table></div>`);
+ }
+@@ -155,7 +158,7 @@ function cycleTime(op) {
+ }
+ 
+ export function opPanel(s) {
+-  const op = activeOp(s);
++  const op = tabOperation(s,activeOp(s));
+   if (!op) return `<header class="phead"><h2>Operations</h2></header><div class="sect">${note('Select an operation to inspect its geometry, tool and parameters.')}
+     <p>${button('+ Add operation…','add-op')} ${button('Choose geometry…','choose-targets')}</p></div>`;
+   const [status, color] = opState(op,s.planning);
+@@ -229,7 +232,7 @@ export function opPanel(s) {
+   const finishNote = (['flatFinish','facing'].includes(kind) && ['oneWay','one-way'].includes(op.params?.linking?.value)
+     ? hint(op.params?.passAngle?.value === 0 ? 'Every pass runs in +X, with retracts between passes.' : 'Every pass runs in the same direction, with retracts between passes.') : '') +
+     (['flatFinish','wallFinish'].includes(kind) ? `<p>Job finish allowance ${h(fmt(kind === 'wallFinish' ? allowance.walls : allowance.floors,' mm'))}. ${link('Change roughing allowance…','settings',{value:'prefs'})}</p>` : '');
+-  const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override');
++  const overridden = op.toolSource === 'override' || Object.values(op.params || {}).some((p) => p?.source === 'override' && !p.assemblyOverride);
+   const invalidAdvanced = Object.entries(op.params || {}).some(([key,p]) =>
+     p?.valid === false && !keyFields.has(key) && !['rpm','feed'].includes(key));
+   const regionalReasons = kind === 'chamfer' ? [] : (op.regions || [])
+@@ -248,9 +251,14 @@ export function opPanel(s) {
+     return [`<li><strong>${h(label)}</strong> · ${h(lines.join(' '))}</li>`];
+   });
+   explanations.push(...[...new Set(calculationNotes)].filter((text) => !explained.has(text)).map((text) => `<li>${h(text)}</li>`));
++  const stickout = op.params?.stickout;
++  const stickoutNote = stickout?.source === 'override' && stickout.valid !== false
++    ? hint(`Specified ${stickout.assemblyOverride ? 'assembly ' : ''}stickout · ${fmt(stickout.value,' mm')}`)
++    : stickout?.catalogValue != null
++      ? hint(`Shortest stickout · ${fmt(stickout.catalogValue,' mm')} → ${fmt(stickout.value,' mm')}`) : '';
+   const toolField = field('op-tool','Tool',op.toolId ?? '',{options:toolOptions,bind:`op:${op.id}:toolId`,
+     disabled:catalog && !canEdit('toolId'),source:op.toolSource}) +
+-    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '');
++    (op.toolSource === 'override' ? resetControl('toolId','Tool') : '') + stickoutNote;
+   const statusText = s.planning ? 'Re-planning…' : status === 'OK' ? 'Generated' : status === 'New' ? 'Planning' : status;
+   return `<header class="op-heading">
+       <div class="op-caption"><span>Operation ${h(op.n)}</span><span class="op-status ${color}">${h(statusText)}</span></div>
+diff --git a/cam/web-next/setup.css b/cam/web-next/setup.css
+index 6750e7d1b..004c24a76 100644
+--- a/cam/web-next/setup.css
++++ b/cam/web-next/setup.css
+@@ -61,3 +61,5 @@
+ .tool-selection > span { margin-right: auto; color: var(--muted); }
+ .setup-fields .tool-list { margin-bottom: 12px; }
+ .setup-fields .tool-list .check { padding-block: 4px; }
++
++.pocket-warning { color: var(--warn-ink); }
+diff --git a/cam/web-next/setup.js b/cam/web-next/setup.js
+index 4de151160..621aac851 100644
+--- a/cam/web-next/setup.js
++++ b/cam/web-next/setup.js
+@@ -9,6 +9,36 @@ function number(path, label, value, unit) {
+ }
+ const settingCheck = (path, label, value) => check(path.split('.').at(-1), label, value, `settings:${path}`);
+ const wcs = choices(...Array.from({ length:6 }, (_,i) => `G${54+i}`), 'G59.1','G59.2','G59.3');
++const workholdingOptions = choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate / spoilboard']);
++
++export function workholdingPrompt(s) {
++  if (s.loading || !s.job.settings.chooseWorkholding) return '';
++  const setup = s.job.setups[0];
++  if (!setup?.stockBounds) return '';
++  const vise = setup.fixtures?.vise;
++  const mode = s.workholdingChoice ?? 'vise';
++  const grip = s.workholdingGrip ?? vise?.gripDepth ?? 0;
++  const stockBottom = setup.stockBounds.min[2];
++  const partBottom = setup.partBounds?.min[2] ?? stockBottom;
++  const jawFloor = stockBottom + grip + Math.max(.03,vise?.clearance ?? 1);
++  const jawLimited = mode === 'vise' && grip > 0 && jawFloor > partBottom;
++  const floor = jawLimited ? jawFloor : partBottom;
++  const consequence = jawLimited
++    ? `Profile stops at Z${displayNumber(floor,2)} mm above the jaws. The part stays attached to the blank.`
++    : floor > stockBottom + 1e-6
++      ? `Profile stops at Z${displayNumber(floor,2)} mm. Stock below it keeps the part attached.`
++      : 'The profile can release the part. Secure it before a through-cut.';
++  const detail = {
++    clamps:' Add clamp locations in Fixtures & keep-out.',
++    plate:' Use tabs if the part must stay attached.',
++    none:' No workholding will be modeled.',
++  };
++  return `<div class="workholding-prompt" role="group" aria-label="Import workholding">
++    ${field('import-workholding','How is the part held?',mode,{options:workholdingOptions,bind:'ui:workholdingChoice'})}
++    ${mode === 'vise' ? field('import-grip','Grip depth',grip,{type:'number',min:0,unit:'mm',bind:'workholding-grip'}) : ''}
++    <p id="workholding-consequence" aria-live="polite">${h(consequence + (detail[mode] || ''))}</p>
++    ${button('Use workholding','confirm-workholding',{disabled:s.pending || Boolean(s.offline)})}</div>`;
++}
+ const stocks = choices(['offset','Box: offset from part'],['box','Box: fixed size'],['explicit','Box: explicit bounds'],['cylinder','Cylinder'],['body','From STEP body']);
+ 
+ export function stockSize(job) {
+@@ -130,7 +160,6 @@ export function setupPanel(s, stockPreview = s.job) {
+   const items = fixtures?.items || [];
+   const workholding = settings.workholdingStatus?.value ?? settings.workholding ?? 'vise';
+   const setupWorkholding = job.setups?.[0]?.workholding?.value ?? workholding;
+-  const workholdingOptions = choices(['none','None'],['vise','Vise'],['clamps','Clamps'],['plate','Plate']);
+   const showVise = setupWorkholding === 'vise';
+   const size = stockSize(job);
+   const stockBounds = stockModelBounds(job);
+@@ -199,7 +228,15 @@ export function setupPanel(s, stockPreview = s.job) {
+     }).join('') +
+     check('custom-origin','Custom origin', Boolean(origin.custom),'custom-origin') +
+     (origin.custom ? ['X','Y','Z'].map((axis, i) => field(`custom-origin-${i}`,`Custom origin ${axis}`,origin.custom[i],{type:'number',unit:'mm',bind:`custom-origin:${i}`})).join('') : '') +
+-    hint('Origin referenced to stock unless Part top is selected.'));
++    hint('Origin referenced to stock unless Part top is selected.') +
++    job.setups.map((setup,i) => `<fieldset class="setup-work-offset"><legend>Setup ${i+1} · ${h(setup.name)}</legend>
++      ${field(`setup-offset-${setup.id}`,`Setup ${i+1} work offset`,setup.workOffsetOverride || '',{
++        options:[['',`Automatic (${setup.wcs || settings.wcs || 'G54'})`],...wcs],
++        bind:`setup-offset:${setup.id}`,disabled:s.planning,
++      })}
++      ${setup.frame ? hint(`Origin in STEP (mm) · ${setup.frame.originModel.map(mm).join(', ')}`) : ''}
++      ${setup.touchOff ? `<p class="setup-touch-off">${h(setup.touchOff)}</p>` : ''}
++    </fieldset>`).join(''));
+   const coolant = setupSection('coolant','Coolant',
+     coolantStatus?.source === 'auto' ? `Automatic · ${coolantName(coolantStatus.value)}` : coolantName(settings.coolant ?? 'auto'),
+     setting('coolant','Coolant',settings.coolant ?? 'auto',{options:coolantModes}) +
+@@ -219,6 +256,9 @@ export function setupPanel(s, stockPreview = s.job) {
+     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
+   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
+     setting('workholding','Workholding',workholding,{options:workholdingOptions}) +
++    (settings.underPartSupported || settings.underPart ? setting('underPart','Support beneath part',settings.underPart ?? '',{
++      options:choices(['','Automatic'],['spoilboard','Spoilboard'],['parallels','Parallels'],['air','Air']),
++    }) : '') +
+     (showVise ? field('vise-grip','Vise grip depth',vise.gripDepth,{type:'number',unit:'mm',bind:'vise:gripDepth'}) +
+     field('vise-width','Vise jaws',vise.jawWidth,{type:'number',unit:'mm',bind:'vise:jawWidth'}) +
+     field('vise-axis','Vise jaw axis',vise.axis || 'X',{options:choices('X','Y'),bind:'vise:axis'}) +
+@@ -271,8 +311,40 @@ export function toolTypeFields(tool) {
+   }
+ }
+ 
+-export function toolEditor(tool) {
+-  return field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
++export function toolChanger(s) {
++  const machine = s.job.settings.machine;
++  const profile = s.machines.find(({id}) => id === machine?.profileId);
++  return {capacity:machine?.toolSlots ?? profile?.toolSlots, manual:machine?.toolSlots == null && profile?.toolChanger === 'manual'};
++}
++
++export function pocketWarning(number, {capacity,manual}) {
++  return !manual && capacity > 0 && Number(number) > capacity ? `Outside the ${capacity}-pocket changer.` : '';
++}
++
++export function pocketOccupant(number, id, tools) {
++  return tools.find((tool) => tool.number === Number(number) && tool.id !== id);
++}
++
++export function pocketSwap(occupant, canSwap, selected) {
++  if (!occupant) return '';
++  if (!canSwap) return hint(`T${occupant.number} belongs to ${occupant.name}.`);
++  return `<label class="check"><input type="checkbox" name="swapWith" value="${h(occupant.id)}"${selected === occupant.id ? ' checked' : ''}>
++    <span>Swap numbers with ${h(occupant.name)} (T${h(occupant.number)})</span></label>`;
++}
++
++function changerCapacity({capacity,manual}) {
++  if (manual) return hint('Manual tool change · one tool loaded at a time');
++  return capacity > 0 ? hint(`Tool changer capacity · ${capacity} pockets`) : '';
++}
++
++export function toolEditor(tool, changer, occupant, canSwap) {
++  const warning = pocketWarning(tool.number,changer);
++  return changerCapacity(changer) +
++    field('number',changer.manual ? 'Tool number' : 'Pocket / T number',tool.number,{
++      type:'number',min:1,max:4294967295,bind:'tool-number',extra:'aria-describedby="pocket-warning"',
++    }) + `<p class="pocket-warning" id="pocket-warning" role="status"${warning ? '' : ' hidden'}>${h(warning)}</p>
++    <div id="pocket-swap">${pocketSwap(occupant,canSwap,tool.swapWith)}</div>` +
++    field('name','Tool name',tool.name,{extra:'required maxlength="200"'}) +
+     field('type','Cutter type',tool.type,{options:cutterTypes,bind:'tool-type'}) +
+     toolMeasure(tool,'diameter','Diameter') +
+     field('flutes','Flutes',tool.flutes,{type:'number',min:1,max:1000,extra:'required'}) +
+@@ -286,15 +358,21 @@ export function toolEditor(tool) {
+       ${toolMeasure(tool,'holder_length','Holder length')}</fieldset>`;
+ }
+ 
+-export function toolLibraryDialog(tools) {
+-  return `<div class="actions">${button('Add tool…','add-tool',{style:'primary'})}</div>
++export function toolLibraryDialog(tools, changer) {
++  return `${changerCapacity(changer)}<div class="actions">${button('Add tool…','add-tool',{style:'primary'})}</div>
+     <div class="table-scroll"><table class="t"><thead><tr><th scope="col">Tool</th>
++    <th scope="col">${changer.manual ? 'T number' : 'Pocket'}</th>
+     <th scope="col">Diameter</th><th scope="col">Flute length</th><th scope="col">Actions</th></tr></thead>
+-    <tbody>${tools.map((tool) => `<tr>
+-      <th scope="row">T${h(tool.number)} · ${h(tool.name)}</th><td>${h(fmt(tool.diameter,' mm'))}</td>
++    <tbody>${tools.map((tool) => {
++      const warning = pocketWarning(tool.number,changer);
++      return `<tr>
++      <th scope="row">${h(tool.name)}</th><td>T${h(tool.number)}${warning ? `<br><small class="pocket-warning" title="${h(warning)}">Outside changer</small>` : ''}</td>
++      <td>${h(fmt(tool.diameter,' mm'))}</td>
+       <td>${h(fmt(tool.fluteLength,' mm'))}</td><td><div class="actions">
+       ${button('Edit','edit-tool',{value:tool.id,name:`Edit ${tool.name}`})}
+-      ${button('Duplicate','duplicate-tool',{value:tool.id,name:`Duplicate ${tool.name}`})}</div></td></tr>`).join('')}</tbody></table></div>`;
++      ${warning ? button('Renumber','renumber-tool',{value:tool.id,name:`Renumber ${tool.name}`}) : ''}
++      ${button('Duplicate','duplicate-tool',{value:tool.id,name:`Duplicate ${tool.name}`})}</div></td></tr>`;
++    }).join('')}</tbody></table></div>`;
+ }
+ 
+ export function keepoutDialog() {
+diff --git a/cam/web-next/simulate.css b/cam/web-next/simulate.css
+index f5acbd6d9..35de9a131 100644
+--- a/cam/web-next/simulate.css
++++ b/cam/web-next/simulate.css
+@@ -37,13 +37,21 @@
+ .sim-disclosure > div { display:grid; gap:9px; padding:0 0 16px 16px; }
+ .sim-disclosure .seg, .sim-disclosure .actions { justify-self:start; }
+ .issue-summary { display:block; margin-top:3px; color:var(--muted); }
+-.finding-map, .deviation-legend {
++.issue-occurrences { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
++.readiness-occurrences { list-style:none; padding:0; }
++.readiness-occurrences li + li { margin-top:9px; }
++.finding-context, .finding-map, .deviation-legend {
+   position:absolute; bottom:38px; margin:0; padding:8px 10px; pointer-events:none;
+   background:#f4f7f4f2; color:#30403c; border:1px solid #52625c30; border-radius:5px;
+   font-size:11px;
+ }
+ .finding-map { right:16px; text-align:center; }
+ #scene .finding-map canvas { width:140px; height:76px; }
++.finding-context { right:16px; bottom:152px; text-align:center; }
++.finding-context:not([hidden]) { display:flex; align-items:center; gap:6px; }
++#scene .finding-context canvas { width:54px; height:52px; }
++.finding-context i { display:block; margin:0 auto 3px; border:1px solid currentColor; border-top:0; height:5px; }
++.finding-context figcaption { font:11px var(--mono); white-space:nowrap; }
+ .deviation-legend { left:16px; list-style:none; }
+ .deviation-legend li + li { margin-top:3px; }
+ .sim-disclosure #move-status { color:var(--muted); white-space:normal; font-size:11.5px; overflow-wrap:anywhere; }
+diff --git a/cam/web-next/tabs.js b/cam/web-next/tabs.js
+new file mode 100644
+index 000000000..298785048
+--- /dev/null
++++ b/cam/web-next/tabs.js
+@@ -0,0 +1,72 @@
++const tau = Math.PI * 2;
++const angleInTurn = (angle) => (angle % tau + tau) % tau;
++
++function segments({loops = []} = {}) {
++  return loops.flatMap((loop) => loop.map(([x,y,bulge],i) => {
++    const [endX,endY] = loop[(i+1) % loop.length];
++    const dx = endX-x, dy = endY-y;
++    const chord = Math.hypot(dx,dy);
++    if (chord < 1e-9) return null;
++    if (Math.abs(bulge) < 1e-9) return {
++      length:chord,
++      at:(t) => [x+t*dx,y+t*dy],
++      project:([px,py]) => Math.max(0,Math.min(1,((px-x)*dx+(py-y)*dy)/(chord*chord))),
++    };
++    const shift = (1-bulge*bulge)/(4*bulge);
++    const cx = x+dx/2-dy*shift, cy = y+dy/2+dx*shift;
++    const radius = Math.hypot(x-cx,y-cy);
++    const start = Math.atan2(y-cy,x-cx), sweep = 4*Math.atan(bulge);
++    return {
++      length:radius*Math.abs(sweep),
++      at:(t) => [cx+radius*Math.cos(start+t*sweep),cy+radius*Math.sin(start+t*sweep)],
++      project:([px,py]) => {
++        const delta = angleInTurn((Math.atan2(py-cy,px-cx)-start)*Math.sign(sweep));
++        if (delta <= Math.abs(sweep)) return delta/Math.abs(sweep);
++        return Math.hypot(px-x,py-y) <= Math.hypot(px-endX,py-endY) ? 0 : 1;
++      },
++    };
++  }).filter(Boolean));
++}
++
++export function snapTab(contour, xy) {
++  let distance = Infinity, point;
++  for (const segment of segments(contour)) {
++    const hit = segment.at(segment.project(xy));
++    const offset = Math.hypot(hit[0]-xy[0],hit[1]-xy[1]);
++    if (offset < distance) { distance = offset; point = hit; }
++  }
++  return point;
++}
++
++export function tabOperation(s, op) {
++  const pending = s.tabEdits?.get(op?.id);
++  if (!pending?.size) return op;
++  const params = {...op.params};
++  for (const [key,{value}] of pending) params[key] = {...params[key],value,source:'override'};
++  return {...op,params,tabPreview:null};
++}
++
++export function tabPreview(op, typed) {
++  if (!op?.params?.holdingTabs?.value || !op.tabContour) return [];
++  if (!typed?.length && op.tabPreview?.length) return op.tabPreview;
++  const {tabContour, params} = op;
++  const placement = params.tabPlacement?.value || 'auto';
++  if (placement !== 'auto') {
++    return (typed ?? params.tabPositions?.value ?? []).map((point) => snapTab(tabContour,point)).filter(Boolean);
++  }
++  const count = params.tabCount?.value ?? 4;
++  if (!Number.isInteger(count) || count < 1 || count > 256) return [];
++  return tabContour.loops.flatMap((loop) => {
++    const edges = segments({loops:[loop]});
++    const total = edges.reduce((sum, edge) => sum+edge.length,0);
++    return Array.from({length:count},(_,i) => {
++      let at = (i+.5)*total/count;
++      const edge = edges.find(({length}) => {
++        if (at <= length) return true;
++        at -= length;
++        return false;
++      });
++      return edge?.at(at/edge.length);
++    }).filter(Boolean);
++  });
++}
+diff --git a/cam/web-next/tests/fixtures.mjs b/cam/web-next/tests/fixtures.mjs
+index 2096dd69e..162099925 100644
+--- a/cam/web-next/tests/fixtures.mjs
++++ b/cam/web-next/tests/fixtures.mjs
+@@ -70,6 +70,7 @@ export function makeOp(index,kind,selected,params = {}) {
+   const [id,name,time,toolId,values] = template;
+   return {
+     id:'op-'+index,n:index,kind:id,name,enabled:true,edited:false,status:'generated',time,toolId,
++    ...(id === 'contour' ? {tabContour:{loops:[[[-60,-40,0],[60,-40,0],[60,40,0],[-60,40,0]]],z:-1}} : {}),
+     targets:copy(selected || targets[at] || {}),
+     params:{ rpm:param(10000,'calc','rpm'),feed:param(2130,'calc','mm/min'),plunge:param(640,'calc','mm/min'),stickout:param(22),
+       stepdown:param(4),cutDirection:param('climb','job'),clearance:param(8,'auto'),retract:param(3,'auto'),...copy(values),
+diff --git a/cam/web-next/tests/g2-stock.mjs b/cam/web-next/tests/g2-stock.mjs
+index d69db57bc..27ab98fc9 100644
+--- a/cam/web-next/tests/g2-stock.mjs
++++ b/cam/web-next/tests/g2-stock.mjs
+@@ -1,15 +1,52 @@
+ import assert from 'node:assert/strict';
+ import { stockGroupSummary } from '../ui.js';
+ 
+-export async function checkReadinessStockSummary(page) {
++export async function checkReadinessOperationDraft(page) {
+   const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
+-  const response = await page.request.get(new URL(`/api/jobs/${encodeURIComponent(jobId)}/verify`,page.url()).href);
++  const response = await page.request.get(new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href);
+   assert.ok(response.ok());
+-  const {problemGroups} = await response.json();
++  const snapshot = await response.json();
++  const notes = snapshot.readiness.notes;
++  const index = notes.findIndex((issue) => issue.targets.length === 1 && issue.target.fix?.patch.kind);
++  assert.ok(index >= 0,'expected a native stock repair suggestion on the bracket');
++  const {target} = notes[index];
++  const patch = target.fix.patch;
++  assert.ok(patch.targets || target.regionSize,'expected targeted geometry or a stock region');
++  await page.getByRole('button',{name:'Readiness details',exact:true}).click();
++  const readiness = page.getByRole('dialog',{name:'Readiness details'});
++  await readiness.locator(`[data-action="readiness-add-op"][data-value="note:${index}"]`).click();
++  const dialog = page.getByRole('dialog',{name:'Add operation',exact:true});
++  const tool = dialog.getByRole('combobox',{name:'Suggested tool',exact:true});
++  await tool.waitFor();
++  assert.equal(await tool.inputValue(),patch.toolId || '');
++  if (target.nearestFeature?.name) assert.ok((await dialog.textContent()).includes(target.nearestFeature.name));
++  if (target.xyz) assert.match(await dialog.textContent(),/X .*?, Y .*?, Z .*? mm/);
++  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
++  await page.locator('#step-paths[aria-current="step"]').waitFor();
++}
++
++export async function checkReadinessStockSummary(page) {
++  const {jobId} = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1')));
++  const endpoint = new URL(`/api/jobs/${encodeURIComponent(jobId)}`,page.url()).href;
++  const [report,job] = await Promise.all([page.request.get(endpoint+'/verify'),page.request.get(endpoint)]);
++  assert.ok(report.ok() && job.ok());
++  const {problemGroups} = await report.json();
+   const groups = problemGroups.filter((group) => group.kind === 'left' && group.blocksPost && !group.accepted);
+   assert.ok(groups.length,'expected real server remaining-stock blockers');
+-  const summaries = await page.getByRole('dialog',{name:'Readiness details'}).locator('.issue-summary').allTextContents();
+-  for (const group of groups) assert.ok(summaries.includes(stockGroupSummary(group)));
++  const {readiness} = await job.json();
++  const dialog = page.getByRole('dialog',{name:'Readiness details'});
++  const summaries = await dialog.locator('.issue-summary').allTextContents();
++  for (const issue of readiness.blockers.filter(({kind}) => kind === 'left')) {
++    const related = groups.filter(({id}) => issue.targets.some(({problem}) => problem === id));
++    if (related.length > 1) {
++      assert.equal(related.length,issue.count);
++      assert.ok((await dialog.locator('.issue-occurrences').allTextContents()).includes(`×${issue.count}`));
++      assert.ok(summaries.includes(stockGroupSummary({count:related.length},related.flatMap(({locations}) => locations))));
++    } else {
++      assert.equal(related.length,1);
++      assert.ok(summaries.includes(stockGroupSummary(related[0])));
++    }
++  }
+ }
+ 
+ export async function checkStockReview(page) {
+@@ -17,6 +54,9 @@ export async function checkStockReview(page) {
+   const selected = group.locator('.finding-location.sel');
+   await selected.getByRole('button',{name:'Zoom to region',exact:true}).click();
+   await page.getByRole('figure',{name:'Finding location on the part'}).waitFor();
++  const context = page.getByRole('figure',{name:'Finding axes and scale'});
++  await context.waitFor();
++  assert.match(await context.locator('figcaption').textContent(),/^\d+(?:\.\d+)? mm$/);
+   assert.match(await group.locator(':scope > summary').textContent(),/\d+ regions? · (?:Largest footprint|Footprint).* at X .*?, Y .*? · up to .*? mm thick/);
+   assert.match(await selected.textContent(),/XYZ .* · .* × .* mm footprint · Up to .* mm thick/);
+ 
+diff --git a/cam/web-next/tests/g2-timing.mjs b/cam/web-next/tests/g2-timing.mjs
+index 7d9da3911..278bc7dda 100644
+--- a/cam/web-next/tests/g2-timing.mjs
++++ b/cam/web-next/tests/g2-timing.mjs
+@@ -8,6 +8,10 @@ export async function checkCycleTime(page) {
+   const ops = snapshot.setups.flatMap(({ops}) => ops).filter(({timeBreakdown}) => timeBreakdown);
+   assert.ok(ops.length > 1);
+   assert.equal(await page.locator('.op .time-share').count(),ops.filter(({dominatesTime}) => dominatesTime).length);
++  for (const badge of await page.locator('.op .time-share').all()) {
++    assert.match(await badge.textContent(),/% of job/);
++    assert.match(await badge.getAttribute('title'),/% of estimated job time/);
++  }
+ 
+   const selected = await page.locator('[role=option][aria-selected=true]').getAttribute('id');
+   const largest = ops.reduce((longest,op) => op.time > longest.time ? op : longest);
+@@ -20,4 +24,16 @@ export async function checkCycleTime(page) {
+   if (largest.dominatesTime) await breakdown.getByText(/of the job’s estimated cycle time/).waitFor();
+   await breakdown.getByText(/Cycle time/).click();
+   await page.locator(`[id="${selected}"]`).click();
++
++  const [first,second] = snapshot.setups.find(({ops}) => ops.length > 1).ops;
++  const treeOp = (id) => page.locator(`[id="tree-${id}"]`);
++  const [reordered] = await Promise.all([
++    page.waitForResponse((res) => res.url().endsWith('/ops/reorder') && res.request().method() === 'POST'),
++    treeOp(second.id).dragTo(treeOp(first.id),{ targetPosition:{x:15,y:3} }),
++  ]);
++  assert.ok(reordered.ok(),`reorder returned ${reordered.status()}`);
++  assert.deepEqual((await reordered.json()).job.setups[0].ops.slice(0,2).map(({id}) => id),[second.id,first.id]);
++  await page.locator('#readiness:is([data-state=ready],[data-state=blocked])').waitFor();
++  await page.getByRole('group',{name:'Edit history'}).getByRole('button',{name:'Undo',exact:true}).click();
++  await page.locator('#readiness[data-state=ready]').waitFor();
+ }
+diff --git a/cam/web-next/tests/g2-workflow.mjs b/cam/web-next/tests/g2-workflow.mjs
+index e6317b388..f0bf5be4f 100644
+--- a/cam/web-next/tests/g2-workflow.mjs
++++ b/cam/web-next/tests/g2-workflow.mjs
+@@ -175,8 +175,15 @@ export async function checkSetupWorkflow(context, url) {
+   const page = await context.newPage();
+   page.setDefaultTimeout(30_000);
+   try {
++    const created = await page.request.post(new URL('/api/jobs',url).href,{data:{sample:'bracket'}});
++    assert.equal(created.status(),202);
++    const {jobId} = await created.json();
++    await page.addInitScript((jobId) => {
++      if (!sessionStorage.getItem('chipwise.cam.open-job.v1')) {
++        sessionStorage.setItem('chipwise.cam.open-job.v1',JSON.stringify({jobId,step:'paths'}));
++      }
++    },jobId);
+     await page.goto(url);
+-    await button(page,'Try a sample: Bracket').click();
+     await page.locator('#step-paths[aria-current=step]').waitFor();
+     await settled(page);
+     const path = await snapshotPath(page);
+@@ -186,6 +193,16 @@ export async function checkSetupWorkflow(context, url) {
+     const openSections = page.locator('.setup-section[open]');
+     await button(page,'Expand all').click();
+     assert.equal(await openSections.count(),8);
++    const setupOffset = page.getByRole('combobox',{name:'Setup 1 work offset'});
++    assert.match(await page.locator('.setup-touch-off').first().textContent(),/Z0|Touch/);
++    await setupOffset.selectOption('G55');
++    await settled(page);
++    await page.locator('#step-post').click();
++    assert.match(await page.getByRole('list',{name:'Work offsets by setup'}).textContent(),/Setup 1 · G55/);
++    await page.getByText(/Setup offsets differ from the job setting/).waitFor();
++    await page.locator('#step-setup').click();
++    await setupOffset.selectOption('');
++    await settled(page);
+     await button(page,'Collapse all').click();
+     assert.equal(await openSections.count(),0);
+     await page.locator('#setup-stock > summary').click();
+diff --git a/cam/web-next/tests/h2-authoring.mjs b/cam/web-next/tests/h2-authoring.mjs
+index bd43c02a4..1d534c4fe 100644
+--- a/cam/web-next/tests/h2-authoring.mjs
++++ b/cam/web-next/tests/h2-authoring.mjs
+@@ -5,7 +5,20 @@ export async function checkH2Authoring(page) {
+   const dialog = (name) => page.getByRole('dialog',{name,exact:true});
+ 
+   await button('Tool library…').click();
+-  await dialog('Tool library').getByRole('button',{name:'Add tool…',exact:true}).click();
++  const library = dialog('Tool library');
++  await library.getByText('Tool changer capacity · 12 pockets',{exact:true}).waitFor();
++  const renumber = library.getByRole('button',{name:/^Renumber/}).first();
++  await renumber.click();
++  const pocket = dialog('Edit tool').getByRole('spinbutton',{name:'Pocket / T number'});
++  assert.ok(Number(await pocket.inputValue()) > 12);
++  assert.equal(await dialog('Edit tool').locator('#pocket-warning').isVisible(),true);
++  await pocket.fill('1');
++  assert.equal(await dialog('Edit tool').locator('#pocket-warning').isVisible(),false);
++  await dialog('Edit tool').getByRole('checkbox',{name:/Swap numbers .*\(T1\)/}).waitFor();
++  await button('Cancel').click();
++
++  await button('Tool library…').click();
++  await library.getByRole('button',{name:'Add tool…',exact:true}).click();
+   const tool = dialog('Add tool');
+   for (const label of ['Diameter','Flute length','Overall length','Holder diameter','Holder length']) {
+     assert.equal(await tool.getByRole('spinbutton',{name:`${label} (mm)`,exact:true}).isVisible(),true);
+diff --git a/cam/web-next/tests/i2-tabs.mjs b/cam/web-next/tests/i2-tabs.mjs
+new file mode 100644
+index 000000000..ebd8e19ff
+--- /dev/null
++++ b/cam/web-next/tests/i2-tabs.mjs
+@@ -0,0 +1,84 @@
++import assert from 'node:assert/strict';
++import { snapTab } from '../tabs.js';
++
++export async function checkLiveTabs(context,url) {
++  const page = await context.newPage();
++  try {
++    const created = await page.request.post(new URL('/api/jobs',url).href,{data:{sample:'bracket'}});
++    assert.equal(created.status(),202);
++    const {jobId} = await created.json();
++    await page.addInitScript((jobId) => {
++      sessionStorage.setItem('chipwise.cam.open-job.v1',JSON.stringify({jobId,step:'paths'}));
++    },jobId);
++    await page.goto(url);
++    await page.locator('#step-paths[aria-current="step"]').waitFor();
++    const path = new URL(`/api/jobs/${jobId}`,url).href;
++    const snapshot = await (await page.request.get(path)).json();
++    const op = snapshot.setups.flatMap(({ops}) => ops).find(({kind}) => kind === 'contour');
++    assert.ok(op?.tabContour?.loops.length,'Outside profile has native contour geometry');
++    await page.locator(`[id="tree-${op.id}"]`).click();
++    await page.locator('#inspector .op-more > summary').click();
++    let releaseTabs;
++    const gate = new Promise((resolve) => { releaseTabs = resolve; });
++    const pattern = '**/api/jobs/*/ops/*';
++    await page.route(pattern,async (route) => { await gate; await route.continue(); });
++    try {
++      await page.getByRole('checkbox',{name:'Holding tabs',exact:true}).check();
++      for (const id of ['tabCount','tabWidth','tabHeight','tabPlacement']) {
++        assert.ok(await page.locator(`#param-${id}`).isVisible(),`${id} appears before the server can replan`);
++      }
++      assert.equal(JSON.parse(await page.locator('#scene').getAttribute('data-tab-preview')).length,4);
++    } finally {
++      releaseTabs();
++      await page.unroute(pattern);
++    }
++    await page.locator('#readiness[data-state=ready], #readiness[data-state=blocked]').waitFor();
++    await page.locator('#param-tabPlacement').selectOption('typed');
++    const stopping = page.locator('#readiness[data-state=ready], #readiness[data-state=blocked]');
++    await stopping.waitFor();
++    const isOpEdit = (request) => request.method() === 'PATCH' && request.url() === `${path}/ops/${op.id}`;
++    const [add] = await Promise.all([
++      page.waitForRequest(isOpEdit),
++      page.getByRole('button',{name:'+ Typed position',exact:true}).click(),
++    ]);
++    const [point] = add.postDataJSON().params.tabPositions;
++    assert.notDeepEqual(point,[0,0]);
++    const snapped = snapTab(op.tabContour,point);
++    assert.ok(Math.hypot(snapped[0]-point[0],snapped[1]-point[1]) < 1e-7);
++    await stopping.waitFor();
++    const markers = async () => page.locator('#scene').getAttribute('data-tab-preview');
++    const before = await markers();
++    const x = page.getByRole('spinbutton',{name:'Tab 1 X (mm)'});
++    const typedX = point[0] < 50 ? 500 : -500;
++    await x.fill(String(typedX));
++    assert.notEqual(await markers(),before,'Typing moves the snapped viewport marker before committing');
++    const [typed] = await Promise.all([page.waitForRequest(isOpEdit),x.press('Enter')]);
++    const expected = snapTab(op.tabContour,[typedX,point[1]]);
++    const [actual] = typed.postDataJSON().params.tabPositions;
++    assert.ok(Math.hypot(actual[0]-expected[0],actual[1]-expected[1]) < .03);
++    await stopping.waitFor();
++    const {rev} = await (await page.request.get(path)).json();
++    const progress = await page.evaluate(({jobId,rev}) => new Promise((resolve,reject) => {
++      const stream = new EventSource(`/api/jobs/${jobId}/events`);
++      const seen = [];
++      const timer = setTimeout(() => {
++        stream.close();
++        reject(new Error('Timed out waiting for verification events'));
++      },5000);
++      stream.onmessage = ({data}) => {
++        const event = JSON.parse(data);
++        if (event.rev !== rev) return;
++        seen.push(event);
++        if (event.type === 'verify' && event.pct === 100) {
++          clearTimeout(timer);
++          stream.close();
++          resolve(seen);
++        }
++      };
++    }),{jobId,rev});
++    assert.ok(progress.some((event) => event.type === 'plan-operation' && event.op === op.id && event.name === op.name));
++    assert.ok(progress.some((event) => event.type === 'verify' && event.pct > 0 && event.pct < 100));
++  } finally {
++    await page.close();
++  }
++}
+diff --git a/cam/web-next/tests/problems.test.mjs b/cam/web-next/tests/problems.test.mjs
+index b8b0e0df3..852ae34dd 100644
+--- a/cam/web-next/tests/problems.test.mjs
++++ b/cam/web-next/tests/problems.test.mjs
+@@ -19,7 +19,7 @@ test('matching findings share one summary and keep individually actionable locat
+   assert.match(inspector, /id="inspector-problem-group-left" open/);
+   assert.equal(inspector.match(/Stock remains above the target/g)?.length,1);
+   assert.match(inspector, /XYZ 2\.1, 3, -4/);
+-  assert.match(inspector, /Near Ø6 mm hole · Op 3 Drill Ø6 mm/);
++  assert.match(inspector, /Near Ø6 mm hole · Near op 3 Drill Ø6 mm/);
+   assert.match(inspector, /data-action="problem" [^>]*data-value="2"[^>]*>Show location/);
+   assert.equal(inspector.match(/Accept this note…/g)?.length,1);
+   assert.match(problemList(state,'dock'), /id="dock-problem-group-left"/);
+diff --git a/cam/web-next/tests/session.mjs b/cam/web-next/tests/session.mjs
+index 106223ef8..aee5a9dbb 100644
+--- a/cam/web-next/tests/session.mjs
++++ b/cam/web-next/tests/session.mjs
+@@ -2,6 +2,26 @@ import assert from 'node:assert/strict';
+ 
+ const key = 'chipwise.cam.open-job.v1';
+ 
++export async function checkWorkspaceReopen(page) {
++  const {jobId} = await page.evaluate((key) => JSON.parse(sessionStorage.getItem(key)),key);
++  const fresh = await page.context().newPage();
++  try {
++    const created = [];
++    fresh.on('request',(request) => {
++      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/jobs') created.push(request);
++    });
++    await fresh.goto(page.url());
++    await fresh.locator('#step-paths[aria-current="step"]').waitFor();
++    assert.equal(await fresh.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).jobId,key),jobId);
++    assert.equal(created.length,0,'a fresh browser should reopen the same saved job without reimporting');
++    await fresh.locator('#job-menu summary').click();
++    await fresh.getByRole('button',{name:'Recent jobs…',exact:true}).click();
++    await fresh.getByRole('dialog',{name:'Recent jobs'}).locator(`[aria-current="true"][data-value="${jobId}"]`).waitFor();
++  } finally {
++    await fresh.close();
++  }
++}
++
+ export async function checkReload(page) {
+   const step = await page.locator('[aria-current="step"]').getAttribute('id');
+   const selected = page.locator('[role="option"][aria-selected="true"]');
+diff --git a/cam/web-next/tests/smoke.mjs b/cam/web-next/tests/smoke.mjs
+index f2c96321b..2f39ec060 100644
+--- a/cam/web-next/tests/smoke.mjs
++++ b/cam/web-next/tests/smoke.mjs
+@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
+ import { mkdir, readFile, stat } from 'node:fs/promises';
+ import { resolve } from 'node:path';
+ import { chromium } from 'playwright';
+-import { checkReload, checkRestoredFindingJump } from './session.mjs';
++import { checkReload, checkRestoredFindingJump, checkWorkspaceReopen } from './session.mjs';
+ import { checkFeeds } from './g2-feeds.mjs';
+ import { checkPlaybackEnd, checkSetupSheetHtml, checkVerifiedStockLegend } from './g2-playback.mjs';
+-import { checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
++import { checkReadinessOperationDraft, checkReadinessStockSummary, checkStockReview } from './g2-stock.mjs';
+ import { checkCycleTime } from './g2-timing.mjs';
+ import { checkReadinessDrawer, checkSetupWorkflow } from './g2-workflow.mjs';
+ import { checkH2Authoring } from './h2-authoring.mjs';
++import { checkLiveTabs } from './i2-tabs.mjs';
+ 
+ const url = process.env.CHIPWISE_WEB_URL || 'http://127.0.0.1:8737/';
+ const executablePath = process.env.CHROMIUM_PATH;
+@@ -178,8 +179,23 @@ try {
+     const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+     return Number.isInteger((await response.json()).planRevision);
+   });
++  if (native) {
++    const prompt = page.getByRole('group',{name:'Import workholding'});
++    const held = prompt.getByRole('combobox',{name:'How is the part held?'});
++    assert.equal(await held.inputValue(),'vise');
++    const consequence = prompt.locator('#workholding-consequence');
++    assert.match(await consequence.textContent(),/Profile stops at Z.*attached/);
++    await held.selectOption('plate');
++    assert.match(await consequence.textContent(),/Use tabs/);
++    await held.selectOption('vise');
++    await prompt.getByRole('button',{name:'Use workholding'}).click();
++    await prompt.waitFor({state:'hidden'});
++    await ready();
++    await checkWorkspaceReopen(page);
++  }
+   assert.equal(await page.locator('#readiness button:visible').count(),1);
+   await checkReadinessDrawer(page);
++  if (native) await checkReadinessOperationDraft(page);
+   assert.equal(await page.locator('#dock').isVisible(),false);
+   assert.equal(await control('Delete').count(),0);
+   await control('Operation actions').click();
+@@ -254,7 +270,15 @@ try {
+     assert.equal(await page.locator('#download').isDisabled(),true);
+     await control('Readiness details').click();
+     if (native) await checkReadinessStockSummary(page);
+-    await page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first().click();
++    const show = page.getByRole('dialog').locator('[data-action="show-readiness-target"][data-value^="blocker:"]').first();
++    const grouped = await show.textContent() === 'Show occurrences';
++    if (!grouped) assert.match(await show.textContent(),/Show in Simulate/);
++    await show.click();
++    if (grouped) {
++      await page.locator('#step-post[aria-current="step"]').waitFor();
++      await page.getByRole('dialog').getByRole('button',{name:'Show in Simulate',exact:true}).first().click();
++    }
++    await page.locator('#step-sim[aria-current="step"]').waitFor();
+     await checkStockReview(page);
+     await ready();
+     await setupSection('fixtures');
+@@ -336,8 +360,9 @@ try {
+     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-tabWidth',3.5)),{params:{tabWidth:3.5}});
+     assert.deepEqual(await patchBody(opPath,() => page.locator('#param-tabPlacement').selectOption('typed')),
+       {params:{tabPlacement:'typed'},reset:['tabCount']});
+-    assert.deepEqual(await patchBody(opPath,() => control('+ Typed position').click()),
+-      {params:{tabPositions:[[0,0]]},reset:['tabCount']});
++    const tabPatch = await patchBody(opPath,() => control('+ Typed position').click());
++    assert.equal(tabPatch.params.tabPositions.length,1);
++    assert.deepEqual(tabPatch.reset,['tabCount']);
+     await page.getByRole('spinbutton',{name:'Tab 1 X (mm)'}).waitFor();
+ 
+     await page.getByRole('option',{name:/Chamfer all top edges/}).click();
+@@ -545,6 +570,7 @@ try {
+   if (native) {
+     await checkPostedPathCache();
+     await checkSetupWorkflow(context,url);
++    await checkLiveTabs(context,url);
+   }
+   assert.deepEqual(errors,[]);
+   console.log(`Chipwise CAM smoke passed · ${filename}${extended ? ' · extended mock scenarios' : ''}`);
+diff --git a/cam/web-next/ui.js b/cam/web-next/ui.js
+index 7241f5eb9..36588d607 100644
+--- a/cam/web-next/ui.js
++++ b/cam/web-next/ui.js
+@@ -212,8 +212,10 @@ export function problemList(s, scope = 'inspector') {
+     const depth = p.depth == null ? '' : p.regionCount > 1 ? stockGroupSummary({...p,maxThickness:p.depth}) :
+       region ? `Up to ${displayNumber(p.depth,2)} mm thick` :
+       `${p.kind === 'left' ? 'Excess ' : ''}${displayNumber(p.depth,2)} mm`;
++    const operation = op ? `${p.op ? 'Op' : 'Near op'} ${op.n} ${op.name}` : p.nearestOp?.name && `Near ${p.nearestOp.name}`;
+     const detail = [!grouped && xyz,region && `${regionFootprint(p)} footprint`,depth,
+-      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,op ? `Op ${op.n} ${op.name}` : p.nearestOp?.name,
++      !region && p.nearestFeature?.name && `Near ${p.nearestFeature.name}`,operation,
++      p.otherOperation?.name && `Also cut by ${p.otherOperation.name}`,
+       p.line != null && `line ${p.line}`,p.detail].filter(Boolean).join(' · ');
+     const review = p.kind === 'left' && p.regionFingerprint;
+     const caption = region && p.nearestFeature?.name ? `Near ${p.nearestFeature.name}` :
+diff --git a/cam/web-next/viewport.js b/cam/web-next/viewport.js
+index a80964c7e..5d245557e 100644
+--- a/cam/web-next/viewport.js
++++ b/cam/web-next/viewport.js
+@@ -48,7 +48,7 @@ export class Viewport {
+     light.position.set(1, -3, 5);
+     this.scene.add(light);
+     this.layers = {};
+-    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover']) {
++    for (const name of ['Part','Stock','Fixtures','Toolpaths','Rapids','Origin','Tool','Trail','Deviation','Playback','Selection','Hover','Tabs']) {
+       this.layers[name] = new THREE.Group();
+       this.scene.add(this.layers[name]);
+     }
+@@ -132,11 +132,33 @@ export class Viewport {
+     this.hoverKey = undefined;
+     this.setPicking(null);
+     this.fitted = false;
++    this.tabMarkerKey = undefined;
+     this.cutter = undefined;
+     this.trail = undefined;
+     this.deviationRevision = undefined;
+     this.displayedHead = undefined;
+     this.finding.visible = false;
++    if (this.findingContext) this.findingContext.hidden = true;
++    if (this.findingMap) this.findingMap.hidden = true;
++    this.partMaterials = undefined;
++    this.render();
++  }
++
++  tabMarkers(points) {
++    const key = JSON.stringify(points);
++    if (this.tabMarkerKey === key) return;
++    this.tabMarkerKey = key;
++    const layer = this.layers.Tabs;
++    clear(layer);
++    this.host.dataset.tabPreview = key;
++    if (points.length) {
++      const geometry = new THREE.BufferGeometry().setFromPoints(points.map(vector));
++      const markers = new THREE.Points(geometry,new THREE.PointsMaterial({
++        color:0xffc276, size:9, sizeAttenuation:false, depthTest:false, depthWrite:false,
++      }));
++      markers.renderOrder = 11;
++      layer.add(markers);
++    }
+     this.render();
+   }
+ 
+@@ -174,6 +196,17 @@ export class Viewport {
+       this.bounds = new THREE.Box3().setFromObject(group);
+       this.partOutline = undefined;
+       this.mappedFinding = undefined;
++      this.partGhosted = false;
++      this.partMaterials = new Map();
++      scene.traverse((object) => {
++        for (const material of [object.material].flat().filter(Boolean)) {
++          this.partMaterials.set(material,{
++            opacity:material.opacity, transparent:material.transparent, depthWrite:material.depthWrite,
++            depthTest:material.depthTest, edge:Boolean(object.isLine),
++          });
++        }
++      });
++      this.stockVisibility();
+     }
+     if (layer === 'Stock') {
+       const bounds = new THREE.Box3().setFromObject(group);
+@@ -361,9 +394,57 @@ export class Viewport {
+       this.finding.scale.setScalar(this.span * .007);
+       this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
+     }
++    if (this.findingContext) this.findingContext.hidden = !this.finding.visible;
+     this.showFindingMap(this.finding.visible && xyz,danger);
+   }
+ 
++  drawFindingContext() {
++    if (!this.finding.visible) return;
++    if (!this.findingContext) {
++      const figure = document.createElement('figure');
++      figure.className = 'finding-context';
++      figure.setAttribute('aria-label','Finding axes and scale');
++      figure.innerHTML = '<canvas width="108" height="104" aria-hidden="true"></canvas><figcaption><i></i><span></span></figcaption>';
++      this.host.append(figure);
++      this.findingContext = figure;
++    }
++    const pixelsPerMm = this.height / (this.camera.top - this.camera.bottom);
++    const key = `${this.cameraMode}:${pixelsPerMm}`;
++    if (key === this.findingContextKey) return;
++    this.findingContextKey = key;
++    const figure = this.findingContext;
++    const canvas = figure.querySelector('canvas');
++    const ctx = canvas.getContext('2d');
++    ctx.clearRect(0,0,canvas.width,canvas.height);
++    ctx.font = 'bold 21px system-ui';
++    ctx.textAlign = 'center';
++    ctx.textBaseline = 'middle';
++    ctx.lineWidth = 3;
++    const rotation = this.camera.quaternion.clone().invert();
++    for (const [axis,color] of ['#9f343a','#26734c','#245f9b'].entries()) {
++      const direction = new THREE.Vector3().setComponent(axis,1).applyQuaternion(rotation);
++      const x = direction.x * 27, y = -direction.y * 27;
++      ctx.fillStyle = ctx.strokeStyle = color;
++      ctx.beginPath();
++      ctx.moveTo(51,55);
++      ctx.lineTo(51+x,55+y);
++      ctx.stroke();
++      if (Math.hypot(x,y) < 1) {
++        ctx.beginPath();
++        ctx.arc(51,55,4,0,Math.PI*2);
++        ctx.fill();
++        ctx.fillText('XYZ'[axis],39,66);
++      } else {
++        ctx.fillText('XYZ'[axis],51+x*1.48,55+y*1.48);
++      }
++    }
++    const length = 68 / pixelsPerMm;
++    const magnitude = 10 ** Math.floor(Math.log10(length));
++    const mm = ([5,2,1].find((multiple) => multiple * magnitude <= length) ?? 1) * magnitude;
++    figure.querySelector('i').style.width = `${pixelsPerMm * mm}px`;
++    figure.querySelector('figcaption > span').textContent = `${Number(mm.toPrecision(1))} mm`;
++  }
++
+   showFindingMap(xyz, danger) {
+     if (!xyz || !this.bounds || this.bounds.isEmpty()) {
+       if (this.findingMap) this.findingMap.hidden = true;
+@@ -450,7 +531,15 @@ export class Viewport {
+     if (!this.stockLayers) return;
+     const { sim, simulation, part } = this.stockLayers;
+     const deviation = this.canShowDeviation() && this.atEnd;
+-    this.layers.Part.visible = part && !deviation;
++    const ghost = Boolean(part && sim && this.finding.visible);
++    this.layers.Part.visible = part && (!deviation || ghost);
++    if (ghost !== this.partGhosted && this.partMaterials) {
++      this.partGhosted = ghost;
++      for (const [material,{edge,...original}] of this.partMaterials) {
++        Object.assign(material,ghost ? {opacity:edge ? .52 : .17,transparent:true,depthWrite:false,depthTest:!edge} : original);
++        material.needsUpdate = true;
++      }
++    }
+     this.layers.Deviation.visible = Boolean(simulation.stock && deviation);
+     this.layers.Playback.visible = sim && simulation.stock && !deviation;
+   }
+@@ -571,6 +660,7 @@ export class Viewport {
+       this.camera.updateProjectionMatrix();
+     }
+     this.renderer.render(this.scene,this.camera);
++    this.drawFindingContext();
+   }
+ }
+ 
+diff --git a/cam/web-next/views.js b/cam/web-next/views.js
+index 729f4aa4f..7daa604f2 100644
+--- a/cam/web-next/views.js
++++ b/cam/web-next/views.js
+@@ -2,6 +2,7 @@ import { api } from './api.js';
+ import { activeOp, allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, featureLabel, field, h, hint, link, note, opState, operationTool, problemList, problemLocations, section, segmented, stockGroupSummary, time, titleCase } from './ui.js';
+ import { pathColor } from './viewport.js';
+ import { stockResolutions } from './simulation.js';
++import { workholdingPrompt } from './setup.js';
+ 
+ export const steps = [['setup','Job setup'],['paths','Toolpaths'],['sim','Simulate'],['post','Post']];
+ export const activeProblems = (s) => (s.verification?.problems || []).filter((p) => !p.accepted);
+@@ -16,7 +17,8 @@ export function topBar(s) {
+   const job = s.job;
+   if (!job) return `<div class="identity">${brand}<span class="product">CAM</span></div>`;
+   const menu = [
+-    button('Open STEP…','open'), button('Save job','save',{disabled:s.pending || s.offline}),
++    button('Open STEP…','open'), button('Recent jobs…','recent-jobs',{disabled:s.pending || s.offline}),
++    button('Save job','save',{disabled:s.pending || s.offline}),
+     button('Job summary (text)','job-summary'),button('Log','job-log'),
+   ].join('');
+   const history = [['undo','Undo',s.undoLabel],['redo','Redo',s.redoLabel]].map(([action,label,edit]) =>
+@@ -26,17 +28,20 @@ export function topBar(s) {
+     <nav class="stepper" aria-label="Workflow steps">${steps.map(([id,label],index) =>
+       `<button type="button" data-action="step" data-value="${id}" id="step-${id}" aria-label="Step ${index+1}: ${label}" ${id === s.step ? 'aria-current="step"' : ''}>${label}</button>`).join('')}</nav>
+     <div class="job-tools"><div role="group" aria-label="Edit history">${history}</div>
+-    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>`;
++    <details class="popover job-menu" id="job-menu"><summary>Job menu</summary><div class="menu-list">${menu}</div></details></div>
++    ${workholdingPrompt(s)}`;
+ }
+ 
+ function verificationStatus(s) {
+   if (s.verifyPct === 100) return 'Loading verification results…';
+   if (s.verifyPct != null) return `Verifying toolpaths · ${s.verifyPct}%`;
++  if (s.planning && s.planningOperation) return `Replanning after editing ${s.planningOperation}…`;
+   return s.planning ? 'Planning toolpaths…' : 'Verifying toolpaths…';
+ }
+ 
+ function readinessRows(s, issues) {
+   const groups = new Map();
++  const operations = new Map(allOps(s.job).map((op) => [op.id,op]));
+   if (s.verified) for (const group of s.verification?.problemGroups || []) {
+     if (group.kind !== 'left') continue;
+     for (const {problem} of group.locations) groups.set(String(problem),group);
+@@ -50,10 +55,23 @@ function readinessRows(s, issues) {
+     const feature = group?.nearestFeature?.name;
+     const text = group?.locations[0]?.regionDescription ||
+       (feature && group.count > 1 ? `Material left near ${feature}` : issue.text || issue);
+-    return [{issue,index,text,summary:group && stockGroupSummary(group)}];
++    const op = operations.get(issue.target?.op);
++    const operation = op && !text.startsWith(op.name) ? `Op ${op.n} · ${op.name}` : '';
++    const regions = issue.targets?.flatMap(({problem}) => groups.get(String(problem)) || []) || [];
++    const summary = regions.length > 1
++      ? stockGroupSummary({count:regions.length},regions.flatMap(({locations}) => locations))
++      : group && stockGroupSummary(group);
++    return [{issue,index,text,operation,summary}];
+   });
+ }
+ 
++export function readinessDestination(target = {}) {
++  if (target.problem != null) return 'Simulate';
++  if (target.feature || target.op) return 'Toolpaths';
++  if (target.field) return 'Job setup';
++  return '';
++}
++
+ export function readiness(s) {
+   if (s.offline) return ['offline',`<span>${h(s.offline)}. Retrying in 3 seconds.</span>${button('Retry now','retry')}`];
+   if (!s.job) return ['empty',''];
+@@ -74,15 +92,21 @@ export function readiness(s) {
+ 
+ export function readinessDetails(s) {
+   const { blockers = [], notes = [] } = s.job.readiness || {};
+-  const list = (items, action) => items.map(({issue,index,text,summary}) => `<li><div>
++  const list = (items, action) => items.map(({issue,index,text,operation,summary}) => {
++    const destination = readinessDestination(issue.target);
++    const show = issue.targets?.length > 1 ? 'Show occurrences' : destination ? `Show in ${destination}` : '';
++    return `<li><div>
+     ${issue.safetyCritical ? '<strong>Safety-critical · </strong>' : issue.severity === 'warning' ? 'Warning · ' : ''}${h(text)}
++    ${issue.count > 1 ? ` <span class="issue-occurrences" title="${h(issue.count)} occurrences">×${h(issue.count)}</span>` : ''}
++    ${operation ? `<small class="issue-summary">${h(operation)}</small>` : ''}
+     ${summary ? `<small class="issue-summary">${h(summary)}</small>` : ''}
+     ${issue.postDisposition === 'confirm' ? '<small class="issue-summary">Eligible for typed confirmation</small>' : ''}
+     </div><div class="actions">
+-    ${button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
++    ${show ? button(show,'show-readiness-target',{value:`${action}:${index}`,name:`${show} — ${issue.text || issue}`}) : ''}
+     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
+-    ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
+-    </div></li>`).join('');
++    ${(issue.targets?.length ?? 0) <= 1 && issue.target?.fix?.patch?.kind ? button('Add op','readiness-add-op',{value:`${action}:${index}`,disabled:s.pending || !s.verified}) : ''}
++    </div></li>`;
++  }).join('');
+   return `<div class="readiness-list">${[['Blockers',readinessRows(s,blockers),'blocker'],['Notes and warnings',readinessRows(s,notes),'note']].map(([title,items,action]) =>
+     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`).join('')}
+     ${button('Review post','go-post',{disabled:s.pending || !s.verified})}</div>`;
+@@ -100,12 +124,12 @@ export function tree(s) {
+       const problems = activeProblems(s).filter((p) => p.op === op.id);
+       const problem = problems.some(blocksPosting) ? 'Blocked' : problems.length ? 'Review' : '';
+       const glyph = op.enabled === false ? '−' : problem || ['bad','warn'].includes(tone) ? '!' : tone === 'info' ? '…' : '✓';
+-      return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}"
++      return `<li role="presentation"><button type="button" role="option" id="tree-${h(op.id)}" data-action="op" data-value="${h(op.id)}" draggable="${setup.ops.length > 1}"${setup.ops.length > 1 ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : ''}
+         class="op${selected ? ' sel' : ''}${op.enabled === false ? ' disabled' : ''}" aria-selected="${selected}" tabindex="${selected || (!setup.ops.some((item) => item.id === s.op) && index === 0) ? 0 : -1}">
+         <span class="row-status ${glyph === '!' ? 'attention' : ''}" title="${h([problem,status,reason].filter(Boolean).join(' · '))}">
+           <span aria-hidden="true">${glyph}</span><span class="sr-only">${h([problem,status,reason].filter(Boolean).join(' · '))}</span></span>
+         <span class="name">${h(op.name)}</span><span class="time">${time(op.time)}${op.dominatesTime ?
+-          ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time">${h(Math.round(op.timeSharePct))}%</span>` : ''}</span>
++          ` <span class="time-share" title="${h(op.timeSharePct)}% of estimated job time"><span aria-hidden="true">${h(Math.round(op.timeSharePct))}% of job</span><span class="sr-only">${h(op.timeSharePct)}% of estimated job time</span></span>` : ''}</span>
+         <span class="meta" title="${h(operationTool(s,op))}">${h(operationTool(s,op))}</span></button></li>`;
+     }).join('')}</ul>
+     </section>`).join('')}</div>
+@@ -119,6 +143,7 @@ export function viewportControls(s) {
+     const welcome = `<h1>${s.importError ? 'Could not open this file' : 'Open a STEP file to start'}</h1>
+       ${s.importError ? note(s.importError,'bad') : ''}
+       <div class="drop-zone">${button(s.importError ? 'Open another file' : 'Open STEP…','open',{style:'primary'})}
++      ${s.recentJobs?.length ? button('Recent jobs…','recent-jobs') : ''}
+       <p class="muted">Or drag and drop a STEP file or saved Chipwise job.</p></div>
+       <h2>Try a sample</h2><p class="actions">${['bracket','manifold','mold'].map((sample) => button(titleCase(sample),'sample',{value:sample,name:`Try a sample: ${titleCase(sample)}`})).join('')}</p>`;
+     return `<section class="welcome" aria-label="Open a job">${welcome}</section>`;
+@@ -172,7 +197,7 @@ export function viewportControls(s) {
+           .map(([text,action,value]) => button(text,action,{value})).join('')}</div>` : ''}</div>` : ''}
+     ${s.meshError ? `<div class="scene-status note warn">${h(s.meshError)}</div>` : ''}
+     ${sim ? deviationLegend(s) : ''}
+-    <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
++    <div class="scene-caption"><span>${h(dimensions)} mm</span>${sim ? '<span id="stock-seek-state" role="status" hidden>Updating stock…</span>' : ''}<span>${h(s.job.setups[0]?.wcs || s.job.settings.wcs || 'G54')}${s.layers.Origin ? ' · origin' : ''}</span></div>`;
+ }
+ 
+ function deviationLegend(s) {
+@@ -338,6 +363,8 @@ export function postPanel(s, previewOpen = false) {
+   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
+   const opCount = allOps(s.job).filter((op) => op.enabled !== false).length;
+   const setupCount = s.job.setups.length;
++  const jobOffset = s.job.settings.wcs || 'G54';
++  const offsetDisagreements = s.job.setups.filter(({wcs}) => wcs && wcs !== jobOffset);
+   const programTools = result?.programTools;
+   const programNumbers = new Set(programTools?.map(({number}) => number));
+   const sheetTools = s.postSheet?.tools;
+@@ -367,7 +394,11 @@ export function postPanel(s, previewOpen = false) {
+         <p>${h(entry?.name || s.job.settings.post)} · ${h(s.postOptions.programNumber)}${lineCount ? ' · '+lineCount.toLocaleString('en-US')+' lines' : ''}</p>
+       </div></div>
+       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
+-        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset</dt><dd>${h(s.job.settings.wcs || 'G54')}</dd></div></dl>
++        <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Job work offset</dt><dd>${h(jobOffset)}</dd></div></dl>
++      <ul class="post-setup-offsets" aria-label="Work offsets by setup">${s.job.setups.map((setup,i) => `<li>
++        <strong>Setup ${i+1} · ${h(setup.wcs || jobOffset)}</strong>${setup.touchOff ? `<span>${h(setup.touchOff)}</span>` : ''}
++      </li>`).join('')}</ul>
++      ${offsetDisagreements.length ? note(`Setup offsets differ from the job setting (${jobOffset}). Touch off each listed offset before running its setup.`,'warn') : ''}
+       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
+       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
+       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
+diff --git a/cam/web-next/workbench.css b/cam/web-next/workbench.css
+index cfc65a443..845df424f 100644
+--- a/cam/web-next/workbench.css
++++ b/cam/web-next/workbench.css
+@@ -16,24 +16,24 @@ p { margin:6px 0; }
+ .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+ .app {
+   width:100%; height:100dvh;
+-  grid-template: "top top top" 60px "ready ready ready" 39px "tree view insp" minmax(0,1fr)
++  grid-template: "top top top" auto "ready ready ready" 39px "tree view insp" minmax(0,1fr)
+     / clamp(245px,18vw,310px) minmax(0,1fr) clamp(320px,23vw,385px);
+ }
+ .app[data-step="setup"], .app[data-step="sim"] {
+-  grid-template: "top top" 60px "ready ready" 39px "view insp" minmax(0,1fr)
++  grid-template: "top top" auto "ready ready" 39px "view insp" minmax(0,1fr)
+     / minmax(0,1fr) clamp(460px,36vw,610px);
+ }
+ .app[data-step="sim"] {
+-  grid-template: "top top" 60px "ready ready" 39px "view insp" minmax(0,1fr) "dock dock" auto
++  grid-template: "top top" auto "ready ready" 39px "view insp" minmax(0,1fr) "dock dock" auto
+     / minmax(0,1fr) clamp(310px,23vw,385px);
+ }
+-.app[data-step="post"] { grid-template: "top" 60px "ready" 39px "insp" minmax(0,1fr) / 1fr; }
+-.app.empty { grid-template: "top" 60px "ready" auto "view" minmax(0,1fr) / 1fr; }
++.app[data-step="post"] { grid-template: "top" auto "ready" 39px "insp" minmax(0,1fr) / 1fr; }
++.app.empty { grid-template: "top" auto "ready" auto "view" minmax(0,1fr) / 1fr; }
+ .app:not([data-step="paths"]) > .tree, .app[data-step="post"] > .view, .app.empty > .insp { display:none; }
+ .app[data-step="post"] .insp { border:0; }
+ .topbar {
+   display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center;
+-  gap:16px; padding:0 24px; background:#191c1e; min-width:0; z-index:6;
++  gap:0 16px; min-height:60px; padding:0 24px; background:#191c1e; min-width:0; z-index:6;
+ }
+ .identity { display:flex; align-items:center; gap:10px; min-width:0; }
+ .brand { font:650 18px/1 var(--sans); letter-spacing:-.055em; }
+@@ -87,7 +87,11 @@ p { margin:6px 0; }
+ .op .name,.op .meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ .op .name { font-size:13px; font-weight:550; }
+ .op .time { font:11px var(--mono); }
+-.op .time-share { margin-left:3px; color:var(--warn); }
++.op .time-share { margin-left:3px; color:var(--muted); font-family:inherit; white-space:nowrap; }
++.op[draggable=true] { cursor:grab; }
++.op[draggable=true]:active { cursor:grabbing; }
++.op.drag-before { box-shadow:inset 0 2px var(--accent); }
++.op.drag-after { box-shadow:inset 0 -2px var(--accent); }
+ .op .meta { grid-column:2 / -1; font-size:11.5px; color:var(--muted); }
+ .op .row-status { font-family:var(--mono); color:var(--faint); }
+ .op .attention { color:var(--warn); }
+@@ -178,3 +182,11 @@ dialog.drawer { position:fixed; inset:99px 0 0 auto; z-index:9; margin:0; max-he
+ .btn.overflow { font-size:11px; }
+ a.btn { color:var(--text); text-decoration:none; }
+ .insp > #workbench-message { position:fixed; top:auto; bottom:16px; left:auto; right:18px; }
++
++.workholding-prompt { grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:8px 0; border-top:1px solid var(--line); }
++.workholding-prompt .f { display:flex; align-items:center; gap:8px; margin:0; }
++.workholding-prompt input { width:5.5rem; }
++.workholding-prompt p { flex:1 1 22rem; margin:0; color:var(--muted); }
++.post-setup-offsets { list-style:none; margin:10px 0; padding:0; }
++.post-setup-offsets li { display:flex; flex-wrap:wrap; gap:4px 10px; padding:4px 0; }
++.post-setup-offsets span { color:var(--muted); }
+diff --git a/cam/web-next/workbench.js b/cam/web-next/workbench.js
+index f277ab98d..bd53d5394 100644
+--- a/cam/web-next/workbench.js
++++ b/cam/web-next/workbench.js
+@@ -23,7 +23,7 @@ export class Workbench extends EventTarget {
+       simulation:{ stock:true, tool:true, trail:false }, selectionFilterByStep:{paths:true}, selectedOnly:true, camera:'Iso', colour:'Deviation',
+       postOptions:{ programNumber:'O1001', fileName:'', split:'perSetup', options:{...defaultPostOptions} },
+       postFiles:[], postBusy:false, fileIndex:0, ackChecks:new Set(), codeQuery:'',
+-      materialSearch:'', toolSearch:'', log:[], setupSections:new Set(),
++      materialSearch:'', toolSearch:'', log:[], setupSections:new Set(), recentJobs:[],
+     };
+     this.epoch = 0;
+     this.revFloor = 0;
+@@ -31,6 +31,7 @@ export class Workbench extends EventTarget {
+     this.auxToken = 0;
+     this.syncSequence = 0;
+     this.postToken = 0;
++    this.recentSequence = 0;
+     this.undo = [];
+     this.redo = [];
+     this.defaultTools = [];
+@@ -88,13 +89,15 @@ export class Workbench extends EventTarget {
+     this.auxToken++;
+     this.resumeView = resumeView;
+     Object.assign(this.s, {
+-      job:null, op:null, verification:null, verified:false, pending:false, planning:false, offline:null,
++      job:null, op:null, verification:null, verified:false, pending:false, planning:false, planningOperation:null, offline:null,
+       importError:null, loading:true, phase:{}, step:'setup', previousStep:'paths', paths:[], moves:[], cursor:0, features:[],
+       timeline:buildTimeline([],[],[]), playhead:{index:0,fraction:0,time:0}, toolPosition:null,
+       selected:{}, pickPoint:null, problem:null, summary:'', materialChange:null, materialSearch:'', toolSearch:'',
+       drawing:false, meshError:null, undoLabel:null, redoLabel:null, message:null, opMessage:null,
+       geometryPick:null, selectionActive:false, selectionMode:'Faces',
+       addingFixture:false, setupSections:new Set(Array.isArray(resumeView?.setupSections) ? resumeView.setupSections : []),
++      workholdingChoice:null, workholdingGrip:null,
++      tabEdits:new Map(),
+       camera:'Iso', selectionFilterByStep:{paths:true}, selectedOnly:true, verifyPct:null, verifyProgressRev:null, layersByStep:initialLayers(),
+       postOptions:{ programNumber:'O1001',fileName:'',split:'perSetup',options:{...defaultPostOptions} },
+     });
+@@ -113,8 +116,32 @@ export class Workbench extends EventTarget {
+ 
+   async resumeSession() {
+     let view;
+-    try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { return; }
+-    if (typeof view?.jobId !== 'string' || !view.jobId) return;
++    try { view = JSON.parse(sessionStorage.getItem(sessionKey)); } catch { /* A workspace can still reopen a job. */ }
++    if (typeof view?.jobId === 'string' && view.jobId) {
++      void this.refreshRecent();
++      return this.reopen(view);
++    }
++    const epoch = this.epoch;
++    const recent = await this.refreshRecent();
++    if (epoch === this.epoch && recent[0]) await this.reopen({jobId:recent[0].jobId});
++  }
++
++  async refreshRecent(opened) {
++    const sequence = ++this.recentSequence;
++    try {
++      if (opened) await api.resumeJob(opened);
++      const {jobs} = await api.recentJobs();
++      if (sequence !== this.recentSequence) return [];
++      this.s.recentJobs = jobs;
++      this.emit();
++      return jobs;
++    } catch (error) {
++      if (error.status !== 404) this.log(`Could not load recent jobs: ${error.message}`);
++      return [];
++    }
++  }
++
++  async reopen(view) {
+     this.beginLoad(view);
+     this.sample = view.sample;
+     this.jobId = view.jobId;
+@@ -146,6 +173,8 @@ export class Workbench extends EventTarget {
+ 
+   cancel() {
+     this.abandon();
++    this.resumeView = null;
++    this.s.job = null;
+     this.s.loading = false;
+     this.emit();
+   }
+@@ -174,7 +203,14 @@ export class Workbench extends EventTarget {
+       }
+       if (event.type === 'phase') {
+         this.s.phase[event.phase] = event.pct;
+-        if (event.phase === 'planning' && event.pct >= 100) this.scheduleSync(15);
++        if (event.phase === 'planning' && event.pct >= 100) {
++          this.s.planningOperation = null;
++          this.scheduleSync(15);
++        }
++      }
++      if (event.type === 'plan-operation') {
++        this.s.planningOperation = event.name;
++        this.emit('phase');
+       }
+       if (progressEvent && Number.isFinite(event.pct) && event.pct >= 0 && event.pct <= 100) {
+         this.s.verifyProgressRev = event.rev;
+@@ -194,6 +230,7 @@ export class Workbench extends EventTarget {
+   }
+ 
+   markStale(rev, planning = false) {
++    if (rev !== this.revFloor) this.s.planningOperation = null;
+     if (planning || rev !== this.s.verifyProgressRev) this.s.verifyPct = null;
+     this.revFloor = Math.max(this.revFloor,rev ?? 0);
+     this.s.verified = false;
+@@ -243,7 +280,7 @@ export class Workbench extends EventTarget {
+     try { sessionStorage.removeItem(sessionKey); } catch { /* Storage may be unavailable. */ }
+     this.resumeView = null;
+     this.abandon();
+-    Object.assign(this.s,{ job:null, loading:false, offline:null, message:'The previous job is no longer available in this workspace. Open a STEP file to continue.' });
++    Object.assign(this.s,{ job:null, loading:false, offline:null, message:'The previous job is no longer available in this workspace. Open a STEP file or choose a recent job to continue.' });
+     this.emit();
+   }
+ 
+@@ -259,6 +296,7 @@ export class Workbench extends EventTarget {
+     s.op = ops.find((op) => op.id === view?.op)?.id || ops[1]?.id || ops[0]?.id || null;
+     if (view?.postOptions) Object.assign(s.postOptions,view.postOptions);
+     this.rememberSession();
++    void this.refreshRecent(view?.selectedFromRecent ? this.jobId : undefined);
+     this.emit('loaded');
+   }
+ 
+diff --git a/crates/chipwise-cam-server/src/api.rs b/crates/chipwise-cam-server/src/api.rs
+index 3742302df..aab5a9fdd 100644
+--- a/crates/chipwise-cam-server/src/api.rs
++++ b/crates/chipwise-cam-server/src/api.rs
+@@ -44,6 +44,8 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
+             )),
+         )
+         .route("/api/jobs/{id}", get(job))
++        .route("/api/jobs/recent", get(recent_jobs))
++        .route("/api/jobs/{id}/resume", post(resume_job))
+         .route("/api/jobs/{id}/events", get(events))
+         .route("/api/jobs/{id}/mesh", get(mesh))
+         .route("/api/jobs/{id}/features", get(features))
+@@ -51,6 +53,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
+         .route("/api/jobs/{id}/settings", patch(settings))
+         .route("/api/jobs/{id}/tools/{tool}", put(save_tool))
+         .route("/api/jobs/{id}/fixtures", put(fixtures))
++        .route("/api/jobs/{id}/workholding", put(workholding))
+         .route("/api/jobs/{id}/ops", post(add_op))
+         .route("/api/jobs/{id}/ops/bulk-feeds", patch(bulk_feeds))
+         .route("/api/jobs/{id}/ops/reorder", post(reorder))
+@@ -58,6 +61,7 @@ pub fn router(workspace: Option<PathBuf>) -> io::Result<Router> {
+         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
+         .route("/api/jobs/{id}/suggest", post(suggest))
+         .route("/api/jobs/{id}/setups", post(setup))
++        .route("/api/jobs/{id}/setups/{setup}", patch(setup_offset))
+         .route("/api/jobs/{id}/verify", get(verification).post(verify))
+         .route("/api/jobs/{id}/verify/stock", get(deviation))
+         .route(
+@@ -130,6 +134,7 @@ async fn asset(uri: Uri) -> Response {
+         "ui.js",
+         "views.js",
+         "operations.js",
++        "tabs.js",
+         "viewport.js",
+         "simulation.js",
+         "chipwise.css",
+@@ -270,6 +275,26 @@ async fn job(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Json
+     Ok(Json(job.lock()?.snapshot(&id)))
+ }
+ 
++async fn recent_jobs(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
++    Ok(Json(json!({"jobs":app.recent_jobs()?})))
++}
++
++async fn resume_job(
++    State(app): State<Arc<App>>,
++    Path(id): Path<String>,
++) -> Result<StatusCode, ApiError> {
++    let job = app.find(&id)?;
++    let state = job.lock()?;
++    if state.current_plan().is_none() {
++        return Err(ApiError::new(
++            StatusCode::TOO_EARLY,
++            "Wait for the job to open",
++        ));
++    }
++    app.remember_opened(&id, &state.draft.engine.step)?;
++    Ok(StatusCode::NO_CONTENT)
++}
++
+ async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
+     let job = app.find(&id)?;
+     let (history, receiver) = job.subscribe()?;
+@@ -554,8 +579,8 @@ async fn mutate(
+         let mut draft = state.draft.clone();
+         let extra = match edit.action {
+             "restore" => {
+-                draft =
+-                    serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
++                draft = serde_json::from_value::<Draft>(std::mem::take(&mut edit.body))
++                    .map_err(ApiError::internal_json)?;
+                 if draft.engine.step.sha256 != part.sha256 {
+                     return Err(ApiError::invalid(
+                         "Job file SHA-256 does not match the uploaded STEP",
+@@ -645,6 +670,20 @@ async fn mutate(
+             }
+         }
+         job.begin_revision(&mut state, draft, rev);
++        if let Some(op) = extra["opId"].as_str() {
++            let name = if edit.action == "add" {
++                presentation::operation_name(
++                    edit.body["kind"].as_str().unwrap_or_default(),
++                    &Value::Null,
++                )
++            } else {
++                previous_operation_name(&before, op).unwrap_or_else(|| "Edited operation".into())
++            };
++            job.event(
++                &mut state,
++                json!({"type":"plan-operation","rev":rev,"op":op,"name":name}),
++            );
++        }
+         (rev, before, extra)
+     };
+     log_timing(rev, "authoring mutation", started);
+@@ -690,6 +729,16 @@ async fn mutate(
+     Ok(Json(result))
+ }
+ 
++fn previous_operation_name(snapshot: &Value, id: &str) -> Option<String> {
++    snapshot["setups"]
++        .as_array()?
++        .iter()
++        .flat_map(|setup| setup["ops"].as_array().into_iter().flatten())
++        .find(|op| op["id"] == id)?["name"]
++        .as_str()
++        .map(str::to_owned)
++}
++
+ macro_rules! job_edit {
+     ($handler:ident, $action:literal, $label:literal) => {
+         async fn $handler(
+@@ -715,12 +764,33 @@ macro_rules! job_edit {
+ }
+ job_edit!(settings, "settings", "Change job settings");
+ job_edit!(fixtures, "fixtures", "Change fixtures");
++job_edit!(workholding, "workholding", "Choose workholding");
+ job_edit!(add_op, "add", "Add operation");
+ job_edit!(bulk_feeds, "bulk_feeds", "Edit cutting values in bulk");
+ job_edit!(reorder, "reorder", "Reorder operations");
+ job_edit!(suggest, "suggest", "Suggest operations");
+ job_edit!(setup, "setup", "Add setup");
+ 
++async fn setup_offset(
++    State(app): State<Arc<App>>,
++    Path((id, setup)): Path<(String, String)>,
++    headers: HeaderMap,
++    JsonInput(body): JsonInput<Value>,
++) -> Result<Json<Value>, ApiError> {
++    mutate(
++        app,
++        id,
++        headers,
++        Edit {
++            action: "setup_offset",
++            label: "Change setup work offset",
++            target: Some(setup),
++            body,
++        },
++    )
++    .await
++}
++
+ async fn save_tool(
+     State(app): State<Arc<App>>,
+     Path((id, tool)): Path<(String, String)>,
+* Unmerged path crates/chipwise-cam-server/src/draft.rs
+diff --git a/crates/chipwise-cam-server/src/draft/compat.rs b/crates/chipwise-cam-server/src/draft/compat.rs
+index 21a674dae..65b071985 100644
+--- a/crates/chipwise-cam-server/src/draft/compat.rs
++++ b/crates/chipwise-cam-server/src/draft/compat.rs
+@@ -42,6 +42,54 @@ pub(super) fn independent_origin() -> bool {
+         .get_or_init(|| serde_json::from_value::<Origin>(json!({"x":"center","y":"min"})).is_ok())
+ }
+ 
++pub(crate) fn under_part() -> bool {
++    static SUPPORTED: OnceLock<bool> = OnceLock::new();
++    *SUPPORTED.get_or_init(|| serde_json::from_value::<Job>(json!({"under_part":"air"})).is_ok())
++}
++
++fn offset_sources() -> bool {
++    static SUPPORTED: OnceLock<bool> = OnceLock::new();
++    *SUPPORTED.get_or_init(|| {
++        serde_json::from_value::<chipwise_cam::Setup>(json!({"work_offset_source":"override"}))
++            .is_ok()
++    })
++}
++
++pub(super) fn apply_setup_settings(
++    job: Job,
++    settings: &Value,
++    overrides: &std::collections::BTreeMap<String, String>,
++) -> Result<Job, String> {
++    let under_part = settings.get("underPart");
++    if !offset_sources() && !(under_part.is_some() && self::under_part()) {
++        return Ok(job);
++    }
++    let mut native = serde_json::to_value(job).map_err(|error| error.to_string())?;
++    if let Some(value) = under_part.filter(|_| self::under_part()) {
++        native["under_part"] = value.clone();
++    }
++    if offset_sources() {
++        native["wcs"] = settings["wcs"].clone();
++        if let Some(setups) = native["setups"].as_array_mut() {
++            for (index, setup) in setups.iter_mut().enumerate() {
++                let source = if setup["id"]
++                    .as_str()
++                    .is_some_and(|id| overrides.contains_key(id))
++                {
++                    "override"
++                } else if index == 0 {
++                    "job"
++                } else {
++                    // Preserve explicitly authored offsets from native jobs.
++                    continue;
++                };
++                setup["work_offset_source"] = json!(source);
++            }
++        }
++    }
++    serde_json::from_value(native).map_err(|error| format!("native setup settings: {error}"))
++}
++
+ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, String> {
+     if !independent_origin() {
+         return Ok(origin);
+* Unmerged path crates/chipwise-cam-server/src/draft/tool_library.rs
+diff --git a/crates/chipwise-cam-server/src/main.rs b/crates/chipwise-cam-server/src/main.rs
+index 6d4d1cc77..cf4de2237 100644
+--- a/crates/chipwise-cam-server/src/main.rs
++++ b/crates/chipwise-cam-server/src/main.rs
+@@ -1,4 +1,5 @@
+ use std::{
++    env,
+     error::Error,
+     fs,
+     path::{Path, PathBuf},
+@@ -37,7 +38,7 @@ enum Action {
+         host: String,
+         #[arg(long)]
+         open: bool,
+-        /// Save jobs to this directory.
++        /// Save jobs to this directory (defaults to the current user's app state).
+         #[arg(long)]
+         workspace: Option<PathBuf>,
+     },
+@@ -104,6 +105,23 @@ fn open_browser(url: &str) {
+     }
+ }
+ 
++fn default_workspace() -> Option<PathBuf> {
++    let home = env::home_dir();
++    if cfg!(target_os = "macos") {
++        return home.map(|home| home.join("Library/Application Support/Chipwise/CAM"));
++    }
++    if cfg!(windows) {
++        return env::var_os("LOCALAPPDATA")
++            .filter(|path| !path.is_empty())
++            .map(|path| PathBuf::from(path).join("Chipwise/CAM"));
++    }
++    env::var_os("XDG_STATE_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| home.map(|home| home.join(".local/state")))
++        .map(|path| path.join("chipwise/cam"))
++}
++
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn Error>> {
+     match Cli::parse().action {
+@@ -113,7 +131,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
+             open,
+             workspace,
+         } => {
+-            let routes = router(workspace)?;
++            let routes = router(workspace.or_else(default_workspace))?;
+             let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+             let url = format!("http://{}", listener.local_addr()?);
+             println!("Chipwise CAM at {url}");
+diff --git a/crates/chipwise-cam-server/src/output.rs b/crates/chipwise-cam-server/src/output.rs
+index 83ef2e954..e0c65a491 100644
+--- a/crates/chipwise-cam-server/src/output.rs
++++ b/crates/chipwise-cam-server/src/output.rs
+@@ -126,14 +126,22 @@ pub fn post(
+         .into_iter()
+         .flatten()
+     {
+-        let reason = blocker["text"]
+-            .as_str()
+-            .unwrap_or("Unresolved job blocker")
+-            .to_owned();
+-        if blocker["postDisposition"] == "confirm" {
+-            review.insert(reason, blocker["safetyCritical"] == true);
+-        } else {
+-            blockers.push(reason);
++        let reason = blocker["text"].as_str().unwrap_or("Unresolved job blocker");
++        // Readiness groups equivalent causes. The posted review still binds
++        // the individual witnesses, including each stock region's location.
++        let reasons = std::iter::once(reason).chain(
++            blocker["targets"]
++                .as_array()
++                .into_iter()
++                .flatten()
++                .filter_map(|target| target["text"].as_str()),
++        );
++        for reason in reasons {
++            if blocker["postDisposition"] == "confirm" {
++                review.insert(reason.to_owned(), blocker["safetyCritical"] == true);
++            } else {
++                blockers.push(reason.to_owned());
++            }
+         }
+     }
+     let mut joined: Vec<String> = Vec::new();
+diff --git a/crates/chipwise-cam-server/src/output/verification.rs b/crates/chipwise-cam-server/src/output/verification.rs
+index c0acfb751..bd6158874 100644
+--- a/crates/chipwise-cam-server/src/output/verification.rs
++++ b/crates/chipwise-cam-server/src/output/verification.rs
+@@ -65,6 +65,18 @@ pub fn verification(
+                 .as_u64()
+                 .and_then(|index| index.checked_add(1))
+                 .and_then(|id| geometry::display_move_index(planned, setup_id, id));
++            let op = issue["op"]
++                .as_str()
++                .filter(|id| !id.is_empty())
++                .or_else(|| {
++                    let motion_id = issue["moveIndex"].as_u64()?.checked_add(1)?;
++                    let program = program?;
++                    let index = program
++                        .motions
++                        .binary_search_by_key(&motion_id, |motion| motion.id)
++                        .ok()?;
++                    Some(program.motions[index].operation.as_str())
++                });
+             let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
+             let xyz = witness
+                 .and_then(|xyz| geometry::display_point(planned, setup_id, xyz))
+@@ -133,9 +145,7 @@ pub fn verification(
+                 }
+                 Some(text)
+             });
+-            let nearest_op = issue["op"]
+-                .as_str()
+-                .filter(|id| !id.is_empty())
++            let nearest_op = op
+                 .or_else(|| nearest_cut(program?, witness?))
+                 .and_then(|id| {
+                     labels
+@@ -144,7 +154,7 @@ pub fn verification(
+                 });
+             let mut problem = json!({
+                 "id":problems.len() + 1, "kind":kind, "severity":issue["severity"],
+-                "setup":setup_id, "op":issue["op"], "line":issue["line"], "moveIndex":move_index,
++                "setup":setup_id, "op":op, "line":issue["line"], "moveIndex":move_index,
+                 "xyz":xyz, "depth":issue["depth"],
+                 "text":labels.text(region_text.as_deref().unwrap_or(message)),
+                 "what":labels.text(what), "with":target, "contactBody":issue["contact_body"],
+@@ -153,6 +163,17 @@ pub fn verification(
+                 "nearestOp":nearest_op,
+                 "accepted":issue["accepted"],
+             });
++            if kind == "duplicateCut" {
++                problem["title"] = json!("Duplicate cut");
++                problem["otherOperation"] = issue["with"]
++                    .as_str()
++                    .and_then(|id| {
++                        labels
++                            .operation(id)
++                            .map(|name| json!({"id":id,"name":name}))
++                    })
++                    .unwrap_or(Value::Null);
++            }
+             if kind == "left"
+                 && issue["blocksPost"] != true
+                 && chipwise_cam::verification::can_accept(issue)
+@@ -199,6 +220,23 @@ pub fn verification(
+             if let Some(feature) = named_feature {
+                 problem["feature"] = json!(feature.id);
+             }
++            if problem["fix"]["patch"]["kind"].is_string() {
++                let patch = &mut problem["fix"]["patch"];
++                if patch["after"].is_null()
++                    && let Some(op) = op
++                {
++                    patch["after"] = json!(op);
++                }
++                if patch["targets"].is_null()
++                    && let Some(feature) = named_feature
++                {
++                    patch["targets"] = if feature.id.starts_with("face-") {
++                        json!({"faces":[feature.id]})
++                    } else {
++                        json!({"features":[feature.id]})
++                    };
++                }
++            }
+             problems.push(problem);
+         }
+     }
+@@ -216,7 +254,7 @@ pub fn verification(
+         problems.push(json!({
+             "id":problems.len() + 1, "kind":"limit", "severity":"error",
+             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text),
+-            "accepted":false,
++            "accepted":false, "source":"planning",
+             "fix":{"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}},
+         }));
+     }
+* Unmerged path crates/chipwise-cam-server/src/presentation.rs
+diff --git a/crates/chipwise-cam-server/src/sessions.rs b/crates/chipwise-cam-server/src/sessions.rs
+index 84fc8c160..24ab46849 100644
+--- a/crates/chipwise-cam-server/src/sessions.rs
++++ b/crates/chipwise-cam-server/src/sessions.rs
+@@ -6,11 +6,11 @@ use std::{
+     io::{self, Read},
+     path::{Path, PathBuf},
+     sync::{Arc, Mutex, MutexGuard},
+-    time::Instant,
++    time::{Instant, UNIX_EPOCH},
+ };
+ 
+ use axum::http::StatusCode;
+-use chipwise_cam::{Part, Planned, Planner, analyse_step};
++use chipwise_cam::{Part, Planned, Planner, StepReference, analyse_step};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Value, json};
+ use sha2::{Digest, Sha256};
+@@ -29,6 +29,8 @@ const RETAINED_PARTS: usize = 8;
+ const RETAINED_HISTORY: usize = 48;
+ const RETAINED_EVENTS: usize = 32;
+ const RETAINED_POSTS: usize = 8;
++const RETAINED_RECENT_JOBS: usize = 12;
++const RECENT_JOBS_FILE: &str = ".chipwise-recent.json";
+ 
+ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
+     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+@@ -43,9 +45,11 @@ pub(crate) struct App {
+     workspace: Option<PathBuf>,
+     plan_cache: Option<PlanCache>,
+     jobs: Mutex<HashMap<String, Arc<Session>>>,
++    recent: Mutex<Vec<RecentJob>>,
+     parts: Mutex<VecDeque<(String, Analyzed)>>,
+     planners: Arc<Semaphore>,
+     verifiers: Arc<Semaphore>,
++    cache_writers: Arc<Semaphore>,
+ }
+ 
+ impl App {
+@@ -58,11 +62,13 @@ impl App {
+             .transpose()?;
+         Ok(Arc::new(Self {
+             plan_cache: workspace.as_deref().map(PlanCache::new),
++            recent: Mutex::new(workspace.as_deref().map(load_recent).unwrap_or_default()),
+             workspace,
+             jobs: Mutex::default(),
+             parts: Mutex::default(),
+             planners: Arc::new(Semaphore::new(1)),
+             verifiers: Arc::new(Semaphore::new(1)),
++            cache_writers: Arc::new(Semaphore::new(1)),
+         }))
+     }
+ 
+@@ -112,7 +118,7 @@ impl App {
+         let id = Uuid::new_v4().to_string();
+         let sha = draft.engine.step.sha256.clone();
+         self.persist(&id, 1, &draft)?;
+-        let job = Arc::new(Session::new(id.clone(), 1, draft));
++        let job = Arc::new(Session::new(id.clone(), 1, draft, true));
+         self.jobs
+             .lock()
+             .map_err(ApiError::internal)?
+@@ -183,7 +189,12 @@ impl App {
+         }
+         let sha = step.sha256.clone();
+         let bytes = self.workspace_step(&step.filename, &sha)?;
+-        let job = Arc::new(Session::new(id.into(), persisted.rev, persisted.draft));
++        let job = Arc::new(Session::new(
++            id.into(),
++            persisted.rev,
++            persisted.draft,
++            false,
++        ));
+         jobs.insert(id.into(), job.clone());
+         self.start_plan(&job, persisted.rev, Some((sha, bytes)));
+         Ok(job)
+@@ -198,6 +209,35 @@ impl App {
+         Ok(())
+     }
+ 
++    pub fn recent_jobs(&self) -> Result<Vec<RecentJob>, ApiError> {
++        let recent = self.recent.lock().map_err(ApiError::internal)?;
++        Ok(self
++            .workspace
++            .as_deref()
++            .map_or_else(Vec::new, |workspace| {
++                recent
++                    .iter()
++                    .filter(|job| job.exists(workspace))
++                    .cloned()
++                    .collect()
++            }))
++    }
++
++    pub fn remember_opened(&self, id: &str, step: &StepReference) -> Result<(), ApiError> {
++        let Some(workspace) = self.workspace.as_deref() else {
++            return Ok(());
++        };
++        let mut recent = self.recent.lock().map_err(ApiError::internal)?;
++        let mut next = recent.clone();
++        next.retain(|job| job.file.sha256 != step.sha256);
++        next.insert(0, RecentJob::new(id, step));
++        next.truncate(RETAINED_RECENT_JOBS);
++        let bytes = serde_json::to_vec(&next).map_err(ApiError::internal)?;
++        write_atomic(&workspace.join(RECENT_JOBS_FILE), &bytes).map_err(ApiError::internal)?;
++        *recent = next;
++        Ok(())
++    }
++
+     fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {
+         let started = Instant::now();
+         let mut parts = self.parts.lock().map_err(|err| err.to_string())?;
+@@ -417,6 +457,15 @@ impl App {
+         }
+         state.plan = Some(plan);
+         state.working = false;
++        if !editing
++            && job.newly_created
++            && let Err(error) = self.remember_opened(&job.id, &state.draft.engine.step)
++        {
++            eprintln!(
++                "chipwise-cam: could not remember the opened job: {}",
++                error.message
++            );
++        }
+         job.phase(&mut state, "planning", 100);
+         job.phase(&mut state, "feeds", 100);
+         job.event(
+@@ -478,17 +527,7 @@ impl App {
+                 progress(5);
+                 let result = output::verification(&part, &plan, &draft, rev, &mesh_url, progress);
+                 log_timing(rev, "verification", started);
+-                if let Some((cache, keys)) = cache_write {
+-                    let started = Instant::now();
+-                    match cache.store(keys, &plan) {
+-                        Ok(true) => log_timing(rev, "plan disk store", started),
+-                        Ok(false) => {}
+-                        Err(error) => {
+-                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
+-                        }
+-                    }
+-                }
+-                Some(result)
++                Some((result, cache_write.map(|(cache, keys)| (cache, keys, plan))))
+             })
+             .await;
+             let Ok(mut state) = job.lock() else {
+@@ -498,8 +537,10 @@ impl App {
+                 return;
+             }
+             state.verifying = false;
++            let mut disk_write = None;
+             match result {
+-                Ok(Some(mut verification)) => {
++                Ok(Some((mut verification, cache_write))) => {
++                    disk_write = cache_write;
+                     let persisted = if let Some(reviews) = state.retain_stock_reviews(&verification)
+                     {
+                         let previous = std::mem::replace(&mut state.draft.stock_reviews, reviews);
+@@ -531,6 +572,24 @@ impl App {
+                     json!({"type":"rev", "rev":rev, "state":"error", "message":message}),
+                 );
+             }
++            drop(state);
++            if let Some((cache, keys, plan)) = disk_write
++                && let Ok(permit) = app.cache_writers.clone().try_acquire_owned()
++            {
++                // The immutable checked plan is reusable after publication.
++                // Disk compression must not delay the verification report.
++                tokio::task::spawn_blocking(move || {
++                    let _permit = permit;
++                    let started = Instant::now();
++                    match cache.store(keys, &plan) {
++                        Ok(true) => log_timing(rev, "plan disk store", started),
++                        Ok(false) => {}
++                        Err(error) => {
++                            eprintln!("chipwise-cam: could not cache checked plan: {error}")
++                        }
++                    }
++                });
++            }
+         });
+         true
+     }
+@@ -586,8 +645,80 @@ struct SavedRef<'a> {
+     draft: &'a Draft,
+ }
+ 
++#[derive(Clone, Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(crate) struct RecentJob {
++    job_id: String,
++    file: RecentStep,
++}
++
++#[derive(Clone, Deserialize, Serialize)]
++struct RecentStep {
++    name: String,
++    sha256: String,
++}
++
++impl RecentJob {
++    fn new(id: &str, step: &StepReference) -> Self {
++        Self {
++            job_id: id.into(),
++            file: RecentStep {
++                name: step.filename.clone(),
++                sha256: step.sha256.clone(),
++            },
++        }
++    }
++
++    fn exists(&self, workspace: &Path) -> bool {
++        Uuid::parse_str(&self.job_id).is_ok()
++            && valid_sha(&self.file.sha256)
++            && check_filename(&self.file.name).is_ok()
++            && workspace
++                .join(format!("{}.job.json", self.job_id))
++                .is_file()
++            && (workspace
++                .join(format!("{}.step", self.file.sha256))
++                .is_file()
++                || workspace.join(&self.file.name).is_file())
++    }
++}
++
++fn load_recent(workspace: &Path) -> Vec<RecentJob> {
++    if let Ok(bytes) = fs::read(workspace.join(RECENT_JOBS_FILE))
++        && let Ok(recent) = serde_json::from_slice::<Vec<RecentJob>>(&bytes)
++    {
++        return recent;
++    }
++    // Workspaces created before the recent list recover the most recently saved
++    // draft for each STEP. After the first successful open, the list uses open order.
++    let mut existing = fs::read_dir(workspace)
++        .into_iter()
++        .flatten()
++        .filter_map(Result::ok)
++        .filter_map(|entry| {
++            let name = entry.file_name();
++            let id = name.to_str()?.strip_suffix(".job.json")?;
++            Uuid::parse_str(id).ok()?;
++            let modified = entry.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
++            Some((modified, id.to_owned(), entry.path()))
++        })
++        .collect::<Vec<_>>();
++    existing.sort_unstable_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
++    let mut seen = HashSet::new();
++    existing
++        .into_iter()
++        .filter_map(|(_, id, path)| {
++            let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
++            let entry = RecentJob::new(&id, &saved.draft.engine.step);
++            (entry.exists(workspace) && seen.insert(entry.file.sha256.clone())).then_some(entry)
++        })
++        .take(RETAINED_RECENT_JOBS)
++        .collect()
++}
++
+ pub(crate) struct Session {
+     pub id: String,
++    newly_created: bool,
+     inner: Mutex<JobState>,
+     channel: broadcast::Sender<Value>,
+ }
+@@ -786,7 +917,7 @@ fn legacy_note_key(problem: &Value) -> String {
+ }
+ 
+ impl Session {
+-    fn new(id: String, rev: u64, draft: Draft) -> Self {
++    fn new(id: String, rev: u64, draft: Draft, newly_created: bool) -> Self {
+         let (channel, _) = broadcast::channel(RETAINED_EVENTS);
+         let events = VecDeque::from([
+             json!({"type":"rev", "rev":rev, "state":"planning"}),
+@@ -794,6 +925,7 @@ impl Session {
+         ]);
+         Self {
+             id,
++            newly_created,
+             channel,
+             inner: Mutex::new(JobState {
+                 rev,
+* Unmerged path crates/chipwise-cam-server/tests/api.rs
+diff --git a/crates/chipwise-cam-server/tests/workspace_import.rs b/crates/chipwise-cam-server/tests/workspace_import.rs
+index 8bfff72d5..d16554c48 100644
+--- a/crates/chipwise-cam-server/tests/workspace_import.rs
++++ b/crates/chipwise-cam-server/tests/workspace_import.rs
+@@ -127,12 +127,83 @@ async fn wait_for_verification(app: &Router, job: &str) -> Value {
+ 
+ fn plan_files(workspace: &Path) -> Vec<PathBuf> {
+     fs::read_dir(workspace.join(".chipwise-cache/plans-v1"))
+-        .unwrap()
++        .into_iter()
++        .flatten()
+         .map(|entry| entry.unwrap().path())
+         .filter(|path| path.extension().is_some_and(|ext| ext == "plan"))
+         .collect()
+ }
+ 
++async fn wait_for_plan_files(workspace: &Path, count: usize) -> Vec<PathBuf> {
++    timeout(Duration::from_secs(15), async {
++        loop {
++            let files = plan_files(workspace);
++            if files.len() == count {
++                return files;
++            }
++            sleep(Duration::from_millis(20)).await;
++        }
++    })
++    .await
++    .expect("checked plan cache filled")
++}
++
++#[tokio::test]
++async fn recent_workspace_jobs_restore_by_step_fingerprint_after_restart() {
++    let workspace = tempfile::tempdir().unwrap();
++    let new_app = || router(Some(workspace.path().to_owned())).unwrap();
++    let app = new_app();
++    let original = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
++    let original_snapshot = wait_for_plan(&app, &original).await;
++    let original_edited = json_request(
++        &app,
++        "PATCH",
++        &format!("{original}/settings"),
++        json!({"rev":original_snapshot["rev"], "stock":{"sides":3}}),
++        StatusCode::OK,
++    )
++    .await;
++
++    let centimeter_cube = include_bytes!("../../../cam/fixtures/step-units/cube-cm.step");
++    let other = route(&upload(&app, centimeter_cube, None, StatusCode::ACCEPTED).await);
++    let other_snapshot = wait_for_plan(&app, &other).await;
++    let same_step = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
++    let same_snapshot = wait_for_plan(&app, &same_step).await;
++    assert_ne!(original, same_step);
++    assert_eq!(
++        original_snapshot["file"]["sha256"],
++        same_snapshot["file"]["sha256"]
++    );
++
++    let list = async |app: &Router| {
++        json_request(app, "GET", "/api/jobs/recent", Value::Null, StatusCode::OK).await
++    };
++    let expected = |first: &Value, second: &Value| {
++        json!({"jobs":[
++            {"jobId":first["jobId"], "file":{"name":first["file"]["name"], "sha256":first["file"]["sha256"]}},
++            {"jobId":second["jobId"], "file":{"name":second["file"]["name"], "sha256":second["file"]["sha256"]}},
++        ]})
++    };
++    assert_eq!(list(&app).await, expected(&same_snapshot, &other_snapshot));
++    drop(app);
++
++    let app = new_app();
++    assert_eq!(list(&app).await, expected(&same_snapshot, &other_snapshot));
++    let restored = wait_for_plan(&app, &original).await;
++    assert_eq!(restored["rev"], original_edited["job"]["rev"]);
++    assert_eq!(restored["settings"]["stock"]["sides"], 3.);
++    request(
++        &app,
++        "POST",
++        &format!("{original}/resume"),
++        "application/json",
++        "",
++        StatusCode::NO_CONTENT,
++    )
++    .await;
++    assert_eq!(list(&new_app()).await, expected(&restored, &other_snapshot));
++}
++
+ #[tokio::test]
+ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input() {
+     let workspace = tempfile::tempdir().unwrap();
+@@ -148,7 +219,7 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
+         StatusCode::OK,
+     )
+     .await;
+-    let plan_files_before = plan_files(workspace.path());
++    let plan_files_before = wait_for_plan_files(workspace.path(), 1).await;
+     let [path] = plan_files_before.as_slice() else {
+         panic!("one checked plan: {plan_files_before:?}")
+     };
+@@ -201,7 +272,7 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
+     );
+     wait_for_verification(&app, &job).await;
+     assert_eq!(before.metadata().unwrap().modified().unwrap(), marker);
+-    assert_eq!(plan_files(workspace.path()).len(), 2);
++    wait_for_plan_files(workspace.path(), 2).await;
+     drop(app);
+ 
+     fs::write(path, b"corrupt checked plan").unwrap();
+@@ -211,7 +282,13 @@ async fn checked_plan_survives_restart_and_misses_for_changed_or_corrupt_input()
+         wait_for_verification(&app, &repaired).await["problems"],
+         original_check["problems"]
+     );
+-    assert!(fs::metadata(path).unwrap().len() > 32);
++    timeout(Duration::from_secs(15), async {
++        while fs::metadata(path).unwrap().len() <= 32 {
++            sleep(Duration::from_millis(20)).await;
++        }
++    })
++    .await
++    .expect("corrupt plan replaced");
+ }
+ 
+ async fn get_mesh(app: &Router, route: &str) -> Vec<u8> {

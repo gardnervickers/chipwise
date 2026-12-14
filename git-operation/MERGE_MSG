@@ -1,0 +1,7 @@
+Merge branch 'claude/project-thread-mres1n-i2' into claude/project-thread-mres1n-i1
+
+# Conflicts:
+#	crates/chipwise-cam-server/src/draft.rs
+#	crates/chipwise-cam-server/src/draft/tool_library.rs
+#	crates/chipwise-cam-server/src/presentation.rs
+#	crates/chipwise-cam-server/tests/api.rs
