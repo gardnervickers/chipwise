@@ -129,3 +129,19 @@ fn loads_phase_one_file_when_present() {
         );
     }
 }
+
+#[test]
+fn imports_tapered_endmill_tip_diameter_aliases() {
+    let report = import_default(r#"{"tools":[
+        {"id":"flat","type":"end_mill","tip_diameter":2,"taper_angle":5,"flute_length":10},
+        {"id":"ball","type":"ball_mill","geometry":{"tip_diameter_mm":2,"taper_angle_deg":5,"flute_length_mm":10}}
+    ]}"#, None).unwrap();
+    assert!(report.issues.is_empty());
+    for tool in &report.library.tools {
+        assert_eq!(tool.geometry.tip_diameter, Some(2.0));
+        assert_eq!(tool.geometry.taper_angle, Some(5.0));
+        assert!(tool.geometry.diameter.is_none());
+        assert!(tool.max_cutting_diameter().unwrap() > 2.0);
+    }
+    assert_eq!(report.library.tools[1].geometry.corner_radius, Some(1.0));
+}

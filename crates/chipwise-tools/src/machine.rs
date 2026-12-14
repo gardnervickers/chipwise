@@ -391,7 +391,8 @@ pub fn tool_fits_machine_with_holder(
             .into_iter()
             .flat_map(|holder| &holder.segments)
             .flat_map(|segment| [segment.lower_diameter, segment.upper_diameter]);
-        let diameter = [tool.geometry.diameter, tool.geometry.shank_diameter]
+        let cutting_diameter = tool.max_cutting_diameter();
+        let diameter = [cutting_diameter, tool.geometry.shank_diameter]
             .into_iter()
             .flatten()
             .chain(holder_diameters)
@@ -403,7 +404,7 @@ pub fn tool_fits_machine_with_holder(
                 format!("The tool or holder is {diameter:.3} mm wide and the machine allows up to {limit:.3} mm."),
                 "Select a narrower tool assembly.",
             )),
-            _ if tool.geometry.diameter.is_none() => issues.push(Issue::warning(
+            _ if cutting_diameter.is_none() => issues.push(Issue::warning(
                 id,
                 "max_tool_diameter",
                 "The cutter diameter is unknown.",

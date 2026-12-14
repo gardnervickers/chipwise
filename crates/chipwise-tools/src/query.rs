@@ -242,8 +242,7 @@ fn evaluate(
 ) -> std::result::Result<Candidate, Vec<String>> {
     let missing = |message: &str| vec![message.to_owned()];
     let diameter = tool
-        .geometry
-        .diameter
+        .max_cutting_diameter()
         .ok_or_else(|| missing("The cutter diameter is unknown."))?;
     let engagement = engagement(tool, &query.feature, diameter).map_err(|message| vec![message])?;
     let stickout = tool.stickout;
@@ -488,10 +487,11 @@ fn engagement(
             min_concave_radius,
             depth,
         } if matches!(kind, ToolKind::BallEndmill | ToolKind::BullnoseEndmill) => {
-            // The nominal ball radius follows from the ball diameter. Mismatches
-            // are separately reported by validation.
             let radius = if kind == ToolKind::BallEndmill {
-                diameter / 2.0
+                tool.geometry
+                    .ball_diameter()
+                    .ok_or("The ball diameter is unknown.")?
+                    / 2.0
             } else {
                 tool.geometry
                     .corner_radius

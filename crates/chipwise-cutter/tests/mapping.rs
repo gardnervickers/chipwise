@@ -140,7 +140,12 @@ fn maps_native_angle_and_tip_fields_with_documented_precedence() {
             .iter()
             .any(|note| note.field == "geometry.tip_angle")
     );
+}
 
+#[test]
+fn tapered_endmills_use_explicit_tip_geometry() {
+    let angle = 10_f64.to_radians();
+    let length = 12.0;
     for kind in [
         ToolKind::FlatEndmill,
         ToolKind::BallEndmill,
@@ -148,24 +153,59 @@ fn maps_native_angle_and_tip_fields_with_documented_precedence() {
     ] {
         let mut tapered = tool(kind);
         tapered.geometry.taper_angle = Some(10.0);
-        tapered.geometry.tip_diameter = None;
+        tapered.geometry.tip_diameter = Some(4.0);
+        tapered.geometry.diameter = None;
+        tapered.geometry.shank_diameter = None;
         let mapped = Cutter::from_tool(&tapered).unwrap();
-        match (kind, mapped.cutter.shape()) {
-            (ToolKind::BallEndmill, CutterShape::TaperedBall { half_angle, .. })
-            | (
-                ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill,
-                CutterShape::TaperedFlat { half_angle, .. },
-            ) => near(*half_angle, 10_f64.to_radians()),
-            mismatch => panic!("Unexpected tapered shape {mismatch:?}"),
-        }
-        near(mapped.cutter.profile().radius_at(12.0).unwrap(), 5.0);
-        assert!(
-            mapped
-                .notes
-                .iter()
-                .any(|note| note.field == "geometry.diameter" && note.message.contains("maximum")),
-            "{kind:?}"
-        );
+        let profile = mapped.cutter.profile();
+        let end_radius = if kind == ToolKind::BallEndmill {
+            assert_eq!(
+                mapped.cutter.shape(),
+                &CutterShape::TaperedBall {
+                    ball_diameter: 4.0,
+                    half_angle: angle,
+                    length,
+                }
+            );
+            near(profile.radius_at(1.0).unwrap(), 3_f64.sqrt());
+            let tangent_z = 2.0 * (1.0 - angle.sin());
+            near(profile.radius_at(tangent_z).unwrap(), 2.0 * angle.cos());
+            2.0 * angle.cos() + (length - tangent_z) * angle.tan()
+        } else {
+            assert_eq!(
+                mapped.cutter.shape(),
+                &CutterShape::TaperedFlat {
+                    tip_diameter: 4.0,
+                    half_angle: angle,
+                    length,
+                }
+            );
+            near(profile.radius_at(0.0).unwrap(), 2.0);
+            2.0 + length * angle.tan()
+        };
+        near(profile.radius_at(length).unwrap(), end_radius);
+        assert!(mapped.notes.is_empty());
+        assert!(Assembly::from_tool(&tapered, None).is_ok());
+
+        tapered.geometry.diameter = Some(2.0 * end_radius + 0.009);
+        assert_eq!(Cutter::from_tool(&tapered).unwrap(), mapped);
+        tapered.geometry.diameter = Some(2.0 * end_radius + 0.011);
+        assert!(matches!(
+            Cutter::from_tool(&tapered),
+            Err(CutterError::InvalidDimension { field, message })
+                if field == "geometry.diameter" && message.contains("geometry.tip_diameter")
+        ));
+        tapered.geometry.tip_diameter = None;
+        assert!(matches!(
+            Cutter::from_tool(&tapered),
+            Err(CutterError::MissingDimension { field }) if field == "geometry.tip_diameter"
+        ));
+        tapered.geometry.tip_diameter = Some(4.0);
+        tapered.geometry.flute_length = None;
+        assert!(matches!(
+            Cutter::from_tool(&tapered),
+            Err(CutterError::MissingDimension { field }) if field == "geometry.flute_length"
+        ));
     }
 }
 

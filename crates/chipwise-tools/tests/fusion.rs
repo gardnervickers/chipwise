@@ -219,3 +219,103 @@ fn reads_live_fusion_face_mill_fixture() {
         readback["before"]["tool"]["start-values"]
     );
 }
+
+#[test]
+fn round_trips_fusion_tapered_flat_and_ball_geometry() {
+    // Dimensions and subtype spelling from Fusion's bundled milling tools.
+    let input = json!({"data":[
+        {"guid":"flat","type":"tapered mill","tapered-type":"tapered_bull_nose",
+         "unit":"millimeters","geometry":{"DC":6,"TA":2,"RE":0,"LCF":28}},
+        {"guid":"ball","type":"tapered mill","tapered-type":"tapered_ball",
+         "unit":"inches","geometry":{"DC":0.15607,"TA":10,"RE":0.093,"LCF":0.444,
+         "tip-diameter":-0.02993}}
+    ]});
+    let imported = import_fusion(&input.to_string(), None).unwrap();
+    assert!(imported.issues.is_empty(), "{:?}", imported.issues);
+    let mut library = imported.library;
+    let flat = &library.tools[0];
+    assert_eq!(flat.kind, ToolKind::FlatEndmill);
+    close(flat.geometry.tip_diameter, 6.0);
+    close(
+        flat.geometry.diameter,
+        6.0 + 56.0 * 2_f64.to_radians().tan(),
+    );
+    let ball = &library.tools[1];
+    assert_eq!(ball.kind, ToolKind::BallEndmill);
+    let angle = 10_f64.to_radians();
+    let ball_dc = 0.186 * angle.cos() / (1.0 + angle.sin());
+    close(ball.geometry.tip_diameter, 0.186 * 25.4);
+    close(
+        ball.geometry.diameter,
+        (ball_dc + 2.0 * 0.444 * angle.tan()) * 25.4,
+    );
+
+    let defined = library.tools.clone();
+    for tool in &mut library.tools {
+        tool.geometry.diameter = None;
+    }
+    let exported = export_fusion(&library).unwrap();
+    for (index, (subtype, dc, radius)) in [
+        ("tapered_bull_nose", 6.0, 0.0),
+        ("tapered_ball", ball_dc, 0.093),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = &exported["data"][index];
+        assert_eq!(record["type"], "tapered mill");
+        assert_eq!(record["tapered-type"], subtype);
+        close(record["geometry"]["DC"].as_f64(), dc);
+        close(record["geometry"]["RE"].as_f64(), radius);
+        assert!(record["geometry"].get("tip-diameter").is_none());
+    }
+    let reimported = import_fusion(&exported.to_string(), None).unwrap();
+    assert!(reimported.issues.is_empty());
+    for (original, round_tripped) in defined.iter().zip(reimported.library.tools) {
+        assert_eq!(round_tripped.kind, original.kind);
+        close(
+            round_tripped.geometry.diameter,
+            original.geometry.diameter.unwrap(),
+        );
+        close(
+            round_tripped.geometry.tip_diameter,
+            original.geometry.tip_diameter.unwrap(),
+        );
+        close(
+            round_tripped.geometry.flute_length,
+            original.geometry.flute_length.unwrap(),
+        );
+        close(
+            round_tripped.geometry.taper_angle,
+            original.geometry.taper_angle.unwrap(),
+        );
+    }
+}
+
+#[test]
+fn sparse_fusion_tapered_mills_report_tip_reconstruction() {
+    let input = json!({"data":[
+        {"guid":"flat","type":"tapered mill","geometry":{"DC":2,"TA":5}},
+        {"guid":"ball","type":"tapered mill","tapered-type":"tapered_ball",
+         "geometry":{"DC":2,"TA":5}}
+    ]});
+    let report = import_fusion(&input.to_string(), None).unwrap();
+    let angle = 5_f64.to_radians();
+    for (tool, (kind, tip)) in report.library.tools.iter().zip([
+        (ToolKind::FlatEndmill, 2.0),
+        (
+            ToolKind::BallEndmill,
+            2.0 * (1.0 + angle.sin()) / angle.cos(),
+        ),
+    ]) {
+        assert_eq!(tool.kind, kind);
+        close(tool.geometry.tip_diameter, tip);
+        assert!(tool.geometry.diameter.is_none());
+        assert!(report
+            .issues
+            .iter()
+            .any(|issue| issue.tool_id.as_deref() == Some(&tool.id)
+                && issue.field == "geometry.tip_diameter"
+                && issue.severity == chipwise_tools::Severity::Warning));
+    }
+}

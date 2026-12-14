@@ -6,9 +6,11 @@ axis. In the part frame the tool axis is a unit vector from tip to spindle.
 Shape angles are radians. Catalog mapping converts catalog degrees, including
 included drill and chamfer angles and taper half-angles.
 
-For tapered flat and ball end mills, catalog mapping treats `geometry.diameter`
-as the largest cutting diameter, measured at the flute end. A mapping note
-records that assumption and the derived tip or ball nose diameter.
+Tapered flat and ball end mills require `geometry.tip_diameter`, the flat tip
+or ball nose diameter, plus `geometry.taper_angle` and `geometry.flute_length`.
+If supplied, `geometry.diameter` must agree with the modeled diameter at the
+flute end within 0.01 mm. See the [tool schema](../../cam/tools/SCHEMA.md#tapered-end-mills)
+for the formulas.
 
 ## Types
 

@@ -1,4 +1,7 @@
-use crate::{Geometry, Holder, HolderRef, Library, Tool, ToolKind, SCHEMA_VERSION};
+use crate::{
+    Geometry, Holder, HolderRef, Library, Tool, ToolKind, SCHEMA_VERSION,
+    TAPERED_DIAMETER_TOLERANCE_MM,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -262,7 +265,10 @@ fn validate_tool(tool: &Tool) -> Vec<Issue> {
             "Enter the tool manufacturer's speed limit in RPM.",
         ));
     }
-    if geometry.diameter.is_none() && !matches!(tool.kind, ToolKind::Other | ToolKind::Probe) {
+    if geometry.diameter.is_none()
+        && !geometry.is_tapered_endmill(tool.kind)
+        && !matches!(tool.kind, ToolKind::Other | ToolKind::Probe)
+    {
         issues.push(Issue::warning(
             id,
             "geometry.diameter",
@@ -341,12 +347,18 @@ fn validate_cutting_geometry(
     id: Option<&str>,
     issues: &mut Vec<Issue>,
 ) {
+    let tapered = geometry.is_tapered_endmill(kind);
+    let radius_diameter = if kind == ToolKind::BallEndmill {
+        geometry.ball_diameter()
+    } else if tapered {
+        geometry.tapered_cutting_diameter(kind)
+    } else {
+        geometry.diameter
+    };
     if let Some(radius) = geometry.corner_radius {
         if !radius.is_finite()
             || radius < 0.0
-            || geometry
-                .diameter
-                .is_some_and(|diameter| radius > diameter / 2.0 + 1e-9)
+            || radius_diameter.is_some_and(|diameter| radius > diameter / 2.0 + 1e-9)
         {
             issues.push(Issue::error(
                 id,
@@ -357,10 +369,10 @@ fn validate_cutting_geometry(
         }
     }
     if kind == ToolKind::BallEndmill
-        && geometry.diameter.is_some_and(|diameter| {
+        && radius_diameter.is_some_and(|diameter| {
             geometry
                 .corner_radius
-                .is_none_or(|radius| (radius - diameter / 2.0).abs() > 1e-6)
+                .map_or(!tapered, |radius| (radius - diameter / 2.0).abs() > 1e-6)
         })
     {
         issues.push(Issue::warning(
@@ -416,7 +428,9 @@ fn validate_cutting_geometry(
             ));
         }
     }
-    if let Some(tip) = geometry.tip_diameter {
+    if tapered {
+        validate_tapered_endmill(kind, geometry, id, issues);
+    } else if let Some(tip) = geometry.tip_diameter {
         if !tip.is_finite() || tip < 0.0 || geometry.diameter.is_some_and(|diameter| tip > diameter)
         {
             issues.push(Issue::error(
@@ -463,6 +477,79 @@ fn validate_cutting_geometry(
                 "Enter the tap's nominal thread size, such as M6.",
             ));
         }
+    }
+}
+
+fn validate_tapered_endmill(
+    kind: ToolKind,
+    geometry: &Geometry,
+    id: Option<&str>,
+    issues: &mut Vec<Issue>,
+) {
+    let ball = kind == ToolKind::BallEndmill;
+    let tip_hint = if ball {
+        "Enter the ball nose diameter (twice its radius) from the cutter drawing."
+    } else {
+        "Enter the diameter across the flat tip from the cutter drawing."
+    };
+    let tip_valid = match geometry.tip_diameter {
+        None => {
+            issues.push(Issue::error(
+                id,
+                "geometry.tip_diameter",
+                "A tapered end mill requires geometry.tip_diameter.",
+                tip_hint,
+            ));
+            false
+        }
+        Some(tip) if !tip.is_finite() || tip < 0.0 || (ball && tip == 0.0) => {
+            let message = if ball {
+                "A tapered ball end mill requires a positive geometry.tip_diameter."
+            } else {
+                "A tapered flat end mill requires a nonnegative geometry.tip_diameter."
+            };
+            issues.push(Issue::error(id, "geometry.tip_diameter", message, tip_hint));
+            false
+        }
+        Some(_) => true,
+    };
+    let Some(length) = geometry.flute_length else {
+        issues.push(Issue::error(
+            id,
+            "geometry.flute_length",
+            "A tapered end mill requires geometry.flute_length.",
+            "Enter the axial length from the tool tip to the end of the cutting flutes.",
+        ));
+        return;
+    };
+    if !tip_valid
+        || !length.is_finite()
+        || length <= 0.0
+        || geometry.taper_angle.is_some_and(|angle| angle >= 90.0)
+    {
+        return;
+    }
+    let Some(expected) = geometry.tapered_cutting_diameter(kind) else {
+        issues.push(Issue::error(
+            id,
+            "geometry.flute_length",
+            "The tapered geometry must reach the end of the nose and give a finite positive cutting diameter at the flute end.",
+            "Check the flute length, tip diameter, and taper angle on the cutter drawing.",
+        ));
+        return;
+    };
+    let tolerance = TAPERED_DIAMETER_TOLERANCE_MM;
+    if geometry.diameter.is_some_and(|diameter| {
+        diameter.is_finite()
+            && diameter > 0.0
+            && !(expected - tolerance..=expected + tolerance).contains(&diameter)
+    }) {
+        issues.push(Issue::error(
+            id,
+            "geometry.diameter",
+            format!("geometry.diameter must agree within {tolerance} mm with the {expected:.6} mm flute-end diameter defined by geometry.tip_diameter, geometry.taper_angle, and geometry.flute_length."),
+            "Correct the dimensions or omit geometry.diameter to compute it from the profile.",
+        ));
     }
 }
 

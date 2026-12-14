@@ -95,6 +95,10 @@ fn import_tool(
         .text(&["name", "description", "comment", "product-id"])
         .unwrap_or_else(|| format!("Fusion tool {}", index + 1));
     let original_type = fields.text(&["type", "tool_type", "family"]);
+    let tapered = original_type
+        .as_deref()
+        .is_some_and(|label| label.eq_ignore_ascii_case("tapered mill"));
+    let tapered_type = fields.text(&["tapered-type"]);
     let original_unit = fields.text(&["unit", "units"]);
     let unit = match &original_unit {
         Some(value) => FusionUnit::read(value),
@@ -137,7 +141,16 @@ fn import_tool(
         .and_then(|value| value.get("kind"))
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()?
-        .unwrap_or_else(|| fusion_kind(original_type.as_deref().unwrap_or_default(), &geometry));
+        .unwrap_or_else(|| {
+            if tapered && geometry.taper_angle.is_some_and(|angle| angle > 0.0) {
+                fusion_tapered_kind(&geometry, tapered_type.as_deref())
+            } else {
+                fusion_kind(original_type.as_deref().unwrap_or_default(), &geometry)
+            }
+        });
+    if tapered && geometry.is_tapered_endmill(kind) {
+        import_tapered_geometry(&mut geometry, kind, &id, issues);
+    }
     if kind == ToolKind::Other {
         let label = original_type.as_deref().unwrap_or("(missing)");
         issues.push(Issue::warning(
@@ -288,6 +301,62 @@ fn import_tool(
         },
         ..Tool::default()
     })
+}
+
+fn fusion_tapered_kind(geometry: &Geometry, subtype: Option<&str>) -> ToolKind {
+    match (subtype, geometry.corner_radius) {
+        (Some("tapered_ball"), _) => ToolKind::BallEndmill,
+        (None | Some("tapered_bull_nose"), None | Some(0.0)) => ToolKind::FlatEndmill,
+        // A positive radius on the bull-nose subtype describes a blended tip.
+        _ => ToolKind::Other,
+    }
+}
+
+fn import_tapered_geometry(
+    geometry: &mut Geometry,
+    kind: ToolKind,
+    id: &str,
+    issues: &mut Vec<Issue>,
+) {
+    let dc = geometry.diameter.take();
+    let ball = kind == ToolKind::BallEndmill;
+    // Fusion omits tip-diameter on tapered mills. Its legacy value is DC - 2*RE.
+    let needs_fallback = if ball {
+        geometry.tip_diameter = geometry.corner_radius.map(|radius| radius * 2.0);
+        if geometry.tip_diameter.is_none() {
+            let angle = geometry.taper_angle.unwrap_or_default();
+            geometry.tip_diameter = dc
+                .filter(|_| angle < 90.0)
+                .map(|dc| dc / ball_cone_intercept_factor(angle));
+            true
+        } else {
+            false
+        }
+    } else {
+        let needs_fallback = geometry.tip_diameter.is_none() && geometry.corner_radius.is_none();
+        geometry.tip_diameter = dc.or(geometry.tip_diameter);
+        needs_fallback
+    };
+    if needs_fallback && geometry.tip_diameter.is_some() {
+        issues.push(Issue::warning(
+            Some(id),
+            "geometry.tip_diameter",
+            if ball {
+                "Derived the ball nose diameter from Fusion's DC and TA."
+            } else {
+                "Used Fusion's DC as the tapered flat tip diameter."
+            },
+            "Verify the tip diameter against the cutter drawing.",
+        ));
+    }
+    geometry.diameter = geometry.tapered_cutting_diameter(kind);
+}
+
+// Fusion DC for a tapered ball is the diameter where the tangent cone, extended
+// toward the tip, meets the plane at the bottom of the ball.
+fn ball_cone_intercept_factor(taper_degrees: f64) -> f64 {
+    let (sine, cosine) = taper_degrees.to_radians().sin_cos();
+    cosine / (1.0 + sine)
 }
 
 fn import_holder(
@@ -503,17 +572,46 @@ fn export_tool(library: &Library, tool: &Tool) -> Result<Value> {
         .unwrap_or(FusionUnit::Millimeters);
     let geometry = &tool.geometry;
     let scale = unit.scale();
-    let label = tool
-        .source
-        .original_type
-        .as_deref()
-        .filter(|label| fusion_kind(label, geometry) == tool.kind)
-        .unwrap_or_else(|| canonical_fusion_kind(tool.kind));
+    let taper_angle = geometry
+        .taper_angle
+        .filter(|_| geometry.is_tapered_endmill(tool.kind));
+    let (label, subtype, diameter, corner_radius, tip_diameter) = if let Some(angle) = taper_angle {
+        let tip = geometry.tip_diameter.filter(|_| tool.max_cutting_diameter().is_some())
+            .ok_or_else(|| Error::Invalid(format!(
+                "Tool '{}' needs valid geometry.tip_diameter, geometry.taper_angle, and geometry.flute_length for Fusion tapered mill export.",
+                tool.id
+            )))?;
+        let (subtype, dc, radius) = if tool.kind == ToolKind::BallEndmill {
+            (
+                "tapered_ball",
+                tip * ball_cone_intercept_factor(angle),
+                tip / 2.0,
+            )
+        } else {
+            ("tapered_bull_nose", tip, 0.0)
+        };
+        ("tapered mill", Some(subtype), Some(dc), Some(radius), None)
+    } else {
+        let label = tool
+            .source
+            .original_type
+            .as_deref()
+            .filter(|label| fusion_kind(label, geometry) == tool.kind)
+            .unwrap_or_else(|| canonical_fusion_kind(tool.kind));
+        (
+            label,
+            None,
+            geometry.diameter,
+            geometry.corner_radius,
+            geometry.tip_diameter,
+        )
+    };
 
     let mut output = Map::new();
     output.insert("guid".into(), json!(tool.id));
     output.insert("description".into(), json!(tool.name));
     output.insert("type".into(), json!(label));
+    put(&mut output, "tapered-type", subtype);
     output.insert("unit".into(), json!(unit.name()));
     output.insert("BMC".into(), json!(tool.material));
     output.insert("GRADE".into(), json!("Mill Generic"));
@@ -530,15 +628,15 @@ fn export_tool(library: &Library, tool: &Tool) -> Result<Value> {
 
     let mut fields = Map::new();
     for (key, value) in [
-        ("DC", geometry.diameter),
+        ("DC", diameter),
         ("LCF", geometry.flute_length),
         ("LB", tool.stickout),
         ("OAL", geometry.overall_length),
         ("SFDM", geometry.shank_diameter),
         ("neck-diameter", geometry.neck_diameter),
         ("neck-length", geometry.neck_length),
-        ("RE", geometry.corner_radius),
-        ("tip-diameter", geometry.tip_diameter),
+        ("RE", corner_radius),
+        ("tip-diameter", tip_diameter),
         ("TP", geometry.pitch),
         ("assemblyGaugeLength", tool.gauge_length),
     ] {
@@ -569,7 +667,16 @@ fn export_tool(library: &Library, tool: &Tool) -> Result<Value> {
     }
 
     let mut extension = Map::new();
-    if fusion_kind(label, geometry) != tool.kind {
+    let exported_kind = if subtype.is_some() {
+        if tool.kind == ToolKind::BallEndmill {
+            ToolKind::BallEndmill
+        } else {
+            ToolKind::FlatEndmill
+        }
+    } else {
+        fusion_kind(label, geometry)
+    };
+    if exported_kind != tool.kind {
         extension.insert("kind".into(), json!(tool.kind));
     }
     put(&mut extension, "min_pitch_mm", geometry.min_pitch);

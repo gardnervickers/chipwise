@@ -182,3 +182,75 @@ fn an_explicit_invalid_drill_point_is_an_error_in_native_and_fusion() {
             .any(|issue| issue.field == "geometry.tip_angle" && issue.severity == Severity::Error));
     }
 }
+
+#[test]
+fn tapered_endmills_require_a_tip_and_check_the_optional_flute_end_diameter() {
+    let angle = 10_f64.to_radians();
+    for (kind, tip, intercept) in [
+        (ToolKind::FlatEndmill, 0.0, 0.0),
+        (ToolKind::SingleFluteEndmill, 3.0, 3.0),
+        (
+            ToolKind::BallEndmill,
+            4.0,
+            4.0 * angle.cos() / (1.0 + angle.sin()),
+        ),
+    ] {
+        let mut library = Library::new("Tapered tools");
+        let mut tapered = tool("tapered", kind);
+        tapered.geometry.taper_angle = Some(10.0);
+        tapered.geometry.flute_length = Some(12.0);
+        let expected = intercept + 24.0 * angle.tan();
+        library.tools.push(tapered);
+        let issues = validate(&library);
+        assert!(issues.iter().any(|issue| issue.severity == Severity::Error
+            && issue.field == "geometry.tip_diameter"
+            && !issue.fix_hint.is_empty()));
+
+        library.tools[0].geometry.tip_diameter = Some(tip);
+        for diameter in [None, Some(expected), Some(expected + 0.009)] {
+            library.tools[0].geometry.diameter = diameter;
+            assert!(validate(&library)
+                .iter()
+                .all(|issue| !issue.field.starts_with("geometry.")));
+            assert!((library.tools[0].max_cutting_diameter().unwrap() - expected).abs() < 1e-9);
+        }
+
+        library.tools[0].geometry.diameter = Some(expected - 0.011);
+        assert!(validate(&library)
+            .iter()
+            .any(|issue| issue.severity == Severity::Error
+                && issue.field == "geometry.diameter"
+                && issue.message.contains("geometry.tip_diameter")));
+
+        library.tools[0].geometry.diameter = None;
+        library.tools[0].geometry.tip_diameter = Some(if kind == ToolKind::BallEndmill {
+            0.0
+        } else {
+            -1.0
+        });
+        assert!(validate(&library).iter().any(
+            |issue| issue.severity == Severity::Error && issue.field == "geometry.tip_diameter"
+        ));
+    }
+}
+
+#[test]
+fn tapered_ball_flute_can_end_at_tangency() {
+    let mut ball = tool("ball", ToolKind::BallEndmill);
+    let angle = 45_f64.to_radians();
+    let tangent_z = 2.0 * (1.0 - angle.sin());
+    ball.geometry.taper_angle = Some(45.0);
+    ball.geometry.tip_diameter = Some(4.0);
+    ball.geometry.corner_radius = Some(2.0);
+    ball.geometry.flute_length = Some(tangent_z);
+    ball.geometry.diameter = Some(4.0 * angle.cos());
+    let mut library = Library::new("Tapered ball");
+    library.tools.push(ball);
+    assert!(validate(&library)
+        .iter()
+        .all(|issue| !issue.field.starts_with("geometry.")));
+    library.tools[0].geometry.flute_length = Some(tangent_z - 0.1);
+    assert!(validate(&library)
+        .iter()
+        .any(|issue| issue.severity == Severity::Error && issue.field == "geometry.flute_length"));
+}

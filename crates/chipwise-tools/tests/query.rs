@@ -356,3 +356,49 @@ fn bare_cutter_length_can_rule_out_reach_without_installed_stickout() {
     assert!(report.candidates.is_empty());
     assert!(report.rejections[0].reasons[0].contains("entire cutter is 20.000 mm long"));
 }
+
+#[test]
+fn tapered_endmills_use_flute_end_diameter_for_opening_ranking_and_machine_fit() {
+    let mut tapered = tool("tapered", ToolKind::FlatEndmill, 3.0, 25.0);
+    tapered.geometry.diameter = None;
+    tapered.geometry.tip_diameter = Some(3.0);
+    tapered.geometry.taper_angle = Some(5.0);
+    let diameter = 3.0 + 44.0 * 5_f64.to_radians().tan();
+    let straight = tool("straight", ToolKind::FlatEndmill, 6.0, 25.0);
+    let slot = json!({"kind":"slot","width":7,"depth":10});
+    let report = query(vec![straight, tapered.clone()], slot.clone(), None);
+    assert_eq!(ids(&report), ["tapered", "straight"]);
+    assert!((report.candidates[0].limits.diameter - diameter).abs() < 1e-9);
+
+    let report = query(
+        vec![tapered.clone()],
+        json!({"kind":"slot","width":6,"depth":10}),
+        None,
+    );
+    assert!(report.candidates.is_empty());
+    assert!(report.rejections[0].reasons[0].contains("too wide"));
+
+    let mut machine = chipwise_tools::bundled_machines().unwrap().remove(0);
+    machine.max_tool_diameter = Some(6.0);
+    let report = query(vec![tapered], slot, Some(&machine));
+    assert!(report.candidates.is_empty());
+    assert!(report.rejections[0]
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("machine allows")));
+}
+
+#[test]
+fn tapered_ball_uses_nose_radius_for_freeform_fit() {
+    let mut ball = tool("ball", ToolKind::BallEndmill, 3.0, 25.0);
+    ball.geometry.diameter = None;
+    ball.geometry.tip_diameter = Some(3.0);
+    ball.geometry.taper_angle = Some(5.0);
+    let report = query(
+        vec![ball],
+        json!({"kind":"freeform","min_concave_radius":2,"depth":10}),
+        None,
+    );
+    assert_eq!(ids(&report), ["ball"]);
+    assert!(report.candidates[0].limits.diameter > 4.0);
+}

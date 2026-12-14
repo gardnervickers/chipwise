@@ -118,7 +118,7 @@ fn convert_tool(
             ToolKind::Other
         });
     if kind == ToolKind::BallEndmill && geometry.corner_radius.is_none() {
-        geometry.corner_radius = geometry.diameter.map(|diameter| diameter / 2.0);
+        geometry.corner_radius = geometry.ball_diameter().map(|diameter| diameter / 2.0);
     }
     if kind == ToolKind::Tap && geometry.thread_size.is_none() {
         geometry.thread_size = metric_thread_size(&name);

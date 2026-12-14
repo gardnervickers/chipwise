@@ -38,6 +38,9 @@ struct ToolMetadata {
     corner_radius_mm: Option<f64>,
     included_angle_deg: Option<f64>,
     shank_diameter_mm: Option<f64>,
+    #[serde(alias = "taper_angle")]
+    taper_angle_deg: Option<f64>,
+    #[serde(alias = "tip_diameter")]
     tip_diameter_mm: Option<f64>,
     material_overrides: Option<Value>,
     material_adjustments: Option<Value>,
@@ -76,8 +79,9 @@ fn import_table(
         let row = parse_row(fields)
             .map_err(|error| Error::Invalid(format!("Tool table line {}: {error}.", index + 1)))?;
         let number = row.number;
-        let mut tool = tool_from_row(row, comment, index, source_file, &mut issues);
-        if let Some(record) = metadata.tools.get(&number) {
+        let record = metadata.tools.get(&number);
+        let mut tool = tool_from_row(row, comment, index, source_file, record, &mut issues);
+        if let Some(record) = record {
             apply_metadata(&mut tool, record, comment.is_empty());
         }
         if tool.kind == ToolKind::Other {
@@ -144,6 +148,7 @@ fn tool_from_row(
     comment: &str,
     index: usize,
     source_file: Option<&str>,
+    metadata: Option<&ToolMetadata>,
     issues: &mut Vec<Issue>,
 ) -> Tool {
     let number = row.number;
@@ -166,10 +171,23 @@ fn tool_from_row(
         .collect();
     let flutes = flute_count(&words);
     let nominal_diameter = nominal_inch_diameter(&dimension_words);
-    let kind = infer_kind(&words, flutes, nominal_diameter.is_some());
+    let inferred_kind = infer_kind(&words, flutes, nominal_diameter.is_some());
+    let kind = metadata
+        .and_then(|record| {
+            record
+                .family
+                .as_deref()
+                .and_then(parse_tool_kind)
+                .or_else(|| record.ballnose.then_some(ToolKind::BallEndmill))
+        })
+        .unwrap_or(inferred_kind);
+    let taper_angle = metadata.and_then(|record| record.taper_angle_deg);
     let diameter = row.diameter.filter(|value| *value != 0.0).or_else(|| {
+        if kind.is_taperable_endmill() && taper_angle.is_some_and(|angle| angle > 0.0) {
+            return None;
+        }
         if !matches!(
-            kind,
+            inferred_kind,
             ToolKind::FlatEndmill
                 | ToolKind::SingleFluteEndmill
                 | ToolKind::BallEndmill
@@ -211,6 +229,7 @@ fn tool_from_row(
             flute_length: comment_flute_length(&dimension_words),
             flutes,
             corner_radius,
+            taper_angle,
             ..Geometry::default()
         },
         gauge_length,
@@ -399,11 +418,6 @@ fn infer_material(words: &[&str]) -> &'static str {
 }
 
 fn apply_metadata(tool: &mut Tool, record: &ToolMetadata, comment_was_empty: bool) {
-    if let Some(kind) = record.family.as_deref().and_then(parse_tool_kind) {
-        tool.kind = kind;
-    } else if record.ballnose {
-        tool.kind = ToolKind::BallEndmill;
-    }
     if comment_was_empty {
         if let Some(name) = &record.name {
             tool.name.clone_from(name);
@@ -424,7 +438,7 @@ fn apply_metadata(tool: &mut Tool, record: &ToolMetadata, comment_was_empty: boo
     tool.geometry.tip_angle = record.included_angle_deg;
     tool.geometry.corner_radius = record.corner_radius_mm.or_else(|| {
         if tool.kind == ToolKind::BallEndmill {
-            tool.geometry.diameter.map(|diameter| diameter / 2.0)
+            tool.geometry.ball_diameter().map(|diameter| diameter / 2.0)
         } else {
             None
         }
@@ -459,7 +473,7 @@ pub fn export_linuxcnc(library: &Library) -> Result<String> {
             )));
         }
         write!(table, "T{number} P{number}").expect("writing to a string cannot fail");
-        if let Some(diameter) = tool.geometry.diameter {
+        if let Some(diameter) = tool.max_cutting_diameter() {
             if !diameter.is_finite() || diameter < 0.0 {
                 return Err(Error::Invalid(format!(
                     "T{number} has an invalid diameter."

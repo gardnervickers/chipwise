@@ -1,6 +1,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use chipwise_tools::{Geometry, Holder, HolderRef, Library, Tool, ToolKind};
+use chipwise_tools::{
+    Geometry, Holder, HolderRef, Library, TAPERED_DIAMETER_TOLERANCE_MM, Tool, ToolKind,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{invalid, positive};
@@ -40,8 +42,8 @@ impl Cutter {
     /// Maps the metric `chipwise-tools` catalog entry into a revolved cutter.
     ///
     /// Included tip angles and taper half angles enter in degrees and are
-    /// converted to radians. Tapered end mills use the catalog's nominal
-    /// maximum cutting diameter at the flute end. Dovetail height and slot
+    /// converted to radians. Tapered end mills use the specified tip diameter,
+    /// taper, and flute length. Dovetail height and slot
     /// width come from the catalog flute length. A skim, tooth, insert, or
     /// thread form that the catalog cannot specify uses an envelope and a
     /// mapping note. A tapered bullnose needs a profile the catalog adapter
@@ -49,6 +51,12 @@ impl Cutter {
     /// Probe envelopes have no cutting surfaces.
     pub fn from_tool(tool: &Tool) -> Result<MappedCutter, CutterError> {
         let geometry = &tool.geometry;
+        if tool.kind.is_taperable_endmill() {
+            let angle = taper(geometry.taper_angle)?;
+            if angle > 0.0 {
+                return map_tapered_endmill(tool, angle);
+            }
+        }
         let diameter = required_positive(geometry.diameter, "geometry.diameter")?;
         let mut notes = Vec::new();
         report_unused_taper(tool, &mut notes)?;
@@ -58,71 +66,8 @@ impl Cutter {
             required_positive(geometry.flute_length, "geometry.flute_length")?
         };
         let shape = match tool.kind {
-            ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill => {
-                let taper = taper(geometry.taper_angle)?;
-                if taper > 0.0 {
-                    let tip_diameter = diameter - 2.0 * flute_length * taper.tan();
-                    if !tip_diameter.is_finite() || tip_diameter < 0.0 {
-                        return Err(invalid(
-                            "geometry.taper_angle",
-                            "The taper and flute length give a negative tip diameter. Check the taper, diameter, and flute length.",
-                        ));
-                    }
-                    if let Some(tip) = geometry.tip_diameter
-                        && (!tip.is_finite() || (tip - tip_diameter).abs() > 1e-9)
-                    {
-                        return Err(invalid(
-                            "geometry.tip_diameter",
-                            "The tip diameter does not agree with the nominal diameter, flute length, and taper.",
-                        ));
-                    }
-                    note(
-                        &mut notes,
-                        "geometry.diameter",
-                        "Derived the tip diameter from the maximum diameter at the flute end, taper, and flute length.",
-                    );
-                    CutterShape::TaperedFlat {
-                        tip_diameter,
-                        half_angle: taper,
-                        length: flute_length,
-                    }
-                } else {
-                    CutterShape::Flat { diameter }
-                }
-            }
-            ToolKind::BallEndmill => {
-                let taper = taper(geometry.taper_angle)?;
-                if taper > 0.0 {
-                    let radial_run = diameter / 2.0 - flute_length * taper.tan();
-                    // Extend the tangent cone to z=0. There its radius is R*cos(a)/(1+sin(a)).
-                    let ball_diameter = 2.0 * radial_run * (1.0 + taper.sin()) / taper.cos();
-                    if !ball_diameter.is_finite() || ball_diameter <= 0.0 {
-                        return Err(invalid(
-                            "geometry.taper_angle",
-                            "The taper is too steep for the nominal diameter and flute length.",
-                        ));
-                    }
-                    let tangency = (ball_diameter / 2.0) * (1.0 - taper.sin());
-                    if flute_length < tangency {
-                        return Err(invalid(
-                            "geometry.flute_length",
-                            "The flute ends before the ball can meet the taper. Check the cutter drawing.",
-                        ));
-                    }
-                    note(
-                        &mut notes,
-                        "geometry.diameter",
-                        "Derived the ball nose diameter from the maximum flute diameter, taper, and flute length.",
-                    );
-                    CutterShape::TaperedBall {
-                        ball_diameter,
-                        half_angle: taper,
-                        length: flute_length,
-                    }
-                } else {
-                    CutterShape::Ball { diameter }
-                }
-            }
+            ToolKind::FlatEndmill | ToolKind::SingleFluteEndmill => CutterShape::Flat { diameter },
+            ToolKind::BallEndmill => CutterShape::Ball { diameter },
             ToolKind::BullnoseEndmill => CutterShape::Bull {
                 diameter,
                 corner_radius: required(geometry.corner_radius, "geometry.corner_radius")?,
@@ -240,6 +185,48 @@ impl Cutter {
     }
 }
 
+fn map_tapered_endmill(tool: &Tool, half_angle: f64) -> Result<MappedCutter, CutterError> {
+    let geometry = &tool.geometry;
+    let tip_diameter = required(geometry.tip_diameter, "geometry.tip_diameter")?;
+    let length = required_positive(geometry.flute_length, "geometry.flute_length")?;
+    let shape = if tool.kind == ToolKind::BallEndmill {
+        CutterShape::TaperedBall {
+            ball_diameter: positive(tip_diameter, "geometry.tip_diameter")?,
+            half_angle,
+            length,
+        }
+    } else {
+        CutterShape::TaperedFlat {
+            tip_diameter,
+            half_angle,
+            length,
+        }
+    };
+    let cutter = Cutter::new(shape, length).map_err(geometry_error)?;
+    if let Some(diameter) = geometry.diameter {
+        let diameter = positive(diameter, "geometry.diameter")?;
+        let expected = tool.max_cutting_diameter().ok_or_else(|| {
+            invalid(
+                "geometry.flute_length",
+                "The tapered cutting diameter is not finite and positive.",
+            )
+        })?;
+        let tolerance = TAPERED_DIAMETER_TOLERANCE_MM;
+        if !(expected - tolerance..=expected + tolerance).contains(&diameter) {
+            return Err(invalid(
+                "geometry.diameter",
+                &format!(
+                    "geometry.diameter must agree within {tolerance} mm with the {expected:.6} mm flute-end diameter defined by geometry.tip_diameter, geometry.taper_angle, and geometry.flute_length."
+                ),
+            ));
+        }
+    }
+    Ok(MappedCutter {
+        cutter,
+        notes: Vec::new(),
+    })
+}
+
 impl Assembly {
     /// Maps a cutter and holder, resolving inline holders when no override is supplied.
     ///
@@ -263,7 +250,7 @@ impl Assembly {
                 "geometry.shank_diameter",
                 "Used the nominal cutter diameter for the unmeasured shank.",
             );
-            required_positive(tool.geometry.diameter, "geometry.diameter")?
+            required_positive(tool.max_cutting_diameter(), "geometry.diameter")?
         };
         let stickout = match tool.stickout {
             Some(length) => {
@@ -484,7 +471,7 @@ fn geometry_error(error: CutterError) -> CutterError {
     match error {
         CutterError::InvalidDimension { field, message } => {
             let field = match field.as_str() {
-                "ball_diameter" => "diameter",
+                "ball_diameter" => "tip_diameter",
                 "height" | "width" | "length" => "flute_length",
                 "point_angle" => "tip_angle",
                 "half_angle" => "taper_angle",

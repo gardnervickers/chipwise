@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA_VERSION: u32 = 1;
+pub const TAPERED_DIAMETER_TOLERANCE_MM: f64 = 0.01;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Library {
@@ -66,6 +67,13 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
+    pub fn is_taperable_endmill(self) -> bool {
+        matches!(
+            self,
+            Self::FlatEndmill | Self::SingleFluteEndmill | Self::BallEndmill
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::FlatEndmill => "flat end mill",
@@ -148,6 +156,16 @@ impl Tool {
         }
     }
 
+    /// Largest cutting diameter in millimeters. For a tapered flat or ball end
+    /// mill this is computed from the tip, taper, and axial flute length.
+    pub fn max_cutting_diameter(&self) -> Option<f64> {
+        if self.geometry.is_tapered_endmill(self.kind) {
+            self.geometry.tapered_cutting_diameter(self.kind)
+        } else {
+            self.geometry.diameter
+        }
+    }
+
     /// Axial length of the exposed cutting edges, including a drill's point.
     /// Both flute length and below-holder length must be known.
     pub fn effective_cutting_length(&self) -> Option<f64> {
@@ -193,8 +211,11 @@ fn positive(value: f64) -> Option<f64> {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Geometry {
+    /// Cutting diameter in mm. On a tapered end mill this is the optional
+    /// maximum at the flute end and must agree with the defined profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diameter: Option<f64>,
+    /// Axial cutting length in mm, measured from the tool tip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flute_length: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -209,8 +230,12 @@ pub struct Geometry {
     pub corner_radius: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_angle: Option<f64>,
+    /// Angle of one side of the taper to the tool axis, in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taper_angle: Option<f64>,
+    /// Required for tapered flat and ball end mills. This is the flat tip
+    /// diameter (zero or greater) or the ball nose diameter (positive), in mm.
+    /// For chamfer and spot cutters this is the diameter at the small end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_diameter: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,6 +250,47 @@ pub struct Geometry {
     pub max_pitch: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_size: Option<String>,
+}
+
+impl Geometry {
+    pub(crate) fn is_tapered_endmill(&self, kind: ToolKind) -> bool {
+        kind.is_taperable_endmill() && self.taper_angle.is_some_and(|angle| angle > 0.0)
+    }
+
+    /// Diameter at the flute end of a tapered flat or ball end mill. Returns
+    /// `None` when the profile dimensions are missing or invalid.
+    pub fn tapered_cutting_diameter(&self, kind: ToolKind) -> Option<f64> {
+        if !self.is_tapered_endmill(kind) {
+            return None;
+        }
+        let angle = self.taper_angle?.to_radians();
+        let length = positive(self.flute_length?)?;
+        let tip = self.tip_diameter?;
+        if !tip.is_finite() || tip < 0.0 || angle >= std::f64::consts::FRAC_PI_2 {
+            return None;
+        }
+
+        let cone_intercept = if kind == ToolKind::BallEndmill {
+            let (sine, cosine) = angle.sin_cos();
+            let intercept = positive(tip)? * (cosine / (1.0 + sine));
+            let tangent_z = (intercept / 2.0) * cosine;
+            if tangent_z - length > 8.0 * f64::EPSILON * length {
+                return None;
+            }
+            intercept
+        } else {
+            tip
+        };
+        positive(cone_intercept + length * angle.tan() * 2.0)
+    }
+
+    pub(crate) fn ball_diameter(&self) -> Option<f64> {
+        if self.is_tapered_endmill(ToolKind::BallEndmill) {
+            self.tip_diameter
+        } else {
+            self.diameter
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

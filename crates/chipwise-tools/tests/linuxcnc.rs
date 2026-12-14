@@ -251,3 +251,21 @@ fn derives_z_from_the_holder_gauge_and_measured_stickout() {
     library.tools[0].stickout_is_estimate = true;
     assert_eq!(export_linuxcnc(&library).unwrap(), "T1 P1 ;Mill\n");
 }
+
+#[test]
+fn tapered_linuxcnc_overlay_uses_tip_geometry_when_d_is_absent() {
+    let report = import_linuxcnc_with_metadata(
+        "T1 P1 ; 1/8 in ball end mill",
+        "tools:\n  1:\n    ballnose: true\n    tip_diameter: 2.0\n    taper_angle: 5.0\n    flute_length_mm: 10.0\n",
+        None,
+    ).unwrap();
+    assert!(report.issues.is_empty());
+    let cutter = tool(&report.library, 1);
+    assert_eq!(cutter.geometry.tip_diameter, Some(2.0));
+    assert_eq!(cutter.geometry.corner_radius, Some(1.0));
+    assert!(cutter.geometry.diameter.is_none());
+    let table = export_linuxcnc(&report.library).unwrap();
+    let round_tripped = import_linuxcnc(&table, None).unwrap().library;
+    let exported_diameter = tool(&round_tripped, 1).geometry.diameter.unwrap();
+    assert!((exported_diameter - cutter.max_cutting_diameter().unwrap()).abs() < 1e-6);
+}

@@ -45,6 +45,7 @@ All functions and model types are exported at the crate root. `Result<T>` contai
 | `tool_fits_machine(&tool, &machine)` | `Vec<Issue>`, resolving an inline holder when present. |
 | `tool_fits_machine_with_holder(&tool, library.holder_for(&tool), &machine)` | The same checks with a holder resolved from the library. |
 | `Tool::effective_cutting_length()` | The smaller of flute length and stickout, when both are known. |
+| `Tool::max_cutting_diameter()` | Largest cutting diameter. For a tapered end mill, this is computed from the tip, taper and axial flute length. |
 | `Tool::max_reachable_depth(holder, opening_width)` | Stickout plus the portion of the modeled holder envelope that fits a centered opening. Without a known opening or envelope, the holder stays above the opening. |
 | `Tool::assembly_gauge_length(holder)`, `Holder::envelope()` | Optional assembly gauge length and ordered `(z, radius)` pairs, respectively. |
 
@@ -54,11 +55,15 @@ Issues contain `severity` (`error` or `warning`), `tool_id` (string or null for 
 
 **Fusion.** Imports `data` in tool-array order and maps `DC`, `LCF`, `OAL`, `SFDM`, `RE`, `NOF`, and thread fields to native geometry. It converts inch dimensions and holder segments to millimeters, including holders with their own unit. `SIG` is the drill or spot point angle. For a chamfer-family tool, an explicit included angle takes precedence and `TA` supplies the half-angle when present. The full included angle is twice the taper angle. [Autodesk tool reference](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUID-A0197982-0082-45AF-B848-8D62CAF57C49.htm)
 
+Fusion's bundled `tapered mill` records use `tapered-type`. For `tapered_bull_nose` with `RE = 0`, `DC` is the flat tip diameter. For `tapered_ball`, `RE` is the nose radius and `DC = 2 × RE × cos(TA) / (1 + sin(TA))`, the diameter where the tangent cone would meet the tool tip plane. Import computes the native flute-end `diameter` from the tip, `TA` and `LCF`. For a sparse record with only `DC` and `TA`, import recovers the tip from `DC` using the subtype and reports a warning. With no subtype or radius supplied, it assumes a flat tip. Export writes Fusion's `DC`, `RE` and subtype. Fusion's legacy `tip-diameter` is the flat land diameter (`DC − 2 × RE`) and is omitted in its bundled tapered records.
+
 Stickout comes from the explicit below-holder length, then the difference between the assembly and holder gauges, then `LB` as an estimated body-length proxy. Identical embedded holder definitions share a library entry. Unsupported cutters import as `other` with the original type and a warning. Export re-embeds referenced holders. It preserves the tool's Fusion source units when available so `start-values` presets retain their meaning. Additional modeled fields such as coolant, ranged pitch and arbitrary overrides can use a `chipwise` extension. Standalone holders and unmodeled Fusion metadata are outside the exchange.
 
 **LinuxCNC.** Imports metric `T`, `P`, `D`, and `Z` table fields. The comment supplies the name and may identify the cutter family, flute count, or an inch fraction marked `LOC` for length of cut. Unknown families produce a warning. When `D` is missing or zero, a recognized end mill with an unambiguous fractional inch diameter in its comment can supply that dimension, with a warning. The table has no stickout or point angle fields. Missing point angles are validation warnings. A positive Z offset is a gauge-length proxy, with a warning to verify the controller datum. Zero and negative offsets leave the gauge length unknown. The companion YAML can supply known cutter geometry such as stickout, flute length, and point angle. Its supplied flute length takes precedence over a comment. Export requires unique T numbers, sets `P` from `T`, and writes the name as the comment. It emits `D` and `Z` when diameter and gauge length are available. Axis offsets and tool table calibration metadata beyond these fields are outside the exchange.
 
 **Default.** Reads the CAM default library's flat tool records, including `type`, geometry, and optional tool numbers. Accepts nested geometry and common metric aliases. The paired `holder_diameter` and `holder_length` fields supply shared cylindrical holders. Pitch ranges, cutter-specific overrides, and explicit cutter dimensions are preserved. Global CAM settings such as `clearance_mm` are consumed by the planner outside this tool library.
+
+Default records and LinuxCNC YAML overlays accept `tip_diameter` or `tip_diameter_mm`, and `taper_angle` or `taper_angle_deg`. For a tapered end mill, LinuxCNC's `D` field is the flute-end diameter. If `D` is omitted, the supplied tip, taper and flute length define the diameter.
 
 ## Feature queries
 
@@ -77,6 +82,8 @@ Feature JSON has a `kind` tag and the fields below. Lengths are in millimeters, 
 Pocket and slot depth may be cut in axial steps when the cutter body clears the modeled opening. Holder entry uses 0.1 mm diametral clearance. Reach checks for other feature kinds keep the holder above the work. Holder and cutter-body checks use the supplied opening width. Actual clearance along a toolpath depends on local geometry, cutter offset, fixturing, and the selected path. Thread milling also requires verifying the pilot opening and thread form. Thread lead and blind-hole bottom allowances depend on the cutter and operation.
 
 A candidate contains `tool_id`, `score`, `reasons` (plain-English strings), and `limits` (`diameter`, `stickout`, `stickout_is_estimate`, `required_depth`, `max_reachable_depth`, `effective_cutting_length`, `reach_warning`, `min_rpm`, `max_rpm`). Unknown limits are null. A non-null `reach_warning` describes which installed dimensions to verify before cutting. Known length shortfalls still cause rejection. For features that keep the holder above the work, the overall cutter length bounds the possible reach. Ranking uses the logarithm of a stiffness proxy, `diameter⁴ / stickout³`, descending, with tool ID breaking ties. For unknown stickout, scoring uses the larger of required depth and diameter as its length. Unverified reach subtracts 3 from the score. A rejection contains `tool_id` and `reasons`. Candidate selection provides a geometry and RPM screen. Feeds, toolpath collision checks, and machining acceptance remain downstream.
+
+For tapered end mills, opening fit, candidate diameter and ranking use the computed flute-end diameter. Freeform fit uses the tapered ball's nose radius.
 
 ## Machine profiles
 

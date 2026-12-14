@@ -170,12 +170,47 @@
         "units",
         "geometry",
         "source"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {"enum": ["flat_endmill", "single_flute_endmill", "ball_endmill"]},
+              "geometry": {
+                "required": ["taper_angle"],
+                "properties": {
+                  "taper_angle": {"type": "number", "exclusiveMinimum": 0}
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "geometry": {
+                "required": ["tip_diameter", "flute_length"],
+                "properties": {
+                  "tip_diameter": {"type": "number"},
+                  "flute_length": {"type": "number"}
+                }
+              }
+            },
+            "if": {"properties": {"kind": {"const": "ball_endmill"}}},
+            "then": {
+              "properties": {
+                "geometry": {
+                  "properties": {"tip_diameter": {"exclusiveMinimum": 0}}
+                }
+              }
+            }
+          }
+        }
       ]
     },
     "geometry": {
       "type": "object",
       "properties": {
         "diameter": {
+          "description": "Maximum cutting diameter in mm. For a tapered end mill, optional and must agree with the flute-end diameter calculated from tip_diameter, taper_angle, and flute_length within 0.01 mm.",
           "type": [
             "number",
             "null"
@@ -183,6 +218,7 @@
           "exclusiveMinimum": 0
         },
         "flute_length": {
+          "description": "Axial cutting length in mm measured from the cutter tip.",
           "type": [
             "number",
             "null"
@@ -254,6 +290,7 @@
           "maximum": 180
         },
         "taper_angle": {
+          "description": "Angle from one flank to the cutter axis in degrees.",
           "type": [
             "number",
             "null"
@@ -262,6 +299,7 @@
           "exclusiveMaximum": 90
         },
         "tip_diameter": {
+          "description": "Tip diameter in mm. For a tapered flat end mill this is the flat tip diameter. For a tapered ball end mill this is twice the nose radius. For chamfer and spot cutters it is the diameter at the small end.",
           "type": [
             "number",
             "null"
