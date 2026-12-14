@@ -414,11 +414,13 @@ fn only_allowed_unsplit_uncompensated_passes_can_reverse() {
         vec![
             PieceOrder {
                 index: 0,
-                reversed: false
+                reversed: false,
+                movable_start: false,
             },
             PieceOrder {
                 index: 1,
-                reversed: true
+                reversed: true,
+                movable_start: false,
             },
         ]
     );
@@ -464,11 +466,13 @@ fn only_allowed_unsplit_uncompensated_passes_can_reverse() {
         vec![
             PieceOrder {
                 index: 1,
-                reversed: false
+                reversed: false,
+                movable_start: false,
             },
             PieceOrder {
                 index: 2,
-                reversed: false
+                reversed: false,
+                movable_start: false,
             },
         ]
     );

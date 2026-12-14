@@ -99,6 +99,10 @@ impl FloorFinish {
         let ramp_angle = 3.0_f64.to_radians();
         let one_way = self.one_way();
         LinkOptions {
+            schedule: chipwise_camcore::link::ScheduleOptions {
+                allow_reseam: true,
+                ..Default::default()
+            },
             stock: chipwise_camcore::link::StockOptions {
                 linking: StockLinking::Incoming,
                 finish: Some(FinishStockLimits {

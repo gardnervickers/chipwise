@@ -52,6 +52,8 @@ pub(super) struct State {
 pub(super) struct Checkpoint {
     spans: usize,
     reports: usize,
+    entry_refusals: usize,
+    left_out: usize,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     cut_track: u64,
@@ -64,6 +66,8 @@ impl State {
             cut_track: cut_track.mark(),
             spans: self.spans.len(),
             reports: self.reports.len(),
+            entry_refusals: self.entry_refusals.len(),
+            left_out: self.left_out.len(),
             end: self.end,
             recent_cuts: self.recent_cuts.clone(),
             section: self.section,
@@ -78,6 +82,8 @@ impl State {
             findings.retain(|hit| hit.span < checkpoint.spans);
         }
         self.reports.truncate(checkpoint.reports);
+        self.entry_refusals.truncate(checkpoint.entry_refusals);
+        self.left_out.truncate(checkpoint.left_out);
         self.end = checkpoint.end;
         self.recent_cuts = checkpoint.recent_cuts;
         self.section = checkpoint.section;
@@ -92,10 +98,7 @@ impl State {
 
     /// Whether a preview located an uncertified cut on a span from `from` on.
     pub(super) fn has_findings_from(&self, from: usize) -> bool {
-        self.findings
-            .iter()
-            .flatten()
-            .any(|hit| hit.span >= from)
+        self.findings.iter().flatten().any(|hit| hit.span >= from)
     }
 }
 
@@ -192,6 +195,72 @@ impl Connection {
     }
 }
 
+pub(super) enum Outcome<T = ()> {
+    Cut(T),
+    /// An entry refusal the caller permits as partial coverage.
+    NoEntry(PlanError),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Approach {
+    Normal,
+    CuttingLead,
+    /// At an alternative start only consider direct connections or an
+    /// approach in air. Never add a cutting extension to relocate a seam.
+    Open,
+}
+
+/// A checked route, before publishing any span, cut history or report.
+struct Route {
+    lead: Lead,
+    connection: Connection,
+    lead_in_blocked: Option<Rejection>,
+    out: Lead,
+    cutting_exit: bool,
+    lead_out_blocked: Option<Rejection>,
+    locate_cut_stock: bool,
+}
+
+impl Route {
+    fn check_alternative(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        divided: Option<&ResolvedPass>,
+        tag: &MoveTag,
+    ) -> Result<(), PlanError> {
+        if let Some(pass) = divided {
+            super::seam::audit(checks, pass)?;
+        }
+        if let Some(finish) = checks.finish_stock {
+            finish.entries(&self.connection.spans)?;
+            let leads: Vec<_> = self
+                .lead
+                .motions(true)
+                .chain(self.out.motions(false))
+                .map(|motion| motion_span(motion, checks.job, tag))
+                .collect();
+            finish.entries(&leads)?;
+        }
+        Ok(())
+    }
+
+    /// Prefer a pair that keeps both first choices at full size and can
+    /// approach without a plunge through material. An explicitly disabled
+    /// lead is a first choice too.
+    fn preferred(&self, checks: &Checks<'_, '_, '_>) -> bool {
+        let open = match self.connection.entry {
+            None | Some(EntrySelection::Air) => true,
+            Some(EntrySelection::Style { index }) => matches!(
+                checks.options.entry.styles.get(index),
+                Some(EntryStyle::FromOutsideStock { .. })
+            ),
+            _ => false,
+        };
+        open && self.lead.requested(&checks.options.leads.inbound)
+            && self.out.requested(&checks.options.leads.outbound)
+    }
+}
+
 impl State {
     pub(super) fn piece(
         &mut self,
@@ -200,13 +269,11 @@ impl State {
         pass: &ResolvedPass,
         item: PieceOrder,
         retry_after_prefix: bool,
-    ) -> Result<bool, PlanError> {
+    ) -> Result<Outcome, PlanError> {
         checks
             .env
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
-        checks.reset_avoid();
-        self.withdrawal_blocked.set(false);
         let tag = tag(pass.info.id);
         let wear = match pass.info.wear {
             Some(CompensationSide::Left) => Some(CompensationChange::Left),
@@ -225,125 +292,46 @@ impl State {
                 "Wear compensation requires a fixed axis throughout the profile.",
             ));
         }
-        let leads = entry::leads(checks, pass, true);
-        let bare = leads.last().copied().filter(|lead| {
-            checks.options.transfers.prefer_local_link
-                && wear.is_none()
-                && self.end.is_some()
-                && lead.selection == super::LeadSelection::None
-        });
-        let rounds = 1 + usize::from(wear.is_some());
-        // Every way into the piece leaves from the end of the previous one,
-        // so the machine judges it on the branch continued from there.
-        checks.machine.seed(self.end.map(Endpoint::pose));
-        // Why the first lead candidate passed over was, and what was in its
-        // way, for the report. Only that first candidate is explained.
-        let (selected, lead_in_blocked) =
-            self.select_entry(checks, surface, pass, &leads, bare, rounds, &tag)?;
-        // Whether some entry reaches the piece with the machine ignored.
-        let without_machine = || {
-            let withdrawal_blocked = self.withdrawal_blocked.get();
-            let found = self
-                .select_entry(checks, surface, pass, &leads, bare, rounds, &tag)
-                .map(|(selected, _)| selected.is_some());
-            self.withdrawal_blocked.set(withdrawal_blocked);
-            found
+        let original = self.route(checks, surface, pass, false, retry_after_prefix);
+        let search = item.movable_start
+            && pass.split_before.is_none()
+            && pass.split_after.is_none()
+            && match &original {
+                Ok(Outcome::Cut(path)) => !path.locate_cut_stock && !path.preferred(checks),
+                Ok(Outcome::NoEntry(_)) => true,
+                Err(error) => {
+                    super::recovery::obstruction(error)
+                        && !retry_after_prefix
+                        && error.link_refusal != Some(LinkRefusal::CutStockClearance)
+                }
+            };
+        let better = if search {
+            let result = self.alternative(checks, surface, pass, retry_after_prefix, &tag);
+            checks.reset_avoid();
+            checks.machine.seed(None);
+            result?
+        } else {
+            None
         };
-        // The first lead had no open air to start in, judged against stock
-        // that does not yet show what this batch has cut. Those cuts may be
-        // what opens the space, as an earlier level of a profile does, so
-        // ask for them to be replayed and this piece tried again.
-        if retry_after_prefix && lead_in_blocked.map(|(block, _)| block) == Some(LeadBlock::Start) {
-            return Err(checks.no_entry(at(&pass.samples[0])));
-        }
-        let Some((lead, mut connection)) = selected else {
-            if checks.options.schedule.allow_partial_coverage && wear.is_none() {
-                let refusal = self.refusal(checks, pass, without_machine)?;
-                self.entry_refusals.push(refusal);
-                return Ok(false);
-            }
-            if let Some(error) = checks.entry_avoid_error(pass.info.id) {
-                return Err(error);
-            }
-            return Err(if wear.is_some() {
-                let mut error = checks.error(
-                    pass.samples[0].tip,
-                    PlanErrorKind::NoAdmissibleEntry,
-                    "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
-                );
-                error.link_refusal = Some(LinkRefusal::WearLeadIn);
-                error
-            } else {
-                self.refusal(checks, pass, without_machine)?
-            });
+        let (chosen, plan) = match better {
+            Some((pass, plan)) => (std::borrow::Cow::Owned(pass), plan),
+            None => match original? {
+                Outcome::Cut(plan) => (std::borrow::Cow::Borrowed(pass), plan),
+                Outcome::NoEntry(error) => return Ok(Outcome::NoEntry(error)),
+            },
         };
-
-        checks.reset_avoid();
-        checks.machine.seed(None);
-        if !checks.explicit_links_clear(pass)? {
-            if let Some(error) = checks.avoid_error(pass.info.id) {
-                return Err(error);
-            }
-            return Err(checks
-                .machine_refusal(|| checks.explicit_links_clear(pass))?
-                .unwrap_or_else(|| checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
-                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
-        }
-        // A preview keeps a cut it cannot certify clear of the stock and
-        // locates where on the emitted moves. Its entry and exit are still
-        // checked like any other.
-        let locate_cut_stock = !checks.cut_stock_clear(pass)?;
-        if locate_cut_stock && (retry_after_prefix || self.findings.is_none()) {
-            // A higher row in this batch may have removed the material
-            // now blocking the shank. Request the same prefix replay as a
-            // blocked lead. The first piece after replay cannot retry.
-            if retry_after_prefix {
-                return Err(checks.no_entry(at(&pass.samples[0])));
-            }
-            let mut error = checks.error(
-                pass.samples[0].tip,
-                PlanErrorKind::CollisionUnresolved,
-                "Could not verify shank and holder clearance from stock on this cutting piece. Check tool reach and remaining stock.",
-            );
-            error.link_refusal = Some(LinkRefusal::CutStockClearance);
-            return Err(error);
-        }
-
-        let last = &pass.samples[pass.samples.len() - 1];
-        let mut exit_choices = entry::leads(checks, pass, false);
-        if checks.options.transfers.prefer_local_link
-            && exit_choices
-                .last()
-                .is_some_and(|lead| lead.selection == super::LeadSelection::None)
-        {
-            exit_choices.rotate_right(1);
-        }
+        let pass = chosen.as_ref();
+        let last = pass.samples.last().unwrap();
+        let Route {
+            lead,
+            mut connection,
+            lead_in_blocked,
+            out,
+            cutting_exit,
+            lead_out_blocked,
+            locate_cut_stock,
+        } = plan;
         let upper = raise(surface, checks.options.clearance.retract_distance);
-        let (exit_lead, lead_out_blocked) =
-            self.select_exit(checks, &exit_choices, upper, rounds)?;
-        let Some((out, cutting_exit)) = exit_lead else {
-            if let Some(error) = checks.avoid_error(pass.info.id) {
-                return Err(error);
-            }
-            let machine = checks.machine_refusal(|| {
-                self.select_exit(checks, &exit_choices, upper, rounds)
-                    .map(|(exit, _)| exit.is_some())
-            })?;
-            return Err(machine.unwrap_or_else(|| {
-                let mut error = checks.error(
-                    last.tip,
-                    PlanErrorKind::CollisionUnresolved,
-                    if wear.is_some() {
-                        "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line."
-                    } else {
-                        "No admissible lead-out leaves this piece."
-                    },
-                );
-                if wear.is_some() { error.link_refusal = Some(LinkRefusal::WearLeadOut); }
-                error
-            }));
-        };
-
         if let Some(section) = pass.info.section
             && self.section != Some(section)
         {
@@ -438,12 +426,224 @@ impl State {
             lead_in_at: lead_in_blocked.map(|_| pass.samples[0].tip),
             lead_out_at: lead_out_blocked.map(|_| last.tip),
         });
-        Ok(true)
+        Ok(Outcome::Cut(()))
     }
 
-    /// The first lead and connection that reach a piece, trying plain
-    /// leads and then, over `rounds`, cutting ones, with why the first lead
-    /// passed over was refused.
+    /// Try only fully requested leads. The first good pair at an open
+    /// start wins. Failure to find one leaves the original decision intact.
+    fn alternative(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        retry_after_prefix: bool,
+        tag: &MoveTag,
+    ) -> Result<Option<(ResolvedPass, Route)>, PlanError> {
+        for candidate in super::seam::alternatives(pass) {
+            checks
+                .env
+                .cancellation
+                .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
+            let plan = match self.route(checks, surface, &candidate, true, retry_after_prefix) {
+                Ok(Outcome::Cut(plan)) if !plan.locate_cut_stock && plan.preferred(checks) => plan,
+                Ok(_) => continue,
+                Err(error) if super::recovery::obstruction(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            // Unlike the ordinary bare exit, the alternative must also
+            // leave a way out even if the next piece needs a full retract.
+            if plan.out.motion.is_none()
+                && self
+                    .withdraw(
+                        checks,
+                        raise(surface, checks.options.clearance.retract_distance),
+                        plan.out.outer,
+                        true,
+                    )?
+                    .is_none()
+            {
+                continue;
+            }
+            let divided = (candidate.samples.len() > pass.samples.len()).then_some(&candidate);
+            if let Err(error) = plan.check_alternative(checks, divided, tag) {
+                if super::recovery::obstruction(&error)
+                    || matches!(
+                        error.kind,
+                        PlanErrorKind::ExcessFinishStock | PlanErrorKind::FinishStockUnresolved
+                    )
+                {
+                    continue;
+                }
+                return Err(error);
+            }
+            return Ok(Some((candidate, plan)));
+        }
+        Ok(None)
+    }
+
+    fn route(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        alternative: bool,
+        retry_after_prefix: bool,
+    ) -> Result<Outcome<Route>, PlanError> {
+        let wear = pass.info.wear.is_some();
+        let approaches: &[Approach] = if alternative {
+            &[Approach::Open]
+        } else if wear {
+            &[Approach::Normal, Approach::CuttingLead]
+        } else {
+            &[Approach::Normal]
+        };
+        checks.reset_avoid();
+        self.withdrawal_blocked.set(false);
+        let tag = tag(pass.info.id);
+        let mut leads = entry::leads(checks, pass, true);
+        if alternative {
+            leads.retain(|lead| lead.requested(&checks.options.leads.inbound));
+        }
+        let bare = leads.last().copied().filter(|lead| {
+            checks.options.transfers.prefer_local_link
+                && !wear
+                && self.end.is_some()
+                && lead.selection == super::LeadSelection::None
+        });
+        let rounds = approaches.len();
+        // Every way into the piece leaves from the end of the previous one,
+        // so the machine judges it on the branch continued from there.
+        checks.machine.seed(self.end.map(Endpoint::pose));
+        // Why the first lead candidate passed over was, and what was in its
+        // way, for the report. Only that first candidate is explained.
+        let (selected, lead_in_blocked) =
+            self.select_entry(checks, surface, pass, &leads, bare, approaches, &tag)?;
+        // Whether some entry reaches the piece with the machine ignored.
+        let without_machine = || {
+            let withdrawal_blocked = self.withdrawal_blocked.get();
+            let found = self
+                .select_entry(checks, surface, pass, &leads, bare, approaches, &tag)
+                .map(|(selected, _)| selected.is_some());
+            self.withdrawal_blocked.set(withdrawal_blocked);
+            found
+        };
+        // The first lead had no open air to start in, judged against stock
+        // that does not yet show what this batch has cut. Those cuts may be
+        // what opens the space, as an earlier level of a profile does, so
+        // ask for them to be replayed and this piece tried again.
+        if retry_after_prefix && lead_in_blocked.map(|(block, _)| block) == Some(LeadBlock::Start) {
+            return Err(checks.no_entry(at(&pass.samples[0])));
+        }
+        let Some((lead, connection)) = selected else {
+            if alternative {
+                return Err(checks.no_entry(at(&pass.samples[0])));
+            }
+            if checks.options.schedule.allow_partial_coverage && !wear {
+                return self
+                    .refusal(checks, pass, without_machine)
+                    .map(Outcome::NoEntry);
+            }
+            if let Some(error) = checks.entry_avoid_error(pass.info.id) {
+                return Err(error);
+            }
+            return Err(if wear {
+                let mut error = checks.error(
+                    pass.samples[0].tip,
+                    PlanErrorKind::NoAdmissibleEntry,
+                    "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
+                );
+                error.link_refusal = Some(LinkRefusal::WearLeadIn);
+                error
+            } else {
+                self.refusal(checks, pass, without_machine)?
+            });
+        };
+
+        checks.reset_avoid();
+        checks.machine.seed(None);
+        if !checks.explicit_links_clear(pass)? {
+            if let Some(error) = checks.avoid_error(pass.info.id) {
+                return Err(error);
+            }
+            return Err(checks
+                .machine_refusal(|| checks.explicit_links_clear(pass))?
+                .unwrap_or_else(|| checks.error(pass.samples[0].tip, PlanErrorKind::CollisionUnresolved,
+                "A supplied non-cutting move cannot be certified clear. Supply cutting pieces and let the linker connect them.")));
+        }
+        // A preview keeps a cut it cannot certify clear of the stock and
+        // locates where on the emitted moves. Its entry and exit are still
+        // checked like any other.
+        let locate_cut_stock = !checks.cut_stock_clear(pass)?;
+        if locate_cut_stock && (retry_after_prefix || self.findings.is_none()) {
+            // A higher row in this batch may have removed the material
+            // now blocking the shank. Request the same prefix replay as a
+            // blocked lead. The first piece after replay cannot retry.
+            if retry_after_prefix {
+                return Err(checks.no_entry(at(&pass.samples[0])));
+            }
+            let mut error = checks.error(
+                pass.samples[0].tip,
+                PlanErrorKind::CollisionUnresolved,
+                "Could not verify shank and holder clearance from stock on this cutting piece. Check tool reach and remaining stock.",
+            );
+            error.link_refusal = Some(LinkRefusal::CutStockClearance);
+            return Err(error);
+        }
+
+        let last = &pass.samples[pass.samples.len() - 1];
+        let mut exit_choices = entry::leads(checks, pass, false);
+        if alternative {
+            exit_choices.retain(|lead| lead.requested(&checks.options.leads.outbound));
+        }
+        if checks.options.transfers.prefer_local_link
+            && exit_choices
+                .last()
+                .is_some_and(|lead| lead.selection == super::LeadSelection::None)
+        {
+            exit_choices.rotate_right(1);
+        }
+        let upper = raise(surface, checks.options.clearance.retract_distance);
+        let (exit_lead, lead_out_blocked) =
+            self.select_exit(checks, &exit_choices, upper, rounds)?;
+        let Some((out, cutting_exit)) = exit_lead else {
+            if alternative {
+                return Err(checks.no_entry(at(last)));
+            }
+            if let Some(error) = checks.avoid_error(pass.info.id) {
+                return Err(error);
+            }
+            let machine = checks.machine_refusal(|| {
+                self.select_exit(checks, &exit_choices, upper, rounds)
+                    .map(|(exit, _)| exit.is_some())
+            })?;
+            return Err(machine.unwrap_or_else(|| {
+                let mut error = checks.error(
+                    last.tip,
+                    PlanErrorKind::CollisionUnresolved,
+                    if wear {
+                        "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line."
+                    } else {
+                        "No admissible lead-out leaves this piece."
+                    },
+                );
+                if wear { error.link_refusal = Some(LinkRefusal::WearLeadOut); }
+                error
+            }));
+        };
+
+        Ok(Outcome::Cut(Route {
+            lead,
+            connection,
+            lead_in_blocked,
+            out,
+            cutting_exit,
+            lead_out_blocked,
+            locate_cut_stock,
+        }))
+    }
+
+    /// The first lead and connection that reach a piece, with why the
+    /// first lead passed over was refused.
     #[allow(clippy::too_many_arguments)]
     fn select_entry(
         &self,
@@ -452,19 +652,20 @@ impl State {
         pass: &ResolvedPass,
         leads: &[Lead],
         bare: Option<Lead>,
-        rounds: usize,
+        approaches: &[Approach],
         tag: &MoveTag,
     ) -> Result<(Option<(Lead, Connection)>, Option<Rejection>), PlanError> {
         let mut selected = if let Some(lead) = bare
             && valid_lead(checks, lead, true, false)?
         {
-            self.connect(checks, surface, pass, lead, tag, false)?
+            self.connect(checks, surface, pass, lead, tag, Approach::Normal)?
                 .map(|connection| (lead, connection))
         } else {
             None
         };
         let mut lead_in_blocked: Option<Rejection> = None;
-        for cutting in [false, true].into_iter().take(rounds) {
+        for &approach in approaches {
+            let cutting = approach == Approach::CuttingLead;
             if selected.is_some() {
                 break;
             }
@@ -477,7 +678,7 @@ impl State {
                 {
                     lead_in_blocked.get_or_insert(block);
                 } else if let Some(connection) =
-                    self.connect(checks, surface, pass, lead, tag, cutting)?
+                    self.connect(checks, surface, pass, lead, tag, approach)?
                 {
                     selected = Some((lead, connection));
                     break;
@@ -567,7 +768,14 @@ impl State {
                 return Ok(Some(checks.no_entry(at(&pass.samples[0]))));
             };
             if state
-                .connect(checks, surface, pass, lead, &tag(pass.info.id), false)?
+                .connect(
+                    checks,
+                    surface,
+                    pass,
+                    lead,
+                    &tag(pass.info.id),
+                    Approach::Normal,
+                )?
                 .is_none()
             {
                 return Ok(Some(checks.no_entry(lead.outer)));
@@ -637,8 +845,9 @@ impl State {
         pass: &ResolvedPass,
         lead: Lead,
         tag: &MoveTag,
-        cutting_lead: bool,
+        approach: Approach,
     ) -> Result<Option<Connection>, PlanError> {
+        let cutting_lead = approach == Approach::CuttingLead;
         // Staying down goes first where it is estimated quickest, or where
         // the tool turns between the pieces. Otherwise it is tried only
         // when no lift or retract is clear.
@@ -678,6 +887,13 @@ impl State {
             if let Some(connection) = self.access(checks, surface, &access, tag, layer_column)? {
                 return Ok(Some(connection));
             }
+        }
+        if approach == Approach::Open {
+            return if stay_down_first {
+                Ok(None)
+            } else {
+                self.stay_down(checks, pass, lead, tag)
+            };
         }
         // The first entry that is clear only with the cut's tolerance in the
         // part. It is used when no entry stays out of the part.
@@ -788,7 +1004,19 @@ impl State {
         if !stay_down_first && let Some(link) = self.stay_down(checks, pass, lead, tag)? {
             return Ok(Some(link));
         }
-        if let Some(access) = within_tolerance {
+        if let Some(access) = within_tolerance
+            && let Some(link) = self.access(checks, surface, &access, tag, None)?
+        {
+            return Ok(Some(link));
+        }
+        if !cutting_lead
+            && lead.motion.is_none()
+            && !pass.info.prepared_entry
+            && let Some(access) = entry::drop_through_skin(checks, target)?
+            && checks
+                .entry_fit(at(&pass.samples[0]), &access.moves)?
+                .is_some()
+        {
             return self.access(checks, surface, &access, tag, None);
         }
         Ok(None)
@@ -1455,21 +1683,32 @@ impl State {
         checks: &Checks<'_, '_, '_>,
         surface: Clearance,
     ) -> Result<(), PlanError> {
-        let Some(previous) = self.end else {
-            return Ok(());
-        };
-        checks.reset_avoid();
-        let from = previous.pose();
-        let via = raise(surface, checks.options.clearance.retract_distance);
-        stats::link_candidate();
-        if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
+        if let Some(previous) = self.end {
             let tag = tag(previous.pass);
+            let withdrawal = self.departure(checks, surface)?;
             self.spans.extend(
                 withdrawal
                     .into_iter()
                     .map(|m| motion_span(m, checks.job, &tag)),
             );
-            return Ok(());
+        }
+        Ok(())
+    }
+
+    /// Certify the departure without appending it. A retained cut can
+    /// still use a shorter continuation when another cut follows.
+    pub(super) fn departure(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+    ) -> Result<Vec<Motion>, PlanError> {
+        let previous = self.end.expect("accepted cut");
+        checks.reset_avoid();
+        let from = previous.pose();
+        let via = raise(surface, checks.options.clearance.retract_distance);
+        stats::link_candidate();
+        if let Some((_, withdrawal)) = self.withdraw(checks, via, from, previous.cut_here)? {
+            return Ok(withdrawal);
         }
         if let Some(error) = checks.avoid_error(previous.pass) {
             return Err(error);

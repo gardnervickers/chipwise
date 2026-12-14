@@ -1042,6 +1042,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
         schedule: ScheduleOptions {
             ordering: OrderingMode::InsideOut,
             allow_reverse: true,
+            allow_reseam: true,
             winding_balance: Some(WindingBalance { axis: Unit3::Z }),
             allow_partial_coverage: true,
             skip_unlinkable: true,

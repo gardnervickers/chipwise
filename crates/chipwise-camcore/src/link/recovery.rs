@@ -1,0 +1,224 @@
+//! Recover the reachable part of an obstacle-clipped cut. A blocked
+//! departure belongs to the preceding cut, not every later approach.
+
+use std::collections::BTreeMap;
+
+use chipwise_toolpath::Clearance;
+
+use crate::pipeline::{
+    EntryBlock, LinkRefusal, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage,
+};
+
+use super::{
+    check::Checks,
+    links::{Outcome, State},
+    order::PieceOrder,
+};
+
+/// Back off in mm along the cut. Try sub-millimetre retreats before
+/// sacrificing a full millimetre of a short finishing stroke.
+const TRIM_BACK_MM: [f64; 7] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+
+pub(super) fn obstruction(error: &PlanError) -> bool {
+    error.stage == Stage::Linking
+        && matches!(
+            error.kind,
+            PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
+        )
+}
+
+struct BlockedExit {
+    reason: PlanError,
+    can_shorten: bool,
+}
+
+/// Key by resolved piece, since the two sides of a split share a pass ID.
+#[derive(Default)]
+pub(super) struct Recovery(BTreeMap<usize, BlockedExit>);
+
+impl Recovery {
+    /// Only after exhausting continuations and failing the final retract
+    /// do we know that the previous cut has stranded the tool.
+    pub(super) fn blocked_exit(
+        &mut self,
+        state: &State,
+        checks: &Checks<'_, '_, '_>,
+        reason: PlanError,
+    ) -> Result<(), PlanError> {
+        let Some(last) = state
+            .reports
+            .last()
+            .filter(|_| checks.options.schedule.skip_unlinkable && obstruction(&reason))
+        else {
+            return Err(reason);
+        };
+        // At most one search for a shorter exit, even if the rechecked
+        // departure fails again against a subsequent rolling snapshot.
+        let can_shorten = !self.0.contains_key(&last.piece_index);
+        self.0.insert(
+            last.piece_index,
+            BlockedExit {
+                reason,
+                can_shorten,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn link(
+        &self,
+        state: &mut State,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+        pass: &ResolvedPass,
+        item: PieceOrder,
+        retry_after_prefix: bool,
+    ) -> Result<bool, PlanError> {
+        let blocked = self.0.get(&item.index);
+        let clipped_end = pass.split_after.is_some_and(SplitReason::at_obstacle);
+        let (error, partial) = if let Some(exit) = blocked {
+            if !exit.can_shorten || !clipped_end {
+                return Err(exit.reason.clone());
+            }
+            (exit.reason.clone(), false)
+        } else {
+            match state.piece(checks, surface, pass, item, retry_after_prefix) {
+                Ok(Outcome::Cut(())) => return Ok(true),
+                Ok(Outcome::NoEntry(error)) => (error, true),
+                Err(error) => (error, false),
+            }
+        };
+        // A rolling prefix may remove the obstruction. Retry against its
+        // successor before shortening a piece or reporting partial coverage.
+        if retry_after_prefix && error.kind == PlanErrorKind::NoAdmissibleEntry {
+            return Err(error);
+        }
+        let retry = obstruction(&error) && error.pose_hit.is_none();
+        let attempt = Attempt {
+            checks,
+            surface,
+            item,
+            retry_after_prefix,
+        };
+        if retry && attempt.try_shorter(state, pass, blocked.is_some())? {
+            return Ok(true);
+        }
+        if retry
+            && blocked.is_none()
+            && checks.options.schedule.skip_unlinkable
+            && checks.options.runtime.entry_probe.is_none()
+            && matches!(
+                error.link_refusal,
+                Some(
+                    LinkRefusal::CutStockClearance
+                        | LinkRefusal::Entry {
+                            block: Some(EntryBlock::Holder),
+                            ..
+                        }
+                )
+            )
+            && let Some(runs) = super::trim::stock_runs(checks, pass)?
+            && attempt.keep_clear_runs(state, pass, runs)?
+        {
+            return Ok(true);
+        }
+        if partial {
+            state.entry_refusals.push(error);
+            return Ok(false);
+        }
+        Err(error)
+    }
+}
+
+struct Attempt<'a, 'p, 'job, 'env> {
+    checks: &'a Checks<'p, 'job, 'env>,
+    surface: Clearance,
+    item: PieceOrder,
+    retry_after_prefix: bool,
+}
+
+impl Attempt<'_, '_, '_, '_> {
+    /// Try the candidate with the entire linker. A closer approach can
+    /// still strand the tool at the far end. Roll back failed trials,
+    /// including their clearance history and partial-coverage notes.
+    fn try_cut(&self, state: &mut State, pass: &ResolvedPass) -> Result<(), PlanError> {
+        let mark = state.checkpoint(self.checks.cut_track);
+        let result = match state.piece(
+            self.checks,
+            self.surface,
+            pass,
+            self.item,
+            self.retry_after_prefix,
+        ) {
+            Ok(Outcome::Cut(())) if pass.split_after.is_some_and(SplitReason::at_obstacle) => {
+                state.departure(self.checks, self.surface).map(|_| ())
+            }
+            Ok(Outcome::Cut(())) => Ok(()),
+            Ok(Outcome::NoEntry(error)) | Err(error) => Err(error),
+        };
+        if result.is_err() {
+            state.restore(mark, self.checks.cut_track);
+        }
+        result
+    }
+
+    fn try_shorter(
+        &self,
+        state: &mut State,
+        pass: &ResolvedPass,
+        keep_entry: bool,
+    ) -> Result<bool, PlanError> {
+        let mut previous = None;
+        for back in TRIM_BACK_MM {
+            let Some(shorter) = pass.stopped_short(back, keep_entry) else {
+                break;
+            };
+            // On an arc several distances can end at the same sample.
+            if previous.as_ref() == Some(&shorter) {
+                continue;
+            }
+            match self.try_cut(state, &shorter) {
+                Ok(()) => return Ok(true),
+                Err(error) if obstruction(&error) => previous = Some(shorter),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
+    fn keep_clear_runs(
+        &self,
+        state: &mut State,
+        pass: &ResolvedPass,
+        runs: Vec<super::trim::Run>,
+    ) -> Result<bool, PlanError> {
+        let mark = state.checkpoint(self.checks.cut_track);
+        let before = state.reports.len();
+        for run in runs {
+            if let Some(at) = run.blocked {
+                let mut error = self.checks.error(at, PlanErrorKind::CollisionUnresolved,
+                    "Could not verify shank and holder clearance from stock on this stretch. Check tool reach and remaining stock.");
+                error.link_refusal = Some(LinkRefusal::CutStockClearance);
+                state.left_out.push(error);
+                continue;
+            }
+            let Some(piece) = run.piece(pass) else {
+                state.restore(mark, self.checks.cut_track);
+                return Ok(false);
+            };
+            if let Err(error) = self.try_cut(state, &piece) {
+                if !obstruction(&error) {
+                    return Err(error);
+                }
+                if !self.try_shorter(state, &piece, false)? {
+                    state.left_out.push(error);
+                }
+            }
+        }
+        if state.reports.len() == before {
+            state.restore(mark, self.checks.cut_track);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}

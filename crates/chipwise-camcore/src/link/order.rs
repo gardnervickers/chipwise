@@ -21,6 +21,7 @@ use super::{LinkOptions, OrderingMode, WindingBalance, stock::corners};
 pub(super) struct PieceOrder {
     pub(super) index: usize,
     pub(super) reversed: bool,
+    pub(super) movable_start: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +142,7 @@ pub(super) fn order(
             .map(|index| PieceOrder {
                 index,
                 reversed: false,
+                movable_start: false,
             })
             .collect()
     };
@@ -418,7 +420,11 @@ impl Graph {
             if let Some(tree) = &mut nearest {
                 tree.mark(index, false);
             }
-            result.push(PieceOrder { index, reversed });
+            result.push(PieceOrder {
+                index,
+                reversed,
+                movable_start: false,
+            });
             for &after in &self.successors[index] {
                 incoming[after] -= 1;
                 if incoming[after] == 0 {

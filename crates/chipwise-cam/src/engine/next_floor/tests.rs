@@ -223,7 +223,7 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
 // A lead set on a flat finish goes in where it fits and the planning record
 // says why where it does not (#177). The pocket coupon's open top face takes
 // it on both patterns. In its closed pocket the rows take it where it clears
-// the walls, and the offset loop, too narrow for the arc, takes none.
+// the walls. The offset loop can move off the corner to fit the smaller pair.
 #[test]
 fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
     use chipwise_camcore::link::LeadObstacle;
@@ -267,6 +267,7 @@ fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
                 json!({}),
                 json!({"lead_in_radius_mm": 1.0}),
                 json!({"lead_in_radius_mm": 1.0, "pattern": "offset"}),
+                json!({"lead_in_radius_mm": 12.0, "pattern": "offset"}),
             ] {
                 let mut operation = base.clone();
                 for (key, value) in overrides.as_object().unwrap() {
@@ -295,7 +296,7 @@ fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
                     &engine::stock_reads::Reads::new(),
                 );
                 let planned = planned.unwrap();
-                let arcs = planned
+                let moves: Vec<_> = planned
                     .path
                     .iter()
                     .flat_map(|path| &path.spans)
@@ -304,12 +305,17 @@ fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
                         _ => None,
                     })
                     .flatten()
+                    .collect();
+                let horizontal: Vec<_> = moves
+                    .iter()
                     .filter(|m| {
                         m.kind == MoveKind::Lead
                             && matches!(m.curve, chipwise_geom::Curve3::Arc { .. })
                             && m.curve.start().z == m.curve.end().z
                     })
-                    .count();
+                    .map(|m| m.curve)
+                    .collect();
+                let arcs = horizontal.len();
                 let record = &planned.record.leads;
                 let label = format!("{} {overrides}: {arcs} arcs, {record:?}", operation.name);
                 let offset = overrides.get("pattern").is_some();
@@ -317,6 +323,47 @@ fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
                     (_, None) => assert!(arcs == 0 && record.is_empty(), "{label}"),
                     ("Finish top face Z-1", Some(_)) => {
                         assert!(arcs > 0 && record.is_empty(), "{label}")
+                    }
+                    ("Finish floor Z-5", Some(radius)) if offset && radius == 1.0 => {
+                        let [entry, exit] = horizontal.as_slice() else {
+                            panic!("{label}")
+                        };
+                        assert!(record.is_empty(), "{label}");
+                        for arc in [entry, exit] {
+                            assert!((arc.radius().unwrap() - 1.).abs() < 1e-8, "{label}");
+                        }
+                        let mut cuts = moves.iter().filter(|m| m.kind == MoveKind::Cut);
+                        let first = cuts.next().unwrap().curve;
+                        let last = cuts.next_back().unwrap().curve;
+                        for (a, b) in [(*entry, first), (last, *exit)] {
+                            assert!(a.end().distance(b.start()) < 1e-8, "{label}");
+                            assert!(
+                                a.tangent_at(a.length()).get().dot(b.tangent_at(0.).get())
+                                    > 1. - 1e-8,
+                                "{label}"
+                            );
+                        }
+                        // The pocket is 20 by 14 with R3 corners. For a cutter
+                        // at least as large as the corner radius, the allowed
+                        // centre region is a rectangle. Check the entire lead
+                        // curves, including the vertical turn off the floor.
+                        let tool = &planned.path.as_ref().unwrap().tool.0;
+                        let cutter = library["tools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|t| t["id"] == tool.as_str())
+                            .unwrap();
+                        let r = cutter["diameter"].as_f64().unwrap() / 2.;
+                        assert!(r >= 3.);
+                        for m in moves.iter().filter(|m| m.kind == MoveKind::Lead) {
+                            let bb = m.curve.bounds();
+                            for p in [bb.min, bb.max] {
+                                assert!(p.x.abs() + r <= 10. + job.finish_tolerance_mm, "{p:?}");
+                                assert!(p.y.abs() + r <= 7. + job.finish_tolerance_mm, "{p:?}");
+                                assert!(p.z >= 6. - job.finish_tolerance_mm, "{p:?}");
+                            }
+                        }
                     }
                     ("Finish floor Z-5", Some(_)) => {
                         assert_eq!(arcs > 0, !offset, "{label}");
@@ -335,7 +382,7 @@ fn a_set_floor_lead_goes_in_where_it_fits_and_says_why_where_not() {
             }
         }
     }
-    assert_eq!(checked, 6);
+    assert_eq!(checked, 8);
 }
 
 pub(in crate::engine) fn precleared_stock(

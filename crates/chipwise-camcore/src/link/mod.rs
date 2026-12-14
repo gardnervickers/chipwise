@@ -14,8 +14,11 @@ mod live;
 mod options;
 mod order;
 mod prepared;
+mod recovery;
+mod seam;
 mod stock;
 mod timing;
+mod trim;
 
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
@@ -69,9 +72,6 @@ use self::{
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
-/// How far a piece trimmed at an obstacle is stopped short of it, tried
-/// in order until a lead fits, in mm along the piece.
-const TRIM_BACK_MM: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 
 #[cfg(test)]
 #[path = "../../tests/link/mutations.rs"]
@@ -207,6 +207,8 @@ pub enum EntrySelection {
     FixtureRamp,
     /// A fed drop beside stock that only the cutter's rim touches.
     DropBesideStock,
+    /// A fed approach from air through the finishing skin alone.
+    DropThroughSkin,
     /// A fed drop down a column the operation has already cut, then a
     /// plunge through the rest.
     DropDownOwnColumn,
@@ -215,7 +217,8 @@ pub enum EntrySelection {
 /// Accepted choices in execution order, attributed to the original piece.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PieceLinkReport {
-    /// Index of the piece in the supplied resolved pass list.
+    /// Index in the supplied resolved pass list. Surviving stretches of
+    /// the same input piece share this index after stock clipping.
     pub piece_index: usize,
     /// Stable operation-local pass ID.
     pub pass_id: u32,
@@ -400,7 +403,10 @@ impl<'a> StandardLinker<'a> {
         cuts: CutClearance,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         job_check(passes, job, env, &self.options)?;
-        let schedule = order(passes, job, env, &self.options)?;
+        let mut schedule = order(passes, job, env, &self.options)?;
+        if self.options.schedule.allow_reseam && !self.options.transfers.prefer_local_link {
+            seam::mark_loops(passes, &mut schedule);
+        }
         // Each cutting move is swept once, as emitted, before any piece is
         // linked. Links, retries and the fallback below rely on it. Only an
         // arc or helix emitted reversed can owe more than a move emitted as
@@ -726,13 +732,11 @@ impl<'a> StandardLinker<'a> {
         };
         let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
-        // Where each linked piece began, latest last, for taking back
-        // trailing pieces whose final retract is refused.
-        let mut linked_pieces = Vec::new();
+        let mut recovery = recovery::Recovery::default();
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
-            {
+            let restart = 'batch: {
                 // The clearance source follows the latest accepted snapshot.
                 // Until a batch commits, its uncut predecessor is conservative.
                 let successor = snapshot.as_deref();
@@ -841,7 +845,26 @@ impl<'a> StandardLinker<'a> {
                     checks.stock = Some(&probe_scenes);
                 }
                 let mut linked = 0;
-                for item in chunk {
+                let mut linked_pieces = Vec::new();
+                loop {
+                    let Some(item) = chunk.get(linked) else {
+                        if probe.is_some() || cursor + linked != schedule.len() {
+                            break;
+                        }
+                        let Err(error) = state.finish(&checks, surface) else {
+                            break;
+                        };
+                        env.cancellation.check(&job.op, Stage::Linking)?;
+                        recovery.blocked_exit(&state, &checks, error)?;
+                        if let Some((position, mark)) = linked_pieces.pop() {
+                            // Reconsider every later piece, including any
+                            // partial-coverage refusals, in schedule order.
+                            state.restore(mark, &cut_track);
+                            linked = position;
+                            continue;
+                        }
+                        break 'batch true;
+                    };
                     let pass = &passes[item.index];
                     let pass = if item.reversed {
                         Cow::Owned(reverse_piece(pass))
@@ -861,48 +884,17 @@ impl<'a> StandardLinker<'a> {
                         .schedule
                         .skip_unlinkable
                         .then(|| state.checkpoint(&cut_track));
-                    let retry_after_prefix = simulate && linked > 0;
-                    let mut result =
-                        state.piece(&checks, surface, pass.as_ref(), *item, retry_after_prefix);
-                    // A piece trimmed at an obstacle ends against it, where
-                    // no lead may fit. Stop it short by growing steps until
-                    // the tool can come in and leave.
-                    if let Err(error) = &result
-                        && error.stage == Stage::Linking
-                        && matches!(
-                            error.kind,
-                            PlanErrorKind::NoAdmissibleEntry | PlanErrorKind::CollisionUnresolved
-                        )
-                        && !(retry_after_prefix && error.kind == PlanErrorKind::NoAdmissibleEntry)
-                        && error.pose_hit.is_none()
-                    {
-                        let mut previous = None;
-                        for back in TRIM_BACK_MM {
-                            let Some(shorter) = pass.stopped_short(back) else {
-                                break;
-                            };
-                            // On an arc several distances can end at the
-                            // same sample. Retry each distinct piece once.
-                            if previous.as_ref() == Some(&shorter) {
-                                continue;
-                            }
-                            let mark = state.checkpoint(&cut_track);
-                            match state.piece(&checks, surface, &shorter, *item, retry_after_prefix)
-                            {
-                                Ok(cut) => {
-                                    result = Ok(cut);
-                                    break;
-                                }
-                                Err(_) => {
-                                    state.restore(mark, &cut_track);
-                                    previous = Some(shorter);
-                                }
-                            }
-                        }
-                    }
-                    // A piece partial coverage skipped emitted nothing.
+                    let result = recovery.link(
+                        &mut state,
+                        &checks,
+                        surface,
+                        &pass,
+                        *item,
+                        simulate && linked > 0,
+                    );
+                    // Only emitted cuts can block a later departure.
                     if let (Ok(true), Some(mark)) = (&result, mark) {
-                        linked_pieces.push(mark);
+                        linked_pieces.push((linked, mark));
                     }
                     let profile = link_profile
                         .as_mut()
@@ -938,12 +930,7 @@ impl<'a> StandardLinker<'a> {
                         Err(error)
                             if (self.options.schedule.skip_unlinkable || at_obstacle(&pass))
                                 && probe.is_none()
-                                && error.stage == Stage::Linking
-                                && matches!(
-                                    error.kind,
-                                    PlanErrorKind::NoAdmissibleEntry
-                                        | PlanErrorKind::CollisionUnresolved
-                                ) =>
+                                && recovery::obstruction(&error) =>
                         {
                             state.left_out.push(error);
                             linked += 1;
@@ -962,24 +949,6 @@ impl<'a> StandardLinker<'a> {
                 if probe.is_some() {
                     return Err(inconclusive());
                 }
-                if cursor == schedule.len() {
-                    // Each last piece with no clear final retract is taken
-                    // back and left out, so the one before it finishes the
-                    // path.
-                    loop {
-                        match state.finish(&checks, surface) {
-                            Ok(()) => break,
-                            Err(error)
-                                if error.stage == Stage::Linking
-                                    && let Some(mark) = linked_pieces.pop() =>
-                            {
-                                state.restore(mark, &cut_track);
-                                state.left_out.push(error);
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                }
                 if let Some(check) = finish_stock {
                     // Check every emitted cutting approach and departure before
                     // it can contribute to the next stock snapshot.
@@ -992,6 +961,19 @@ impl<'a> StandardLinker<'a> {
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
                 }
+                false
+            };
+            if restart {
+                // The trapped cut belongs to an earlier batch. Discard
+                // its private stock and proofs before linking without it.
+                state = links::State::default();
+                state.findings = (cuts == CutClearance::OnPreviewPath).then(Vec::new);
+                cut_track.rewind(0);
+                snapshot = None;
+                stock_commits = 0;
+                stock_certificates = StockCertificates::default();
+                cursor = 0;
+                continue;
             }
             // Native holes can omit the final private snapshot. Scoped rolling
             // paths still replay every accepted batch. A batch whose pieces
@@ -1049,9 +1031,6 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
-                            // A later retract is checked against stock these
-                            // pieces cut, so they can no longer be taken back.
-                            linked_pieces.clear();
                             if let Some(profile) = &mut link_profile {
                                 profile.stock_certificate_hits += stock_certificates.hits();
                             }
@@ -1085,7 +1064,10 @@ impl<'a> StandardLinker<'a> {
                 .map(OmittedCut::piece)
                 .chain(omitted.iter().cloned())
                 .collect();
-            if let Some(band) = OmittedCut::band(refusals, schedule.len()) {
+            // A stock obstruction can divide one scheduled pass into
+            // several separately covered or refused pieces.
+            let total = state.reports.len() + refusals.len();
+            if let Some(band) = OmittedCut::band(refusals, total) {
                 omitted.insert(0, band);
             }
         }
@@ -1210,6 +1192,7 @@ fn screen_entry_prefix<'a>(
         || schedule.iter().any(|item| {
             let pass = &passes[item.index];
             item.reversed
+                || item.movable_start
                 || pass.info.wear.is_some()
                 || pass.samples.iter().any(|sample| !sample.kind.is_cutting())
         })

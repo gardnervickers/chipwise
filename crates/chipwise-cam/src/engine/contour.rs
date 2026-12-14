@@ -295,6 +295,10 @@ impl NextPlanner for Planner {
         };
         let lateral_leads = !matches!(lead_in, Lead::None);
         let mut links = pattern.link_options(lead_in, lead_out);
+        // A picked start, tab placement, wear transition or repeated overlap
+        // fixes the point where the profile is allowed to begin and end.
+        links.schedule.allow_reseam =
+            profile_start.is_none() && pattern.tabs.is_none() && !wear && overlap == 0.0;
         // A profile that stops short of the stock's underside, as in a vise,
         // leaves a ledge at its last level, and a lead whose outer end is
         // over that ledge would rest on it. The same lead with a vertical

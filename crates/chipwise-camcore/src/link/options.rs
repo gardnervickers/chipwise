@@ -368,6 +368,10 @@ pub struct ScheduleOptions {
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
     pub allow_reverse: bool,
+    /// The starts of independent closed cuts are automatic. The linker may
+    /// move the start along a cut to improve its approach and departure.
+    /// Leave off for picked starts, tabs and other position-dependent work.
+    pub allow_reseam: bool,
     /// Balance closed rings in scheduled order when reversal is permitted.
     pub winding_balance: Option<WindingBalance>,
     /// Omit a piece with no certified entry. All pieces must use incoming
@@ -534,7 +538,8 @@ pub struct TransferOptions {
     /// a straight fed drop onto the start of a pass may shave on its way
     /// down, as beside a wall that still carries its finishing allowance.
     /// The cutter inside that band must be proved clear of stock down to
-    /// the skin over the start. Default is 0, which never drops this way.
+    /// the skin over the start. Also permits a final fed drop through a
+    /// proven floor skin when other approaches fail. Zero disables both.
     pub drop_beside_stock_rim: f64,
     /// Longest step in mm that may be cut straight from the end of one
     /// piece to the start of the next, as between rows that cut both ways.
@@ -804,6 +809,7 @@ flat_wire! {
     local_stock_clearance: stock.local_clearance if std::ops::Not::not,
     ordering: schedule.ordering,
     allow_reverse: schedule.allow_reverse,
+    allow_reseam: schedule.allow_reseam if std::ops::Not::not,
     winding_balance: schedule.winding_balance if Option::is_none,
     lead_in: leads.inbound,
     lead_out: leads.outbound,

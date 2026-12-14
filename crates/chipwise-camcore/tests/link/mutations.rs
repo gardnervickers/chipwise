@@ -52,6 +52,34 @@ fn row(id: u32, start: Point3, end: Point3) -> Pass {
     }
 }
 
+#[test]
+fn retreat_never_invents_a_pose_within_an_axis_change() {
+    let Pass::Poses { info, mut samples } = row(1, Point3::ZERO, Vec3::X) else {
+        unreachable!()
+    };
+    let mut end = samples[1].clone();
+    end.tip = 2.0 * Vec3::X;
+    end.axis = Unit3::new(Vec3::Z + Vec3::Y).unwrap();
+    samples.push(end);
+    let mut pass = super::ResolvedPass {
+        info,
+        samples,
+        curves: vec![],
+        guide_parameters: Some(vec![0.0, 1.0, 2.0]),
+        axis_decisions: vec![],
+        off_contact: vec![],
+        split_before: None,
+        split_after: Some(super::SplitReason::PoseCollision),
+    };
+    let shorter = pass.stopped_short(0.25, true).unwrap();
+    assert_eq!(shorter.samples, pass.samples[..2]);
+    assert_eq!(shorter.guide_parameters.unwrap(), [0.0, 1.0]);
+    pass.samples[2].axis = Unit3::Z;
+    let straight = pass.stopped_short(0.25, true).unwrap();
+    assert_eq!(straight.samples[2].tip, 1.75 * Vec3::X);
+    assert_eq!(straight.guide_parameters.unwrap(), [0.0, 1.0, 1.75]);
+}
+
 struct Coupon {
     part: TriMesh,
     assembly: Assembly,

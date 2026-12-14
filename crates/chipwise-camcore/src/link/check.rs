@@ -99,7 +99,7 @@ impl Motion {
 /// The part of `curve` between the fractions `a` and `b` of its length, the
 /// parameter of its [FixedAxisCurve], or `None` where a part would be too
 /// short to be a curve.
-fn sub_curve(curve: Curve3, a: f64, b: f64) -> Option<Curve3> {
+pub(super) fn sub_curve(curve: Curve3, a: f64, b: f64) -> Option<Curve3> {
     let length = curve.length();
     let head = if b < 1.0 {
         super::entry::split(curve, b * length)?.0

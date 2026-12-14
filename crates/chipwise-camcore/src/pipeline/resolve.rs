@@ -1,6 +1,5 @@
 //! Convert generated passes to pieces with checked cutting chords.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
@@ -166,70 +165,6 @@ impl ResolvedPass {
             split_before: cut(range.start == 0, self.split_before),
             split_after: cut(range.end == self.samples.len(), self.split_after),
         }
-    }
-
-    /// This piece stopped `back` mm short of each end trimmed at an
-    /// obstacle, or `None` when it has no such end or too little is left.
-    /// A straight piece ends partway along its line; one with curves ends
-    /// at the first pose past the distance.
-    pub(crate) fn stopped_short(&self, back: f64) -> Option<Self> {
-        let mut piece = Cow::Borrowed(self);
-        for front in [true, false] {
-            let split = if front {
-                piece.split_before
-            } else {
-                piece.split_after
-            };
-            if split.is_some_and(SplitReason::at_obstacle) {
-                piece = Cow::Owned(piece.shortened(back, front)?);
-            }
-        }
-        match piece {
-            Cow::Owned(piece) => Some(piece),
-            Cow::Borrowed(_) => None,
-        }
-    }
-
-    fn shortened(&self, back: f64, front: bool) -> Option<Self> {
-        let count = self.samples.len();
-        // Poses counted from the end being shortened.
-        let pose = |k: usize| if front { k } else { count - 1 - k };
-        let mut run = 0.0;
-        for k in 0..count - 1 {
-            let (near, far) = (pose(k), pose(k + 1));
-            let step = self.samples[near].tip.distance(self.samples[far].tip);
-            if run + step <= back {
-                run += step;
-                continue;
-            }
-            let rest = if front { far..count } else { 0..far + 1 };
-            if !self.curves.is_empty() || run + step - back < 1e-6 {
-                return (rest.len() >= 2).then(|| self.slice(rest));
-            }
-            // A new end on the line between the two poses.
-            let t = (back - run) / step;
-            let mut piece = self.slice(rest);
-            let arriving = if front { far } else { near };
-            let mut end = self.samples[arriving].clone();
-            end.tip = self.samples[near].tip.lerp(self.samples[far].tip, t);
-            end.contact = None;
-            let at = if front { 0 } else { piece.samples.len() };
-            piece.samples.insert(at, end);
-            if let (Some(parameters), Some(original)) =
-                (&mut piece.guide_parameters, &self.guide_parameters)
-            {
-                let value = original[near] + (original[far] - original[near]) * t;
-                parameters.insert(at, value);
-            }
-            if !piece.axis_decisions.is_empty() {
-                piece.axis_decisions.insert(at, self.axis_decisions[arriving]);
-            }
-            if !piece.off_contact.is_empty() {
-                piece.off_contact.insert(at, None);
-            }
-            return Some(piece);
-        }
-        None
     }
 
     pub(crate) fn has_fixture_split(&self) -> bool {

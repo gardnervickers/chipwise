@@ -30,6 +30,9 @@ const BUDGET: ToleranceBudget = ToleranceBudget::finishing();
 const START: Point3 = Point3::ZERO;
 const END: Point3 = Point3::new(6.0, 0.0, 0.0);
 
+#[path = "link/seams.rs"]
+mod seams;
+
 struct Row(Vec<PoseSample>);
 
 impl Row {
@@ -1725,6 +1728,421 @@ fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
     assert!(code(&band).starts_with("plan.entry_"), "{band:?}");
     assert!(band.at().is_some(), "{band:?}");
     assert_eq!(report.omitted[0], band);
+}
+
+#[test]
+fn taking_back_a_trapped_row_reopens_later_independent_cuts() {
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let inside = Point3::new(6.5, 0.0, 0.5);
+    for (linking, partial) in [
+        (StockLinking::Incoming, false),
+        (StockLinking::Incoming, true),
+        // An analytic blank switches from rolling to incoming after
+        // the failed entry at row 3 asks for a private stock commit.
+        (StockLinking::Rolling, false),
+    ] {
+        let mut options = entry_options(Vec::new());
+        options.stock.linking = linking;
+        options.schedule.allow_partial_coverage = partial;
+        let (path, report) = linked_beside_block(
+            vec![
+                Row::new([START, open], Unit3::Z),
+                Row::new([START + Vec3::X, END], Unit3::Z),
+                Row::new([inside, inside + Vec3::X * 0.3], Unit3::Z),
+                Row::new([far, far + Vec3::Y * 4.0], Unit3::Z),
+                Row::new([far + Vec3::X, far + Vec3::X + Vec3::Y * 4.0], Unit3::Z),
+            ],
+            options,
+        );
+        // Row 2 cannot retract, and row 3 has no way in. Rows 4 and 5
+        // need only a fresh approach from the previous surviving cut.
+        let ids: Vec<_> = report.pieces.iter().map(|p| p.pass_id).collect();
+        assert_eq!(ids, [1, 4, 5]);
+        let (pieces, band) = omissions(&path, &report);
+        assert_eq!(
+            pieces
+                .iter()
+                .filter(|p| code(p) == "plan.final_retract")
+                .count(),
+            1
+        );
+        if partial {
+            assert_eq!(pieces.len(), 1);
+            assert_eq!(band.unwrap().scope, Omission::Band { left: 2, of: 5 });
+        } else {
+            assert_eq!(pieces.len(), 2);
+            assert!(pieces.iter().any(|p| p.at() == Some(inside)));
+            assert!(band.is_none());
+        }
+        let ends: Vec<_> = fixed_moves(&path)
+            .filter(|m| m.kind == MoveKind::Cut)
+            .map(|m| m.curve.end())
+            .collect();
+        assert_eq!(
+            ends,
+            [open, far + Vec3::Y * 4.0, far + Vec3::X + Vec3::Y * 4.0]
+        );
+    }
+}
+
+#[test]
+fn a_trapped_row_from_a_previous_stock_batch_must_be_rolled_back_too() {
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        DexelSettings {
+            spacing: Some(0.02),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let mut options = entry_options(Vec::new());
+    options.stock.local_clearance = true;
+    options.schedule.skip_unlinkable = true;
+    let (path, report) = linked_pattern(
+        &fluted(0.5, 0.1, 0.5),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        options,
+        None,
+        &Rows(vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([far, far + Vec3::Y * 4.0], Unit3::Z),
+        ]),
+    )
+    .unwrap();
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    assert_eq!(ids, [1, 3]);
+    let (pieces, band) = omissions(&path, &report);
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(code(&pieces[0]), "plan.final_retract");
+    assert_eq!(pieces[0].at(), Some(END));
+    assert!(band.is_none());
+}
+
+#[test]
+fn finishing_drop_needs_a_proven_skin_and_permission_to_drop() {
+    let assembly = tool(CutterShape::Flat { diameter: 2.0 });
+    let plan = |tilt: DQuat, top: f64, rim: f64, styles| {
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3::from_points([
+                tilt * Point3::new(-3.0, -3.0, -1.0),
+                tilt * Point3::new(9.0, 3.0, top),
+            ])),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let mut policy = entry_options(styles);
+        policy.transfers.drop_beside_stock_rim = rim;
+        policy.stock.linking = StockLinking::Incoming;
+        policy.stock.finish = Some(chipwise_camcore::link::FinishStockLimits {
+            skin_mm: 0.15,
+            max_depth_mm: 0.6,
+            max_width_mm: 2.0,
+        });
+        linked(&assembly, Some(&stock), &[], tilt, policy)
+    };
+    for tilt in [
+        DQuat::IDENTITY,
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+    ] {
+        let (path, report) = plan(tilt, 0.08, 0.5, vec![]).unwrap();
+        assert_eq!(
+            report.pieces[0].entry,
+            Some(EntrySelection::DropThroughSkin)
+        );
+        let plunge = fixed_moves(&path).find(|m| m.curve.end() == START).unwrap();
+        assert_eq!(plunge.kind, MoveKind::Plunge);
+        assert!(plunge.curve.length() <= 0.15 + BUDGET.total() + 1e-9);
+        assert!(plunge.curve.start().dot(tilt * Vec3::Z) > 0.08);
+        // No implicit drop when disabled, or into material whose depth
+        // would be legal for side cutting but exceeds the skin.
+        for (top, rim) in [(0.08, 0.0), (0.35, 0.5)] {
+            let err = plan(tilt, top, rim, vec![]).unwrap_err();
+            assert_eq!(err.kind, PlanErrorKind::NoAdmissibleEntry, "{err}");
+        }
+        let (_, ramp) = plan(
+            tilt,
+            0.08,
+            0.5,
+            vec![EntryStyle::RampBeforePass {
+                ramp_angle: 10_f64.to_radians(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            ramp.pieces[0].entry,
+            Some(EntrySelection::Style { index: 0 })
+        );
+    }
+}
+
+#[test]
+fn continuing_a_cut_can_escape_without_retracting_at_the_join() {
+    let away = END - 4.0 * Vec3::Y;
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, END], Unit3::Z),
+            Row::new([END, away], Unit3::Z),
+        ],
+        entry_options(Vec::new()),
+    );
+    assert_eq!(report.pieces.len(), 2);
+    assert_eq!(omissions(&path, &report), (Vec::new(), None));
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    assert!(moves.windows(2).any(|pair| {
+        pair[0].kind == MoveKind::Cut
+            && pair[0].curve.end() == END
+            && pair[1].kind == MoveKind::Cut
+            && pair[1].curve.end() == away
+    }));
+}
+
+#[test]
+fn a_blocked_exit_can_shorten_only_an_obstacle_clipped_end() {
+    use chipwise_camcore::pipeline::SplitReason;
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([far, far + 4.0 * Vec3::Y], Unit3::Z),
+    ]);
+    let target = box_mesh(
+        bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]),
+        DQuat::IDENTITY,
+    );
+    let plan = |split| {
+        on_coupon(
+            &fluted(0.5, 0.1, 0.5),
+            &[],
+            DQuat::IDENTITY,
+            None,
+            &rows,
+            &target,
+            BUDGET,
+            |job, env| {
+                let mut passes = resolve(job, env)?.passes;
+                // The same pass runs on both sides of the split. The first
+                // piece has a proven entry and only its exit is trapped.
+                passes[0].split_before = Some(SplitReason::PoseCollision);
+                passes[0].split_after = split;
+                passes[1].info.id = passes[0].info.id;
+                passes[1].split_before = split;
+                let mut options = entry_options(Vec::new());
+                options.stock.local_clearance = true;
+                options.stock.linking = StockLinking::Incoming;
+                options.schedule.skip_unlinkable = true;
+                StandardLinker::new(options, Some(&stock)).link_with_report(&passes, job, env)
+            },
+        )
+    };
+    for split in [None, Some(SplitReason::OffTarget)] {
+        let (_, report) = plan(split).unwrap();
+        assert_eq!(report.pieces.len(), 1);
+        assert_eq!(report.pieces[0].piece_index, 1);
+        assert_eq!(report.omitted.len(), 1);
+        assert_eq!(code(&report.omitted[0]), "plan.final_retract");
+    }
+    let (spans, report) = plan(Some(SplitReason::SweepCollision)).unwrap();
+    assert_eq!(report.pieces.len(), 2);
+    assert!(report.omitted.is_empty());
+    let cut = spans
+        .iter()
+        .find_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.iter().find(|m| m.kind == MoveKind::Cut),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(cut.curve.start(), START);
+    let end = cut.curve.end();
+    assert!(end.x < END.x && end.x > END.x - 0.5, "{end:?}");
+}
+
+#[test]
+fn stock_in_the_middle_of_a_stroke_only_blocks_the_intersecting_part() {
+    let assembly = fluted(0.5, 0.1, 0.5);
+    let plan = |start: f64, skip: bool, linking, partial| {
+        let stock = AnalyticStock::new(
+            StockBlank::Box(bounds([start, -0.3, -0.2], [3.0, 0.3, 1.0])),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let mut policy = entry_options(Vec::new());
+        policy.stock.linking = linking;
+        policy.stock.local_clearance = true;
+        policy.schedule.skip_unlinkable = skip;
+        policy.schedule.allow_partial_coverage = partial;
+        linked(&assembly, Some(&stock), &[], DQuat::IDENTITY, policy)
+    };
+    assert_eq!(
+        plan(2.0, false, StockLinking::Incoming, false)
+            .unwrap_err()
+            .link_refusal,
+        Some(LinkRefusal::CutStockClearance),
+    );
+    for (linking, partial) in [
+        (StockLinking::Incoming, false),
+        (StockLinking::Incoming, true),
+        (StockLinking::Rolling, false),
+    ] {
+        for start in [2.0, -1.0] {
+            let (path, report) = plan(start, true, linking, partial).unwrap();
+            let cuts: Vec<_> = fixed_moves(&path)
+                .filter(|m| m.kind == MoveKind::Cut)
+                .collect();
+            assert_eq!(cuts.len(), if start > 0.0 { 2 } else { 1 });
+            assert_eq!(report.pieces.len(), cuts.len());
+            assert!(
+                report
+                    .pieces
+                    .iter()
+                    .all(|p| p.piece_index == 0 && p.pass_id == 1)
+            );
+            if start > 0.0 {
+                assert_eq!(cuts[0].curve.start(), START);
+                assert!((1.25..1.75).contains(&cuts[0].curve.end().x));
+            }
+            let last = cuts.last().unwrap();
+            assert!((3.25..3.75).contains(&last.curve.start().x));
+            assert_eq!(last.curve.end(), END);
+            let (pieces, band) = omissions(&path, &report);
+            assert_eq!(
+                band.map(|b| b.scope),
+                partial.then_some(Omission::Band {
+                    left: 1,
+                    of: cuts.len() + 1,
+                })
+            );
+            assert_eq!(pieces.len(), 1);
+            let gap = &pieces[0];
+            assert_eq!(code(gap), "plan.stock_clearance");
+            // The witness is the tool centre at a refused sweep. The
+            // shank reaches the block one radius before its centre does.
+            let x = gap.at().unwrap().x;
+            let contact = (start - 0.25).max(0.0);
+            assert!((x - contact).abs() < 0.05, "{gap:?}");
+        }
+    }
+}
+
+#[test]
+fn separate_stock_gaps_preserve_the_clear_turn_between_them() {
+    let assembly = fluted(0.5, 0.1, 0.5);
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([2.0, -0.3, -0.2], [3.0, 2.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let next = Vec3::Y * 2.0;
+    let row = Row::new([START, END, END + next, START + next], Unit3::Z);
+    let mut policy = entry_options(Vec::new());
+    policy.stock.local_clearance = true;
+    policy.stock.linking = StockLinking::Incoming;
+    policy.schedule.skip_unlinkable = true;
+    policy.schedule.allow_partial_coverage = true;
+    let (path, report) = linked_pattern(
+        &assembly,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        policy,
+        None,
+        &row,
+    )
+    .unwrap();
+    let (pieces, band) = omissions(&path, &report);
+    assert_eq!(band.unwrap().scope, Omission::Band { left: 2, of: 5 });
+    assert_eq!(report.pieces.len(), 3);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].at().unwrap().y, 0.0);
+    assert_eq!(pieces[1].at().unwrap().y, 2.0);
+    let cuts: Vec<_> = fixed_moves(&path)
+        .filter(|m| m.kind == MoveKind::Cut)
+        .collect();
+    assert_eq!(cuts.len(), 5);
+    assert_eq!(cuts[0].curve.start(), START);
+    assert_eq!(cuts[2].curve.start(), END);
+    assert_eq!(cuts[2].curve.end(), END + next);
+    assert_eq!(cuts[4].curve.end(), START + next);
+}
+
+#[test]
+fn a_stock_interruption_on_a_circular_cut_keeps_two_arcs() {
+    let assembly = fluted(0.5, 0.1, 0.5);
+    // An obstacle crosses the middle of a 3 mm radius semicircle. A
+    // straight chord between the endpoints would miss it altogether.
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([2.0, 2.4, -0.2], [4.0, 3.5, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let row = Row::new([START, END], Unit3::Z);
+    let part = box_mesh(
+        bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]),
+        DQuat::IDENTITY,
+    );
+    let center = 3.0 * Vec3::X;
+    let normal = Unit3::new(-Vec3::Z).unwrap();
+    let (spans, report) = on_coupon(
+        &assembly,
+        &[],
+        DQuat::IDENTITY,
+        None,
+        &row,
+        &part,
+        BUDGET,
+        |job, env| {
+            let mut passes = resolve(job, env).unwrap().passes;
+            passes[0].curves = vec![Curve3::Arc {
+                from: START,
+                to: END,
+                center,
+                normal,
+            }];
+            let mut policy = entry_options(Vec::new());
+            policy.stock.local_clearance = true;
+            policy.stock.linking = StockLinking::Incoming;
+            policy.schedule.skip_unlinkable = true;
+            StandardLinker::new(policy, Some(&stock))
+                .link_with_report(&passes, job, env)
+                .unwrap()
+        },
+    );
+    assert_eq!(report.omitted.len(), 1);
+    assert_eq!(code(&report.omitted[0]), "plan.stock_clearance");
+    let cuts: Vec<_> = spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.iter().find(|m| m.kind == MoveKind::Cut),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cuts.len(), 2);
+    assert_eq!(cuts[0].curve.start(), START);
+    assert_eq!(cuts[1].curve.end(), END);
+    assert!(cuts[0].curve.end().x < 1.75);
+    assert!(cuts[1].curve.start().x > 4.25);
+    for m in cuts {
+        let Curve3::Arc {
+            center: actual,
+            normal: axis,
+            ..
+        } = m.curve
+        else {
+            panic!("{m:?}")
+        };
+        assert_eq!(actual, center);
+        assert_eq!(axis, normal);
+        assert!(m.curve.length() > 2.0);
+    }
 }
 
 #[test]

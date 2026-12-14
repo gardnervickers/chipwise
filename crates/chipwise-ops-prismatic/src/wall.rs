@@ -55,7 +55,8 @@ pub struct WallOptions {
     /// Distance a closed last pass cuts past its start before leading out.
     pub overlap_mm: f64,
     /// Where closed walls start, as the point of each wall nearest this
-    /// chart coordinate. `None` starts half-way along the longest segment.
+    /// chart coordinate. `None` prefers the longest segment's midpoint and
+    /// permits the linker to seek a clearer start on an independent loop.
     pub start: Option<Point2>,
 }
 
@@ -176,6 +177,7 @@ impl WallFinish {
             },
             schedule: chipwise_camcore::link::ScheduleOptions {
                 ordering: OrderingMode::AsPrepared,
+                allow_reseam: self.options.start.is_none() && self.options.overlap_mm == 0.0,
                 ..Default::default()
             },
             entry: chipwise_camcore::link::EntryOptions {

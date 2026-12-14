@@ -46,6 +46,29 @@ pub(super) struct Lead {
 }
 
 impl Lead {
+    /// Does this preserve the requested lead, including a deliberate choice
+    /// to omit it? A shortened lead or a different shape is a fallback.
+    pub(super) fn requested(self, styles: &[LeadStyle]) -> bool {
+        let Some(&wanted) = styles.first().filter(|s| **s != LeadStyle::None) else {
+            return self.motion.is_none();
+        };
+        match self.selection {
+            LeadSelection::Style {
+                index: 0,
+                scale: 1.0,
+            } => true,
+            // A strategy may also offer its original horizontal shape
+            // with a turn up off the floor. Retain every other dimension.
+            LeadSelection::Style { index, scale: 1.0 } => matches!(
+                (wanted, styles.get(index)),
+                (LeadStyle::Shape(shape), Some(LeadStyle::Shape(raised)))
+                    if shape.vertical_radius == 0.0 && raised.vertical_radius > 0.0
+                        && *raised == LeadShape { vertical_radius: raised.vertical_radius, ..shape }
+            ),
+            _ => false,
+        }
+    }
+
     pub(super) fn motions(self, incoming: bool) -> impl Iterator<Item = Motion> {
         if incoming {
             [self.vertical, self.extension, self.motion]
@@ -784,9 +807,8 @@ pub(super) fn drop_beside_stock(
         // this core. Ask the stock itself for the lowest height it proves
         // the core clear down to.
         None => {
-            let proved = |height: f64| {
-                live.excludes_axial_cylinder(target.tip + axis * height, top, core)
-            };
+            let proved =
+                |height: f64| live.excludes_axial_cylinder(target.tip + axis * height, top, core);
             let (mut clear, mut blocked) = (start, 0.0);
             for _ in 0..CORE_HALVINGS {
                 let middle = 0.5 * (clear + blocked);
@@ -821,6 +843,43 @@ pub(super) fn drop_beside_stock(
         moves: moves.clone(),
         selection: EntrySelection::DropBesideStock,
     }))
+}
+
+/// The zero wall-engagement case of a fed drop. A short row beside an
+/// obstacle may have no runway even when only the finishing skin remains.
+/// The drop starts in air and is no deeper than that skin plus tolerance.
+pub(super) fn drop_through_skin(
+    checks: &Checks<'_, '_, '_>,
+    target: ToolPose,
+) -> Result<Option<Access>, PlanError> {
+    let Some(limits) = checks.options.stock.finish else {
+        return Ok(None);
+    };
+    if checks.options.transfers.drop_beside_stock_rim <= 0.0
+        || checks.options.stock.finish_wall
+        || limits.skin_mm <= 0.0
+        || !matches!(
+            checks.env.assembly.cutter().shape(),
+            CutterShape::Flat { .. } | CutterShape::Bull { .. }
+        )
+    {
+        return Ok(None);
+    }
+    let start = raised(target, limits.skin_mm + checks.env.tolerance.total());
+    let Some(drop) = Motion::line(start.tip, target.tip, target.axis, MoveKind::Plunge) else {
+        return Ok(None);
+    };
+    if checks.station_air(start, 0.0)?
+        && let Some(stock) = checks.finish_stock
+        && stock.link_clear(drop.curve, drop.axis)?
+    {
+        return Ok(Some(Access {
+            start,
+            moves: vec![drop],
+            selection: EntrySelection::DropThroughSkin,
+        }));
+    }
+    Ok(None)
 }
 
 /// A drop down a column this operation has already cut over the start of a
@@ -1111,13 +1170,12 @@ pub(super) fn candidates(
                         // level part of it.
                         let legs_over = |reach: f64| (length / reach / 2.0).ceil().max(1.0) * 2.0;
                         let whole = legs_over(travel);
-                        let reach = if travel > CURVE_EPS
-                            && clears_pass(length / whole, rise / whole)
-                        {
-                            travel
-                        } else {
-                            level
-                        };
+                        let reach =
+                            if travel > CURVE_EPS && clears_pass(length / whole, rise / whole) {
+                                travel
+                            } else {
+                                level
+                            };
                         if reach <= CURVE_EPS {
                             continue;
                         }
@@ -1162,17 +1220,26 @@ pub(super) fn candidates(
                 let mut top = f64::NEG_INFINITY;
                 for (index, pair) in pass.samples.windows(2).take(MAX_RAMP_MOVES).enumerate() {
                     let curve = resolved_curve(pass, index, pair);
-                    top = top.max(match curve {
-                        Curve3::Line { from, to } => {
-                            checks.live_run(ToolPose { tip: from, ..target }, to - from, cutter_radius)?
-                        }
-                        Curve3::Arc { from, center, .. } | Curve3::Helix { from, center, .. } => {
-                            checks.live_top(
-                                ToolPose { tip: center, ..target },
+                    top = top.max(
+                        match curve {
+                            Curve3::Line { from, to } => checks.live_run(
+                                ToolPose {
+                                    tip: from,
+                                    ..target
+                                },
+                                to - from,
+                                cutter_radius,
+                            )?,
+                            Curve3::Arc { from, center, .. }
+                            | Curve3::Helix { from, center, .. } => checks.live_top(
+                                ToolPose {
+                                    tip: center,
+                                    ..target
+                                },
                                 center.distance(from) + cutter_radius,
-                            )?
-                        }
-                    } + (curve.start() - target.tip).dot(target.axis.get()));
+                            )?,
+                        } + (curve.start() - target.tip).dot(target.axis.get()),
+                    );
                     remaining -= curve.length();
                     if remaining <= 0.0 {
                         break;
@@ -1386,7 +1453,9 @@ fn pass_rides_over(
         }
         // Sampled an eighth of the cutter radius apart, so a climb is seen
         // within that distance of where it starts.
-        let steps = (level(a).distance(level(b)) / (radius / 8.0)).ceil().clamp(1.0, 256.0);
+        let steps = (level(a).distance(level(b)) / (radius / 8.0))
+            .ceil()
+            .clamp(1.0, 256.0);
         (0..=steps as u32).any(|step| {
             let point = a.lerp(b, f64::from(step) / steps);
             let flat = level(point);
