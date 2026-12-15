@@ -77,6 +77,8 @@ pub struct WallBandReport {
     pub radial_passes_per_level: usize,
     /// Largest increment between adjacent levels, measured from the wall top.
     pub max_stepdown_mm: f64,
+    /// Tangent corner loops inserted before reaching a sharp junction.
+    pub corner_loops: usize,
     /// Total contours prepared for this band.
     pub passes: usize,
 }
@@ -119,6 +121,7 @@ pub struct BandedContour {
     options: WallOptions,
     finishing: Option<Finishing>,
     compensation: Compensation,
+    cleanup: Vec<usize>,
     radial_step_limits_mm: Option<Vec<f64>>,
     report: OnceLock<WallReport>,
 }
@@ -133,6 +136,7 @@ impl BandedContour {
             options,
             finishing: None,
             compensation: Compensation::Computer,
+            cleanup: Vec::new(),
             radial_step_limits_mm: None,
             report: OnceLock::new(),
         }
@@ -175,6 +179,13 @@ impl BandedContour {
     /// Limit only the wall runs that need smaller preparation cuts.
     pub fn with_radial_step_limits(mut self, limits: Vec<f64>) -> Self {
         self.radial_step_limits_mm = Some(limits);
+        self
+    }
+
+    /// Trial local preparation only in the indicated wall runs. The caller
+    /// must check the resulting path against the incoming stock and scene.
+    pub fn with_corner_cleanup(mut self, bands: Vec<usize>) -> Self {
+        self.cleanup = bands;
         self
     }
 
@@ -367,7 +378,7 @@ impl BandedContour {
                 boundary.clone()
             };
             let profile = self.contour(guide, band);
-            let prepared = profile
+            let mut prepared = profile
                 .prepare_profile(
                     ctx,
                     ProfileMode::Band {
@@ -388,6 +399,28 @@ impl BandedContour {
                 depths.push(group[0].info().depth);
                 max_radial_passes = max_radial_passes.max(group.len());
             }
+            let mut corner_loops = 0;
+            if self.cleanup.contains(&band_index)
+                && self.compensation == Compensation::Computer
+                && !matches!(options.direction, Direction::BothWays { .. })
+                && max_radial_passes == 1
+                && options.overlap_mm == 0.0
+            {
+                for pass in &mut prepared {
+                    if let Pass::Chart { path, .. } = pass
+                        && path.depths.is_none()
+                        && path.intent.is_none()
+                    {
+                        corner_loops += corner_cleanup(
+                            &mut path.segments,
+                            options.direction == Direction::Climb,
+                            options.radial_allowance_mm,
+                            radius,
+                            ctx.tolerance.total(),
+                        );
+                    }
+                }
+            }
             leftovers.extend(corner_leftovers(
                 boundary,
                 floor,
@@ -397,6 +430,7 @@ impl BandedContour {
                 &prepared,
             ));
             reports.push(WallBandReport {
+                corner_loops,
                 mesh_reserve_mm: band.mesh_reserve_mm,
                 max_stepdown_mm: height / depths.len() as f64,
                 axial_depths_mm: depths,
@@ -438,6 +472,73 @@ impl Pattern for BandedContour {
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         Some(check_axis(ctx, job).and_then(|()| self.plan_bands(ctx)))
     }
+}
+
+/// A full tangent circle peels the inside turn, then rejoins the
+/// original straight at the same point and heading. Keep the entire
+/// finish stroke. Ignore smooth turns, short lands and crowded guides.
+fn corner_cleanup(
+    segments: &mut Vec<Seg2>,
+    left: bool,
+    stock: f64,
+    radius: f64,
+    tol: f64,
+) -> usize {
+    if stock <= tol || stock >= radius {
+        return 0;
+    }
+    let mut output = Vec::new();
+    let mut count = 0;
+    for (i, &segment) in segments.iter().enumerate() {
+        output.push(segment);
+        let (Seg2::Line { from, to }, Some(&Seg2::Line { to: end, .. })) =
+            (segment, segments.get(i + 1))
+        else {
+            continue;
+        };
+        let Some(a) = (to - from).try_normalize() else {
+            continue;
+        };
+        let Some(b) = (end - to).try_normalize() else {
+            continue;
+        };
+        let turn = a.perp_dot(b);
+        if (turn > 0.) != left || turn.abs() < 1e-6 {
+            continue;
+        }
+        // Split the radial skin in half along the angle bisector.
+        // The arc retreats r * (sec(turn/2) - 1) from the vertex.
+        let cos_half = (0.5 * (1. + a.dot(b))).clamp(0., 1.).sqrt();
+        let r = stock * 0.5 * cos_half / (1. - cos_half);
+        if r <= tol || r > radius {
+            continue;
+        }
+        let setback = r * turn.abs() / (2. * cos_half * cos_half);
+        if setback + tol >= (to - from).length().min((end - to).length()) {
+            continue;
+        }
+        let start = to - setback * a;
+        let center = start + a.perp() * r.copysign(turn);
+        if segments.iter().enumerate().any(|(j, other)| {
+            j != i && j != i + 1 && other.closest_point(center).distance(center) <= r + tol
+        }) {
+            continue;
+        }
+        output.pop();
+        output.push(Seg2::Line { from, to: start });
+        output.push(Seg2::Arc {
+            from: start,
+            to: start,
+            center,
+            ccw: left,
+        });
+        output.push(Seg2::Line { from: start, to });
+        count += 1;
+    }
+    if count > 0 {
+        *segments = output;
+    }
+    count
 }
 
 fn corner_leftovers(
@@ -582,6 +683,77 @@ mod tests {
             contour: Contour2::from_bulges(&[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]], false, 0.0)
                 .unwrap(),
             side: Side::Outside,
+        }
+    }
+
+    #[test]
+    fn local_preparation_preserves_the_exact_turn_and_rejoins_tangentially() {
+        for (out, left, stock) in [
+            (Point2::new(0., 5.), true, 0.3),
+            (Point2::new(3., -5.), false, 0.5),
+        ] {
+            let origin = Point2::new(-4., 0.);
+            let mut path = vec![
+                Seg2::Line {
+                    from: origin,
+                    to: Point2::ZERO,
+                },
+                Seg2::Line {
+                    from: Point2::ZERO,
+                    to: out,
+                },
+            ];
+            let exit = path[1];
+            assert_eq!(corner_cleanup(&mut path, left, stock, 3., 0.01), 1);
+            assert_eq!(path.len(), 4);
+            let Seg2::Arc {
+                from,
+                to,
+                center,
+                ccw,
+            } = path[1]
+            else {
+                panic!("missing corner circle")
+            };
+            assert_eq!(from, to);
+            assert_eq!(ccw, left);
+            assert_eq!(path[0].from(), origin);
+            assert_eq!(path[2].to(), Point2::ZERO);
+            assert_eq!(path[3], exit);
+            for pair in path[..3].windows(2) {
+                assert_eq!(pair[0].to(), pair[1].from());
+                assert!(
+                    pair[0]
+                        .tangent_at(1.)
+                        .unwrap()
+                        .get()
+                        .dot(pair[1].tangent_at(0.).unwrap().get())
+                        > 1. - 1e-10
+                );
+            }
+            let r = center.distance(from);
+            assert!((center.length() - r - stock * 0.5).abs() < 1e-10);
+            assert!((exit.closest_point(center).distance(center) - r).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn no_loop_on_convex_turn_short_land_or_crowded_channel() {
+        for (left, points) in [
+            (false, vec![(-3., 0.), (0., 0.), (0., 3.)]),
+            (true, vec![(-0.1, 0.), (0., 0.), (0., 3.)]),
+            (true, vec![(-3., 0.), (0., 0.), (0., 0.6), (-3., 0.6)]),
+        ] {
+            let mut path: Vec<_> = points
+                .windows(2)
+                .map(|p| Seg2::Line {
+                    from: p[0].into(),
+                    to: p[1].into(),
+                })
+                .collect();
+            let before = path.clone();
+            assert_eq!(corner_cleanup(&mut path, left, 0.3, 3., 0.01), 0);
+            assert_eq!(path, before);
         }
     }
 

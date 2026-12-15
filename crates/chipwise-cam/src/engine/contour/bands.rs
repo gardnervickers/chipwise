@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use chipwise_camcore::{
     link::{LeadShape, LeadStyle, StockLinking},
-    pipeline::{CollisionResponse, OpInput, PlanError, PlanErrorKind, Projection, Stage},
+    pipeline::{
+        CollisionResponse, FinishStockLimit, OpInput, PlanError, PlanErrorKind, Projection, Stage,
+    },
 };
 use chipwise_geom::{
     Chart, FaceId, Part, Point3, PointIn, RemovalCylinder, Rigid,
@@ -371,6 +373,7 @@ pub(super) fn generate(
             .map(|limit| limit.max(retry_floor))
             .collect::<Vec<_>>()
     });
+    let mut cleanup = Vec::new();
     let mut steps = vec![max_radial; bands.len()];
     let safe = crate::engine::finish_excess::safe_limits(
         links.stock.finish.expect("wall finishing checks its stock"),
@@ -388,7 +391,9 @@ pub(super) fn generate(
                 nominal_limits
             };
             loop {
-                let candidate = pattern_with_limits(skins).with_radial_step_limits(steps.clone());
+                let candidate = pattern_with_limits(skins)
+                    .with_radial_step_limits(steps.clone())
+                    .with_corner_cleanup(cleanup.clone());
                 if steps.iter().any(|step| *step < max_radial) {
                     links.stock.linking = StockLinking::Rolling;
                 }
@@ -399,6 +404,16 @@ pub(super) fn generate(
                     },
                     links.clone(),
                 );
+                // Local preparation is optional. A loop that costs a
+                // commanded stroke must yield to the unmodified contour.
+                if !cleanup.is_empty()
+                    && !input.cancellation().is_cancelled()
+                    && !matches!(&outcome, Err(NextPlanError::Pipeline {source, ..}) if source.kind == PlanErrorKind::Cancelled)
+                    && !outcome.as_ref().is_ok_and(complete_cleanup)
+                {
+                    cleanup.clear();
+                    continue;
+                }
                 if !retry
                     && let Err(NextPlanError::Pipeline { source, .. }) = &outcome
                     && source.kind.is_finish_stock_refusal()
@@ -421,6 +436,17 @@ pub(super) fn generate(
                         .collect::<Vec<_>>();
                     if refine_steps(&mut steps, &candidates, max_radial) {
                         continue;
+                    }
+                    // Only a measured flank excess warrants extra cutting.
+                    // Keep the warning and the normal stock proof on retry.
+                    if source.finish_stock.is_some_and(|e| {
+                        e.observed_mm.is_some()
+                            && matches!(
+                                e.dimension,
+                                FinishStockLimit::Width | FinishStockLimit::EquivalentWidth { .. }
+                            )
+                    }) {
+                        cleanup = candidates;
                     }
                 }
                 return outcome.map(|planned| (planned, candidate));
@@ -726,6 +752,16 @@ fn wall_error(
     }
 }
 
+fn complete_cleanup(plan: &PlannedOperation) -> bool {
+    plan.path.is_some()
+        && plan.fixture_leftovers.is_empty()
+        && plan.avoidance.is_empty()
+        && plan.omitted.is_empty()
+        && plan.collisions.is_empty()
+        && !plan.collisions_kept
+        && plan.collision_refusal.is_none()
+}
+
 /// A failed cut may be near more than one guide. Treat all candidates
 /// together so iteration order cannot decide which run takes an extra lap.
 /// Each retry adds at least one refinement. A repeat ends the search and
@@ -830,6 +866,7 @@ fn readouts(
                 "radialPassesPerLevel": band.radial_passes_per_level,
                 "stepdownMm": band.max_stepdown_mm,
                 "passes": band.passes,
+                "cornerLoops": band.corner_loops,
             })
         })
         .collect();

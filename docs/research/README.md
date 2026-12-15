@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Local preparation of sharp cutter-center turns](2026-12-15-contour-corner.md) (Dec 15 2026) | Comparing flank contact, time and floor skin on a direct turn, an extra lap and a tangent loop. |
 | [Preparatory passes in roughing](roughing-horizon/README.md) (Dec 14 2026) | Separating the value of lookahead from the choice of cut depths, with [minimum pass counts for open steps](roughing-horizon/shoulders.md). |
 | [Local replay of thin stock](local-refinement/README.md) (Dec 14 2026) | Comparing an inspection window with a full fine grid and an independent analytic section. |
 | [Roughing adjacent open shoulders](depth-width/open-shoulders.md) (Dec 14 2026) | Isolating a hidden width limit, sharing depth across shelves and measuring the first return cut. |
