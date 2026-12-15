@@ -13,7 +13,7 @@ globalThis.history = {replaceState() {}};
 const {S, setViewport, toastSig} = await import('../src/app/state.ts');
 const {attach, canRedo, canUndo, redo, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview} = await import('../src/app/preview.ts');
-const {applyHold, chooseWhole, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await import('../src/app/construct.ts');
+const {applyHold, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await import('../src/app/construct.ts');
 const {edit, opAction} = await import('../src/app/edits.ts');
 const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
@@ -29,10 +29,10 @@ const TOOL = {key:'toolId', label:'Tool', widget:'tool', editable:true};
 S.manifest = new Manifest({
   toolpathKinds:[
     {id:'face', name:'Face', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0,
-      geometry:{editor:'area', label:'Faces', scope:{id:'model', label:'Setup model'}}}}},
+      geometry:{label:'Faces', absence:'scope', scope:{id:'model', label:'Setup model'}, roles:[{id:'primary', inputs:['faces']}]}}}},
     {id:'slot', name:'Slot', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['floor'], edges:[], minCount:1,
-      geometry:{editor:'area', label:'Slots', scope:{id:'recognized-slots', label:'All slots', filter:'allSlots'}}}}},
-    {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:{editor:'surface', label:'Surfaces'}}}},
+      geometry:{label:'Slots', absence:'scope', scope:{id:'recognized-slots', label:'All slots', filter:'allSlots'}, roles:[{id:'primary', inputs:['faces','chain']}]}}}},
+    {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:{label:'Surfaces', absence:'required', roles:[{id:'primary', inputs:['faces']}]}}}},
   ],
   featureKinds:[{id:'pocket', label:'Pocket'}], entityKinds:{setup:{label:'Setup', fields:[]}},
 });
@@ -260,9 +260,9 @@ test('All slots is a saved choice, replacing it with a pick then clearing never 
   await settle();
   const id = 'new1';
   const filter = {filter:'allSlots'};
-  chooseWhole(opOf(id), true);
+  chooseScope(opOf(id));
   await settle();
-  assert.deepEqual(srv.sent().at(-1).body, {targets:filter});
+  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {targets:filter});
   assert.deepEqual(draftNeedsOf(opOf(id)), {tool:true, geometry:false});
   toolEdit(id);
   await settle();
@@ -277,22 +277,22 @@ test('All slots is a saved choice, replacing it with a pick then clearing never 
   assert.deepEqual(opOf(id).targets, {features:['p2']}, 'undo recovers the individual pick');
   setTargets(opOf(id), {});
   await settle();
-  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {}]);
+  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {empty:true}]);
   assert.match(applyHold().why, /needs geometry/);
-  chooseWhole(opOf(id), true);
+  chooseScope(opOf(id));
   await settle();
-  assert.deepEqual(srv.sent().at(-1).body, {targets:filter, enabled:true});
+  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {targets:filter, enabled:true});
   await undo(); await settle();
-  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {}]);
+  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {empty:true}]);
   setTargets(opOf(id), {chains:[{edges:['a']},{edges:['b']}]});
   await settle();
   assert.equal(opOf(id).enabled, true);
   chooseScope(opOf(id));
   await settle();
-  assert.equal(opOf(id).targets.chains.length, 2, 'feature scope cannot replace chains');
+  assert.deepEqual(opOf(id).targets, filter, 'choosing the named scope replaces its prior primary selection');
   geometryTargets(opOf(id), {targets:null});
   await settle();
-  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {targets:{}, enabled:false});
+  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {targets:{empty:true}, enabled:false});
   assert.match(applyHold().why, /needs geometry/);
   discardPreview();
   await settle();
@@ -304,14 +304,17 @@ test('the whole part is an explicit choice: chosen first it rides on the tool, c
   await settle();
   const id = 'new1';
   let from = srv.log.length;
-  chooseWhole(opOf(id), true);
+  chooseScope(opOf(id));
   await settle();
-  assert.deepEqual(srv.sent(from), []);
+  assert.deepEqual(srv.sent(from).map((r) => r.body.commands[0].body), [{targets:{whole:true}}]);
   assert.deepEqual(draftNeedsOf(opOf(id)), {tool:true, geometry:false});
   toolEdit(id);
   await settle();
-  assert.deepEqual(srv.sent(from).map((r) => r.body), [{toolId:'T5', enabled:true}]);
+  assert.deepEqual(srv.sent(from).map((r) => r.body.commands?.[0].body ?? r.body), [{targets:{whole:true}}, {toolId:'T5', enabled:true}]);
   assert.equal(draftOf(opOf(id)), null);
+  await undo();
+  await settle();
+  assert.deepEqual(draftNeedsOf(opOf(id)), {tool:true, geometry:false});
   await undo();
   await settle();
   assert.deepEqual(draftNeedsOf(opOf(id)), {tool:true, geometry:true});
@@ -320,12 +323,12 @@ test('the whole part is an explicit choice: chosen first it rides on the tool, c
   from = srv.log.length;
   toolEdit(id);
   await settle();
-  chooseWhole(opOf(id), true);
+  chooseScope(opOf(id));
   // Waiting for that switch-on, it is still a draft and Apply waits.
   assert.ok(draftOf(opOf(id)));
   assert.ok(applyHold());
   await settle();
-  assert.deepEqual(srv.sent(from).map((r) => r.body), [{toolId:'T5'}, {enabled:true}]);
+  assert.deepEqual(srv.sent(from).map((r) => r.body.commands?.[0].body ?? r.body), [{toolId:'T5'}, {targets:{whole:true}, enabled:true}]);
   assert.equal(applyHold(), null);
   await undo();
   await settle();
@@ -335,7 +338,7 @@ test('the whole part is an explicit choice: chosen first it rides on the tool, c
   draftToolpath('top', 'swarf');
   await settle();
   const swarf = 'new2';
-  chooseWhole(opOf(swarf), true);
+  chooseScope(opOf(swarf));
   toolEdit(swarf);
   await settle();
   assert.deepEqual([opOf(swarf).enabled, draftNeedsOf(opOf(swarf))], [false, {tool:false, geometry:true}]);
@@ -368,7 +371,7 @@ test('unfinished inputs never cut: switching on or copying a draft is refused un
   from = srv.log.length;
   setTargets(opOf(id), {features:[]});
   await settle();
-  assert.deepEqual(srv.sent(from).map((r) => r.body.commands[0].body), [{targets:{features:[]}, enabled:false}]);
+  assert.deepEqual(srv.sent(from).map((r) => r.body.commands[0].body), [{targets:{features:[], empty:true}, enabled:false}]);
   assert.deepEqual(draftNeedsOf(opOf(id)), {tool:false, geometry:true});
   // With picks and a tool, the tool handed back to the plan: off again.
   setTargets(opOf(id), {features:['p3']});

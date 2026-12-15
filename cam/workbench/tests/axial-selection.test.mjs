@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axialFeatureRows, axialPoint, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
+import { axialCapabilities, axialFeatureRows, axialPoint, axialQueryMode, axialSettings, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
 import { explicitTargets } from '../contracts/construct.js';
 
 test('axial rows preserve identity and host order through equal dimensions', () => {
@@ -36,6 +36,26 @@ test('range edits do not promote matched holes to authored seeds', () => {
   assert.deepEqual(range, {axial:{mode:'diameterRange', range:{min:6, max:6}, order:'x'}});
   assert.equal(explicitTargets(range), true);
   assert.equal(explicitTargets(withAxialSettings({}, {mode:'sameDiameter'})), false);
+});
+
+test('only the declared axial role supplies modes and specialist capabilities', () => {
+  const role = {id:'axial', inputs:['axialSites'], modes:['faces', 'diameterRange', 'all'], conicalFaces:true, rimEdges:true};
+  assert.equal(axialCapabilities({roles:[{...role, id:'primary'}]}), undefined);
+  assert.equal(axialCapabilities({roles:[{...role, modes:undefined}]}), undefined);
+  assert.deepEqual(axialCapabilities({roles:[role]}), role);
+  assert.equal(role.modes.includes('points'), false);
+});
+
+test('all sites is an explicit query and switching from manual seeds retains containment', () => {
+  const loop = {edges:['edge-2'], closed:true};
+  const targets = {filter:'allThreads', features:['thread-a'], faces:['face-4'], face_references:[{}],
+    edges:['edge-4'], edge_references:[{}], chains:[loop], axial:{mode:'faces', containment:[loop], order:'x'}};
+  const selected = withAxialSettings(targets, {...targets.axial, mode:'all', exclude:['thread-a/thread']});
+  assert.deepEqual(selected, {axial:{mode:'all', containment:[loop], order:'x', exclude:['thread-a/thread']}});
+  assert.equal(axialQueryMode(selected.axial.mode), true);
+  assert.equal(explicitTargets(selected), true);
+  assert.deepEqual(axialSettings({filter:'allThreads'}, 'allThreads'), {mode:'all'});
+  assert.deepEqual(axialSettings({filter:'allHoles'}, 'allThreads'), {mode:'faces'});
 });
 
 test('point edits retain identity and require a physically lower explicit tip bottom', () => {

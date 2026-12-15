@@ -30,6 +30,19 @@ that all connecting motion stays identical after an edit.
 
 ## Selection lifetime
 
+Every operation kind declares its [geometry roles](../crates/chipwise-cam/src/engine/spec/targets/geometry.rs).
+The workbench reads that declaration to build the editor. Native resolution
+checks what each selected entity means in the active setup. For example,
+a lower and upper rail can guide a swarf cut while separate faces restrict
+contact. A closed loop can also limit stock without becoming a cutting path.
+
+`Operation.targets` stores the authored recipe. Scope, explicit cancellation
+of a selection and a field left untouched have different meanings. Clearing
+the final member leaves the operation waiting for geometry. A method switch
+may carry a named scope only if the destination uses the same population.
+Resolved sites, outlines and display highlights belong to one planning
+revision. Save, duplicate and reimport operate on the recipe itself.
+
 Save the construction the operator chose. Explicit face sets keep their
 members. **Add faces from** copies those members once. Face Contours keeps
 the faces and the choice of inner or outer loops, so the resolver can rebuild

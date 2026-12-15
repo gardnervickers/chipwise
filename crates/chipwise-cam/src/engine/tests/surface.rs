@@ -1375,6 +1375,58 @@ fn parallel_keep_out_does_not_bridge_the_excluded_area() {
 }
 
 #[test]
+fn surface_assignment_priority_changes_generated_parallel_cut_extent() {
+    use crate::{feature_groups::GroupOverride, finish_selection::surface_contact, spec::OpKind};
+    use chipwise_camcore::select::Target;
+    use serde_json::json;
+
+    let case = dome(ToolKind::BallEndmill);
+    let chart = chart(DQuat::IDENTITY, 1.5);
+    let pattern = parallel();
+    let op = operation(
+        &case,
+        "surface-role-dome",
+        &chart,
+        &pattern,
+        &Fixed(Unit3::Z),
+        0.1,
+    );
+    let available = case.part.face_of().iter().copied().collect();
+    let mut rows: Vec<GroupOverride> = serde_json::from_value(json!([
+        {"selector":{"faces":[2]},"role":"avoid","params":{"additionalClearance":0.03}},
+        {"selector":{"faces":[2]},"role":"machine","params":{}}
+    ]))
+    .unwrap();
+    let extent = |rows: &[GroupOverride]| {
+        let contact = surface_contact(
+            OpKind::ParallelFinish,
+            Target::Faces(vec![FaceId(1)]),
+            &available,
+            rows,
+            0.0,
+        )
+        .unwrap();
+        let selection = Selection {
+            target: contact.target,
+            avoid: contact.avoid,
+            ..Selection::default()
+        };
+        let selected = op.with_selection(&selection);
+        let path = timed_plan(&case, &selected.as_input(), OrderingMode::AsGiven, "xyz");
+        assert!(path.cutting_length() > 1.0);
+        cuts(&path)
+            .flat_map(|(_, motion)| [motion.curve.start(), motion.curve.end()])
+            .map(|p| p.truncate().length())
+            .fold(0.0, f64::max)
+    };
+    let machining_extent = extent(&rows);
+    rows.reverse();
+    let protected_extent = extent(&rows);
+    assert!(machining_extent > 1.2, "{machining_extent}");
+    assert!(protected_extent < 1.15, "{protected_extent}");
+}
+
+#[test]
 fn waterline_refines_shallow_sphere_to_the_requested_scallop() {
     let case = dome(ToolKind::BallEndmill);
     let bvh = Bvh::new(&case.part);

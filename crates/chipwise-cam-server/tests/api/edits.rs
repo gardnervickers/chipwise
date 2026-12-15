@@ -167,7 +167,12 @@ async fn geometry_picks_do_not_wait_for_the_plan_in_progress() {
     let feed = flat["params"]["feed"]["value"].as_f64().unwrap() as u64 - 100;
     let first = edit(json!({"params":{"feed":feed}}), 1, StatusCode::OK).await;
     assert_eq!(first["job"]["planning"], true);
-    let picked = edit(json!({"targets":flat["targets"]}), 2, StatusCode::OK).await;
+    let picked = edit(
+        json!({"targets":json!({"faces":flat["resolvedTargets"]["faces"]})}),
+        2,
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(rev(&picked), 3);
     // A pick of geometry the part does not have is still refused, unapplied.
     let failed = edit(
@@ -187,7 +192,7 @@ async fn geometry_picks_do_not_wait_for_the_plan_in_progress() {
     let planned = job.plan(3).await;
     assert_eq!(
         op_by_id(&planned, flat["id"].as_str().unwrap())["targets"],
-        flat["targets"]
+        json!({"faces":flat["resolvedTargets"]["faces"]})
     );
 }
 
@@ -230,7 +235,7 @@ async fn pocket_floor_finish_plans_after_an_added_adaptive() {
             "/ops",
             json!({
                 "kind": "adaptive", "setup": top["id"], "toolId":"em6", "after": rough["id"],
-                "targets": finish["targets"]
+                "targets": {"faces":finish["resolvedTargets"]["faces"]}
             }),
             rev(&disabled),
         )
@@ -345,7 +350,7 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     let job = Job::cube().await;
     let mut current = job.plan(1).await;
     let flat = ops(&current).find(|op| op["kind"] == "flatFinish").unwrap();
-    let targets = flat["targets"].clone();
+    let targets = json!({"faces":flat["resolvedTargets"]["faces"]});
     let body = json!({"kind":"flatFinish", "setup":current["setups"][0]["id"],
         "toolId":"em4", "params":{"feed":1111}});
     let mut names = Vec::new();

@@ -302,19 +302,7 @@ impl Draft {
             }
         }
         for (id, edit) in &mut draft.ops {
-            let mut picks = reimport::renumber_settings(&mut edit.params, &matches);
-            if let Some(targets) = edit.targets.as_mut() {
-                let kind = self
-                    .engine
-                    .operations
-                    .iter()
-                    .find(|op| &op.id == id)
-                    .map(|op| op.kind);
-                picks.extend(match kind {
-                    Some(kind) => reimport::renumber_target_value(targets, &matches, kind),
-                    None => reimport::renumber_value(targets, &matches),
-                });
-            }
+            let picks = reimport::renumber_settings(&mut edit.params, &matches);
             if !picks.is_empty() {
                 detached.push(reimport::Detached {
                     kind: "operation",

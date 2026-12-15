@@ -598,12 +598,11 @@ fn floor_region(
     if region.components().is_empty() {
         return Err("The selected roughing floors have no planar area.".into());
     }
-    let mut selected = Vec::new();
-    if mesh.get("face_wires").is_some() {
-        for face in floors {
-            selected.extend(surface.part.face_chains(*face as usize)?);
-        }
-    }
+    let selected = if mesh.get("face_wires").is_some() {
+        super::feature_chains::face_wires(surface, floors)?
+    } else {
+        Vec::new()
+    };
     Ok((floor, region, selected))
 }
 

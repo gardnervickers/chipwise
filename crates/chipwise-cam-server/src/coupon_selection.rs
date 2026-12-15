@@ -124,37 +124,48 @@ fn tagged<'a>(features: &'a [Value], kind: &str, tag: &str) -> Vec<&'a str> {
     ids
 }
 
-// Every target set a job offers for an operation is one that operation
-// accepts back unchanged.
+// A generated outline never supplies authored picks. Deliberately select
+// the reported STEP members, without copying derived chains, scope summaries,
+// or machining sites into the request. Roughing coverage is not a selector.
 fn offered_targets_are_accepted_back(name: &str, step: &[u8]) {
     let mut bench = Bench::open(name, step);
     let initial = bench.snapshot();
-    let offered: Vec<&Value> = ops(&initial)
-        .filter(|op| op["enabled"] == true && has_picks(&op["targets"]))
+    let offered: Vec<_> = ops(&initial)
+        .filter(|op| op["enabled"] == true && op["kind"] != adaptive::KIND)
+        .filter_map(|op| {
+            let mut picks = json!({});
+            for key in ["faces", "edges", "features"] {
+                if let Some(members) = op["resolvedTargets"].get(key) {
+                    picks[key] = members.clone();
+                }
+            }
+            has_picks(&picks).then_some((op, picks))
+        })
         .collect();
     assert!(!offered.is_empty(), "{name} offers no picks");
     // Each set is checked against the job as it was offered; the job is
     // outlined once more with all of them taken back.
     let mut draft = bench.draft.clone();
-    for op in &offered {
+    for (op, picks) in &offered {
+        assert_eq!(op["targets"], json!({}));
         let id = op["id"].as_str().unwrap();
         draft
             .edit(
                 "edit",
                 Some(id),
-                &json!({"targets":op["targets"]}),
+                &json!({"targets":picks}),
                 Some(&bench.outline),
                 &bench.part,
             )
-            .unwrap_or_else(|reason| panic!("{name} {}: {}: {reason}", op["name"], op["targets"]));
+            .unwrap_or_else(|reason| panic!("{name} {}: {}: {reason}", op["name"], picks));
     }
     bench.draft = draft;
     bench.outline_again();
     let taken = bench.snapshot();
-    for before in offered {
+    for (before, picks) in offered {
         let id = before["id"].as_str().unwrap();
         let after = op(&taken, id);
-        assert_eq!(after["targets"], before["targets"], "{name} {id}");
+        assert_eq!(after["targets"], picks, "{name} {id}");
         assert_eq!(after["targetsAuthored"], true, "{name} {id}");
         assert_eq!(before["targetsAuthored"], false, "{name} {id}");
     }
@@ -211,11 +222,13 @@ fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
     assert_eq!(aimed["targets"], json!({"features":[pocket]}), "{aimed}");
     assert_eq!(aimed["targetsAuthored"], true, "{aimed}");
 
-    bench.edit("edit", Some(id), json!({"targets":{}})).unwrap();
+    bench
+        .edit("edit", Some(id), json!({"targets":{"whole":true}}))
+        .unwrap();
     let whole = bench.snapshot();
     let whole = op(&whole, id);
-    assert_eq!(whole["targets"], json!({}), "{whole}");
-    assert_eq!(whole["targetsAuthored"], false, "{whole}");
+    assert_eq!(whole["targets"], json!({"whole":true}), "{whole}");
+    assert_eq!(whole["targetsAuthored"], true, "{whole}");
 
     // A face the part does not have is refused, and the job keeps its picks.
     let refused = bench
@@ -225,7 +238,7 @@ fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
         refused.starts_with("Geometry selection was not applied."),
         "{refused}"
     );
-    assert_eq!(op(&bench.snapshot(), id)["targets"], json!({}));
+    assert_eq!(op(&bench.snapshot(), id)["targets"], json!({"whole":true}));
 }
 
 // A contour on an added bottom setup offers the outer edges of the face that
@@ -521,7 +534,7 @@ fn parallel_finish_keeps_picked_faces_and_authored_options() {
         .find(|op| op["kind"] == flat_kind)
         .expect("suggested flat finish");
     let id = flat["id"].as_str().unwrap();
-    let targets = json!({"faces":[flat["targets"]["faces"][0]]});
+    let targets = json!({"faces":[flat["resolvedTargets"]["faces"][0]]});
     bench
         .edit(
             "edit",

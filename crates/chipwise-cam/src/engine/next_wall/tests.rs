@@ -537,7 +537,7 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
 
     // Two short picks on opposing walls. The depth limit shortens just
     // the first. The second reaches its own floor before that limit.
-    let geometry = json!({"target_faces":[8,13], "wall_bands":[
+    let geometry = json!({"target_faces":[8,13,99], "wall_bands":[
         {"faces":[8], "profile":[[2.,1.,0.],[7.,1.,0.]], "closed":false,
          "side":"inside", "top_z":0., "floor_z":-4., "wall_mesh_reserve_mm":0.04},
         {"faces":[13], "profile":[[3.,8.,0.],[6.,8.,0.]], "closed":false,
@@ -635,6 +635,7 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
     assert_eq!(target.direction, Direction::Conventional);
     assert!(target.spring_pass);
     assert_eq!(target.bands.len(), 2);
+    assert_eq!(target.faces, [FaceId(8), FaceId(13)].into());
     let cuts = cuts.into_inner();
     assert_eq!(cuts.len(), 6);
     for (i, (id, side, floor, selected, tip, reserve, from, to, y, sign)) in [

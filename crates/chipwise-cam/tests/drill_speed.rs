@@ -68,7 +68,7 @@ fn a_chosen_drill_cycle_takes_a_drill_on_a_flat_bottomed_hole() {
         op.calculated.unwrap()["tool"].as_str().unwrap().to_owned()
     };
     assert_eq!(tool("drill"), "drill5");
-    assert_ne!(tool("holes"), "drill5");
+    assert_eq!(tool("holes"), "em3");
 }
 
 /// An operation's automatic tool depends on nothing after it: adding a

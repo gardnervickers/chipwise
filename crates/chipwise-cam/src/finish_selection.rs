@@ -2,9 +2,10 @@
 
 use crate::{
     Operation, Part,
+    feature_groups::{self, GroupOverride, SurfaceRole},
     spec::{self, FinishClass},
 };
-use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
+use chipwise_camcore::select::{Avoid, AvoidGeometry, Target, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +37,89 @@ pub(crate) fn flat_target_faces(geometry: &Value) -> Result<BTreeSet<FaceId>, St
         }
     }
     Ok(faces)
+}
+
+/// Internal resolved contact use. Other faces on the geometry record can
+/// describe a template or the setup model without narrowing contact.
+pub(crate) const MACHINING_FACES: &str = "machining_faces";
+
+pub(crate) fn bind_scoped_surface_contact(kind: spec::OpKind, geometry: &mut Value) {
+    // Generated Rest and Steep and Shallow strategies have their own scoped
+    // defaults. Ordinary whole-model suggestions only carry display faces.
+    if geometry.get(MACHINING_FACES).is_none()
+        && geometry["target_faces"].is_array()
+        && (crate::operation_targets::rest_kind(kind.as_str())
+            || kind == spec::OpKind::SteepShallowFinish)
+    {
+        geometry[MACHINING_FACES] = geometry["target_faces"].clone();
+    }
+}
+
+pub(crate) fn contact_target(geometry: &Value) -> Result<Target, String> {
+    geometry
+        .get(MACHINING_FACES)
+        .map_or(Ok(Target::WholePart), |faces| {
+            Vec::<FaceId>::deserialize(faces)
+                .map(Target::Faces)
+                .map_err(|err| format!("Finishing target faces: {err}"))
+        })
+}
+
+pub(crate) struct SurfaceContact {
+    pub target: Target,
+    pub refinish: BTreeSet<FaceId>,
+    pub avoid: Vec<Avoid>,
+    pub expanded: bool,
+}
+
+pub(crate) fn surface_contact(
+    kind: spec::OpKind,
+    target: Target,
+    available: &BTreeSet<FaceId>,
+    overrides: &[GroupOverride],
+    base: f64,
+) -> Result<SurfaceContact, String> {
+    let resolved = feature_groups::resolve_surface(kind, available, overrides, base)?;
+    let mut refinish: BTreeSet<_> = match &target {
+        Target::Faces(faces) => faces.iter().copied().collect(),
+        Target::WholePart => BTreeSet::new(),
+    };
+    let mut avoid = Vec::new();
+    let mut excluded = BTreeSet::new();
+    let mut expanded = false;
+    for row in resolved {
+        match row.role {
+            SurfaceRole::Machine => {
+                for face in row.faces {
+                    let added = refinish.insert(face);
+                    expanded |= added && matches!(target, Target::Faces(_));
+                }
+            }
+            SurfaceRole::Avoid => {
+                excluded.extend(row.faces.iter().copied());
+                avoid.push(Avoid {
+                    name: format!("Surface assignment {}", row.row + 1),
+                    geometry: AvoidGeometry::Faces(row.faces),
+                    clearance: row.clearance_mm,
+                });
+            }
+        }
+    }
+    refinish.retain(|face| !excluded.contains(face));
+    let target = match target {
+        Target::WholePart if excluded.is_empty() => Target::WholePart,
+        Target::WholePart => Target::Faces(available.difference(&excluded).copied().collect()),
+        Target::Faces(_) => Target::Faces(refinish.iter().copied().collect()),
+    };
+    if matches!(&target, Target::Faces(faces) if faces.is_empty()) {
+        return Err("No machining faces remain in the surface selection.".into());
+    }
+    Ok(SurfaceContact {
+        target,
+        refinish,
+        avoid,
+        expanded,
+    })
 }
 
 /// Keep the axial leave distinct from an avoid zone's all-direction clearance.
@@ -520,6 +604,83 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn surface_assignments_keep_contact_eligibility_separate_from_protection() {
+        use spec::OpKind::ParallelFinish;
+
+        let available: BTreeSet<_> = [FaceId(1), FaceId(2), FaceId(3)].into();
+        let assignments = serde_json::from_value::<Vec<GroupOverride>>(json!([
+            {"selector":{"faces":[1,2]},"role":"avoid","params":{"additionalClearance":-0.125}},
+            {"selector":{"faces":[2]},"role":"machine","params":{}},
+        ]))
+        .unwrap();
+        let base = Target::Faces(vec![FaceId(1)]);
+        let selected =
+            surface_contact(ParallelFinish, base.clone(), &available, &assignments, 0.25).unwrap();
+        assert_eq!(selected.target, Target::Faces(vec![FaceId(2)]));
+        assert_eq!(selected.refinish, [FaceId(2)].into());
+        assert!(selected.expanded);
+        assert_eq!(
+            selected.avoid[0].geometry,
+            AvoidGeometry::Faces(vec![FaceId(1)])
+        );
+        assert_eq!(selected.avoid[0].clearance, 0.125);
+
+        let whole = surface_contact(
+            ParallelFinish,
+            Target::WholePart,
+            &available,
+            &assignments,
+            0.5,
+        )
+        .unwrap();
+        assert_eq!(whole.target, Target::Faces(vec![FaceId(2), FaceId(3)]));
+        assert_eq!(
+            whole.refinish,
+            [FaceId(2)].into(),
+            "unassigned face 3 keeps inherited protections"
+        );
+        assert_eq!(whole.avoid[0].clearance, 0.375);
+
+        let reverse: Vec<_> = assignments.iter().rev().cloned().collect();
+        assert!(surface_contact(ParallelFinish, base, &available, &reverse, 0.25).is_err());
+        assert!(
+            surface_contact(
+                ParallelFinish,
+                Target::WholePart,
+                &available,
+                &assignments,
+                0.0
+            )
+            .is_err()
+        );
+        assert!(
+            surface_contact(
+                ParallelFinish,
+                Target::WholePart,
+                &[FaceId(1)].into(),
+                &assignments,
+                0.25
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn surface_assignment_target_distinguishes_direct_scope_from_display_faces() {
+        use spec::OpKind::{ParallelFinish, SteepShallowFinish};
+        let mut suggested = json!({"target_faces":[5], "selected_floor_z":-1.0});
+        bind_scoped_surface_contact(ParallelFinish, &mut suggested);
+        assert_eq!(contact_target(&suggested).unwrap(), Target::WholePart);
+        bind_scoped_surface_contact(SteepShallowFinish, &mut suggested);
+        assert_eq!(
+            contact_target(&suggested).unwrap(),
+            Target::Faces(vec![FaceId(5)])
+        );
+        let explicit_empty = json!({"target_faces":[5],"machining_faces":[]});
+        let target = contact_target(&explicit_empty).unwrap();
+        assert!(surface_contact(ParallelFinish, target, &BTreeSet::new(), &[], 0.0).is_err());
+    }
     #[test]
     fn only_enabled_flat_faces_in_the_operation_frame_are_assigned() {
         let owner = spec::specs()

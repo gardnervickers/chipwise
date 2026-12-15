@@ -2,6 +2,12 @@
 
 use serde::Serialize;
 
+mod geometry;
+pub use geometry::{
+    GeometryAbsence, GeometryDeclaration, GeometryInput, GeometryRole, GeometryRoleId,
+    geometry_declaration, surface_groups,
+};
+
 use super::OpKind;
 
 /// Feature kinds use the same names as the workbench geometry list.
@@ -88,8 +94,6 @@ impl TargetPreset {
 #[serde(rename_all = "camelCase")]
 pub struct NominalHoleTargets {
     pub pilot_setting: &'static str,
-    #[serde(skip)]
-    pub(crate) template_kind: OpKind,
 }
 
 /// Target suitability in a setup. Reachability and topology are resolved against
@@ -116,10 +120,6 @@ pub struct TargetSpec {
     pub(crate) resolution: Resolution,
     #[serde(skip)]
     pub(crate) template_kind: Option<OpKind>,
-    #[serde(skip)]
-    pub(crate) alternate_template_kind: Option<OpKind>,
-    #[serde(skip)]
-    pub(crate) empty_centers: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +174,6 @@ pub(super) const NONE: TargetSpec = TargetSpec {
     owns_flat_faces: false,
     resolution: Resolution::Template,
     template_kind: None,
-    alternate_template_kind: None,
-    empty_centers: false,
 };
 
 pub(super) const FACING_TARGETS: TargetSpec = TargetSpec {
@@ -231,8 +229,8 @@ pub(super) const SWARF: TargetSpec = TargetSpec {
     ..REST
 };
 
-/// One picked face of any shape, resolved as itself in any frame. Faces
-/// only, so the workbench asks for a click on the floor itself.
+/// Qualify a picked floor face in part space. The chart resolver also takes
+/// authored closed chains and derives a suitable floor where possible.
 pub(super) const WRAPPED_FLOOR: TargetSpec = TargetSpec {
     feature_kinds: &[],
     edges: &[],
@@ -245,6 +243,14 @@ pub(super) const WRAPPED_LINES: TargetSpec = TargetSpec {
     faces: &[],
     edges: EDGE_CHAINS,
     ..WRAPPED_FLOOR
+};
+
+pub(super) const TRACE_TARGETS: TargetSpec = TargetSpec {
+    feature_kinds: &[FeatureKind::Any],
+    faces: &[FaceTarget::Surface],
+    edges: EDGE_CHAINS,
+    min_count: 1,
+    ..NONE
 };
 
 /// Picked faces of any shape, finished all the way around the rotary.
@@ -274,7 +280,6 @@ pub(super) const HOLE_TARGETS: TargetSpec = TargetSpec {
     feature_kinds: &[FeatureKind::Hole],
     hole_kinds: &[HoleKind::Any],
     faces: &[FaceTarget::Hole],
-    empty_centers: true,
     ..NONE
 };
 
@@ -299,24 +304,22 @@ pub(super) const TAP: TargetSpec = TargetSpec {
     hole_kinds: &[HoleKind::Threaded],
     nominal_holes: Some(NominalHoleTargets {
         pilot_setting: "tap_drill_mm",
-        template_kind: HOLES,
     }),
-    alternate_template_kind: Some(THREAD),
     ..HOLE_TARGETS
 };
 
 pub(super) const THREAD_TARGETS: TargetSpec = TargetSpec {
     filters: &[TargetPreset::AllThreads],
     hole_kinds: &[HoleKind::Threaded],
-    alternate_template_kind: Some(TAP_KIND),
     ..HOLE_TARGETS
 };
 
 pub(super) const SLOT_TARGETS: TargetSpec = TargetSpec {
     filters: &[TargetPreset::AllSlots],
     min_count: 1,
-    feature_kinds: &[FeatureKind::Pocket],
+    feature_kinds: &[FeatureKind::Pocket, FeatureKind::Slot],
     faces: &[FaceTarget::Floor],
+    edges: EDGE_CHAINS,
     ..NONE
 };
 
@@ -360,9 +363,39 @@ pub(crate) fn is_holes(kind: OpKind) -> bool {
     kind == HOLES
 }
 
-/// Toolpath kinds that accept an authored axial drill selection.
+/// Toolpath kinds that consume an authored set of holemaking sites.
 pub const fn axial_selection(kind: OpKind) -> bool {
-    matches!(kind, OpKind::Holes | OpKind::Drilling)
+    matches!(
+        kind,
+        OpKind::Holes
+            | OpKind::Drilling
+            | OpKind::Bore
+            | OpKind::Reaming
+            | OpKind::Spot
+            | OpKind::Counterbore
+            | OpKind::Tap
+            | OpKind::Thread
+    )
+}
+
+/// Geometry options compatible with the cycle for an axial toolpath.
+pub struct AxialCapabilities {
+    pub points: bool,
+    pub height_references: bool,
+    pub conical_faces: bool,
+    pub rim_edges: bool,
+}
+
+pub fn axial_capabilities(kind: OpKind, method: Option<&str>) -> Option<AxialCapabilities> {
+    axial_selection(kind).then(|| AxialCapabilities {
+        points: kind == OpKind::Drilling || kind == OpKind::Holes && method == Some(DRILL_METHOD),
+        height_references: matches!(
+            kind,
+            OpKind::Holes | OpKind::Drilling | OpKind::Bore | OpKind::Reaming
+        ),
+        conical_faces: kind == OpKind::Spot,
+        rim_edges: true,
+    })
 }
 
 /// The cycle a chosen hole method holds the shared hole planner to: a
@@ -382,57 +415,47 @@ pub fn is_thread(kind: OpKind) -> bool {
     kind == THREAD
 }
 
-/// Chain shapes accepted by geometry selection for this native toolpath kind.
-pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
-    let targets = &kind.spec().targets;
-    if targets.faces == [FaceTarget::Hole] && targets.edges.is_empty() {
-        return &[];
-    }
-    match kind {
-        OpKind::WrappedPocket | OpKind::RotaryRough | OpKind::RotaryFinish => &["closed"],
-        _ => &["open", "closed"],
-    }
+/// Whether an explicit whole-scope selection uses the generic `whole` flag.
+/// Recognized feature scopes and axial sites have their own vocabularies.
+pub fn accepts_whole(kind: OpKind) -> bool {
+    geometry_declaration(kind).absence == GeometryAbsence::Scope
+        && kind.spec().targets.feature_scope().is_none()
+        && !axial_selection(kind)
 }
 
-/// Operations that can use closed chains as their complete geometry pick.
+/// Chain shapes accepted by the operation's cutting target or guides.
+pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
+    geometry_declaration(kind)
+        .main_chain()
+        .map_or(&[], |role| role.chain_kinds)
+}
+
+/// Operations that can use derived face loops as their cutting geometry.
 pub fn face_contours(kind: OpKind) -> bool {
-    kind != OpKind::SwarfFinish
-        && chain_kinds(kind).contains(&"closed")
-        && (matches!(
-            kind,
-            OpKind::OutsideProfile
-                | OpKind::WallFinish
-                | OpKind::Trace
-                | OpKind::EdgeChamfer
-                | OpKind::Slot
-                | OpKind::WrappedPocket
-                | OpKind::WrappedTrace
-        ) || matches!(
-            kind.spec().targets.resolution,
-            Resolution::Facing
-                | Resolution::Roughing
-                | Resolution::Rest
-                | Resolution::Flat
-                | Resolution::Surface
-        ))
+    geometry_declaration(kind)
+        .main_chain()
+        .is_some_and(|role| role.inputs.contains(&GeometryInput::FaceContours))
 }
 
 /// Methods that consume independent tangent extensions on open guide chains.
 pub fn chain_extensions(kind: OpKind) -> bool {
-    matches!(kind, OpKind::Trace | OpKind::OutsideProfile)
+    geometry_declaration(kind)
+        .main_chain()
+        .is_some_and(|role| role.chain_extensions)
 }
 
 /// Methods that take a cutter side and signed offset on each guide chain.
 pub fn chain_placement(kind: OpKind) -> bool {
-    kind == OpKind::OutsideProfile
+    geometry_declaration(kind)
+        .main_chain()
+        .is_some_and(|role| role.chain_placement)
 }
 
 /// Methods that interpret closed stock contours as the blank's XY limits.
 pub fn stock_contours(kind: OpKind) -> bool {
-    matches!(
-        kind.spec().targets.resolution,
-        Resolution::Roughing | Resolution::Flat | Resolution::Facing
-    )
+    geometry_declaration(kind)
+        .role(GeometryRoleId::StockOutline)
+        .is_some()
 }
 
 /// Cutter types available for a workbench method, before picking geometry.
@@ -447,19 +470,9 @@ pub fn taps(kind: OpKind) -> bool {
 
 /// Ways the area resolver can close an open wall selection against stock.
 pub fn chain_closures(kind: OpKind) -> &'static [&'static str] {
-    match kind {
-        OpKind::Facing
-        | OpKind::Roughing
-        | OpKind::FlatFinish
-        | OpKind::ParallelFinish
-        | OpKind::WaterlineFinish
-        | OpKind::SteepShallowFinish
-        | OpKind::ScallopFinish
-        | OpKind::Pencil
-        | OpKind::Rest
-        | OpKind::RestRough => &["tangent", "closest", "parallel", "join"],
-        _ => &[],
-    }
+    geometry_declaration(kind)
+        .main_chain()
+        .map_or(&[], |role| role.chain_closures)
 }
 
 /// Whether the kind's finished flat faces are protected from surface finishing.

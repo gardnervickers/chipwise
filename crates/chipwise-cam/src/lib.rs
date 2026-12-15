@@ -3066,9 +3066,29 @@ fn normalize_geometry(
             if operation.id.is_empty() {
                 operation.id = Uuid::new_v4().to_string();
             }
-            if Uuid::parse_str(&operation.id).is_err() {
+            let generated = operation
+                .id
+                .strip_prefix(&format!("{}-", operation.setup))
+                .and_then(|suffix| suffix.rsplit_once('-'))
+                .is_some_and(|(kind, hash)| {
+                    !kind.is_empty()
+                        && hash.len() == 16
+                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            if !generated && Uuid::parse_str(&operation.id).is_err() {
                 return Err(format!("user operation {} needs a UUID", operation.id));
             }
+        }
+        if operation.overrides.keys().any(|key| key.starts_with("__"))
+            || operation
+                .geometry
+                .as_ref()
+                .is_some_and(|g| g.get("template").is_some())
+        {
+            return Err(format!(
+                "Operation {} uses an obsolete geometry selection. Select its geometry again.",
+                operation.id
+            ));
         }
         let key = operation.id.clone();
         positions.insert(key.clone(), positions.len());
@@ -3300,6 +3320,14 @@ fn normalize_geometry(
             {
                 continue;
             }
+            // Editing a generated operation retains its identity but replaces its
+            // template. Resolve it once in the same pass as any authored operation.
+            if authored
+                .get(&template_id)
+                .is_some_and(|op| op.targets.is_some() || op.geometry.is_some())
+            {
+                continue;
+            }
             let mut saved = authored.remove(&template_id);
             if setup.builds_fixture()
                 && saved.is_none()
@@ -3342,25 +3370,8 @@ fn normalize_geometry(
                 suggested_roughing(&mut operation);
             }
             operation.order.get_or_insert(index as u32);
-            match index_templates(&operation) {
-                Some(Ok(turned)) => {
-                    let mut turned_geometry = turned.templates[index].clone();
-                    let surface = operation_targets::SurfaceTargets::new(part, &turned.setup);
-                    apply_workbench_targets(
-                        &mut turned_geometry,
-                        &operation,
-                        &turned.templates,
-                        &surface,
-                    );
-                    if operation
-                        .overrides
-                        .contains_key(operation_targets::WORKBENCH_TARGETS)
-                    {
-                        geometry = turned_geometry;
-                    }
-                }
-                Some(Err(refusal)) => geometry = json!({"refusal": refusal}),
-                None => apply_workbench_targets(&mut geometry, &operation, &templates, &surface),
+            if let Some(Err(refusal)) = index_templates(&operation) {
+                geometry = json!({"refusal":refusal});
             }
             rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
@@ -3385,11 +3396,7 @@ fn normalize_geometry(
                 .remove(&operation_id)
                 .expect("known user operation");
             operation.order.get_or_insert(entries.len() as u32);
-            let selected = operation.targets.is_some()
-                || operation
-                    .geometry
-                    .as_ref()
-                    .is_some_and(|geometry| geometry.get("template").is_some());
+            let selected = operation.targets.is_some();
             let turned = index_templates(&operation);
             let (resolve_in, index_surface) = match &turned {
                 Some(Ok(turned)) => (
@@ -3459,7 +3466,6 @@ fn normalize_geometry(
                 }
                 Err(error) => json!({"refusal": error}),
             };
-            apply_workbench_targets(&mut geometry, &operation, resolve_in, &surface);
             rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
@@ -3482,6 +3488,9 @@ fn normalize_geometry(
             );
             for (order, mut geometry) in targets {
                 let target_id = operation_id(&id, "roughing-rest", &geometry);
+                if entries.iter().any(|(op, _)| op.id == target_id) {
+                    continue;
+                }
                 let saved = authored.remove(&target_id);
                 if saved.is_none() {
                     // A rest cut is a suggestion too. Replan a saved one, but
@@ -3499,7 +3508,6 @@ fn normalize_geometry(
                 operation.setup.clone_from(&id);
                 operation.kind = spec::OpKind::Roughing;
                 operation.order = operation.order.or(order);
-                apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
                 rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
                 operation_metadata::name_operation(&mut operation, &geometry);
                 bind_operation(&mut geometry, &operation);
@@ -3974,6 +3982,7 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
     }
     geometry["id"] = json!(operation.id);
     geometry["kind"] = json!(operation.kind);
+    finish_selection::bind_scoped_surface_contact(operation.kind, geometry);
     geometry["name"] = json!(operation.name);
     geometry["enabled"] = json!(operation.enabled);
     if operation.geometry.is_some() || operation.targets.is_some() {
@@ -4115,73 +4124,6 @@ fn index_frame_templates(
 struct IndexTemplates {
     templates: Vec<Value>,
     setup: Value,
-}
-
-fn apply_workbench_targets(
-    geometry: &mut Value,
-    operation: &Operation,
-    templates: &[Value],
-    surface: &operation_targets::SurfaceTargets<'_>,
-) {
-    let Some(targets) = operation
-        .overrides
-        .get(operation_targets::WORKBENCH_TARGETS)
-    else {
-        return;
-    };
-    if geometry.get("refusal").is_some() {
-        return;
-    }
-    if let Some(refusal) = targets["refusal"].as_str() {
-        geometry["refusal"] = json!(refusal);
-        return;
-    }
-    let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
-    let legacy_selection = legacy_features
-        .filter(|_| finish_selection::supports_kind(operation.kind.as_str()))
-        .map(|features| json!({"features":features}));
-    if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
-        let resolved = serde_json::from_value(selection.clone())
-            .map_err(|error| format!("Invalid operation targets: {error}"))
-            .and_then(|selection| {
-                operation_targets::retarget(operation, geometry, templates, selection, surface)
-            });
-        match resolved {
-            Ok(selected) => *geometry = selected,
-            Err(refusal) => geometry["refusal"] = json!(refusal),
-        }
-        return;
-    }
-    let Some(selected) = legacy_features else {
-        return;
-    };
-    let Some(features) = geometry["features"].as_array() else {
-        geometry["refusal"] = json!("This operation cannot isolate the selected features.");
-        return;
-    };
-    if !selected.iter().all(|id| features.contains(id)) {
-        geometry["refusal"] =
-            json!("The selected features do not match this setup's operation geometry.");
-        return;
-    }
-    if selected.len() == features.len() {
-        return;
-    }
-    let Some(centers) = geometry["centers"]
-        .as_array()
-        .filter(|centers| centers.len() == features.len())
-    else {
-        geometry["refusal"] = json!("This operation cannot isolate a subset of its features.");
-        return;
-    };
-    let (features, centers): (Vec<_>, Vec<_>) = features
-        .iter()
-        .zip(centers)
-        .filter(|(feature, _)| selected.contains(feature))
-        .map(|(feature, center)| (feature.clone(), center.clone()))
-        .unzip();
-    geometry["features"] = json!(features);
-    geometry["centers"] = json!(centers);
 }
 
 /// Avoidance stretches for an outcome, in the setup frame, with the sentence

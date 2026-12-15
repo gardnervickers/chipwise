@@ -46,12 +46,10 @@ pub(crate) fn fit_wrapped_tool(kind: crate::spec::OpKind, geometry: &mut Value, 
     if kind != targets::WRAPPED_POCKET || !geometry["max_tool_diameter"].is_null() {
         return;
     }
-    let face = geometry["floor_face"].as_u64().or_else(|| {
-        match geometry["faces"].as_array().map(Vec::as_slice) {
-            Some([face]) => face.as_u64(),
-            _ => None,
-        }
-    });
+    let face = match geometry["target_faces"].as_array().map(Vec::as_slice) {
+        Some([face]) => face.as_u64(),
+        _ => None,
+    };
     if let Some(limit) = face.and_then(|face| floor_tool_limit(part, face)) {
         geometry["max_tool_diameter"] = json!(limit);
     }
@@ -602,12 +600,10 @@ pub(crate) fn wrapped_floors(job: &Job, part: &Part) -> Result<Vec<Value>, Strin
                 .sqrt();
             let coaxial = parallel.abs() >= 1.0 - AXIS_TOLERANCE && offset <= AXIS_OFFSET_MM;
             (coaxial && face["radius"].as_f64()? < radius - FLOOR_DEPTH_MM).then(|| {
-                let mut template = json!({
-                    "kind": targets::WRAPPED_POCKET,
-                    "floor_face": id,
-                    "target_faces": [id],
-                    "target_key": format!("wrapped-{id}"),
-                });
+                let mut template = crate::operation_targets::wrapped_floor_geometry(part, id)
+                    .unwrap_or_else(|error| json!({"refusal": error, "target_faces": [id]}));
+                template["kind"] = json!(targets::WRAPPED_POCKET);
+                template["target_key"] = json!(format!("wrapped-{id}"));
                 if let Some(limit) = floor_tool_limit(part, id) {
                     template["max_tool_diameter"] = json!(limit);
                 }

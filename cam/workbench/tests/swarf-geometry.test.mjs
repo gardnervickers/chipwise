@@ -24,10 +24,20 @@ test('swapping lower and upper changes their roles and carries their physical an
 });
 
 test('the first ordered guide persists without switching on an incomplete toolpath', () => {
-  const geometry = {editor:'swarf', guideRoles:['Lower guide', 'Upper guide']};
+  const geometry = {
+    absence:'required', alternatives:[['primary'], ['lowerGuide','upperGuide'], ['primary','lowerGuide','upperGuide']],
+    roles:[
+      {id:'primary', label:'Walls', inputs:['faces'], min:1},
+      ...['lowerGuide','upperGuide'].map((id) => ({id, inputs:['chain'], min:1, max:1})),
+    ],
+  };
   const manifest = {kind:() => ({schema:{fields:[], targets:{geometry}}}), fields:() => []};
-  const op = {kind:'swarf', enabled:false, targets:{faces:[8], chains:[{edges:['edge-3'], closed:false}]}};
+  const op = {kind:'swarf', enabled:false, targets:{chains:[{edges:['edge-3'], closed:false}]}};
   assert.deepEqual(draftEdit(manifest, op, {enabled:true}), {refused:'Needs geometry'});
   const targets = {...op.targets, chains:[...op.targets.chains, {edges:['edge-20'], closed:false}]};
   assert.deepEqual(draftEdit(manifest, op, {targets}), {body:{targets, enabled:true}});
+  const wallAndPair = {...targets, faces:[8]};
+  assert.deepEqual(draftEdit(manifest, op, {targets:wallAndPair}), {body:{targets:wallAndPair, enabled:true}});
+  assert.deepEqual(draftEdit(manifest, op, {targets:{faces:[8]}}), {body:{targets:{faces:[8]}, enabled:true}});
+  assert.deepEqual(draftEdit(manifest, op, {targets:{...op.targets, faces:[8]}}), {body:{targets:{...op.targets, faces:[8]}}});
 });

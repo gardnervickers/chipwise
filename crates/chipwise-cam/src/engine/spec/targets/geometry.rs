@@ -1,0 +1,435 @@
+//! The geometry roles each strategy makes available for authoring. These
+//! describe how a selection is used. TargetSpec separately describes which
+//! model entities qualify in the current setup.
+
+use serde::Serialize;
+
+use crate::{feature_groups::SurfaceRole, spec::OpKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GeometryRoleId {
+    Primary,
+    StockOutline,
+    RotaryBoundary,
+    LowerGuide,
+    UpperGuide,
+    SurfaceGroups,
+    Axial,
+    HoleCenters,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GeometryInput {
+    Faces,
+    Chain,
+    FaceContours,
+    AxialSites,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FeatureMode {
+    Faces,
+    Edges,
+    Pockets,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FaceCompletion {
+    Seat,
+    Cylinder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GeometryAbsence {
+    /// The kind has a named automatic selection.
+    Scope,
+    /// The author must supply geometry.
+    Required,
+    /// There is no fixed default. Eligibility depends on machining settings.
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SurfaceMembership {
+    ModelFaces,
+    ResolvedFaces,
+    ResolvedGroups,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SurfaceAdjustment {
+    AdditionalAxialStock,
+    LeaveFloors,
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeometryRole {
+    pub id: GeometryRoleId,
+    pub label: &'static str,
+    pub inputs: &'static [GeometryInput],
+    /// Minimum members when the role is used.
+    pub min: u8,
+    /// The order of selected members carries machining intent.
+    pub ordered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<u8>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    requires: &'static [GeometryRoleId],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    feature_modes: &'static [FeatureMode],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face_completion: Option<FaceCompletion>,
+    #[serde(skip_serializing_if = "is_false")]
+    planar_rims: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    contour_side: bool,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub chain_kinds: &'static [&'static str],
+    #[serde(skip_serializing_if = "is_false")]
+    pub chain_extensions: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub chain_placement: bool,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub chain_closures: &'static [&'static str],
+    #[serde(rename = "actions", skip_serializing_if = "<[_]>::is_empty")]
+    pub surface_actions: &'static [SurfaceRole],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    membership: Option<SurfaceMembership>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adjustment: Option<SurfaceAdjustment>,
+}
+
+const EMPTY: GeometryRole = GeometryRole {
+    id: GeometryRoleId::Primary,
+    label: "",
+    inputs: &[],
+    min: 1,
+    ordered: false,
+    max: None,
+    requires: &[],
+    feature_modes: &[],
+    face_completion: None,
+    planar_rims: false,
+    contour_side: false,
+    chain_kinds: &[],
+    chain_extensions: false,
+    chain_placement: false,
+    chain_closures: &[],
+    surface_actions: &[],
+    membership: None,
+    adjustment: None,
+};
+
+use FeatureMode::{Edges as PickEdges, Faces as PickFaces, Pockets as PickPockets};
+use GeometryInput::{AxialSites, Chain, FaceContours, Faces};
+
+const OPEN_CLOSED: &[&str] = &["open", "closed"];
+const CLOSED: &[&str] = &["closed"];
+const CLOSURES: &[&str] = &["tangent", "closest", "parallel", "join"];
+
+const AREA: GeometryRole = GeometryRole {
+    label: "Machining area",
+    inputs: &[Chain, Faces, FaceContours],
+    planar_rims: true,
+    chain_kinds: OPEN_CLOSED,
+    chain_closures: CLOSURES,
+    ..EMPTY
+};
+
+const FACING: GeometryRole = GeometryRole {
+    label: "Facing area",
+    ..AREA
+};
+const ROUGHING: GeometryRole = GeometryRole {
+    feature_modes: &[PickPockets],
+    ..AREA
+};
+const SURFACE: GeometryRole = GeometryRole {
+    feature_modes: &[PickFaces],
+    ..AREA
+};
+const FLAT: GeometryRole = GeometryRole {
+    label: "Floors",
+    ..ROUGHING
+};
+const SLOTS: GeometryRole = GeometryRole {
+    label: "Slots",
+    chain_closures: &[],
+    ..ROUGHING
+};
+
+const STOCK_OUTLINE: GeometryRole = GeometryRole {
+    id: GeometryRoleId::StockOutline,
+    label: "Stock contours",
+    inputs: &[Chain],
+    chain_kinds: CLOSED,
+    ..EMPTY
+};
+
+const CONTOUR: GeometryRole = GeometryRole {
+    label: "Contours",
+    inputs: &[Chain, Faces, FaceContours],
+    ordered: true,
+    planar_rims: true,
+    contour_side: true,
+    chain_kinds: OPEN_CLOSED,
+    chain_extensions: true,
+    chain_placement: true,
+    ..EMPTY
+};
+
+const WALL: GeometryRole = GeometryRole {
+    label: "Walls",
+    face_completion: Some(FaceCompletion::Cylinder),
+    chain_extensions: false,
+    chain_placement: false,
+    ..CONTOUR
+};
+
+const CHAMFER: GeometryRole = GeometryRole {
+    label: "Edges",
+    inputs: &[Chain, Faces, FaceContours],
+    ordered: true,
+    feature_modes: &[PickEdges, PickPockets],
+    face_completion: Some(FaceCompletion::Seat),
+    planar_rims: true,
+    chain_kinds: OPEN_CLOSED,
+    ..EMPTY
+};
+
+const WRAPPED_TRACE: GeometryRole = GeometryRole {
+    label: "Curves",
+    inputs: &[Chain, FaceContours],
+    ordered: true,
+    chain_kinds: OPEN_CLOSED,
+    ..EMPTY
+};
+
+const TRACE: GeometryRole = GeometryRole {
+    inputs: &[Chain, Faces, FaceContours],
+    chain_extensions: true,
+    ..WRAPPED_TRACE
+};
+
+const WRAPPED_POCKET: GeometryRole = GeometryRole {
+    label: "Pocket floor",
+    inputs: &[Chain, Faces, FaceContours],
+    chain_kinds: CLOSED,
+    ..EMPTY
+};
+
+const ROTARY_FACES: GeometryRole = GeometryRole {
+    label: "Faces",
+    inputs: &[Faces],
+    ..EMPTY
+};
+
+const ROTARY_BOUNDARY: GeometryRole = GeometryRole {
+    id: GeometryRoleId::RotaryBoundary,
+    label: "Machining boundary",
+    inputs: &[Chain],
+    chain_kinds: CLOSED,
+    requires: &[GeometryRoleId::Primary],
+    ..EMPTY
+};
+
+const SWARF_WALLS: GeometryRole = GeometryRole {
+    label: "Walls",
+    inputs: &[Faces],
+    ..EMPTY
+};
+
+const LOWER_GUIDE: GeometryRole = GeometryRole {
+    id: GeometryRoleId::LowerGuide,
+    label: "Lower guide",
+    inputs: &[Chain],
+    ordered: true,
+    max: Some(1),
+    chain_kinds: OPEN_CLOSED,
+    ..EMPTY
+};
+
+const UPPER_GUIDE: GeometryRole = GeometryRole {
+    id: GeometryRoleId::UpperGuide,
+    label: "Upper guide",
+    ..LOWER_GUIDE
+};
+
+const AXIAL: GeometryRole = GeometryRole {
+    id: GeometryRoleId::Axial,
+    label: "Holes",
+    inputs: &[AxialSites],
+    ordered: true,
+    ..EMPTY
+};
+
+const HOLE_CENTERS: GeometryRole = GeometryRole {
+    id: GeometryRoleId::HoleCenters,
+    label: "Hole containment",
+    inputs: &[Chain],
+    chain_kinds: CLOSED,
+    requires: &[GeometryRoleId::Axial],
+    ..EMPTY
+};
+
+const FLOOR_GROUPS: GeometryRole = GeometryRole {
+    id: GeometryRoleId::SurfaceGroups,
+    label: "Surface Manager",
+    inputs: &[Faces],
+    ordered: true,
+    surface_actions: &[SurfaceRole::Machine],
+    membership: Some(SurfaceMembership::ResolvedFaces),
+    adjustment: Some(SurfaceAdjustment::AdditionalAxialStock),
+    ..EMPTY
+};
+
+const SURFACE_GROUPS: GeometryRole = GeometryRole {
+    surface_actions: &[SurfaceRole::Machine, SurfaceRole::Avoid],
+    membership: Some(SurfaceMembership::ModelFaces),
+    adjustment: None,
+    ..FLOOR_GROUPS
+};
+
+const WALL_GROUPS: GeometryRole = GeometryRole {
+    membership: Some(SurfaceMembership::ResolvedGroups),
+    adjustment: Some(SurfaceAdjustment::LeaveFloors),
+    ..FLOOR_GROUPS
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct GeometryScope {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeometryDeclaration {
+    pub label: &'static str,
+    pub absence: GeometryAbsence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<GeometryScope>,
+    pub roles: &'static [GeometryRole],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    alternatives: &'static [&'static [GeometryRoleId]],
+}
+
+use GeometryAbsence::{Required, Scope, Settings};
+use GeometryRoleId::{LowerGuide, Primary, UpperGuide};
+
+impl GeometryDeclaration {
+    pub(super) fn role(self, id: GeometryRoleId) -> Option<&'static GeometryRole> {
+        self.roles.iter().find(|role| role.id == id)
+    }
+
+    /// Primary cutting chains and specialist guides use the operation chain
+    /// fields. Extent limits have their own fields and constraints.
+    pub(super) fn main_chain(self) -> Option<&'static GeometryRole> {
+        self.roles.iter().find(|role| {
+            matches!(
+                role.id,
+                Primary | LowerGuide | GeometryRoleId::RotaryBoundary
+            ) && role.inputs.contains(&Chain)
+        })
+    }
+}
+
+fn declared(roles: &'static [GeometryRole]) -> GeometryDeclaration {
+    GeometryDeclaration {
+        label: roles[0].label,
+        absence: Required,
+        scope: None,
+        roles,
+        alternatives: &[],
+    }
+}
+
+fn scoped(
+    roles: &'static [GeometryRole],
+    id: &'static str,
+    label: &'static str,
+) -> GeometryDeclaration {
+    GeometryDeclaration {
+        absence: Scope,
+        scope: Some(GeometryScope { id, label }),
+        ..declared(roles)
+    }
+}
+
+/// The operation kind owns its geometry contract, including what happens
+/// when the host has no authored selection. Every kind is covered here.
+pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
+    use OpKind::*;
+
+    match kind {
+        Facing => scoped(&[FACING, STOCK_OUTLINE], "part-top", "Part top"),
+        Roughing => scoped(&[ROUGHING, STOCK_OUTLINE], "setup-model", "Setup model"),
+        Rest | RestRough | Pencil => scoped(&[SURFACE], "setup-model", "Setup model"),
+        ParallelFinish | WaterlineFinish | SteepShallowFinish => scoped(
+            &[SURFACE, SURFACE_GROUPS],
+            "suggested-surfaces",
+            "Suggested surfaces",
+        ),
+        ScallopFinish => scoped(
+            &[SURFACE, SURFACE_GROUPS],
+            "suggested-surfaces-or-model",
+            "Suggested surfaces or model",
+        ),
+        FlatFinish => scoped(
+            &[FLAT, STOCK_OUTLINE, FLOOR_GROUPS],
+            "setup-floors",
+            "Setup floors",
+        ),
+        Slot => scoped(&[SLOTS], "recognized-slots", "All slots"),
+        OutsideProfile => scoped(&[CONTOUR], "part-outline", "Part outline"),
+        WallFinish => scoped(&[WALL, WALL_GROUPS], "recognized-walls", "Recognized walls"),
+        Trace => declared(&[TRACE]),
+        WrappedTrace => declared(&[WRAPPED_TRACE]),
+        Drilling | Reaming | Holes | Bore => {
+            scoped(&[AXIAL, HOLE_CENTERS], "recognized-holes", "All holes")
+        }
+        Counterbore => scoped(
+            &[AXIAL, HOLE_CENTERS],
+            "recognized-counterbores",
+            "All counterbores",
+        ),
+        Thread => scoped(&[AXIAL, HOLE_CENTERS], "recognized-threads", "All threads"),
+        Tap => GeometryDeclaration {
+            absence: Settings,
+            ..declared(&[AXIAL, HOLE_CENTERS])
+        },
+        Spot => declared(&[AXIAL, HOLE_CENTERS]),
+        EdgeChamfer => scoped(&[CHAMFER], "recognized-edges", "Recognized edges"),
+        SwarfFinish => GeometryDeclaration {
+            alternatives: &[
+                &[Primary],
+                &[LowerGuide, UpperGuide],
+                &[Primary, LowerGuide, UpperGuide],
+            ],
+            ..declared(&[SWARF_WALLS, LOWER_GUIDE, UPPER_GUIDE])
+        },
+        WrappedPocket => declared(&[WRAPPED_POCKET]),
+        RotaryRough | RotaryFinish => scoped(
+            &[ROTARY_FACES, ROTARY_BOUNDARY],
+            "turned-faces",
+            "Turned faces",
+        ),
+    }
+}
+
+/// The surface assignments this operation accepts, if it supports them.
+pub fn surface_groups(kind: OpKind) -> Option<&'static GeometryRole> {
+    geometry_declaration(kind).role(GeometryRoleId::SurfaceGroups)
+}

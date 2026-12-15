@@ -1401,7 +1401,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         // Picked edges, or authored chart points from a template.
-        targets: targets::WRAPPED_LINES,
+        targets: targets::TRACE_TARGETS,
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Trace"),
         client_kinds: client_aliases!(targets::TRACE.as_str() => ClientDisplay::named("Trace")),
@@ -1442,7 +1442,6 @@ static SPECS: &[StrategySpec] = &[
         turns_during_cut: true,
         template: Some(TemplateSpec::new(&[
             "region",
-            "floor_face",
             "wrap_face",
             "wrap_radius_mm",
             "top_level_mm",
@@ -1469,12 +1468,7 @@ static SPECS: &[StrategySpec] = &[
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_SOLVER,
         turns_during_cut: true,
-        template: Some(TemplateSpec::new(&[
-            "points",
-            "edges",
-            "depth_mm",
-            "wrap_radius_mm",
-        ])),
+        template: Some(TemplateSpec::new(&["points", "depth_mm", "wrap_radius_mm"])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE.as_str()),
             fields!(

@@ -141,7 +141,7 @@ fn trace_keeps_individual_radial_stops_and_continuous_winding() {
     assert!((outside.cut_level_mm + 0.25).abs() < 1e-9);
     assert_eq!(recessed.cut_level_mm, -1.25);
     assert_eq!(recessed.datum_radius_mm, 5.);
-    let WrappedStrokeSource::Chain(Some(source)) = &recessed.source else {
+    let WrappedStrokeSource::Chain(source) = &recessed.source else {
         panic!()
     };
     assert!(source.reversed);
@@ -179,6 +179,36 @@ fn pocket_crossing_the_seam_preserves_the_inner_island_and_levels() {
 }
 
 #[test]
+fn wrapped_chart_does_not_substitute_stock_for_an_invalid_reference() {
+    let part = bar();
+    let pocket = json!({
+        "region":[[[0.,-6.],[8.,-6.],[8.,6.],[0.,6.]]],
+        "floor_level_mm":-0.75, "wrap_radius_mm":"bad",
+    });
+    let error = inspect(&part, OpKind::WrappedPocket, pocket.clone(), &|_, _| {
+        panic!("the explicit reference was silently replaced by bar stock")
+    })
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Invalid wrapped pocket geometry")
+    );
+    let mut conflicting = pocket;
+    conflicting["wrap_radius_mm"] = json!(7.);
+    conflicting["wrap_face"] = json!(0);
+    let error = inspect(&part, OpKind::WrappedPocket, conflicting, &|_, _| {
+        panic!("both wrap references were accepted")
+    })
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Choose one wrap cylinder reference")
+    );
+}
+
+#[test]
 fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
     let part = bar();
     let face = part.analysis["faces"]
@@ -189,7 +219,7 @@ fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
         .unwrap()["id"]
         .as_u64()
         .unwrap();
-    let mut geometry = json!({"faces":[face]});
+    let mut geometry = json!({"target_faces":[face]});
     let rough = inspect(&part, OpKind::RotaryRough, geometry.clone(), &|op, _| {
         assert_eq!(op.allowance, 0.125);
         assert!((op.depth + 2.5).abs() < 1e-5);
@@ -225,6 +255,7 @@ fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
         [6., -1., -4.5],
         [1., -1., -4.5]
     ]]);
+    geometry["resolved_chains"] = json!([{"edges":["edge-1"],"closed":true}]);
     let error = inspect(&part, OpKind::RotaryRough, geometry.clone(), &|_, _| {
         panic!("unbounded cut")
     })

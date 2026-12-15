@@ -376,6 +376,22 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
         if let Some(targets) = operation.targets.as_mut() {
             renumber.targets(targets, swarf);
         }
+        if operation.kind == crate::spec::OpKind::WrappedPocket
+            && let Some(datum) = operation
+                .geometry
+                .as_mut()
+                .and_then(|geometry| geometry.get_mut("wrap_face"))
+                .filter(|datum| !datum.is_null())
+        {
+            renumber.context("Wrap cylinder", |r| {
+                let Some(mut face) = datum.as_u64().and_then(|id| usize::try_from(id).ok()) else {
+                    r.lost.push("invalid face reference".into());
+                    return;
+                };
+                r.face(&mut face);
+                *datum = Value::from(face);
+            });
+        }
         if let Some(targets) = operation.unresolved_targets.as_mut() {
             let swarf = swarf || targets.swarf.is_some();
             renumber.context("Previous method", |r| r.targets(targets, swarf));
@@ -438,7 +454,7 @@ pub fn renumber_settings(
                 &fields::AVOID,
             ])
             .find(|field| key == field.native || key == field.client);
-        if setting.is_none() && key != crate::operation_targets::WORKBENCH_TARGETS {
+        if setting.is_none() {
             continue;
         }
         let mut next = value.clone();
@@ -463,19 +479,6 @@ pub fn renumber_settings(
 /// Renumber a client value that names picks, as `face-3`, `edge-7` or an
 /// AxisPick object, anywhere inside it.
 pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
-    renumber_value_inner(value, matches, false)
-}
-
-/// Keep the Workbench target record in step with its typed operation picks.
-pub fn renumber_target_value(
-    value: &mut Value,
-    matches: &Matches,
-    kind: crate::spec::OpKind,
-) -> Vec<String> {
-    renumber_value_inner(value, matches, kind == crate::spec::OpKind::SwarfFinish)
-}
-
-fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Vec<String> {
     let mut renumber = Renumber {
         matches,
         lost: Vec::new(),
@@ -493,7 +496,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
         *value = serde_json::to_value(typed).expect("serializable geometry reference");
     }
 
-    fn walk(key: &str, value: &mut Value, renumber: &mut Renumber, swarf: bool) {
+    fn walk(key: &str, value: &mut Value, renumber: &mut Renumber) {
         match key {
             "axial" if value.is_object() => {
                 // Keep omitted defaults omitted in the client document.
@@ -512,7 +515,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
                 return;
             }
             "faceContours" if value.is_object() => {
-                renumber.context("Face Contours", |r| walk("", value, r, false));
+                renumber.context("Face Contours", |r| walk("", value, r));
                 return;
             }
             "face_references" if !value.is_array() => {
@@ -528,16 +531,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
                     "Stock contour"
                 };
                 for (n, item) in value.as_array_mut().unwrap().iter_mut().enumerate() {
-                    let swarf = swarf && key == "chains";
-                    let label = if swarf {
-                        ["Lower guide", "Upper guide"]
-                            .get(n)
-                            .copied()
-                            .unwrap_or("Guide")
-                            .to_owned()
-                    } else {
-                        format!("{label} {}", n + 1)
-                    };
+                    let label = format!("{label} {}", n + 1);
                     renumber.context(&label, |r| {
                         let Ok(mut chain) =
                             serde_json::from_value::<crate::GeometryChain>(item.clone())
@@ -545,11 +539,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
                             r.lost.push("invalid chain".into());
                             return;
                         };
-                        if swarf {
-                            r.swarf_chain(&mut chain);
-                        } else {
-                            r.chain(&mut chain);
-                        }
+                        r.chain(&mut chain);
                         item["edges"] = serde_json::json!(chain.edges);
                         if item.get("waypoints").is_some() {
                             item["waypoints"] = serde_json::json!(chain.waypoints);
@@ -588,9 +578,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
         match value {
             Value::String(name) if key == "features" => renumber.feature(name),
             Value::String(name) if matches!(key, "pick" | "from") => renumber.named(name),
-            Value::Array(items) => items
-                .iter_mut()
-                .for_each(|item| walk(key, item, renumber, swarf)),
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(key, item, renumber)),
             Value::Object(fields) => {
                 // A station is measured along the edge's native samples.
                 // Reversing their order must preserve the selected point.
@@ -606,9 +594,9 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
                 }
                 for (key, item) in fields {
                     if key == "rotaryAxis" {
-                        renumber.context("Rotary axis", |r| walk(key, item, r, swarf));
+                        renumber.context("Rotary axis", |r| walk(key, item, r));
                     } else {
-                        walk(key, item, renumber, swarf);
+                        walk(key, item, renumber);
                     }
                 }
             }
@@ -616,7 +604,7 @@ fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Ve
         }
     }
     let mut candidate = value.clone();
-    walk("", &mut candidate, &mut renumber, swarf);
+    walk("", &mut candidate, &mut renumber);
     if renumber.lost.is_empty() {
         *value = candidate;
     }

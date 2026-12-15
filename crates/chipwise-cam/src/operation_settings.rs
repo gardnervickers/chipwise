@@ -116,6 +116,18 @@ impl OperationPreferences {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OperationTargets {
+    /// Exact scope of an operation copied from a generated setup.
+    #[serde(rename = "generatedScope", skip_serializing_if = "Option::is_none")]
+    pub generated_scope: Option<String>,
+    /// Explicit whole-model scope. Independent stock limits may still apply.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// The operator cleared the primary picks. Never infer a replacement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub empty: bool,
+    /// Ordered partition of faces for editing, independent of machining groups.
+    #[serde(rename = "faceSetSizes", skip_serializing_if = "Vec::is_empty")]
+    pub face_set_sizes: Vec<usize>,
     #[serde(deserialize_with = "face_ids")]
     pub faces: Vec<u64>,
     #[serde(deserialize_with = "edge_ids")]
@@ -156,10 +168,55 @@ pub struct OperationTargets {
     pub axial: Option<crate::AxialSelection>,
 }
 
+/// Independent containment and avoidance settings cannot replace the
+/// operation's typed picks after they have already been resolved.
+pub(crate) fn selection_limits(
+    raw: Option<&Value>,
+) -> Result<chipwise_camcore::select::Selection, String> {
+    let Some(raw) = raw else {
+        return Ok(Default::default());
+    };
+    if raw.get("target").is_some() {
+        return Err("Choose cutting geometry with operation targets.".into());
+    }
+    serde_json::from_value(raw.clone()).map_err(|error| error.to_string())
+}
+
 impl OperationTargets {
+    /// Face sets are consecutive runs in authored order. No face may
+    /// belong to two rows, and every authored face belongs to a row.
+    pub fn validate_face_sets(&self) -> Result<(), String> {
+        let sizes = &self.face_set_sizes;
+        if sizes.is_empty() {
+            return Ok(());
+        }
+        if sizes.contains(&0)
+            || sizes
+                .iter()
+                .try_fold(0usize, |sum, size| sum.checked_add(*size))
+                != Some(self.faces.len())
+        {
+            return Err("The face sets must partition all picked faces into nonempty rows.".into());
+        }
+        if self
+            .faces
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != self.faces.len()
+        {
+            return Err("A face can be in only one face set.".into());
+        }
+        Ok(())
+    }
+
     // Exhaustive so new selections cannot silently disappear when parked or reset.
     pub(crate) fn is_empty(&self) -> bool {
         let Self {
+            generated_scope,
+            whole,
+            empty,
+            face_set_sizes,
             faces,
             edges,
             face_references,
@@ -175,7 +232,11 @@ impl OperationTargets {
             filter,
             axial,
         } = self;
-        faces.is_empty()
+        generated_scope.is_none()
+            && !whole
+            && !empty
+            && face_set_sizes.is_empty()
+            && faces.is_empty()
             && edges.is_empty()
             && face_references.is_empty()
             && edge_references.is_empty()

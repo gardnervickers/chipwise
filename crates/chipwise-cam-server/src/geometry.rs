@@ -439,6 +439,7 @@ pub(crate) fn features(
         result.push(json!({
             "id":edge_id(index), "kind":EDGE, "name":name, "z":z, "size":length,
             "dia":hole_edge_diameters[&native_id], "faces":neighbors.into_iter().map(face_id).collect::<Vec<_>>(),
+            "axialRim":part.mesh["chamfer_edges"][index]["circle"].is_object(),
             "vertices":part.mesh["edge_vertices"][index],
             "points":polyline.into_iter().map(|p| frame.work(p)).collect::<Vec<_>>(),
             "tags":tags,

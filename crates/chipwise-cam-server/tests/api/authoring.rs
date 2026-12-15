@@ -245,7 +245,7 @@ async fn missing_selection_stays_unresolved_after_reopen() {
         .unwrap()
         .push(json!({"id": id, "setup": setup, "kind": "flat_finish",
             "command": "finish_faces", "method": "flat", "targets": {"faces": [9999]}}));
-    file["ops"][id] = json!({"targets": {"faces": [9999]}});
+    assert!(file["ops"][id].get("targets").is_none());
     let restored = job.edit("PUT", "/file", file, rev(&initial)).await;
     job.plan(rev(&restored)).await;
     let saved = get(&job.path("/file")).await;
@@ -441,7 +441,7 @@ async fn changing_method_sets_aside_picks_it_cannot_use() {
         json!({"id": id, "setup": setup, "kind": "holes", "command": "machine_holes",
             "method": "drill", "targets": {"features": ["hole-9999"]}}),
     );
-    file["ops"][id] = json!({"kind": "drill", "targets": {"features": ["hole-9999"]}});
+    file["ops"][id] = json!({"kind": "drill"});
     let restored = job.edit("PUT", "/file", file, rev(&initial)).await;
     job.plan(rev(&restored)).await;
 
@@ -471,7 +471,7 @@ async fn changing_method_sets_aside_picks_it_cannot_use() {
             "{targets}"
         );
     }
-    assert_eq!(file["ops"][id]["targets"], *targets);
+    assert!(file["ops"][id].get("targets").is_none());
     let planned = op_by_id(&snapshot, id);
     assert_ne!(planned["status"], "generated", "{planned}");
 }

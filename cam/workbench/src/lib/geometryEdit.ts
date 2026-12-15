@@ -3,7 +3,8 @@
 // of its face list (`faceSetSizes`, contracts/picks.js). Pure, so node tests
 // drive every transition; ui/GeometryEditor.tsx draws it and the app does
 // the picking, saving and drawing on the part.
-import { chainsFor, hasChainSource, missingEdges, overrideChains } from '../../contracts/chains.js';
+import { hasChainSource, missingEdges, overrideChains } from '../../contracts/chains.js';
+import type { GeometryRole } from './geometryFlow.ts';
 import { faceKey as keyOf, faceSetsOf, withFaceSets } from '../../contracts/picks.js';
 
 export type FaceId = string | number;
@@ -31,9 +32,16 @@ export type ExtensionKey = 'startExtension' | 'endExtension';
 // host places chains (side and offset) only in the setup's own frame, so an
 // indexed toolpath (one with its own tool direction) takes no placement.
 export interface Caps {faces: boolean, chains: string[], extensions: boolean, closures: string[], placement: boolean, contourSide?: boolean, faceContours?: boolean}
-export function capsOf(t: any, indexed = false): Caps {
-  return {faces:Boolean(t?.faces?.length), chains:t?.chainKinds ?? [], extensions:Boolean(t?.chainExtensions), closures:t?.chainClosures ?? [],
-    placement:t?.chainPlacement === true && !indexed, faceContours:t?.faceContours === true};
+export function capsOf(primary: GeometryRole | undefined, chain: GeometryRole | undefined, indexed = false): Caps {
+  return {
+    faces:primary?.inputs.includes('faces') ?? false,
+    chains:chain?.chainKinds ?? [],
+    extensions:chain?.chainExtensions === true,
+    closures:chain?.chainClosures ?? [],
+    placement:chain?.chainPlacement === true && !indexed,
+    contourSide:chain?.contourSide === true,
+    faceContours:primary?.inputs.includes('faceContours') ?? false,
+  };
 }
 
 export const takesChain = (caps: Caps, chain: Chain) => caps.chains.includes(chain.closed ? 'closed' : 'open');
@@ -46,10 +54,8 @@ const placed = (chain: Chain) => chain.side != null || chain.offset != null || B
 export const misplaced = (caps: Caps, chain: Chain) => placed(chain) && !caps.placement;
 const SIDES: Side[] = ['inside', 'outside', 'on'];
 
-// Where the chains in view come from: the toolpath's own list, another
-// toolpath, the automatic choice, or its face and feature picks. The last
-// are drawn by those picks, so they are not items of their own.
-export type Origin = 'own' | 'linked' | 'auto' | 'feature' | 'faceContours' | null;
+// Only an authored chain, linked route or face-loop recipe adds an editable row.
+export type Origin = 'own' | 'linked' | 'faceContours' | null;
 export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null, faceContours?: FaceContours}
 
 export interface Known {faces?: Set<string> | null, edges?: Set<string> | null}
@@ -70,10 +76,10 @@ export function asModel(ids: Iterable<FaceId>, model: Iterable<FaceId>): FaceId[
 // contracts/picks.js faceSetsOf) and its chains.
 export function itemsOf(targets: any, resolved: Chain[] | null | undefined): Items {
   const t = targets ?? {};
-  const chains: Chain[] = chainsFor({targets:t, resolvedTargets:{chains:resolved ?? []}});
   const link = t.chainSource ?? null;
+  const chains: Chain[] = t.chains ?? (link || t.faceContours ? resolved ?? [] : []);
   if (t.faceContours) return {faceSets:faceSetsOf(t), chains, origin:'faceContours', link, faceContours:t.faceContours};
-  const origin: Origin = t.chains?.length ? 'own' : !chains.length ? null : link ? 'linked' : hasChainSource(t) ? 'feature' : 'auto';
+  const origin: Origin = link ? 'linked' : chains.length ? 'own' : null;
   return {faceSets:faceSetsOf(t), chains, origin, link};
 }
 
@@ -85,7 +91,7 @@ export function rowsOf(items: Items, known: Known = {}): Row[] {
   return [
     ...items.faceSets.map((faces, index) => ({kind:'faces' as const, index, faces, missing:lostFaces(faces)})),
     ...(items.faceContours ? [{kind:'faceContours' as const, index:0, ...items.faceContours, missing:lostFaces(items.faceContours.faces)}] : []),
-    ...(items.origin === 'feature' || items.faceContours ? [] : items.chains.map((chain, index) => ({kind:'chain' as const, index, chain, missing:missingEdges(chain, known.edges ?? null)}))),
+    ...(items.faceContours ? [] : items.chains.map((chain, index) => ({kind:'chain' as const, index, chain, missing:missingEdges(chain, known.edges ?? null)}))),
   ];
 }
 
@@ -121,11 +127,6 @@ export function rowParts(row: Pick<Row, 'kind' | 'faces' | 'chain' | 'loops'>, c
 export function rowLabel(row: Row, caps: Caps, joined: boolean) {
   const {main, detail} = rowParts(row, caps, joined);
   return [main, ...detail].join(' · ');
-}
-
-// The kinds Add geometry offers: only what the host takes.
-export function addChoices(caps: Caps): ItemKind[] {
-  return [...(caps.faces ? ['faces' as const] : []), ...(caps.chains.length ? ['chain' as const] : []), ...(caps.faceContours ? ['faceContours' as const] : [])];
 }
 
 // ---------- reversing ----------

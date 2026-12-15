@@ -5,16 +5,17 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_geom::{
-    Point2, Point3, Unit3, Vec3,
+    FaceId, Point2, Point3, Unit3, Vec3,
     plane2d::{Contour2, Region2, Seg2},
 };
 use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedFloor, WrappedPocket, pocket};
 use chipwise_toolpath::{OpId, ToolId};
-use serde_json::Value;
+use serde::Deserialize;
 
 use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::intent::{RotaryBoundary, RotaryFrame, WrappedPocketIntent};
+use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
 
 /// Ramp into each level no steeper than this.
 const RAMP_ANGLE_DEG: f64 = 5.0;
@@ -27,9 +28,10 @@ pub(super) struct Planner;
 
 /// Authored chart loops: each loop is a closed list of `[axial, arc]`
 /// points in millimetres, arc measured on the reference cylinder.
-fn region(geometry: &Value) -> Result<Region2, String> {
-    let loops: Vec<Vec<[f64; 2]>> = serde_json::from_value(geometry["region"].clone())
-        .map_err(|error| format!("Wrapped pocket region: {error}"))?;
+fn region(loops: Vec<Vec<[f64; 2]>>) -> Result<Region2, String> {
+    if loops.is_empty() {
+        return Err("The wrapped pocket region has no boundary loops.".into());
+    }
     let contours = loops
         .into_iter()
         .map(|points| {
@@ -48,13 +50,13 @@ fn region(geometry: &Value) -> Result<Region2, String> {
 }
 
 /// The analytic cylinder of a STEP face, from the part analysis.
-fn cylinder_face(part: &crate::Part, face: u64) -> Result<(Point3, Unit3, f64), String> {
+fn cylinder_face(part: &crate::Part, face: FaceId) -> Result<(Point3, Unit3, f64), String> {
     let record = part.analysis["faces"]
         .as_array()
         .and_then(|faces| {
             faces
                 .iter()
-                .find(|record| record["id"].as_u64() == Some(face))
+                .find(|record| record["id"].as_u64() == Some(u64::from(face.0)))
         })
         .ok_or("The picked face is no longer in the model. Re-pick it.")?;
     if record["kind"] != "cylinder" {
@@ -71,6 +73,17 @@ fn cylinder_face(part: &crate::Part, face: u64) -> Result<(Point3, Unit3, f64), 
         .filter(|radius| radius.is_finite() && *radius > 0.0)
         .ok_or("The picked face has no cylinder radius")?;
     Ok((vector("origin")?, axis, radius))
+}
+
+#[derive(Deserialize)]
+struct PocketGeometry {
+    wrap_face: Option<FaceId>,
+    wrap_radius_mm: Option<f64>,
+    top_level_mm: Option<f64>,
+    floor_level_mm: Option<f64>,
+    around: Option<bool>,
+    region: Option<Vec<Vec<[f64; 2]>>>,
+    floor_paths: Option<Vec<Vec<Point3>>>,
 }
 
 impl NextPlanner for Planner {
@@ -112,16 +125,17 @@ impl NextPlanner for Planner {
         let [x, y, z] = [8, 9, 10].map(|i| mount.work_from_part[i]);
         let seam = Unit3::new(Vec3::new(x, y, z))
             .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
-        let frame = match (
-            geometry["wrap_face"].as_u64(),
-            geometry["wrap_radius_mm"].as_f64(),
-        ) {
-            (Some(face), _) => {
+        let authored = PocketGeometry::deserialize(geometry)
+            .map_err(|error| invalid(format!("Invalid wrapped pocket geometry: {error}")))?;
+        let frame = match (authored.wrap_face, authored.wrap_radius_mm) {
+            (Some(_), Some(_)) => {
+                return Err(invalid("Choose one wrap cylinder reference.".into()));
+            }
+            (Some(face), None) => {
                 let (origin, axis, radius) = cylinder_face(input.part, face).map_err(invalid)?;
                 WrapFrame::on_cylinder(origin, axis, radius, seam)
             }
             (None, Some(radius)) => WrapFrame::about_part_rotary(&machine, &mount, radius, seam),
-            // Bar stock gives the reference cylinder its radius.
             (None, None) => match input.stock.bar(input.part.bbox).map_err(invalid)? {
                 Some(bar) => WrapFrame::about_part_rotary(&machine, &mount, bar.radius, seam),
                 None => {
@@ -132,110 +146,74 @@ impl NextPlanner for Planner {
             },
         }
         .map_err(|error| invalid(error.to_string()))?;
-        // The region and floor come from a picked cylindrical floor face, or
-        // are given in chart coordinates.
-        // A groove with separate half-disc ends can be selected as three
-        // whole faces. Never extend a single floor pick beyond its trims.
-        let picked = geometry["faces"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let single = match picked {
-            [] | [_, _, _] => None,
-            [face] => face.as_u64(),
-            _ => {
+        // A face-defined wrap follows the same physical rotary line, even
+        // when the cylinder's parametrization gives its axis the other sense.
+        if authored.wrap_face.is_some() {
+            let about = WrapFrame::about_part_rotary(&machine, &mount, frame.radius(), seam)
+                .map_err(|error| invalid(error.to_string()))?;
+            if (about.axis().angle_to(&frame.axis()) > REACH_TOLERANCE_RAD
+                && about.axis().angle_to(&-frame.axis()) > REACH_TOLERANCE_RAD)
+                || about.cylindrical(frame.origin()).1 > FLOOR_FACE_TOLERANCE_MM
+            {
                 return Err(invalid(
-                    "Pick one groove floor, optionally with its two semicircular end floors."
-                        .into(),
+                    "The wrap cylinder is not coaxial with the rotary that carries the part".into(),
                 ));
             }
+        }
+        let faces: Vec<_> = picked_rotary_faces(geometry)
+            .map_err(invalid)?
+            .into_iter()
+            .map(FaceId)
+            .collect();
+        let resolved = ResolvedChains::read(geometry).map_err(invalid)?;
+        let paths = resolved.as_ref().map(|resolved| resolved.paths.as_slice());
+        let floor_paths = authored.floor_paths.as_deref();
+        let floor_loops = |paths: &[Vec<Point3>]| {
+            frame
+                .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
+                .map_err(|error| invalid(error.to_string()))
         };
-        let chains = geometry
-            .get("part_chains")
-            .map(|paths| {
-                serde_json::from_value::<Vec<Vec<Point3>>>(paths.clone())
-                    .map_err(|err| invalid(format!("Invalid wrapped pocket chains: {err}")))
-            })
-            .transpose()?;
         let mut slot_ends = None;
-        let mut floor_faces = Vec::new();
         let WrappedFloor {
             region,
             level: floor,
             around,
-        } = match (
-            geometry["floor_face"].as_u64().or(single),
-            chains.as_deref(),
-        ) {
-            (None, None) if picked.len() == 3 => {
-                let mut loops = vec![];
-                for face in picked {
-                    let id = face
-                        .as_u64()
-                        .ok_or_else(|| invalid("Invalid wrapped floor face".into()))?;
-                    floor_faces
-                        .push(chipwise_geom::FaceId(u32::try_from(id).map_err(|_| {
-                            invalid("The picked face is not in the part".into())
-                        })?));
-                    let wires = input.part.face_chains(id as usize).map_err(invalid)?;
-                    let [wire] = wires.as_slice() else {
-                        return Err(invalid("Each slot floor must have one boundary.".into()));
-                    };
-                    loops.push(
-                        input
-                            .part
-                            .resolve_chain(wire)
-                            .map_err(invalid)?
-                            .into_iter()
-                            .map(Point3::from_array)
-                            .collect(),
-                    );
-                }
-                let (floor, ends) = frame
-                    .rounded_slot(&loops, FLOOR_FACE_TOLERANCE_MM)
-                    .map_err(|e| invalid(e.to_string()))?;
-                slot_ends = Some(ends);
-                floor
-            }
-            _ if picked.len() == 3 => {
+        } = if let Some(loops) = authored.region {
+            if !faces.is_empty() || paths.is_some() || floor_paths.is_some() {
                 return Err(invalid(
-                    "Pick the three whole slot floors without a separate boundary.".into(),
+                    "Choose either picked STEP geometry or an authored pocket region.".into(),
                 ));
             }
-            (Some(face), bound) => {
-                let face = u32::try_from(face)
-                    .map_err(|_| invalid("The picked face is not in the part".into()))?;
-                floor_faces.push(chipwise_geom::FaceId(face));
-                let wires = input
-                    .part
-                    .wrapped_floor_chains(face as usize, bound.is_none())
-                    .map_err(invalid)?;
-                let mut floor = if let Some(wires) = wires {
-                    let paths = wires
-                        .iter()
-                        .map(|wire| {
-                            input
-                                .part
-                                .resolve_chain(wire)
-                                .map(|points| points.into_iter().map(Point3::from_array).collect())
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(invalid)?;
-                    frame.floor_loops(&paths, FLOOR_FACE_TOLERANCE_MM)
-                } else {
-                    frame.floor_face(
+            WrappedFloor {
+                region: region(loops).map_err(invalid)?,
+                level: authored
+                    .floor_level_mm
+                    .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
+                around: authored.around.unwrap_or(false),
+            }
+        } else {
+            if authored.floor_level_mm.is_some() || authored.around.is_some() {
+                return Err(invalid(
+                    "A chart floor level and full turn flag require an authored pocket region."
+                        .into(),
+                ));
+            }
+            match (faces.as_slice(), paths, floor_paths) {
+                ([], Some(paths), None) | ([_], Some(paths), None) => floor_loops(paths)?,
+                ([face], None, None) => frame
+                    .floor_face(
                         input.part_mesh().map_err(invalid)?,
-                        chipwise_geom::FaceId(face),
+                        *face,
                         FLOOR_FACE_TOLERANCE_MM,
                     )
-                }
-                .map_err(|error| invalid(error.to_string()))?;
-                if let Some(paths) = bound {
+                    .map_err(|error| invalid(error.to_string()))?,
+                ([_], Some(boundary), Some(trims)) => {
+                    let mut floor = floor_loops(trims)?;
                     let (boundary, around) = frame
-                        .project_loops(paths)
+                        .project_loops(boundary)
                         .map_err(|error| invalid(error.to_string()))?;
-                    // The user boundary sets the chart branch so a seam crossing
-                    // stays one local pocket even when the target is a full band.
+                    // Use the authored branch to keep a seam crossing local,
+                    // including when the selected floor runs a full turn.
                     if boundary != floor.region {
                         floor.region = chipwise_camcore::select::intersect_chart_regions(
                             frame.chart(),
@@ -251,19 +229,21 @@ impl NextPlanner for Planner {
                         ));
                     }
                     floor.around &= around;
+                    floor
                 }
-                floor
+                ([_, _, _], None, Some(trims)) => {
+                    let (floor, ends) = frame
+                        .rounded_slot(trims, FLOOR_FACE_TOLERANCE_MM)
+                        .map_err(|error| invalid(error.to_string()))?;
+                    slot_ends = Some(ends);
+                    floor
+                }
+                _ => {
+                    return Err(invalid(
+                        "Wrapped pocket needs a floor or a closed region.".into(),
+                    ));
+                }
             }
-            (None, Some(paths)) => frame
-                .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
-                .map_err(|error| invalid(error.to_string()))?,
-            (None, None) => WrappedFloor {
-                region: region(geometry).map_err(invalid)?,
-                level: geometry["floor_level_mm"]
-                    .as_f64()
-                    .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
-                around: geometry["around"].as_bool().unwrap_or(false),
-            },
         };
         let bounds = region.bounds();
         frame
@@ -274,37 +254,18 @@ impl NextPlanner for Planner {
                 REACH_TOLERANCE_RAD,
             )
             .map_err(|error| invalid(error.to_string()))?;
-        // A face-defined wrap must also run about the part's rotary.
-        if !machine.rotaries().is_empty() {
-            let about = WrapFrame::about_part_rotary(&machine, &mount, frame.radius(), seam);
-            if let Ok(about) = about
-                && about.axis().angle_to(&frame.axis()) > REACH_TOLERANCE_RAD
-                && about.axis().angle_to(&-frame.axis()) > REACH_TOLERANCE_RAD
-            {
-                return Err(invalid(
-                    "The wrap cylinder is not coaxial with the rotary that carries the part".into(),
-                ));
-            }
-        }
         let stepdown = required(&STEPDOWN)?;
         let stepover = required(&STEPOVER)?;
         let intent = WrappedPocketIntent {
             frame: RotaryFrame::resolved(&frame, seam),
-            wrap_face: geometry
-                .get("wrap_face")
-                .filter(|v| !v.is_null())
-                .map(|v| {
-                    serde_json::from_value(v.clone())
-                        .map_err(|_| invalid("Invalid wrap face".into()))
-                })
-                .transpose()?,
-            floor_faces,
+            wrap_face: authored.wrap_face,
+            floor_faces: faces,
             boundary: RotaryBoundary {
                 region,
                 around,
-                chains: super::rotary_finish::resolved_chains(geometry).map_err(invalid)?,
+                chains: resolved.map_or_else(Vec::new, |resolved| resolved.chains),
             },
-            top_level_mm: geometry["top_level_mm"].as_f64().unwrap_or(0.0),
+            top_level_mm: authored.top_level_mm.unwrap_or(0.0),
             floor_level_mm: floor,
             wall_allowance_mm: number(&LEAVE_WALLS).unwrap_or(0.0),
             slot_ends,

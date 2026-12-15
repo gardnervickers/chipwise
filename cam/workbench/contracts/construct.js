@@ -11,6 +11,7 @@ import { cutsFeature, declares, kindChoice, withTarget, withoutTarget } from './
 import { widgetOf } from './fields.js';
 import { faceSetsOf } from './picks.js';
 import { pickerName } from './adder.js';
+import { chainRole, geometryRole, guideRoles, primaryRole } from './geometry.js';
 
 // A preset is its base kind with settings on top: what its own entry does
 // not say about targets or axes, the base's schema does. Its fields are the
@@ -21,70 +22,86 @@ const schemaPart = (manifest, id, key) => manifest.kind(id)?.schema?.[key] ?? ma
 // Picks a person made, as the host counts them (has_explicit_targets).
 export function explicitTargets(targets) {
   const t = targets ?? {};
-  return Boolean(t.faceContours || t.swarf) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
+  return Boolean(t.faceContours) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains', 'face_references', 'edge_references'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
+    || t.axial?.mode === 'all'
     || t.axial?.mode === 'diameterRange' && Number.isFinite(t.axial.range?.min) && Number.isFinite(t.axial.range?.max)
     || t.axial?.mode === 'points' && Boolean(t.axial.points?.length);
 }
 
-// A named feature filter can replace its own individual picks in one edit.
-// It must never discard unrelated chains, face sets or a linked source.
-export function featureScope(scope, targets) {
-  if (!scope.filter || !targets?.features?.length) return null;
-  const {features, ...rest} = targets;
-  return explicitTargets(rest) ? null : {...rest, filter:scope.filter};
+// The primary selection and its local uses are independent of stock
+// outline and hole-containment limits.
+function withoutSelection(targets) {
+  const {faces, faceSetSizes, edges, features, face_references, edge_references, chains,
+    faceContours, chainSource, chainUses, openClosure, swarf, axial, filter, whole, empty, ...rest} = targets ?? {};
+  if (axial?.containment?.length) rest.axial = {mode:'faces', containment:axial.containment};
+  return rest;
 }
 
-// How a kind takes its geometry, as its schema declares it: whether it has a
-// selection (`targets.geometry`), and whether that offers an explicit choice
-// instead of picks (`geometry.scope`), by the catalog's id and label. What a
-// scope covers is the host's answer; nothing here reads into it.
 export function scopeOf(manifest, id) {
   const g = schemaPart(manifest, id, 'targets')?.geometry;
-  const s = g?.scope;
-  return {picks:Boolean(g), whole:Boolean(s), label:s?.label ?? '', ...(s ? {id:s.id} : {}), ...(s?.filter ? {filter:s.filter} : {})};
+  const s = g?.absence === 'scope' ? g.scope : undefined;
+  return {picks:Boolean(g?.roles?.length), whole:Boolean(s), label:s?.label ?? '', ...(s ? {id:s.id} : {}), ...(s?.filter ? {filter:s.filter} : {})};
 }
 
 const toolField = (manifest, id) => manifest.fields(baseOf(manifest, id)).find((f) => widgetOf(f) === 'tool' && f.editable !== false);
 export const takesTool = (manifest, id) => Boolean(toolField(manifest, id));
 
-// A null override restores an automatic template. When geometry must be
-// chosen, keep an explicit empty selection even on suggested operations.
-export function selectionReset(manifest, kind) {
+export const selectionReset = (targets) => ({...withoutSelection(targets), empty:true});
+
+export function scopeTargets(manifest, kind, targets) {
   const scope = scopeOf(manifest, kind);
-  return scope.whole && !scope.filter
-    ? {label:'Reset to automatic', targets:null}
-    : {label:'Clear selection', targets:{}};
+  if (!scope.whole) return null;
+  return {...withoutSelection(targets), ...(scope.filter ? {filter:scope.filter} : {whole:true})};
 }
 
-// Scopes with an explicit filter cannot be inferred from an empty list.
-// While the planner is resolving the selection, keep the authored label.
+export function selectedScope(scope, targets) {
+  if (!scope.whole || targets?.empty || explicitTargets(targets)) return false;
+  return scope.filter ? targets?.filter === scope.filter : targets?.whole === true;
+}
+
+// While the planner is resolving a scope, keep its authored label.
 export function scopeSummary(manifest, op, targets = op.targets) {
   const scope = scopeOf(manifest, op.kind);
-  if (!scope.filter || targets?.filter !== scope.filter || explicitTargets(targets)) return '';
-  return op.resolvedTargets?.scopeSummary || scope.label;
+  return selectedScope(scope, targets) ? op.resolvedTargets?.scopeSummary || scope.label : '';
 }
 
-// A picked item replaces the complete set in the same edit. Drop the
-// marker before more clicks can coalesce into a removal of that item.
 export function pickedTargets(manifest, op, targets) {
   const filter = scopeOf(manifest, op.kind).filter;
-  if (!filter || targets?.filter !== filter || !explicitTargets(targets)) return targets;
-  const picked = {...targets};
-  delete picked.filter;
-  return picked;
+  if (explicitTargets(targets)) {
+    const picked = {...targets};
+    if (filter && picked.filter === filter) delete picked.filter;
+    delete picked.empty;
+    delete picked.whole;
+    return picked;
+  }
+  // A successful removal of the final authored pick keeps the selection
+  // empty while limits and any authored rule remain in place.
+  if (targets && explicitTargets(op.targets) && !targets.whole && !targets.filter) {
+    return {...targets, empty:true};
+  }
+  return targets;
 }
 
-// What a toolpath still needs before it is planned: a tool, geometry, both
-// or neither. `whole` is the operator's
-// choice of its kind's scope instead of picks, where it has one.
-export function draftNeeds(manifest, op, whole = false) {
+export function draftNeeds(manifest, op) {
+  const schema = schemaPart(manifest, op.kind, 'targets');
   const scope = scopeOf(manifest, op.kind);
-  const roles = schemaPart(manifest, op.kind, 'targets')?.geometry?.guideRoles;
-  const chains = op.targets?.chains?.length ?? 0;
-  const guideMissing = roles?.length && (chains > 0 || op.targets?.swarf && !op.targets?.chainSource) && chains !== roles.length;
+  const targets = op.targets;
+  const chains = targets?.chains ?? [];
+  const guides = guideRoles(schema);
+  const rotaryBoundary = geometryRole(schema, 'rotaryBoundary');
+  const alternatives = schema?.geometry?.alternatives;
+  const useCount = new Map();
+  if (targets?.faces?.length) useCount.set('primary', targets.faces.length);
+  for (const [index, guide] of guides.entries()) {
+    if (chains[index]) useCount.set(guide.id, 1);
+  }
+  const alternativeMissing = alternatives?.length && !alternatives.some((roles) =>
+    useCount.size === roles.length && roles.every((id) => (useCount.get(id) ?? 0) >= geometryRole(schema, id).min));
+  const guideOverflow = guides.length > 0 && chains.length > guides.reduce((count, guide) => count + (guide.max ?? 1), 0);
+  const boundaryMissing = rotaryBoundary?.requires?.includes('primary') && chains.length > 0 && !targets?.faces?.length;
   return {
     tool:takesTool(manifest, op.kind) && !(op.toolSource === 'override' && op.toolId),
-    geometry:Boolean(guideMissing || scope.picks && !explicitTargets(op.targets) && !(scope.filter ? op.targets?.filter === scope.filter : whole && scope.whole)),
+    geometry:Boolean(alternativeMissing || guideOverflow || boundaryMissing || scope.picks && !explicitTargets(targets) && !selectedScope(scope, targets)),
   };
 }
 export const incomplete = (needs) => Boolean(needs.tool || needs.geometry);
@@ -106,19 +123,16 @@ export function geometryWords(targets) {
 // one that takes an input away switches it off, so one undo takes back
 // both and unfinished inputs never cut. A switch-on is refused while
 // inputs are missing; a switch-off of a complete one is the operator's.
-// `whole` is its scope chosen and not yet sent; one switched on with no
-// picks runs over its scope by that choice. Returns the edit
-// to send, or {refused} with what is missing.
-export function draftEdit(manifest, op, body, whole = false) {
+// Returns the edit to send, or {refused} with what is missing.
+export function draftEdit(manifest, op, body) {
   const next = {...op};
   const {toolId, targets, reset} = body;
   if (toolId !== undefined) Object.assign(next, {toolId, toolSource:toolId ? 'override' : 'unset'});
   const toolKey = toolField(manifest, op.kind)?.key;
   if (toolKey && reset?.includes(toolKey)) Object.assign(next, {toolId:null, toolSource:'unset'});
   if (targets !== undefined) next.targets = targets;
-  const all = whole || (op.enabled !== false && !explicitTargets(op.targets));
-  const was = !incomplete(draftNeeds(manifest, op, all));
-  const now = draftNeeds(manifest, next, all);
+  const was = !incomplete(draftNeeds(manifest, op));
+  const now = draftNeeds(manifest, next);
   if (body.enabled === true && incomplete(now)) return {refused:needsLine(now)};
   if (body.enabled !== undefined) return {body};
   if (!incomplete(now) && op.enabled === false && !was) return {body:{...body, enabled:true}};
@@ -182,13 +196,15 @@ const count = (name, n) => (n > 1 ? `${name} ×${n}` : name);
 const filters = (t) => (typeof t.filter === 'string' ? 1 : Array.isArray(t.filter) ? t.filter.length : 0);
 const places = (t) => [
   ['features', 'Feature', t.features?.length, (k) => k.geometry && k.featureKinds?.length],
-  ['faces', 'Face set', faceSetsOf(t).length, (k) => k.geometry && k.faces?.length],
+  ['faces', 'Face set', faceSetsOf(t).length, (k) => primaryRole(k)?.inputs.includes('faces')],
   ['edges', 'Edge', t.edges?.length, (k) => k.geometry && k.edges?.length],
+  ['face_references', 'Face reference', t.face_references?.length, (k) => primaryRole(k)?.inputs.includes('faces')],
+  ['edge_references', 'Edge reference', t.edge_references?.length, (k) => k.geometry && k.edges?.length],
   ['chains', 'Chain', t.chains?.length, () => true],
-  ['faceContours', 'Face Contours', t.faceContours ? 1 : 0, (k) => k.geometry && k.faceContours],
+  ['faceContours', 'Face Contours', t.faceContours ? 1 : 0, (k) => primaryRole(k)?.inputs.includes('faceContours')],
   ['axial', 'Hole selection settings', t.axial ? 1 : 0, () => false],
-  ['chainSource', 'Linked chains', typeof t.chainSource === 'string' ? 1 : 0, (k) => k.geometry && k.chainKinds?.length],
-  ['stockChains', 'Stock contour', t.stockChains?.length, (k) => k.stockContours],
+  ['chainSource', 'Linked chains', typeof t.chainSource === 'string' ? 1 : 0, (k) => primaryRole(k)?.inputs.includes('chain')],
+  ['stockChains', 'Stock contour', t.stockChains?.length, (k) => geometryRole(k, 'stockOutline')],
   ['filter', 'Geometry filter', filters(t), () => false],
 ];
 // All of it, named, for geometry that does not carry.
@@ -200,7 +216,7 @@ const named = (t) => places(t).filter(([, , n]) => n).map(([, name, n]) => count
 // it set that mean the same thing in the new kind. Items the new kind's
 // schema leaves out are named, never dropped quietly. Whether a carried item
 // works is the host's answer on the change.
-export function changeOffer(manifest, op, choice, features = [], scoped = true) {
+export function changeOffer(manifest, op, choice, features = [], scoped = op.targetsAuthored === false || op.targets == null) {
   const kind = baseOf(manifest, choice);
   const spec = manifest.kind(kind);
   // Settings: those it set by hand that the new kind has under the same
@@ -219,6 +235,8 @@ export function changeOffer(manifest, op, choice, features = [], scoped = true) 
   const from = scopeOf(manifest, op.kind), to = scopeOf(manifest, choice);
   const filtered = from.filter && before.filter === from.filter && !explicitTargets(before);
   let targets = structuredClone(before);
+  delete targets.whole;
+  delete targets.empty;
   if (filtered) delete targets.filter;
   const left = new Map();
   const drop = (name, n = 1) => left.set(name, (left.get(name) ?? 0) + n);
@@ -228,16 +246,30 @@ export function changeOffer(manifest, op, choice, features = [], scoped = true) 
     drop(manifest.feature(feature.kind)?.label ?? feature.kind);
   }
   const t = schemaPart(manifest, choice, 'targets') ?? {};
-  const chainKinds = t.geometry ? t.chainKinds ?? [] : [];
+  const axialRole = geometryRole(t, 'axial');
+  const axial = geometryRole(schemaPart(manifest, op.kind, 'targets'), 'axial');
+  const axialPicks = targets.axial || axial && explicitTargets(targets);
+  const keepAxial = Boolean(axialPicks && axialRole && baseOf(manifest, op.kind) === kind
+    && axialRole.modes?.includes(targets.axial?.mode ?? 'faces'));
+  if (axialPicks && !keepAxial) {
+    targets = withoutSelection(targets);
+    delete targets.axial;
+    drop('Hole selection');
+  }
+  const chainKinds = chainRole(t)?.chainKinds ?? [];
   const chains = targets.chains ?? [];
-  const fit = chains.filter((c) => chainKinds.includes(c.closed ? 'closed' : 'open'));
+  const fit = chains.filter((c) => keepAxial ? axialRole.rimEdges : chainKinds.includes(c.closed ? 'closed' : 'open'));
   for (const c of chains) if (!fit.includes(c)) drop(c.closed ? 'Closed chain' : 'Open chain');
   if (fit.length) targets.chains = fit; else delete targets.chains;
-  if (targets.swarf && (!t.geometry?.guideRoles || fit.length !== t.geometry.guideRoles.length)) {
+  if (targets.swarf && (!guideRoles(t).length || fit.length !== guideRoles(t).length)) {
     drop('Guide synchronization');
     delete targets.swarf;
   }
-  for (const [key, name, n, takes] of places(targets)) if (n && !takes(t)) { drop(name, n); delete targets[key]; }
+  for (const [key, name, n, takes] of places(targets)) {
+    if (keepAxial && ['features', 'faces', 'face_references', 'axial'].includes(key)) continue;
+    if (keepAxial && ['edges', 'edge_references'].includes(key) && axialRole.rimEdges) continue;
+    if (n && !takes(t)) { drop(name, n); delete targets[key]; }
+  }
   if (!targets.chainSource) delete targets.chainUses;
   if (!targets.faces) delete targets.faceSetSizes;
   const dropped = [...left].map(([name, n]) => count(name, n));
@@ -249,7 +281,7 @@ export function changeOffer(manifest, op, choice, features = [], scoped = true) 
   // carries only to a kind with the same scope, with the target settings
   // that went with it (stock contours, say); another scope is another
   // choice, so nothing carries and the scope is named.
-  else if (from.filter ? filtered : scoped && from.whole) {
+  else if (selectedScope(from, before) || scoped && from.whole && !before.empty) {
     geometry = to.whole && to.id === from.id ? {whole:true, label:to.label, targets:Object.keys(targets).length ? targets : null, dropped}
       : {targets:null, dropped:[from.label, ...named(targets)]};
   }
@@ -277,9 +309,8 @@ export function changeCommands(manifest, setupId, op, choice, offer, {mode = 're
   const params = pickerSettings(manifest, choice, carry.settings ? offer.settings.params : {});
   if (Object.keys(params).length) body.params = params;
   const whole = Boolean(carry.geometry && offer.geometry?.whole);
-  const filter = scopeOf(manifest, offer.kind).filter;
-  if (whole && filter) body.targets = {filter};
-  const needs = draftNeeds(manifest, {kind:offer.kind, toolSource:body.toolId ? 'override' : 'unset', toolId:body.toolId, targets:body.targets}, whole);
+  if (whole) body.targets = scopeTargets(manifest, offer.kind, body.targets);
+  const needs = draftNeeds(manifest, {kind:offer.kind, toolSource:body.toolId ? 'override' : 'unset', toolId:body.toolId, targets:body.targets});
   if (incomplete(needs)) body.enabled = false;
   const commands = [{action:'add', body}];
   if (mode === 'replace') commands.push({action:'delete', target:op.id});

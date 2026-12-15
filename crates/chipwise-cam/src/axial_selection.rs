@@ -1,4 +1,4 @@
-//! Authored drill geometry and its resolved, ordered site provenance.
+//! Authored holemaking geometry and its resolved, ordered site provenance.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,7 @@ pub enum AxialMode {
     Faces,
     SameDiameter,
     DiameterRange,
+    All,
     Points,
 }
 

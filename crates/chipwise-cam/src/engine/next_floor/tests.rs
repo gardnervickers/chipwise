@@ -259,6 +259,7 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     let groups = crate::feature_groups::inspect(grouped.kind, target).unwrap();
                     assert_eq!(groups.len(), 1);
                     grouped.group_overrides = vec![crate::feature_groups::GroupOverride {
+                        role: crate::feature_groups::SurfaceRole::Machine,
                         selector: groups[0].selector.clone(),
                         params: serde_json::Map::from_iter([(
                             "additionalAxialStock".into(),
@@ -315,6 +316,7 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                             .insert("cut_over_holes_mm".into(), json!(width));
                         if let Some(cap) = cap {
                             edited.group_overrides = vec![crate::feature_groups::GroupOverride {
+                                role: crate::feature_groups::SurfaceRole::Machine,
                                 selector: groups[0].selector.clone(),
                                 params: serde_json::Map::from_iter([(
                                     "cutOverHoles".into(),

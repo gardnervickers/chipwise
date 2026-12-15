@@ -716,12 +716,9 @@ fn resolved_edges(region: &Value, selection: &Selection) -> Result<Vec<Edge>, St
 }
 
 fn selection(input: &NextPlanInput<'_>, overrides: SettingMap<'_>) -> Result<Selection, String> {
-    let mut selection: Selection = if let Some(raw) = params::SELECTION.get(overrides) {
-        serde_json::from_value(raw.clone())
-            .map_err(|error| format!("Chamfer geometry selection: {error}"))?
-    } else {
-        Selection::default()
-    };
+    let mut selection =
+        crate::operation_settings::selection_limits(params::SELECTION.get(overrides))
+            .map_err(|error| format!("Chamfer geometry selection: {error}"))?;
     if let Some(zone) = selection
         .avoid
         .iter()

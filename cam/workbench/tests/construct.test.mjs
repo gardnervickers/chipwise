@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { kindChoice } from '../contracts/features.js';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, pickedTargets, scopeOf, scopeSummary, selectionReset } from '../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, pickedTargets, scopeOf, scopeSummary, scopeTargets, selectionReset } from '../contracts/construct.js';
 
 const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
 
@@ -13,24 +13,28 @@ const tool = {key:'toolId', label:'Tool', widget:'tool', editable:true};
 const field = (key, label) => ({key, label, editable:true});
 const tilts = [{chart:'tilted', axis:'fixed', machine:'xyza-table'}];
 const MODEL = {id:'model', label:'Setup model'};
+const geometry = (label, inputs, {scope, chainKinds, featureModes, stockOutline = false} = {}) => ({
+  label, absence:scope ? 'scope' : 'required', scope,
+  roles:[{id:'primary', label, inputs, chainKinds, featureModes}, ...(stockOutline ? [{id:'stockOutline', inputs:['chain'], chainKinds:['closed']}] : [])],
+});
 const manifest = new Manifest({
   toolpathKinds: [
     {id:'rough', name:'Rough', nativeKind:'roughing', schema:{fields:[tool, field('stepdown', 'Stepdown'), field('strategy', 'Strategy')],
-      targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0, chainKinds:['closed'], stockContours:true,
-        geometry:{editor:'area', label:'Machining boundary', scope:MODEL, featureMode:'pockets'}}, app_supported:tilts}},
+      targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0,
+        geometry:geometry('Machining boundary', ['faces','chain'], {scope:MODEL, chainKinds:['closed'], featureModes:['pockets'], stockOutline:true})}, app_supported:tilts}},
     {id:'rough_hsm', name:'Rough (HSM)', picker:{name:'Rough HSM'}, create:{kind:'rough', params:{strategy:'hsm'}}},
     {id:'finish', name:'Finish', nativeKind:'finish', schema:{fields:[tool, field('stepdown', 'Stepdown'), field('spiral', 'Spiral pitch')],
-      targets:{featureKinds:['pocket'], faces:['floor'], edges:['openChain'], minCount:0, chainKinds:['open', 'closed'], stockContours:false,
-        geometry:{editor:'contour', label:'Contours', scope:MODEL}}}},
+      targets:{featureKinds:['pocket'], faces:['floor'], edges:['openChain'], minCount:0,
+        geometry:geometry('Contours', ['faces','chain'], {scope:MODEL, chainKinds:['open', 'closed']})}}},
     // A minimum of zero offers no scope unless the schema names one.
     {id:'swarf', name:'Swarf', nativeKind:'swarf', schema:{fields:[tool, field('stepdown', 'Depth per pass')],
-      targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, chainKinds:[], geometry:{editor:'surface', label:'Surfaces', featureMode:'faces'}}, app_supported:tilts}},
+      targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:geometry('Surfaces', ['faces'], {featureModes:['faces']})}, app_supported:tilts}},
     {id:'drill', name:'Drill', nativeKind:'drill', schema:{fields:[tool],
-      targets:{featureKinds:['hole'], faces:[], edges:[], minCount:0, geometry:{editor:'holes', label:'Holes', scope:{id:'holes', label:'Eligible holes'}, featureMode:'holes'}}}},
+      targets:{featureKinds:['hole'], faces:[], edges:[], minCount:0, geometry:geometry('Holes', [], {scope:{id:'holes', label:'Eligible holes'}, featureModes:['holes']})}}},
     // Same words as Rough's scope, another id: another scope.
     {id:'trace', name:'Trace', nativeKind:'trace', schema:{fields:[tool],
-      targets:{featureKinds:[], faces:[], edges:['openChain'], minCount:0, chainKinds:['open', 'closed'], stockContours:true,
-        geometry:{editor:'trace', label:'Curves', scope:{id:'trace-model', label:'Setup model'}}}}},
+      targets:{featureKinds:[], faces:[], edges:['openChain'], minCount:0,
+        geometry:geometry('Curves', ['chain'], {scope:{id:'trace-model', label:'Setup model'}, chainKinds:['open', 'closed'], stockOutline:true})}}},
     {id:'probe', name:'Probe', nativeKind:'probe', schema:{fields:[field('clearance', 'Clearance')], targets:{featureKinds:[], faces:[], edges:[], minCount:0}}},
   ],
   featureKinds: [
@@ -112,9 +116,9 @@ test('a tool the plan chose is no choice, and a scope counts only where the kind
   assert.deepEqual(draftNeeds(manifest, op()), BOTH);
   assert.deepEqual(draftNeeds(manifest, op({toolSource:'override'})), GEOMETRY);
   assert.deepEqual(draftNeeds(manifest, op({toolSource:'override', toolId:null})), BOTH);
-  assert.deepEqual(draftNeeds(manifest, op({toolSource:'override'}), true), NONE);
+  assert.deepEqual(draftNeeds(manifest, op({toolSource:'override', targets:{whole:true}})), NONE);
   // Swarf offers no scope, though its minimum is zero: it needs a pick.
-  assert.deepEqual(draftNeeds(manifest, op({kind:'swarf', toolSource:'override'}), true), GEOMETRY);
+  assert.deepEqual(draftNeeds(manifest, op({kind:'swarf', toolSource:'override', targets:{whole:true}})), GEOMETRY);
   assert.deepEqual(draftNeeds(manifest, op({kind:'swarf', toolSource:'override', targets:{faces:['face-3']}})), NONE);
   // Nothing to pick and no tool: nothing to choose.
   assert.deepEqual(draftNeeds(manifest, {kind:'probe', targets:{}}), NONE);
@@ -185,7 +189,7 @@ test('what the new kind leaves out is named, and geometry it cannot take is not 
 });
 
 test('a toolpath on its scope carries that scope only to a kind with the same scope id, and names it otherwise', () => {
-  const whole = {...source, targets:{}};
+  const whole = {...source, targets:{whole:true}};
   const offer = changeOffer(manifest, whole, 'finish');
   assert.deepEqual(offer.geometry, {whole:true, label:'Setup model', targets:null, dropped:[]});
   const done = changeCommands(manifest, 's1', whole, 'finish', offer, {carry:{tool:true, geometry:true}});
@@ -204,13 +208,13 @@ test('a toolpath on its scope carries that scope only to a kind with the same sc
     assert.deepEqual([made.whole, made.needs, made.commands[0].body.targets, made.commands[0].body.enabled], [false, GEOMETRY, undefined, false], kind);
   }
   // A draft with no picks and its scope not chosen has no scope to carry.
-  assert.equal(changeOffer(manifest, whole, 'finish', [], false).geometry, null);
+  assert.equal(changeOffer(manifest, {...whole, targets:{empty:true}}, 'finish').geometry, null);
   // A kind with nothing to pick had no scope: nothing to carry or name.
   assert.equal(changeOffer(manifest, {...source, kind:'probe', targets:{}}, 'rough').geometry, null);
 });
 
 test('stock contours go with the scope only where the new kind takes them, and are named where they stay behind', () => {
-  const contours = {...source, targets:{stockChains:[{edges:['e3']}, {edges:['e4']}]}};
+  const contours = {...source, targets:{whole:true, stockChains:[{edges:['e3']}, {edges:['e4']}]}};
   assert.deepEqual(changeOffer(manifest, contours, 'rough_hsm').geometry, {whole:true, label:'Setup model', targets:{stockChains:[{edges:['e3']}, {edges:['e4']}]}, dropped:[]});
   assert.deepEqual(changeOffer(manifest, contours, 'finish').geometry, {whole:true, label:'Setup model', targets:null, dropped:['Stock contour ×2']});
   // Trace takes stock contours, but not Rough's scope: neither carries.
@@ -283,7 +287,7 @@ test('a draft switches on with its last input and off with the loss of one, in t
   const tooled = {...draft, toolSource:'override', toolId:'t5'};
   assert.deepEqual(draftEdit(manifest, tooled, {targets:{features:['p1']}}), {body:{targets:{features:['p1']}, enabled:true}});
   assert.deepEqual(draftEdit(manifest, {...draft, targets:{faces:['3']}}, {toolId:'t5'}), {body:{toolId:'t5', enabled:true}});
-  assert.deepEqual(draftEdit(manifest, draft, {toolId:'t5'}, true), {body:{toolId:'t5', enabled:true}});
+  assert.deepEqual(draftEdit(manifest, {...draft, targets:{whole:true}}, {toolId:'t5'}), {body:{toolId:'t5', enabled:true}});
   // An edit that leaves it as incomplete as it was, or as complete, adds nothing.
   assert.deepEqual(draftEdit(manifest, draft, {params:{stepdown:2}}), {body:{params:{stepdown:2}}});
   const on = {...tooled, enabled:true, targets:{features:['p1']}};
@@ -295,14 +299,14 @@ test('a draft switches on with its last input and off with the loss of one, in t
   assert.deepEqual(draftEdit(manifest, on, {toolId:null}), {body:{toolId:null, enabled:false}});
   // Switched on with no picks, it runs over the whole part by choice: picks
   // added and the tool changed keep it on; a kind needing picks never does.
-  const whole = {...tooled, enabled:true};
+  const whole = {...tooled, enabled:true, targets:{whole:true}};
   assert.deepEqual(draftEdit(manifest, whole, {toolId:'t9'}), {body:{toolId:'t9'}});
   assert.deepEqual(draftEdit(manifest, whole, {targets:{features:['p1']}}), {body:{targets:{features:['p1']}}});
   assert.deepEqual(draftEdit(manifest, {...whole, kind:'swarf'}, {toolId:'t9'}), {body:{toolId:'t9', enabled:false}});
   // Switching on is refused while inputs are missing; off, or on with all of them, is the operator's.
   assert.deepEqual(draftEdit(manifest, draft, {enabled:true}), {refused:'Needs a tool and geometry'});
   assert.deepEqual(draftEdit(manifest, tooled, {enabled:true}), {refused:'Needs geometry'});
-  assert.deepEqual(draftEdit(manifest, tooled, {enabled:true}, true), {body:{enabled:true}});
+  assert.deepEqual(draftEdit(manifest, {...tooled, targets:{whole:true}}, {enabled:true}), {body:{enabled:true}});
   assert.deepEqual(draftEdit(manifest, on, {enabled:false}), {body:{enabled:false}});
   // A complete one switched off by hand stays off through other edits.
   assert.deepEqual(draftEdit(manifest, {...on, enabled:false}, {toolId:'t9'}), {body:{toolId:'t9'}});
@@ -319,15 +323,13 @@ test('geometry reads as the picks were made', () => {
 
 test('only a saved whole-feature filter carries, and a manual chain displaces it', () => {
   const kind = (id, filter) => ({id, name:id, nativeKind:id, schema:{fields:[tool],
-    targets:{featureKinds:['hole'], chainKinds:['closed'], geometry:{editor:'holes', label:'Holes', scope:{id:filter,label:'All',filter}}}}});
+    targets:{featureKinds:['hole'], geometry:geometry('Holes', ['chain'], {chainKinds:['closed'], scope:{id:filter,label:'All',filter}})}}});
   const m = new Manifest({toolpathKinds:[kind('drill','allHoles'), kind('bore','allHoles'), kind('seat','allCounterbores')]});
   const old = {kind:'drill', toolSource:'override', toolId:'T1', enabled:true, targets:{}};
   assert.deepEqual(draftNeeds(m, old, true), GEOMETRY);
   assert.equal(changeOffer(m, old, 'bore').geometry, null);
   const all = {...old, targets:{filter:'allHoles'}};
-  assert.deepEqual(selectionReset(m, 'drill'), {label:'Clear selection', targets:{}});
-  assert.deepEqual(selectionReset(manifest, 'swarf'), {label:'Clear selection', targets:{}});
-  assert.deepEqual(selectionReset(manifest, 'rough'), {label:'Reset to automatic', targets:null});
+  assert.deepEqual(selectionReset(all.targets), {empty:true});
   assert.equal(scopeSummary(m, old), '');
   assert.equal(scopeSummary(m, all), 'All');
   const resolved = {...all, resolvedTargets:{scopeSummary:'All 7 holes · Ø5 mm'}};
@@ -340,4 +342,21 @@ test('only a saved whole-feature filter carries, and a manual chain displaces it
   assert.equal(changeOffer(m, all, 'seat').geometry.targets, null);
   const chains = [{edges:['e1'], closed:true}];
   assert.deepEqual(pickedTargets(m, all, {...all.targets, chains}), {chains});
+});
+
+test('scope changes and clearing keep stock contours without inheriting a broader selection', () => {
+  const stockChains = [{closed:true, edges:['edge-7']}];
+  const op = {...source, targets:{faces:[3], stockChains}};
+  assert.deepEqual(scopeTargets(manifest, op.kind, op.targets), {whole:true, stockChains});
+  assert.deepEqual(selectionReset(op.targets), {stockChains, empty:true});
+  assert.deepEqual(pickedTargets(manifest, op, {stockChains}), {stockChains, empty:true});
+  assert.deepEqual(pickedTargets(manifest, op, {faces:[4], stockChains, whole:true}), {faces:[4], stockChains});
+  assert.deepEqual(pickedTargets(manifest, op, {faces:[4], stockChains, empty:true}), {faces:[4], stockChains});
+  assert.deepEqual(draftNeeds(manifest, {...op, targets:{stockChains, empty:true}}), GEOMETRY);
+});
+
+test('an explicit axial All selection completes a draft without a default scope', () => {
+  const op = {...source, kind:'swarf', targets:{axial:{mode:'all'}}};
+  assert.equal(explicitTargets(op.targets), true);
+  assert.equal(draftNeeds(manifest, op).geometry, false);
 });

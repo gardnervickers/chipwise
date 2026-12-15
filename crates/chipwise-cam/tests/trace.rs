@@ -101,6 +101,7 @@ fn a_new_chamfer_picks_its_own_chamfer_tool() {
     let part = analyse_step(PROFILE).unwrap();
     // Edge 6 picked, and nothing picked yet.
     for edges in [vec!["6".to_string()], vec![]] {
+        let picked_edge = !edges.is_empty();
         let mut job = quiet_job(&part);
         let id = job
             .add_operation(
@@ -137,6 +138,15 @@ fn a_new_chamfer_picks_its_own_chamfer_tool() {
             "{tool:?} {outcome:?} {:?}",
             chamfer.calculated
         );
+        if picked_edge {
+            let target = planned.plan["setups"][0]["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|target| target["id"] == id.as_str())
+                .unwrap();
+            assert_eq!(target["resolved_chains"][0]["edges"], json!(["edge-6"]));
+        }
     }
 }
 

@@ -179,6 +179,7 @@ export function chainPreview(edges, chain, showLeft = false, directed = true, sh
 export function chainSources(job, receiver, kinds) {
   const operations = new Map(job.setups.flatMap(s => s.ops).map(op => [op.id,op]));
   return job.setups.flatMap((setup,index) => setup.ops.flatMap(op => {
+    if (!op.targets?.chains?.length && !op.targets?.faceContours && !op.targets?.chainSource) return [];
     const set = chainsFor(op);
     if (!set.length || !set.every(c => kinds?.includes(c.closed ? 'closed' : 'open'))) return [];
     const visited = new Set([receiver.id]);

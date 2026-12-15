@@ -18,6 +18,7 @@ import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, inde
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
 import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '../lib/geometryFlow.ts';
+import { axialCapabilities, axialRimPick, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
@@ -25,7 +26,8 @@ import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
 import { geometryAim, geometryClick, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
-import { groupKey } from '../lib/geometryGroups.ts';
+import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
+import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { orient, withPending } from './edits.ts';
@@ -58,7 +60,7 @@ export function pickBox(op: any) {
 // The Select types of the features box, as the kind declares them.
 export function featureModesOf(op: any) {
   const t = S.manifest!.kind(op.kind)?.schema?.targets;
-  return featureModes(geometrySpec(t), t);
+  return featureModes(geometrySpec(t));
 }
 
 // The Select type a click in the features box takes for this toolpath: the
@@ -107,10 +109,14 @@ export function pickChip(): PickChip | null {
   const picker = activeChain(op);
   const t = targetsOf(op);
   const field = box !== 'cut' && box !== 'stock' && S.manifest!.fields(op.kind).find((f: any) => f.key === box);
-  const setup = S.doc.opSetup.get(op.id);
-  // Faces are counted as face sets in the list, not here.
-  const count = box === 'stock' ? limitLoops(t, picker.role).length : field ? 0 : featurePicks(op).length;
-  const what = box === 'stock' ? (picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours') : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : 'Picking features';
+  const axial = box === 'cut' && axialPicking(op);
+  const rims = axial && pickingAxialRims(op);
+  const count = box === 'stock' ? limitLoops(t, picker.role).length : field ? 0 : axial
+    ? rims ? (t.edges?.length ?? 0) + (t.chains?.length ?? 0) : (t.faces?.length ?? 0) + (t.features?.length ?? 0)
+    : featurePicks(op).length;
+  const what = box === 'stock' ? (picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours')
+    : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}`
+    : axial ? rims ? 'Picking hole rims' : 'Picking hole faces' : 'Picking features';
   const scope = box === 'cut' && scopeSummary(S.manifest, op, t);
   return {what, state:picker?.message || scope || (count ? `${count} picked` : 'Nothing picked')};
 }
@@ -141,7 +147,9 @@ export function aimAtCursor(detail: any): any {
   const ladder = ladderOf(viewport.active);
   if (!ladder) return {hit};
   const op = openOp();
-  const edgesOnly = op && !S.live && (pickMode(op) === 'edges' || ['features', 'faces'].every((k) => !S.manifest!.kind(op.kind)?.schema?.targets?.[k]?.length));
+  const axial = pickBox(op) === 'cut' && axialPicking(op);
+  const axialRim = axial && pickingAxialRims(op);
+  const edgesOnly = op && !S.live && (axialRim || pickMode(op) === 'edges' || ['features', 'faces'].every((k) => !S.manifest!.kind(op.kind)?.schema?.targets?.[k]?.length));
   const r = viewport.canvas.getBoundingClientRect();
   const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p: any) => viewport.seen(p));
   if (activeChain(op)) {
@@ -153,18 +161,22 @@ export function aimAtCursor(detail: any): any {
     const {path:loop, face:rim} = rungs[index] ?? {};
     return {hit, feature:edge, rung:'oneEdge', rungs, index, loop, rim};
   }
-  const opening = ladder.openings.length && pickBox(op) === 'cut' && modeWidens(pickMode(op)) === 'dia'
+  if (axialRim) return edge ? {hit, feature:edge, rung:'oneEdge'} : {hit};
+  const opening = ladder.openings.length && pickBox(op) === 'cut' && (axial || modeWidens(pickMode(op)) === 'dia')
     ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), hit?.point.toArray()) : null;
-  const all = ladder.rungs(hit?.face, edge, opening);
-  if (!all.length) return {hit};
-  if (pickBox(op) === 'cut' && axialPicking(op)) {
-    const wall = all.find((r: any) => r.rung === 'oneFace' && ['cylinder', 'cone'].includes(r.feature.shape));
-    const owner = wall && all.find((r: any) => r.feature.opening && takes(op, r.feature)
-      && r.feature.faces.some((id: any) => faceKey(id) === faceKey(hit.face)));
-    if (owner) return {hit, ...wall};
+  if (axial) {
+    const wall = ladder.faceOf.get(hit?.face);
+    const owners = axialOwners(ladder, [hit?.face]).filter((feature) => takes(op, feature));
+    const round = wall?.shape === 'cylinder' || axial.conicalFaces && wall?.shape === 'cone';
+    if (round && owners.some((owner) => owner.faces.some((id: any) => faceKey(id) === faceKey(hit.face)))) {
+      return {hit, feature:wall, rung:'oneFace'};
+    }
     if (opening && takes(op, opening)) return {hit, feature:opening, rung:'feature'};
+    if (wall?.shape === 'plane' && owners.length === 1) return {hit, feature:owners[0], rung:'feature'};
     return {hit};
   }
+  const all = ladder.rungs(hit?.face, edge, opening);
+  if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
   // Faces starts at the face. Tab can take a tangent or same-surface group.
   if (op && !S.live && pickMode(op) === 'faces') {
@@ -308,6 +320,12 @@ const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
 // Why the open toolpath can't take this feature or face, or null.
 export function pickProblem(op: any, feature: any) {
+  if (pickBox(op) === 'cut' && pickingAxialRims(op) && S.manifest!.feature(feature.kind)?.address === 'edges') {
+    const ladder = ladderOf(S.doc.opSetup.get(op.id));
+    const owners = ladder && axialOwners(ladder, feature.faces ?? []);
+    if (!feature.axialRim || !owners?.some((owner) => takes(op, owner))) return 'Pick a circular rim of an eligible hole';
+    return null;
+  }
   const axes = pickAxes(op);
   if (!axes && (feature.normal || feature.axis)) {
     return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
@@ -319,12 +337,21 @@ export function pickProblem(op: any, feature: any) {
     const looks = z > .999 ? 'up' : z < -.999 ? 'down' : Math.abs(z) < .001 ? 'upright' : 'sloped';
     candidate = {...feature, looks};
   }
-  if (!accepts(S.manifest, op.kind, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
+  if (!accepts(S.manifest, op.kind, candidate) && !canPickNominalHole(op, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
   if (feature.dia != null && !alongAxis(feature, axes?.model)) return 'Not along the tool direction';
   return null;
 }
 
 function takes(op: any, feature: any) { return pickProblem(op, feature) == null; }
+
+function canPickNominalHole(op: any, feature: any) {
+  if (!axialPicking(op) || feature.dia == null) return false;
+  const t = S.manifest!.kind(op.kind)?.schema?.targets;
+  const key = t?.nominalHoles?.pilotSetting;
+  if (!key || !t.featureKinds?.includes(feature.kind)) return false;
+  const pilot = stateOf(withPending(op).params?.[key]);
+  return pilot.source === 'override' && Number.isFinite(pilot.value) && pilot.value > 0;
+}
 
 export function facesOf(setup: string, targets: any) {
   const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
@@ -347,12 +374,13 @@ export function selectionFaces() {
 
 // The open toolpath's picks on the part (geometry.ts partScene), with what
 // the pointer is over: faces lit faintly, edges as lines.
-export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupFaces?: number[]) {
+export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupFaces?: FaceId[]) {
   const op = viewport.picking && openOp();
   if (!op) { viewport.setHighlight(selectionFaces(), hoverFaces); viewport.setLines(hoverLines); return; }
   const scene = partScene(op, groupFaces);
+  const rimLines = axialRoleOf(op)?.rimEdges ? edgeLines({edges:targetsOf(op).edges ?? []}) : [];
   viewport.setHighlight(scene.saved, [...scene.hover, ...hoverFaces], scene.draft);
-  viewport.setLines([...scene.savedLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed);
+  viewport.setLines([...scene.savedLines, ...rimLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed);
 }
 
 // ---------- the tag at the cursor ----------
@@ -367,10 +395,12 @@ function tagFor(feature: any, rung: string, loop: any) {
   if (live?.control.pick) return {text:'', light:true};
   const word = RUNG_WORDS[rung] ?? '';
   const off = op && !live && pickProblem(op, feature);
-  if (off && !pickAt(picksFor(op), feature)) {
+  const picked = op && !live && pickBox(op) === 'cut' && axialPicking(op) ? axialSeed(op, feature)?.held
+    : op && Boolean(pickAt(picksFor(op), feature));
+  if (off && !picked) {
     return {text:pickName(feature), word, no:off, light:false};
   }
-  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : Boolean(pickAt(picksFor(op), feature)))
+  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : picked)
     : S.sel?.ids.includes(feature.id);
   return {text:pickName(feature), word, on, light:true};
 }
@@ -387,7 +417,7 @@ function showTag(detail: any, aim: any) {
   const op = openOp();
   const live = op && liveField(op);
   const tag: any = (feature || aim.loop) && !live?.control.pick ? tagFor(feature, aim.rung, aim.loop) : null;
-  if (feature && tag?.light && !tag.on && S.cutLive?.expand && pickBox(op) === 'cut') {
+  if (feature && tag?.light && !tag.on && S.cutLive?.expand && pickBox(op) === 'cut' && !axialPicking(op)) {
     tag.peers = otherPicks(op, feature, detail.alt);
     if (tag.peers.length) {
       tag.word = `${tag.peers.length + 1} ${modeLabel(pickMode(op)!).toLowerCase()}`;
@@ -461,20 +491,20 @@ export function hover(detail: any) {
   }
   const idle = openOp();
   if (idle && !pickBox(idle) && surfaceAssignmentDraft(idle)) {
-    const face = pointSurfaceAssignmentFace(idle, detail);
+    const faces = pointSurfaceAssignmentFace(idle, detail);
     hideLens();
-    const key = `surface-assignment:${idle.id}:${face}`;
+    const key = `surface-assignment:${idle.id}:${groupKey({faces})}`;
     if (S.hover?.key !== key) {
       S.hover = {key};
-      showPicks(face != null ? [`face-${face}`] : []);
+      showPicks(faces.map((face) => `face-${faceKey(face)}`));
     }
-    viewport.canvas.style.cursor = face != null ? 'crosshair' : 'grab';
+    viewport.canvas.style.cursor = faces.length ? 'crosshair' : 'grab';
     return;
   }
   if (idle && !pickBox(idle)) {
     const group = S.geometryTab === idle.id && geometryGroups(idle).length ? pointGeometryGroup(idle, detail) : null;
-    lensText(detail, group?.label ?? null);
-    const key = group ? `group:${S.job?.rev}:${groupKey(group.selector)}` : null;
+    lensText(detail, group ? `${group.label} · ${surfaceActions[surfaceAction(group)]}` : null);
+    const key = group ? `group:${S.job?.rev}:${surfaceKey(group)}` : null;
     if (key !== (S.hover?.key ?? null) || S.geoAim) {
       S.hover = key ? {key} : null;
       S.geoAim = null;
@@ -526,12 +556,12 @@ export function click(detail: any) {
   const open = openOp();
   if (open && !pickBox(open) && !S.live?.slot) {
     if (surfaceAssignmentDraft(open)) {
-      const face = pointSurfaceAssignmentFace(open, detail);
-      if (face != null) toggleSurfaceAssignmentFace(open, face);
+      const faces = pointSurfaceAssignmentFace(open, detail);
+      if (faces.length) toggleSurfaceAssignmentFace(open, faces);
       return;
     }
     const group = S.geometryTab === open.id && geometryGroups(open).length ? pointGeometryGroup(open, detail) : null;
-    if (group) selectGeometryGroup(open, group.selector);
+    if (group) selectGeometryGroup(open, group);
     return;
   }
   if (viewport.markAt(detail.x, detail.y)) return;
@@ -540,7 +570,7 @@ export function click(detail: any) {
   const at = aimAtCursor(detail);
   const {hit, feature} = at;
   // The arrow on a picked open chain flips the side it cuts, as Fusion's red arrow does.
-  const flip = op && pickBox(op) === 'cut' ? arrowAt(op, detail) : null;
+  const flip = op && pickBox(op) === 'cut' && !axialPicking(op) ? arrowAt(op, detail) : null;
   if (flip != null) { reverseSavedChain(op, flip); return; }
   if (activeChain(op)) { chainPick(op, feature, hit?.face, at.loop); return; }
   const live = op && liveField(op);
@@ -564,7 +594,8 @@ export function click(detail: any) {
     if (!feature) return;
     // What the open toolpath can't cut closes it and is selected on the
     // part, unless its picks are being made: then the tag has said why not.
-    if (!takes(op, feature) && !pickAt(picksFor(op), feature)) {
+    const picked = axialPicking(op) ? axialSeed(op, feature)?.held : pickAt(picksFor(op), feature);
+    if (!takes(op, feature) && !picked) {
       if (viewport.picking) return;
       select(null);
       pickFree(feature, false);
@@ -584,12 +615,10 @@ export function click(detail: any) {
 function togglePick(op: any, feature: any, single = false) {
   const before = targetsOf(op);
   if (axialPicking(op)) {
-    const address = S.manifest!.feature(feature.kind).address;
-    const key = address === 'faces' ? faceKey : String;
-    const id = address === 'faces' ? feature.faces[0] : feature.id;
-    const picked = before[address]?.some((entry: any) => key(entry) === key(id));
-    const next = picked ? withoutEntries(before, [[address, id]]) : withNewFaces(before, withTarget(S.manifest, before, feature));
-    setTargets(op, {...next, axial:before.axial ?? {mode:'faces'}});
+    const seed = axialSeed(op, feature);
+    if (!seed) return;
+    const next = seed.held ? withoutEntries(before, [seed.entry]) : withNewFaces(before, withTarget(S.manifest, before, feature));
+    setTargets(op, withAxialSettings(next, axialSettings(before)));
     return;
   }
   // A click on what the box holds takes that pick off, however it was picked.
@@ -603,10 +632,27 @@ function togglePick(op: any, feature: any, single = false) {
   setTargets(op, withNewFaces(before, next));
 }
 
+const axialRoleOf = (op: any) => axialCapabilities(S.manifest!.kind(op.kind)?.schema?.targets?.geometry);
+const pickingAxialRims = (op: any) => axialRoleOf(op)?.rimEdges && S.pickType?.op === op.id && S.pickType.value === axialRimPick;
+
 function axialPicking(op: any) {
-  const spec = S.manifest!.kind(op.kind)?.schema?.targets?.geometry;
-  const mode = targetsOf(op).axial?.mode;
-  return spec?.axialSelection && (!mode || mode === 'faces' || mode === 'sameDiameter');
+  const role = axialRoleOf(op);
+  const mode = axialSettings(targetsOf(op)).mode;
+  return role && axialSeedMode(mode) && role.modes.includes(mode) ? role : undefined;
+}
+
+function axialOwners(ladder: Ladder, faces: FaceId[]) {
+  return [...new Set(faces.flatMap((id) => ladder.owners.get(id) ?? []))]
+    .filter((feature) => feature.dia != null && feature.faces?.length);
+}
+
+function axialSeed(op: any, feature: any) {
+  const address = S.manifest!.feature(feature.kind)?.address;
+  if (address !== 'faces' && address !== 'edges' && address !== 'features') return undefined;
+  const key = address === 'faces' ? faceKey : String;
+  const id = address === 'faces' ? feature.faces[0] : feature.id;
+  const held = targetsOf(op)[address]?.some((entry: any) => key(entry) === key(id));
+  return {entry:[address, id], held};
 }
 
 // The operator can turn on Same diameter before or after picking. Use the
@@ -676,7 +722,7 @@ function samePlane(op: any, feature: any) {
 }
 
 export function setTargets(op: any, next: any) {
-  next = pickedTargets(S.manifest, op, next);
+  next = pickedTargets(S.manifest, {...op, targets:targetsOf(op)}, next);
   const entry = S.pending.get(op.id);
   if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
   const pending = {targets:next, sent:false};
@@ -701,8 +747,12 @@ export function removeLastPick() {
   if (!op || pickBox(op) !== 'cut') return false;
   // Face sets are the list's own: the features box takes back features.
   const before = targetsOf(op);
-  const face = axialPicking(op) ? before.faces?.at(-1) : null;
-  if (face != null) { setTargets(op, withoutEntries(before, [['faces', face]])); return true; }
+  if (axialPicking(op)) {
+    const entry = (pickingAxialRims(op) ? ['edges'] : ['faces', 'features']).find((key) => before[key]?.length);
+    if (!entry) return false;
+    setTargets(op, withoutEntries(before, [[entry, before[entry].at(-1)]]));
+    return true;
+  }
   const last = featurePicks(op).at(-1);
   if (!last) return false;
   setTargets(op, withoutEntries(targetsOf(op), last.entries));

@@ -265,17 +265,19 @@ The snapshot's `toolLibrary` includes the complete job library before carousel f
 
 Targets can include `faces`, `edges`, `features`, and a `filter` of `allTopFaces`, `allHoleEdges`, or `allOuterTopEdges`. A filter array selects the union, so one chamfer operation can target both top-outer and hole edges. Pass raw values or `{value,source}` in `params`. For example, `{"params":{"feed":2400},"reset":["plunge"]}` replaces the feed and resets plunge on that operation. A parameter value of `{"source":"calc"}` also clears its override. The server retains failed edits so clients can display the original value and its validation result.
 
-`targets.faceSetSizes` is an optional, host-only grouping of `targets.faces` for the workbench's face sets. It is an array of positive integer counts that partitions `faces` in order: the first count takes that many faces from the start, the next takes the following ones, and the counts sum to the number of faces. No face appears twice. Omit it for a single set. It is never passed into planning, so it does not change what an operation cuts.
+`targets.faceSetSizes` is an optional, ordered grouping of `targets.faces` for the workbench's face sets. It is an array of positive integer counts that partitions `faces` in order: the first count takes that many faces from the start, the next takes the following ones, and the counts sum to the number of faces. No face appears twice. Omit it for a single set. The operation stores these runs alongside its picks. Grouping has no effect on the cut.
 
-An operation kind's `schema.targets.geometry` describes the selection field: `editor` (`area`, `contour`, `trace`, `holes`, `chamfer`, `surface` or `rotary`), the field heading `label`, an optional `scope` `{id,label}` and an optional `featureMode` (`holes`, `pockets`, `edges` or `faces`) for the feature list. A `scope` names the set the host resolves when the operation has no picks, such as `setup-model` or `recognized-holes`. Kinds share a scope id only when they resolve the same set, so carrying the choice across a kind change never widens the target. A shared id says nothing about the toolpath: each kind still applies its own eligibility, reach and tool limits, and the scope does not promise that every face, hole or edge it names is cut. Without a `scope` the operation needs a selection; that includes a kind whose empty selection would depend on a setting, such as a tap, which with a tap drill set would take every recognized hole. Scope ids are host-defined and opaque to clients. The chain and stock-contour capabilities below remain separate fields.
+Each kind declares its selection contract under `schema.targets.geometry`. Render the declared `roles` using their labels, allowed `inputs`, membership limits, order and dependencies. When `alternatives` is present, each row names a supported combination. For example, Swarf supports walls alone, lower and upper guides together, or both walls and guides. A stock outline is an independent limit.
 
-An operation's `schema.targets.chainKinds` lists accepted open and closed shapes. Submit each independent curve in `targets.chains`, for example `{"chains":[{"edges":["edge-4","edge-7"],"closed":false,"reversed":true}]}`. The edge IDs must belong to one connected, unbranched run on the current STEP part. Each chain resolves separately in the operation frame. Feature and face picks can supply these same chains together with a depth, surface or axis. Operations return inferred curves in `resolvedTargets.chains` for further editing. The features endpoint includes the complete trimming wires of supported STEP faces, outer loop first.
+`absence` describes an operation that has never been aimed. A `required` selection needs picks, `settings` depends on the operation settings, and `scope` supplies a named set. To select that set explicitly, use its declared filter, the axial All mode for holemaking, or `{"whole":true}` for whole scopes. Scope IDs are opaque. Only transfer a scope between methods when both name the same population. The new method still qualifies its geometry.
+
+The role's `chainKinds` lists accepted open and closed shapes. Submit each independent curve in `targets.chains`, for example `{"chains":[{"edges":["edge-4","edge-7"],"closed":false,"reversed":true}]}`. The edge IDs must belong to one connected, unbranched run on the current STEP part. Each chain resolves separately in the operation frame. Feature and face picks can supply these same chains together with a depth, surface or axis. Operations return inferred curves in `resolvedTargets.chains` for further editing. The features endpoint includes the complete trimming wires of supported STEP faces, outer loop first.
 
 Keep the original face or edge references when saving an operation. The engine derives directed samples for planning and consults the model again when an operation needs a floor, wall or bore. [Why selection and curve resolution are separate](../docs/research/issue-83-chain-integration.md#why-selection-and-curve-resolution-are-separate)
 
 Axial operations accept a closed hole rim or an open circular arc from an interrupted rim. An open arc must identify a single reachable cylindrical segment through its STEP circle, axis, radius, level and incident wall. Disconnected arcs occupy separate chains and resolve to one hole location when they belong to the same segment. A recognized hole retains its qualified entry plane and depth. For a stepped bore, `top_z` records the entry plane, `bore_top_z` records the pilot mouth and `bottom_z` records its end. Spotting uses the qualified spot plane and spot depth. An explicitly selected counterbore enlargement uses its own diameter and depth.
 
-An open roughing boundary can specify `targets.openClosure` from the operation's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. On an open chain inside is left and outside is right along its direction. The offset moves the guide before the cutter keeps its side: on a side, positive moves it toward the cutter; on the chain, positive moves it outside a closed loop whatever its winding, or left along an open chain. An offset that collapses, splits or cuts off an end of the guide is refused, as is a side or offset on a stock contour, another method, or a tool axis set on the operation. Use `targets.chainSource` to reference another operation's directed curves. The receiver resolves them in its setup without the donor's side, offset or extensions.
+An open roughing boundary can specify `targets.openClosure` from the role's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. On an open chain inside is left and outside is right along its direction. The offset moves the guide before the cutter keeps its side: on a side, positive moves it toward the cutter; on the chain, positive moves it outside a closed loop whatever its winding, or left along an open chain. An offset that collapses, splits or cuts off an end of the guide is refused, as is a side or offset on a stock contour, another method, or a tool axis set on the operation. Use `targets.chainSource` to reference another operation's directed curves. The receiver resolves them in its setup without the donor's side, offset or extensions.
 
 For example, this receiver reverses one route and sets its own extension.
 
@@ -294,8 +296,7 @@ Where the kind supports Face Contours, `{"targets":{"faceContours":{"faces":[39]
 derives chains from face trims. Choose `all`, `outer` or `inner`. Stock contours
 remain a separate limit.
 
-For Drill, use `targets.axial.mode` to choose `faces`, `sameDiameter`,
-`diameterRange` or `points`. For example, `{"targets":{"axial":{"mode":"diameterRange","range":{"min":4,"max":6},"order":"shortestDistance"}}}`
+For drilling, spotting, boring, counterboring, reaming, tapping and thread milling, read the axial role's `modes`. Set `targets.axial.mode` to `faces`, `sameDiameter`, `diameterRange`, `all`, or, where supported, `points`. Check the role before offering height references, rims or conical faces. For example, `{"targets":{"axial":{"mode":"diameterRange","range":{"min":4,"max":6},"order":"shortestDistance"}}}`
 keeps the inclusive range. The `sameTop` and `sameDepth` switches refine seed
 matching. Set `topReference` and `bottomReference` independently to `segment`
 or `hole`. An optional `axial.containment` array of closed chains limits
@@ -320,7 +321,7 @@ levels with a depth-first proposal by the order actually used. The
 `depthFirst` and `levelFirst` counts both stay zero when there was no
 alternative to level-first cutting. The requested setting stays intact.
 
-Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
+The operation's `targets` contains only authored inputs. Read `resolvedTargets` for the result of this planning revision. A generated contour or a matching hole is never a new selection seed. When duplicating an automatically generated cut the engine can retain its exact scope as `generatedScope`. If that population disappears the copy needs repair.
 
 Helical bore and counterbore operations accept `params.boreFinishAllowance` in
 millimetres. The roughing helix reserves this much material for a full-depth
@@ -328,13 +329,12 @@ wall pass with tangent arc leads. The default is 0.15 mm, capped at half the
 tool-center orbit radius. Set it to zero to omit the separate finish pass.
 `leaveWalls` and `leaveFloors` set stock remaining after machining.
 
-Operations report `targetsAuthored` when their target selection contains saved
-picks or filters. Parallel, waterline and scallop finishes with resolved geometry include `planFaces`.
-An empty array means whole-part contact selection. Otherwise its face IDs restrict
-cutting contact. Automatic `targets.faces` may list recognized faces even when
-`planFaces` is empty. Patch `{"targets":null}` to restore automatic targeting.
+`targetsAuthored` distinguishes an explicit request, including an intentional clear, from the absence of a request. Send `{"targets":{"empty":true}}` to clear the primary selection. Include any independent limits to keep. The operation waits for geometry even if its method supports whole-part scope. The saved job keeps the selection once, in `engine.operations[].targets`. Parallel, waterline and scallop finishes report their contact faces in `planFaces` when resolved.
 
 ### Geometry groups
+
+For a surface role offering Machine and Avoid, select faces from the job's `surfaceFaces`. Each `groupOverrides` row contains a `selector` with numeric face IDs, a `role` of `machine` (default) or `avoid`, and `params`. Machine adds cutting contact. Avoid removes it and accepts a signed `additionalClearance` in millimetres relative to the operation's stock to leave. The last row covering a face wins. A row with unavailable members needs repair and keeps its full original membership.
+
 
 Flat's Surface Manager can assign Machine settings to faces already selected
 by the operation. A selector contains the part's numeric STEP face IDs and

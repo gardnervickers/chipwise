@@ -51,42 +51,6 @@ pub(super) fn bind_walls(
     }
 }
 
-pub(crate) fn picked_holes(
-    part: &crate::Part,
-    setup: &Value,
-    templates: &[Value],
-    targets: &crate::OperationTargets,
-) -> Result<Option<Vec<Value>>, String> {
-    let all_features = part.analysis["features"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let candidates: Vec<_> = all_features
-        .iter()
-        .filter(|f| f["family"] == HOLE_FEATURE_FAMILY && f["record"]["bottom"] == "through")
-        .filter(|f| {
-            targets.features.iter().any(|id| f["id"] == *id)
-                || f["faces"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .any(|i| targets.faces.contains(&i))
-        })
-        .filter(|f| {
-            !templates.iter().any(|t| {
-                t["kind"] == strategy_targets::HOLES
-                    && t["features"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&f["id"]))
-            })
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Ok(None);
-    }
-    in_setup(part, setup, &candidates, true).map(Some)
-}
-
 /// Resolve selected counterbore stages in this frame, irrespective of which
 /// setup owns the suggested hole operation. The exit can expose a pilot only.
 pub(crate) fn picked_seats(
@@ -112,14 +76,13 @@ pub(crate) fn picked_seats(
     if candidates.is_empty() {
         return Ok(vec![]);
     }
-    in_setup(part, setup, &candidates, false)
+    in_setup(part, setup, &candidates)
 }
 
 fn in_setup(
     part: &crate::Part,
     setup: &Value,
     candidates: &[&Value],
-    pilot: bool,
 ) -> Result<Vec<Value>, String> {
     if truthy(part.mesh.get("missing")) {
         return Err("Checking the selected hole requires a complete part mesh.".into());
@@ -156,15 +119,11 @@ fn in_setup(
     let mut features = HashMap::new();
     for &feature in candidates {
         let id = feature["id"].as_str().ok_or("Missing hole identity.")?;
-        let (_, hole, _) = hole_geometry(feature, &cx, requested.get(id), pilot)??;
+        let (_, hole, _) = hole_geometry(feature, &cx, requested.get(id), false)??;
         features.insert(id, feature);
         holes.push(hole);
     }
-    let mut extra = if pilot {
-        hole_operations(&holes)
-    } else {
-        counterbore_operations(&holes)
-    };
+    let mut extra = counterbore_operations(&holes);
     bind_walls(&mut extra, &features, &faces);
     Ok(extra)
 }
@@ -223,8 +182,10 @@ mod tests {
             assert_eq!(pilot["top_z"], 0.);
             assert_eq!(pilot["bottom_z"], -8.);
         }
-        assert!(pick(OpKind::Holes, json!({"faces":[wall(7.)]})).is_err());
-        assert!(pick(OpKind::Counterbore, json!({"features":[id]})).is_err());
+        assert!(pick(OpKind::Holes, json!({"faces":[wall(7.)]})).unwrap()["refusal"].is_string());
+        assert!(
+            pick(OpKind::Counterbore, json!({"features":[id]})).unwrap()["refusal"].is_string()
+        );
 
         let front = json!({"id":"front","rotation":[[1,0,0],[0,1,0],[0,0,1]],
             "origin_model":[0,0,0],"stock":{"min":[-22,-15,0],"max":[22,15,12]}});
@@ -247,8 +208,11 @@ mod tests {
             front_pick(OpKind::Counterbore, wall(7.)).unwrap()["diameter"],
             14.
         );
-        assert!(front_pick(OpKind::Counterbore, wall(3.)).is_err());
-        assert!(front_pick(OpKind::Holes, wall(7.)).is_err());
+        assert!(front_pick(OpKind::Counterbore, wall(3.)).unwrap()["refusal"].is_string());
+        assert_eq!(
+            front_pick(OpKind::Holes, wall(7.)).unwrap()["diameter"],
+            14.
+        );
 
         // Put a web beyond the pilot exit. The front approach stays
         // available but the selected rear approach is obstructed.
@@ -263,15 +227,17 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .extend((start..start + 3).map(Value::from));
-        assert!(
-            picked_holes(&part, &setup, &[], &target)
-                .unwrap_err()
-                .contains("part material above")
-        );
-        let pilot = picked_holes(&part, &front, &[], &target).unwrap().unwrap();
-        assert_eq!(pilot[0]["bore_top_z"], 8.);
-        assert_eq!(pilot[0]["bottom_z"], 0.);
-        assert_eq!(pilot[0]["exit_clear_mm"], 1.);
+        let selected = Operation {
+            targets: Some(target),
+            ..Operation::new(OpKind::Holes)
+        };
+        let rear = geometry(&selected, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+        assert_eq!(rear["axialOmissions"][0]["reason"], "occluded");
+        assert!(rear["refusal"].is_string());
+        let pilot = geometry(&selected, &[], &SurfaceTargets::new(&part, &front)).unwrap();
+        assert_eq!(pilot["bore_top_z"], 8.);
+        assert_eq!(pilot["bottom_z"], 0.);
+        assert_eq!(pilot["exit_clear_mm"], 1.);
     }
 
     #[test]

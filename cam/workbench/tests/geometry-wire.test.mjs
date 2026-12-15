@@ -41,11 +41,14 @@ const view = {
 };
 setViewport(view);
 
+const primary = (label, options = {}) => ({id:'primary', label, inputs:['faces', 'chain'], chainKinds:['open','closed'], chainExtensions:true, ...options});
+const geometry = (editor, label, options = {}, roles = []) => ({editor, label, absence:'required', roles:[primary(label, options), ...roles]});
+
 function open(previewing = true) {
   const op = {id:'trace', kind:'trace', name:'Trace', params:{}, targets:{}};
   const setup = {id:'top', frame:{rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, ops:[op]};
   const manifest = new Manifest({
-    toolpathKinds:[{id:'trace', name:'Trace floors', schema:{targets:{faces:['floor'], chainKinds:['open', 'closed'], chainExtensions:true}}}],
+    toolpathKinds:[{id:'trace', name:'Trace floors', schema:{targets:{faces:['floor'], geometry:geometry('trace', 'Curves')}}}],
     featureKinds:[{id:'plane', label:'Plane', address:'faces', generic:true}, {id:'edge', label:'Edge', address:'edges'},
       {id:'bore', label:'Bore', dimensions:'Ø{dia}', address:'features'}],
     operationRoute:[{id:'geometry', label:'Geometry', targets:true}],
@@ -154,7 +157,7 @@ test('a chain grows by the shortest route from either open end to the one edge p
 test('planar guide and area editors prefer the full rim, and a wall route remains an explicit choice', () => {
   const op = open();
   const targets = S.manifest.kind('trace').schema.targets;
-  targets.geometry = {editor:'area', label:'Area'};
+  targets.geometry = geometry('area', 'Area', {planarRims:true});
   const rim = ['edge-0','edge-1','edge-2','edge-3'], wall = ['edge-0','edge-5','edge-6','edge-7'];
   const p = [10,0,-1], q = [0,0,-1];
   const seams = [
@@ -170,6 +173,7 @@ test('planar guide and area editors prefer the full rim, and a wall route remain
   const routes = geo.closingRoutes(op);
   assert.deepEqual(routes.map(r => r.chain.edges), [rim, wall]);
   for (const editor of ['contour', 'chamfer']) {
+    targets.geometry.roles[0].planarRims = ['area', 'contour', 'chamfer'].includes(editor);
     targets.geometry.editor = editor;
     assert.deepEqual(geo.closingRoutes(op), routes, editor);
     assert.deepEqual(draftOf(op).chain, {edges:['edge-0'], closed:false, reversed:false});
@@ -192,6 +196,7 @@ test('planar guide and area editors prefer the full rim, and a wall route remain
   assert.deepEqual(geo.closingRoutes(op), [{chain:routes[1].chain,rim:true}]);
   op.orientation = null;
   for (const editor of ['trace', 'rotary', 'surface']) {
+    targets.geometry.roles[0].planarRims = ['area', 'contour', 'chamfer'].includes(editor);
     targets.geometry.editor = editor;
     assert.deepEqual(geo.closingRoutes(op), [routes[1]], editor);
   }
@@ -199,7 +204,7 @@ test('planar guide and area editors prefer the full rim, and a wall route remain
 
 test('with no closed chains taken, Auto close is never offered', () => {
   const op = open();
-  S.manifest.kind('trace').schema.targets.chainKinds = ['open'];
+  S.manifest.kind('trace').schema.targets.geometry.roles[0].chainKinds = ['open'];
   start(op, 'chain');
   click(pointer(5, 0));
   click(pointer(10, 5));
@@ -211,7 +216,7 @@ test('with no closed chains taken, Auto close is never offered', () => {
 test('seat completion previews only missing sectors, preserves partial picks and undoes as one step', () => {
   const op = open();
   const targets = S.manifest.kind(op.kind).schema.targets;
-  targets.geometry = {editor:'chamfer', label:'Edges'};
+  targets.geometry = geometry('chamfer', 'Edges', {faceCompletion:'seat'});
   targets.faces = ['surface'];
   const patch = (id, group, degrees) => ({...face('face-' + id, null, 'curved'), shape:'cone', seat:{group, degrees}});
   S.features.set('top', [patch(1,1,90), patch(2,1,90), patch(3,1,180), patch(4,4,180), patch(5,4,180),
@@ -238,6 +243,7 @@ test('seat completion previews only missing sectors, preserves partial picks and
   targets.faces = ['floor'];
   assert.equal(geo.seatPicks(op), undefined);
   targets.faces = ['surface'];
+  delete targets.geometry.roles[0].faceCompletion;
   targets.geometry.editor = 'surface';
   assert.equal(geo.seatPicks(op), undefined);
 });
@@ -245,7 +251,7 @@ test('seat completion previews only missing sectors, preserves partial picks and
 test('Finish walls shows partial cylinders and completes only their connected stages on request', () => {
   const op = open();
   const targets = S.manifest.kind(op.kind).schema.targets;
-  targets.geometry = {editor:'contour', label:'Walls', completeCylinders:true};
+  targets.geometry = geometry('contour', 'Walls', {faceCompletion:'cylinder'});
   targets.faces = ['surface'];
   const patch = (id, group, degrees) => ({...face('face-' + id, null, 'curved'),
     shape:'cylinder', radius:3, cylinder:{group, degrees}});
@@ -277,7 +283,7 @@ test('Finish walls shows partial cylinders and completes only their connected st
   op.orientation = {z:{direction:[1,0,0]}};
   assert.equal(geo.seatPicks(op), undefined);
   delete op.orientation;
-  delete targets.geometry.completeCylinders;
+  delete targets.geometry.roles[0].faceCompletion;
   assert.equal(geo.seatPicks(op), undefined);
   targets.geometry.editor = 'chamfer';
   assert.equal(geo.seatPicks(op), undefined);
@@ -428,7 +434,7 @@ test('the features box shows where the kind declares what a click in it takes, a
   const op = open();
   const t = S.manifest.kind('trace').schema.targets;
   t.edges = ['edge'];
-  t.geometry = {editor:'trace', label:'Curves'};
+  t.geometry = geometry('trace', 'Curves');
   // Chains in the list draw edges: no second, empty edge box.
   assert.equal(featuresBox(op), false);
   op.targets = {edges:['edge-4']};
@@ -437,21 +443,21 @@ test('the features box shows where the kind declares what a click in it takes, a
   assert.equal(featuresBox(op), true);
   op.targets = {faces:['face-1']};
   assert.equal(featuresBox(op), false, 'faces are the list’s face sets');
-  t.geometry.featureMode = 'edges';
+  t.geometry.roles[0].featureModes = ['edges'];
   assert.equal(featuresBox(op), true, 'edges declared for the box');
   assert.equal(pickMode(op), 'edges');
   delete t.edges;
   t.featureKinds = ['plane'];
-  delete t.geometry.featureMode;
+  delete t.geometry.roles[0].featureModes;
   assert.equal(featuresBox(op), false, 'features alone do not open a box the kind does not declare');
-  t.geometry.featureMode = 'pockets';
+  t.geometry.roles[0].featureModes = ['pockets'];
   assert.equal(featuresBox(op), true);
 });
 
 test('a bore centre works with Same diameter, while Faces keeps the bottom pick', () => {
   const op = open();
   const t = S.manifest.kind('trace').schema.targets;
-  Object.assign(t, {featureKinds:['bore'], geometry:{editor:'trace', featureMode:'holes'}});
+  Object.assign(t, {featureKinds:['bore'], geometry:geometry('trace', 'Curves', {featureModes:['holes']})});
   const bore = (x, axis) => ({id:'bore-'+x, kind:'bore', dia:2, axis, faces:['wall-'+x],
     opening:{center:[x, 5, 3], radius:1, axis}});
   S.features.set('top', [...features, bore(5, [0, 0, -1]), bore(8, [0, 0, -1]), bore(2, [1, 0, 0])]);
@@ -470,7 +476,7 @@ test('a bore centre works with Same diameter, while Faces keeps the bottom pick'
     assert.deepEqual(new Set(targetsOf(op).features), new Set(['bore-5', 'bore-8']));
     S.pending.clear();
     op.targets = {};
-    t.geometry.featureMode = 'faces';
+    t.geometry.roles[0].featureModes = ['faces'];
     click(pointer(5, 5));
     assert.deepEqual(targetsOf(op).faces, ['face-1']);
   } finally {
@@ -499,7 +505,7 @@ test('an axial point pick captures the opening centre, with Alt taking the point
 test('axial Hole Faces picks the actual cylindrical segment on a stepped hole', () => {
   const op = open();
   const target = S.manifest.kind(op.kind).schema.targets;
-  Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:{editor:'holes', featureMode:'holes', axialSelection:true}});
+  Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:geometry('holes', 'Holes', {inputs:[], featureModes:['holes']}, [{id:'axial', label:'Holes', inputs:['axialSites'], modes:['faces','sameDiameter']}])});
   const wall = {...face('face-7', [1, 0, 0], 'curved'), shape:'cylinder'};
   S.features.set('top', [wall, {id:'bore-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:['face-7', 'face-8'],
     opening:{center:[5, 5, 3], radius:1, axis:[0, 0, -1]}}]);
@@ -510,13 +516,74 @@ test('axial Hole Faces picks the actual cylindrical segment on a stepped hole', 
   click(pointer(6, 5));
   assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}, faces:['face-7']});
   click(pointer(6, 5));
-  assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}}, 'a second click removes only the selected wall');
+  assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}, empty:true}, 'a second click leaves an explicit empty selection');
+});
+
+test('axial rim picking keeps a circular edge as its own seed and rejects straight edges', () => {
+  const op = open();
+  const target = S.manifest.kind(op.kind).schema.targets;
+  Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:geometry('holes', 'Holes', {inputs:[]},
+    [{id:'axial', label:'Holes', inputs:['axialSites'], modes:['faces','sameDiameter','all'], rimEdges:true}])});
+  const rim = {id:'edge-9', kind:'edge', axialRim:true, faces:['face-1'], points:[[4, 5, 0], [5, 6, 0], [6, 5, 0]]};
+  const wall = {...face('face-1', [1, 0, 0], 'curved'), shape:'cylinder'};
+  const hole = {id:'hole-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:[wall.id]};
+  S.features.set('top', [wall, hole, rim, edges[0]]);
+  view.under = wall.id;
+  S.pending.set(op.id, {targets:{features:[hole.id], axial:{mode:'sameDiameter', sameTop:true}}, sent:false});
+  opAction(op, 'pick-type', {value:'axialRims'});
+  hover(pointer(5, 0));
+  assert.equal(lensSig.value.no, 'Pick a circular rim of an eligible hole');
+  click(pointer(5, 0));
+  assert.equal(targetsOf(op).edges, undefined);
+  hover(pointer(5, 6));
+  assert.ok(view.lines.saved.includes(rim.points));
+  click(pointer(5, 6));
+  assert.deepEqual(targetsOf(op), {features:[hole.id], edges:[rim.id], axial:{mode:'sameDiameter', sameTop:true}});
+  assert.equal(pickChip().state, '1 picked');
+  click(pointer(5, 6));
+  assert.deepEqual(targetsOf(op), {features:[hole.id], axial:{mode:'sameDiameter', sameTop:true}});
+});
+
+test('nominal tapping accepts an explicit pilot setting when a bore has no recognized thread', () => {
+  const op = open();
+  const target = S.manifest.kind(op.kind).schema.targets;
+  Object.assign(target, {faces:['hole'], featureKinds:['bore'], holeKinds:['threaded'], nominalHoles:{pilotSetting:'pilot_mm'},
+    geometry:geometry('holes', 'Holes', {inputs:[]}, [{id:'axial', label:'Holes', inputs:['axialSites'], modes:['faces','all']}])});
+  const wall = {...face('face-1', [1, 0, 0], 'curved'), shape:'cylinder'};
+  const hole = {id:'hole-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:[wall.id], holeKinds:[]};
+  S.features.set('top', [wall, hole]);
+  view.under = wall.id;
+  S.pending.set(op.id, {targets:{}, sent:false});
+  opAction(op, 'pick-type', {value:'axialFaces'});
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {});
+  op.params.pilot_mm = {value:2, source:'override'};
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {faces:[wall.id], axial:{mode:'faces'}});
+});
+
+test('a modeled conical seat is a direct seed only when the axial role accepts it', () => {
+  const op = open();
+  const target = S.manifest.kind(op.kind).schema.targets;
+  const axial = {id:'axial', label:'Holes', inputs:['axialSites'], modes:['faces','all'], conicalFaces:false};
+  Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:geometry('holes', 'Holes', {inputs:[]}, [axial])});
+  const seat = {...face('face-1', [1, 0, 0], 'curved'), shape:'cone'};
+  const hole = {id:'hole-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:[seat.id]};
+  S.features.set('top', [seat, hole]);
+  view.under = seat.id;
+  S.pending.set(op.id, {targets:{}, sent:false});
+  opAction(op, 'pick-type', {value:'axialFaces'});
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {});
+  axial.conicalFaces = true;
+  click(pointer(5, 5));
+  assert.deepEqual(targetsOf(op), {faces:[seat.id], axial:{mode:'faces'}});
 });
 
 test('Same diameter after a pick expands the live selection across depths, never across axes or operations', () => {
   const op = open();
   const t = S.manifest.kind(op.kind).schema.targets;
-  Object.assign(t, {featureKinds:['bore'], geometry:{editor:'holes', featureMode:'holes'}});
+  Object.assign(t, {featureKinds:['bore'], geometry:geometry('holes', 'Holes', {inputs:[], featureModes:['holes']})});
   S.manifest.feature('bore').dimensions = 'Ø{dia} · {depth} deep';
   const bore = (id, dia, depth, axis = [0, 0, -1]) =>
     ({id, kind:'bore', faces:['wall-'+id], axis, dia, depth});
@@ -546,7 +613,7 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
   const op = open();
   S.ladder = null;
   const t = S.manifest.kind('trace').schema.targets;
-  Object.assign(t, {featureKinds:['plane'], geometry:{editor:'trace', label:'Curves', featureMode:'pockets'}});
+  Object.assign(t, {featureKinds:['plane'], geometry:geometry('trace', 'Curves', {featureModes:['pockets']})});
   // Both floors lie at Z 0.
   view.faceVertices = () => [[0, 0, 0]];
   S.cutLive = {op:op.id, expand:'plane'};
@@ -561,7 +628,7 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
     S.pending.clear();
     op.targets = {};
     // A mode with no plane option ignores the switch left on.
-    t.geometry.featureMode = 'holes';
+    t.geometry.roles[0].featureModes = ['holes'];
     click(pointer(5, 5));
     assert.deepEqual(targetsOf(op).faces, ['face-1']);
   } finally {
@@ -746,4 +813,37 @@ test('face picks undo and redo through toggles; while saving the keys wait, once
   await flush();
   assert.deepEqual(draftOf(op).faces, ['face-1']);
   assert.deepEqual(asked, ['undo']);
+});
+
+
+test('rotary machining boundary takes a closed chain only after selecting the drive faces', () => {
+  const op = open();
+  const spec = S.manifest.kind(op.kind).schema.targets;
+  spec.geometry = geometry('rotary', 'Faces', {inputs:['faces'], chainKinds:undefined}, [
+    {id:'rotaryBoundary', label:'Machining boundary', inputs:['chain'], chainKinds:['closed'], requires:['primary']},
+  ]);
+  start(op, 'chain');
+  assert.equal(draftOf(op), null);
+  op.targets = {faces:[1]};
+  start(op, 'chain');
+  assert.equal(draftOf(op).kind, 'chain');
+  assert.deepEqual(geo.geometryCaps(op).chains, ['closed']);
+  click(pointer(5, 0));
+  assert.equal(draftOf(op).chain.closed, false);
+  assert.deepEqual(targetsOf(op), {faces:[1]}, 'drafting leaves the saved face selection intact');
+});
+
+test('stock contours take a separate declared role and preserve the saved scope', () => {
+  const op = open();
+  const t = S.manifest.kind(op.kind).schema.targets;
+  opAction(op, 'pick-loop', {role:'stockOutline'});
+  assert.equal(pickBox(op), null, 'undeclared extent cannot take viewport clicks');
+  t.geometry.roles.push({id:'stockOutline', label:'Stock contours', inputs:['chain'], chainKinds:['closed']});
+  const loop = {edges:['edge-0','edge-1','edge-2','edge-3'], closed:true};
+  op.targets = {whole:true, stockChains:[loop]};
+  S.pending.set(op.id, {targets:op.targets, sent:false});
+  opAction(op, 'pick-loop', {role:'stockOutline'});
+  assert.equal(pickBox(op), 'stock');
+  opAction(op, 'loop-remove', {index:0, role:'stockOutline'});
+  assert.deepEqual(targetsOf(op), {whole:true});
 });

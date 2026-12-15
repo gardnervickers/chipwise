@@ -5,6 +5,7 @@
 // ui/compound.js; these draw it. A change gathers the control's parts and
 // asks `read` for the new value: a value, a reset, nothing new, or a draft
 // with a note while the entry is incomplete.
+import { geometryRole } from '../../../contracts/geometry.js';
 import { compound } from '../../../contracts/compound.js';
 import { heightLevels, levelText, radial } from '../../../contracts/planes.js';
 import { S, redraw } from '../../app/state.ts';
@@ -97,7 +98,7 @@ function Boundary({c}: {c: CompoundCtx}) {
   const saved = c.state.value?.source;
   const sources = control.sources.filter(([k]) => k !== 'edgeLoop' || saved?.kind === 'edgeLoop')
     .map(([k, l]) => [k, k === 'edgeLoop' ? `${l} · ${saved.edges?.length ?? 0} edges` : l] as [string, string]);
-  const stockContours = c.kind?.schema?.targets?.stockContours;
+  const stockContours = geometryRole(c.kind?.schema?.targets, 'stockOutline');
   const cutter = stockContours ? control.cutters.filter(([key]) => key !== 'on') : control.cutters;
   return <div class="fields">
     <PartSelect c={c} control={control} part="mode" label="Limit" list={sources} />

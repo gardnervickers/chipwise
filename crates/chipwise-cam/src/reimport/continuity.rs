@@ -7,6 +7,48 @@ use serde_json::json;
 const BLOCK: &str = include_str!("../../../../cam/fixtures/coupons/tall-block.step");
 
 #[test]
+fn wrapped_pocket_remaps_the_wrap_datum_independently_of_the_floor_pick() {
+    let part = analyse_step(include_bytes!("../../../../cam/samples/shaft-groove.step")).unwrap();
+    let cylinders = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| face["kind"] == "cylinder")
+        .map(|face| face["id"].as_u64().unwrap());
+    let [first, second, floor, ..] = cylinders.collect::<Vec<_>>()[..] else {
+        panic!("fixture needs two datum candidates and a floor");
+    };
+    let mut job = Job {
+        operations: vec![Operation {
+            id: "wrapped".into(),
+            targets: Some(OperationTargets {
+                faces: vec![floor],
+                ..Default::default()
+            }),
+            geometry: Some(json!({"wrap_face": first, "top_level_mm": 2.})),
+            ..Operation::new(OpKind::WrappedPocket)
+        }],
+        ..Job::default()
+    };
+    let before = serde_json::to_value(&job).unwrap();
+    let mut matched = matches(&part, &part);
+    matched.faces.remove(&(first as usize));
+    let detached = renumber(&mut job, &matched);
+    assert_eq!(detached[0].picks, [format!("Wrap cylinder · face-{first}")]);
+    assert_eq!(serde_json::to_value(&job).unwrap(), before);
+    // Exercise face slot reassignment independently of the matcher's algorithm.
+    matched.faces.insert(first as usize, second as usize);
+    matched.faces.insert(second as usize, first as usize);
+    assert!(renumber(&mut job, &matched).is_empty());
+    let operation = &job.operations[0];
+    assert_eq!(
+        operation.geometry,
+        Some(json!({"wrap_face": second, "top_level_mm": 2.}))
+    );
+    assert_eq!(operation.targets.as_ref().unwrap().faces, [floor]);
+}
+
+#[test]
 fn face_contours_remap_sources_atomically_and_keep_the_loop_filter() {
     let old = analyse_step(BLOCK.as_bytes()).unwrap();
     let raised = BLOCK
@@ -59,12 +101,10 @@ fn face_contours_remap_sources_atomically_and_keep_the_loop_filter() {
         ..recipe
     };
     let authored = job.operations[0].targets.as_ref().unwrap();
-    let override_ =
-        &job.operations[1].overrides[crate::operation_targets::WORKBENCH_TARGETS]["selection"];
-    assert_eq!(authored.face_contours.as_ref(), Some(&wanted));
-    assert!(authored.chains.is_empty());
-    assert_eq!(override_["faceContours"], json!(wanted));
-    assert!(override_.get("chains").is_none());
+    for target in [authored, job.operations[1].targets.as_ref().unwrap()] {
+        assert_eq!(target.face_contours.as_ref(), Some(&wanted));
+        assert!(target.chains.is_empty());
+    }
     let setup = json!({"origin_model":[0,0,0], "rotation":[[1,0,0],[0,1,0],[0,0,1]]});
     let surface = crate::operation_targets::SurfaceTargets::new(&new, &setup);
     let geometry = crate::operation_targets::geometry(&job.operations[0], &[], &surface).unwrap();

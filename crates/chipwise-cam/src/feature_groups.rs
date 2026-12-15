@@ -1,4 +1,4 @@
-//! Local settings for directly selected floor faces and complete wall bands.
+//! Ordered machining assignments to faces and local floor and wall settings.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,12 +6,27 @@ use chipwise_geom::FaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::spec::OpKind;
+use crate::{Part, spec::OpKind};
 
 pub const ADDITIONAL_AXIAL_STOCK: &str = "additionalAxialStock";
+pub const ADDITIONAL_CLEARANCE: &str = "additionalClearance";
 pub const CUT_OVER_HOLES: &str = "cutOverHoles";
 pub const WALL_FLOOR_CLEARANCE: &str = "leaveFloors";
 const FLAT_KEYS: &[&str] = &[ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurfaceRole {
+    #[default]
+    Machine,
+    Avoid,
+}
+
+impl SurfaceRole {
+    fn is_machine(value: &Self) -> bool {
+        *value == Self::Machine
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +38,8 @@ pub struct GroupSelector {
 #[serde(deny_unknown_fields)]
 pub struct GroupOverride {
     pub selector: GroupSelector,
+    #[serde(default, skip_serializing_if = "SurfaceRole::is_machine")]
+    pub role: SurfaceRole,
     pub params: Map<String, Value>,
 }
 
@@ -324,6 +341,9 @@ pub(crate) fn resolve(
     let mut settings = Vec::with_capacity(overrides.len());
     let mut selectors = BTreeSet::new();
     for (row, entry) in overrides.iter().enumerate() {
+        if entry.role != SurfaceRole::Machine {
+            return Err("This strategy only supports Machine assignments.".into());
+        }
         let mut faces = entry.selector.faces.clone();
         faces.sort_unstable();
         if faces.is_empty() || faces.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -388,6 +408,120 @@ pub(crate) fn resolve(
     Ok(values)
 }
 
+/// Roles supported by each native strategy.
+pub fn surface_roles(kind: OpKind) -> &'static [SurfaceRole] {
+    crate::spec::targets::surface_groups(kind).map_or(&[], |role| role.surface_actions)
+}
+
+/// Active part face IDs with actual mesh coverage. Addresses of hidden bodies
+/// and degenerate faces remain unavailable even if they still have STEP IDs.
+pub fn surface_faces(part: &Part) -> Result<BTreeSet<FaceId>, String> {
+    let ranges = part.mesh["faces"]
+        .as_array()
+        .ok_or("The selected part has no surface face ranges.")?;
+    ranges
+        .iter()
+        .enumerate()
+        .filter(|(slot, range)| {
+            range[1].as_u64().is_some_and(|count| count > 0)
+                && part
+                    .model
+                    .as_ref()
+                    .is_none_or(|model| model.machinable_face(*slot))
+        })
+        .map(|(index, _)| {
+            u32::try_from(index)
+                .map(FaceId)
+                .map_err(|err| err.to_string())
+        })
+        .collect()
+}
+
+pub(crate) struct ResolvedSurfaceAssignment {
+    pub row: usize,
+    pub role: SurfaceRole,
+    pub faces: Vec<FaceId>,
+    pub clearance_mm: f64,
+}
+
+/// Verify the edit against the same rules used when planning.
+pub fn validate_surface(
+    kind: OpKind,
+    part: &Part,
+    overrides: &[GroupOverride],
+    base: f64,
+) -> Result<(), String> {
+    resolve_surface(kind, &surface_faces(part)?, overrides, base).map(|_| ())
+}
+
+pub(crate) fn resolve_surface(
+    kind: OpKind,
+    available: &BTreeSet<FaceId>,
+    overrides: &[GroupOverride],
+    base: f64,
+) -> Result<Vec<ResolvedSurfaceAssignment>, String> {
+    if !overrides.is_empty() && !surface_roles(kind).contains(&SurfaceRole::Avoid) {
+        return Err("This strategy does not use surface roles.".into());
+    }
+    let mut selectors = BTreeSet::new();
+    let mut winners = BTreeMap::new();
+    let mut rows = Vec::with_capacity(overrides.len());
+    for (row, entry) in overrides.iter().enumerate() {
+        let name = || format!("Surface assignment {}", row + 1);
+        let mut faces = entry.selector.faces.clone();
+        faces.sort_unstable();
+        if faces.is_empty() || faces.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(format!("{} needs distinct face IDs.", name()));
+        }
+        if let Some(face) = faces.iter().find(|face| !available.contains(face)) {
+            return Err(format!("{} refers to unavailable face {}.", name(), face.0));
+        }
+        if !selectors.insert((entry.role, faces.clone())) {
+            return Err(format!("{} duplicates the same faces and role.", name()));
+        }
+        let additional = match (entry.role, entry.params.len()) {
+            (_, 0) => 0.0,
+            (SurfaceRole::Avoid, 1) if entry.params.contains_key(ADDITIONAL_CLEARANCE) => entry
+                .params[ADDITIONAL_CLEARANCE]
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("{} needs a finite additional clearance.", name()))?,
+            _ => return Err(format!("{} has settings unsupported by this role.", name())),
+        };
+        rows.push((entry.role, additional));
+        for face in faces {
+            winners.insert(face, row);
+        }
+    }
+    let mut faces_by_row = BTreeMap::<usize, Vec<FaceId>>::new();
+    for (face, row) in winners {
+        faces_by_row.entry(row).or_default().push(face);
+    }
+    faces_by_row
+        .into_iter()
+        .map(|(row, faces)| {
+            let (role, additional) = rows[row];
+            let clearance_mm = if role == SurfaceRole::Avoid {
+                base + additional
+            } else {
+                0.0
+            };
+            if !clearance_mm.is_finite() || clearance_mm < 0.0 {
+                return Err(format!(
+                    "Surface assignment {} needs a finite, nonnegative total clearance.",
+                    row + 1
+                ));
+            }
+            Ok(ResolvedSurfaceAssignment {
+                row,
+                role,
+                faces,
+                clearance_mm,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +549,7 @@ mod tests {
             memberships(&groups)
         );
         let entry = |faces: &[u32], value: Value| GroupOverride {
+            role: SurfaceRole::Machine,
             selector: GroupSelector {
                 faces: faces.iter().copied().map(FaceId).collect(),
             },
@@ -445,6 +580,7 @@ mod tests {
         assert_eq!(overlap[&vec![FaceId(4)]].floor_total(0.2), Ok(Some(0.1)));
         assert!(overlap[&vec![FaceId(4)]].floor_total(0.0).is_err());
         let unsupported = GroupOverride {
+            role: SurfaceRole::Machine,
             selector: GroupSelector {
                 faces: vec![FaceId(2)],
             },

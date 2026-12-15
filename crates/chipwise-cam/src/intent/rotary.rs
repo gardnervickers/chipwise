@@ -119,7 +119,6 @@ pub struct WrappedStroke {
 #[serde(rename_all = "snake_case")]
 pub enum WrappedStrokeSource {
     Chart,
-    Edge(u64),
-    /// Part-space samples may also be supplied without a named STEP chain.
-    Chain(Option<GeometryChain>),
+    /// Directed STEP chain, including an independently picked single edge.
+    Chain(GeometryChain),
 }

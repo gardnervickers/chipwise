@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
+import { CHANGED, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
   flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
   reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
 
@@ -15,11 +15,11 @@ test('display rounding never turns a partial face into a full turn or an empty s
 });
 
 // What a guide toolpath and an area toolpath take, as the host serves them.
-const guide = capsOf({faces:['planar'], chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[]});
-const contour = capsOf({chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[], chainPlacement:true});
-const area = capsOf({faces:['planar'], chainKinds:['open', 'closed'], chainExtensions:false, chainClosures:['tangent', 'closest', 'parallel', 'join']});
-const closedOnly = capsOf({chainKinds:['closed']});
-const holes = capsOf({faces:['hole'], chainKinds:[]});
+const faceRole = {inputs:['faces']};
+const guide = capsOf(faceRole, { chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[]});
+const contour = capsOf(undefined, {chainKinds:['open', 'closed'], chainExtensions:true, chainClosures:[], chainPlacement:true});
+const area = capsOf(faceRole, { chainKinds:['open', 'closed'], chainExtensions:false, chainClosures:['tangent', 'closest', 'parallel', 'join']});
+const closedOnly = capsOf(undefined, {chainKinds:['closed']});
 
 const open3 = {edges:['edge-4', 'edge-5', 'edge-6'], closed:false, reversed:false};
 const loop4 = {edges:['edge-0', 'edge-1', 'edge-2', 'edge-3'], closed:true, reversed:false};
@@ -33,8 +33,8 @@ test('Face Contours saves the selected faces and filter as one recipe', () => {
   const items = itemsOf(targets, null);
   const draft = pickFaces(startDraft(items, 'faceContours'), ['face-3', 'face-9'], new Set());
   assert.equal(commitLabel(draft, targets), 'Replace geometry');
-  assert.equal(ready(draft, capsOf({chainKinds:['closed']})), false);
-  assert.equal(ready(draft, capsOf({chainKinds:['closed'], faceContours:true})), true);
+  assert.equal(ready(draft, capsOf(undefined, {chainKinds:['closed']})), false);
+  assert.equal(ready(draft, capsOf({inputs:['faceContours']}, {chainKinds:['closed']})), true);
   const saved = applyDraft(targets, items, {...draft, loops:'inner'}).targets;
   assert.deepEqual(saved, {faceContours:{faces:[3, 9], loops:'inner'}});
   const withStock = applyDraft({...targets, stockChains:[loop4]}, items, draft).targets;
@@ -320,7 +320,7 @@ test('applying a chain keeps the other chains and every other target', () => {
   assert.deepEqual(applyDraft(targets, moved, edited), {error:CHANGED});
 });
 
-test('chains from another toolpath or from feature picks are kept when one is added', () => {
+test('linked chains need an explicit copy and derived chains do not become authored picks', () => {
   // Membership edits need an explicit local copy.
   const linked = {chainSource:'op-2', features:['pocket:1.2']};
   const li = itemsOf(linked, [open3, loop4]);
@@ -332,17 +332,14 @@ test('chains from another toolpath or from feature picks are kept when one is ad
   const localItems = itemsOf(local, null);
   const out = applyDraft(local, localItems, pickChain(startDraft(localItems, 'chain'), added));
   assert.deepEqual(out.targets, {features:['pocket:1.2'], chains:[open3, loop4, added]});
-  // From a pocket pick: its loops are the pick's, not items, yet adding a
-  // chain keeps them, since own chains replace what the picks would give.
   const fromPick = {features:['pocket:1.2']};
   const fi = itemsOf(fromPick, [loop4]);
-  assert.equal(fi.origin, 'feature');
+  assert.equal(fi.origin, null);
   assert.equal(rowsOf(fi).length, 0);
-  assert.deepEqual(applyDraft(fromPick, fi, pickChain(startDraft(fi, 'chain'), added)).targets.chains, [loop4, added]);
-  // Automatic: no targets yet; removing one keeps the rest as its own list.
+  assert.deepEqual(applyDraft(fromPick, fi, pickChain(startDraft(fi, 'chain'), added)).targets, {...fromPick, chains:[added]});
   const ai = itemsOf(null, [open3, loop4]);
-  assert.equal(ai.origin, 'auto');
-  assert.deepEqual(removeRow(null, ai, {kind:'chain', index:0}).targets, {chains:[loop4]});
+  assert.deepEqual(ai.chains, []);
+  assert.deepEqual(rowsOf(ai), []);
 });
 
 test('reversing a saved chain changes only that chain', () => {
@@ -408,13 +405,6 @@ test('a row keeps shape and count apart from what is set on it; a draft names on
   for (const d of [draft, lost, startDraft(saved, 'faces', 0)]) assert.doesNotMatch(Object.values(draftParts(d)).join(' '), /edge-|face-\d/);
 });
 
-test('Add geometry offers only the kinds the host takes', () => {
-  assert.deepEqual(addChoices(guide), ['faces', 'chain']);
-  assert.deepEqual(addChoices(closedOnly), ['chain']);
-  assert.deepEqual(addChoices(holes), ['faces']);
-  assert.deepEqual(addChoices(capsOf(null)), []);
-});
-
 test('the part shows saved items and the draft apart, and can hide the saved', () => {
   const targets = {faces:[1, 2, 3], faceSetSizes:[1, 2], chains:[open3, loop4]};
   const items = itemsOf(targets, null);
@@ -438,9 +428,9 @@ test('toolpath-wide chain settings pass only what the host takes', () => {
 
 test('a side or offset the toolpath cannot take is shown and can be cleared', () => {
   // Indexed toolpaths take no placement, even where the kind offers it.
-  const indexed = capsOf({chainKinds:['open', 'closed'], chainExtensions:true, chainPlacement:true}, true);
+  const indexed = capsOf(undefined, {chainKinds:['open', 'closed'], chainExtensions:true, chainPlacement:true}, true);
   assert.equal(indexed.placement, false);
-  assert.equal(capsOf({chainKinds:['open'], chainPlacement:true}, false).placement, true);
+  assert.equal(capsOf(undefined, {chainKinds:['open'], chainPlacement:true}, false).placement, true);
   for (const saved of [{...open3, side:'inside', offset:1}, {...loop4, offset:0}, {...open3, side:'on'}]) {
     const targets = {chains:[saved, loop4], faces:[1]};
     const items = itemsOf(targets, null);
@@ -469,7 +459,7 @@ test('a planned path that leaves a field unset does not unset the draft', () => 
 });
 
 test('placement is offered only where the host advertises it', () => {
-  for (const flag of [undefined, false, 'true', 1]) assert.equal(capsOf({chainKinds:['open'], chainPlacement:flag}).placement, false, String(flag));
+  for (const flag of [undefined, false, 'true', 1]) assert.equal(capsOf(undefined, {chainKinds:['open'], chainPlacement:flag}).placement, false, String(flag));
   assert.equal(contour.placement, true);
   const draft = placeDraft(pickChain(startDraft(itemsOf({}, null), 'chain'), open3), 'on');
   assert.equal(ready(draft, contour), true);
@@ -686,11 +676,13 @@ test('reuse picks only authored face membership and leaves independent edits', a
     {id:'b', name:'Coverage', targetsAuthored:false, targets:{faces:[12]}},
     {id:'c', name:'Receiver', targetsAuthored:true, targets:{faces:[14]}}
   ]};
-  const group = {selector:{faces:[23,27]},params:{extra:3}};
-  const sets = faceSources([setup,{ops:[
+  const group = {selector:{faces:[23,27]},role:'avoid',params:{additionalClearance:.3}};
+  const setups = [setup,{ops:[
     {id:'d',name:'Second', targetsAuthored:true, targets:{faceContours:{faces:['face-8','face-7']}}, groupOverrides:[group]}
-  ]}], 'c');
+  ]}];
+  const sets = faceSources(setups, 'c');
   assert.deepEqual(sets.map(s => s.faces), [[7,8],[9],[23,27]]);
+  assert.deepEqual(faceSources(setups, 'c', new Set(['7', '8', '9', '23'])).map(s => s.faces), [[7,8],[9]]);
   const draft = pickFaces(startDraft(itemsOf({}, []),'faces'), sets[2].faces, new Set());
   group.selector.faces.pop();
   assert.deepEqual(applyDraft({}, itemsOf({}, []),draft), {targets:{faces:[23,27]}});

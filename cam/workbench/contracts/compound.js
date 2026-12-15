@@ -6,6 +6,7 @@
 // inspector gathers every part of that control and asks `read` for the new
 // value: {value}, {reset:true} to go back to the calculated value, {same:true}
 // when nothing changed, or {draft, error?} while the entry is incomplete.
+import { geometryRole } from './geometry.js';
 import { num } from '../src/lib/format.ts';
 
 // A boundary is a limit on top of the toolpath's own picks, stock and
@@ -35,7 +36,7 @@ const boundary = {
     const saved = state.value;
     const source = saved?.source ?? {};
     const cutter = saved?.mode === 'outside'
-      ? (ctx.kind?.schema?.targets?.stockContours ? 'overhang' : 'exterior_only')
+      ? (geometryRole(ctx.kind?.schema?.targets, 'stockOutline') ? 'overhang' : 'exterior_only')
       : saved?.mode ?? 'center';
     return {mode:source.kind ?? 'none', cutter, offset:saved?.offset ?? 0,
       ...(source.kind === 'rectangle' ? source : fromBounds(ctx.bounds))};

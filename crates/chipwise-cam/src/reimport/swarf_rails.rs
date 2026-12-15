@@ -176,15 +176,11 @@ mod tests {
         }],
             ..Default::default()
         };
-        let mut client = serde_json::to_value(&job.operations[0].targets).unwrap();
-        assert!(
-            reimport::renumber_target_value(&mut client, &found, OpKind::SwarfFinish).is_empty()
-        );
         assert!(reimport::renumber(&mut job, &found).is_empty());
         let reopened: Job = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
         let targets = reopened.operations[0].targets.as_ref().unwrap();
         assert_eq!(serde_json::to_value(&targets.swarf).unwrap(), manual);
-        assert_eq!(client, serde_json::to_value(targets).unwrap());
+        assert_eq!(json!(job.operations[0].targets), json!(targets));
         assert_eq!(
             new.resolve_chain(&targets.chains[1]).unwrap(),
             [

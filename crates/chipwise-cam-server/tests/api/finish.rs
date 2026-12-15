@@ -64,7 +64,7 @@ async fn cube_parallel(params: Value) -> (Job, Value, String) {
     let initial = job.plan(1).await;
     let setup = initial["setups"][0]["id"].as_str().unwrap();
     let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
-    let face = flat["targets"]["faces"][0].clone();
+    let face = flat["resolvedTargets"]["faces"][0].clone();
     let added = job
         .edit(
             "POST",

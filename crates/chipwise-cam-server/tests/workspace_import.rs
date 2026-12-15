@@ -832,7 +832,7 @@ async fn finishing_selection_survives_duplicate_undo_and_saved_job_reopen() {
     let initial = wait_for_plan(&app, &job).await;
     let ops = initial["setups"][0]["ops"].as_array().unwrap();
     let flat = ops.iter().find(|op| op["kind"] == "flatFinish").unwrap();
-    let top = &flat["targets"]["faces"][0];
+    let top = &flat["resolvedTargets"]["faces"][0];
     let faces = json_request(
         &app,
         "GET",

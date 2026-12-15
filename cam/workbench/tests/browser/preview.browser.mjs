@@ -299,12 +299,12 @@ test('clearing the last floor set never promotes old face outlines into editable
     await expectOk(await request);
     await page.waitForFunction(id => {
       const op = window.__workbench.S.doc.ops.get(id);
-      return op && !op.targetsAuthored && !op.targets?.faces?.length;
+      return op?.targetsAuthored && op.targets?.empty && !op.targets?.faces?.length;
     }, op.id);
     assert.equal(await page.locator('.geo-item.chain').count(), 0);
     const preview = await previewStarted(page);
     const settled = await jobWhen(page, url, preview.jobId, job => !job.planning);
-    assert.deepEqual(settled.setups[0].ops[0].targets, {});
+    assert.deepEqual(settled.setups[0].ops[0].targets, {empty:true});
     assert.equal(await page.locator('.geo-item.chain').count(), 0);
   } finally {
     await browser.close();

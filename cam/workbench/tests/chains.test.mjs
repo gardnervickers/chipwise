@@ -48,8 +48,10 @@ test('linked sources are compatible and acyclic, and detaching preserves receive
   const a = {id:'a',name:'source',targets:{chains}};
   const b = {id:'b',name:'receiver',targets:{chainSource:'a'},resolvedTargets:{chains}};
   const c = {id:'c',name:'indirect',targets:{chainSource:'b'},resolvedTargets:{chains}};
-  const job = {setups:[{ops:[a,b,c]}]};
-  assert.deepEqual(chainSources(job,b,['open']),[{id:'a',label:'Setup 1 · source'}]);
+  const automatic = {id:'default',name:'automatic outline',targets:null,resolvedTargets:{chains}};
+  const derived = {id:'derived',name:'face contour recipe',targets:{faceContours:{faces:[1],loops:'outer'}},resolvedTargets:{chains}};
+  const job = {setups:[{ops:[a,b,c,automatic,derived]}]};
+  assert.deepEqual(chainSources(job,b,['open']),[{id:'a',label:'Setup 1 · source'}, {id:'derived',label:'Setup 1 · face contour recipe'}]);
   assert.deepEqual(chainSources(job,b,['closed']),[]);
   assert.deepEqual(overrideChains({features:['p0'],chainSource:'a',openClosure:'closest'}, chains),{features:['p0'],openClosure:'closest',chains});
   assert.deepEqual(overrideChains({openClosure:'closest',chainSource:'a'},[]),{});

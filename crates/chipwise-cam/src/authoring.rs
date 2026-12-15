@@ -309,7 +309,7 @@ pub struct OptionError {
 }
 
 /// Engine keys a method keeps beside its declared settings.
-const INTERNAL_KEYS: &[&str] = &["hole_method", "__workbench_targets"];
+const INTERNAL_KEYS: &[&str] = &["hole_method"];
 
 /// The settings on the default strategy for a method with no stored kind.
 pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting> {
@@ -638,6 +638,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     let Some(method) = find_method(command, new_method) else {
         return Vec::new();
     };
+    let previous_kind = op.kind;
     let owned = owned_settings(command, new_method);
     let mut removed = Vec::new();
     op.overrides.retain(|key, _| {
@@ -667,13 +668,46 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         .or_else(|| spec::spec(op.kind.as_str()))
         .map(|strategy| &strategy.targets);
     if let Some(targets) = op.targets.take() {
-        let (kept, unresolved) = split_targets(targets, accepts, op.kind.as_str());
+        let (mut kept, mut unresolved) = split_targets(targets, accepts, op.kind.as_str());
+        // A scope is a query over a particular population. Never reinterpret
+        // “all floors” as “the entire setup” when changing strategies.
+        if previous_kind != op.kind {
+            if kept.whole
+                && (!spec::targets::accepts_whole(op.kind)
+                    || spec::targets::geometry_declaration(previous_kind).scope
+                        != spec::targets::geometry_declaration(op.kind).scope)
+            {
+                kept.whole = false;
+                unresolved.get_or_insert_with(Default::default).whole = true;
+            }
+            if let Some(id) = kept.generated_scope.take() {
+                unresolved
+                    .get_or_insert_with(Default::default)
+                    .generated_scope = Some(id);
+            }
+        }
         op.targets = Some(kept);
         if let Some(unresolved) = unresolved {
             let entry = op
                 .unresolved_targets
                 .get_or_insert_with(OperationTargets::default);
-            entry.faces.extend(unresolved.faces);
+            entry.whole |= unresolved.whole;
+            if unresolved.generated_scope.is_some() {
+                entry.generated_scope = unresolved.generated_scope;
+            }
+            if !unresolved.faces.is_empty() {
+                if !entry.face_set_sizes.is_empty() || !unresolved.face_set_sizes.is_empty() {
+                    if entry.face_set_sizes.is_empty() && !entry.faces.is_empty() {
+                        entry.face_set_sizes.push(entry.faces.len());
+                    }
+                    if unresolved.face_set_sizes.is_empty() {
+                        entry.face_set_sizes.push(unresolved.faces.len());
+                    } else {
+                        entry.face_set_sizes.extend(unresolved.face_set_sizes);
+                    }
+                }
+                entry.faces.extend(unresolved.faces);
+            }
             entry.edges.extend(unresolved.edges);
             entry.face_references.extend(unresolved.face_references);
             entry.edge_references.extend(unresolved.edge_references);
@@ -724,6 +758,10 @@ fn split_targets(
     let filters = accepts.is_some_and(|spec| !spec.filters.is_empty());
     let mut kept = OperationTargets::default();
     let mut moved = OperationTargets::default();
+    kept.generated_scope = targets.generated_scope;
+    kept.empty = targets.empty;
+    kept.whole = targets.whole;
+    (if faces { &mut kept } else { &mut moved }).face_set_sizes = targets.face_set_sizes;
     (if faces { &mut kept } else { &mut moved }).faces = targets.faces;
     (if edges { &mut kept } else { &mut moved }).edges = targets.edges;
     (if faces { &mut kept } else { &mut moved }).face_references = targets.face_references;

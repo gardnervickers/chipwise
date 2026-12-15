@@ -15,7 +15,7 @@ async fn manual_cube_facing_leaves_an_editable_top_skin() {
         .iter()
         .find(|op| op["kind"] == "facing")
         .unwrap();
-    let face = &facing["targets"]["faces"][0];
+    let face = &facing["resolvedTargets"]["faces"][0];
     assert!(face.is_string(), "{facing}");
     let mut draft = call(
         &app,

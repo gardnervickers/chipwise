@@ -91,22 +91,13 @@ pub fn picked_threaded_holes(
     job: &crate::Job,
     plan: &Value,
 ) -> Vec<ThreadedHole> {
-    use crate::{OperationTargets, operation_targets::WORKBENCH_TARGETS, spec::OpKind};
+    use crate::{OperationTargets, spec::OpKind};
+    // Use the request's origin, never a list of individual input shapes.
+    // The matching resolved regions below supply the actual hole identities.
     let picks = |targets: &OperationTargets| {
-        !targets.features.is_empty()
-            || !targets.faces.is_empty()
-            || targets.has_geometry_references()
+        !targets.empty && targets.generated_scope.is_none() && !targets.is_empty()
     };
-    let picked = |op: &crate::Operation| {
-        op.targets.as_ref().is_some_and(picks)
-            || op
-                .overrides
-                .get(WORKBENCH_TARGETS)
-                .and_then(|targets| {
-                    serde_json::from_value::<OperationTargets>(targets["selection"].clone()).ok()
-                })
-                .is_some_and(|targets| picks(&targets))
-    };
+    let picked = |op: &crate::Operation| op.targets.as_ref().is_some_and(picks);
     let resolved: Vec<&Value> = plan["setups"]
         .as_array()
         .into_iter()
@@ -123,6 +114,7 @@ pub fn picked_threaded_holes(
                 .copied()
                 .find(|geometry| geometry["id"] == op.id.as_str())
         })
+        .filter(|geometry| geometry.get("refusal").is_none())
         .flat_map(|geometry| {
             geometry["regions"]
                 .as_array()
@@ -326,7 +318,7 @@ mod tests {
                 "regions": [resolved("", &blind, "M5×0.5", 5., 6.), refused.clone()]},
             resolved("suggested", &through, "M6", 6., 3.),
             resolved("off", &through, "M6", 6., 3.),
-            refused,
+            {"id":"refused", "refusal":"Stopped", "regions":[resolved("", &through, "M6", 6., 3.)]},
             resolved("drill", &through, "M6", 6., 3.),
         ]}]});
         let picked = |job: &crate::Job| {
@@ -337,6 +329,15 @@ mod tests {
         };
         assert_eq!(picked(&job), [(blind.clone(), "M5×0.5".to_owned(), 5., 6.)]);
 
+        for (request, expected) in [
+            (json!({"axial":{"mode":"all"}}), 2),
+            (json!({"edges":["edge-4"]}), 2),
+            (json!({"generatedScope":"source"}), 1),
+            (json!({"empty":true}), 1),
+        ] {
+            job.operations[1].set_targets(serde_json::from_value(request).unwrap());
+            assert_eq!(picked(&job).len(), expected);
+        }
         // The suggestion picked in the workbench, onto the Ø5 through hole.
         job.operations[1].set_targets(OperationTargets {
             features: vec![through.clone()],

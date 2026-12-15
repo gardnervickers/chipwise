@@ -20,7 +20,7 @@ pub use operation_geometry::indexed_roughing_floors;
 pub(crate) use operation_geometry::{
     chamfer_edge_data, picked_counterbore_walls, picked_exterior, picked_flats,
 };
-pub(crate) use picked_holes::{picked_holes, picked_seats};
+pub(crate) use picked_holes::picked_seats;
 pub(crate) use prongs::join_prongs;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";

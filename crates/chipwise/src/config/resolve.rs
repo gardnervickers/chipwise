@@ -92,13 +92,7 @@ impl Document {
                     .iter()
                     .find(|original| original.id == op.id)
                     .unwrap_or(op);
-                let requested_targets = match input.overrides.get("__workbench_targets") {
-                    Some(saved) => Some(
-                        serde_json::from_value(saved.get("selection").unwrap_or(saved).clone())
-                            .map_err(|e| Error::InvalidJob(e.to_string()))?,
-                    ),
-                    None => input.targets.clone(),
-                };
+                let requested_targets = input.targets.clone();
                 let method = op
                     .command
                     .zip(op.method.as_deref())

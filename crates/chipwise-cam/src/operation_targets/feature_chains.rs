@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{SurfaceTargets, geometry_without_chains, roughing, select, target_strategy};
+use super::{SurfaceTargets, geometry_without_chains, roughing};
 use crate::{
     GeometryChain, Operation, OperationTargets, plan,
     spec::{OpKind, targets as kinds},
@@ -32,19 +32,21 @@ pub(super) fn face_wires(
     Ok(chains)
 }
 
+pub(super) fn record_face_wires(geometry: &mut Value, surface: &SurfaceTargets<'_>, faces: &[u64]) {
+    match face_wires(surface, faces) {
+        Ok(wires) => geometry["resolved_chains"] = json!(wires),
+        Err(reason) => geometry["chain_resolution_error"] = json!(reason),
+    }
+}
+
 /// Facing at a picked face's level. Rows cover the face and run out over the
 /// stock around it; the planner stands them off any part material above.
 pub(super) fn facing_geometry(
-    operation: &Operation,
+    faces: &[u64],
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let part = surface.part;
-    let faces = &operation
-        .targets
-        .as_ref()
-        .ok_or("Missing facing targets.")?
-        .faces;
     let transform = plan::setup_transform(surface.setup)?;
     let mut levels = faces.iter().map(|&id| {
         serde_json::from_value::<[f64; 3]>(part.analysis["faces"][id as usize]["centroid"].clone())
@@ -59,24 +61,16 @@ pub(super) fn facing_geometry(
             return Err("Pick facing faces at one level.".into());
         }
     }
-    let mut geometry = match geometry_without_chains(operation, templates, surface) {
-        Ok(geometry) => geometry,
-        // A lower face has no facing template of its own.
-        Err(_) => {
-            let mut template = templates
-                .iter()
-                .find(|t| t["kind"] == kinds::FACING && t.get("refusal").is_none())
-                .cloned()
-                .ok_or(if surface.setup["rotary_line"].is_object() {
-                    "No facing pass is available at this index. Use Flat finish on the picked flat."
-                } else {
-                    "No qualified facing is available in this setup."
-                })?;
-            let fields = template.as_object_mut().ok_or("Invalid facing template.")?;
-            fields.insert("floor_z".into(), json!(level));
-            template
-        }
-    };
+    let mut geometry = templates
+        .iter()
+        .find(|t| t["kind"] == kinds::FACING && t.get("refusal").is_none())
+        .cloned()
+        .ok_or(if surface.setup["rotary_line"].is_object() {
+            "No facing pass is available at this index. Use Flat finish on the picked flat."
+        } else {
+            "No qualified facing is available in this setup."
+        })?;
+    geometry["floor_z"] = json!(level);
     let triangles = super::selected_triangles(
         &part.mesh["positions"],
         &part.mesh["indices"],
@@ -91,6 +85,28 @@ pub(super) fn facing_geometry(
         .collect();
     geometry["target_faces"] = json!(faces);
     geometry["stand_off_points"] = json!(seeds);
+    Ok(geometry)
+}
+
+/// A picked contact face supplies a machining level, independently of any
+/// authored boundary. Curves derived from this face are provenance.
+pub(super) fn face_contact_geometry(
+    operation: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+) -> Result<Value, String> {
+    let mut scoped = operation.clone();
+    let picks = scoped.targets.as_mut().ok_or("Missing planar targets.")?;
+    let floors =
+        area_faces(picks, surface, false)?.ok_or("No planar machining face was selected.")?;
+    picks.faces.clone_from(&floors);
+    picks.features.clear();
+    let mut geometry = if operation.kind == OpKind::Facing {
+        facing_geometry(&floors, templates, surface)?
+    } else {
+        geometry_without_chains(&scoped, templates, surface)?
+    };
+    record_face_wires(&mut geometry, surface, &floors);
     Ok(geometry)
 }
 
@@ -315,28 +331,30 @@ pub(super) fn slot_chains(
             }
             continue;
         }
-        let level = |key: &str| {
-            slot[key]
-                .as_f64()
-                .ok_or_else(|| format!("Slot is missing {key}."))
-        };
-        let rim_z = slot
-            .get("rim_z")
-            .unwrap_or(&slot["top_z"])
-            .as_f64()
-            .ok_or("Missing slot rim height.")?;
-        let floor_z = level("floor_z")?;
-        let rim = if slot["bottom"] == "through" {
-            super::guide_chains::capsule_rim(slot, surface, rim_z)
-        } else {
-            super::guide_chains::capsule_rim(slot, surface, floor_z)
-                .or_else(|_| super::guide_chains::capsule_rim(slot, surface, rim_z))
-        }?;
-        paths.push(rim);
+        paths.push(slot_rim(slot, surface)?);
     }
     let mut chains = face_wires(surface, &faces)?;
     chains.extend(paths);
     Ok(chains)
+}
+
+pub(super) fn slot_rim(
+    slot: &Value,
+    surface: &SurfaceTargets<'_>,
+) -> Result<GeometryChain, String> {
+    let rim_z = slot
+        .get("rim_z")
+        .unwrap_or(&slot["top_z"])
+        .as_f64()
+        .ok_or("Missing slot rim height.")?;
+    if slot["bottom"] == "through" {
+        return super::guide_chains::capsule_rim(slot, surface, rim_z);
+    }
+    let floor_z = slot["floor_z"]
+        .as_f64()
+        .ok_or("Missing slot floor height.")?;
+    super::guide_chains::capsule_rim(slot, surface, floor_z)
+        .or_else(|_| super::guide_chains::capsule_rim(slot, surface, rim_z))
 }
 
 /// Compose per-face regions only when the machining faces share one level.
@@ -639,68 +657,66 @@ fn connected_rims(
 /// Expand only the setup-qualified chamfer paths associated with these picks.
 /// A single modeled feature can have unrelated edges at different heights.
 pub(super) fn chamfer_chains(
-    operation: &Operation,
-    templates: &[Value],
+    selected: &Value,
     surface: &SurfaceTargets<'_>,
 ) -> Result<Vec<GeometryChain>, String> {
-    let selected = geometry_without_chains(operation, templates, surface)?;
+    let mut paths = selected["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(selected), Vec::as_slice)
+        .iter()
+        .flat_map(|group| group["chamfer_paths"].as_array().into_iter().flatten())
+        .peekable();
+    if paths.peek().is_none() {
+        return Ok(Vec::new());
+    }
     let transform = plan::setup_transform(surface.setup)?;
     let mut edges = BTreeMap::new();
-    for group in selected["regions"]
-        .as_array()
-        .map_or(std::slice::from_ref(&selected), Vec::as_slice)
-    {
-        for path in group["chamfer_paths"].as_array().into_iter().flatten() {
-            let id = path["edge_id"]
-                .as_str()
-                .ok_or("A qualified chamfer path has no STEP edge ID.")?;
-            let mut chain = surface
-                .part
-                .geometry_chain(&[format!("edge-{id}")], false)?;
-            let points = surface
-                .part
-                .resolve_chain(&chain)?
-                .into_iter()
-                .map(&transform)
-                .collect::<Vec<_>>();
-            if points.iter().any(|p| (p[2] - points[0][2]).abs() > 0.001) {
-                return Err("A chamfer edge does not lie at one height in this setup.".into());
-            }
-            // ChamferPath follows the retained material on its left. Keep that orientation
-            // when exposing the chain for editing. A full circular rim has coincident ends.
-            if chain.closed {
-                let center: [f64; 2] = serde_json::from_value(path["arc"][0].clone())
-                    .map_err(|_| "A closed chamfer edge has no recognized arc.".to_owned())?;
-                let sweep = path["arc"][1]
-                    .as_f64()
-                    .ok_or("Missing chamfer arc sweep.")?;
-                let sense: f64 = points
-                    .windows(2)
-                    .map(|p| {
-                        (p[0][0] - center[0]) * (p[1][1] - center[1])
-                            - (p[0][1] - center[1]) * (p[1][0] - center[0])
-                    })
-                    .sum();
-                if sense == 0. || sweep == 0. {
-                    return Err("A chamfer edge has no resolved direction.".into());
-                }
-                chain.reversed = sense.signum() != sweep.signum();
-            } else {
-                let start: [f64; 2] = serde_json::from_value(path["start"].clone())
-                    .map_err(|_| "A chamfer edge has no resolved start.".to_owned())?;
-                let distance =
-                    |p: &[f64; 3]| chipwise_trig::hypot(p[0] - start[0], p[1] - start[1]);
-                chain.reversed = distance(points.last().unwrap()) < distance(&points[0]);
-            }
-            if let Some(previous) = edges.insert(id.to_owned(), chain.clone())
-                && previous != chain
-            {
-                return Err("A chamfer edge has conflicting qualified directions.".into());
-            }
+    for path in paths {
+        let id = path["edge_id"]
+            .as_str()
+            .ok_or("A qualified chamfer path has no STEP edge ID.")?;
+        let mut chain = surface
+            .part
+            .geometry_chain(&[format!("edge-{id}")], false)?;
+        let points = surface
+            .part
+            .resolve_chain(&chain)?
+            .into_iter()
+            .map(&transform)
+            .collect::<Vec<_>>();
+        if points.iter().any(|p| (p[2] - points[0][2]).abs() > 0.001) {
+            return Err("A chamfer edge does not lie at one height in this setup.".into());
         }
-    }
-    if edges.is_empty() {
-        return Err("The selected features have no eligible chamfer edges in this setup.".into());
+        // ChamferPath follows the retained material on its left. Keep that orientation
+        // when exposing the chain for editing. A full circular rim has coincident ends.
+        if chain.closed {
+            let center: [f64; 2] = serde_json::from_value(path["arc"][0].clone())
+                .map_err(|_| "A closed chamfer edge has no recognized arc.".to_owned())?;
+            let sweep = path["arc"][1]
+                .as_f64()
+                .ok_or("Missing chamfer arc sweep.")?;
+            let sense: f64 = points
+                .windows(2)
+                .map(|p| {
+                    (p[0][0] - center[0]) * (p[1][1] - center[1])
+                        - (p[0][1] - center[1]) * (p[1][0] - center[0])
+                })
+                .sum();
+            if sense == 0. || sweep == 0. {
+                return Err("A chamfer edge has no resolved direction.".into());
+            }
+            chain.reversed = sense.signum() != sweep.signum();
+        } else {
+            let start: [f64; 2] = serde_json::from_value(path["start"].clone())
+                .map_err(|_| "A chamfer edge has no resolved start.".to_owned())?;
+            let distance = |p: &[f64; 3]| chipwise_trig::hypot(p[0] - start[0], p[1] - start[1]);
+            chain.reversed = distance(points.last().unwrap()) < distance(&points[0]);
+        }
+        if let Some(previous) = edges.insert(id.to_owned(), chain.clone())
+            && previous != chain
+        {
+            return Err("A chamfer edge has conflicting qualified directions.".into());
+        }
     }
     Ok(edges.into_values().collect())
 }
@@ -775,120 +791,22 @@ impl<'a> BoreSegment<'a> {
                 && walls.is_some_and(|ids| ids.iter().any(|v| v.as_u64() == Some(id as u64)))
         })
     }
+}
 
-    fn rim_chains(
-        &self,
-        surface: &SurfaceTargets<'_>,
-        incidence: &[Vec<usize>],
-        transform: &impl Fn([f64; 3]) -> [f64; 3],
-    ) -> Result<Vec<GeometryChain>, String> {
-        let at = |height| {
-            rim_chains(
-                surface,
-                incidence,
-                transform,
-                |owners| self.owns_wall(surface, owners),
-                |p| self.on_rim(p, height),
-            )
-        };
-        let mouth = at(self.top)?;
-        if mouth.iter().any(|c| c.closed) {
-            return Ok(mouth);
-        }
-        // A slot can interrupt the mouth of a real cylinder. Prefer the closed circle
-        // at its other end, otherwise expose the actual disconnected mouth arcs.
-        let end = at(self.bottom)?;
-        if end.iter().any(|c| c.closed) || mouth.is_empty() {
-            return Ok(end);
-        }
-        Ok(mouth)
-    }
-
-    fn exact_circle(
-        &self,
-        edge: usize,
-        z: f64,
-        surface: &SurfaceTargets<'_>,
-        transform: &impl Fn([f64; 3]) -> [f64; 3],
-    ) -> bool {
-        let circle = &surface.part.mesh["chamfer_edges"][edge]["circle"];
-        let (Ok(center), Ok(axis)) = (
-            serde_json::from_value::<[f64; 3]>(circle["center"].clone()),
-            serde_json::from_value::<[f64; 3]>(circle["axis"].clone()),
-        ) else {
-            return false;
-        };
-        let c = transform(center);
-        let tip = transform(std::array::from_fn(|i| center[i] + axis[i]));
-        chipwise_trig::hypot(tip[0] - c[0], tip[1] - c[1]) < 1e-6
-            && chipwise_trig::hypot(c[0] - self.center[0], c[1] - self.center[1]) <= MATCH_MM
-            && (c[2] - z).abs() <= MATCH_MM
-            && circle["sweep"].as_f64().is_some_and(|s| s.abs() > 1e-12)
-    }
-
-    fn geometry(
-        &self,
-        operation: &Operation,
-        templates: &[Value],
-        surface: &SurfaceTargets<'_>,
-    ) -> Result<Value, String> {
-        let strategy = target_strategy(operation.kind.as_str()).ok_or("Unknown axial strategy.")?;
-        let mut scoped = operation.clone();
-        scoped.targets = Some(OperationTargets {
-            features: vec![self.id.into()],
-            ..Default::default()
-        });
-        Ok(if self.enlargement {
-            let mut group = one_hole(self.template, self.id)?;
-            if strategy.native_kind != OpKind::Counterbore {
-                let nominal = strategy
-                    .targets
-                    .nominal_holes
-                    .is_some_and(|rule| operation.overrides.contains_key(rule.pilot_setting));
-                if !nominal
-                    && !matches!(
-                        strategy.native_kind,
-                        OpKind::Holes | OpKind::Reaming | OpKind::Drilling | OpKind::Spot
-                    )
-                {
-                    return Err("This enlargement has no recognized thread. Pick a threaded segment or supply its pilot diameter.".into());
-                }
-                group["kind"] = json!(if strategy.native_kind == kinds::SPOT {
-                    kinds::SPOT
-                } else {
-                    kinds::HOLES
-                });
-                group["bore_top_z"] = group["top_z"].clone();
-                group["bottom_z"] = group["floor_z"].clone();
-                group["bottom"] = json!("flat");
-                if strategy.native_kind == kinds::SPOT {
-                    let diameter = group["diameter"].as_f64().ok_or("Missing spot diameter.")?;
-                    let z = group["top_z"].as_f64().ok_or("Missing spot level.")?;
-                    group["depth_z"] = json!(plan::r(z - (diameter * 0.1).clamp(0.1, 0.8)));
-                }
-                if nominal {
-                    super::apply_nominal_threads(operation, std::slice::from_mut(&mut group))?;
-                }
-            }
-            group
-        } else {
-            if strategy.native_kind == kinds::COUNTERBORE_KIND {
-                return Err(
-                    "Pick the rim of the counterbore enlargement, rather than its pilot.".into(),
-                );
-            }
-            let group = geometry_without_chains(&scoped, templates, surface)?;
-            if group["regions"].is_array() {
-                return Err(
-                    "The selected cylinder does not resolve to a single axial machining segment."
-                        .into(),
-                );
-            }
-            // A pilot spot references the seat floor. Its actual retract
-            // plane still clears the incoming stock at the opening.
-            group
-        })
-    }
+/// Center of a STEP circle or arc in the active cutting plane.
+pub(crate) fn level_circle_center(
+    part: &crate::Part,
+    edge: usize,
+    transform: impl Fn([f64; 3]) -> [f64; 3],
+) -> Option<[f64; 3]> {
+    let circle = &part.mesh["chamfer_edges"][edge]["circle"];
+    let center = <[f64; 3]>::deserialize(&circle["center"]).ok()?;
+    let axis = <[f64; 3]>::deserialize(&circle["axis"]).ok()?;
+    let at = transform(center);
+    let normal = transform(std::array::from_fn(|i| center[i] + axis[i]));
+    (chipwise_trig::hypot(normal[0] - at[0], normal[1] - at[1]) < 1e-6
+        && circle["sweep"].as_f64().is_some_and(|s| s.abs() > 1e-12))
+    .then_some(at)
 }
 
 /// Supply wall bands only for picked, setup-qualified enlargements. A shared
@@ -945,7 +863,11 @@ pub(super) fn seat_walls(
                     .trim_start_matches("edge-")
                     .parse::<usize>()
                     .map_err(|e| e.to_string())?;
-                if !stage.exact_circle(index, z, surface, &transform) {
+                if level_circle_center(surface.part, index, &transform).is_none_or(|c| {
+                    (c[2] - z).abs() > MATCH_MM
+                        || chipwise_trig::hypot(c[0] - stage.center[0], c[1] - stage.center[1])
+                            > MATCH_MM
+                }) {
                     return Err("Finish walls needs circular counterbore rims at both ends.".into());
                 }
                 rims.insert(index);
@@ -975,7 +897,7 @@ pub(super) fn mouth_edges(
     owns_wall: impl Fn(&[usize]) -> bool,
     on_rim: impl Fn([f64; 3]) -> bool,
 ) -> Result<GeometryChain, String> {
-    let mut chains = rim_chains(surface, incidence, transform, owns_wall, on_rim)?;
+    let mut chains = rim_chains(surface.part, incidence, transform, owns_wall, on_rim)?;
     if chains.len() != 1 || !chains[0].closed {
         return Err("The cylindrical rim is interrupted.".into());
     }
@@ -984,8 +906,8 @@ pub(super) fn mouth_edges(
 
 /// Split the actual level edges by topological connectivity. Removing material across a
 /// cylindrical feature can separate a valid rim into multiple open arcs.
-pub(super) fn rim_chains(
-    surface: &SurfaceTargets<'_>,
+pub(crate) fn rim_chains(
+    part: &crate::Part,
     incidence: &[Vec<usize>],
     transform: &impl Fn([f64; 3]) -> [f64; 3],
     owns_wall: impl Fn(&[usize]) -> bool,
@@ -996,7 +918,7 @@ pub(super) fn rim_chains(
         if !owns_wall(owners) {
             continue;
         }
-        let flat = &surface.part.mesh["edges"][edge];
+        let flat = &part.mesh["edges"][edge];
         let samples: Vec<f64> = serde_json::from_value(flat.clone())
             .map_err(|e| format!("Invalid hole rim edge: {e}"))?;
         let (points, remainder) = samples.as_chunks::<3>();
@@ -1007,173 +929,12 @@ pub(super) fn rim_chains(
             edges.insert(edge);
         }
     }
-    connected_rims(surface.part, edges)
+    connected_rims(part, edges)
 }
 
 /// A recognized hole selects the qualified stage of the active operation. Both shortcuts and
 /// manual picks then match actual STEP rims to that stage. A stepped hole shares one feature ID
 /// across its pilot and counterbores: membership alone cannot identify the intended diameter.
-pub(super) fn axial_geometry(
-    operation: &Operation,
-    templates: &[Value],
-    surface: &SurfaceTargets<'_>,
-) -> Result<Option<Value>, String> {
-    let Some(targets) = operation.targets.as_ref() else {
-        return Ok(None);
-    };
-    let Some(strategy) = target_strategy(operation.kind.as_str()) else {
-        return Ok(None);
-    };
-    if !strategy.targets.empty_centers {
-        return Ok(None);
-    }
-    let has_shortcuts = !targets.features.is_empty()
-        && targets.faces.is_empty()
-        && targets.edges.is_empty()
-        && targets.filter.is_none()
-        && surface.part.mesh.get("edge_vertices").is_some();
-    if targets.chains.is_empty() && !has_shortcuts {
-        return Ok(None);
-    }
-    let mut segments = BoreSegment::segments(templates);
-    if segments.is_empty() {
-        segments = BoreSegment::segments(
-            surface.setup["operations"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-        );
-    }
-    // Historical jobs and extracted templates may predate identity-bearing hole topology.
-    if segments.is_empty() && targets.chains.is_empty() {
-        return Ok(None);
-    }
-    let transform = plan::setup_transform(surface.setup)?;
-    let incidence = surface
-        .edges
-        .get_or_init(|| surface.part.edge_faces())
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let mut chains = targets.chains.clone();
-    let mut selected = Vec::new();
-    let mut original = None;
-    if has_shortcuts {
-        let mut scoped = operation.clone();
-        scoped.targets.as_mut().unwrap().chains.clear();
-        // Keep the existing setup accessibility and thread qualification checks.
-        let value = geometry_without_chains(&scoped, templates, surface)?;
-        if targets.chains.is_empty() {
-            original = Some(value);
-        }
-        for id in &targets.features {
-            let enlargement = strategy.native_kind == kinds::COUNTERBORE_KIND;
-            let mut found = false;
-            for segment in segments
-                .iter()
-                .filter(|s| s.id == id && s.enlargement == enlargement)
-            {
-                let rims = segment.rim_chains(surface, incidence, &transform)?;
-                // A hole picked by itself is selected whole. Its rims only
-                // show where it is, and a cross hole's rim on a curved face
-                // is no flat circle to show.
-                if rims.is_empty() && original.is_none() {
-                    return Err(format!("Hole {id} has no selectable cylindrical rim."));
-                }
-                chains.extend(rims);
-                found = true;
-            }
-            if !found {
-                return Err(format!(
-                    "Hole {id} has no reachable cylindrical segment for this operation."
-                ));
-            }
-        }
-    } else if !targets.features.is_empty()
-        || !targets.faces.is_empty()
-        || !targets.edges.is_empty()
-        || targets.filter.is_some()
-    {
-        let mut scoped = operation.clone();
-        scoped.targets.as_mut().unwrap().chains.clear();
-        let value = geometry_without_chains(&scoped, templates, surface)?;
-        for group in value["regions"]
-            .as_array()
-            .map_or(std::slice::from_ref(&value), Vec::as_slice)
-        {
-            for id in group["features"]
-                .as_array()
-                .ok_or("Missing recognized hole identities.")?
-            {
-                selected.push(one_hole(
-                    group,
-                    id.as_str().ok_or("Invalid hole identity.")?,
-                )?);
-            }
-        }
-    }
-    for chain in &chains {
-        let points = surface
-            .part
-            .resolve_chain(chain)?
-            .into_iter()
-            .map(&transform)
-            .collect::<Vec<_>>();
-        let z = points[0][2];
-        if points.iter().any(|p| (p[2] - z).abs() > 0.001) {
-            return Err(
-                "Select a circular hole rim or arc normal to this setup's tool axis.".into(),
-            );
-        }
-        let matches: Vec<_> = segments
-            .iter()
-            .filter(|s| {
-                (z - s.top).abs().min((z - s.bottom).abs()) <= MATCH_MM
-                    && points.iter().all(|&p| s.on_rim(p, z))
-                    && chain.edges.iter().all(|edge| {
-                        let n = edge
-                            .strip_prefix("edge-")
-                            .and_then(|s| s.parse::<usize>().ok());
-                        n.is_some_and(|i| {
-                            incidence
-                                .get(i)
-                                .is_some_and(|owners| s.owns_wall(surface, owners))
-                                && (chain.closed || s.exact_circle(i, z, surface, &transform))
-                        })
-                    })
-            })
-            .collect();
-        let [stage] = matches.as_slice() else {
-            return Err(if matches.is_empty() {"This rim does not bound a reachable cylindrical hole segment in this setup."}
-                else {"This rim matches multiple cylindrical segments. Pick the other rim of the intended segment."}.into());
-        };
-        if original.is_some() {
-            continue;
-        }
-        let geometry = stage.geometry(operation, templates, surface)?;
-        if !selected.contains(&geometry) {
-            selected.push(geometry);
-        }
-    }
-    let mut geometry = if let Some(original) = original {
-        original
-    } else if selected.len() == 1 {
-        selected.pop().unwrap()
-    } else {
-        json!({"regions":selected})
-    };
-    geometry["resolved_chains"] = json!(chains);
-    Ok(Some(geometry))
-}
-fn one_hole(group: &Value, id: &str) -> Result<Value, String> {
-    select(
-        group,
-        &OperationTargets {
-            features: vec![id.to_owned()],
-            ..Default::default()
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,7 +1283,7 @@ mod tests {
             .unwrap();
         let feature = stage["features"][0].as_str().unwrap();
         let resolve = |kind: &str, targets: OperationTargets| {
-            axial_geometry(
+            super::super::geometry(
                 &Operation {
                     targets: Some(targets),
                     ..Operation::new(kind.parse().unwrap())
@@ -1530,7 +1291,6 @@ mod tests {
                 templates,
                 &surface,
             )
-            .unwrap()
             .unwrap()
         };
         let from_feature = |kind: &str| {
@@ -1556,9 +1316,31 @@ mod tests {
         };
         let upper = from_feature(kinds::COUNTERBORE_KIND.as_str());
         assert_eq!(upper["centers"].as_array().unwrap().len(), 1);
-        assert_eq!(upper, from_rim(kinds::COUNTERBORE_KIND.as_str(), &upper));
+        let upper_rim = from_rim(kinds::COUNTERBORE_KIND.as_str(), &upper);
+        for key in [
+            "centers",
+            "features",
+            "top_z",
+            "bottom_z",
+            "diameter",
+            "hole_faces",
+        ] {
+            assert_eq!(upper[key], upper_rim[key], "{key}: {upper_rim}");
+        }
+
         let inner = from_feature(kinds::DRILLING_KIND.as_str());
-        assert_eq!(inner, from_rim(kinds::DRILLING_KIND.as_str(), &inner));
+        let inner_rim = from_rim(kinds::DRILLING_KIND.as_str(), &inner);
+        for key in [
+            "centers",
+            "features",
+            "top_z",
+            "bottom_z",
+            "diameter",
+            "hole_faces",
+        ] {
+            assert_eq!(inner[key], inner_rim[key], "{key}: {inner_rim}");
+        }
+
         assert_ne!(upper["resolved_chains"], inner["resolved_chains"]);
         let stepped = from_rim(kinds::HOLES.as_str(), &upper);
         assert_eq!(stepped["diameter"], 15.0);
@@ -1566,7 +1348,7 @@ mod tests {
         assert_eq!(stepped["top_z"], stage["top_z"]);
         assert_eq!(inner["diameter"], 9.0);
         assert_eq!(inner["bore_top_z"], stage["floor_z"]);
-        assert_eq!(inner["top_z"], stage["top_z"]);
+        assert_eq!(inner["top_z"], stage["floor_z"]);
         assert!(inner["bottom_z"].as_f64().unwrap() < stepped["bottom_z"].as_f64().unwrap());
         let different_stages = resolve(
             kinds::HOLES.as_str(),
@@ -1625,10 +1407,9 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
-        assert!(
-            axial_geometry(&arc_operation, &duplicated, &surface)
-                .unwrap_err()
-                .contains("multiple cylindrical segments")
+        assert_eq!(
+            super::super::geometry(&arc_operation, &duplicated, &surface).unwrap()["centers"],
+            arc_spot["centers"]
         );
         let mut noncircular = crate::Part {
             model: None,
@@ -1644,7 +1425,7 @@ mod tests {
             .unwrap();
         noncircular.mesh["chamfer_edges"][idx]["circle"] = Value::Null;
         assert!(
-            axial_geometry(
+            super::super::geometry(
                 &arc_operation,
                 templates,
                 &SurfaceTargets::new(&noncircular, setup)
@@ -1663,7 +1444,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(threaded, from_rim(kinds::THREAD.as_str(), &threaded));
+        let rim_thread = from_rim(kinds::THREAD.as_str(), &threaded);
+        for key in ["centers", "features", "pitch", "major", "top_z", "bottom_z"] {
+            assert_eq!(threaded[key], rim_thread[key], "{key}: {rim_thread}");
+        }
+        assert_ne!(
+            threaded["axialSites"][0]["seedIds"],
+            rim_thread["axialSites"][0]["seedIds"]
+        );
         assert_eq!(threaded["major"], thread["major"]);
         assert_eq!(threaded["bottom_z"], thread["bottom_z"]);
     }

@@ -194,12 +194,7 @@ pub(crate) fn prepare(
     setup["part_bounds"]["max"][2] = json!(top);
     // Geometry authored in the index chart, by a user or by the default plan.
     let direct = target["index_chart"] == true
-        || operation.geometry.is_some()
-            && operation.targets.is_none()
-            && operation
-                .geometry
-                .as_ref()
-                .is_some_and(|geometry| geometry.get("template").is_none());
+        || operation.geometry.is_some() && operation.targets.is_none();
     if !direct && let Some(hint) = crate::operation_targets::indexed_hole_hint(operation.kind) {
         return Err(invalid(hint.into()));
     }
@@ -210,12 +205,7 @@ pub(crate) fn prepare(
                 target["target_faces"] = json!([]);
             }
             OpKind::OutsideProfile => {
-                if operation.targets.is_some()
-                    || operation.geometry.is_some()
-                    || operation
-                        .overrides
-                        .contains_key(crate::operation_targets::WORKBENCH_TARGETS)
-                {
+                if operation.targets.is_some() || operation.geometry.is_some() {
                     return Err(invalid(
                         "Supply an authored contour in the indexed chart for this selection".into(),
                     ));

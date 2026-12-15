@@ -9,45 +9,33 @@
 // Add after, carrying only what is ticked. All of it goes through
 // previewEdit, and Apply waits for every draft to have its inputs.
 import { ApiError, api, shapeOpWrites } from '../api.ts';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath, pickedTargets, scopeOf } from '../../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, incomplete, needsLine, newToolpath, pickedTargets } from '../../contracts/construct.js';
 import { kindChoice } from '../../contracts/features.js';
 import { previewEdit } from './preview.ts';
+import { currentSurfaceAssignment } from './geometry.ts';
 import { S, redraw } from './state.ts';
 import type { Preview } from './state.ts';
 import { select } from './select.ts';
 import { update } from './view.ts';
 
-// The toolpaths made as drafts in a preview, by id, for as long as the
-// preview lasts: a draft whose add is undone and redone is a draft again,
-// and none outlives Apply, Discard or another job. `whole` is its kind's
-// scope chosen while it still lacked a tool; once it is switched on with no
-// picks, that is the choice, and an undo of it asks again.
-interface Draft {whole: boolean}
-const byPreview = new WeakMap<Preview, Map<string, Draft>>();
+// Remember which toolpaths were created as drafts for this preview. Scope
+// and completion live in the same saved edit as the selected geometry.
+const byPreview = new WeakMap<Preview, Set<string>>();
 const draftsHere = (create = false) => {
   const p = S.preview;
   if (!p) return null;
-  if (create && !byPreview.has(p)) byPreview.set(p, new Map());
+  if (create && !byPreview.has(p)) byPreview.set(p, new Set());
   return byPreview.get(p) ?? null;
 };
-const madeHere = (op: any) => (op && draftsHere()?.get(op.id)) || null;
-
-// Whether a toolpath made here runs over its kind's scope by choice.
-const wholeOf = (op: any, d: Draft) => d.whole || (op.enabled !== false && !explicitTargets(op.targets));
+const madeHere = (op: any) => Boolean(op && draftsHere()?.has(op.id));
 
 // What a toolpath made here still needs. Nothing once it has its inputs.
 export function draftNeedsOf(op: any): {tool: boolean, geometry: boolean} {
-  const d = madeHere(op);
-  return d ? draftNeeds(S.manifest, op, wholeOf(op, d)) : {tool:false, geometry:false};
+  return madeHere(op) ? draftNeeds(S.manifest, op) : {tool:false, geometry:false};
 }
 
-// A draft: made here and still missing an input, or with its scope
-// chosen and its switch-on not yet in.
-export function draftOf(op: any): Draft | null {
-  const d = madeHere(op);
-  if (!d) return null;
-  if (op.enabled !== false) d.whole = false;
-  return incomplete(draftNeedsOf(op)) || op.enabled === false && d.whole ? d : null;
+export function draftOf(op: any) {
+  return madeHere(op) && incomplete(draftNeedsOf(op)) ? true : null;
 }
 
 // The drafts of the job shown, in its order.
@@ -74,6 +62,9 @@ export function applyHold(): {why: string, op?: string} | null {
   if (S.geoSave && S.doc?.ops.has(S.geoSave.op)) return {why:'Saving geometry', op:S.geoSave.op};
   const picking = S.geo?.editor?.draft && S.doc?.ops.get(S.geo.op);
   if (picking) return {why:`${picking.name}: add or cancel the geometry being picked`, op:picking.id};
+  const surfaceDraft = currentSurfaceAssignment();
+  const surface = surfaceDraft && S.doc?.ops.get(surfaceDraft.op);
+  if (surface) return {why:`${surface.name}: save or cancel the surface faces`, op:surface.id};
   if (S.pending.size) return {why:'Sending picks'};
   const status = draftStatus();
   return status && {why:status.text, op:status.op};
@@ -95,7 +86,7 @@ function shapeWrite(jobId: string, opId: string, body: any, action: 'edit' | 'du
     if (draftOf(op)) throw new ApiError(`${op.name}: ${needsWords(op).toLowerCase()} before it can be copied`, 422);
     return body;
   }
-  const shaped = draftEdit(S.manifest, op, body, d.whole);
+  const shaped = draftEdit(S.manifest, op, body);
   if (shaped.refused) throw new ApiError(`${op.name}: ${shaped.refused.toLowerCase()} before it is switched on`, 422);
   return shaped.body;
 }
@@ -129,28 +120,8 @@ export function draftToolpath(setup: string, kind: string, features: any[] = [],
   const {body, needs} = newToolpath(S.manifest, S.job, setup, kind, features, after);
   update();
   void openMade(`Add ${S.manifest!.kindLabel(kind)}`, (id) => api.commands(id, [{action:'add', body}]), (added) => {
-    if (incomplete(needs)) draftsHere(true)?.set(added, {whole:false});
+    if (incomplete(needs)) draftsHere(true)?.add(added);
   }).finally(() => S.pendingAdds.delete(key));
-}
-
-// Its kind's scope chosen, or unchosen, for a draft whose kind offers one.
-// With a tool already picked, choosing it is the last input: it switches
-// the draft on, one edit that one undo takes back.
-export function chooseWhole(op: any, on: boolean) {
-  const {label, filter} = scopeOf(S.manifest, op.kind);
-  if (filter) {
-    // Save the choice even if another input is still pending. Choosing
-    // Select alone leaves the previous cut intact until the first pick.
-    if (on && op.targets?.filter !== filter && !explicitTargets(op.targets)) {
-      void previewEdit(`${label} for ${op.name}`, (id) => api.editOp(id, op.id, {targets:{filter}}));
-    }
-    return;
-  }
-  const d = draftOf(op);
-  if (!d || d.whole === on) return;
-  d.whole = on;
-  redraw();
-  if (on && !incomplete(draftNeedsOf(op))) void previewEdit(`${label} for ${op.name}`, (id) => api.editOp(id, op.id, {enabled:true}));
 }
 
 // ---------- another kind for a toolpath ----------
@@ -174,8 +145,7 @@ export function closeChange() { S.change = null; redraw(); }
 export function offerFor(change: Change) {
   const op = S.doc?.ops.get(change.op);
   if (!op) return null;
-  const d = draftOf(op);
-  return {op, offer:changeOffer(S.manifest, op, change.kind, S.features.get(S.doc.opSetup.get(op.id)) ?? [], !d || d.whole)};
+  return {op, offer:changeOffer(S.manifest, op, change.kind, S.features.get(S.doc.opSetup.get(op.id)) ?? [], !madeHere(op) && (op.targetsAuthored === false || op.targets == null))};
 }
 
 export function setCarry(patch: Carry) {
@@ -193,7 +163,7 @@ export function applyChange(mode: 'replace' | 'after') {
   const found = c && !c.busy && offerFor(c);
   if (!found) return;
   const {op, offer} = found;
-  const {commands, needs, whole} = changeCommands(S.manifest, S.doc.opSetup.get(op.id), op, c.kind, offer, {mode, carry:c.carry});
+  const {commands, needs} = changeCommands(S.manifest, S.doc.opSetup.get(op.id), op, c.kind, offer, {mode, carry:c.carry});
   c.busy = true;
   c.error = '';
   redraw();
@@ -203,7 +173,7 @@ export function applyChange(mode: 'replace' | 'after') {
       if (S.change === c) c.error = error.message || 'The change was refused.';
       throw error;
     }
-  }, (added) => { if (incomplete(needs)) draftsHere(true)?.set(added, {whole}); }).finally(() => {
+  }, (added) => { if (incomplete(needs)) draftsHere(true)?.add(added); }).finally(() => {
     c.busy = false;
     if (S.change === c && !c.error) S.change = null;
     redraw();

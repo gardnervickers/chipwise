@@ -29,7 +29,7 @@ test('a silhouette limit is set, edited and reset to none', () => {
 
 test('overhang and exterior-only are separate choices and saved outside keeps its meaning', () => {
   const saved = {value:{source:{kind:'silhouette'}, mode:'outside', offset:0}};
-  const adaptive = {...ctx, kind:{schema:{targets:{stockContours:true}}}};
+  const adaptive = {...ctx, kind:{schema:{targets:{geometry:{roles:[{id:'stockOutline'}]}}}}};
   assert.equal(control.parts(saved, ctx).cutter, 'exterior_only');
   assert.equal(control.parts(saved, adaptive).cutter, 'overhang');
   assert.equal(control.read({offset:'-0.2'}, saved, adaptive).value.mode, 'overhang');

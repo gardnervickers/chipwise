@@ -213,7 +213,12 @@ mod tests {
     fn a_raised_floor_invalidates_the_feature_and_wall_but_keeps_the_other_seat() {
         const STEP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bores.step");
         let mut part = analyse_step(STEP).unwrap();
-        let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0]});
+        let setup = json!({
+            "id": "top",
+            "rotation": [[1,0,0],[0,1,0],[0,0,1]],
+            "origin_model": [0,0,0],
+            "stock": part.bbox,
+        });
         let resolve = |part: &Part, targets: OperationTargets| {
             let op = Operation {
                 targets: Some(targets),
@@ -309,7 +314,15 @@ mod tests {
         assert!(model.prepared_mesh(false).unwrap().is_closed());
         assert!(model.feature_faces(&id).is_none());
         for pick in [by_id, by_face, mixed] {
-            assert!(resolve(&restored, pick).is_err());
+            let geometry = resolve(&restored, pick).unwrap();
+            assert!(geometry["refusal"].is_string(), "{geometry}");
+            assert_eq!(geometry["axialOmissions"][0]["reason"], "missingSeed");
+            assert!(
+                !geometry["features"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(id))
+            );
         }
         let auto = resolve(
             &restored,

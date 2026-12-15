@@ -1,11 +1,12 @@
 //! The workbench snapshot and reference data for the section 8 API.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chipwise_cam::{
     Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, feature_groups,
     spec::{self, ChipLoadUnit, settings as fields},
 };
+use chipwise_geom::FaceId;
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -105,6 +106,13 @@ pub(crate) fn snapshot(
     let mut notes = Vec::new();
     let mut n = 0;
     let job = &draft.engine;
+    let surface_faces = part
+        .filter(|_| {
+            job.operations.iter().any(|op| {
+                feature_groups::surface_roles(op.kind).contains(&feature_groups::SurfaceRole::Avoid)
+            })
+        })
+        .and_then(|part| feature_groups::surface_faces(part).ok());
     let setups = job
         .setups
         .iter()
@@ -156,6 +164,15 @@ pub(crate) fn snapshot(
                         Some((store, key)) => store.row(&input, &context, key),
                         None => render_row(&input, &context),
                     };
+                    // Surface eligibility belongs to the imported model even if
+                    // planning is refused or disabled. Read the current part
+                    // outside the reusable row, whose key has no import identity.
+                    if !working
+                        && let Some(available) = &surface_faces
+                        && feature_groups::surface_roles(op.kind).contains(&feature_groups::SurfaceRole::Avoid)
+                    {
+                        view["geometryGroups"] = json!(surface_geometry_groups(op, geometry, available));
+                    }
                     // Attach evidence after rendering so cached wording cannot carry
                     // a previous revision's witness into the current operation.
                     // A row can be reused even when the stock that determines a
@@ -644,7 +661,7 @@ pub(crate) fn snapshot(
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
             "modelBounds":part.map(|part| part.bbox),
             "featureCount":part.map(geometry::feature_count)},
-        "settings":settings, "fixtures":draft.fixtures, "setups":setups,
+        "settings":settings, "fixtures":draft.fixtures, "setups":setups, "surfaceFaces":surface_faces,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
@@ -999,28 +1016,10 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let flat_finish_stock_limits =
         strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
     let name = &input.name;
-    let requested = edit
-        .and_then(|edit| edit.targets.clone())
-        .or_else(|| saved_targets(op));
-    let targets_authored = requested.as_ref().is_some_and(has_targets);
-    // Whole-part roughing lists what it covers, not picks: only pockets,
-    // bores and floors aim it, so offering its coverage as picks would make
-    // every edit of them fail validation.
-    let whole_part_roughing =
-        op.kind == spec::targets::ROUGHING && geometry["roughing_region"].is_null();
-    let targets = requested.unwrap_or_else(|| {
-        if whole_part_roughing {
-            json!({})
-        } else {
-            geometry_targets(geometry)
-        }
-    });
-    let resolved_targets = (!geometry.is_null()
-        && (targets.get("filter").is_some()
-            || geometry.get("resolved_chains").is_some()
-            || geometry["axialSites"].is_array()
-            || geometry["axialOmissions"].is_array()))
-    .then(|| {
+    let requested = saved_targets(op);
+    let targets_authored = requested.is_some();
+    let targets = requested.unwrap_or_else(|| json!({}));
+    let resolved_targets = (!geometry.is_null()).then(|| {
         let mut resolved = geometry_targets(geometry);
         // A query's current result must never become its next set of seeds.
         for key in ["axialSites", "axialOmissions"] {
@@ -1387,7 +1386,8 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     if let Some(mut heights) = heights_readout {
         // The indexed roughing plane is the programmed limit, normally
         // the axis. The deepest cut can sit higher by the floor allowance.
-        if whole_part_roughing
+        if op.kind == spec::targets::ROUGHING
+            && geometry["roughing_region"].is_null()
             && op.readouts["rotaryIndex"]["A"].is_number()
             && heights["levels"].is_object()
             && let Some(floor) = op.params[fields::FLOOR_Z.native]["value"].as_f64()
@@ -1438,11 +1438,11 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let edited = !op.enabled
         || op.orientation.is_some()
         || !op.overrides.is_empty()
+        || op.targets.is_some()
         || !op.group_overrides.is_empty()
         || edit.is_some_and(|edit| {
             edit.name.is_some()
                 || edit.kind.is_some()
-                || edit.targets.is_some()
                 || edit.tool_id.is_some()
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
@@ -1664,7 +1664,7 @@ fn operation_geometry_groups(
     geometry: &Value,
     params: &Map<String, Value>,
 ) -> Vec<Value> {
-    use feature_groups::{ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES};
+    use feature_groups::{ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES, SurfaceRole};
     let Ok(groups) = feature_groups::inspect_assignments(op.kind, geometry, &op.group_overrides)
     else {
         return Vec::new();
@@ -1738,9 +1738,67 @@ fn operation_geometry_groups(
                     _ => None,
                 })
                 .collect();
-            json!({"selector":group.selector, "label":group.label, "editableKeys":group.keys,
+            json!({"selector":group.selector, "role":SurfaceRole::Machine, "label":group.label, "editableKeys":group.keys,
                 "params":effective, "inherited":inherited, "overrides":overrides, "labels":labels,
                 "order":saved, "shadowedFaces":shadowed})
+        })
+        .collect()
+}
+
+fn surface_geometry_groups(
+    op: &Operation,
+    geometry: &Value,
+    available: &BTreeSet<FaceId>,
+) -> Vec<Value> {
+    use feature_groups::{ADDITIONAL_CLEARANCE, GroupSelector, SurfaceRole};
+    use spec::params::STOCK_TO_LEAVE;
+
+    let base = STOCK_TO_LEAVE
+        .decode(op.overrides.get(STOCK_TO_LEAVE.key()))
+        .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
+        .unwrap_or(0.0);
+    let rows: Vec<_> = op
+        .group_overrides
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let mut faces = entry.selector.faces.clone();
+            faces.sort_unstable();
+            if faces.is_empty()
+                || faces.windows(2).any(|pair| pair[0] == pair[1])
+                || faces.iter().any(|face| !available.contains(face))
+            {
+                return None;
+            }
+            Some((index, entry, faces))
+        })
+        .collect();
+    let winner_by_face: BTreeMap<_, _> = rows
+        .iter()
+        .flat_map(|(index, _, faces)| faces.iter().map(|face| (*face, *index)))
+        .collect();
+    rows.into_iter()
+        .map(|(index, entry, faces)| {
+            let (mut inherited, mut params, mut labels) = (Map::new(), Map::new(), Map::new());
+            let mut keys = Vec::new();
+            if entry.role == SurfaceRole::Avoid {
+                let adjustment = entry
+                    .params
+                    .get(ADDITIONAL_CLEARANCE)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                keys.push(ADDITIONAL_CLEARANCE);
+                inherited.insert(ADDITIONAL_CLEARANCE.into(), json!(base));
+                params.insert(ADDITIONAL_CLEARANCE.into(), json!(base + adjustment));
+                labels.insert(ADDITIONAL_CLEARANCE.into(), json!("Additional clearance"));
+            }
+            let shadowed = faces
+                .iter()
+                .filter(|face| winner_by_face[*face] != index)
+                .count();
+            json!({"selector":GroupSelector{faces}, "role":entry.role, "label":"Selected surfaces",
+                "editableKeys":keys, "params":params, "inherited":inherited, "overrides":entry.params,
+                "labels":labels, "order":index, "shadowedFaces":shadowed})
         })
         .collect()
 }
@@ -2160,22 +2218,25 @@ pub(crate) fn operation_motion_summary(
 
 // Imported engine jobs can carry picks without a corresponding workbench edit.
 fn saved_targets(op: &Operation) -> Option<Value> {
-    let saved = op.overrides.get("__workbench_targets").and_then(|value| {
-        serde_json::from_value(value.get("selection").unwrap_or(value).clone()).ok()
-    });
-    let targets: &chipwise_cam::OperationTargets = saved.as_ref().or(op.targets.as_ref())?;
-    let mut value = geometry_targets(&json!({
-        "faces":targets.faces, "edge_ids":targets.edges, "features":targets.features
-    }));
-    // Only these three collections change spelling for the workbench.
-    // Keep the authored recipes even when no geometry could be resolved.
-    if let Value::Object(mut authored) = json!(targets) {
-        for key in ["faces", "edges", "features"] {
-            authored.remove(key);
-        }
-        authored.retain(|_, field| !field.is_null());
-        value.as_object_mut().unwrap().extend(authored);
-    }
+    let targets = op.targets.as_ref()?;
+    let mut value = json!(targets);
+    value["faces"] = json!(
+        targets
+            .faces
+            .iter()
+            .map(|id| format!("face-{id}"))
+            .collect::<Vec<_>>()
+    );
+    value["edges"] = json!(
+        targets
+            .edges
+            .iter()
+            .map(|id| format!("edge-{id}"))
+            .collect::<Vec<_>>()
+    );
+    value
+        .as_object_mut()?
+        .retain(|_, field| !field.is_null() && !field.as_array().is_some_and(Vec::is_empty));
     has_targets(&value).then_some(value)
 }
 
@@ -2570,6 +2631,43 @@ mod tests {
         assert_eq!(inherited[1]["selector"]["faces"], json!([15]));
         assert_eq!(inherited[1]["overrides"], json!({}));
         assert_eq!(inherited[1]["params"]["leaveFloors"], 0.375);
+    }
+
+    #[test]
+    fn surface_geometry_group_projection_uses_current_membership_and_authored_order() {
+        let mut op = Operation::new(OpKind::ParallelFinish);
+        op.group_overrides = serde_json::from_value(json!([
+            {"selector":{"faces":[9, 2]},"role":"avoid","params":{"additionalClearance":-0.125}},
+            {"selector":{"faces":[2, 7]},"params":{}},
+            {"selector":{"faces":[2, 9]},"params":{}}
+        ]))
+        .unwrap();
+        let available = BTreeSet::from([FaceId(2), FaceId(9)]);
+        let geometry = json!({"stock_to_leave_mm":0.25, "target_faces":[2]});
+        let rows = surface_geometry_groups(&op, &geometry, &available);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["order"], 0);
+        assert_eq!(rows[0]["selector"]["faces"], json!([2, 9]));
+        assert_eq!(rows[0]["role"], "avoid");
+        assert_eq!(rows[0]["shadowedFaces"], 2);
+        assert_eq!(rows[0]["inherited"]["additionalClearance"], 0.25);
+        assert_eq!(rows[0]["params"]["additionalClearance"], 0.125);
+        assert_eq!(rows[0]["overrides"]["additionalClearance"], -0.125);
+        assert_eq!(rows[1]["order"], 2);
+        assert_eq!(rows[1]["role"], "machine");
+        assert_eq!(rows[1]["editableKeys"], json!([]));
+        assert_eq!(rows[1]["shadowedFaces"], 0);
+
+        op.overrides.insert("stock_to_leave_mm".into(), json!(0.5));
+        op.group_overrides.pop();
+        let repaired = surface_geometry_groups(&op, &geometry, &available);
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(repaired[0]["shadowedFaces"], 0);
+        assert_eq!(repaired[0]["params"]["additionalClearance"], 0.375);
+        assert_eq!(
+            op.group_overrides[1].selector.faces,
+            vec![FaceId(2), FaceId(7)]
+        );
     }
 
     #[test]
@@ -3413,7 +3511,11 @@ mod tests {
         );
         assert_eq!(view["status"], "refused");
         assert_eq!(view["targetsAuthored"], false);
-        assert_eq!(view["targets"]["faces"], json!(["face-26", "face-27"]));
+        assert_eq!(view["targets"], json!({}));
+        assert_eq!(
+            view["resolvedTargets"]["faces"],
+            json!(["face-26", "face-27"])
+        );
         assert_eq!(view["planFaces"], json!([]));
         // The steep band the plan gave it shows as automatic limits.
         for (limit, degrees) in [("slopeMin", 45.), ("slopeMax", 90.)] {

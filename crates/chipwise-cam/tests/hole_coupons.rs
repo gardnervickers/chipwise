@@ -75,6 +75,67 @@ fn tap_authorizes_its_thread_cylinder() {
     );
 }
 
+#[test]
+fn axial_thread_range_keeps_the_recognized_pitch_in_motion() {
+    let coupon = Coupon::open(HOLES);
+    let pilot = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.name == "Machine 1 × Ø4.2 mm")
+        .expect("suggested 4.2 mm hole");
+    let thread = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(
+            serde_json::from_value(json!({
+                "axial": {"mode":"diameterRange", "range":{"min":4.2, "max":4.2}}
+            }))
+            .unwrap(),
+        ),
+        ..Operation::new(OpKind::Thread)
+    };
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&pilot.id),
+        thread,
+    ]);
+    let result = outcome(&planned, TAP);
+    assert_eq!(result["status"], "planned", "{result}");
+    let geometry = coupon::geometry(&planned, TAP);
+    assert_eq!(geometry["axialSites"].as_array().unwrap().len(), 1);
+    assert_eq!(geometry["pitch"], 0.8);
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == TAP)
+        .unwrap();
+    let pitches: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|step| match step.curve {
+            chipwise_geom::Curve3::Helix {
+                from, to, normal, ..
+            } => {
+                let rise = (to - from).dot(normal.get()).abs();
+                Some(rise * std::f64::consts::TAU / step.curve.sweep().unwrap())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!pitches.is_empty());
+    assert!(
+        pitches.iter().all(|pitch| (pitch - 0.8).abs() < 1e-6),
+        "{pitches:?}"
+    );
+}
+
 fn paired_holes(coupon: &Coupon) -> chipwise_cam::OperationTargets {
     let features: Vec<_> = coupon.part.analysis["features"]
         .as_array()
@@ -277,10 +338,18 @@ fn verify_reaming_pilot(kind: OpKind, overrides: serde_json::Value) {
         overrides: serde_json::from_value(overrides).unwrap(),
         ..Operation::new(kind)
     };
+    let mut ream_targets = targets.clone().unwrap();
+    ream_targets.features.truncate(1);
+    ream_targets.axial = Some(
+        serde_json::from_value(json!({
+            "mode":"sameDiameter", "sameDepth":true, "order":"y", "reverse":true
+        }))
+        .unwrap(),
+    );
     let ream = Operation {
         id: "ee924a84-5935-4936-bc05-72db85f141f5".into(),
         setup: "top".into(),
-        targets,
+        targets: Some(ream_targets),
         ..Operation::new(OpKind::Reaming)
     };
     let ream_id = ream.id.clone();
@@ -301,6 +370,23 @@ fn verify_reaming_pilot(kind: OpKind, overrides: serde_json::Value) {
         .unwrap();
     assert_eq!(drill.params["pilot_diameter_mm"]["value"], 4.8);
     assert_eq!(drill.params["tool"]["value"], "drill4.8");
+    let visits: Vec<_> = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .filter(|path| path.op.0 == ream_id)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::Cycle { cycle, holes, .. } => {
+                assert_eq!(cycle.kind, chipwise_toolpath::CycleKind::Bore);
+                Some(holes)
+            }
+            _ => None,
+        })
+        .flatten()
+        .map(|hole| hole.top.y)
+        .collect();
+    assert_eq!(visits, [8., -8.]);
 }
 
 // The bores coupon's 6 mm through hole sits under a 14 x 4 counterbore.
@@ -625,13 +711,44 @@ fn mixed_counterbore_sizes_have_one_tool_and_cut_all_five_seats() {
     let seats = Operation {
         id: TAP.into(),
         setup: "top".into(),
-        targets: Some(serde_json::from_value(json!({"features":features})).unwrap()),
+        targets: Some(
+            serde_json::from_value(json!({
+                "axial":{"mode":"all", "order":"y", "reverse":true}
+            }))
+            .unwrap(),
+        ),
         ..Operation::new(OpKind::Counterbore)
     };
     let planned = coupon.plan(vec![suggested(&coupon.suggestion("top", "facing")), seats]);
     let result = outcome(&planned, TAP);
     assert_eq!(result["status"], "planned", "{result}");
     let program = planned.programs.iter().find(|p| p.setup == "top").unwrap();
+    let path = program
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == TAP)
+        .unwrap();
+    let mut visits = Vec::new();
+    for center in path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|step| match step.curve {
+            chipwise_geom::Curve3::Helix { center, .. } => Some(center),
+            _ => None,
+        })
+    {
+        let xy = center.truncate();
+        if visits.last().is_none_or(|last| xy.distance(*last) > 1e-6) {
+            visits.push(xy);
+        }
+    }
+    assert_eq!(visits.len(), 5, "{visits:?}");
+    assert!(visits.windows(2).all(|pair| pair[0].y >= pair[1].y));
     let walls = serde_json::to_value(&program.authorized_removal[TAP]).unwrap();
     let walls = walls.as_array().unwrap();
     for (radius, depth, count) in [(3.25, 3.3, 4), (11.25, 2.5, 1)] {

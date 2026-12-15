@@ -8,9 +8,9 @@ mod slot;
 use chipwise_geom::{Point2, plane2d::Contour2};
 use serde_json::{Value, json};
 
-use super::{DirectedCurve, SurfaceTargets, select_chamfer};
+use super::{DirectedCurve, SurfaceTargets};
 use crate::{
-    Operation, OperationTargets,
+    Operation,
     engine::spec::{OpKind, targets},
 };
 
@@ -65,24 +65,8 @@ pub(super) fn geometry(
         return Ok(slot);
     }
     let mut regions = Vec::new();
-    let mut chamfer_guides = Vec::new();
-    for (group, chain) in picks.chains.iter().enumerate() {
-        let mut curve = surface.part.resolve_curve(chain)?;
-        if kind == targets::TRACE {
-            // The toolpath's tangential extension runs past both ends of an
-            // open chain that sets no extension of its own.
-            let extension = tangential_extension(operation)?;
-            if !chain.closed && !chain.has_extensions() && extension > 0.0 {
-                let mut extended = chain.clone();
-                extended.start_extension = extension;
-                extended.end_extension = extension;
-                extended.extend_ends(&mut curve.points)?;
-            } else {
-                chain.extend_ends(&mut curve.points)?;
-            }
-            regions.push(json!({"edges":chain.edges,"model_points":curve.points}));
-            continue;
-        }
+    for chain in &picks.chains {
+        let curve = surface.part.resolve_curve(chain)?;
         let guide = curve.in_frame(&transform);
         let profile = guide.planar_profile()?;
         let z = guide.points[0][2];
@@ -131,40 +115,6 @@ pub(super) fn geometry(
                 band.as_object_mut().unwrap().remove("complete_profile");
                 regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"max_tool_diameter":band["max_tool_diameter"]}));
             }
-            OpKind::EdgeChamfer => {
-                chamfer_guides.push(
-                    guide
-                        .points
-                        .into_iter()
-                        .map(|[x, y, _]| [x, y])
-                        .collect::<Vec<_>>(),
-                );
-                for id in ids {
-                    let matching = templates.iter().filter(|t| {
-                        t["kind"] == kind
-                            && t.get("refusal").is_none()
-                            && ["edge_ids", "upper_edge_ids"].iter().any(|key| {
-                                t[*key]
-                                    .as_array()
-                                    .is_some_and(|a| a.iter().any(|v| v == &id))
-                            })
-                    });
-                    // Chamfers follow top outside edges, hole rims and
-                    // modelled chamfers; an edge number means nothing here.
-                    let template = matching.into_iter().next().ok_or(
-                        "Not a chamfer edge in this setup: only top outside edges, hole rims and modelled chamfers.",
-                    )?;
-                    let mut region = select_chamfer(
-                        template,
-                        &OperationTargets {
-                            edges: vec![id],
-                            ..Default::default()
-                        },
-                    );
-                    region["guide_group"] = json!(group);
-                    regions.push(region);
-                }
-            }
             OpKind::Slot => {
                 if let Some(slot) = slot::authored(operation, &guide, surface.setup)? {
                     if regions.contains(&slot) {
@@ -204,25 +154,6 @@ pub(super) fn geometry(
             }
         }
     }
-    if kind == targets::TRACE {
-        // The lowest point traced, for the tool's reach from the stock top.
-        let lowest = regions
-            .iter()
-            .flat_map(|region| region["model_points"].as_array().into_iter().flatten())
-            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
-            .map(|point| transform(point)[2])
-            .reduce(f64::min);
-        return Ok(json!({"trace_chains":regions, "reach_floor_z":lowest}));
-    }
-    if kind == targets::EDGE_CHAMFER {
-        let mut result = if regions.len() == 1 {
-            regions.remove(0)
-        } else {
-            json!({"regions":regions})
-        };
-        result["chamfer_guides"] = json!(chamfer_guides);
-        return Ok(result);
-    }
     if kind == targets::OUTSIDE_PROFILE
         && regions
             .windows(2)
@@ -239,7 +170,7 @@ pub(super) fn geometry(
     combine_regions(regions)
 }
 
-fn combine_regions(mut regions: Vec<Value>) -> Result<Value, String> {
+pub(super) fn combine_regions(mut regions: Vec<Value>) -> Result<Value, String> {
     if regions.len() == 1 {
         return Ok(regions.remove(0));
     }
@@ -324,10 +255,8 @@ fn match_slot(
     matches(&rim).then_some(measured)
 }
 
-/// The lowest point, in the setup frame, of the faces either side of the
-/// picked edges: the floor their walls run down to.
 /// The toolpath's tangential extension past each open end, in mm.
-fn tangential_extension(operation: &Operation) -> Result<f64, String> {
+pub(super) fn tangential_extension(operation: &Operation) -> Result<f64, String> {
     let key = crate::spec::params::TANGENTIAL_EXTENSION;
     match operation.overrides.get(key.key()) {
         None => Ok(0.0),
@@ -338,6 +267,7 @@ fn tangential_extension(operation: &Operation) -> Result<f64, String> {
     }
 }
 
+/// Lowest point on the faces either side of the picked rim edges.
 fn wall_floor(
     surface: &SurfaceTargets<'_>,
     chains: [&crate::GeometryChain; 2],

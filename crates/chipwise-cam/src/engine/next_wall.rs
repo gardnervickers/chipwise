@@ -371,12 +371,6 @@ fn resolve(
                 .ok_or_else(|| error("Select a complete pocket wall, island wall, or stepped shoulder with a resolved wall band.".into()))
                 .and_then(|value| serde_json::from_value(value.clone())
                     .map_err(|err| error(format!("Invalid wall band. {err}"))))?;
-        if let Some(ids) = region.get("target_faces").or_else(|| region.get("faces")) {
-            faces.extend(
-                serde_json::from_value::<Vec<FaceId>>(ids.clone())
-                    .map_err(|err| error(format!("Invalid wall face selection. {err}")))?,
-            );
-        }
         for band in resolved {
             let band_faces = band
                 .faces
@@ -384,6 +378,9 @@ fn resolve(
                 .map(|&id| u32::try_from(id).map(FaceId))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|err| error(format!("Invalid wall face selection. {err}")))?;
+            // Record the faces that actually supplied a guide. Region
+            // display membership does not establish a wall machining use.
+            faces.extend(band_faces.iter().copied());
             let mut selector = band_faces.clone();
             selector.sort_unstable();
             selector.dedup();

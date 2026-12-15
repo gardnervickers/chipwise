@@ -79,9 +79,14 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     await draft.waitFor({state:'detached'});
 
     const holes = await spec('drill');
-    assert.ok(holes?.label && holes.featureMode === 'holes', 'the drill kind picks holes in its features box');
+    const axial = holes?.roles.find((role) => role.id === 'axial');
+    assert.ok(axial?.inputs.includes('axialSites'), 'the drill kind declares axial site selection');
+    const bore = (await spec('bore'))?.roles.find((role) => role.id === 'axial');
+    assert.ok(bore?.rimEdges && bore.modes.includes('all') && !bore.modes.includes('points'));
+    const spot = (await spec('spot'))?.roles.find((role) => role.id === 'axial');
+    assert.ok(spot?.conicalFaces && !spot.heightReferences);
     await open(/Holes op/);
-    assert.equal(holes.axialSelection, true, 'Drill advertises the native selection contract');
+    assert.ok(axial.modes.includes('points'), 'Drill advertises point selection');
     const mode = pane.getByLabel('Selection Mode');
     await mode.waitFor();
     assert.equal(await pane.locator('.geo .draft').count(), 0, 'opening Geometry does not start a pick');
@@ -89,6 +94,7 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
 
     await open(/Separate holes/);
     await mode.selectOption('faces');
+    await pane.getByRole('button', {name:'Pick rims', exact:true}).waitFor();
     const same = pane.getByRole('checkbox', {name:'Select Same Diameter'});
     await same.check();
     const preview = await previewStarted(page);

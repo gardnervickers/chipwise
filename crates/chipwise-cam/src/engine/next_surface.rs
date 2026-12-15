@@ -24,7 +24,8 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::{
-    AvoidSpec, BoundarySource, BoundarySpec, FlatProtection, height_range,
+    AvoidSpec, BoundarySource, BoundarySpec, FlatProtection, contact_target, height_range,
+    surface_contact,
 };
 use crate::intent::{ParallelRows, SurfaceFinish, SurfaceIntent, WaterlineLevels};
 
@@ -87,6 +88,10 @@ const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
 const SCALLOP_TUNE_PLANS: usize = 3;
 
 impl NextPlanner for FinishingPlanner {
+    fn supports_group_overrides(&self) -> bool {
+        true
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -136,18 +141,25 @@ impl NextPlanner for FinishingPlanner {
                         error("Spline stay-down linking must be true or false.".into())
                     })
                 })?;
-        let mut selection = selection(&input)?;
+        let (mut selection, expanded_target) = selection_with_rows(&input, allowance)?;
 
         let resolved = input.frame.clone().map_err(error)?;
         let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let clearance = super::heights::clearance(operation).map_err(error)?;
-        let depth = FLOOR_Z
-            .decode(FLOOR_Z.get_resolved(operation.calculated_params()))
-            .or(wanted(&FLOOR_Z)?)
-            .or_else(|| geometry["floor_z"].as_f64())
-            .or_else(|| geometry["bottom_z"].as_f64())
-            .unwrap_or(bounds.min.z);
+        let authored_floor = wanted(&FLOOR_Z)?;
+        let depth = if expanded_target {
+            // The base selection's calculated extent says nothing about
+            // added Machine faces. The operation's actual limits still apply.
+            authored_floor.unwrap_or(bounds.min.z)
+        } else {
+            FLOOR_Z
+                .decode(FLOOR_Z.get_resolved(operation.calculated_params()))
+                .or(authored_floor)
+                .or_else(|| geometry["floor_z"].as_f64())
+                .or_else(|| geometry["bottom_z"].as_f64())
+                .unwrap_or(bounds.min.z)
+        };
         if kind == FinishKind::Scallop {
             selection.slope.get_or_insert((0.0, 90.0_f64.to_radians()));
             selection.height = Some(
@@ -1097,23 +1109,23 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 }
 
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
-    // Generated finish geometry also carries target_faces for display. Only
-    // the resolver's authored face set restricts cutting contact.
-    // Steep and shallow always keeps to its faces: unbounded, its levels
-    // would follow every wall of the part.
-    let target = if input.geometry["selected_floor_z"].is_number()
-        || (crate::operation_targets::rest_kind(input.operation.kind().as_str())
-            || input.operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH)
-            && input.geometry["target_faces"].is_array()
-    {
-        Target::Faces(
-            serde_json::from_value(input.geometry["target_faces"].clone()).map_err(|err| {
-                input_error(input.operation, format!("Finishing target faces: {err}"))
-            })?,
-        )
+    selection_with_rows(input, 0.0).map(|(selection, _)| selection)
+}
+
+fn selection_with_rows(
+    input: &NextPlanInput<'_>,
+    allowance: f64,
+) -> Result<(Selection, bool), NextPlanError> {
+    let error = |message| input_error(input.operation, message);
+    let kind = input.operation.kind();
+    let target = contact_target(input.geometry).map_err(error)?;
+    let rows = input.operation.group_overrides();
+    let available = if rows.is_empty() {
+        Default::default()
     } else {
-        Target::WholePart
+        crate::feature_groups::surface_faces(input.part).map_err(error)?
     };
+    let contact = surface_contact(kind, target, &available, rows, allowance).map_err(error)?;
     let mut flat_protection = input
         .geometry
         .get("flat_finish_protection")
@@ -1124,13 +1136,14 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     // Protection keeps automatic surface finishes off flats that a flat
     // finish owns. Faces the operator explicitly selects for this operation
     // are an intended refinish, so they stay cuttable.
-    if let Target::Faces(faces) = &target {
+    if !contact.refinish.is_empty() {
         for zone in &mut flat_protection {
-            zone.faces.retain(|id| !faces.contains(id));
+            zone.faces.retain(|id| !contact.refinish.contains(id));
         }
         flat_protection.retain(|zone| !zone.faces.is_empty());
     }
-    let mut selection = selection_for_target(input, target)?;
+    let mut selection = selection_for_target(input, contact.target)?;
+    selection.avoid.extend(contact.avoid);
     if !flat_protection.is_empty() {
         let post_deviation = ToleranceBudget::finishing()
             .scaled_to(input.job().finish_tolerance_mm())
@@ -1158,7 +1171,7 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
             });
         }
     }
-    Ok(selection)
+    Ok((selection, contact.expanded))
 }
 
 pub(super) fn selection_for_target(

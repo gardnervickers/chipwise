@@ -1,9 +1,10 @@
-//! Resolve drill selection against the active approach, independently of the
-//! discovery templates and the tool chosen to cut the resulting sites.
+//! Resolve holemaking sites in the active approach. A stage identifies the
+//! physical wall and rims. The strategy supplies the cut made at that stage.
 
 use super::*;
 use crate::{
-    AxialMode, AxialOrder, AxialSelection, AxialSite, AxialSpan, Operation, OperationTargets,
+    AxialMode, AxialOrder, AxialSelection, AxialSite, AxialSpan, GeometryChain, Operation,
+    OperationTargets, TargetFilter,
 };
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -12,7 +13,14 @@ struct Candidate {
     site: AxialSite,
     group: Value,
     seed_faces: Vec<u64>,
-    pilot: bool,
+    feature_seed: bool,
+    rims: Vec<Rim>,
+}
+
+struct Rim {
+    diameter: f64,
+    levels: Vec<f64>,
+    faces: Vec<u64>,
 }
 
 #[derive(Serialize)]
@@ -40,35 +48,60 @@ pub(crate) fn geometry(
     part: &crate::Part,
     setup: &Value,
 ) -> Result<Value, String> {
-    let selection = targets.axial.as_ref().expect("authored axial selection");
-    if !crate::axial_selection(operation.kind)
-        || crate::operation_targets::requested_hole_process(
-            operation.kind,
-            operation.method.as_deref(),
-            operation.overrides.get("hole_method"),
-        )? == Some("bore")
-    {
-        return Err("This toolpath does not accept Drill geometry.".into());
-    }
-    if targets.filter.is_some()
-        || !targets.edges.is_empty()
-        || !targets.edge_references.is_empty()
-        || !targets.chains.is_empty()
-        || !targets.stock_chains.is_empty()
+    let method = crate::operation_targets::requested_hole_process(
+        operation.kind,
+        operation.method.as_deref(),
+        operation.overrides.get("hole_method"),
+    )?;
+    let capabilities = strategy_targets::axial_capabilities(operation.kind, method)
+        .ok_or("This toolpath does not accept holemaking geometry.")?;
+    if !targets.stock_chains.is_empty()
         || targets.chain_source.is_some()
         || !targets.chain_uses.is_empty()
         || targets.open_closure.is_some()
         || targets.swarf.is_some()
     {
-        return Err("Choose Drill geometry without other toolpath targets.".into());
+        return Err("Choose holemaking sites without unrelated toolpath targets.".into());
+    }
+    let scope = if let Some(filter) = &targets.filter {
+        let preset = crate::spec::native_targets(operation.kind).feature_scope();
+        if targets.axial.is_some()
+            || !matches!(filter, TargetFilter::One(id) if preset.is_some_and(|scope| scope.as_str() == id))
+        {
+            return Err("Choose one holemaking selection mode.".into());
+        }
+        AxialSelection {
+            mode: AxialMode::All,
+            ..Default::default()
+        }
+    } else {
+        AxialSelection::default()
+    };
+    let selection = targets.axial.as_ref().unwrap_or(&scope);
+    if !capabilities.height_references
+        && (selection.auto_merge
+            || selection.top_reference.is_some()
+            || selection.bottom_reference.is_some())
+    {
+        return Err("This cycle uses the selected feature's own cutting extent.".into());
     }
     let has_seeds = !targets.faces.is_empty()
         || !targets.features.is_empty()
-        || !targets.face_references.is_empty();
-    if matches!(selection.mode, AxialMode::Points | AxialMode::DiameterRange) && has_seeds {
-        return Err("Clear the hole face picks before using points or a diameter range.".into());
+        || !targets.face_references.is_empty()
+        || !targets.edges.is_empty()
+        || !targets.edge_references.is_empty()
+        || !targets.chains.is_empty();
+    if matches!(
+        selection.mode,
+        AxialMode::Points | AxialMode::DiameterRange | AxialMode::All
+    ) && has_seeds
+    {
+        return Err("Choose manual picks, points, a diameter range, or the complete set.".into());
     }
     if selection.mode == AxialMode::Points {
+        if !capabilities.points {
+            return Err("Hole points require a drilling cycle.".into());
+        }
         if operation.orientation.is_some() {
             return Err("Hole points require the fixed-axis setup frame.".into());
         }
@@ -96,12 +129,12 @@ pub(crate) fn geometry(
         {
             return Err("The hole diameter range must run from a nonnegative minimum to a positive maximum.".into());
         }
-    } else if !has_seeds {
+    } else if matches!(selection.mode, AxialMode::Faces | AxialMode::SameDiameter) && !has_seeds {
         let mut geometry = output(Vec::new(), &[], selection, false);
         geometry["refusal"] = json!(if selection.mode == AxialMode::SameDiameter {
             "Pick a seed for Select Same Diameter."
         } else {
-            "Pick a hole face."
+            "Pick a hole face or rim."
         });
         return Ok(geometry);
     }
@@ -138,6 +171,20 @@ pub(crate) fn geometry(
         all_features,
     };
     let requested = threads(&part.analysis, &mut Vec::new());
+    let mut rims = targets.chains.clone();
+    for edge in &targets.edges {
+        let id = edge
+            .parse::<usize>()
+            .map_or_else(|_| edge.clone(), |slot| format!("edge-{slot}"));
+        rims.push(part.geometry_chain(&[id], false)?);
+    }
+    for reference in &targets.edge_references {
+        let slot = part
+            .edge_slot(reference)
+            .ok_or("A picked hole edge needs repair.")?;
+        rims.push(part.geometry_chain(&[format!("edge-{slot}")], false)?);
+    }
+    let rim_picks = RimPicks::new(part, &cx.frames[name], &rims)?;
     let references: Vec<_> = targets
         .face_references
         .iter()
@@ -157,6 +204,9 @@ pub(crate) fn geometry(
         let id = feature["id"].as_str().ok_or("Missing hole identity.")?;
         let members = face_ids(feature);
         if selection.mode == AxialMode::Faces
+            && rims.is_empty()
+            && !capabilities.conical_faces
+            && selection.exclude.is_empty()
             && !targets.features.iter().any(|seed| seed == id)
             && !targets.faces.iter().any(|face| members.contains(face))
             && !references
@@ -166,7 +216,9 @@ pub(crate) fn geometry(
             continue;
         }
         match hole_approach(feature, &cx, requested.get(id), true, false)? {
-            Ok((_, hole, _)) => candidates.extend(stages(hole, feature, &cx, name, selection)?),
+            Ok((_, hole, _)) => {
+                candidates.extend(stages(hole, feature, &cx, name, operation, selection)?)
+            }
             Err(_) => {
                 inaccessible.insert(id.to_owned());
                 inaccessible.extend(members.into_iter().map(face_id));
@@ -177,6 +229,7 @@ pub(crate) fn geometry(
         candidates,
         targets,
         &references,
+        &rim_picks,
         selection,
         tolerance,
         &inaccessible,
@@ -219,12 +272,40 @@ pub(crate) fn geometry(
         && omissions
             .iter()
             .any(|omission| matches!(omission.reason, OmissionReason::Occluded));
+    if !unresolved {
+        specialize_threads(operation, &mut selected, selection)?;
+    }
+    if !targets.features.is_empty()
+        && let Ok(incidence) = part.edge_faces()
+    {
+        let frame = &cx.frames[name];
+        for candidate in &selected {
+            if candidate
+                .site
+                .seed_ids
+                .iter()
+                .any(|seed| targets.features.contains(seed))
+            {
+                for chain in preview_rims(candidate, part, frame, &incidence) {
+                    if !rims.contains(&chain) {
+                        rims.push(chain);
+                    }
+                }
+            }
+        }
+    }
     let mut geometry = output(
         selected,
         &omissions,
         selection,
         operation.orientation.is_some(),
     );
+    if matches!(operation.kind, OpKind::Thread | OpKind::Tap) {
+        publish_shared_thread_dimensions(&mut geometry);
+    }
+    if !rims.is_empty() {
+        geometry["resolved_chains"] = json!(rims);
+    }
     if unresolved {
         geometry["refusal"] =
             json!("One or more selected hole references need repair in this setup.");
@@ -232,6 +313,38 @@ pub(crate) fn geometry(
         geometry["refusal"] = json!("The selected holes are blocked from this approach.");
     }
     Ok(geometry)
+}
+
+/// All regions retain their own cutting dimensions. The operation's name and
+/// inspector can also report dimensions shared by every selected site.
+fn publish_shared_thread_dimensions(geometry: &mut Value) {
+    let Some(groups) = geometry["regions"].as_array() else {
+        return;
+    };
+    let Some((first, remaining)) = groups.split_first() else {
+        return;
+    };
+    let shared: serde_json::Map<_, _> = [
+        "designation",
+        "spec",
+        "major",
+        "pitch",
+        "start_diameter",
+        "thread_depth_mm",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        let value = first.get(key)?;
+        remaining
+            .iter()
+            .all(|group| group.get(key) == Some(value))
+            .then(|| (key.to_owned(), value.clone()))
+    })
+    .collect();
+    geometry
+        .as_object_mut()
+        .expect("axial geometry")
+        .extend(shared);
 }
 
 fn face_ids(feature: &Value) -> Vec<u64> {
@@ -252,6 +365,7 @@ fn stages(
     feature: &Value,
     cx: &Context<'_>,
     setup: &str,
+    operation: &Operation,
     selection: &AxialSelection,
 ) -> Result<Vec<Candidate>, String> {
     let center = serde_json::from_value::<[f64; 2]>(hole.center.clone())
@@ -270,12 +384,43 @@ fn stages(
         .pop()
         .expect("one pilot");
     let pilot_diameter = hole.diameter;
+    let kind = operation.kind;
+    let nominal = kind == OpKind::Tap && operation.overrides.contains_key("tap_drill_mm");
+    let threading = matches!(kind, OpKind::Thread | OpKind::Tap);
+    let full_span =
+        strategy_targets::axial_capabilities(kind, None).is_some_and(|cap| cap.height_references);
     let stage = |(diameter, top, bottom): (f64, f64, f64), group: Value, pilot: bool| {
-        let segments = segments(&walls, diameter, bottom, top);
+        let mut segments = segments(&walls, diameter, bottom, top);
+        // Recognition joins coaxial prongs only after checking each open gap.
+        // One through site keeps that proven span. Its separate walls still
+        // supply the actual selectable rims and removal geometry.
+        let mut joined_rims = None;
+        if pilot && feature["record"]["interrupted"] == true && segments.len() > 1 {
+            joined_rims = Some(
+                segments
+                    .iter()
+                    .map(|segment| Rim {
+                        diameter,
+                        levels: vec![segment.high, segment.low],
+                        faces: segment.faces.clone(),
+                    })
+                    .collect(),
+            );
+            let mut faces: Vec<_> = segments
+                .drain(..)
+                .flat_map(|segment| segment.faces)
+                .collect();
+            faces.sort_unstable();
+            segments.push(Segment {
+                low: bottom,
+                high: top,
+                faces,
+            });
+        }
         let continuous = segments.len() == 1;
         segments
             .into_iter()
-            .map(|segment| {
+            .filter_map(|segment| {
                 let (top, bottom) = if continuous {
                     (top, bottom)
                 } else {
@@ -289,12 +434,12 @@ fn stages(
                 } else {
                     format!("{}/{}", hole.feature, face_id(walls[0]))
                 };
-                let top_z = if top_reference == AxialSpan::Hole {
+                let top_z = if full_span && top_reference == AxialSpan::Hole {
                     whole_top
                 } else {
                     top
                 };
-                let bottom_z = if selection.bottom_reference == Some(AxialSpan::Hole) {
+                let bottom_z = if full_span && selection.bottom_reference == Some(AxialSpan::Hole) {
                     hole.bottom_z
                 } else {
                     bottom
@@ -313,16 +458,76 @@ fn stages(
                 }
                 group["top_z"] = json!(top_z);
                 group["bottom_z"] = json!(bottom_z);
-                group["hole_faces"] = json!({(hole.feature.clone()): &walls});
-                Candidate {
+                group["bore_top_z"] = json!(top);
+                let mut seed_faces = walls;
+                let mut match_segment = (diameter, top, bottom);
+                let mut rims = joined_rims.take().unwrap_or_else(|| {
+                    vec![Rim {
+                        diameter,
+                        levels: vec![top, bottom],
+                        faces: seed_faces.clone(),
+                    }]
+                });
+                if kind == OpKind::Counterbore {
+                    group["kind"] = json!(kind);
+                    group["floor_z"] = json!(bottom);
+                }
+                if kind == OpKind::Spot {
+                    if pilot && top == hole.bore_top_z {
+                        if let Some((rim_top, rim_diameter, _)) = hole.seat {
+                            let faces =
+                                seat_faces(cx, setup, center, diameter, top, rim_top, rim_diameter);
+                            rims.push(Rim {
+                                diameter: rim_diameter,
+                                levels: vec![rim_top],
+                                faces: faces.clone(),
+                            });
+                            seed_faces.extend(faces);
+                            match_segment = (rim_diameter, rim_top, top);
+                        }
+                    } else {
+                        group.as_object_mut()?.remove("seat");
+                    }
+                    group = operation_geometry::spots(&[group]).pop()?;
+                }
+                if threading {
+                    if !pilot {
+                        // The explicitly supplied tap-drill diameter is the
+                        // pilot for a modeled major-diameter cylinder.
+                        if !nominal {
+                            return None;
+                        }
+                    } else if !nominal {
+                        let thread = hole.thread.as_ref()?;
+                        if thread["top_z"]
+                            .as_f64()
+                            .is_none_or(|z| (z - top).abs() > LEVEL_EPS)
+                            || thread["bottom_z"]
+                                .as_f64()
+                                .is_none_or(|z| z < bottom - LEVEL_EPS)
+                        {
+                            return None;
+                        }
+                        group = thread_operations(std::slice::from_ref(&hole)).pop()?;
+                    }
+                }
+                group["hole_faces"] = json!({(hole.feature.clone()): &seed_faces});
+                let top_z = group["top_z"].as_f64()?;
+                let bottom_z = group[if kind == OpKind::Spot {
+                    "depth_z"
+                } else {
+                    "bottom_z"
+                }]
+                .as_f64()?;
+                Some(Candidate {
                     site: AxialSite {
                         id,
                         feature: Some(hole.feature.clone()),
-                        faces: walls.clone(),
+                        faces: seed_faces.clone(),
                         center,
-                        diameter: Some(diameter),
-                        segment_top_z: Some(top),
-                        segment_bottom_z: Some(bottom),
+                        diameter: Some(match_segment.0),
+                        segment_top_z: Some(match_segment.1),
+                        segment_bottom_z: Some(match_segment.2),
                         hole_top_z: Some(whole_top),
                         hole_bottom_z: Some(hole.bottom_z),
                         top_z,
@@ -330,18 +535,22 @@ fn stages(
                         seed_ids: Vec::new(),
                     },
                     group,
-                    seed_faces: walls,
-                    pilot,
-                }
+                    seed_faces,
+                    feature_seed: pilot || kind == OpKind::Counterbore,
+                    rims,
+                })
             })
             .collect::<Vec<_>>()
     };
     pilot["bore_top_z"] = json!(hole.bore_top_z);
-    let mut stages = stage(
-        (pilot_diameter, hole.bore_top_z, hole.bottom_z),
-        pilot,
-        true,
-    );
+    let mut stages = Vec::new();
+    if kind != OpKind::Counterbore {
+        stages = stage(
+            (pilot_diameter, hole.bore_top_z, hole.bottom_z),
+            pilot,
+            true,
+        );
+    }
     stages.extend(hole.enlargements.iter().flat_map(|&(d, top, bottom)| {
         stage(
             (d, top, bottom),
@@ -353,6 +562,55 @@ fn stages(
         )
     }));
     Ok(stages)
+}
+
+fn specialize_threads(
+    operation: &Operation,
+    selected: &mut [Candidate],
+    selection: &AxialSelection,
+) -> Result<(), String> {
+    if operation.kind == OpKind::Tap {
+        for candidate in selected
+            .iter_mut()
+            .filter(|candidate| !selection.exclude.contains(&candidate.site.id))
+        {
+            crate::operation_targets::apply_nominal_threads(
+                operation,
+                std::slice::from_mut(&mut candidate.group),
+            )?;
+            candidate.site.top_z = candidate.group["top_z"]
+                .as_f64()
+                .ok_or("Missing tap mouth.")?;
+            candidate.site.bottom_z = candidate.group["bottom_z"]
+                .as_f64()
+                .ok_or("Missing tap bottom.")?;
+        }
+    } else if operation.kind == OpKind::Thread {
+        for candidate in selected
+            .iter_mut()
+            .filter(|candidate| !selection.exclude.contains(&candidate.site.id))
+        {
+            crate::operation_targets::thread_dimensions(operation, &mut candidate.group)?;
+            candidate.site.bottom_z = candidate.group["bottom_z"]
+                .as_f64()
+                .ok_or("Missing thread bottom.")?;
+        }
+        if let Some(first) = selected
+            .iter()
+            .find(|candidate| !selection.exclude.contains(&candidate.site.id))
+            && selected
+                .iter()
+                .filter(|candidate| !selection.exclude.contains(&candidate.site.id))
+                .any(|candidate| {
+                    ["pitch", "major", "start_diameter"]
+                        .iter()
+                        .any(|key| candidate.group[*key] != first.group[*key])
+                })
+        {
+            return Err("Select one thread size and pilot diameter per toolpath.".into());
+        }
+    }
+    Ok(())
 }
 
 struct Segment {
@@ -408,6 +666,208 @@ impl Wall {
     }
 }
 
+const RIM_TOLERANCE_MM: f64 = 0.025;
+
+fn seat_faces(
+    cx: &Context<'_>,
+    setup: &str,
+    center: [f64; 2],
+    pilot_diameter: f64,
+    pilot_top: f64,
+    rim_top: f64,
+    rim_diameter: f64,
+) -> Vec<u64> {
+    let height = rim_top - pilot_top;
+    if height <= LEVEL_EPS {
+        return Vec::new();
+    }
+    let mut faces = cx
+        .all_features
+        .iter()
+        .filter(|feature| {
+            matches!(
+                feature["family"].as_str(),
+                Some("countersinks" | HOLE_FEATURE_FAMILY)
+            )
+        })
+        .flat_map(face_ids)
+        .filter(|face| {
+            if cx.faces.get(face).is_none_or(|face| face["kind"] != "cone") {
+                return false;
+            }
+            let Some(points) = face_points(*face, cx, setup) else {
+                return false;
+            };
+            points.clone().count() > 0
+                && points.into_iter().all(|p| {
+                    let along = p[2] - pilot_top;
+                    let radius = pilot_diameter / 2.
+                        + (rim_diameter - pilot_diameter) * along / (2. * height);
+                    along >= -RIM_TOLERANCE_MM
+                        && along <= height + RIM_TOLERANCE_MM
+                        && (chipwise_trig::hypot(p[0] - center[0], p[1] - center[1]) - radius).abs()
+                            <= RIM_TOLERANCE_MM
+                })
+        })
+        .collect::<Vec<_>>();
+    faces.sort_unstable();
+    faces.dedup();
+    faces
+}
+
+fn face_points<'a>(
+    id: u64,
+    cx: &'a Context<'_>,
+    setup: &str,
+) -> Option<impl Iterator<Item = &'a V3> + Clone> {
+    let range = cx.mesh?["faces"].get(id as usize)?;
+    let from = usize::try_from(range[0].as_u64()?).ok()?;
+    let length = usize::try_from(range[1].as_u64()?).ok()?;
+    Some(
+        cx.frames[setup]
+            .triangles(cx.triangles?)
+            .get(from..from.checked_add(length)?)?
+            .iter()
+            .flatten(),
+    )
+}
+
+#[derive(Default)]
+struct RimPicks {
+    picks: Vec<RimPick>,
+}
+
+struct RimPick {
+    id: String,
+    points: Vec<V3>,
+    edges: Vec<Vec<usize>>,
+    arc_centers: Vec<V3>,
+}
+
+impl RimPicks {
+    fn new(part: &crate::Part, frame: &Frame, chains: &[GeometryChain]) -> Result<Self, String> {
+        if chains.is_empty() {
+            return Ok(Self::default());
+        }
+        let incidence = part.edge_faces()?;
+        let mut picks = Vec::with_capacity(chains.len());
+        for chain in chains {
+            if chain.has_placement() || chain.has_extensions() {
+                return Err("A hole rim cannot have an offset, cutter side, or extension.".into());
+            }
+            let points: Vec<_> = part
+                .resolve_chain(chain)?
+                .into_iter()
+                .map(|p| frame.point(p))
+                .collect();
+            let z = points[0][2];
+            if points.iter().any(|p| (p[2] - z).abs() > 0.001) {
+                return Err(
+                    "Pick a circular hole rim or arc normal to this setup's tool axis.".into(),
+                );
+            }
+            let mut arc_centers = Vec::new();
+            let edges = chain
+                .edges
+                .iter()
+                .map(|edge| {
+                    let id = edge
+                        .strip_prefix("edge-")
+                        .and_then(|slot| slot.parse::<usize>().ok())
+                        .ok_or("Invalid hole rim edge.")?;
+                    let owners = incidence
+                        .get(id)
+                        .ok_or("A hole rim edge has no source faces.")?;
+                    if !chain.closed {
+                        let center = crate::operation_targets::level_circle_center(part, id, |p| {
+                            frame.point(p)
+                        })
+                        .filter(|center| (center[2] - z).abs() <= RIM_TOLERANCE_MM)
+                        .ok_or(
+                            "Pick a circular hole rim or arc normal to this setup's tool axis.",
+                        )?;
+                        arc_centers.push(center);
+                    }
+                    Ok(owners.clone())
+                })
+                .collect::<Result<Vec<_>, &str>>()?;
+            picks.push(RimPick {
+                id: chain.edges.join(", "),
+                points,
+                edges,
+                arc_centers,
+            });
+        }
+        Ok(Self { picks })
+    }
+}
+
+impl RimPick {
+    fn matches(&self, candidate: &Candidate) -> bool {
+        let [x, y] = candidate.site.center;
+        if self
+            .arc_centers
+            .iter()
+            .any(|center| chipwise_trig::hypot(center[0] - x, center[1] - y) > RIM_TOLERANCE_MM)
+        {
+            return false;
+        }
+        candidate.rims.iter().any(|rim| {
+            rim.levels
+                .iter()
+                .any(|z| (self.points[0][2] - z).abs() <= RIM_TOLERANCE_MM)
+                && self.points.iter().all(|p| {
+                    (chipwise_trig::hypot(p[0] - x, p[1] - y) - rim.diameter / 2.).abs()
+                        <= RIM_TOLERANCE_MM
+                })
+                && self.edges.iter().all(|owners| {
+                    owners
+                        .iter()
+                        .any(|owner| rim.faces.contains(&(*owner as u64)))
+                })
+        })
+    }
+}
+
+fn preview_rims(
+    candidate: &Candidate,
+    part: &crate::Part,
+    frame: &Frame,
+    incidence: &[Vec<usize>],
+) -> Vec<GeometryChain> {
+    let [x, y] = candidate.site.center;
+    let mut fallback = Vec::new();
+    // Try the cutting mouth first (a Spot seat can own a larger mouth than
+    // its pilot). An interrupted opening may have a closed rim at its exit.
+    for rim in candidate.rims.iter().rev() {
+        for &level in &rim.levels {
+            let at = crate::operation_targets::feature_rims(
+                part,
+                incidence,
+                &|p| frame.point(p),
+                |owners| {
+                    owners
+                        .iter()
+                        .any(|owner| rim.faces.contains(&(*owner as u64)))
+                },
+                |p| {
+                    (p[2] - level).abs() <= RIM_TOLERANCE_MM
+                        && (chipwise_trig::hypot(p[0] - x, p[1] - y) - rim.diameter / 2.).abs()
+                            <= RIM_TOLERANCE_MM
+                },
+            )
+            .unwrap_or_default();
+            if at.iter().any(|chain| chain.closed) {
+                return at;
+            }
+            if fallback.is_empty() {
+                fallback = at;
+            }
+        }
+    }
+    fallback
+}
+
 fn walls(members: &[u64], cx: &Context<'_>, setup: &str) -> Vec<Wall> {
     members
         .iter()
@@ -417,14 +877,7 @@ fn walls(members: &[u64], cx: &Context<'_>, setup: &str) -> Vec<Wall> {
                 return None;
             }
             let diameter = face["radius"].as_f64()? * 2.;
-            let range = cx.mesh?["faces"].get(id as usize)?;
-            let from = usize::try_from(range[0].as_u64()?).ok()?;
-            let length = usize::try_from(range[1].as_u64()?).ok()?;
-            let triangles = cx.frames[setup].triangles(cx.triangles?);
-            let (low, high) = triangles
-                .get(from..from.checked_add(length)?)?
-                .iter()
-                .flatten()
+            let (low, high) = face_points(id, cx, setup)?
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
                     (lo.min(p[2]), hi.max(p[2]))
                 });
@@ -442,6 +895,7 @@ fn select(
     mut candidates: Vec<Candidate>,
     targets: &OperationTargets,
     references: &[(String, Option<u64>)],
+    rims: &RimPicks,
     selection: &AxialSelection,
     tolerance: f64,
     inaccessible: &HashSet<String>,
@@ -490,13 +944,24 @@ fn select(
     {
         let mut matches = candidates.iter().filter(|candidate| match picked {
             Some(face) => candidate.seed_faces.contains(&face),
-            None => candidate.site.feature.as_deref() == Some(&id) && candidate.pilot,
+            None => candidate.site.feature.as_deref() == Some(&id) && candidate.feature_seed,
         });
         match (matches.next(), matches.next()) {
             (Some(candidate), None) => seeds.push((id, candidate.site.clone())),
             (None, _) => omissions.push(bad_seed(id, picked)),
             _ => omissions.push(Omission {
                 id,
+                reason: OmissionReason::AmbiguousSeed,
+            }),
+        }
+    }
+    for rim in &rims.picks {
+        let mut matches = candidates.iter().filter(|candidate| rim.matches(candidate));
+        match (matches.next(), matches.next()) {
+            (Some(candidate), None) => seeds.push((rim.id.clone(), candidate.site.clone())),
+            (None, _) => omissions.push(bad_seed(rim.id.clone(), None)),
+            _ => omissions.push(Omission {
+                id: rim.id.clone(),
                 reason: OmissionReason::AmbiguousSeed,
             }),
         }
@@ -542,6 +1007,13 @@ fn select(
                     .is_some_and(|d| (range.min..=range.max).contains(&d))
             }));
         }
+        AxialMode::All => matched.extend(candidates.into_iter().filter(|candidate| {
+            candidate.feature_seed
+                && !(candidate.group["optional_thread"] == true
+                    && candidate.group["model_diameter"]
+                        .as_f64()
+                        .is_some_and(chipwise_part_insight::near_nominal_metric))
+        })),
         AxialMode::Points => unreachable!("points have no model candidates"),
     }
     (matched, omissions)
@@ -621,7 +1093,8 @@ fn points(selection: &AxialSelection) -> Result<Value, String> {
             },
             group: json!({"kind": strategy_targets::HOLES, "centers": [[x,y]], "top_z": top, "bottom_z": point.bottom_z, "point_bottom_z": point.bottom_z}),
             seed_faces: Vec::new(),
-            pilot: false,
+            feature_seed: false,
+            rims: Vec::new(),
         })
     }).collect::<Result<Vec<_>,_>>()?;
     if candidates.is_empty() {
@@ -655,11 +1128,27 @@ fn output(
         "target_faces": selected.iter().flat_map(|candidate| &candidate.site.faces).copied().collect::<BTreeSet<_>>(),
         "axialSites": selected.iter().map(|candidate| &candidate.site).collect::<Vec<_>>(),
         "axialOmissions": omissions.iter().chain(&excluded).collect::<Vec<_>>(),
-        "regions": selected.into_iter().map(|mut candidate| {
-            candidate.group["axial_site"] = json!(candidate.site);
-            candidate.group
-        }).collect::<Vec<_>>(),
     });
+    if selected.len() == 1 {
+        let mut candidate = selected.pop().unwrap();
+        candidate.group["axial_site"] = json!(candidate.site);
+        candidate
+            .group
+            .as_object_mut()
+            .expect("axial group")
+            .append(geometry.as_object_mut().expect("axial selection"));
+        geometry = candidate.group;
+    } else {
+        geometry["regions"] = json!(
+            selected
+                .into_iter()
+                .map(|mut candidate| {
+                    candidate.group["axial_site"] = json!(candidate.site);
+                    candidate.group
+                })
+                .collect::<Vec<_>>()
+        );
+    }
     if indexed {
         geometry["index_chart"] = json!(true);
     }
@@ -689,7 +1178,8 @@ mod tests {
             },
             group: Value::Null,
             seed_faces: vec![face],
-            pilot: true,
+            feature_seed: true,
+            rims: Vec::new(),
         }
     }
 
@@ -712,6 +1202,7 @@ mod tests {
                 vec![a, b, c, d],
                 targets,
                 &[],
+                &RimPicks::default(),
                 selection,
                 0.01,
                 &HashSet::new(),
@@ -785,6 +1276,7 @@ mod tests {
             sites(),
             &target,
             &[],
+            &RimPicks::default(),
             &AxialSelection::default(),
             0.01,
             &HashSet::new(),

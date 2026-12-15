@@ -20,7 +20,7 @@ use chipwise_camcore::{
     chart::ChartGeometry,
     link::{ClearanceChoice, LinkOptions, OrderingMode},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind},
-    select::{AvoidGeometry, Selection, Target, select_hole_mouths},
+    select::{AvoidGeometry, Selection, select_hole_mouths},
 };
 use chipwise_geom::{
     Aabb2, FaceId, Point2, Point3, RemovalCylinder, TriMesh, Unit3, UnitIn, Vec2, Vec3,
@@ -138,6 +138,7 @@ impl NextPlanner for Planner {
         if matches!(kind, HoleKind::Tapping) && !input.job().rigid_tapping() {
             return Err(invalid("This machine doesn't tap rigidly.".into()));
         }
+        let authored_sites = geometry.get("axialSites").is_some();
         let selection = selection(operation).map_err(invalid)?;
         let number = |param: &Param<f64>| optional_number(operation, param).map_err(invalid);
         let positive = |param: &Param<f64>| {
@@ -285,18 +286,6 @@ impl NextPlanner for Planner {
                 if overlaps_avoid_faces(&selection, feature) {
                     continue;
                 }
-                let face_match = if let Target::Faces(faces) = &selection.target {
-                    feature_id.is_some_and(|id| {
-                        group["hole_faces"][id]
-                            .as_array()
-                            .is_some_and(|actual| matches_faces(faces, actual))
-                            || operation.targets().is_some_and(|targets| {
-                                targets.features.iter().any(|target| target == id)
-                            })
-                    })
-                } else {
-                    false
-                };
                 let bore_volume = (cuts_modeled_wall && operation.geometry().is_none())
                     .then(|| {
                         let bottom = dimensions.modeled_floor?;
@@ -360,7 +349,7 @@ impl NextPlanner for Planner {
                             .map_or(dimensions.diameter, |t| t.major_diameter_mm)
                             .max(tool_diameter)
                             / 2.0,
-                        face_match,
+                        false, // STEP members were already qualified by the axial resolver.
                     ),
                     hand,
                     permission: bore_volume,
@@ -505,7 +494,7 @@ impl NextPlanner for Planner {
                 ..Default::default()
             },
             schedule: chipwise_camcore::link::ScheduleOptions {
-                ordering: if geometry.get("axialSites").is_some() {
+                ordering: if authored_sites {
                     OrderingMode::AsPrepared
                 } else {
                     OrderingMode::AsGiven
@@ -535,8 +524,7 @@ impl NextPlanner for Planner {
             },
         };
         let selection_timer = timing::stage("hole mouth selection");
-        let selected = if matches!(selection.target, Target::WholePart)
-            && selection.containment.is_empty()
+        let selected = if selection.containment.is_empty()
             && !selection
                 .avoid
                 .iter()
@@ -1302,30 +1290,8 @@ fn axial_stock(operation: PlanOperation<'_>) -> Result<f64, String> {
 }
 
 fn selection(operation: PlanOperation<'_>) -> Result<Selection, String> {
-    let mut select: Selection = operation
-        .overrides()
-        .get(params::SELECTION.key())
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .map_err(|error| format!("Invalid hole selection: {error}"))?
-        .unwrap_or_default();
-    if matches!(select.target, Target::WholePart)
-        && let Some(targets) = &operation.targets()
-        && targets.axial.is_none()
-        && !targets.faces.is_empty()
-    {
-        let faces = targets
-            .faces
-            .iter()
-            .map(|&id| {
-                u32::try_from(id)
-                    .map(FaceId)
-                    .map_err(|_| "A picked face is outside the part.".to_owned())
-            })
-            .collect::<Result<_, _>>()?;
-        select.target = Target::Faces(faces);
-    }
-    Ok(select)
+    crate::operation_settings::selection_limits(operation.overrides().get(params::SELECTION.key()))
+        .map_err(|error| format!("Invalid hole selection: {error}"))
 }
 
 fn hole_features(part: &crate::Part) -> BTreeMap<&str, &Value> {

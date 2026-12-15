@@ -2,8 +2,10 @@
 // it at once. Face sets and edge chains a toolpath cuts are picked in the
 // Geometry tab's list (geometry.ts).
 import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
+import { axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
 import { api } from '../api.ts';
 import { chainPath, rimAt } from '../../contracts/chains.js';
+import { scopeOf } from '../../contracts/construct.js';
 import { S } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { ladderOf, pickName, targetsOf } from './picking.ts';
@@ -77,7 +79,10 @@ export function chainPick(op: any, edge: any, face: any, chosen: any = null) {
   picker.saving = true;
   picker.message = '';
   update();
-  const next = withLimitLoops(targets, picker.role, [...loops, path]);
+  const selection = picker.role === 'holeCenters' && !targets.axial
+    ? withAxialSettings(targets, axialSettings(targets, scopeOf(S.manifest, op.kind).filter))
+    : targets;
+  const next = withLimitLoops(selection, picker.role, [...loops, path]);
   void previewEdit(picker.role === 'holeCenters' ? 'Add hole boundary' : 'Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:next}}])).then(() => {
     if (S.chain !== picker) return;
     picker.saving = false;

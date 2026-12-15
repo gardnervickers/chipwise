@@ -1085,7 +1085,7 @@ async fn a_picked_peck_drill_shows_its_depth_and_posts_g83() {
             "POST",
             "/ops",
             json!({
-                "kind":"peck","setup":setup["id"],"targets":drill["targets"],"toolId":drill["toolId"],
+                "kind":"peck","setup":setup["id"],"targets":{"features":drill["resolvedTargets"]["features"]},"toolId":drill["toolId"],
             }),
             rev(&disabled),
         )

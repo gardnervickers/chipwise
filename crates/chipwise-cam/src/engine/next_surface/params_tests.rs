@@ -477,7 +477,7 @@ fn surface_intent_rows_follow_the_selected_rectangle_and_search_floor() {
             "containment":{"minX":1., "maxX":1.+width, "minY":2., "maxY":2.+height},
             "pass_angle_deg":angle, "stock_to_leave_mm":0.25, "floor_z_mm":floor
         });
-        let geometry = json!({"target_faces":[0], "selected_floor_z": -5.});
+        let geometry = json!({"target_faces":[0], "machining_faces":[0], "selected_floor_z": -5.});
         let guides = RefCell::new(Vec::new());
         let plan = plan_with_stub(
             &FinishingPlanner,
@@ -570,7 +570,7 @@ fn surface_intent_split_preserves_only_selected_bands_even_when_no_path_remains(
         let seen = RefCell::new(Vec::new());
         let plan = plan_with_stub(
             &FinishingPlanner,
-            &json!({"target_faces":[0]}),
+            &json!({"machining_faces":[0]}),
             Some(&json!({"id":"ball","diameter": TOOL_DIAMETER})),
             &operation,
             &|op, _| {
@@ -612,6 +612,67 @@ fn surface_intent_split_preserves_only_selected_bands_even_when_no_path_remains(
                 assert!((to.to_degrees() - max).abs() < 1e-8);
             }
         }
+    }
+}
+
+#[test]
+fn surface_assignment_roles_reach_all_native_finishing_methods() {
+    use chipwise_camcore::select::Target;
+    use chipwise_geom::FaceId;
+    use std::cell::Cell;
+
+    let tool = json!({
+        "id":"ball", "type":"ball_mill", "diameter":TOOL_DIAMETER, "flute_length":4.
+    });
+    let geometry = json!({"machining_faces":[0]});
+    let avoid = json!({"selector":{"faces":[0]},"role":"avoid","params":{}});
+    let machine = json!({"selector":{"faces":[0]},"role":"machine","params":{}});
+    for (library, steep_shallow) in [
+        ("Parallel", false),
+        ("Waterline", false),
+        ("Scallop", false),
+        ("Parallel", true),
+    ] {
+        let mut operation = baseline(library);
+        if steep_shallow {
+            operation["kind"] = json!("steep_shallow_finish");
+        }
+        operation["overrides"]["containment"] = json!({"minX":1.,"maxX":4.,"minY":1.,"maxY":4.});
+        operation["groupOverrides"] = json!([machine, avoid]);
+        let Err(error) = plan_with_stub(
+            &FinishingPlanner,
+            &geometry,
+            Some(&tool),
+            &operation,
+            &|_, _| {
+                panic!("a face assigned Avoid must supply no cutting contact");
+            },
+        ) else {
+            panic!("expected the selected face to be excluded");
+        };
+        assert!(
+            error.to_string().contains("No machining faces remain"),
+            "{error}"
+        );
+
+        operation["groupOverrides"] = json!([avoid, machine]);
+        let calls = Cell::new(0);
+        plan_with_stub(
+            &FinishingPlanner,
+            &geometry,
+            Some(&tool),
+            &operation,
+            &|op, _| {
+                calls.set(calls.get() + 1);
+                let selection = op.selection();
+                assert_eq!(selection.target, Target::Faces(vec![FaceId(0)]));
+                assert!(selection.avoid.is_empty());
+                assert_eq!(selection.containment.len(), 1);
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        assert!(calls.get() >= 1, "{library}");
     }
 }
 

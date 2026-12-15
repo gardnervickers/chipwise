@@ -1,5 +1,6 @@
 // Edits from the settings pane: a field's new value, and the actions on a
 // toolpath or setup (switch off, duplicate, change kind, tool direction...).
+import { geometryRole } from '../../contracts/geometry.js';
 import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
 import { api, toolpathsOnly } from '../api.ts';
 import { setupSettingsBody } from '../../contracts/setup.js';
@@ -160,9 +161,10 @@ export function opAction(op: any, name: string, data: any = {}) {
     update();
     return;
   }
-  if (name === 'live-field' && (data.key === '__stock' || data.key === '__holes')) {
-    const role = data.key === '__holes' ? 'holeCenters' : 'stockOutline';
-    if (S.chain?.op === op.id) return;
+  if (name === 'pick-loop') {
+    const {role} = data;
+    if (role !== 'stockOutline' && role !== 'holeCenters') return;
+    if (!geometryRole(S.manifest?.kind(op.kind)?.schema?.targets, role) || S.chain?.op === op.id && S.chain.role === role) return;
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = null;
     S.chain = {op:op.id, role, message:''};
@@ -170,6 +172,7 @@ export function opAction(op: any, name: string, data: any = {}) {
     return;
   }
   if (name === 'loop-remove') {
+    if (!geometryRole(S.manifest?.kind(op.kind)?.schema?.targets, data.role)) return;
     const t = targetsOf(op);
     const loops = limitLoops(t, data.role).filter((_, i) => i !== Number(data.index));
     setTargets(op, withLimitLoops(t, data.role, loops));

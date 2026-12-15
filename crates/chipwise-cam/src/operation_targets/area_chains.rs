@@ -55,7 +55,13 @@ pub(super) fn geometry(
     }
     base.chains.clear();
     base.stock_chains.clear();
-    let mut geometry = geometry_without_chains(&original, templates, surface)?;
+    let mut geometry = if matches!(resolution, Resolution::Facing | Resolution::Flat)
+        && (!base.faces.is_empty() || !base.features.is_empty())
+    {
+        super::feature_chains::face_contact_geometry(&original, templates, surface)?
+    } else {
+        geometry_without_chains(&original, templates, surface)?
+    };
     // A complete floor pick retains its native wall/open-mouth classification.
     // A second geometric fence would turn the stock opening into a wall.
     let authored_boundary_rule = resolution == Resolution::Roughing
@@ -102,6 +108,12 @@ pub(super) fn geometry(
         )?;
     }
     geometry["resolved_chains"] = json!(targets.chains);
+    // Every requested boundary has resolved. An unavailable contact trim
+    // does not prevent this operation donating its explicitly authored chains.
+    geometry
+        .as_object_mut()
+        .unwrap()
+        .remove("chain_resolution_error");
     if stock {
         geometry["resolved_stock_chains"] = json!(targets.stock_chains);
     }
@@ -549,6 +561,49 @@ mod tests {
         let middle = Point2::new((x0 + x1) / 2., (y0 + y1) / 2.);
         assert!(region.signed_clearance(middle) > 0.);
         assert!(region.signed_clearance(Point2::new(x1 + 1., middle.y)) < 0.);
+    }
+
+    #[test]
+    fn a_facing_boundary_preserves_the_independently_picked_level() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/slots.step"
+        ))
+        .unwrap();
+        let face = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                face["direction"][2] == 1.0
+                    && (face["centroid"][2].as_f64().unwrap() - (part.bbox.max[2] - 4.0)).abs()
+                        < TOL
+            })
+            .unwrap();
+        let id = face["id"].as_u64().unwrap();
+        let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let templates =
+            [json!({"kind":OpKind::Facing, "floor_z":part.bbox.max[2],"target_faces":[]})];
+        let op = Operation {
+            targets: Some(OperationTargets {
+                faces: vec![id],
+                chains: part.face_chains(id as usize).unwrap(),
+                ..Default::default()
+            }),
+            ..Operation::new(OpKind::Facing)
+        };
+        let target = geometry(&op, &templates, &surface, Resolution::Facing).unwrap();
+        assert_eq!(target["floor_z"], json!(part.bbox.max[2] - 4.0));
+        assert_eq!(target["target_faces"], json!([id]));
+        assert!(!target["stand_off_points"].as_array().unwrap().is_empty());
+        let area: Region2 = serde_json::from_value(target["area_region"].clone()).unwrap();
+        let face_at = &face["centroid"];
+        assert!(
+            area.signed_clearance(Point2::new(
+                face_at[0].as_f64().unwrap(),
+                face_at[1].as_f64().unwrap(),
+            )) > 0.0
+        );
     }
 
     #[test]

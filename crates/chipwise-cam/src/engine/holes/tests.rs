@@ -124,27 +124,35 @@ fn milled_blind_opening_stops_before_a_modeled_drill_point() {
 }
 
 #[test]
-fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
+fn axial_nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/bores.step"
+    ))
+    .unwrap();
+    let pilot = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "cylinder" && face["radius"] == 3.)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
     let operation = Operation {
         overrides: serde_json::from_value(json!({"tap_drill_mm":5.0,"pitch_mm":1.0})).unwrap(),
         targets: Some(OperationTargets {
-            faces: vec![3],
+            faces: vec![pilot],
             ..Default::default()
         }),
         ..Operation::new(OpKind::Tap)
     };
-    let targets = [json!({"kind":"holes", "diameter":6.0, "top_z":0.0,
-        "bore_top_z":-2.0, "bottom_z":-12.0, "bottom":"through",
-        "features":["left", "right"], "centers":[[0.,0.],[8.,0.]],
-        "hole_faces":{"left":[2],"right":[3]}})];
-    let part = analyse_step(MANIFOLD).unwrap();
-    let setup = Value::Null;
+    let setup = json!({"id":"top","rotation":[[1,0,0],[0,1,0],[0,0,1]],
+        "origin_model":[0,0,12],"stock":{"min":[-22,-15,-12],"max":[22,15,0]}});
     let surface = crate::operation_targets::SurfaceTargets::new(&part, &setup);
-    let result = crate::operation_targets::geometry(&operation, &targets, &surface).unwrap();
-    assert_eq!(result["centers"], json!([[8., 0.]]));
+    let result = crate::operation_targets::geometry(&operation, &[], &surface).unwrap();
+    assert_eq!(result["centers"], json!([[11., 0.]]), "{result}");
     assert_eq!(result["major"], 6.0);
     assert_eq!(result["start_diameter"], 5.0);
-    assert_eq!(result["top_z"], -2.0);
+    assert_eq!(result["top_z"], -4.0);
     assert_eq!(result["through"], true);
 }
 

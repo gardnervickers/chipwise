@@ -876,6 +876,10 @@ fn chamfer_parameter_errors() {
         }}),
         &[
             (
+                json!({"overrides": {"selection": {"target":"whole_part"}}}),
+                "test-op (Chamfer setup): Chamfer geometry selection: Choose cutting geometry with operation targets. at [0, 0, 0] mm",
+            ),
+            (
                 json!({"overrides": {"selection": "bad"}}),
                 "test-op (Chamfer setup): Chamfer geometry selection: invalid type: string \"bad\", expected struct Selection at [0, 0, 0] mm",
             ),

@@ -144,6 +144,10 @@ fn hole_parameter_errors() {
         "drill",
         &[
             (
+                json!({"overrides": {"selection": {"target": {"faces":[1]}}}}),
+                "test-op: Invalid hole selection: Choose cutting geometry with operation targets.",
+            ),
+            (
                 json!({"overrides": {"selection": {"avoid": "bad"}, "spindle_rpm": "bad"}}),
                 "test-op: Invalid hole selection: invalid type: string \"bad\", expected a sequence",
             ),

@@ -13,8 +13,8 @@ use chipwise_ops_prismatic::adaptive::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::operation_targets::roughing::PickedBore;
 pub use crate::operation_targets::roughing::{extend_open_mouth, min_bore_diameter};
-use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
 
 use super::NextPlanInput;
 
@@ -166,7 +166,7 @@ pub fn vise_triangles(
 pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Result<(), String> {
     let op = input.operation;
     if region.is_none()
-        && (op.targets().is_some_and(|targets| {
+        && op.targets().is_some_and(|targets| {
             !targets.faces.is_empty()
                 || !targets.edges.is_empty()
                 || !targets.chains.is_empty()
@@ -174,7 +174,7 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
                 || targets.chain_source.is_some()
                 || !targets.features.is_empty()
                 || targets.filter.is_some()
-        }) || op.overrides().contains_key(WORKBENCH_TARGETS))
+        })
     {
         return Err("Selected roughing targets require a resolved floor footprint.".into());
     }

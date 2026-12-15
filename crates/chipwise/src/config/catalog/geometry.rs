@@ -1,320 +1,252 @@
-//! What the operator selects for each toolpath, and what an empty selection
-//! means in this host. The workbench picks an editor by `editor`, heads it
-//! with `label`, and offers `scope` as the explicit no-pick choice. No scope
-//! means the selection is required.
-//!
-//! Feature scopes require the stated filter. Other scopes resolve with no picks. Kinds share an id
-//! only when they resolve the same set, so carrying a scope across a kind
-//! change never widens what is targeted. A kind whose empty selection
-//! depends on a setting has no scope.
+//! The Workbench presents the native geometry roles, with process settings
+//! applied to the capabilities for choices like Drill, Peck and Bore.
 
-use chipwise_cam::spec::{
-    OpKind,
-    targets::{FeatureKind, TargetSpec},
+use chipwise_cam::{
+    AxialMode,
+    spec::{
+        OpKind,
+        targets::{axial_capabilities, geometry_declaration, hole_method},
+    },
 };
 use serde_json::{Value, json};
 
-/// The selection field for a native kind, as `schema.targets.geometry`.
+/// The geometry contract for a catalog choice, as `schema.targets.geometry`.
 pub fn field(kind: OpKind, client: &str) -> Value {
-    use OpKind::*;
-    let (editor, label, scope) = match kind {
-        // The whole setup model with no face limit. Which cavities roughing
-        // takes on is its own eligibility, not part of the scope.
-        Roughing | Rest | RestRough | Pencil => (
-            "area",
-            "Machining area",
-            Some(("setup-model", "Setup model")),
-        ),
-        // The surface faces the setup suggests finishing, when it has any.
-        ParallelFinish | WaterlineFinish | SteepShallowFinish => (
-            "area",
-            "Machining area",
-            Some(("suggested-surfaces", "Suggested surfaces")),
-        ),
-        // As above, falling back to the setup model when none are suggested.
-        ScallopFinish => (
-            "area",
-            "Machining area",
-            Some(("suggested-surfaces-or-model", "Suggested surfaces or model")),
-        ),
-        // Stock above the part's top faces, down to that level.
-        Facing => ("area", "Facing area", Some(("part-top", "Part top"))),
-        // The setup's flat floor levels.
-        FlatFinish => ("area", "Floors", Some(("setup-floors", "Setup floors"))),
-        // A floor outline or an open centerline.
-        Slot => ("area", "Slots", Some(("recognized-slots", "All slots"))),
-        // The recognized exterior, or the model's projection.
-        OutsideProfile => (
-            "contour",
-            "Contours",
-            Some(("part-outline", "Part outline")),
-        ),
-        WallFinish => (
-            "contour",
-            "Walls",
-            Some(("recognized-walls", "Recognized walls")),
-        ),
-        Trace | WrappedTrace => ("trace", "Curves", None),
-        // All resolve the combined holes suggestions; a served `bore` is a
-        // preset of `holes`.
-        Drilling | Reaming | Holes | Bore => {
-            ("holes", "Holes", Some(("recognized-holes", "All holes")))
-        }
-        Counterbore => (
-            "holes",
-            "Holes",
-            Some(("recognized-counterbores", "All counterbores")),
-        ),
-        // Recognized threads, leaving out bores that only match a tap drill.
-        Thread => (
-            "holes",
-            "Holes",
-            Some(("recognized-threads", "All threads")),
-        ),
-        // With a tap drill set, no picks would take every recognized hole.
-        Tap => ("holes", "Holes", None),
-        // An authored spot drill waits for hole picks.
-        Spot => ("holes", "Holes", None),
-        // Modeled chamfers and the edges the setup suggests breaking.
-        EdgeChamfer => (
-            "chamfer",
-            "Edges",
-            Some(("recognized-edges", "Recognized edges")),
-        ),
-        SwarfFinish => ("swarf", "Walls", None),
-        WrappedPocket => ("rotary", "Pocket floor", None),
-        // The faces wrapping the rotary off its axis, when the bar has any.
-        RotaryRough | RotaryFinish => ("rotary", "Faces", Some(("turned-faces", "Turned faces"))),
-    };
-    let mut field = json!({"editor":editor, "label":label});
-    if kind == SwarfFinish {
-        field["guideRoles"] = json!(["Lower guide", "Upper guide"]);
+    let declaration = geometry_declaration(kind);
+    let mut geometry = json!(declaration);
+    if let Some(filter) = kind.spec().targets.feature_scope() {
+        geometry["scope"]["filter"] = json!(filter);
     }
-    if chipwise_cam::axial_selection(kind) && client != "bore" {
-        field["axialSelection"] = json!(true);
-    }
-    if kind == WallFinish {
-        field["completeCylinders"] = json!(true);
-    }
-    if let Some((id, label)) = scope {
-        field["scope"] = json!({"id":id, "label":label});
-        if let Some(filter) = kind.spec().targets.feature_scope() {
-            field["scope"]["filter"] = json!(filter.as_str());
-        }
-    }
-    if let Some(mode) = feature_mode(&kind.spec().targets) {
-        field["featureMode"] = json!(mode);
-    }
-    field
-}
 
-/// The feature box's pick mode, from the feature kinds the strategy accepts.
-fn feature_mode(targets: &TargetSpec) -> Option<&'static str> {
-    let has = |feature: FeatureKind| targets.feature_kinds.contains(&feature);
-    if has(FeatureKind::Any) {
-        Some("faces")
-    } else if has(FeatureKind::Chamfer) {
-        Some("edges")
-    } else if has(FeatureKind::Pocket) {
-        Some("pockets")
-    } else if has(FeatureKind::Hole) {
-        Some("holes")
-    } else {
-        None
+    if let Some(capabilities) = axial_capabilities(kind, hole_method(client)) {
+        let mut modes = vec![
+            AxialMode::Faces,
+            AxialMode::SameDiameter,
+            AxialMode::DiameterRange,
+            AxialMode::All,
+        ];
+        if capabilities.points {
+            modes.push(AxialMode::Points);
+        }
+        let label = declaration.scope.map_or(
+            if kind == OpKind::Tap {
+                "All eligible holes"
+            } else {
+                "All holes"
+            },
+            |scope| scope.label,
+        );
+        let role = geometry["roles"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|role| role["id"] == "axial")
+            .expect("axial capabilities need an axial geometry role");
+        role["modes"] = json!(modes);
+        role["scopeLabel"] = json!(label);
+        role["rimEdges"] = json!(capabilities.rim_edges);
+        role["heightReferences"] = json!(capabilities.height_references);
+        role["conicalFaces"] = json!(capabilities.conical_faces);
     }
+    geometry
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::super::{operation_kinds, operation_schema};
-    use chipwise_cam::spec;
+    use chipwise_cam::spec::{
+        self, OpKind,
+        targets::{self, GeometryAbsence, GeometryInput, GeometryRoleId},
+    };
     use serde_json::{Value, json};
 
-    /// Every served choice, presets included: id, native kind and targets.
-    fn served() -> Vec<(String, String, Value)> {
+    use super::super::{operation_kinds, operation_schema};
+
+    fn served() -> Vec<(String, OpKind, Value)> {
         operation_kinds()
             .into_iter()
             .map(|choice| {
-                let text = |key: &str| choice[key].as_str().unwrap().to_owned();
+                let id = choice["id"].as_str().unwrap().to_owned();
+                let kind = OpKind::of(&choice["nativeKind"]).unwrap();
                 let targets = operation_schema(&choice)["targets"].clone();
-                (text("id"), text("nativeKind"), targets)
+                (id, kind, targets)
             })
             .collect()
     }
 
-    fn geometry(id: &str) -> Value {
-        let (_, _, targets) = served()
-            .into_iter()
-            .find(|(choice, ..)| choice == id)
-            .unwrap();
-        targets["geometry"].clone()
-    }
-
-    fn scope(id: &str) -> Value {
-        geometry(id)["scope"]["id"].clone()
-    }
-
     #[test]
-    fn every_choice_declares_an_editor_label_and_honest_scope() {
-        let editors = [
-            "area", "contour", "trace", "holes", "chamfer", "surface", "rotary", "swarf",
-        ];
-        let modes = ["holes", "pockets", "edges", "faces"];
-        let mut labels = BTreeMap::new();
-        let served = served();
-        // Every listed strategy is served, and nothing else.
-        let natives: BTreeSet<_> = served
-            .iter()
-            .map(|(_, native, _)| native.as_str())
-            .collect();
+    fn every_served_choice_publishes_the_native_geometry_contract() {
+        let choices = served();
+        let natives: BTreeSet<_> = choices.iter().map(|(_, kind, _)| *kind).collect();
         let listed: BTreeSet<_> = spec::specs()
             .iter()
             .filter(|strategy| strategy.listed)
-            .map(|strategy| strategy.native_kind.as_str())
+            .map(|strategy| strategy.native_kind)
             .collect();
         assert_eq!(natives, listed);
-        for (id, _, targets) in &served {
-            let field = &targets["geometry"];
-            assert!(
-                editors.contains(&field["editor"].as_str().unwrap()),
-                "{id}: {field}"
+
+        let mut scope_labels = BTreeMap::new();
+        for (id, kind, targets) in choices {
+            let native = targets::geometry_declaration(kind);
+            let geometry = &targets["geometry"];
+            assert!(!native.label.is_empty(), "{id}");
+            assert_eq!(geometry["label"], native.label, "{id}");
+            assert_eq!(geometry["absence"], json!(native.absence), "{id}");
+            assert_eq!(
+                geometry.get("scope").is_some(),
+                native.scope.is_some(),
+                "{id}"
             );
-            assert!(!field["label"].as_str().unwrap().is_empty(), "{id}");
-            if let Some(mode) = field.get("featureMode") {
-                assert!(modes.contains(&mode.as_str().unwrap()), "{id}: {mode}");
+            for old in [
+                "editor",
+                "featureMode",
+                "axialSelection",
+                "guideRoles",
+                "completeCylinders",
+            ] {
+                assert!(geometry.get(old).is_none(), "{id}: {old}");
             }
-            // A pilot setting changes what no picks resolve, so no fixed
-            // scope can name it. Otherwise a zero minimum lets the host
-            // resolve targets itself, and the scope must name them.
-            if targets.get("nominalHoles").is_some() {
-                assert!(
-                    field.get("scope").is_none(),
-                    "{id}: setting-dependent scope"
-                );
-            } else if targets["minCount"] == 0 {
-                assert!(
-                    field["scope"].is_object(),
-                    "{id}: zero minimum without a scope"
-                );
+            for old in [
+                "chainKinds",
+                "chainClosures",
+                "chainExtensions",
+                "chainPlacement",
+                "stockContours",
+                "faceContours",
+            ] {
+                assert!(targets.get(old).is_none(), "{id}: {old}");
             }
-            if let Some(scope) = field.get("scope") {
-                let previous = labels.insert(scope["id"].to_string(), scope["label"].clone());
-                assert!(
-                    previous.is_none_or(|label| label == scope["label"]),
-                    "{id}: {scope}"
-                );
+            assert_eq!(
+                native.scope.is_some(),
+                native.absence == GeometryAbsence::Scope,
+                "{id}",
+            );
+            assert_eq!(
+                geometry["scope"]["filter"],
+                json!(kind.spec().targets.feature_scope()),
+                "{id}",
+            );
+            if let Some(scope) = native.scope {
+                assert_eq!(geometry["scope"]["id"], scope.id, "{id}");
+                assert_eq!(geometry["scope"]["label"], scope.label, "{id}");
+                let previous = scope_labels.insert(scope.id, scope.label);
+                assert!(previous.is_none_or(|label| label == scope.label), "{id}");
+            }
+            assert_eq!(
+                targets::accepts_whole(kind),
+                geometry.get("scope").is_some()
+                    && geometry["scope"].get("filter").is_none()
+                    && targets::axial_capabilities(kind, None).is_none(),
+                "{id}",
+            );
+            let roles = geometry["roles"].as_array().unwrap();
+            assert!(!roles.is_empty(), "{id}");
+            assert_eq!(roles.len(), native.roles.len(), "{id}");
+            let mut role_ids = BTreeSet::new();
+            for (role, declared) in roles.iter().zip(native.roles) {
+                assert_eq!(role["id"], json!(declared.id), "{id}");
+                assert!(role_ids.insert(role["id"].as_str().unwrap()), "{id}");
+                assert_eq!(role["label"], declared.label, "{id}");
+                assert!(!declared.label.is_empty(), "{id}");
+                assert_eq!(role["inputs"], json!(declared.inputs), "{id}");
+                assert!(!declared.inputs.is_empty(), "{id}");
+                assert_eq!(role["min"], declared.min, "{id}");
+                assert_eq!(role["ordered"], declared.ordered, "{id}");
+            }
+            for role in roles {
+                for required in role["requires"].as_array().into_iter().flatten() {
+                    assert!(role_ids.contains(required.as_str().unwrap()), "{id}");
+                }
+            }
+            for alternative in geometry["alternatives"].as_array().into_iter().flatten() {
+                for role in alternative.as_array().unwrap() {
+                    assert!(role_ids.contains(role.as_str().unwrap()), "{id}");
+                }
             }
         }
-        // One label per scope id, and no two ids share a label.
-        let mut distinct: Vec<_> = labels.values().map(Value::to_string).collect();
-        distinct.sort();
-        distinct.dedup();
-        assert_eq!(distinct.len(), labels.len(), "{labels:?}");
-    }
-
-    #[test]
-    fn editors_follow_the_chain_capabilities() {
-        for (id, _, targets) in served() {
-            let editor = targets["geometry"]["editor"].as_str().unwrap().to_owned();
-            // Area resolvers close open walls against stock and take stock contours.
-            if !targets["chainClosures"].as_array().unwrap().is_empty()
-                || targets["stockContours"] == true
-            {
-                assert_eq!(editor, "area", "{id}");
-            }
-            if targets["chainPlacement"] == true {
-                assert_eq!(editor, "contour", "{id}");
-            }
-            // A hole toolpath takes no chain at all.
-            if targets["chainKinds"].as_array().unwrap().is_empty() {
-                assert_eq!(editor, "holes", "{id}");
-            }
-        }
-    }
-
-    #[test]
-    fn area_scopes_are_shared_only_by_kinds_resolving_the_same_set() {
-        assert_eq!(
-            geometry("adaptive"),
-            json!({"editor":"area", "label":"Machining area", "featureMode":"pockets",
-                "scope":{"id":"setup-model", "label":"Setup model"}})
-        );
-        for id in ["rest", "restRough", "pencil"] {
-            assert_eq!(scope(id), "setup-model", "{id}");
-            assert_eq!(geometry(id)["featureMode"], "faces", "{id}");
-        }
-        // The setup's suggested surfaces, a subset of the model.
-        for id in ["parallel", "waterline", "steepShallow"] {
-            assert_eq!(scope(id), "suggested-surfaces", "{id}");
-        }
-        // Scallop falls back to the model when nothing is suggested.
-        assert_eq!(scope("scallop"), "suggested-surfaces-or-model");
-        assert_eq!(scope("facing"), "part-top");
-        assert_eq!(scope("flatFinish"), "setup-floors");
-        assert!(geometry("facing").get("featureMode").is_none());
-    }
-
-    #[test]
-    fn hole_scopes_follow_what_each_kind_resolves() {
-        let drill = geometry("drill");
-        assert_eq!(
-            drill,
-            json!({"editor":"holes", "label":"Holes", "featureMode":"holes", "axialSelection":true,
-                "scope":{"id":"recognized-holes", "label":"All holes", "filter":"allHoles"}})
-        );
-        for id in ["peck", "drilling"] {
-            assert_eq!(geometry(id), drill, "{id}");
-        }
-        let mut basic = drill;
-        basic.as_object_mut().unwrap().remove("axialSelection");
-        for id in ["bore", "reaming"] {
-            assert_eq!(geometry(id), basic, "{id}");
-        }
-        // The served bore is the holes preset; the native bore kind is not served.
         assert!(
-            served()
-                .iter()
-                .any(|(id, native, _)| id == "bore" && native == "holes")
+            scope_labels
+                .values()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                == scope_labels.len()
         );
-        assert!(!served().iter().any(|(_, native, _)| native == "bore"));
-        // Thread milling leaves out bores that only match a tap drill; a tap
-        // takes those, and with a tap drill set every recognized hole.
-        assert_eq!(scope("threadMill"), "recognized-threads");
-        assert!(geometry("tap").get("scope").is_none());
-        assert_eq!(geometry("tap")["editor"], "holes");
-        assert_eq!(scope("counterbore"), "recognized-counterbores");
-        // An authored spot drill waits for picks.
-        assert!(geometry("spot").get("scope").is_none());
     }
 
     #[test]
-    fn guides_and_rotary_faces_name_what_is_selected() {
-        assert_eq!(
-            geometry("contour"),
-            json!({"editor":"contour", "label":"Contours",
-                "scope":{"id":"part-outline", "label":"Part outline"}})
-        );
-        assert_eq!(geometry("wallFinish")["editor"], "contour");
-        assert_eq!(geometry("wallFinish")["completeCylinders"], true);
-        assert_eq!(
-            geometry("trace"),
-            json!({"editor":"trace", "label":"Curves"})
-        );
-        assert_eq!(geometry("wrapped_trace"), geometry("trace"));
-        assert_eq!(geometry("chamfer")["featureMode"], "edges");
-        assert_eq!(geometry("swarf")["editor"], "swarf");
-        assert_eq!(
-            geometry("swarf")["guideRoles"],
-            json!(["Lower guide", "Upper guide"])
-        );
-        assert!(geometry("swarf").get("scope").is_none());
-        assert!(geometry("wrapped_pocket").get("scope").is_none());
-        // A positive minimum the bar's own suggestion still satisfies.
-        for id in ["rotary_rough", "rotary_finish"] {
-            assert_eq!(geometry(id)["editor"], "rotary", "{id}");
-            assert_eq!(scope(id), "turned-faces", "{id}");
+    fn every_kind_declares_its_actual_selection_inputs() {
+        use GeometryInput::{AxialSites, Chain, FaceContours, Faces};
+        for &kind in OpKind::ALL {
+            let declaration = targets::geometry_declaration(kind);
+            let axial = declaration
+                .roles
+                .iter()
+                .any(|role| role.inputs.contains(&AxialSites));
+            assert_eq!(
+                axial,
+                targets::axial_capabilities(kind, None).is_some(),
+                "{kind}"
+            );
+            let main = declaration
+                .roles
+                .iter()
+                .find(|role| matches!(role.id, GeometryRoleId::Primary | GeometryRoleId::Axial))
+                .unwrap();
+            assert_eq!(
+                main.inputs.contains(&Faces) || axial,
+                !kind.spec().targets.faces.is_empty(),
+                "{kind}",
+            );
+            assert_eq!(
+                main.inputs.contains(&FaceContours),
+                targets::face_contours(kind),
+                "{kind}",
+            );
+            for role in declaration.roles {
+                assert_eq!(
+                    role.inputs.contains(&Chain),
+                    !role.chain_kinds.is_empty(),
+                    "{kind}"
+                );
+                assert!(
+                    !role.chain_extensions || role.chain_kinds.contains(&"open"),
+                    "{kind}"
+                );
+                assert!(!role.chain_placement || role.ordered, "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn axial_modes_follow_the_native_method_for_every_served_choice() {
+        for (id, kind, targets) in served() {
+            let axial = targets["geometry"]["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|role| role["id"] == "axial");
+            let capabilities = targets::axial_capabilities(kind, targets::hole_method(&id));
+            assert_eq!(axial.is_some(), capabilities.is_some(), "{id}");
+            if let (Some(role), Some(capabilities)) = (axial, capabilities) {
+                let modes = role["modes"].as_array().unwrap();
+                for mode in ["faces", "sameDiameter", "diameterRange", "all"] {
+                    assert!(modes.contains(&json!(mode)), "{id}");
+                }
+                assert_eq!(
+                    modes.contains(&json!("points")),
+                    capabilities.points,
+                    "{id}"
+                );
+                assert_eq!(role["rimEdges"], capabilities.rim_edges, "{id}");
+                assert_eq!(
+                    role["heightReferences"], capabilities.height_references,
+                    "{id}"
+                );
+                assert_eq!(role["conicalFaces"], capabilities.conical_faces, "{id}");
+                assert!(!role["scopeLabel"].as_str().unwrap().is_empty(), "{id}");
+            }
         }
     }
 }

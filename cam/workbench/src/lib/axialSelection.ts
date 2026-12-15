@@ -10,7 +10,9 @@ export interface AxialFeature {
   opening?: {center?: number[]} | null;
 }
 
-export type AxialMode = 'faces' | 'sameDiameter' | 'diameterRange' | 'points';
+export type AxialMode = 'faces' | 'sameDiameter' | 'diameterRange' | 'points' | 'all';
+export const axialFacePick = 'axialFaces';
+export const axialRimPick = 'axialRims';
 export type AxialReference = 'segment' | 'hole';
 export type AxialOrder = 'selection' | 'shortestDistance' | 'insideOut' | 'x' | 'y';
 export interface AxialPoint {
@@ -49,19 +51,39 @@ export interface AxialSite {
   bottomZ: number;
 }
 
-// A new selection keeps settings that consume its geometry. Method-owned
-// inputs are cleared so changing methods cannot reuse a hidden selection.
+interface AxialCapabilities {
+  modes: readonly AxialMode[];
+  rimEdges?: boolean;
+  conicalFaces?: boolean;
+  heightReferences?: boolean;
+  scopeLabel?: string;
+}
+
+export function axialCapabilities(geometry: {roles?: readonly {id: string; inputs: readonly string[]}[]} | null | undefined): AxialCapabilities | undefined {
+  const role = geometry?.roles?.find((role) => role.id === 'axial' && role.inputs.includes('axialSites'));
+  const capability = role as AxialCapabilities | undefined;
+  return Array.isArray(capability?.modes) ? capability : undefined;
+}
+
+export function axialSettings(targets: any, scopeFilter?: string): AxialSettings {
+  return targets.axial ?? {mode:scopeFilter && targets.filter === scopeFilter ? 'all' : 'faces'};
+}
+
+export const axialSeedMode = (mode: AxialMode) => mode === 'faces' || mode === 'sameDiameter';
+export const axialQueryMode = (mode: AxialMode) => mode === 'sameDiameter' || mode === 'diameterRange' || mode === 'all';
+
+// Carry settings that still apply to the chosen selection.
 export function withAxialSettings(targets: any, axial: AxialSettings) {
   const next = {...targets, axial:{...axial}};
   delete next.filter;
-  if (axial.mode !== 'faces' && axial.mode !== 'sameDiameter') {
-    for (const key of ['features', 'faces', 'faceSetSizes', 'face_references']) delete next[key];
+  if (!axialSeedMode(axial.mode)) {
+    for (const key of ['features', 'faces', 'faceSetSizes', 'face_references', 'edges', 'edge_references', 'chains']) delete next[key];
   }
   if (axial.mode !== 'sameDiameter') {
     delete next.axial.sameDepth;
     delete next.axial.sameTop;
   }
-  if (axial.mode !== 'sameDiameter' && axial.mode !== 'diameterRange') delete next.axial.exclude;
+  if (!axialQueryMode(axial.mode)) delete next.axial.exclude;
   if (axial.mode !== 'diameterRange') delete next.axial.range;
   if (axial.mode !== 'points') delete next.axial.points;
   else {

@@ -152,7 +152,10 @@ fn trace_edges(
     let [guide] = target.strokes.as_slice() else {
         panic!("expected a single stroke")
     };
-    assert_eq!(guide.edges, pick(&part));
+    let expected: std::collections::BTreeSet<_> =
+        pick(&part).iter().map(|id| format!("edge-{id}")).collect();
+    let resolved: std::collections::BTreeSet<_> = guide.edges.iter().cloned().collect();
+    assert_eq!(resolved, expected);
     assert!((guide.guide.length() - stroke).abs() < 1e-6);
     let last = cuts.last().unwrap().curve.end();
     let z = target

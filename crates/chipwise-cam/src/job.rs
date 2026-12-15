@@ -542,12 +542,7 @@ impl<'a> Library<'a> {
             kind,
             operation.method.as_deref(),
             wanted.get("hole_method"),
-        )?
-        .or_else(|| {
-            target["axial_site"]
-                .is_object()
-                .then_some(crate::spec::targets::DRILL_METHOD)
-        });
+        )?;
         let drill_only = hole_method == Some(crate::spec::targets::DRILL_METHOD);
         let bore_only = hole_method == Some("bore");
         let types = CuttingSpec::for_operation(kind).selectable_types(hole_method);

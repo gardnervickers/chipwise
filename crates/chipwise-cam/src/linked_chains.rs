@@ -1,7 +1,6 @@
 //! Operation links share STEP curve identities. Selection roles, setup, projection,
 //! stock, and cut depth are always resolved by the receiving strategy.
 use super::{GeometryChain, Job, Operation, OperationTargets, Part, job, normalize_geometry};
-use crate::operation_targets::WORKBENCH_TARGETS;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -62,15 +61,7 @@ fn bind_curves(chains: &mut [GeometryChain], uses: &[ChainUse]) -> Result<(), St
 impl Operation {
     /// Authored source operation, including a generated operation’s workbench selection.
     pub fn chain_source(&self) -> Option<&str> {
-        if let Some(selection) = self
-            .overrides
-            .get(WORKBENCH_TARGETS)
-            .and_then(|v| v.get("selection"))
-        {
-            selection["chainSource"].as_str()
-        } else {
-            self.targets.as_ref()?.chain_source.as_deref()
-        }
+        self.targets.as_ref()?.chain_source.as_deref()
     }
 }
 
@@ -104,14 +95,11 @@ pub(super) fn normalize_operations(
         .iter()
         .filter(|op| roots.contains(op.id.as_str()))
     {
-        let chains = if let Some(raw) = op.overrides.get(WORKBENCH_TARGETS) {
-            raw["selection"].get("chains").cloned()
-        } else {
-            op.targets
-                .as_ref()
-                .filter(|t| !t.chains.is_empty())
-                .map(|t| json!(t.chains))
-        };
+        let chains = op
+            .targets
+            .as_ref()
+            .filter(|t| !t.chains.is_empty())
+            .map(|t| json!(t.chains));
         if let Some(chains) = chains {
             donors.insert(op.id.clone(), chains);
         }
@@ -135,7 +123,6 @@ pub(super) fn normalize_operations(
             continue;
         }
         let saved_targets = op.targets.clone();
-        let saved_override = op.overrides.get(WORKBENCH_TARGETS).cloned();
         let resolve = |uses: &[ChainUse]| -> Result<Vec<GeometryChain>, String> {
             let source = root_source(&op.id, &links)?;
             let chains = donors.get(source)
@@ -155,35 +142,22 @@ pub(super) fn normalize_operations(
             targets.chain_source = None;
             Ok(())
         };
-        let mut targets = match &saved_override {
-            Some(raw) => {
-                serde_json::from_value(raw["selection"].clone()).map_err(|e| e.to_string())?
-            }
-            None => saved_targets
-                .clone()
-                .ok_or("Missing operation chain reference")?,
-        };
-        if let Err(reason) = apply(&mut targets) {
+        let targets = op
+            .targets
+            .as_mut()
+            .expect("source is part of typed targets");
+        if let Err(reason) = apply(targets) {
             failures.insert(op.id.clone(), reason);
-        } else if saved_override.is_some() {
-            op.overrides
-                .insert(WORKBENCH_TARGETS.into(), json!({"selection":targets}));
-        } else {
-            op.targets = Some(targets);
         }
-        saved.insert(op.id.clone(), (saved_targets, saved_override));
+        saved.insert(op.id.clone(), saved_targets);
     }
-    let result = normalize_geometry(plan, job, part, tools)?;
-
-    // Preserve the authored links when writing the job, including on failure.
+    let result = normalize_geometry(plan, job, part, tools);
     for op in &mut job.operations {
-        if let Some((targets, raw)) = saved.remove(&op.id) {
+        if let Some(targets) = saved.remove(&op.id) {
             op.targets = targets;
-            if let Some(raw) = raw {
-                op.overrides.insert(WORKBENCH_TARGETS.into(), raw);
-            }
         }
     }
+    let result = result?;
     // A chain can become unusable in an intermediate receiver's setup. Its
     // dependents must also require repair, even if their own projection fits.
     let resolved = geometries(plan);

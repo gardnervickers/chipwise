@@ -5,6 +5,7 @@
 import { compound } from '../../contracts/compound.js';
 import { shownFields, stateOf, widgetOf } from '../../contracts/fields.js';
 import { groupSteps, nextNeeding, problemStep } from '../../contracts/opsteps.js';
+import { chainRole } from '../../contracts/geometry.js';
 import { chainsFor } from '../../contracts/chains.js';
 import { S, viewport } from './state.ts';
 import { onPickStep } from './picking.ts';
@@ -26,7 +27,7 @@ export function targetSpec(op: any) {
   const kind = manifest.kind(op.kind);
   const fields = manifest.fields(op.kind);
   const t = kind?.schema?.targets;
-  const hasBoundary = fields.some((f: any) => widgetOf(f) === 'boundary' && f.editable) || Boolean(t?.chainKinds?.includes('closed'));
+  const hasBoundary = fields.some((f: any) => widgetOf(f) === 'boundary' && f.editable) || Boolean(chainRole(t)?.chainKinds?.includes('closed'));
   // A rectangle to stay inside gives way to a boundary where the kind has one.
   const yields = (f: any) => widgetOf(f) === 'containment' && hasBoundary;
   const lists = fields.filter((f: any) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));

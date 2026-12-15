@@ -196,6 +196,93 @@ impl Part {
         Ok(self.walk_edges(ids, CHAIN_HELP)?.chain(reversed))
     }
 
+    /// Resolve a standalone edge in its native STEP sample direction.
+    pub(super) fn native_edge_curve(
+        &self,
+        id: &str,
+    ) -> Result<(GeometryChain, Vec<[f64; 3]>), String> {
+        let index = id
+            .strip_prefix("edge-")
+            .unwrap_or(id)
+            .parse::<usize>()
+            .map_err(|_| "A picked edge has an invalid reference. Re-pick it.")?;
+        let walk = self.walk_edges(&[format!("edge-{index}")], CHAIN_HELP)?;
+        let reversed = !walk.edges[0].1;
+        let chain = walk.chain(reversed);
+        let mut points = walk.vertices;
+        if reversed {
+            points.reverse();
+        }
+        Ok((chain, points))
+    }
+
+    /// Split edge picks in authoring order at disconnected edges and closed
+    /// loops. Topological vertices distinguish coincident but unrelated picks.
+    pub(super) fn picked_edge_chains(&self, ids: &[String]) -> Result<Vec<GeometryChain>, String> {
+        let mut result = Vec::new();
+        let mut route = Vec::<String>::new();
+        let mut vertices = BTreeSet::new();
+        let mut start = 0;
+        let mut end = 0;
+        let mut first_forward = true;
+        let push = |result: &mut Vec<_>, route: &[String], forward| -> Result<(), String> {
+            if let Some(first) = route.first() {
+                let walk = self.walk_edges(route, CHAIN_HELP)?;
+                let id = first["edge-".len()..].parse::<usize>().unwrap();
+                let native = walk.edges.iter().find(|&&(edge, _)| edge == id).unwrap().1;
+                result.push(walk.chain(native != forward));
+            }
+            Ok(())
+        };
+        for id in ids {
+            let id = id.strip_prefix("edge-").unwrap_or(id);
+            let index = id
+                .parse::<usize>()
+                .ok()
+                .filter(|n| id == n.to_string())
+                .ok_or("A picked edge has an invalid reference. Re-pick it.")?;
+            let [a, b] = <[usize; 2]>::deserialize(&self.mesh["edge_vertices"][index])
+                .map_err(|_| "A picked edge has no STEP vertices. Re-pick it.")?;
+            let key = format!("edge-{index}");
+            if route.len() == 1
+                && start != end
+                && a != b
+                && end != a
+                && end != b
+                && (start == a || start == b)
+            {
+                std::mem::swap(&mut start, &mut end);
+                first_forward = !first_forward;
+            }
+            let next = if end == a {
+                Some(b)
+            } else if end == b {
+                Some(a)
+            } else {
+                None
+            };
+            if !route.is_empty()
+                && start != end
+                && a != b
+                && next.is_some_and(|v| v == start || !vertices.contains(&v))
+            {
+                end = next.unwrap();
+                vertices.insert(end);
+            } else {
+                push(&mut result, &route, first_forward)?;
+                route.clear();
+                vertices.clear();
+                start = a;
+                end = b;
+                first_forward = true;
+                vertices.extend([a, b]);
+            }
+            route.push(key);
+        }
+        push(&mut result, &route, first_forward)?;
+        Ok(result)
+    }
+
     /// Return directed polyline vertices without silently accepting a changed open/closed shape.
     pub fn resolve_chain(&self, chain: &GeometryChain) -> Result<Vec<[f64; 3]>, String> {
         Ok(self.resolve_curve(chain)?.points)

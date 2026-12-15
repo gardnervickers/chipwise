@@ -390,12 +390,6 @@ pub fn operation_schema(choice: &Value) -> Value {
         })
         .collect::<Vec<_>>();
     let mut targets = json!(strategy.targets);
-    targets["chainKinds"] = json!(spec::targets::chain_kinds(strategy.native_kind));
-    targets["faceContours"] = json!(spec::targets::face_contours(strategy.native_kind));
-    targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
-    targets["chainPlacement"] = json!(spec::targets::chain_placement(strategy.native_kind));
-    targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
-    targets["stockContours"] = json!(spec::targets::stock_contours(strategy.native_kind));
     targets["geometry"] = geometry::field(strategy.native_kind, id);
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind, id),

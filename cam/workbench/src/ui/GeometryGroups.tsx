@@ -1,20 +1,22 @@
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { S } from '../app/state.ts';
-import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, geometryEditor, geometryGroups, geometryListHover, geometrySaving, moveSurfaceAssignment, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft } from '../app/geometry.ts';
-import { ADDITIONAL_AXIAL_STOCK, groupKey, groupValue, pendingGroupLabels, type GeometryGroup, type GroupLabel, type GroupOverride } from '../lib/geometryGroups.ts';
+import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, geometryEditor, geometryGroups, geometryListHover, geometrySaving, moveSurfaceAssignment, reuseSurfaceAssignmentFaces, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft, surfaceGroupActions, surfaceGroupFaces, surfaceMembership } from '../app/geometry.ts';
+import { ADDITIONAL_AXIAL_STOCK, ADDITIONAL_CLEARANCE, groupValue, hasDuplicateGroup, matchesGroupRow, pendingGroupLabels, surfaceAction, surfaceActions, surfaceKey, type GeometryGroup, type GroupLabel, type GroupOverride } from '../lib/geometryGroups.ts';
 import { faceKey } from '../lib/geometryEdit.ts';
+import { faceSources } from '../lib/reuseFaces.ts';
 import { num, plural } from '../lib/format.ts';
 import { readText } from '../lib/values.ts';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
 import { pickBox } from '../app/picking.ts';
 
-const fieldLabel = (key: string, field?: any) =>
-  key === ADDITIONAL_AXIAL_STOCK ? 'Additional axial stock' : field?.label ?? key;
+const fieldLabel = (key: string, field?: any) => ({
+  [ADDITIONAL_AXIAL_STOCK]:'Additional axial stock', [ADDITIONAL_CLEARANCE]:'Additional clearance',
+}[key] ?? field?.label ?? key);
 
 function location(group: GroupLabel, centers: Map<string, number[]>) {
   const faces = group.selector.faces.map(faceKey);
   const points = faces.map((face) => centers.get(face)).filter((point) => point != null);
-  const coordinates = points.length === faces.length
+  const coordinates = points.length > 0 && points.length === faces.length
     ? ['X', 'Y'].map((axis, i) => `${axis} ${num(points.reduce((sum, pt) => sum + pt[i], 0) / points.length, 1)}`).join(' · ')
     : '';
   return coordinates || plural(faces.length, 'face');
@@ -22,16 +24,16 @@ function location(group: GroupLabel, centers: Map<string, number[]>) {
 
 export function GroupAllowances({op}: {op: any}) {
   const job = S.job!;
-  const groups: (GroupLabel | GeometryGroup)[] = job.planning ? pendingGroupLabels(S.geoGroupPending, job, op.id) : geometryGroups(op);
+  const groups = geometryGroups(op);
+  const pending = pendingGroupLabels(S.geoGroupPending, job, op.id);
   const saved: GroupOverride[] = op.groupOverrides ?? [];
-  const known = new Set(groups.map((group) => groupKey(group.selector)));
-  const stale = job.planning ? [] : saved.filter((entry) => !known.has(groupKey(entry.selector)));
   const label = useId();
+  const reuseId = useId();
   const selected = selectedGeometryGroup(op);
   const fields = S.manifest!.fields(op.kind);
   const assignment = surfaceAssignmentDraft(op);
-  const machineGroups = groups.some((group) => 'editableKeys' in group && group.editableKeys.includes(ADDITIONAL_AXIAL_STOCK));
-  if (!groups.length && !saved.length) return null;
+  const actions = surfaceGroupActions(op);
+  if (!actions.length && !groups.length && !saved.length) return null;
   const features: any[] = S.features.get(S.doc.opSetup.get(op.id)) ?? [];
   const centers = new Map<string, number[]>();
   for (const f of features) {
@@ -39,32 +41,53 @@ export function GroupAllowances({op}: {op: any}) {
     if (point && f.faces?.length === 1 && f.id === f.faces[0]) centers.set(faceKey(f.id), point);
   }
   const disabled = Boolean(job.planning || S.edits.size || S.preview?.applying || geometryEditor(op).draft || geometrySaving(op) || pickBox(op) || S.live || S.orientPick || S.valuePick);
-  const duplicate = assignment && saved.some((entry) => entry !== assignment.entry &&
-    groupKey(entry.selector) === groupKey({faces:assignment.faces}));
+  const canPick = surfaceGroupFaces(op).length > 0;
+  const duplicate = assignment && hasDuplicateGroup(saved, {selector:{faces:assignment.faces}, role:assignment.role}, assignment.entry);
+  const sources = assignment ? faceSources(job.setups, op.id).filter((source) => surfaceMembership(op, source.faces)) : [];
+  const row = (group: GroupLabel | GeometryGroup, entry?: GroupOverride) =>
+    <GroupRow key={surfaceKey(group)} group={group} op={op} fields={fields} location={location(group, centers)}
+      saved={entry} canEditFaces={canPick && actions.includes(surfaceAction(group))}
+      disabled={disabled || !!assignment} selected={selected === surfaceKey(group)} />;
   return <section class="sec" aria-labelledby={label}>
     <div class="allowance-section-head">
       <span class="label" id={label}>Surface Manager</span>
       {job.planning && <span class="allowance-status" role="status">Planning</span>}
-      {machineGroups && !assignment && <button type="button" class="btn quiet small" disabled={disabled}
-        onClick={() => startSurfaceAssignment(op)}>Add Machine group</button>}
     </div>
-    {assignment && <div class="allowance-section-head">
-      <span role="status">{duplicate ? 'These faces already form a group' : plural(assignment.faces.length, 'face') + ' selected'}</span>
-      <button type="button" class="btn quiet small" onClick={cancelSurfaceAssignment}>Cancel</button>
-      <button type="button" class="btn small" disabled={disabled || !assignment.faces.length || !!duplicate}
-        onClick={() => saveSurfaceAssignment(op, job)}>Save faces</button>
+    {!assignment && actions.length > 0 && <div class="acts">
+      {actions.map((role) => <button type="button" key={role} class="btn quiet small" disabled={disabled || !canPick}
+        onClick={() => startSurfaceAssignment(op, role)}>Add {surfaceActions[role]} group</button>)}
     </div>}
+    {assignment && <>
+      <div class="allowance-section-head">
+        <span role="status">{duplicate ? 'These faces already form a ' + surfaceActions[assignment.role] + ' group'
+          : surfaceActions[assignment.role] + ' · ' + plural(assignment.faces.length, 'face') + ' selected'}</span>
+        <button type="button" class="btn quiet small" disabled={Boolean(S.edits.size)} onClick={cancelSurfaceAssignment}>Cancel</button>
+        <button type="button" class="btn small" disabled={disabled || !assignment.faces.length || !!duplicate}
+          onClick={() => saveSurfaceAssignment(op, job)}>Save faces</button>
+      </div>
+      {sources.length > 0 && <div class="fld">
+        <label for={reuseId}>Use faces from</label>
+        <select id={reuseId} class="input" value="" disabled={disabled} onChange={(event) => {
+          const source = sources[Number(event.currentTarget.value)];
+          if (!event.currentTarget.value || !source) return;
+          event.currentTarget.value = '';
+          reuseSurfaceAssignmentFaces(op, source.faces);
+        }}>
+          <option value="">Choose face set</option>
+          {sources.map((source, index) => <option key={index} value={index}>{source.label}</option>)}
+        </select>
+      </div>}
+    </>}
     <ul class="geo-items">
-      {[...groups].sort((a, b) =>
-        ('editableKeys' in a ? a.order ?? -1 : -1) - ('editableKeys' in b ? b.order ?? -1 : -1)).map((group) => {
-        const key = groupKey(group.selector);
-        return <GroupRow key={key} group={group} op={op} fields={fields} location={location(group, centers)}
-          saved={saved.find((entry) => groupKey(entry.selector) === key)}
-          disabled={disabled || !!assignment} selected={selected === key} />;
-      })}
-      {stale.map((entry, i) => <li key={`${groupKey(entry.selector)}:${i}`} class="feature-allowance">
+      {pending.map((group) => row(group))}
+      {groups.filter((group) => group.order == null).map((group) => row(group))}
+      {!job.planning && saved.map((entry, index) => {
+        const resolved = groups.find((group) => matchesGroupRow(group, entry, index));
+        if (resolved) return row(resolved, entry);
+        const role = surfaceAction(entry);
+        return <li key={`unavailable:${surfaceKey(entry)}:${index}`} class="feature-allowance">
         <div class="allowance-head">
-          <span>Surface selection unavailable</span>
+          <span>{surfaceActions[role]} surfaces unavailable</span>
           <span class="allowance-detail">Faces {entry.selector.faces.join(', ')}</span>
           <IconButton class="allowance-clear" icon="close" label="Remove surface assignment" small disabled={disabled || !!assignment}
             onClick={() => clearGeometryGroup(op, entry, job)} />
@@ -76,18 +99,20 @@ export function GroupAllowances({op}: {op: any}) {
             <span>{name}</span>
             <span>{num(value, 3)} mm</span>
             <IconButton icon="close" label={clear} small disabled={disabled || !!assignment}
-              onClick={() => editGeometryGroup(op, entry.selector, key, null, clear, job)} />
+              onClick={() => editGeometryGroup(op, entry, index, key, null, clear, job)} />
           </div>;
         })}
-        {machineGroups && <div class="allowance-field">
-          <button type="button" class="btn quiet small" disabled={disabled || !!assignment} onClick={() => startSurfaceAssignment(op, entry)}>Edit faces</button>
+        {actions.includes(role) && <div class="allowance-field">
+          <button type="button" class="btn quiet small" disabled={disabled || !!assignment || !canPick}
+            onClick={() => startSurfaceAssignment(op, role, entry)}>Edit faces</button>
         </div>}
-      </li>)}
+      </li>;
+      })}
     </ul>
   </section>;
 }
 
-function GroupRow({group, op, fields, location, disabled, selected, saved}: {group: GroupLabel | GeometryGroup, op: any, fields: any[], location: string, disabled: boolean, selected: boolean, saved?: GroupOverride}) {
+function GroupRow({group, op, fields, location, disabled, selected, saved, canEditFaces}: {group: GroupLabel | GeometryGroup, op: any, fields: any[], location: string, disabled: boolean, selected: boolean, saved?: GroupOverride, canEditFaces: boolean}) {
   const row = useRef<HTMLLIElement>(null);
   const fieldset = useId();
   const settings = 'editableKeys' in group ? group : null;
@@ -95,16 +120,16 @@ function GroupRow({group, op, fields, location, disabled, selected, saved}: {gro
   const hide = () => geometryListHover(op, null);
   const overrides = Object.keys(settings?.overrides ?? {});
   const keys = [...new Set([...settings?.editableKeys ?? [], ...overrides])];
-  const machine = settings?.editableKeys.includes(ADDITIONAL_AXIAL_STOCK);
-  const status = overrides.length ? machine ? 'Machine' : 'Override' : 'Inherited';
-  const value = !selected && settings ? groupValue(settings, machine ? ADDITIONAL_AXIAL_STOCK : keys[0]) : undefined;
+  const role = surfaceAction(group);
+  const status = saved ? surfaceActions[role] : 'Inherited';
+  const value = !selected && settings ? groupValue(settings, keys[0]) : undefined;
   const summary = Number.isFinite(value) ? `${num(value!, 3)} mm · ${status}` : status;
   useLayoutEffect(() => {
     if (selected) row.current?.scrollIntoView({block:'nearest'});
   }, [selected]);
   return <li ref={row} class={cx('feature-allowance', selected && 'selected')} onPointerEnter={show} onPointerLeave={hide}>
     <button type="button" class="allowance-head" aria-expanded={selected && Boolean(settings)} aria-controls={fieldset} disabled={!settings}
-      onClick={() => selectGeometryGroup(op, selected ? null : group.selector)} onFocus={show} onBlur={hide}>
+      onClick={() => selectGeometryGroup(op, selected ? null : group)} onFocus={show} onBlur={hide}>
       <span>{group.label}</span>
       <span class="allowance-detail">{location}</span>
       {settings && <span class="allowance-status">{summary}</span>}
@@ -115,11 +140,11 @@ function GroupRow({group, op, fields, location, disabled, selected, saved}: {gro
         field={fields.find((field) => field.key === key)} disabled={disabled} />)}
       {selected && settings && settings.shadowedFaces > 0 &&
         <div class="allowance-field">{plural(settings.shadowedFaces, 'face')} assigned by a later row</div>}
-      {selected && machine && saved && <div class="allowance-field">
-        <button type="button" class="btn quiet small" disabled={disabled} onClick={() => startSurfaceAssignment(op, saved)}>Edit faces</button>
+      {selected && saved && <div class="allowance-field">
+        {canEditFaces && <button type="button" class="btn quiet small" disabled={disabled} onClick={() => startSurfaceAssignment(op, role, saved)}>Edit faces</button>}
         <button type="button" class="btn quiet small" disabled={disabled} onClick={() => clearGeometryGroup(op, saved, S.job!)}>Remove</button>
       </div>}
-      {selected && machine && saved && op.groupOverrides.length > 1 && <div class="allowance-field">
+      {selected && saved && op.groupOverrides.length > 1 && <div class="allowance-field">
         <button type="button" class="btn quiet small" disabled={disabled || settings?.order === 0}
           onClick={() => moveSurfaceAssignment(op, saved, -1, S.job!)}>Move earlier</button>
         <button type="button" class="btn quiet small" disabled={disabled || settings?.order === op.groupOverrides.length - 1}
@@ -134,15 +159,18 @@ function AllowanceField({group, op, fieldKey, field, disabled}: {group: Geometry
   const [invalid, setInvalid] = useState(false);
   const pinned = Object.hasOwn(group.overrides, fieldKey);
   const axial = fieldKey === ADDITIONAL_AXIAL_STOCK;
-  const value = axial ? group.overrides[fieldKey] ?? 0 : groupValue(group, fieldKey);
+  const clearance = fieldKey === ADDITIONAL_CLEARANCE;
+  const additive = axial || clearance;
+  const total = axial ? 'Total axial stock' : clearance ? 'Total clearance' : null;
+  const value = additive ? group.overrides[fieldKey] ?? 0 : groupValue(group, fieldKey);
   const editable = group.editableKeys.includes(fieldKey) && Number.isFinite(value);
   const label = group.labels?.[fieldKey] ?? fieldLabel(fieldKey, field);
   const unit = field?.unit ?? 'mm';
-  const clear = axial ? 'Clear additional axial stock' : `Use toolpath value for ${label.toLowerCase()}`;
-  const min = axial ? -group.inherited[fieldKey] : 0;
+  const clear = additive ? `Clear ${label.toLowerCase()}` : `Use toolpath value for ${label.toLowerCase()}`;
+  const min = additive ? -group.inherited[fieldKey] : 0;
   const edit = (next: number | null, action: string) => {
     setInvalid(false);
-    editGeometryGroup(op, group.selector, fieldKey, next, action, job);
+    editGeometryGroup(op, group, group.order, fieldKey, next, action, job);
   };
   return <div class="allowance-field">
     <label for={id}>{label}</label>
@@ -160,11 +188,11 @@ function AllowanceField({group, op, fieldKey, field, disabled}: {group: Geometry
     {pinned
       ? <button type="button" class="btn quiet small" title={clear} aria-label={clear} disabled={disabled}
         onPointerDown={(e) => e.preventDefault()} onClick={() => edit(null, clear)}>Inherit</button>
-      : !axial && <button type="button" class="btn quiet small" title={`Override ${label.toLowerCase()}`} aria-label={`Override ${label.toLowerCase()}`} disabled={disabled || !editable}
+      : !additive && <button type="button" class="btn quiet small" title={`Override ${label.toLowerCase()}`} aria-label={`Override ${label.toLowerCase()}`} disabled={disabled || !editable}
         onClick={() => edit(value, `Override ${label.toLowerCase()}`)}>Override</button>}
-    {axial && <span class="allowance-total">Total axial stock {num(groupValue(group, fieldKey), 3)} {unit}</span>}
+    {total && <span class="allowance-total">{total} {num(groupValue(group, fieldKey), 3)} {unit}</span>}
     {invalid && <span class="allowance-error" id={`${id}-error`} role="alert">
-      {axial ? 'Enter an adjustment that keeps total axial stock nonnegative.' : 'Enter zero or a positive number.'}
+      {total ? `Enter an adjustment that keeps ${total.toLowerCase()} nonnegative.` : 'Enter zero or a positive number.'}
     </span>}
   </div>;
 }

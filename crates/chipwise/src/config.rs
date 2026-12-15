@@ -81,11 +81,10 @@ pub const UNLOADED_REASON: &str =
     "The part, setup or preceding cuts no longer produce this operation.";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct OpEdit {
     pub name: Option<String>,
     pub kind: Option<String>,
-    pub targets: Option<Value>,
     pub params: Map<String, Value>,
     pub tool_id: Option<String>,
     pub duplicate_of: Option<String>,
@@ -518,6 +517,7 @@ impl Draft {
                 // Geometry restrictions passed to the engine are derived from the raw
                 // edits. Keep their unfiltered templates so resetting edits is reversible.
                 if let Some(before) = previous.get(&op.id) {
+                    op.targets.clone_from(&before.targets);
                     op.geometry = before.geometry.clone();
                     op.geometry_frame = before.geometry_frame.clone();
                     op.overrides = before.overrides.clone();
@@ -725,7 +725,7 @@ impl Draft {
                 );
             }
             let id = op_id.ok_or("missing operation ID")?;
-            self.replace_group_overrides(id, groups, prior)?;
+            self.replace_group_overrides(id, groups, prior, part)?;
             return Ok(json!({"opId":id}));
         }
         let result = match action {
@@ -808,10 +808,9 @@ impl Draft {
                 };
                 let edit = OpEdit {
                     kind: Some(kind.into()),
-                    targets: Some(validate_targets(body.get("targets").unwrap_or(&json!({})))?),
                     ..OpEdit::default()
                 };
-                let targets = decode_targets(edit.targets.as_ref().expect("validated targets"))?;
+                let targets = decode_targets(body.get("targets").unwrap_or(&json!({})))?;
                 self.insert(
                     Operation {
                         id: id.clone(),
@@ -831,7 +830,8 @@ impl Draft {
                 self.edit_op(Some(part), &id, body)?;
                 // Automatic filters remain authorable and resolve with the plan.
                 // Check explicit geometry picks before committing the new operation.
-                if has_explicit_targets(&body["targets"])
+                if body["targets"]["empty"] != true
+                    && has_explicit_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
                     plan.validate_target_edit(self.prepare(part)?, &id, part)?;
@@ -842,7 +842,8 @@ impl Draft {
             "edit" => {
                 let id = op_id.ok_or("missing operation ID")?;
                 let notice = self.edit_op(Some(part), id, body)?;
-                if has_targets(&body["targets"])
+                if body["targets"]["empty"] != true
+                    && has_targets(&body["targets"])
                     && let Some(plan) = prior
                 {
                     plan.validate_target_edit(self.prepare(part)?, id, part)?;
@@ -875,38 +876,8 @@ impl Draft {
                 if let Some(name) = &mut edit.name {
                     name.push_str(" copy");
                 }
+                op = op.copy_for_insert();
                 op.id = Uuid::new_v4().to_string();
-                op.calculated = None;
-                if let Some(targets) = edit
-                    .targets
-                    .as_ref()
-                    .filter(|_| supports_kind(op.kind.as_str()))
-                {
-                    op.targets = Some(decode_targets(targets)?);
-                    op.geometry = None;
-                    op.geometry_frame = None;
-                } else if !is_authored(&op) {
-                    if op
-                        .params
-                        .get("auto_chamfer")
-                        .is_some_and(|tag| tag["value"] == true)
-                    {
-                        op.targets = Some(OperationTargets {
-                            filter: Some(TargetFilter::Many(vec![
-                                "allOuterTopEdges".into(),
-                                "allHoleEdges".into(),
-                            ])),
-                            ..OperationTargets::default()
-                        });
-                    } else {
-                        op.geometry = Some(json!({"template":id}));
-                    }
-                }
-                op.params = Value::Null;
-                op.readouts = Value::Null;
-                op.status = None;
-                op.reason = None;
-                op.regions.clear();
                 let new_id = op.id.clone();
                 self.insert(op, edit, Some(id), None)?;
                 json!({"opId":new_id})
@@ -992,6 +963,7 @@ impl Draft {
         id: &str,
         raw: &Value,
         prior: Option<&Planned>,
+        part: &Part,
     ) -> Result<(), String> {
         let index = self.operation_index(id)?;
         let op = &self.engine.operations[index];
@@ -1002,15 +974,24 @@ impl Draft {
         }
         // Clearing obsolete entries is always possible, even when the
         // operation can no longer resolve the complete set of groups.
+        let surface =
+            feature_groups::surface_roles(op.kind).contains(&feature_groups::SurfaceRole::Avoid);
         let mut saved_rows = op.group_overrides.iter();
-        let removal_only = overrides.iter().map(|pin| pin.params.len()).sum::<usize>()
-            < op.group_overrides.iter().map(|pin| pin.params.len()).sum()
+        let removal_only = overrides
+            .iter()
+            .map(|pin| 1 + pin.params.len())
+            .sum::<usize>()
+            < op.group_overrides
+                .iter()
+                .map(|pin| 1 + pin.params.len())
+                .sum()
             && overrides.iter().all(|pin| {
-                !pin.params.is_empty()
+                (surface || !pin.params.is_empty())
                     && saved_rows.any(|saved| {
                         let mut faces = saved.selector.faces.clone();
                         faces.sort_unstable();
-                        faces == pin.selector.faces
+                        saved.role == pin.role
+                            && faces == pin.selector.faces
                             && pin.params.iter().all(|(key, value)| {
                                 saved.params.get(key).is_some_and(|old| {
                                     old == value
@@ -1024,11 +1005,41 @@ impl Draft {
             })
             && overrides
                 .iter()
-                .map(|pin| &pin.selector.faces)
+                .map(|pin| (pin.role, &pin.selector.faces))
                 .collect::<BTreeSet<_>>()
                 .len()
                 == overrides.len();
-        if !overrides.is_empty() && !removal_only {
+        if surface && !overrides.is_empty() && !removal_only {
+            let key = fields::STOCK_TO_LEAVE.native;
+            let base = op
+                .overrides
+                .get(key)
+                .and_then(Value::as_f64)
+                .or_else(|| op.params[key]["value"].as_f64())
+                .unwrap_or(0.0);
+            // A repair may leave other detached rows in place. Keep those
+            // rows visible and unresolved until each has been repaired.
+            let available = feature_groups::surface_faces(part)?;
+            let mut saved = op.group_overrides.iter().collect::<Vec<_>>();
+            let current: Vec<_> = overrides
+                .iter()
+                .filter(|row| {
+                    if row
+                        .selector
+                        .faces
+                        .iter()
+                        .any(|face| !available.contains(face))
+                        && let Some(index) = saved.iter().position(|original| original == row)
+                    {
+                        saved.remove(index);
+                        return false;
+                    }
+                    true
+                })
+                .cloned()
+                .collect();
+            feature_groups::validate_surface(op.kind, part, &current, base)?;
+        } else if !overrides.is_empty() && !removal_only {
             let plan = prior.ok_or("Wait for the current plan before editing geometry groups.")?;
             if plan.job.step.sha256 != self.engine.step.sha256
                 || plan.job.step.product != self.engine.step.product
@@ -1184,15 +1195,6 @@ impl Draft {
             keep
         });
         edit.kind = Some(kind.into());
-        // The authored picks are applied over the engine's on every plan, so
-        // they follow the split or the unusable picks would come back.
-        if let (Some(saved), Some(kept)) = (&edit.targets, &op.targets) {
-            let mut targets = serde_json::to_value(kept).map_err(|error| error.to_string())?;
-            if let Some(sizes) = kept_face_sets(saved, &kept.faces) {
-                targets[FACE_SET_SIZES] = sizes;
-            }
-            edit.targets = Some(targets);
-        }
         Ok(json!({"removed": removed}))
     }
 
@@ -1318,17 +1320,13 @@ impl Draft {
             }
         }
         if let Some(targets) = body.get("targets") {
-            if targets.is_null() {
-                edit.targets = None;
-                op.overrides.remove("__workbench_targets");
-                if op.targets.is_some() {
-                    op.targets = Some(OperationTargets::default());
-                }
+            if !targets.is_null() && targets != &json!({}) {
+                op.set_targets(decode_targets(targets)?);
             } else {
-                edit.targets = Some(validate_targets(targets)?);
-                if is_authored(op) && supports_kind(op.kind.as_str()) {
-                    op.set_targets(decode_targets(targets)?);
-                }
+                op.set_targets(OperationTargets {
+                    empty: true,
+                    ..Default::default()
+                });
             }
         }
         if body.get("targets").is_some() {
@@ -2106,64 +2104,8 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
 }
 
 /// Workbench grouping of the ordered `faces` into independent face sets, as
-/// the length of each consecutive run. Host-only: it never reaches planning.
+/// the length of each consecutive run. Grouping preserves authoring order without changing the cut.
 const FACE_SET_SIZES: &str = "faceSetSizes";
-
-/// Check picks as the workbench sends them. A single face set is the plain
-/// selection, so it keeps no grouping.
-fn validate_targets(value: &Value) -> Result<Value, String> {
-    decode_targets(value)?;
-    let mut value = value.clone();
-    if let Some(fields) = value.as_object_mut()
-        && fields
-            .get(FACE_SET_SIZES)
-            .and_then(Value::as_array)
-            .is_none_or(|sizes| sizes.len() < 2)
-    {
-        fields.remove(FACE_SET_SIZES);
-    }
-    Ok(value)
-}
-
-/// Face sets must split the picked faces exactly: each a positive count,
-/// together all of them, and no face in two sets.
-fn check_face_sets(sizes: &Value, faces: &[u64]) -> Result<(), String> {
-    if sizes.is_null() {
-        return Ok(());
-    }
-    let sizes = sizes
-        .as_array()
-        .ok_or("targets: face sets must be a list of face counts")?;
-    let mut total: u64 = 0;
-    for size in sizes {
-        let size = size
-            .as_u64()
-            .filter(|size| *size > 0)
-            .ok_or("targets: each face set must hold a whole number of faces, at least one")?;
-        total = total
-            .checked_add(size)
-            .ok_or("targets: face sets hold more faces than were picked")?;
-    }
-    if total != faces.len() as u64 {
-        return Err(format!(
-            "targets: face sets hold {total} faces but {} were picked",
-            faces.len()
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    if !faces.iter().all(|face| seen.insert(face)) {
-        return Err("targets: a face can be in only one face set".into());
-    }
-    Ok(())
-}
-
-/// The saved face sets, while the faces they group are still picked in order.
-fn kept_face_sets(saved: &Value, faces: &[u64]) -> Option<Value> {
-    let sizes = saved.get(FACE_SET_SIZES)?;
-    decode_targets(saved)
-        .is_ok_and(|picked| picked.faces == faces)
-        .then(|| sizes.clone())
-}
 
 pub fn has_targets(targets: &Value) -> bool {
     targets["filter"].is_string()
@@ -2174,7 +2116,9 @@ pub fn has_targets(targets: &Value) -> bool {
 }
 
 pub fn has_explicit_targets(targets: &Value) -> bool {
-    targets["axial"].is_object()
+    targets["whole"] == true
+        || targets["empty"] == true
+        || targets["axial"].is_object()
         || targets["swarf"].is_object()
         || targets["faceContours"].is_object()
         || targets["chainSource"].is_string()
@@ -2194,13 +2138,23 @@ pub fn has_explicit_targets(targets: &Value) -> bool {
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
     let mut native = value.clone();
-    let face_sets = native
-        .as_object_mut()
-        .and_then(|fields| fields.remove(FACE_SET_SIZES));
-    let targets: OperationTargets =
-        serde_json::from_value(native).map_err(|error| format!("targets: {error}"))?;
-    if let Some(sizes) = &face_sets {
-        check_face_sets(sizes, &targets.faces)?;
+    let grouped = native.get(FACE_SET_SIZES).is_some_and(|v| !v.is_null());
+    if !grouped && let Some(fields) = native.as_object_mut() {
+        fields.remove(FACE_SET_SIZES);
+    }
+    let mut targets: OperationTargets = serde_json::from_value(native).map_err(|error| {
+        if grouped {
+            format!("targets with face sets: {error}")
+        } else {
+            format!("targets: {error}")
+        }
+    })?;
+    if grouped && targets.face_set_sizes.is_empty() && !targets.faces.is_empty() {
+        return Err("The face sets do not cover the selected faces.".into());
+    }
+    targets.validate_face_sets()?;
+    if targets.face_set_sizes.len() == 1 {
+        targets.face_set_sizes.clear();
     }
     let filters: &[String] = match &targets.filter {
         Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
@@ -2454,11 +2408,6 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             fields::TOOL.native.into(),
             json!(native_id.as_ref().unwrap_or(tool_id)),
         );
-    }
-    if let Some(targets) = &edit.targets {
-        if supports_kind(op.kind.as_str()) || !is_authored(op) {
-            op.set_targets(decode_targets(targets)?);
-        }
     }
     Ok(())
 }

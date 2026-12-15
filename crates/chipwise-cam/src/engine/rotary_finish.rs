@@ -26,6 +26,7 @@ use super::spec::params::{
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::intent::{RotaryBandIntent, RotaryBoundary, RotaryFinishIntent, RotaryFrame};
+use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
 
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
@@ -81,16 +82,7 @@ impl PickedBand {
     ) -> Result<Self, NextPlanError> {
         let operation = input.operation;
         let invalid = |message: String| super::input_error(operation, message);
-        let faces: Vec<u32> = input.geometry["faces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|face| {
-                face.as_u64()
-                    .and_then(|face| u32::try_from(face).ok())
-                    .ok_or_else(|| invalid("A picked face is not in the part".into()))
-            })
-            .collect::<Result<_, _>>()?;
+        let faces = picked_rotary_faces(input.geometry).map_err(invalid)?;
         if faces.is_empty() {
             return Err(invalid(format!(
                 "Pick the faces around the rotary axis for {verb}"
@@ -233,16 +225,13 @@ impl PickedBand {
         frame: &WrapFrame,
         geometry: &Value,
     ) -> Result<RotaryBandIntent, String> {
-        let boundary = geometry
-            .get("part_chains")
-            .map(|value| {
-                let paths: Vec<Vec<chipwise_geom::Point3>> = serde_json::from_value(value.clone())
-                    .map_err(|error| format!("Invalid rotary chains: {error}"))?;
+        let boundary = ResolvedChains::read(geometry)?
+            .map(|ResolvedChains { chains, paths }| {
                 let (region, around) = frame
                     .project_loops(&paths)
                     .map_err(|error| error.to_string())?;
                 Ok::<_, String>(RotaryBoundary {
-                    chains: resolved_chains(geometry)?,
+                    chains,
                     region,
                     around,
                 })
@@ -1139,22 +1128,6 @@ impl NextPlanner for Planner {
             Ok(picked.annotate(planned))
         })
     }
-}
-
-/// Preserve the original edges on each connected path if supplied.
-pub(super) fn resolved_chains(geometry: &Value) -> Result<Vec<crate::GeometryChain>, String> {
-    let Some(chains) = geometry.get("resolved_chains") else {
-        return Ok(Vec::new());
-    };
-    let chains: Vec<crate::GeometryChain> = serde_json::from_value(chains.clone())
-        .map_err(|error| format!("Invalid rotary chain sources: {error}"))?;
-    if geometry["part_chains"]
-        .as_array()
-        .is_none_or(|paths| paths.len() != chains.len())
-    {
-        return Err("Each rotary chain needs its own path.".into());
-    }
-    Ok(chains)
 }
 
 /// Bound the search by the shorter angular span. Keep the actual projected

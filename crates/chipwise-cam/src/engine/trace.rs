@@ -23,8 +23,6 @@ use crate::{
 
 /// Picked edges must lie this close to one level in the setup frame, in mm.
 const EDGE_LEVEL_TOLERANCE_MM: f64 = 0.05;
-/// Picked edges whose ends are this close continue one stroke, in mm.
-const CHAIN_GAP_MM: f64 = 1e-3;
 /// Depth below the stock top when none is given, in millimetres.
 const DEFAULT_STOCK_TOP_DEPTH_MM: f64 = 0.2;
 /// Angle a picked-edge trace ramps down each level along its stroke, in degrees.
@@ -161,7 +159,7 @@ impl NextPlanner for Planner {
                 ),
             };
             let to_chart = resolved.frame.inverse();
-            let chains = edge_chains(input.geometry, input.part, |point| {
+            let chains = resolved_strokes(input.geometry, |point| {
                 to_chart.apply_point(PointIn::new(point)).into_inner()
             })
             .map_err(invalid)?;
@@ -325,98 +323,29 @@ fn parameter<'a, T: ?Sized>(operation: PlanOperation<'a>, param: &Param<T>) -> O
         .filter(|value| !value.is_null())
 }
 
-/// Picked part edges in pick order, joined end to end into strokes. Each
-/// stroke names its edges and lists its points in the chart frame.
-fn edge_chains(
+/// Read strokes already resolved from authored geometry by the STEP resolver.
+fn resolved_strokes(
     geometry: &Value,
-    part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
 ) -> Result<Vec<(Vec<String>, Vec<Point3>)>, String> {
-    if let Some(chains) = geometry["trace_chains"].as_array() {
-        return chains
-            .iter()
-            .map(|chain| {
-                let points: Vec<[f64; 3]> = serde_json::from_value(chain["model_points"].clone())
-                    .map_err(|err| format!("Trace guide: {err}"))?;
-                let edges: Vec<String> = serde_json::from_value(chain["edges"].clone())
-                    .map_err(|err| err.to_string())?;
-                Ok((
-                    edges,
-                    points
-                        .into_iter()
-                        .map(|p| to_chart(Point3::from_array(p)))
-                        .collect(),
-                ))
-            })
-            .collect();
-    }
-    let edges: Vec<u64> = geometry["edges"]
+    geometry["trace_chains"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .map(|edge| {
-            match edge {
-                Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
-                other => other.as_u64(),
-            }
-            .ok_or("Invalid trace edge ID")
+        .ok_or("Pick the edges to trace")?
+        .iter()
+        .map(|chain| {
+            let points: Vec<[f64; 3]> = serde_json::from_value(chain["model_points"].clone())
+                .map_err(|err| format!("Trace guide: {err}"))?;
+            let edges: Vec<String> =
+                serde_json::from_value(chain["edges"].clone()).map_err(|err| err.to_string())?;
+            Ok((
+                edges,
+                points
+                    .into_iter()
+                    .map(|p| to_chart(Point3::from_array(p)))
+                    .collect(),
+            ))
         })
-        .collect::<Result<_, _>>()?;
-    if edges.is_empty() {
-        return Err("Pick the edges to trace".into());
-    }
-    let mut chains: Vec<(Vec<String>, Vec<Point3>)> = Vec::new();
-    for edge in edges {
-        let points: Vec<Point3> = part.mesh["edges"]
-            .get(edge as usize)
-            .and_then(Value::as_array)
-            .ok_or("A picked edge is not in the part")?
-            .chunks_exact(3)
-            .map(|p| {
-                to_chart(Point3::new(
-                    p[0].as_f64().unwrap_or(f64::NAN),
-                    p[1].as_f64().unwrap_or(f64::NAN),
-                    p[2].as_f64().unwrap_or(f64::NAN),
-                ))
-            })
-            .collect();
-        if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
-            return Err("A picked edge has no usable geometry".into());
-        }
-        let near = |a: Point3, b: Point3| a.distance(b) <= CHAIN_GAP_MM;
-        if let Some((names, chain)) = chains.last_mut() {
-            // A lone first edge may have been drawn the other way.
-            let (first, last) = (points[0], points[points.len() - 1]);
-            if names.len() == 1
-                && !chain
-                    .last()
-                    .is_some_and(|&end| near(end, first) || near(end, last))
-                && chain
-                    .first()
-                    .is_some_and(|&start| near(start, first) || near(start, last))
-            {
-                chain.reverse();
-            }
-        }
-        if let Some((names, chain)) = chains.last_mut()
-            && let Some(&end) = chain.last()
-        {
-            let (first, last) = (points[0], points[points.len() - 1]);
-            if near(end, first) || near(end, last) {
-                let forward = near(end, first);
-                let rest: Vec<_> = if forward {
-                    points[1..].to_vec()
-                } else {
-                    points[..points.len() - 1].iter().rev().copied().collect()
-                };
-                chain.extend(rest);
-                names.push(edge.to_string());
-                continue;
-            }
-        }
-        chains.push((vec![edge.to_string()], points));
-    }
-    Ok(chains)
+        .collect()
 }
 
 #[cfg(test)]
