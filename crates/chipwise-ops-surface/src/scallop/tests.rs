@@ -1,5 +1,8 @@
 use chipwise_camcore::{
-    axis::Fixed, chart::PlaneChart, pipeline::CancellationToken, select::Target,
+    axis::Fixed,
+    chart::PlaneChart,
+    pipeline::CancellationToken,
+    select::{Avoid, AvoidGeometry, Target},
 };
 use chipwise_cutter::{Cutter, CutterShape};
 use chipwise_geom::{FaceInfo, MeshBuildOptions, Rigid, SurfaceHint, tolerance::ToleranceBudget};
@@ -84,6 +87,48 @@ const FLOOR_TRIANGLES: [[u32; 3]; 34] = [
     [34, 9, 29],
 ];
 const FLOOR: FaceId = FaceId(8);
+
+#[test]
+fn scallop_front_stays_off_the_owned_flat_even_when_it_has_stock_left() {
+    let other = FaceId(9);
+    let mesh = TriMesh::new(
+        vec![Point3::ZERO, Point3::X, Point3::Y, Point3::Z],
+        vec![[0, 1, 2], [0, 2, 3]],
+        vec![FLOOR, other],
+        [FLOOR, other]
+            .map(|id| FaceInfo {
+                id,
+                hint: SurfaceHint::Freeform,
+            })
+            .to_vec(),
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let ctx = PatternCtx {
+        op: &OpId("scallop on adjoining face".into()),
+        chart: &PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap()),
+        region: None,
+        cutter: &Cutter::new(CutterShape::Ball { diameter: 0.5 }, 1.).unwrap(),
+        tolerance: &ToleranceBudget::finishing(),
+        stock: None,
+        depth: 0.,
+        cancellation: &CancellationToken::default(),
+    };
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "finished flat".into(),
+            geometry: AvoidGeometry::ProtectedFlat {
+                faces: vec![FLOOR],
+                axis: Unit3::Z,
+                allowance_mm: 0.3,
+            },
+            clearance: 0.02,
+        }],
+        ..Selection::default()
+    };
+    let selected = selection::select(&mesh, &ctx, &selection).unwrap();
+    assert_eq!(selected.face_of(), &[other]);
+}
 
 #[test]
 fn mold_face_8_requires_working_mesh_refinement() {

@@ -187,6 +187,9 @@ impl NextPlanner for Planner {
             }
         };
         let mut links = pattern.link_options(max_depth, skin);
+        if let Some(z) = super::heights::clearance(op).map_err(error)? {
+            resolved.raise_clearance(&mut links, z);
+        }
         links.runtime.timing_log = timing_log;
         // A floor pass has no lead unless one is set. A set lead comes
         // before the pass's own entry; where it does not fit, as at a row

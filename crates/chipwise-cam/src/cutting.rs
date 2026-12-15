@@ -209,18 +209,40 @@ pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
     Ok(radius / half_angle.tan())
 }
 
-/// Additional axial travel of a flat-bottom tool through a modeled exit.
-/// Keep the existing clearance reserve when a lower surface bounds the exit.
-pub(crate) fn bore_exit_travel(
-    exit: f64,
-    clearance: Option<f64>,
-    stock_bottom: f64,
-    breakthrough: f64,
-) -> f64 {
-    let extra = (exit - stock_bottom).max(0.);
-    clearance.map_or(extra, |clear| {
-        extra.max(breakthrough).min((clear - 0.2).max(0.))
-    })
+/// An open through bore must also clear any stock backing the modeled exit.
+/// Selection uses the blank as an upper bound. The planner measures the
+/// actual backing at each hole. Only automatic travel can be shortened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum BoreExit {
+    Automatic(f64),
+    Stop,
+    Through(f64),
+}
+
+impl BoreExit {
+    pub(crate) fn new(enabled: Option<bool>, depth: Option<f64>, allowance: f64) -> Self {
+        match enabled {
+            None => Self::Automatic(allowance),
+            Some(false) => Self::Stop,
+            Some(true) => Self::Through(depth.unwrap_or(allowance)),
+        }
+    }
+
+    pub(crate) fn travel(self, exit: f64, clearance: Option<f64>, stock_bottom: f64) -> f64 {
+        match self {
+            Self::Stop => 0.,
+            Self::Through(depth) if clearance.is_none() => (exit - stock_bottom).max(0.) + depth,
+            Self::Through(depth) => depth,
+            Self::Automatic(allowance) => {
+                let extra = (exit - stock_bottom).max(0.);
+                clearance.map_or(extra, |clear| extra.max(allowance).min(exit_room(clear)))
+            }
+        }
+    }
+}
+
+pub(crate) fn exit_room(clearance: f64) -> f64 {
+    (clearance - 0.2).max(0.)
 }
 
 pub(crate) fn through_drill_room(
@@ -229,7 +251,7 @@ pub(crate) fn through_drill_room(
     stock_bottom: f64,
     part_bottom: Option<f64>,
 ) -> f64 {
-    let room = exit_clearance.map_or(f64::INFINITY, |clear| (clear - 0.2).max(0.));
+    let room = exit_clearance.map_or(f64::INFINITY, exit_room);
     // Only an exit at the underside can require travel into workholding.
     // A drill tip extending from an interior exit stays inside the blank.
     if part_bottom.is_some_and(|bottom| exit > bottom + 1e-4) {

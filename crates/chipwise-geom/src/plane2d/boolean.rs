@@ -109,6 +109,12 @@ impl Region2 {
                     )
                 })
                 .ok()
+                .filter(|result| {
+                    operation != BooleanOp::Union
+                        || [self, other].iter().all(|operand| {
+                            union_covers(result, &operand.components()[0].outer, tol)
+                        })
+                })
             } else if curved && operation == BooleanOp::Difference {
                 kernel::analytic(|| {
                     difference::analytic(self, other, origin, tol, epsilon, approximation)
@@ -128,6 +134,23 @@ impl Region2 {
             region,
         })
     }
+}
+
+// Nearly coincident runs can leave a well-formed but incomplete or empty
+// set of analytic loops. A union must cover each simple input. Check its
+// area and sample its boundary, allowing a construction-width strip.
+fn union_covers(result: &Region2, source: &Contour2, tol: f64) -> bool {
+    let bounds = result.bounds().expanded(tol);
+    let input = source.bounds();
+    !result.components().is_empty()
+        && bounds.contains_point(input.min)
+        && bounds.contains_point(input.max)
+        && result.area() + tol * source.length() >= source.signed_area()
+        && source.segments().iter().all(|segment| {
+            [segment.from(), segment.point_at(0.5)]
+                .into_iter()
+                .all(|point| result.signed_clearance(point) >= -tol)
+        })
 }
 
 fn projected_region(
@@ -322,6 +345,71 @@ pub(super) fn quantized_triangle_union(
 mod tests {
     use super::*;
     use crate::Containment;
+
+    #[test]
+    fn union_guard_checks_missing_material_even_when_area_grows() {
+        let square = Region2::rectangle(Point2::ZERO, Point2::splat(4.0)).unwrap();
+        let source = &square.components()[0].outer;
+        let tol = 0.001;
+        let wide = Region2::rectangle(Point2::new(-1., -1.), Point2::splat(5.)).unwrap();
+        let notch = Region2::rectangle(Point2::new(1., -2.), Point2::new(3., 1.)).unwrap();
+        let partial = wide
+            .boolean(
+                &notch,
+                BooleanOp::Difference,
+                OffsetOptions { tolerance_mm: tol },
+            )
+            .unwrap()
+            .region;
+        assert!(partial.area() > square.area());
+        assert_eq!(partial.bounds(), wide.bounds());
+        assert!(!union_covers(&partial, source, tol));
+        assert!(union_covers(&wide, source, tol));
+    }
+
+    #[test]
+    fn closing_a_shallow_notch_cannot_erase_the_original_face() {
+        // An octagon with the right vertex pulled just inside the chord.
+        // Closing rounds the notch but leaves long coincident runs.
+        let d = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let points = [
+            [7.0, 0.0, 0.0],
+            [d, d, 0.0],
+            [0.0, 10.0, 0.0],
+            [-d, d, 0.0],
+            [-10.0, 0.0, 0.0],
+            [-d, -d, 0.0],
+            [0.0, -10.0, 0.0],
+            [d, -d, 0.0],
+        ];
+        let face = Region2::from_contours(
+            vec![Contour2::from_bulges(&points, true, 1e-8).unwrap()],
+            1e-8,
+        )
+        .unwrap();
+        let options = OffsetOptions {
+            tolerance_mm: 0.001,
+        };
+        let closed = face
+            .offset(0.5, options)
+            .unwrap()
+            .region
+            .offset(-0.5, options)
+            .unwrap()
+            .region;
+        for (left, right) in [(&closed, &face), (&face, &closed)] {
+            let union = left
+                .boolean(right, BooleanOp::Union, options)
+                .unwrap()
+                .region;
+            assert!(union.area() >= face.area() - 0.01, "{}", union.area());
+            assert_eq!(union.contains(Point2::ZERO, 0.0), Containment::Inside);
+            assert_eq!(
+                union.contains(Point2::new(7.05, 0.), 0.0),
+                Containment::Outside
+            );
+        }
+    }
 
     #[test]
     fn projected_triangles_union_across_overlaps_with_mixed_winding() {

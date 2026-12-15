@@ -1,5 +1,9 @@
 # CAM persona trial harness
 
+The [external part collection](real-parts.md) provides drawing-led and STEP-only pilot jobs, mid-job revisions and a pinned download manifest. These pilots run separately from the scored round.
+
+For a saved job, the [offline motion review](#offline-motion-review) estimates productive time, continuous cuts and short returns worth watching in playback.
+
 A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Judge the job against the feature set captured from that server and score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
 
 ## Roles
@@ -185,3 +189,70 @@ nix develop -c python -m pytest -q cam/acceptance
 CHIPWISE_TRIALS_CAM="$PWD/target/release/chipwise-cam" \
   nix develop .#trials -c python -m pytest -q cam/acceptance/trials/test_make_challenge_part.py
 ```
+
+## Offline motion review
+
+Use the [cut review example](../../../crates/chipwise/examples/cut_quality/README.md)
+to replan a saved job and measure the posted replay on this checkout. Each
+run needs its own directory. The example and script are checkout utilities.
+They have no role in path selection, verification, posting or trial scoring.
+
+```sh
+dir=$(mktemp -d)
+nix develop -c cargo run --locked --profile quick -p chipwise --example cut_quality -- \
+  --timeline cam/samples/shaft.step cam/samples/shaft.job.json "$dir"
+nix develop .#trials -c python cam/acceptance/trials/motion_review.py \
+  "$dir/timeline.json" --json "$dir/review.json"
+nix develop .#trials -c python -m pytest -q cam/acceptance/trials/test_motion_review.py
+```
+
+First check the STEP identity, requested operations, stock, machining intent
+and resulting coverage. The script reports omissions and preserves post
+decisions. It excludes planned fallback, incomplete stock transfers and
+replays with stock collisions. A shorter partial program can look excellent
+on every motion metric. Compare whole-cycle time and removed volume alongside
+the estimates below. A tool can spend a long time taking small, continuous cuts.
+
+- **Time in cut** estimates time with evidence of first removal. The exporter
+  attributes removed ray intervals to the individual move that first removed
+  them. Several strokes can share an NC line. Each ray family contributes a
+  third of its volume estimate. On multi-span moves, sample the removed
+  interval at midpoints spaced at most a quarter of the smallest stock pitch
+  and use replay's first-contact clock to assign it to spans. Long jobs stop
+  at two million spans per setup.
+- **Removing** sums the replay time in occupied travel windows. Each window
+  spans about one grid pitch along the model-space tip path, using the largest
+  pitch, shortened to fit a stroke. A turn concentrated at 60° or more splits
+  the window. A whole setup includes rapid moves, links and pauses in its
+  denominator. Individual operations use their assigned motion time. Unknown
+  tools and zero-tip-travel feeds contribute unresolved time. The replay
+  clock can differ from the cycle estimate in the workbench.
+- **Sensitivity** shows three estimates from the same sweep using native
+  spans, one pitch and twice that pitch. Thin skins can miss rays. Contact
+  timing uses the replay's interpolation, including its midpoint fallback.
+  Undetected removal is not proof of air cutting. For a close call repeat on
+  a finer stock grid and compare program identities before interpreting it.
+- **Runs** count stretches of removal between abrupt turns. The strict count
+  breaks on any empty window. The main count bridges at most one pitch of
+  missing evidence and gives no credit for the intervening time or distance.
+  Both counts break on explicit travel, tool or operation changes, spatial or
+  clock discontinuities and unresolved motion. The weighted median tells how
+  long the run containing a typical second of cutting lasted.
+- **Direction** compares adjacent chords over one eighth of tool diameter
+  and again at one quarter of that distance. A bend that retains less than
+  65% of its angle at the finer scale is distributed and stays in the run.
+  Other turns at or above `--turn` (default 60°) break it. Reversals start
+  at 150°. Only motion with removal evidence on **both** sides counts as an
+  in-cut turn. Entry and exit counts identify the subset involving a ramp,
+  lead or plunge. Changing the review angle leaves the removal clock alone.
+- **Review** nominates doubled-back cutting moves for inspection. Compare
+  four points on either side out to half a diameter, shortened by the
+  available path. Require at least one pitch and an eighth of a diameter on
+  each side, at most 5% of a diameter between tracks, and no new removal on
+  either leg. A productive reach into a tight corner can have an empty
+  return. The JSON retains its evidence separately. A nomination gives the
+  setup time, model coordinates and NC line. Its duration includes both legs.
+  Check the feature and neighboring stock before considering a shortcut.
+
+These are scale-dependent heuristics. They cannot recover design intent,
+certify a replacement path or predict a controller's response at a corner.

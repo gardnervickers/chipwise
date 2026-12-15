@@ -4,7 +4,9 @@
 // one away. With nothing open, clicks build the selection for a
 // toolpath the operator chooses. Picking a zero, an axis, a value off
 // the part or a height works the same way, each while its box is on.
+import { pickedTargets, scopeSummary } from '../../contracts/construct.js';
 import { api } from '../api.ts';
+import { inspectionHere, inspectionPoint, setSection } from './stockInspection.ts';
 import { alongAxis, faceKey, keepFaceSets, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
 import { accepts, withTarget } from '../../contracts/features.js';
 import { chainPreview, chainsFor } from '../../contracts/chains.js';
@@ -14,7 +16,7 @@ import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
-import { currentMode, featureModes, geometrySpec, modeWidens } from '../lib/geometryFlow.ts';
+import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '../lib/geometryFlow.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
@@ -46,7 +48,7 @@ export function targetsOf(op: any) { return S.pending.get(op.id)?.targets ?? op.
 export function pickBox(op: any) {
   if (!op || S.geometryTab !== op.id) return null;
   if (activeChain(op)) return 'stock';
-  if (S.cutLive === op.id) return 'cut';
+  if (S.cutLive?.op === op.id) return 'cut';
   if (S.live?.op === op.id && !S.live.slot) return S.live.key;
   return geometryLive(op) ? 'geometry' : null;
 }
@@ -103,7 +105,8 @@ export function pickChip(): PickChip | null {
   // Faces are counted as face sets in the list, not here.
   const count = box === 'stock' ? t.stockChains?.length ?? 0 : field ? 0 : featurePicks(op).length;
   const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : 'Picking features';
-  return {what, state:picker?.message || (count ? `${count} picked` : 'Nothing picked')};
+  const scope = box === 'cut' && scopeSummary(S.manifest, op, t);
+  return {what, state:picker?.message || scope || (count ? `${count} picked` : 'Nothing picked')};
 }
 
 // Done on the pick chip.
@@ -269,7 +272,7 @@ function previewPickAxis(op: any) {
 
 // Holes and the resolved tool axis are in model coordinates. Face normals
 // and viewport vertices are in the setup's zero-angle work coordinates.
-function pickAxes(op: any) {
+export function pickAxes(op: any) {
   const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
   const rotation = setup?.frame?.rotation;
   if (!op.orientation) return {model:rotation?.[2] ?? [0, 0, 1], work:[0, 0, 1]};
@@ -367,8 +370,15 @@ export function hideLens() { if (lensSig.value) lensSig.value = null; }
 
 function showTag(detail: any, aim: any) {
   const {feature, hit} = aim;
-  const live = openOp() && liveField(openOp());
+  const op = openOp();
+  const live = op && liveField(op);
   const tag: any = (feature || aim.loop) && !live?.control.pick ? tagFor(feature, aim.rung, aim.loop) : null;
+  if (feature && tag?.light && !tag.on && S.cutLive?.expand && pickBox(op) === 'cut') {
+    tag.peers = otherPicks(op, feature, detail.alt);
+    if (tag.peers.length) {
+      tag.word = `${tag.peers.length + 1} ${modeLabel(pickMode(op)!).toLowerCase()}`;
+    }
+  }
   // Where it sits on the ladder, when Tab has somewhere to go.
   const step = aim.rungs?.length > 1 ? `${aim.index + 1}/${aim.rungs.length}` : '';
   const left = hit && viewport.layers.lens && viewport.layers.stock && !viewport.picking ? viewport.stockLeft(hit.point, hit.normal) : null;
@@ -392,6 +402,11 @@ function lightChips(ids: string[]) {
 
 export function hover(detail: any) {
   S.lastHover = detail;
+  if (inspectionHere()) {
+    hideLens();
+    viewport.canvas.style.cursor = detail ? 'crosshair' : 'grab';
+    return;
+  }
   if (!detail) {
     hideLens();
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
@@ -445,17 +460,25 @@ export function hover(detail: any) {
   const op = openOp();
   const chain = activeChain(op);
   const loop = aim.loop;
-  const key = `${feature?.id}:${tag?.light}:${chain ? 'stock' : ''}:${loop?.edges.join() ?? ''}`;
+  const peers = tag?.peers ?? [];
+  const key = `${feature?.id}:${tag?.light}:${chain ? 'stock' : ''}:${loop?.edges.join() ?? ''}:${peers.map((f: any) => f.id).join()}`;
   if (key !== S.hover?.key) {
     S.hover = feature || loop ? {id:feature?.id, key} : null;
     const edge = feature && S.manifest!.feature(feature.kind).address === 'edges';
-    showPicks(loop ? [aim.rim] : tag?.light && !edge && !chain ? feature.faces ?? [] : [], loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
+    const faces = feature && tag?.light && !edge && !chain ? [feature, ...peers].flatMap(f => f.faces ?? []) : [];
+    showPicks(loop ? [aim.rim] : faces, loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
     viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
     lightChips(feature ? feature.edges ?? [feature.id] : []);
   }
 }
 
 export function click(detail: any) {
+  if (inspectionHere()) {
+    const center = inspectionPoint(detail.x, detail.y);
+    if (center) setSection({center});
+    else toast('No model face or section at this point.');
+    return;
+  }
   // During a setup change a hit on the outgoing part belongs to neither
   // the edit nor a new free selection.
   if (S.doc?.ops.has(S.selected) && !openOp()) return;
@@ -528,22 +551,49 @@ function togglePick(op: any, feature: any, single = false) {
   const held = new Set((before.faces ?? []).map(faceKey));
   if (S.manifest!.feature(feature.kind)?.address === 'faces' && (feature.faces ?? []).every((f: any) => held.has(faceKey(f)))) return;
   let next = withTarget(S.manifest, before, feature);
-  // Each option widens a click only in the mode that offers it.
-  const widens = modeWidens(pickMode(op));
-  // Same diameter: every other hole of its size along the tool, as Fusion's
-  // Select same diameter. Off, a click takes the one hole under it.
-  if (S.sameDia && widens === 'dia' && !single) {
-    const offers = ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, before, feature) ?? [];
-    for (const other of (offers[0]?.features ?? []).filter((f: any) => takes(op, f))) next = withTarget(S.manifest, next, other);
-  }
-  // Same plane faces: the pockets whose floors share this one's height come too.
-  if (S.samePlane && widens === 'plane') {
-    const setup = S.doc.opSetup.get(op.id);
-    for (const other of samePlane(op, feature)) {
-      if (!pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) next = withTarget(S.manifest, next, other);
-    }
-  }
+  for (const other of otherPicks(op, feature, single)) next = withTarget(S.manifest, next, other);
   setTargets(op, withNewFaces(before, next));
+}
+
+// The operator can turn on Same diameter before or after picking. Use the
+// same eligible peers as a click, including picks still waiting to be sent.
+// The result is ordinary explicit geometry. Turning the option off changes
+// future clicks, so a hand-edited selection is never implicitly undone.
+export function expandDiameters(op: any) {
+  const before = targetsOf(op);
+  if (!before.features?.length || modeWidens(pickMode(op)) !== 'dia') return;
+  const held = new Set(before.features);
+  const seen = new Set<string>();
+  const add: string[] = [];
+  for (const seed of S.features.get(S.doc.opSetup.get(op.id)) ?? []) {
+    if (!held.has(seed.id) || seed.dia == null || !takes(op, seed)) continue;
+    const key = `${seed.kind}/${seed.dia}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const peer of otherPicks(op, seed, false)) add.push(peer.id);
+  }
+  if (add.length) setTargets(op, {...before, features:[...before.features, ...add]});
+}
+
+// Hover and click use the same group. Alt keeps just the feature under the
+// pointer. A different mode or a later picking session has no group.
+function otherPicks(op: any, feature: any, single: boolean): any[] {
+  const live = S.cutLive;
+  if (single || !live?.expand || live.op !== op.id || live.expand !== modeWidens(pickMode(op))) return [];
+  const setup = S.doc.opSetup.get(op.id);
+  const before = targetsOf(op);
+  if (live.expand === 'dia') {
+    const offers = ladderOf(setup)?.grow(op.kind, before, feature) ?? [];
+    return (offers[0]?.features ?? []).filter((f: any) => takes(op, f));
+  }
+  const extras: any[] = [];
+  let next = withTarget(S.manifest, before, feature);
+  for (const other of samePlane(op, feature)) {
+    if (pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) continue;
+    extras.push(other);
+    next = withTarget(S.manifest, next, other);
+  }
+  return extras;
 }
 
 // Targets after a pick from outside the list: faces it adds, each once
@@ -572,6 +622,7 @@ function samePlane(op: any, feature: any) {
 }
 
 export function setTargets(op: any, next: any) {
+  next = pickedTargets(S.manifest, op, next);
   const entry = S.pending.get(op.id);
   if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
   const pending = {targets:next, sent:false};

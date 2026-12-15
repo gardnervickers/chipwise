@@ -7,7 +7,12 @@ use chipwise_sim::motion::{Interpolation, JointMove, MoveSemantic};
 use std::sync::{Mutex, Weak};
 
 type Key = [u8; 32];
-pub(super) type Played = (Vec<Tool>, Arc<Unjudged>, Option<Key>);
+pub(super) struct Played {
+    pub tools: Vec<Tool>,
+    pub stock: Arc<Unjudged>,
+    pub volume_key: Option<Key>,
+    pub blank: Option<StockShape>,
+}
 
 // The host already bounds the lifetime and count of complete setups.
 // Don't retain another copy of their (potentially very large) grids.
@@ -108,21 +113,18 @@ pub(super) struct Ordered {
     semantic: Option<MoveSemantic>,
 }
 
-pub(super) fn ordered(moves: &[JointMove]) -> Vec<Ordered> {
-    moves
-        .iter()
-        .map(|m| Ordered {
-            kind: m.kind,
-            tcp: m.interp == Interpolation::Tcp,
-            from: m.from,
-            to: m.to,
-            gauge: m.gauge_length,
-            tool: m.tool,
-            op: m.op,
-            source: m.source,
-            semantic: m.semantic,
-        })
-        .collect()
+pub(super) fn ordered(moves: &[JointMove]) -> impl Iterator<Item = Ordered> {
+    moves.iter().map(|m| Ordered {
+        kind: m.kind,
+        tcp: m.interp == Interpolation::Tcp,
+        from: m.from,
+        to: m.to,
+        gauge: m.gauge_length,
+        tool: m.tool,
+        op: m.op,
+        source: m.source,
+        semantic: m.semantic,
+    })
 }
 
 impl Ordered {

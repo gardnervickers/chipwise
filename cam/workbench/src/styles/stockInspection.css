@@ -1,0 +1,59 @@
+.section-switches { display: flex; gap: 6px; }
+.section-switches button:disabled { opacity: .52; }
+.section-marker { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.section-marker path { fill: none; stroke: #ceefff; stroke-width: 1.5; filter: drop-shadow(0 0 2px #08111f); }
+.stock-section {
+  width: 278px; max-height: 100%; overflow: auto; padding: 10px;
+  border-radius: 11px; border: 1px solid var(--line-2);
+  background: rgba(13,24,41,.97); box-shadow: 0 12px 34px #05122566;
+  display: flex; flex-direction: column; gap: 9px; color: var(--text);
+}
+.layers:has(.stock-section) { max-height: calc(100% - 24px); max-width: calc(100% - 24px); }
+.layers:has(.stock-section.dock-right) { left: auto; right: 12px; align-items: flex-end; }
+.stock-section:not(.dock-right) .section-dock svg { transform: scaleX(-1); }
+.stock-section > * { flex: none; }
+.stock-section header, .stock-section .section-bar, .section-legend, .section-center, .section-center label, .stock-section .at-tool {
+  display: flex; align-items: center; gap: 6px;
+}
+.stock-section header { font-size: 13px; }
+.stock-section header b { margin-right: auto; font-weight: 600; }
+.stock-section header .num { color: var(--text-2); font-size: 11.5px; }
+.stock-section .seg { flex: 1; }
+.stock-section .seg button { flex: 1; }
+.stock-section .at-tool { font-size: 12px; gap: 4px; padding: 5px 6px; border-radius: 5px; color: var(--accent); }
+.stock-section .at-tool:hover { background: var(--accent-bg); }
+.stock-section .at-tool svg { fill: none; stroke: currentColor; stroke-width: 1.5; width: 15px; height: 15px; }
+.section-image {
+  position: relative; display: grid; place-items: center; aspect-ratio: 1;
+  border-radius: 5px; overflow: hidden; background: #0c1a2d; outline: 1px solid var(--line-2);
+}
+.section-image span { font-size: 13px; text-align: center; padding: 12px; color: var(--text-2); }
+.section-image canvas, .section-image svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.section-image canvas { cursor: crosshair; image-rendering: pixelated; touch-action: none; }
+.section-image output {
+  position: absolute; pointer-events: none; max-width: 96%; border-radius: 5px;
+  padding: 4px 7px; background: #0b182aef; color: #fff; font-size: 11px;
+}
+.section-rule circle { fill: #10213b; }
+.section-image svg { pointer-events: none; stroke: #f1f7ff; fill: none; stroke-width: 1.5; filter: drop-shadow(0 1px 1.5px #08111f); }
+.section-image text { font-size: 11px; letter-spacing: .02em; font-weight: 600; fill: #fff; stroke: none; }
+.section-legend { justify-content: space-between; font-size: 11.5px; color: var(--text-2); }
+.section-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.section-legend i { width: 9px; height: 9px; border-radius: 2px; background: #6b85a2; }
+.section-legend span:nth-child(2) i { background: #f5a524; }
+.section-legend span:nth-child(3) i { background: #81ddff; height: 2px; width: 12px; }
+.section-legend span:nth-child(4) i { background: #bf9edd; }
+.section-removal, .section-totals { font-size: 11.5px; color: var(--text-2); }
+.section-removal span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.section-removal i { width: 9px; height: 9px; border-radius: 2px; border: 1px solid #42d29a; }
+.section-removal i.on { background: #42d29a; }
+.section-removal select.input { font-size: 12px; flex: 1; min-width: 0; height: 27px; text-overflow: ellipsis; }
+.section-totals { display: flex; justify-content: space-between; flex-wrap: wrap; margin-top: -3px; font-size: 11px; gap: 4px; }
+.section-center { gap: 8px; }
+.section-center label { min-width: 0; flex: 1; font-size: 11.5px; color: var(--text-2); gap: 4px; }
+.section-center .box { min-width: 0; }
+.section-center .box input { font-size: 12px; height: 27px; padding: 0 4px; }
+.section-scale { color: var(--text-2); font-size: 12px; }
+.section-scale span:first-child { margin-right: auto; }
+.section-scale .box { width: 84px; }
+.section-scale .box input { height: 27px; font-size: 12px; padding-left: 4px; }

@@ -107,7 +107,7 @@ export function beginGen(rev: number) {
   }
   // Playback that a plan interrupts picks up again once the sim is new.
   S.gen = {rev, paths:new Map(), placed:new Set(), prints:new Map(), guess, scale, playing:S.playing || Boolean(S.gen?.playing)};
-  S.planKey = null;
+  S.planKey = S.planDone = null;
   S.controller?.abort();
   stopSimulatingBuilt();
   rebuildTimeline();
@@ -119,7 +119,7 @@ async function builtSoFar(rev: number) {
   try {
     const gen = S.gen;
     const ops = await api.built(S.jobId!, rev);
-    if (S.gen !== gen) return;
+    if (S.gen !== gen || !planningIsNews(rev, S.published)) return;
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
     if (ops.length) simulateBuiltSoon(0);
@@ -133,7 +133,7 @@ export async function built(event: any) {
   try {
     const gen = S.gen;
     const [op] = await api.built(S.jobId!, event.rev, event.op);
-    if (S.gen !== gen) return;
+    if (S.gen !== gen || !planningIsNews(event.rev, S.published)) return;
     if (!op || !addBuilt(event.rev, op)) return;
     rebuildTimeline();
     // The open toolpath shows its new path as soon as it is made, before
@@ -333,7 +333,12 @@ export async function loadPlan(job: Job) {
       const ops = await api.toolpaths(job.jobId, id, job.rev, signal);
       for (const op of ops) { prints.set(op.id, cutPrint(S.doc?.ops.get(op.id), op)); paths.set(op.id, op); }
       if (!signal.aborted) viewport.setPaths(id, ops);
-    } catch (error: any) { if (!signal.aborted && error.status !== 409) console.warn('toolpaths', id, error); }
+    } catch (error: any) {
+      if (signal.aborted) return;
+      // Never leave the old setup's paths looking like this plan's.
+      viewport.setPaths(id, []);
+      if (error.status !== 409) console.warn('toolpaths', id, error);
+    }
   }));
   if (signal.aborted) return;
   // This plan is now what is known: the last simulations play on as far as

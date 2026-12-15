@@ -1,7 +1,7 @@
 //! Geometry selection, chart containment and operation-local avoid zones.
 
 use chipwise_geom::{
-    FaceId, Point2, Polyline3, TriMesh,
+    FaceId, Point2, Polyline3, TriMesh, Unit3,
     plane2d::{Contour2, Region2},
     tolerance::{ToleranceBudget, ToleranceStage},
 };
@@ -203,6 +203,16 @@ pub enum AvoidGeometry {
     /// Trim cutting passes to keep the cutter clear of these faces in three
     /// dimensions. Links must clear the faces, even outside a cutting pass.
     ProtectedFaces(Vec<FaceId>),
+    /// Like protected faces, with the material left above each flat included
+    /// in the obstacle. Only the separate avoid clearance applies laterally.
+    ProtectedFlat {
+        /// Owned flat faces in the part.
+        faces: Vec<FaceId>,
+        /// Positive height direction of the owning operation in part space.
+        axis: Unit3,
+        /// Height of stock left on those faces in mm.
+        allowance_mm: f64,
+    },
     /// Keep the entire tool assembly clear of this closed part-frame solid.
     Volume(TriMesh),
     /// Exclude the area of an offset chart-space loop from cutting passes.

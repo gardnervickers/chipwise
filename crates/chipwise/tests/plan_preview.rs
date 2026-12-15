@@ -225,30 +225,37 @@ fn drafts_precede_linking_and_do_not_change_evidence_or_force_replanning() {
     let drafts = events.clone();
     control.draft_geometry = Some(Arc::new(move |event| {
         assert!(!event.pieces.is_empty());
-        assert_eq!(event.attempt, 0);
         assert_ne!(event.operation, ROUGH);
         drafts
             .lock()
             .unwrap()
-            .push((event.operation.to_owned(), false));
+            .push((event.operation.to_owned(), Some(event.attempt)));
     }));
     let linked = events.clone();
     control.preview = Some(Arc::new(move |event| {
         linked
             .lock()
             .unwrap()
-            .push((event.operation.to_owned(), true))
+            .push((event.operation.to_owned(), None))
     }));
     let plan = engine.plan(&doc, &control).unwrap();
     let sequence = std::mem::take(&mut *events.lock().unwrap());
-    for op in [FACE_TOP, FACE_SIDE, FACE_BOTTOM] {
+    // The side cutter is not upright in the riser's frame. The planner
+    // retries against the full support, replacing the first draft. Only
+    // the final attempt publishes a linked preview (None).
+    for (op, expected) in [
+        (FACE_TOP, &[Some(0), None][..]),
+        (FACE_SIDE, &[Some(0), Some(1), None]),
+        (FACE_BOTTOM, &[Some(0), None]),
+    ] {
         assert_eq!(
             sequence
                 .iter()
                 .filter(|(id, _)| id == op)
-                .map(|(_, built)| *built)
+                .map(|(_, attempt)| *attempt)
                 .collect::<Vec<_>>(),
-            [false, true]
+            expected,
+            "{op}"
         );
     }
     let verification = engine.verify(&doc, &plan, &Default::default()).unwrap();
@@ -269,7 +276,13 @@ fn drafts_precede_linking_and_do_not_change_evidence_or_force_replanning() {
     };
     assert!(differences(&observed, &fresh).is_empty());
     engine.plan(&doc, &control).unwrap();
-    assert!(events.lock().unwrap().iter().all(|(_, built)| *built));
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, attempt)| attempt.is_none())
+    );
 }
 
 #[test]

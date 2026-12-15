@@ -64,8 +64,9 @@ const PICKED_RESERVED: &str = "A picked bore is a recognized hole, which Reserve
 /// Room kept between the widest part of the tool and a setup keep-out's
 /// footprint, mm.
 const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
-/// Least stock a roughing level leaves on a floor, mm.
-const MIN_FLOOR_SKIN_MM: f64 = 0.005;
+/// The prepared audit can leave a sweep touching a flat unresolved. Keep
+/// clearance over modeled faces, independent of the operation depth limit.
+const MIN_FLOOR_CLEARANCE_MM: f64 = 0.005;
 
 /// The default fine stepdown in tool diameters: the shallow stepdown
 /// roughing used before it cut deep.
@@ -85,12 +86,15 @@ pub(super) struct Recipe<'a> {
     part: &'a chipwise_geom::TriMesh,
     /// Floors protected within the bottom allowance.
     floors: Vec<PlanarFloor>,
+    /// Nominal shelves to land on when the operation has no picked stops.
+    shelf_depths: Vec<f64>,
     /// Heights of the floors that only holes end on: each is reached by a
     /// step-up rather than a level across the whole part.
     hole_depths: Vec<f64>,
     bores: Vec<PlanarBore>,
     picks: Option<PickedLevels>,
     side_floor: Option<f64>,
+    pub(super) vise_limited: bool,
     /// Height of the rotary line in this side's chart.
     axis_height: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
@@ -253,10 +257,8 @@ impl<'a> Recipe<'a> {
                 .ok_or("Roughing stepdown must be a positive number.")?,
             stepover: number("stepover_mm")?,
             radial_allowance: number("radial_allowance_mm")?,
-            // The prepared audit does not resolve the gouge check of a tip
-            // resting on a floor, or within a micron of one, and refuses the
-            // level. A floor cut with no allowance stops this far above it.
-            bottom_allowance: number("bottom_allowance_mm")?.max(MIN_FLOOR_SKIN_MM),
+            bottom_allowance: number("bottom_allowance_mm")?,
+            min_floor_clearance: MIN_FLOOR_CLEARANCE_MM,
             max_engagement: 2.0 * (engagement / 100.0).sqrt().asin(),
             cut_direction: CutDirection::Climb,
         };
@@ -314,47 +316,48 @@ impl<'a> Recipe<'a> {
         // A plunge through cleared space is published as a Link.
         let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
         let ramp_feed = stamp(2, &[Kind::Ramp])?;
-        // A picked floor or bore, or a rest region, supplies its own depths.
-        // Otherwise roughing, whole-blank or within a boundary that limits
-        // it only across, must land on the flats facing the tool, in the
-        // chart used for its cuts.
-        let picked_depth = geometry["selected_floor_z"].is_number()
-            || !geometry["roughing_bores"].is_null()
-            || geometry["generated_rest"] == true;
-        let setup_floors = |key: &str| -> Result<Vec<PlanarFloor>, String> {
-            Ok(geometry
+        // Protect all upward flats in the cutting chart, including the top
+        // of the part under excess stock and islands inside a boundary.
+        // The picks and setup independently determine which depths to visit.
+        let floors = chipwise_cam::plan::indexed_roughing_floors(
+            input.part,
+            input.operation_setup,
+            params.floor,
+        )?;
+        let picked_depth =
+            geometry["selected_floor_z"].is_number() || !geometry["roughing_bores"].is_null();
+        let setup_depths = |key: &str| -> Result<Vec<f64>, String> {
+            let levels: Vec<PlanarFloor> = geometry
                 .get(key)
                 .map(|floors| serde_json::from_value(floors.clone()))
                 .transpose()
                 .map_err(|error| format!("Resolving roughing floors: {error}"))?
-                .unwrap_or_default())
+                .unwrap_or_default();
+            Ok(levels.into_iter().map(|floor| floor.z).collect())
         };
-        let (mut floors, mut hole_floors) = if picked_depth {
+        let (shelf_depths, hole_depths) = if geometry["generated_rest"] == true {
+            // Rest regions carry a nominal floor without a picked layer.
+            // Land on its guarded level before the terminal section, where
+            // that face may already be entirely protected.
+            let shelf = geometry["selected_floor_z"]
+                .as_f64()
+                .filter(|_| params.bottom_allowance < params.min_floor_clearance);
+            (shelf.into_iter().collect(), Vec::new())
+        } else if picked_depth {
             (Vec::new(), Vec::new())
         } else if input.operation.orientation().is_some() {
-            let floors = chipwise_cam::plan::indexed_roughing_floors(
-                input.part,
-                input.operation_setup,
-                params.floor,
-            )?;
-            (floors, Vec::new())
-        } else if reserve_holes {
-            (setup_floors("flat_floor_levels")?, Vec::new())
+            (floors.iter().map(|floor| floor.z).collect(), Vec::new())
         } else {
-            (
-                setup_floors("flat_floor_levels")?,
-                setup_floors("hole_floor_levels")?,
-            )
+            let shelves = setup_depths("flat_floor_levels")?;
+            let mut holes = if reserve_holes {
+                Vec::new()
+            } else {
+                setup_depths("hole_floor_levels")?
+            };
+            // Hole-only depths are reached by a step-up after the lower pass.
+            holes.retain(|z| !shelves.contains(z));
+            (shelves, holes)
         };
-        // A hole floor is protected within its allowance like any floor,
-        // and reached by a step-up after the level below it, which finds
-        // stock standing only where that level could not cut.
-        let hole_depths = hole_floors
-            .iter()
-            .map(|floor| floor.z)
-            .filter(|&z| floors.iter().all(|floor| floor.z != z))
-            .collect();
-        floors.append(&mut hole_floors);
         // Every cavity the tool reaches is cleared, recognized holes among
         // them, as other CAM systems' adaptive clearing does, whatever the
         // boundary, orientation or other toolpaths. Reserving holes leaves
@@ -375,13 +378,15 @@ impl<'a> Recipe<'a> {
         // whole-blank roughing steps on below them only as far as the
         // part's lowest floor. A picked floor is its own depth.
         let side_floor = lowest_side_depth(input.operation_setup);
+        let requested_floor = params.floor;
         if let Some(limit) = side_floor
             && region.is_none()
             && params.floor < limit
         {
-            let lowest = floors
+            let lowest = shelf_depths
                 .iter()
-                .map(|floor: &PlanarFloor| floor.z)
+                .chain(&hole_depths)
+                .copied()
                 .fold(limit, f64::min);
             params.floor = params.floor.max(lowest);
         }
@@ -446,10 +451,12 @@ impl<'a> Recipe<'a> {
             traversal,
             part,
             floors,
+            shelf_depths,
             hole_depths,
             bores,
             picks,
             side_floor,
+            vise_limited: params.floor > requested_floor && Some(params.floor) == side_floor,
             axis_height: vector(&input.operation_setup["rotary_line"]["point"]).map(|point| {
                 frame
                     .frame
@@ -479,6 +486,57 @@ impl<'a> Recipe<'a> {
         self.rest
     }
 
+    /// Report a guard only where a cut actually reaches it. A stop at the
+    /// same height elsewhere (e.g. inside the opening of a seat) isn't one.
+    pub(super) fn floor_clearance_note(
+        &self,
+        stream: &chipwise_camcore::link::PreparedStream,
+        radius: f64,
+    ) -> Option<String> {
+        let clearance = self.params.min_floor_clearance;
+        if self.params.bottom_allowance >= clearance {
+            return None;
+        }
+        let inverse = self.frame.frame.inverse();
+        let mut tips: Vec<_> = stream
+            .legs
+            .iter()
+            .filter(|leg| leg.kind == chipwise_toolpath::MoveKind::Cut)
+            .map(|leg| inverse.apply_point(PointIn::new(leg.to)).into_inner())
+            .collect();
+        tips.sort_unstable_by(|a, b| a.z.total_cmp(&b.z));
+        let guarded = self.floors.iter().any(|floor| {
+            let stop = floor.z + clearance;
+            if stop <= self.params.floor + self.params.bottom_allowance {
+                return false;
+            }
+            let start = tips.partition_point(|tip| tip.z < stop - 1e-8);
+            let end = tips.partition_point(|tip| tip.z <= stop + 1e-8);
+            if start == end {
+                return false;
+            }
+            let triangles: Vec<_> = floor
+                .faces
+                .iter()
+                .flat_map(|&face| self.part.face_triangle_ranges(face))
+                .flat_map(|range| range.clone())
+                .filter_map(|index| self.part.triangle(index))
+                .collect();
+            Region2::union_triangles(&project(&triangles, self.frame), BOUNDARY_OPTIONS).is_ok_and(
+                |region| {
+                    tips[start..end]
+                        .iter()
+                        .any(|tip| region.signed_clearance(tip.truncate()) > -radius)
+                },
+            )
+        });
+        guarded.then(|| {
+            format!(
+                "Adaptive keeps at least {clearance} mm above modeled floors for the gouge check."
+            )
+        })
+    }
+
     /// The region every level's section is clipped to, if any.
     pub(super) fn clearing_region(&self) -> Option<&Region2> {
         self.picks
@@ -494,10 +552,9 @@ impl<'a> Recipe<'a> {
         let mut stops: Vec<f64> = match &self.picks {
             Some(picked) => picked.floors().collect(),
             None => self
-                .floors
+                .shelf_depths
                 .iter()
-                .filter(|floor| !self.hole_depths.contains(&floor.z))
-                .map(|floor| floor.z + self.params.bottom_allowance)
+                .map(|z| z + self.params.floor_allowance())
                 .collect(),
         };
         // The last level beside the part is one too.
@@ -526,7 +583,7 @@ impl<'a> Recipe<'a> {
         let picked = self
             .picks
             .as_ref()
-            .map(|picks| picks.family(&planar, &self.bores));
+            .map(|picks| picks.family(&planar, &self.bores, &self.floors));
         let reserved = planar.with_features(&self.bores, &self.floors, None);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
@@ -709,7 +766,7 @@ impl<'a> Recipe<'a> {
         let floors: Vec<f64> = self
             .hole_depths
             .iter()
-            .map(|z| z + self.params.bottom_allowance)
+            .map(|z| z + self.params.floor_allowance())
             .collect();
         if self.fine_stepdown.is_none() && floors.is_empty() {
             return Ok(schedule);

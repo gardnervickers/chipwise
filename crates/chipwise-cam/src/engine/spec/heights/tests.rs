@@ -187,7 +187,7 @@ fn shape_errors_name_the_height() {
         ),
         (
             json!({"breakThroughDepth": 1.0}),
-            "only with the drill tip through the bottom",
+            "only with a through exit",
         ),
         (json!({"clearance": {"from": "sky"}}), "Invalid heights"),
     ] {
@@ -283,13 +283,70 @@ fn holes_take_hole_relative_and_drill_heights() {
 }
 
 #[test]
+fn hole_exits_and_point_references_follow_the_cycle() {
+    for (kind, choice, exit, chamfer) in [
+        (
+            OpKind::Drilling,
+            "drilling",
+            Some(ThroughBottom::DrillPoint),
+            true,
+        ),
+        (HOLES, "peck", Some(ThroughBottom::DrillPoint), true),
+        (HOLES, "bore", Some(ThroughBottom::FlatEnd), false),
+        (OpKind::Bore, "bore", Some(ThroughBottom::FlatEnd), false),
+        (OpKind::Counterbore, "counterbore", None, false),
+        (OpKind::Reaming, "reaming", None, false),
+        (OpKind::Spot, "spot", None, true),
+        (OpKind::Tap, "tap", None, false),
+        (OpKind::Thread, "threadMill", None, false),
+    ] {
+        let support = HeightSupport::for_client(kind.spec(), choice);
+        assert_eq!(support.through_bottom, exit, "{choice}");
+        assert_eq!(support.chamfer_depth, chamfer, "{choice}");
+        assert!(support.holes && support.bottom);
+        let description = support.describe();
+        assert_eq!(description["throughBottom"], json!(exit));
+        for through in [true, false] {
+            let request = json!({"drillTipThroughBottom": through});
+            let result = resolve(kind, &upright(), request);
+            assert_eq!(result.is_ok(), exit.is_some(), "{choice}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn a_second_breakthrough_cannot_silently_replace_the_first() {
+    let key = settings::BREAKTHROUGH.native;
+    for kind in [OpKind::Drilling, HOLES, OpKind::Bore] {
+        for value in [
+            json!({"drillTipThroughBottom": false}),
+            json!({"drillTipThroughBottom": true, "breakThroughDepth": 0}),
+        ] {
+            let mut map = overrides(value);
+            map.insert(key.into(), json!(0.3));
+            assert!(
+                apply(kind, &mut map, &upright())
+                    .unwrap_err()
+                    .contains("once")
+            );
+            assert_eq!(map[key], 0.3);
+        }
+        let mut map = overrides(json!({"drillTipThroughBottom": true, "breakThroughDepth": 0}));
+        for _ in 0..2 {
+            apply(kind, &mut map, &upright()).unwrap();
+            assert_eq!(map[key], 0.0);
+        }
+    }
+}
+
+#[test]
 fn support_is_published_per_strategy() {
     let roughing = HeightSupport::for_spec(ROUGHING.spec());
     assert!(roughing.clearance && roughing.retract && roughing.feed && roughing.bottom);
     assert!(!roughing.top && !roughing.holes);
     let holes = HeightSupport::for_spec(HOLES.spec());
     // Holes feed from the feed height, their cycle R plane (#90).
-    assert!(holes.holes && holes.drill_tip && holes.bottom && holes.feed);
+    assert!(holes.holes && holes.through_bottom.is_some() && holes.bottom && holes.feed);
     let finish = HeightSupport::for_spec(PARALLEL_FINISH.spec());
     assert!(finish.top && finish.bottom);
     let described = holes.describe();

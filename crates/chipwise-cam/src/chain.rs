@@ -326,6 +326,37 @@ pub(crate) fn plan_resolved(
     .map_err(|failure| plan_error(operation, failure))
 }
 
+/// Resolve and link with the same finite authorizations for direct, retry,
+/// and trimmed passes. Keep that exact set for subsequent verification.
+pub(crate) fn plan_authorized(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+) -> Result<PlannedOperation, NextPlanError> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_chain::planning_options(&input.link_options)
+    };
+    let ((path, resolved), authorized_removal) =
+        chipwise_chain::with_authorized_removal_with_backend(
+            operation,
+            input,
+            backend,
+            |op, env, linker| {
+                let observed = draft.map(|report| linker.with_draft_geometry(report));
+                pipeline::resolve_and_link(op, env, observed.as_ref().unwrap_or(linker), &options)
+            },
+        )
+        .map_err(|failure| plan_error(operation, failure))?;
+    Ok(PlannedOperation {
+        authorized_removal,
+        fixture_leftovers: resolved.fixture_leftovers,
+        avoidance: resolved.avoidance,
+        ..PlannedOperation::linked(path, operation.allowance)
+    })
+}
+
 /// Leave out each stretch an obstacle blocks, as `operation`'s collision
 /// response and the setup's fixture clipping do, and every cut that relies
 /// on one, and link what is left in an order the kept cuts rely on. The

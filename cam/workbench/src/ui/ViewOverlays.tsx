@@ -3,6 +3,7 @@
 // cursor, the height-plane labels and the toast.
 import { LoadMeters } from './Loads.tsx';
 import { AngleDial } from './AngleDial.tsx';
+import { InspectionControl, SectionMarker } from './StockInspection.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
@@ -73,7 +74,7 @@ function Layers() {
   };
   const stock = viewport.layers.stock !== false;
   return <div class="layers">
-    <button class="vchip" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="eye" />Display</button>
+    <InspectionControl display={open} toggleDisplay={() => setOpen(!open)} />
     {open && <div class="pop" role="group" aria-label="Show or hide">
       {S.manifest.layers.filter((l: any) => l.id !== 'part').map((l: any) => <>
         <button key={l.id} class={cx('row', l.accent === 'amber' && 'amber')} aria-pressed={viewport.layers[l.id] !== false} onClick={() => toggle(l.id)}><i />{l.label}</button>
@@ -166,6 +167,7 @@ export function ViewOverlays() {
   return <>
     <Nav />
     <Layers />
+    <SectionMarker />
     {setup && <div class="scope">Setup {S.job!.setups.indexOf(setup) + 1} only
       <button onClick={() => setFocus(null)} aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" /></svg></button></div>}
     {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}

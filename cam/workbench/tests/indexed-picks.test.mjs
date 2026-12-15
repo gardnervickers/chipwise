@@ -25,7 +25,7 @@ function picker(features, orientation, rotation = identity) {
     featureKinds:[{id:'plane', address:'faces', generic:true}, {id:'bore', address:'features'}],
     operationRoute:[{id:'geometry', targets:true}],
   });
-  Object.assign(S, jobState('test'), {manifest, selected:op.id, cutLive:op.id, geometryTab:op.id,
+  Object.assign(S, jobState('test'), {manifest, selected:op.id, cutLive:{op:op.id}, geometryTab:op.id,
     job:{jobId:'test', rev:1, setups:[setup]}, doc:{ops:new Map([[op.id, op]]), opSetup:new Map([[op.id, setup.id]])}});
   S.features.set(setup.id, features);
   S.pending.set(op.id, {targets:{}, sent:false});
@@ -133,7 +133,7 @@ test('same plane uses the selected direction for floor height as well as eligibi
   const op = picker([level('first', 2, 5), level('peer', 2, 9), level('deeper', 1, 5)],
     {kind:'tool_axis', axis:[0,1,0]});
   Object.assign(S.manifest.kind('floor').schema.targets, {featureKinds:['pocket'], geometry:{editor:'area', label:'Floors', featureMode:'pockets'}});
-  S.samePlane = true;
+  S.cutLive.expand = 'plane';
   click(pointer);
   assert.deepEqual(targetsOf(op), {faces:['first','peer']});
 });

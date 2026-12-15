@@ -5,11 +5,12 @@
 // targets change only when it is added or saved, and a save the server
 // refuses leaves the draft as it was, with why.
 import { api } from '../api.ts';
+import { featureScope, scopeOf, selectionReset } from '../../contracts/construct.js';
 import { hasPlan } from '../../contracts/status.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
-import { planEdgePick, type EdgePick } from '../lib/chainRoute.ts';
-import { CHANGED, asModel, capsOf, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, splitCommands, splitFaces, startDraft, undoPick,
+import { closingChoices, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { CHANGED, asModel, capsOf, coplanarWith, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, splitCommands, splitFaces, startDraft, undoPick,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -17,8 +18,8 @@ import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
 import { opAction, withPending } from './edits.ts';
 import { chooseWhole, openMade } from './construct.ts';
-import { canvasPoint, facesOf, hideLens, ladderOf, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
-import { editorOf, geometrySpec, takesPicks } from '../lib/geometryFlow.ts';
+import { canvasPoint, facesOf, hideLens, ladderOf, pickAxes, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
+import { editorOf, flowOf, geometrySpec, takesPicks } from '../lib/geometryFlow.ts';
 import { update } from './view.ts';
 import type { Job } from '../types.ts';
 
@@ -53,9 +54,11 @@ export function choosePicking(op: any, kind?: ItemKind) {
 // The kind's no-pick scope chosen: whatever was being picked stops, so an
 // item half picked is never read as the scope.
 export function chooseScope(op: any) {
+  const all = featureScope(scopeOf(S.manifest, op.kind), targetsOf(op));
   cancelGeometry(op);
-  if (S.cutLive === op.id) S.cutLive = null;
-  chooseWhole(op, true);
+  if (S.cutLive?.op === op.id) S.cutLive = null;
+  if (all) setTargets(op, all);
+  else chooseWhole(op, true);
   update();
 }
 
@@ -101,7 +104,7 @@ function takeClicks() {
 
 export function setGeometryEditor(op: any, next: Editor) {
   if (next.draft && !geometryEditor(op).draft) takeClicks();
-  if (!next.draft) S.geoHover = null;
+  if (!next.draft || next.draft !== geometryEditor(op).draft) S.geoHover = null;
   S.geo = {op:op.id, editor:next};
   S.geoAim = null;
   showPicks();
@@ -159,13 +162,53 @@ function edgesOf(op: any) {
   return ladderOf(S.doc.opSetup.get(op.id))?.edges ?? [];
 }
 
-// The closed route Auto close would add to the open draft, or null.
-export function closingRoute(op: any): Chain | null {
+export function seatPicks(op: any) {
+  const draft = geometryEditor(op).draft;
+  const {editor, spec} = geometryWorkflow(op);
+  const field = spec?.completeCylinders ? 'cylinder' : flowOf(editor)?.seats ? 'seat' : null;
+  if (!field || draft && draft.kind !== 'faces' || !geometryCaps(op).faces) return;
+  // The feature rows describe the setup axis. An operation-specific
+  // index has a different chart and must qualify its own stages.
+  if (field === 'cylinder' && withPending(op).orientation != null) return;
+  const items = geometryItems(op);
+  const selected = draft ? draft.faces : items.faceSets.flat();
+  if (!selected.length) return;
+  const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
+  if (faces) return seatCompletion(selected, heldFaces(items, draft), faces, (face) => !pickProblem(op, face), field);
+}
+
+// A face draft can grow from any selected plane. Use the same generic
+// faces and tool-relative acceptance checks as a single click.
+export function coplanarPicks(op: any): FaceId[] {
+  const draft = geometryEditor(op).draft;
+  if (draft?.kind !== 'faces' || !draft.faces.length || !geometryCaps(op).faces) return [];
+  const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
+  if (!faces) return [];
+  const selected = asModel(draft.faces, faces.keys()).map((id) => faces.get(id))
+    .filter((face) => face?.shape === 'plane' && !pickProblem(op, face));
+  if (!selected.length) return [];
+  const matches = coplanarWith(selected);
+  const taken = heldFaces(geometryItems(op), draft);
+  for (const id of draft.faces) taken.add(faceKey(id));
+  const extra: FaceId[] = [];
+  for (const [id, face] of faces) {
+    if (!taken.has(faceKey(id)) && matches(face) && !pickProblem(op, face)) extra.push(id);
+  }
+  return extra;
+}
+
+// Area boundaries project into the cutter plane. Contours and chamfer
+// guides also use that plane (DirectedCurve.planar_profile). A free trace,
+// swarf guide or wrapped path still closes by shortest 3D travel.
+export function closingRoutes(op: any): Closure[] {
   const draft = geometryEditor(op).draft;
   const caps = geometryCaps(op);
-  if (!draft?.chain || draft.chain.closed || !caps.chains.includes('closed')) return null;
-  const plan = planEdgePick(edgesOf(op), directedChain(draft.chain), [...heldEdges(geometryItems(op), draft)], null);
-  return plan?.chain?.closed ? plan.chain : null;
+  if (!draft?.chain || draft.chain.closed || !caps.chains.includes('closed')) return [];
+  const ladder = ladderOf(S.doc.opSetup.get(op.id));
+  if (!ladder) return [];
+  const {editor} = geometryWorkflow(op);
+  const axis = flowOf(editor)?.planarRims ? pickAxes(op)?.work : undefined;
+  return closingChoices(ladder.edges, directedChain(draft.chain)!, [...heldEdges(geometryItems(op), draft)], ladder.faceOf.values(), axis);
 }
 
 // What a click here would do to the draft: the face it would take or give
@@ -187,7 +230,9 @@ function aimAt(op: any, detail: any): Aim | null {
     const held = heldFaces(items, draft);
     // The face must be one this toolpath takes, as its tag says elsewhere.
     const no = on ? null : pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
-    return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word:RUNG_WORDS.oneFace, on, no, faces:ids};
+    const sector = face.cylinder ?? face.seat;
+    const word = sector ? `${sectorAngle(sector.degrees)} face` : RUNG_WORDS.oneFace;
+    return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word, on, no, faces:ids};
   }
   const r = viewport.canvas.getBoundingClientRect();
   const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, 12, (p: any) => viewport.seen(p));
@@ -280,7 +325,8 @@ export function geometryTargets(op: any, edit: TargetEdit & {applied?: Draft}) {
   S.geoHover = null;
   if (edit.applied) { saveDraft(op, edit, edit.applied); return; }
   if (edit.targets == null) {
-    void previewEdit('Restore automatic target selection', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:null}}]));
+    const {label, targets} = selectionReset(S.manifest, op.kind);
+    void previewEdit(label, (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
     update();
     return;
   }

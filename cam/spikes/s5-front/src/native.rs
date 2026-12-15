@@ -213,8 +213,14 @@ impl NextPlanner for NativeAdapter {
                         "Picked roughing floor at Z{depth:.3} mm omitted. The tool cannot reach that level with the programmed allowances."
                     ));
                 }
+                if recipe.vise_limited {
+                    planned = planned.with_roughing_vise_limit();
+                }
                 match gaps {
-                    Some(GapReport::Generated(gaps, used)) => {
+                    Some(GapReport::Generated { gaps, used, floor_note }) => {
+                        if let Some(note) = floor_note {
+                            planned = planned.with_execution_note(note);
+                        }
                         if recipe.traversal != Traversal::LevelFirst {
                             planned = planned.with_roughing_order(used);
                         }
@@ -228,7 +234,11 @@ impl NextPlanner for NativeAdapter {
 }
 
 enum GapReport {
-    Generated(Vec<AdaptiveGap>, TraversalUse),
+    Generated {
+        gaps: Vec<AdaptiveGap>,
+        used: TraversalUse,
+        floor_note: Option<String>,
+    },
     NoCuts(Vec<AdaptiveGap>),
 }
 
@@ -676,8 +686,14 @@ impl LivePattern<'_> {
             }
         }
         clock.report(&ctx.op.0);
-        *self.gaps.lock().expect("prepared gap collection") =
-            Some(GapReport::Generated(prepared.gaps, used));
+        let floor_note = self
+            .recipe
+            .floor_clearance_note(&prepared.stream, ctx.cutter.profile().max_radius());
+        *self.gaps.lock().expect("prepared gap collection") = Some(GapReport::Generated {
+            gaps: prepared.gaps,
+            used,
+            floor_note,
+        });
         Ok(prepared.stream)
     }
 

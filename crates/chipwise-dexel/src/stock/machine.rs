@@ -199,6 +199,11 @@ impl SweepCompiler<'_> {
         Ok(())
     }
 
+    /// Sweeps retained on this grid after clipping the compiled spans.
+    pub fn sweep_count(&self) -> usize {
+        self.sweeps.len()
+    }
+
     /// The smallest grid pitch, in millimetres.
     pub fn spacing(&self) -> f64 {
         self.grid.pitch.into_iter().reduce(f64::min).unwrap()

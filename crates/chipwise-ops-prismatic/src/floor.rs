@@ -2,6 +2,7 @@
 
 mod approach;
 mod geometry;
+mod ordering;
 
 use approach::{RAMP_ANGLE, interior_runway};
 
@@ -108,7 +109,7 @@ impl FloorFinish {
         self
     }
 
-    /// Check the incoming stock and choose an entry compatible with the pattern.
+    /// Check the stock left by earlier cuts and choose a compatible entry.
     /// `skin_mm` is the intended thickness to remove across the tool width,
     /// independent of the floor allowance that this pass leaves on the part.
     pub fn link_options(&self, max_depth_mm: f64, skin_mm: f64) -> LinkOptions {
@@ -120,7 +121,7 @@ impl FloorFinish {
                 ..Default::default()
             },
             stock: chipwise_camcore::link::StockOptions {
-                linking: StockLinking::Incoming,
+                linking: StockLinking::OnDemand,
                 finish: Some(FinishStockLimits {
                     max_depth_mm,
                     skin_mm,
@@ -133,6 +134,9 @@ impl FloorFinish {
                 // A loop along a wall that still carries its allowance starts
                 // with a straight drop to the floor, not a spiral down the wall.
                 drop_beside_stock_rim: if self.ramp_skin.is_some() { 0.0 } else { 1.0 },
+                drop_approach_angle: (self.ramp_skin.is_none()
+                    && matches!(self.options.pattern, FloorPattern::Parallel { .. }))
+                .then_some(ramp_angle),
                 min_lift_height: 0.25,
                 lift_back_angle: Some(ramp_angle),
                 // Stay on the floor from one row or loop to the next where the
@@ -271,7 +275,7 @@ impl FloorFinish {
             {
                 continue;
             }
-            let (mut region, mut run_out) = geometry.region(
+            let areas = geometry.regions(
                 ctx,
                 level,
                 depth,
@@ -281,7 +285,7 @@ impl FloorFinish {
                 run_out,
                 geom_options,
             )?;
-            if region.components().is_empty() {
+            if areas.is_empty() {
                 return Err(empty(
                     ctx,
                     format!(
@@ -289,84 +293,95 @@ impl FloorFinish {
                     ),
                 ));
             }
-            if let Some(explicit) = job.region {
-                region = combine(
-                    ctx,
-                    &region,
-                    explicit,
-                    BooleanOp::Intersection,
-                    geom_options,
-                )?;
-                if let Some(grown) = &mut run_out {
-                    *grown = combine(ctx, grown, explicit, BooleanOp::Intersection, geom_options)?;
-                }
-            }
-            if region.components().is_empty() {
-                continue;
-            }
-            let (region, trace) = match clip_pattern_region(job, env, region, depth) {
-                Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
-                result => result?,
-            };
-            // The run-out keeps to the same containment as the rows.
-            let run_out = match run_out.map(|grown| clip_pattern_region(job, env, grown, depth)) {
-                Some(Ok((grown, _))) => Some(grown),
-                Some(Err(error)) if error.kind != PlanErrorKind::RegionEmpty => return Err(error),
-                _ => None,
-            };
-            let level_ctx = PatternCtx {
-                region: Some(&region),
-                depth,
-                ..*ctx
-            };
-            if trace.is_empty() {
-                let start = passes.len();
-                let cleanup_start = cleanup.len();
-                self.fill(
-                    &level_ctx,
-                    &region,
-                    run_out.as_ref(),
-                    geom_options,
-                    &mut passes,
-                )?;
-                if one_way && options.boundary_cleanup {
-                    contours(&level_ctx, &region, !self.climb(), &mut cleanup)?;
-                }
-                if let Some(skin) = self.ramp_skin {
-                    for pass in passes[start..]
-                        .iter_mut()
-                        .chain(&mut cleanup[cleanup_start..])
-                    {
-                        if let Pass::Chart { info, path, .. } = pass
-                            && let Some(first) = path.segments.first()
-                        {
-                            info.entry_runway = interior_runway(&level_ctx, &region, *first, skin)?;
-                        }
+            for (mut region, mut run_out) in areas {
+                if let Some(explicit) = job.region {
+                    region = combine(
+                        ctx,
+                        &region,
+                        explicit,
+                        BooleanOp::Intersection,
+                        geom_options,
+                    )?;
+                    if let Some(grown) = &mut run_out {
+                        *grown =
+                            combine(ctx, grown, explicit, BooleanOp::Intersection, geom_options)?;
                     }
                 }
-            } else {
-                if one_way && !options.boundary_cleanup {
-                    return Err(invalid(
-                        ctx,
-                        "On-boundary containment traces the boundary. Enable Boundary cleanup pass or choose a filled containment for one-way strokes.",
-                    ));
+                if region.components().is_empty() {
+                    continue;
                 }
-                let destination = if one_way { &mut cleanup } else { &mut passes };
-                for contour in trace {
-                    let directed = if self.climb() {
-                        contour
-                    } else {
-                        contour.reversed()
-                    };
-                    for &segment in directed.segments() {
-                        for interval in region
-                            .segment_intervals(segment)
-                            .map_err(|error| planar(ctx, error))?
+                let (region, trace) = match clip_pattern_region(job, env, region, depth) {
+                    Err(error) if error.kind == PlanErrorKind::RegionEmpty => continue,
+                    result => result?,
+                };
+                // The run-out keeps to the same containment as the rows.
+                let run_out = match run_out.map(|grown| clip_pattern_region(job, env, grown, depth))
+                {
+                    Some(Ok((grown, _))) => Some(grown),
+                    Some(Err(error)) if error.kind != PlanErrorKind::RegionEmpty => {
+                        return Err(error);
+                    }
+                    _ => None,
+                };
+                let level_ctx = PatternCtx {
+                    region: Some(&region),
+                    depth,
+                    ..*ctx
+                };
+                if trace.is_empty() {
+                    let start = passes.len();
+                    let cleanup_start = cleanup.len();
+                    self.fill(
+                        &level_ctx,
+                        &region,
+                        run_out.as_ref(),
+                        geom_options,
+                        &mut passes,
+                    )?;
+                    if one_way && options.boundary_cleanup {
+                        contours(&level_ctx, &region, !self.climb(), &mut cleanup)?;
+                    }
+                    if let Some(skin) = self.ramp_skin {
+                        for pass in passes[start..]
+                            .iter_mut()
+                            .chain(&mut cleanup[cleanup_start..])
                         {
-                            let segment = segment
-                                .subsegment(interval.start, interval.end, geom_options.tolerance_mm)
-                                .map_err(|error| planar(ctx, error))?;
-                            push(&level_ctx, destination, vec![segment], !self.climb())?;
+                            if let Pass::Chart { info, path, .. } = pass
+                                && let Some(first) = path.segments.first()
+                            {
+                                info.entry_runway =
+                                    interior_runway(&level_ctx, &region, *first, skin)?;
+                            }
+                        }
+                    }
+                } else {
+                    if one_way && !options.boundary_cleanup {
+                        return Err(invalid(
+                            ctx,
+                            "On-boundary containment traces the boundary. Enable Boundary cleanup pass or choose a filled containment for one-way strokes.",
+                        ));
+                    }
+                    let destination = if one_way { &mut cleanup } else { &mut passes };
+                    for contour in trace {
+                        let directed = if self.climb() {
+                            contour
+                        } else {
+                            contour.reversed()
+                        };
+                        for &segment in directed.segments() {
+                            for interval in region
+                                .segment_intervals(segment)
+                                .map_err(|error| planar(ctx, error))?
+                            {
+                                let segment = segment
+                                    .subsegment(
+                                        interval.start,
+                                        interval.end,
+                                        geom_options.tolerance_mm,
+                                    )
+                                    .map_err(|error| planar(ctx, error))?;
+                                push(&level_ctx, destination, vec![segment], !self.climb())?;
+                            }
                         }
                     }
                 }
@@ -506,10 +521,13 @@ impl FloorFinish {
                 let angle = match angle_rad {
                     Some(angle) => angle,
                     None => longest_row_angle(region, |angle| {
-                        Ok(rows(ctx, region, run_out, angle, self.options, options)?.len())
+                        Ok(rows(ctx, region, run_out, angle, self.options, options)?
+                            .pieces
+                            .len())
                     })?,
                 };
-                for row in rows(ctx, region, run_out, angle, self.options, options)? {
+                let scan = rows(ctx, region, run_out, angle, self.options, options)?;
+                for row in scan.pieces {
                     let mut segments = vec![row];
                     if let Some(grown) = run_out {
                         segments = carry_on(ctx, grown, segments)?;
@@ -522,6 +540,7 @@ impl FloorFinish {
                     }
                     push(ctx, passes, segments, self.climb())?;
                 }
+                ordering::one_way(ctx, &mut passes[first..], &scan.ends, scan.tangent)?;
             }
             FloorPattern::Offset { inside_out } => {
                 // Loops step in from past the open edges, so the outer ones
@@ -557,11 +576,16 @@ impl FloorFinish {
         if self.one_way() {
             return Ok(());
         }
+        // Row ends can be beyond the face, inside the wall-cleared,
+        // containment-clipped run-out. Use that same domain to order
+        // neighbours and propose their steps to the linker. The perimeter
+        // finish still follows the selected floor itself.
+        let row_region = run_out.unwrap_or(region);
         let rows = if matches!(
             self.options.pattern,
             FloorPattern::Parallel { zigzag: true, .. }
         ) {
-            order_zigzag_rows(ctx, region, stepover, &mut passes[first..])?;
+            order_zigzag_rows(ctx, row_region, stepover, &mut passes[first..])?;
             passes.len() - first
         } else {
             0
@@ -587,7 +611,13 @@ impl FloorFinish {
             };
             let to = path.segments[0].from();
             if let Some((id, from)) = previous
-                && let Some(step) = finish_step(region, from, to, stepover, i < rows)
+                && let Some(step) = finish_step(
+                    if i < rows { row_region } else { region },
+                    from,
+                    to,
+                    stepover,
+                    i < rows,
+                )
             {
                 info.finish_link = Some(FinishLink {
                     from: id,
@@ -660,6 +690,13 @@ fn longest_row_angle(
 /// the walls there; beside an edge that `run_out` carries on past, the
 /// cutter already reaches over it from half a stepover in. Each piece runs
 /// along `angle`.
+struct Scan {
+    pieces: Vec<Seg2>,
+    // Preserve which strokes share a physical scan line after clipping.
+    ends: Vec<usize>,
+    tangent: Vec2,
+}
+
 fn rows(
     ctx: &PatternCtx<'_>,
     floor: &Region2,
@@ -667,14 +704,19 @@ fn rows(
     angle: f64,
     settings: FloorOptions,
     options: OffsetOptions,
-) -> Result<Vec<Seg2>, PlanError> {
+) -> Result<Scan, PlanError> {
     let stepover = settings.stepover_mm;
     let bounds = floor.bounds();
-    if bounds.is_empty() {
-        return Ok(Vec::new());
-    }
     let (sin, cos) = chipwise_trig::sin_cos(angle);
     let tangent = Point2::new(cos, sin) - Point2::ZERO;
+    let mut scan = Scan {
+        pieces: Vec::new(),
+        ends: Vec::new(),
+        tangent,
+    };
+    if bounds.is_empty() {
+        return Ok(scan);
+    }
     let across = tangent.perp();
     // How far the floor reaches each way across the rows. Arcs are sampled
     // finely enough that a row set on the extreme still meets the floor.
@@ -746,7 +788,6 @@ fn rows(
         }
         Ok(pieces)
     };
-    let mut pieces = Vec::new();
     let minimum = minimum_contact_length(ctx.tolerance);
     let usable = |row: &[Seg2]| row.iter().any(|s| s.length() >= minimum);
     for (index, &offset) in offsets.iter().enumerate() {
@@ -770,17 +811,19 @@ fn rows(
                 }
             }
         }
-        pieces.extend(row);
+        scan.pieces.extend(row);
+        scan.ends.push(scan.pieces.len());
     }
     // Even with a cleanup, keep the requested row direction represented
     // when the only nominal rows both touch corners.
-    if !usable(&pieces) && offsets.len() > 1 {
+    if !usable(&scan.pieces) && offsets.len() > 1 {
         let middle = clipped(0.5 * (first + last))?;
         if usable(&middle) {
-            return Ok(middle);
+            scan.ends = vec![middle.len()];
+            scan.pieces = middle;
         }
     }
-    Ok(pieces)
+    Ok(scan)
 }
 
 /// A straight row carried on along its line, both ways, as far as `grown`
@@ -1061,6 +1104,14 @@ fn order_zigzag_rows(
         previous = Some(next);
         order.push(next);
     }
+    permute_rows(rows, order);
+    Ok(())
+}
+
+fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
+    if order.iter().copied().eq(0..rows.len()) {
+        return;
+    }
     let mut source = rows.to_vec();
     for (row, index) in rows.iter_mut().zip(order) {
         let id = row.info().id;
@@ -1070,12 +1121,11 @@ fn order_zigzag_rows(
         };
         info.id = id;
     }
-    Ok(())
 }
 
 impl Pattern for FloorFinish {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/5");
+        h.write_str("chipwise/floor-finish/7");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1489,6 +1539,83 @@ mod tests {
         let offset = fill(FloorPattern::Offset { inside_out: false });
         let [low, high] = offset[0];
         assert!(low < 0.0 && high > 30.0, "{offset:?}");
+    }
+
+    #[test]
+    fn split_rows_keep_to_the_same_side_of_an_island_through_the_run_out() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 14.0).unwrap();
+        let ring = |width: f64| {
+            let corners = |size: f64| {
+                Region2::rectangle(Point2::splat(-size), Point2::splat(size))
+                    .unwrap()
+                    .components()[0]
+                    .outer
+                    .clone()
+            };
+            Region2::from_contours(vec![corners(width), corners(9.)], 0.).unwrap()
+        };
+        let floor = ring(12.);
+        let allowed = ring(14.);
+        let ctx = PatternCtx {
+            op: &OpId("open-frame".into()),
+            chart: &chart,
+            region: Some(&floor),
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: -2.,
+            cancellation: &Default::default(),
+        };
+        for direction in [FloorDirection::Climb, FloorDirection::Conventional] {
+            let mut passes = Vec::new();
+            FloorFinish::new(FloorOptions {
+                stepover_mm: 1.,
+                wall_allowance_mm: 0.,
+                floor_allowance_mm: 0.,
+                pattern: FloorPattern::Parallel {
+                    angle_rad: Some(0.),
+                    zigzag: true,
+                },
+                boundary_cleanup: false,
+                direction,
+                detect_z: None,
+                cut_over_holes_mm: 0.,
+            })
+            .fill(
+                &ctx,
+                &floor,
+                Some(&allowed),
+                OffsetOptions::default(),
+                &mut passes,
+            )
+            .unwrap();
+            // Each split scanline has two pieces, one on each side. There
+            // should be only a bounded number of transfers between sides.
+            let mut sides = Vec::new();
+            let mut joins = 0;
+            for pass in &passes {
+                let Pass::Chart { info, path, .. } = pass else {
+                    unreachable!()
+                };
+                if let [seg] = path.segments.as_slice()
+                    && seg.from().y.abs() < 9.
+                {
+                    assert_eq!(seg.from().x.signum(), seg.to().x.signum());
+                    sides.push(seg.from().x.is_sign_positive());
+                    joins += usize::from(info.finish_link.is_some());
+                }
+            }
+            assert_eq!(sides.len(), 36);
+            let transfers = sides.windows(2).filter(|p| p[0] != p[1]).count();
+            assert!(transfers <= 2, "{transfers} side changes for {direction:?}");
+            assert!(
+                joins >= 33,
+                "only {joins} short connections for {direction:?}"
+            );
+        }
     }
 
     #[test]

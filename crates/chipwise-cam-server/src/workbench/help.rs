@@ -724,12 +724,21 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         ),
     ),
     (
+        &["flatFinish"],
+        &LEAVE_WALLS,
+        Card(
+            "Leave on walls",
+            "wallSkin",
+            "Zero lets the floor cutter reach the walls and islands. To leave material for a separate wall finish, set a positive distance per side. A strip of floor this wide can also remain at the foot of each wall.",
+        ),
+    ),
+    (
         &["wallFinish"],
         &LEAVE_WALLS,
         Card(
             "Starting radial allowance",
             "wallSkin",
-            "Stock to remove from each wall at the start of finishing. The last cut aims at the model wall. A larger allowance can require several passes.",
+            "Stock left per side by the previous cut. The tool removes it in one pass if the radial limit allows, or splits it across smaller cuts. Zero still requests a finish pass.",
         ),
     ),
     (
@@ -807,22 +816,6 @@ const HEIGHT_HELP: &[(&str, Card)] = &[
         ),
     ),
     (
-        "tip",
-        Card(
-            "Drill tip through bottom",
-            "drillPoint",
-            "Off stops the tip at the bottom. On adds the point length so the full diameter reaches the bottom, plus any extra break-through depth.",
-        ),
-    ),
-    (
-        "breakThrough",
-        Card(
-            "Break-through depth",
-            "drillPoint",
-            "Extra travel beyond full diameter at the bottom. The drill point projects farther by its own length.",
-        ),
-    ),
-    (
         "retraction",
         Card(
             "Between passes",
@@ -858,11 +851,46 @@ const BOUNDARY_HELP: &[(&str, Card)] = &[
     ),
 ];
 
-pub(super) fn annotate(kind: &str, key: &str, field: &mut Value) {
+pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Value) {
     if field["tier"] == "hidden" {
         return;
     }
+    use chipwise_cam::spec::{HoleCycle, operation_report};
+    if key == DEPTH.client
+        && field["editable"] != true
+        && matches!(
+            operation_report(kind).hole_cycle,
+            HoleCycle::Bore | HoleCycle::Counterbore | HoleCycle::Drill | HoleCycle::Peck
+        )
+    {
+        field["label"] = json!("Model bore length");
+        field["help"] = Card(
+            "Model bore length",
+            "boreLength",
+            "Length of the modeled wall at this diameter. A shoulder can bound either end. The tool can travel farther to reach the wall or break through. Check Bottom height for the tool depth.",
+        ).value();
+        return;
+    }
     if key == HEIGHTS.client {
+        let exit_help = match exit {
+            Some("drillPoint") => Some((
+                "Drill exit",
+                "drillPoint",
+                "Tip at bottom stops the point at the selected depth. Full diameter through adds the point length, then any extra depth. Automatic uses the drilling cycle’s normal exit.",
+                "Extra travel after the full diameter reaches bottom. The point extends farther. Zero adds no extra travel. A blank uses the cycle’s allowance.",
+            )),
+            Some("flatEnd") => Some((
+                "Bore exit",
+                "boreExit",
+                "Stop at bottom ends the cut at the chosen depth. Break through also clears remaining stock along an open exit, then adds the extra depth. Automatic uses the normal bore depth.",
+                "Extra travel after the end mill clears the through hole. Zero adds no extra travel. A blank uses the cycle’s allowance.",
+            )),
+            _ => None,
+        };
+        if let Some((label, figure, description, extra)) = exit_help {
+            field["partHelp"]["tip"] = Card(label, figure, description).value();
+            field["partHelp"]["breakThrough"] = Card("Break-through depth", figure, extra).value();
+        }
         for slot in Slot::ALL {
             let description = match slot {
                 Slot::Clearance => {

@@ -62,6 +62,10 @@ pub enum TargetPreset {
     AllTopFaces,
     AllOuterTopEdges,
     AllHoleEdges,
+    AllSlots,
+    AllHoles,
+    AllCounterbores,
+    AllThreads,
 }
 
 impl TargetPreset {
@@ -70,6 +74,10 @@ impl TargetPreset {
             Self::AllTopFaces => "allTopFaces",
             Self::AllOuterTopEdges => "allOuterTopEdges",
             Self::AllHoleEdges => "allHoleEdges",
+            Self::AllSlots => "allSlots",
+            Self::AllHoles => "allHoles",
+            Self::AllCounterbores => "allCounterbores",
+            Self::AllThreads => "allThreads",
         }
     }
 }
@@ -132,6 +140,20 @@ impl TargetSpec {
             || !self.faces.is_empty()
             || !self.edges.is_empty()
             || !self.filters.is_empty()
+    }
+
+    /// A complete set of recognized features is an explicit alternative
+    /// to individual picks. It cannot be mixed with a manual selection.
+    pub fn feature_scope(&self) -> Option<TargetPreset> {
+        self.filters.iter().copied().find(|preset| {
+            matches!(
+                preset,
+                TargetPreset::AllSlots
+                    | TargetPreset::AllHoles
+                    | TargetPreset::AllCounterbores
+                    | TargetPreset::AllThreads
+            )
+        })
     }
 
     pub(crate) fn accepts_preset(&self, preset: TargetPreset) -> bool {
@@ -247,6 +269,8 @@ pub(super) const CONTOUR: TargetSpec = TargetSpec {
 };
 
 pub(super) const HOLE_TARGETS: TargetSpec = TargetSpec {
+    filters: &[TargetPreset::AllHoles],
+    min_count: 1,
     feature_kinds: &[FeatureKind::Hole],
     hole_kinds: &[HoleKind::Any],
     faces: &[FaceTarget::Hole],
@@ -255,7 +279,7 @@ pub(super) const HOLE_TARGETS: TargetSpec = TargetSpec {
 };
 
 pub(super) const SPOT_TARGETS: TargetSpec = TargetSpec {
-    min_count: 1,
+    filters: &[],
     ..HOLE_TARGETS
 };
 
@@ -265,11 +289,13 @@ pub(super) const DRILLING: TargetSpec = TargetSpec {
 };
 
 pub(super) const COUNTERBORE: TargetSpec = TargetSpec {
+    filters: &[TargetPreset::AllCounterbores],
     hole_kinds: &[HoleKind::Stepped],
     ..HOLE_TARGETS
 };
 
 pub(super) const TAP: TargetSpec = TargetSpec {
+    filters: &[],
     hole_kinds: &[HoleKind::Threaded],
     nominal_holes: Some(NominalHoleTargets {
         pilot_setting: "tap_drill_mm",
@@ -280,12 +306,15 @@ pub(super) const TAP: TargetSpec = TargetSpec {
 };
 
 pub(super) const THREAD_TARGETS: TargetSpec = TargetSpec {
+    filters: &[TargetPreset::AllThreads],
     hole_kinds: &[HoleKind::Threaded],
     alternate_template_kind: Some(TAP_KIND),
     ..HOLE_TARGETS
 };
 
 pub(super) const SLOT_TARGETS: TargetSpec = TargetSpec {
+    filters: &[TargetPreset::AllSlots],
+    min_count: 1,
     feature_kinds: &[FeatureKind::Pocket],
     faces: &[FaceTarget::Floor],
     ..NONE
@@ -378,10 +407,9 @@ pub fn stock_contours(kind: OpKind) -> bool {
     )
 }
 
-/// Tool types the automatic choice looks among, best first, in the flat
-/// catalog's spelling: what the tool library offers for this kind.
-pub fn tool_types(kind: OpKind) -> &'static [&'static str] {
-    super::CuttingSpec::for_operation(kind).tool_preferences
+/// Cutter types available for a workbench method, before picking geometry.
+pub fn tool_types(kind: OpKind, method: &str) -> &'static [&'static str] {
+    super::CuttingSpec::for_operation(kind).selectable_types(hole_method(method))
 }
 
 /// Whether this kind taps, so needs a machine that taps rigidly.

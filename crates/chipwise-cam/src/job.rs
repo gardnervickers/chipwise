@@ -2,7 +2,7 @@
 
 use crate::engine::{
     PlanOperation,
-    spec::{params, settings as setting},
+    spec::{heights::Heights, params, settings as setting},
 };
 use crate::spec::OpKind;
 use chipwise_ops_surface::rest::ReferenceTool;
@@ -258,7 +258,32 @@ use chipwise_ops_prismatic::holes::BoreOrbits;
 use chipwise_post::PostCoolant;
 use serde_json::json;
 
+impl Operation {
+    /// The picker follows the authored process. An automatic hole group
+    /// keeps both choices even when its last plan displayed a drill cycle.
+    pub fn selectable_tool_types(&self) -> &'static [&'static str] {
+        let process = crate::operation_targets::requested_hole_process(
+            self.kind,
+            self.method.as_deref(),
+            self.overrides.get("hole_method"),
+        );
+        // A contradictory process is refused independently during selection.
+        CuttingSpec::for_operation(self.kind).selectable_types(process.unwrap_or(None))
+    }
+}
+
 impl<'a> Library<'a> {
+    fn bore_exit(&self, wanted: &Value) -> Result<cutting::BoreExit, String> {
+        let heights = Heights::from_overrides(wanted)?.unwrap_or_default();
+        Ok(cutting::BoreExit::new(
+            heights.drill_tip_through_bottom,
+            heights.break_through_depth,
+            wanted[setting::BREAKTHROUGH.native]
+                .as_f64()
+                .unwrap_or(self.breakthrough),
+        ))
+    }
+
     fn drilling_depth(
         target: &Value,
         tool: &Value,
@@ -446,36 +471,46 @@ impl<'a> Library<'a> {
         let bore = |tool: &Value| bore_diameter - diameter(tool) > self.bore_tolerance.max(0.05);
         let flat_floor = target["bottom"] == "flat";
         // A pilot may precede the counterbore. Measure from the part mouth
-        // and include any through-stock travel.
+        // and include any through-stock travel, separately for each hole.
         // The planner still checks actual incoming stock at each hole.
-        let bore_depth = target["top_z"]
-            .as_f64()
-            .or_else(|| target["bore_top_z"].as_f64())
-            .zip(
-                wanted[setting::FLOOR_Z.native]
+        let bore_depth = if matches!(model, CutModel::Holes | CutModel::Bore) {
+            let bore_exit = self.bore_exit(wanted)?;
+            let depth = |target: &Value| {
+                target["top_z"]
                     .as_f64()
-                    .or_else(|| target["bottom_z"].as_f64())
-                    .or_else(|| target["floor_z"].as_f64()),
-            )
-            .map_or(0., |(top, bottom)| {
-                let through = (target["bottom"] == "through" || target["through"] == true)
-                    && target["bottom_z"]
-                        .as_f64()
-                        .is_none_or(|exit| bottom <= exit);
-                let extra = if through {
-                    cutting::bore_exit_travel(
-                        bottom,
-                        target["exit_clear_mm"].as_f64(),
-                        stock_bottom,
-                        wanted[setting::BREAKTHROUGH.native]
+                    .or_else(|| target["bore_top_z"].as_f64())
+                    .zip(
+                        wanted[setting::FLOOR_Z.native]
                             .as_f64()
-                            .unwrap_or(self.breakthrough),
+                            .or_else(|| target["bottom_z"].as_f64())
+                            .or_else(|| target["floor_z"].as_f64()),
                     )
-                } else {
-                    0.
-                };
-                (top - bottom + extra).max(0.)
-            });
+                    .map_or(0., |(top, bottom)| {
+                        let through = (target["bottom"] == "through" || target["through"] == true)
+                            && target["bottom_z"]
+                                .as_f64()
+                                .is_none_or(|exit| bottom <= exit);
+                        let extra = if through {
+                            bore_exit.travel(bottom, target["exit_clear_mm"].as_f64(), stock_bottom)
+                        } else {
+                            0.
+                        };
+                        (top - bottom + extra).max(0.)
+                    })
+            };
+            target["regions"].as_array().map_or_else(
+                || depth(target),
+                |regions| {
+                    regions
+                        .iter()
+                        .filter(|r| !r["refusal"].is_string())
+                        .map(depth)
+                        .fold(0., f64::max)
+                },
+            )
+        } else {
+            0.
+        };
         let mill_reaches_bore = |tool: &Value| {
             tool["flute_length"].as_f64().is_some_and(|length| {
                 length > bore_depth + 0.001
@@ -559,6 +594,7 @@ impl<'a> Library<'a> {
         )?;
         let drill_only = hole_method == Some(crate::spec::targets::DRILL_METHOD);
         let bore_only = hole_method == Some("bore");
+        let types = CuttingSpec::for_operation(kind).selectable_types(hole_method);
         // The same stock band as the spot/drill/ream recipe. A pilot
         // belongs on the pick list, never in the automatic choice for a
         // finished hole. Respect a recipe's pinned diameter and thread fits.
@@ -578,33 +614,26 @@ impl<'a> Library<'a> {
         };
         let tool_kind = |tool: &Value| {
             let shape = tool["type"].as_str().unwrap_or("");
-            let preferred_shape = shapes.contains(&shape);
+            if !types.contains(&shape) {
+                return None;
+            }
             match model {
-                CutModel::Fixed(kind) | CutModel::Smallest(kind) if preferred_shape => Some(kind),
-                CutModel::Facing if preferred_shape => Some(CutKind::Facing),
-                CutModel::Roughing if preferred_shape => Some(CutKind::Roughing),
-                CutModel::Slot if preferred_shape => Some(CutKind::Slot),
-                CutModel::FlatFinish if preferred_shape && finish(tool) => Some(CutKind::Flat),
-                CutModel::WallFinish if preferred_shape => Some(CutKind::Contour),
-                CutModel::OutsideProfile if preferred_shape && finish(tool) => {
-                    Some(CutKind::Contour)
-                }
-                CutModel::Surface(default) if preferred_shape || shape == "end_mill" => {
-                    Some(finish_kind(default))
-                }
-                CutModel::RestFinish if preferred_shape => Some(finish_kind(CutKind::Parallel)),
+                CutModel::Fixed(kind) | CutModel::Smallest(kind) => Some(kind),
+                CutModel::Facing => Some(CutKind::Facing),
+                CutModel::Roughing => Some(CutKind::Roughing),
+                CutModel::Slot => Some(CutKind::Slot),
+                CutModel::FlatFinish if finish(tool) => Some(CutKind::Flat),
+                CutModel::WallFinish => Some(CutKind::Contour),
+                CutModel::OutsideProfile if finish(tool) => Some(CutKind::Contour),
+                CutModel::Surface(default) => Some(finish_kind(default)),
+                CutModel::RestFinish => Some(finish_kind(CutKind::Parallel)),
                 CutModel::Holes | CutModel::Drilling
-                    if shape == "drill"
-                        && (model == CutModel::Drilling || !bore_only)
-                        && (drill(tool) || offer_pilots && pilot(tool)) =>
+                    if shape == "drill" && (drill(tool) || offer_pilots && pilot(tool)) =>
                 {
                     Some(CutKind::Drilling)
                 }
-                CutModel::Holes if drill_only => None,
-                CutModel::Reaming if preferred_shape && drill(tool) => Some(CutKind::Reaming),
-                CutModel::Spot if preferred_shape && seat_fit(tool, target).is_ok() => {
-                    Some(CutKind::Drilling)
-                }
+                CutModel::Reaming if drill(tool) => Some(CutKind::Reaming),
+                CutModel::Spot if seat_fit(tool, target).is_ok() => Some(CutKind::Drilling),
                 CutModel::Holes | CutModel::Bore if shape == "end_mill" && bore(tool) => {
                     Some(CutKind::Bore)
                 }
@@ -614,11 +643,9 @@ impl<'a> Library<'a> {
                 {
                     Some(CutKind::Chamfer)
                 }
-                CutModel::Trace if preferred_shape => Some(CutKind::Contour),
-                CutModel::Tapping if shape == "tap" && tap_diameter(tool) => Some(CutKind::Tapping),
-                CutModel::ThreadMill if preferred_shape && thread(tool) => {
-                    Some(CutKind::ThreadMill)
-                }
+                CutModel::Trace => Some(CutKind::Contour),
+                CutModel::Tapping if tap_diameter(tool) => Some(CutKind::Tapping),
+                CutModel::ThreadMill if thread(tool) => Some(CutKind::ThreadMill),
                 _ => None,
             }
         };
@@ -949,6 +976,18 @@ impl<'a> Library<'a> {
             if kind == OpKind::Counterbore && tool["type"] == "counterbore" {
                 return "A piloted counterbore requires a verified pilot. Select a smaller flat end mill for the seat.".into();
             }
+            let actual = tool["type"].as_str().unwrap_or("unknown");
+            if !types.is_empty() && !types.contains(&actual) {
+                let label = operation.command.zip(operation.method.as_deref())
+                    .and_then(|(command, id)| crate::spec::commands::find_method(command, id))
+                    .or_else(|| hole_method.and_then(crate::spec::commands::method_for_client).map(|(_, method)| method))
+                    .map_or(kind.spec().ui_kinds[0].label, |method| method.label);
+                let expected = types.join(" or ").replace('_', " ");
+                return format!(
+                    "Tool {} is configured as “{}”. {label} requires a cutter of type {expected}.",
+                    id(tool), actual.replace('_', " ")
+                );
+            }
             if model == CutModel::ThreadMill
                 && let Err(reason) = thread_mill_fit(tool, target)
             {
@@ -1106,17 +1145,22 @@ fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
     Some(combined)
 }
 
-// One counterbore toolpath posts one tool and feed. Size its orbit
-// for the narrowest seat and its reach for the lowest floor. The actual
-// path keeps the separate diameter and depth of every seat.
-fn counterbore_calculation_target(regions: &[Value]) -> Option<Value> {
-    let mut combined = profile_calculation_target(regions, |region| region["floor_z"].as_f64())?;
+// A helical toolpath posts one tool and feed. Size its orbit for the
+// narrowest hole and the assembly for the lowest floor. Cutter selection
+// checks each mouth, depth and exit together, as the stock check will.
+fn bore_calculation_target(regions: &[Value]) -> Option<Value> {
+    let mut combined = profile_calculation_target(regions, |region| {
+        region["bottom_z"]
+            .as_f64()
+            .or_else(|| region["floor_z"].as_f64())
+    })?;
     let narrowest = regions
         .iter()
         .filter(|region| !region["refusal"].is_string())
         .filter_map(|region| region["diameter"].as_f64())
         .reduce(f64::min)?;
     combined["diameter"] = json!(narrowest);
+    combined["regions"] = Value::Array(regions.to_vec());
     Some(combined)
 }
 
@@ -1483,8 +1527,15 @@ impl CutContext<'_> {
                 CutModel::Chamfer => {
                     chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
                 }
-                CutModel::Bore if operation.kind == OpKind::Counterbore => {
-                    counterbore_calculation_target(regions)
+                CutModel::Bore => bore_calculation_target(regions),
+                CutModel::Holes
+                    if crate::operation_targets::requested_hole_process(
+                        operation.kind,
+                        operation.method.as_deref(),
+                        wanted.get("hole_method"),
+                    ) == Ok(Some("bore")) =>
+                {
+                    bore_calculation_target(regions)
                 }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => {
@@ -1494,6 +1545,12 @@ impl CutContext<'_> {
                     region["selected_floor_z"]
                         .as_f64()
                         .or_else(|| region["floor_z"].as_f64())
+                })
+                .map(|mut combined| {
+                    // Cutting data uses the deepest loop. Vise clearance
+                    // must be established for every selected boundary.
+                    combined["regions"] = target["regions"].clone();
+                    combined
                 }),
                 _ => None,
             };
@@ -1780,7 +1837,15 @@ impl CutContext<'_> {
         } else {
             "floor_z_mm"
         };
-        let mut vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+        let interior_profile = outside_profile
+            && crate::engine::contour::interior_targets(
+                target,
+                &wanted[setting::SIDE.native],
+                self.finish_tolerance_mm,
+                &self.setup["stock"],
+            );
+        let mut vise_limited =
+            !interior_profile && fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
         if model == CutModel::WallFinish {
@@ -1828,7 +1893,22 @@ impl CutContext<'_> {
         if let Some(requested) = wanted[setting::FLOOR_Z.native].as_f64() {
             cut["floor_z_mm"] = json!(requested);
             cut["bottom_z_mm"] = json!(requested);
-            vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+            vise_limited = !interior_profile
+                && fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
+            if outside_profile && vise_limited {
+                let limit = cut["floor_z_mm"].as_f64().expect("resolved vise limit");
+                let leave = wanted[setting::LEAVE_FLOORS.native]
+                    .as_f64()
+                    .unwrap_or_default();
+                if requested + leave < limit {
+                    return Err(format!(
+                        "Contour bottom Z{:.3} mm is below the vise side limit Z{limit:.3} mm. Use a separate operation for closed interior contours or change workholding.",
+                        requested + leave
+                    ).into());
+                }
+                cut["floor_z_mm"] = json!(requested);
+                vise_limited = false;
+            }
         }
         if cut[floor_key].is_number() {
             if vise_limited {
@@ -1855,10 +1935,10 @@ impl CutContext<'_> {
                 json!(radial.min(self.finish_tolerance_mm / 4.0)),
             );
         }
-        if outside_profile && full_depth_finish {
+        if outside_profile {
             let floor = cut["floor_z_mm"]
                 .as_f64()
-                .ok_or("Full-depth wall finishing requires a finish floor")?;
+                .ok_or("A contour requires a resolved bottom height")?;
             let finish_floor = job_policy::contour_floor(
                 floor,
                 stock_bottom,
@@ -1868,7 +1948,9 @@ impl CutContext<'_> {
             // Feeds model the wall material below the part top. The contour's
             // geometric level spans the stock top through the finish floor.
             cut["floor_z_mm"] = json!(finish_floor);
-            settings.set("stepdown_mm", json!(stock_top - finish_floor), "job");
+            if full_depth_finish {
+                settings.set("stepdown_mm", json!(stock_top - finish_floor), "job");
+            }
         }
         if kind == Facing {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
@@ -2000,6 +2082,25 @@ impl CutContext<'_> {
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
         if kind == Bore {
+            if let cutting::BoreExit::Through(extra) = self.tools.bore_exit(wanted)? {
+                settings.resolve(
+                    setting::BREAKTHROUGH.native,
+                    wanted,
+                    &Value::Null,
+                    json!(self.tools.breakthrough),
+                );
+                // Size the mount for the intact blank until the incoming
+                // stock is known. Keep the modeled reference in settings.
+                if let Some(exit) = floor {
+                    let travel = cutting::BoreExit::Through(extra).travel(
+                        exit,
+                        target["exit_clear_mm"].as_f64(),
+                        stock_bottom,
+                    );
+                    cut["floor_z_mm"] = json!(exit - travel);
+                    cut["bottom_z_mm"] = cut["floor_z_mm"].clone();
+                }
+            }
             let radial_stock = bore_wall_stock(wanted);
             let diameter_gap =
                 diameter_mm.unwrap_or_default() - 2.0 * radial_stock - diameter(tool);
@@ -2280,13 +2381,8 @@ impl CutContext<'_> {
             values["readouts"]["calculationNote"] =
                 json!("The selected engagement or feed exceeds the modeled cutting limits.");
         }
-        // Roughing goes on below the jaws only inside the part.
-        let sides_limited = kind == Roughing
-            && target.get("roughing_bores").is_none()
-            && fixtures::lowest_side_depth(self.setup)
-                .zip(cut["floor_z_mm"].as_f64())
-                .is_some_and(|(limit, floor)| floor < limit);
-        if vise_limited || sides_limited {
+        // Roughing resolves the actual exterior limit after applying picks.
+        if vise_limited {
             values["readouts"]["viseLimited"] = json!(true);
             values["readouts"]["fixtureNote"] = json!("Depth limited by vise.");
         }
@@ -2448,14 +2544,23 @@ mod bore_tools {
         let holes = || Operation::new(OpKind::Holes);
         let native_bore = || Operation::new(OpKind::Bore);
         let native_seat = || Operation::new(OpKind::Counterbore);
-        assert!(select(holes(), 6.0, json!({"hole_method":"drill","tool":"em4"})).is_err());
-        assert!(
-            select(
-                holes(),
-                3.8,
-                json!({"hole_method":"bore","tool":"drill3.8"})
-            )
-            .is_err()
+        let drill = select(holes(), 4.0, json!({"hole_method":"drill","tool":"em4"}))
+            .err()
+            .unwrap();
+        assert_eq!(
+            drill.message(),
+            "Tool em4 is configured as “end mill”. Drill requires a cutter of type drill."
+        );
+        let bore = select(
+            holes(),
+            3.8,
+            json!({"hole_method":"bore","tool":"drill3.8"}),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            bore.message(),
+            "Tool drill3.8 is configured as “drill”. Helical bore requires a cutter of type end mill."
         );
         assert!(select(native_bore(), 4.0, json!({"tool":"em4"})).is_err());
         assert!(select(native_bore(), 4.06, json!({"tool":"em4"})).is_err());
@@ -2752,6 +2857,59 @@ mod bore_tools {
     }
 
     #[test]
+    fn grouped_bores_size_one_orbit_and_check_each_local_reach() {
+        let data = cutting::default_library();
+        let tools = Library::new(&data).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let job = crate::Job::default();
+        let context = CutContext {
+            calculator: None,
+            choose_tools: true,
+            tools: &tools,
+            job_material: cutting::DEFAULT_MATERIAL,
+            machine: &machine,
+            rigid_tap: true,
+            coolant: PostCoolant::Flood,
+            coolant_details: &Value::Null,
+            setup: &json!({"stock":{"min":[0.,0.,-16.],"max":[10.,10.,0.]}}),
+            stickout_cap: None,
+            shortest_stickout: false,
+            setup_stickouts: None,
+            preferences: &job.prefs,
+            finish_tolerance_mm: job.finish_tolerance_mm,
+            roughing_full_depth: false,
+            facing_handoff: FacingHandoff::default(),
+            previous_finish: None,
+        };
+        // The narrower hole limits the orbit. The wider one requires 11.9
+        // mm of flute from its recessed mouth, or 12.1 with breakthrough.
+        let holes = json!({"regions":[
+            {"diameter":6.6,"top_z":0.,"bottom_z":-4.,"bottom":"through","exit_clear_mm":2.},
+            {"diameter":10.,"top_z":-4.1,"bottom_z":-16.,"bottom":"through"}
+        ]});
+        for (heights, expected) in [
+            (json!({}), "em4"),
+            (
+                json!({"drillTipThroughBottom":true,"breakThroughDepth":0.2}),
+                "em6",
+            ),
+        ] {
+            let mut operation = Operation::new(OpKind::Holes);
+            operation.enabled = true;
+            operation.method = Some("bore".into());
+            operation.overrides.insert("heights".into(), heights);
+            assert!(context.update_operation(&mut operation, &holes).is_none());
+            assert_eq!(operation.calculated.as_ref().unwrap()["tool"], expected);
+            assert!(
+                operation
+                    .regions
+                    .iter()
+                    .all(|r| r.tool.as_deref() == Some(expected))
+            );
+        }
+    }
+
+    #[test]
     fn a_deep_bore_prefers_a_smaller_mill_with_axial_reach() {
         let mut data = cutting::default_library();
         let tools = data["tools"].as_array_mut().unwrap();
@@ -2766,13 +2924,13 @@ mod bore_tools {
         tools.push(long);
         let library = Library::new(&data).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
-        let choose = |wanted: Value| {
+        let choose = |depth: f64, wanted: Value| {
             let (tool, _, _) = library
                 .select(
                     &Operation::new(OpKind::Holes),
-                    &json!({"diameter":6.6, "top_z":0., "bottom_z":-22.5, "bottom":"through"}),
+                    &json!({"diameter":6.6, "top_z":0., "bottom_z":-depth, "bottom":"through"}),
                     &wanted,
-                    [0., 0.],
+                    [-depth, 0.],
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2782,8 +2940,18 @@ mod bore_tools {
                 .unwrap();
             id(tool)
         };
-        assert_eq!(choose(json!({})), "long");
-        assert_eq!(choose(json!({"tool":"em6"})), "em6");
+        assert_eq!(choose(22.5, json!({})), "long");
+        assert_eq!(choose(22.5, json!({"tool":"em6"})), "em6");
+        // The preferred cutter reaches the exit, but not the requested plane.
+        assert_eq!(choose(17.9, json!({})), "em6");
+        assert_eq!(
+            choose(
+                17.9,
+                json!({"heights":{"drillTipThroughBottom":true,
+            "breakThroughDepth":0.2}})
+            ),
+            "long"
+        );
     }
 
     #[test]

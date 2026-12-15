@@ -323,9 +323,8 @@ pub(crate) fn posted_feed_moves<'a>(
         .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
 }
 
-/// Flat finishing rows as posted: some row lies at `depth`, and when
-/// `one_way` every lateral move near it is a straight stroke in one common
-/// direction, the row angle the finish chose.
+/// One-way finishing strokes share a direction. A descending approach
+/// above the floor can run back along that same row before the stroke.
 pub(crate) fn assert_posted_flat_rows<'a>(
     feeds: impl Iterator<Item = &'a Segment>,
     depth: f64,
@@ -334,6 +333,7 @@ pub(crate) fn assert_posted_flat_rows<'a>(
 ) {
     let mut rows_at_depth = 0;
     let mut direction: Option<[f64; 2]> = None;
+    let mut ramps = Vec::new();
     for segment in feeds {
         let [x0, y0, z0] = segment.start_work;
         let [x1, y1, z1] = segment.end_work;
@@ -342,19 +342,33 @@ pub(crate) fn assert_posted_flat_rows<'a>(
             if one_way {
                 let length = (x1 - x0).hypot(y1 - y0);
                 let stroke = [(x1 - x0) / length, (y1 - y0) / length];
-                let row = *direction.get_or_insert(stroke);
                 assert!(
-                    row[0] * stroke[0] + row[1] * stroke[1] > 1.0 - 1e-6
-                        && segment.arc.is_none()
-                        && segment.spline.is_none(),
+                    segment.arc.is_none() && segment.spline.is_none(),
                     "{segment:?}"
                 );
+                if z0 > depth + tolerance && z0 - z1 > tolerance {
+                    assert!(z1 >= depth - tolerance, "{segment:?}");
+                    ramps.push((stroke, segment));
+                } else {
+                    let row = *direction.get_or_insert(stroke);
+                    assert!(
+                        row[0] * stroke[0] + row[1] * stroke[1] > 1.0 - 1e-6,
+                        "{segment:?}"
+                    );
+                }
             }
             rows_at_depth +=
                 usize::from((z0 - depth).abs() < tolerance && (z1 - depth).abs() < tolerance);
         }
     }
     assert!(rows_at_depth > 0, "No posted rows at Z{depth}");
+    for (stroke, segment) in ramps {
+        let row = direction.unwrap();
+        assert!(
+            (row[0] * stroke[0] + row[1] * stroke[1]).abs() > 1.0 - 1e-6,
+            "Cross-row approach: {segment:?}"
+        );
+    }
 }
 
 /// The part's faces at `height` in the setup's frame, as a region shrunk by

@@ -25,6 +25,7 @@ const PARAMS: RoughingParams = RoughingParams {
     stepover: 0.45,
     radial_allowance: 0.3,
     bottom_allowance: 0.25,
+    min_floor_clearance: 0.,
     max_engagement: FRAC_PI_4,
     cut_direction: CutDirection::Climb,
 };
@@ -869,6 +870,18 @@ fn regional_levels_follow_directional_stock_under_remounting() {
         assert_eq!(levels.len(), 3, "{levels:?}");
         assert!((levels[0].top - 3.5).abs() < 1e-9);
         assert!((levels[0].depth - 2.3).abs() < 1e-9);
+        // An open chart limit retains its requested allowance even when
+        // the clearance needed over a modeled shelf is greater.
+        let through = RoughingParams {
+            floor: 0.,
+            bottom_allowance: 0.001,
+            min_floor_clearance: 0.02,
+            ..PARAMS
+        };
+        let open = family.levels(&ctx, &through).unwrap();
+        assert_eq!(open.last().unwrap().depth, 0.001);
+        assert_eq!(through.floor_stop(0.), 0.02);
+        assert_eq!(through.floor_stop(-0.5), 0.001);
         // A loose enclosure must not turn a floor below the blank into a valid cut.
         let below = RoughingParams {
             floor: -1.,

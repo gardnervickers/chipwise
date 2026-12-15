@@ -247,11 +247,30 @@ impl<'a> ClearancePartition<'a> {
         query: &QuerySegment,
         threshold: f64,
     ) -> Result<Vec<(Range<f64>, bool)>> {
+        self.partition_by(query, threshold, |clearance| clearance <= threshold)
+    }
+
+    pub(super) fn closed_intervals(&self, segment: Seg2) -> Result<Vec<(Range<f64>, bool)>> {
+        let query = QuerySegment::new(segment)?;
+        // Intersect the actual contour. A tolerance on the intersection
+        // distance would extend every clipped stroke past the boundary,
+        // turning tangencies into strokes and destabilizing later joins.
+        // Only the classification of a coincident span needs roundoff.
+        let guard = query.roundoff + self.roundoff;
+        self.partition_by(&query, 0.0, |clearance| clearance < -guard)
+    }
+
+    fn partition_by(
+        &self,
+        query: &QuerySegment,
+        threshold: f64,
+        is_open: impl Fn(f64) -> bool,
+    ) -> Result<Vec<(Range<f64>, bool)>> {
         let cuts = self.cuts(query, [threshold])?;
         let mut spans: Vec<(Range<f64>, bool)> = Vec::new();
         for ends in cuts.windows(2) {
             let (a, b) = (ends[0], ends[1]);
-            let open = self.clearance_at(query, a + (b - a) * 0.5) <= threshold;
+            let open = is_open(self.clearance_at(query, a + (b - a) * 0.5));
             if let Some((fraction, previous)) = spans.last_mut()
                 && *previous == open
             {

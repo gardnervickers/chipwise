@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { collisions, hasPlan, issues, pill, rechecking, restAt, restOn, stopBetween, stopId } from '../contracts/status.js';
+import { clearanceGroups, collisions, hasPlan, issues, pill, rechecking, restAt, restOn, stopBetween, stopId } from '../contracts/status.js';
 import { featureTargets, selectionKinds, machinedBy } from '../contracts/features.js';
 import { clock, rotaryDirection, template } from '../src/lib/format.ts';
 
@@ -218,6 +218,13 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);
   assert.deepEqual(issues(job()).map((i) => i.target), [{op:'d'}]);
+});
+
+test('repeated clearance rows preserve stops and never merge distinct causes with the same words', () => {
+  const at = (t, cause) => ({text:'Check clearance', t, findingEvidence:{id:'at-'+t, code:cause}});
+  const errors = [at(1,'stock'),at(2,'stock'),at(3,'part'),at(4,'stock')];
+  assert.deepEqual(clearanceGroups(errors).map(g => g.indices), [[0,1],[2],[3]]);
+  assert.deepEqual(errors.map(row => row.t), [1,2,3,4]);
 });
 
 test('collisions land on the job clock and playback stops at the first one it reaches', () => {

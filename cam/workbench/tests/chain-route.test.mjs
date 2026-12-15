@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, chainPreview } from '../contracts/chains.js';
-import { planEdgePick } from '../src/lib/chainRoute.ts';
+import { closingChoices, planEdgePick } from '../src/lib/chainRoute.ts';
 
 // Edges between numbered vertices at the given points, optionally bent
 // through intermediate points.
@@ -151,6 +151,41 @@ test('Auto close takes the shortest route between the ends', () => {
   // Two parallel edges between the same vertices close into a loop.
   const pair = coupon({0:[0,0,0], 1:[10,0,0]}, [[0,0,1], [1,1,0,[5,5,0]]]);
   assert.deepEqual(planEdgePick(pair, open(pair, ['edge-0']), [], null).chain, {edges:['edge-0','edge-1'], closed:true, reversed:false});
+});
+
+test('an area can close on either level wire sharing an edge, or by the short wall route', () => {
+  // One straight edge shared by two triangular trims. The wall shortcut
+  // dips 1 mm below their common plane.
+  const edges = coupon({0:[0,0,4], 1:[8,0,4], 2:[5,12,4], 3:[2,-14,4], 4:[0,0,3], 5:[8,0,3]},
+    [[0,0,1], [1,1,2], [2,2,0], [3,1,3], [4,3,0], [5,0,4], [6,4,5], [7,5,1]]);
+  const ids = (...ns) => ns.map(n => `edge-${n}`);
+  const left = ids(0,1,2), right = ids(0,3,4), wall = ids(0,7,6,5);
+  const plane = (normal, wire) => ({shape:'plane', normal, wires:[wire]});
+  const a = plane([0,0,1], left), b = plane([0,0,-1], right), side = plane([0,1,0], wall);
+  const faces = [a, b, side];
+  const up = [0,0,1];
+  for (const reversed of [false, true]) {
+    const seed = open(edges, ids(0), reversed);
+    const choices = closingChoices(edges, seed, [], faces, up);
+    assert.deepEqual(choices, [
+      {chain:{edges:left, closed:true, reversed}, rim:true},
+      {chain:{edges:right, closed:true, reversed}, rim:true},
+      {chain:{edges:wall, closed:true, reversed}, rim:false},
+    ]);
+    assert.deepEqual(closingChoices(edges, seed, [], [b,a,a,side], up), choices);
+    // Reserving a seam leaves the shorter triangle as both rim and
+    // shortest route. Its edges should appear once.
+    assert.deepEqual(closingChoices(edges, seed, ids(6), faces, up), choices.slice(0,2));
+    assert.deepEqual(closingChoices(edges, seed, ids(1), faces, up), choices.slice(1));
+    assert.deepEqual(closingChoices(edges, seed, ids(1,4,6), faces, up), []);
+    assert.deepEqual(closingChoices(edges, seed, [], faces), choices.slice(-1));
+    assert.deepEqual(closingChoices(edges, seed, [], [{...a,shape:'other'}, plane(up,ids(0,1)), plane(up,ids(0,5,6,6,7))], up), choices.slice(-1));
+    assert.deepEqual(closingChoices(spoil(edges,'edge-1',undefined), seed, [], faces, up), choices.slice(1));
+  }
+  // Once an explicit pick has turned down a seam neither top rim can
+  // replace it, and a closed draft offers nothing.
+  assert.deepEqual(closingChoices(edges, open(edges,ids(0,7)), [], faces, up).map(c => c.rim), [false]);
+  assert.deepEqual(closingChoices(edges, open(edges,left), [], faces, up), []);
 });
 
 test('a picked edge leaves only when the rest is still one chain', () => {

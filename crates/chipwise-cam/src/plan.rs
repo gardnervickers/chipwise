@@ -2,6 +2,7 @@
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
+use crate::projection::{disk_meets, distance_to_triangle, inside, segment_distance};
 use crate::spec::OpKind;
 use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
 use crate::{PlanWarning, PlanWarningCode as Code};
@@ -10,9 +11,15 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 
 mod operation_geometry;
+mod picked_holes;
 mod prongs;
+pub(crate) mod spline_walls;
+mod through_exit;
 pub use operation_geometry::indexed_roughing_floors;
-pub(crate) use operation_geometry::{chamfer_edge_data, picked_exterior};
+pub(crate) use operation_geometry::{
+    chamfer_edge_data, picked_counterbore_walls, picked_exterior, picked_flats,
+};
+pub(crate) use picked_holes::{picked_holes, picked_seats};
 pub(crate) use prongs::join_prongs;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
@@ -623,19 +630,13 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
             continue;
         };
         let record = &record;
-        let walls: Vec<u64> = feature["faces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
-            .collect();
         let template = |kind: OpKind, key: &str| {
             json!({"kind": kind, "hole": record, "features": [id],
                 "target_key": format!("axis-{key}-{id}")})
         };
         let place = |template: Value| -> Result<Value, String> {
             let mut geometry = crate::rotary_plan::hole_in_chart(&template, setup)?;
+            let walls = picked_holes::walls(feature, &faces, &geometry);
             geometry["hole_faces"] = json!({id: walls});
             Ok(geometry)
         };
@@ -770,36 +771,6 @@ pub(crate) fn setup_transform(setup: &Value) -> Result<impl Fn(V3) -> V3 + use<>
     Ok(move |point| rotate(&rotation, add(point, scale(origin, -1.))))
 }
 
-fn side(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
-    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
-}
-fn inside(c: (f64, f64), t: [(f64, f64); 3]) -> bool {
-    // A vertical triangle projects to a line: nothing is inside it, and its edges are measured.
-    if side(t[0], t[1], t[2]).abs() < 1e-9 {
-        return false;
-    }
-    let (s1, s2, s3) = (
-        side(t[0], t[1], c),
-        side(t[1], t[2], c),
-        side(t[2], t[0], c),
-    );
-    (s1 >= 0. && s2 >= 0. && s3 >= 0.) || (s1 <= 0. && s2 <= 0. && s3 <= 0.)
-}
-fn segment_distance(c: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx * dx + dy * dy;
-    let t = if length == 0. {
-        0.
-    } else {
-        (((c.0 - a.0) * dx + (c.1 - a.1) * dy) / length).clamp(0., 1.)
-    };
-    (c.0 - (a.0 + t * dx)).hypot(c.1 - (a.1 + t * dy))
-}
-/// Whether the XY projection of a triangle comes within `radius` of `c`.
-fn disk_meets(c: (f64, f64), radius: f64, t: &Tri) -> bool {
-    let p = t.map(|v| (v[0], v[1]));
-    inside(c, p) || (0..3).any(|i| segment_distance(c, p[i], p[(i + 1) % 3]) < radius)
-}
 #[doc(hidden)]
 pub fn disk_meets_for_test(c: (f64, f64), radius: f64, t: &[[f64; 3]; 3]) -> bool {
     disk_meets(c, radius, t)
@@ -822,14 +793,6 @@ pub(crate) fn clear_below(triangles: &[Tri], c: (f64, f64), z: f64, radius: f64)
         }
     }
     found
-}
-fn distance_to_triangle(c: (f64, f64), t: [(f64, f64); 3]) -> f64 {
-    if inside(c, t) {
-        return 0.;
-    }
-    (0..3)
-        .map(|i| segment_distance(c, t[i], t[(i + 1) % 3]))
-        .fold(f64::INFINITY, f64::min)
 }
 fn cross(a: V3, b: V3) -> V3 {
     [
@@ -1068,6 +1031,11 @@ pub(crate) fn steps_of(record: &Value) -> Result<Vec<(f64, f64)>, String> {
     Ok(out)
 }
 
+/// Distance from the outer opening of a recognized hole to its pilot.
+pub fn pilot_offset_mm(record: &Value) -> Result<f64, String> {
+    Ok(steps_of(record)?.iter().map(|(_, depth)| depth).sum())
+}
+
 struct Hole {
     feature: String,
     center: Value,
@@ -1285,7 +1253,8 @@ struct Context<'a> {
     frames: &'a HashMap<&'a str, Frame>,
     preferred: &'a [&'a str],
     triangles: Option<&'a [Tri]>,
-    mesh_faces: Option<&'a [Value]>,
+    mesh: Option<&'a Value>,
+    deflection: f64,
     faces: &'a HashMap<u64, &'a Value>,
     part_faces: &'a HashMap<&'a str, f64>,
     all_features: &'a [Value],
@@ -1295,7 +1264,7 @@ impl Context<'_> {
     /// The apex of a recognized drill-point cone, proven by its own mesh.
     fn drill_point_z(&self, feature: &Value, frame: &Frame, rim: V3) -> Option<f64> {
         let triangles = self.triangles?;
-        let ranges = self.mesh_faces?;
+        let ranges = self.mesh?["faces"].as_array()?;
         feature["faces"]
             .as_array()?
             .iter()
@@ -1348,11 +1317,34 @@ impl Context<'_> {
     }
 }
 
+/// Test the open approach column. Facets on a flared entry can project
+/// a chord into the opening even though their trims lie on its rim.
+fn blocked_mouth(triangles: &[Tri], at: V3, radius: f64, deflection: f64) -> bool {
+    use chipwise_geom::Vec3;
+    let center = Vec3::from_array(at);
+    triangles.iter().any(|t| {
+        t.iter().any(|p| p[2] > at[2] + LEVEL_EPS)
+            && crate::projection::bore_intrudes(
+                t.map(|p| Vec3::from_array(p) - center),
+                LEVEL_EPS,
+                f64::INFINITY,
+                radius,
+                if t.iter().any(|p| (p[2] - at[2]).abs() <= LEVEL_EPS) {
+                    deflection
+                } else {
+                    0.
+                },
+                |_| false,
+            )
+    })
+}
+
 /// A hole as setup-frame geometry, or why it is skipped.
 fn hole_geometry<'a>(
     feature: &Value,
     cx: &Context<'a>,
     thread: Option<&Thread>,
+    explicit_pilot: bool,
 ) -> Result<Result<(&'a str, Hole, Vec<PlanWarning>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
@@ -1368,11 +1360,14 @@ fn hole_geometry<'a>(
         .and_then(|thread| thread.full_depth)
         .is_none_or(|full| full == 0. || full >= depth - LEVEL_EPS);
     if record["bottom"].as_str() == Some("through")
-        && plain
+        && (plain || explicit_pilot && !truthy(record.get("csink")))
         && full_length
         && !truthy(record.get("exit_obstructions"))
     {
-        entries.push((scale(axis0, -1.), add(mouth0, scale(axis0, depth)), true));
+        // Only an explicit pick can approach a stepped pilot from its
+        // exit. No enlargement is reachable through that smaller opening.
+        let length = depth + pilot_offset_mm(record)?;
+        entries.push((scale(axis0, -1.), add(mouth0, scale(axis0, length)), true));
     }
     let mut options: Vec<Entry> = vec![];
     let mut blocked: Vec<&str> = vec![];
@@ -1391,7 +1386,7 @@ fn hole_geometry<'a>(
         if let Some(mesh) = cx.triangles {
             let frame = &cx.frames[setup];
             let at = frame.point(mouth);
-            if blocked_above(frame.triangles(mesh), (at[0], at[1]), at[2], widest / 2.) {
+            if blocked_mouth(frame.triangles(mesh), at, widest / 2., cx.deflection) {
                 blocked.push(setup);
                 continue;
             }
@@ -1450,7 +1445,8 @@ fn hole_geometry<'a>(
         at = floor;
     }
     let bore_top = at;
-    let bottom = frame.point(add(bore_top, scale(chosen.axis, depth)));
+    let exit = add(bore_top, scale(chosen.axis, depth));
+    let bottom = frame.point(exit);
     let centre = frame.point(chosen.mouth);
     let bottom_kind = record
         .get("bottom")
@@ -1497,16 +1493,23 @@ fn hole_geometry<'a>(
             }
         };
         hole.exit_clear = Some(clear.map(r));
-        if !on_face {
-            warnings.push(PlanWarning::feature(
-                Code::ThroughHoleShort,
-                &id,
+        let obstruction =
+            (cx.triangles.is_some() && clear.is_some()) || truthy(record.get("exit_obstructions"));
+        if !on_face && (obstruction || !cx.plain_exit(feature, exit, chosen.axis, diameter / 2.)) {
+            let message = if obstruction {
                 format!(
-                    "the through hole ends {} mm short of the part's far face in the {name} setup; \
-                     anything between (a counterbore or chamfer at the far end, a shoulder) is not planned",
-                    show(r(bottom[2] - part_bottom))
-                ),
-            ));
+                    "Part geometry beyond the through hole may limit breakthrough in the {name} setup."
+                )
+            } else {
+                format!(
+                    "Check the through-hole exit in the {name} setup. A far-side chamfer, \
+                     counterbore or shoulder may need a separate operation."
+                )
+            };
+            warnings.push(
+                PlanWarning::feature(Code::ThroughHoleShort, &id, message)
+                    .named(Some(format!("Ø{} mm hole", hole.diameter))),
+            );
         }
     }
     attach_thread(&mut hole, thread, &mut warnings);
@@ -1932,7 +1935,12 @@ fn cuts_by_face(chain: &[Cut], closed: bool) -> Vec<Vec<Cut>> {
     runs
 }
 
-fn arc_vertices(run: &[Cut], centre: V3, radius: f64) -> (Vec<[f64; 3]>, f64) {
+fn arc_vertices(
+    run: &[Cut],
+    centre: V3,
+    radius: f64,
+    coordinate: impl Fn(f64) -> f64,
+) -> (Vec<[f64; 3]>, f64) {
     let angle = |p: (f64, f64)| (p.1 - centre[1]).atan2(p.0 - centre[0]);
     let mut sweep = 0.;
     for c in run {
@@ -1951,8 +1959,8 @@ fn arc_vertices(run: &[Cut], centre: V3, radius: f64) -> (Vec<[f64; 3]>, f64) {
         .map(|k| {
             let at = from + sweep * k as f64 / arcs;
             [
-                r(centre[0] + radius * at.cos()),
-                r(centre[1] + radius * at.sin()),
+                coordinate(centre[0] + radius * at.cos()),
+                coordinate(centre[1] + radius * at.sin()),
                 (sweep / arcs / 4.).tan().clamp(-1., 1.),
             ]
         })
@@ -1983,7 +1991,7 @@ fn boundary(
                 }
                 let centre = frame.point(v3(&face["origin"])?);
                 let radius = f(face, "radius")?;
-                vertices.extend(arc_vertices(&run, centre, radius).0);
+                vertices.extend(arc_vertices(&run, centre, radius, r).0);
             }
             _ => return Ok(None),
         }
@@ -2600,26 +2608,19 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     let all_features: &[Value] = analysis["features"]
         .as_array()
         .ok_or("features is not a list")?;
-    let hole_faces: HashMap<_, _> = all_features
+    let hole_features: HashMap<_, _> = all_features
         .iter()
         .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
-        .filter_map(|feature| {
-            let walls: Vec<_> = feature["faces"]
-                .as_array()?
-                .iter()
-                .filter_map(Value::as_u64)
-                .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
-                .collect();
-            Some((feature["id"].as_str()?, json!(walls)))
-        })
+        .filter_map(|feature| Some((feature["id"].as_str()?, feature)))
         .collect();
     let cx = Context {
         frames: &frames,
         preferred: &preferred,
         triangles: triangles.as_deref(),
-        mesh_faces: mesh
-            .and_then(|mesh| mesh["faces"].as_array())
-            .map(Vec::as_slice),
+        deflection: mesh
+            .and_then(|m| m["deflection_mm"].as_f64())
+            .unwrap_or_default(),
+        mesh,
         faces: &faces,
         part_faces: &part_faces,
         all_features,
@@ -2655,7 +2656,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let family = feature["family"].as_str().unwrap_or("");
         let id = feature["id"].as_str().unwrap_or("");
         if family == HOLE_FEATURE_FAMILY {
-            match hole_geometry(feature, &cx, asked.get(id))? {
+            match hole_geometry(feature, &cx, asked.get(id), false)? {
                 Ok((name, hole, w)) => {
                     by_setup.entry(name).or_default().push(hole);
                     warnings.extend(w);
@@ -2901,17 +2902,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             }
         }
         hole_ops.extend(thread_ops);
-        for operation in &mut hole_ops {
-            operation["hole_faces"] = Value::Object(
-                operation["features"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter_map(|id| Some((id.to_owned(), hole_faces.get(id)?.clone())))
-                    .collect(),
-            );
-        }
+        picked_holes::bind_walls(&mut hole_ops, &hole_features, &faces);
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
             OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
@@ -3274,7 +3265,8 @@ mod drill_point_tests {
             frames: &HashMap::new(),
             preferred: &[],
             triangles: Some(&triangles),
-            mesh_faces: Some(&ranges),
+            deflection: 0.,
+            mesh: Some(&json!({"faces": ranges})),
             faces: &HashMap::from([(0, &cone), (1, &cone), (2, &cone)]),
             part_faces: &HashMap::new(),
             all_features: &[],
@@ -3312,12 +3304,15 @@ mod seat_tests {
             frames: &frames,
             preferred: &["top"],
             triangles: None,
-            mesh_faces: None,
+            deflection: 0.,
+            mesh: None,
             faces: &HashMap::new(),
             part_faces: &HashMap::from([("top", -10.)]),
             all_features: &features,
         };
-        let (_, hole, _) = hole_geometry(&features[0], &cx, None).unwrap().unwrap();
+        let (_, hole, _) = hole_geometry(&features[0], &cx, None, false)
+            .unwrap()
+            .unwrap();
         let csink = hole.csink;
         let spots = operation_geometry::spots(&hole_operations(&[hole]));
         (spots[0].clone(), csink)

@@ -22,6 +22,17 @@ impl CuttingSpec {
     pub(crate) fn for_operation(kind: super::OpKind) -> Self {
         kind.spec().cutting
     }
+
+    /// Types a user can assign before checking a particular target, tool
+    /// diameter or mount. Automatic choice keeps its own preference order.
+    pub(crate) fn selectable_types(self, hole_process: Option<&str>) -> &'static [&'static str] {
+        match (self.model, hole_process) {
+            (CutModel::Holes, Some(super::targets::DRILL_METHOD)) => DRILLING.tool_preferences,
+            (CutModel::Holes, Some("bore")) => BORE.tool_preferences,
+            (CutModel::Surface(_), _) => PROFILE_MILLS,
+            _ => self.tool_preferences,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

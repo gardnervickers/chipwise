@@ -39,6 +39,16 @@ pub(super) const PROFILE_COMMON: &[&Setting] = &[
     &HEIGHTS,
     &COOLANT,
 ];
+pub(super) const SWARF_COMMON: &[&Setting] = &[
+    &SPINDLE_RPM,
+    &FEED,
+    &PLUNGE,
+    &STICKOUT,
+    &RETRACT,
+    &HEIGHTS,
+    &LEAD,
+    &COOLANT,
+];
 pub(super) const FACING_FIELDS: &[&Setting] = &[
     &STEPOVER_PCT,
     &STEPOVER,
@@ -346,7 +356,7 @@ pub(super) const BORE_FIELDS: &[&Setting] = &[
     &LEAVE_FLOORS,
     &TOOL,
 ];
-pub(super) const CHAMFER_FIELDS: &[&Setting] = &[&CHAMFER_WIDTH, &TIP_OFFSET, &TOOL];
+pub(super) const CHAMFER_FIELDS: &[&Setting] = &[&CHAMFER_WIDTH, &PASSES, &TIP_OFFSET, &TOOL];
 
 const REST_INSPECTOR_FIELDS: &[&Setting] = &[
     &STAY_DOWN,

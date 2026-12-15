@@ -231,7 +231,7 @@ fn fill_collision_holds<'a>(
         }) {
             continue;
         }
-        let text = "Resolve the toolpath collision before posting.";
+        let text = "Resolve the toolpath clearance issues before posting.";
         let text = match outcome["name"].as_str().filter(|name| !name.is_empty()) {
             Some(name) => format!("{name}: {text}"),
             None => text.into(),

@@ -381,7 +381,12 @@ fn feature_kinds() -> Value {
     };
     let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
     json!([
-        kind("hole", "Hole", None, "Ø{dia} · {depth} deep"),
+        kind(
+            "hole",
+            "Hole",
+            None,
+            "Ø{dia} · {depth} long · starts {opening.recess} from rim",
+        ),
         kind("open_pockets", "Pocket", None, "{depth} deep"),
         kind("slots", "Slot", None, "{size} wide · {depth} deep"),
         kind("bosses", "Boss", Some("bosses"), "{size}"),
@@ -630,6 +635,9 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             automatic_rows(fields);
         }
         height_band(kind);
+        let exit = kind["schema"]["heights"]["throughBottom"]
+            .as_str()
+            .map(str::to_owned);
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
@@ -652,7 +660,16 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
-            help::annotate(&id, key, field);
+            use chipwise_cam::spec::settings::{BREAKTHROUGH, HEIGHTS, LEAVE_FLOORS};
+            // The exit control already carries the extra depth. The scalar
+            // below it is a projection of that same request.
+            if exit.is_some() && key == BREAKTHROUGH.client && field["editable"] != true {
+                field["tier"] = json!("hidden");
+            }
+            if key == HEIGHTS.client || key == LEAVE_FLOORS.client {
+                field["showCutDepth"] = json!(true);
+            }
+            help::annotate(&id, key, exit.as_deref(), field);
             // Geometric values read off the part (#83): rows laid along a
             // picked edge, a slope or radius read off a picked face, and
             // depths kept linked to a picked point, written to `pickKey`.
@@ -1017,6 +1034,23 @@ mod tests {
             field("drill", HEIGHTS.client)["partHelp"]["tip"]["figure"],
             "drillPoint"
         );
+        for kind in ["bore", "drill", "counterbore", "peck"] {
+            let length = field(kind, DEPTH.client);
+            assert_eq!(length["label"], "Model bore length", "{kind}");
+            assert_eq!(length["help"]["figure"], "boreLength");
+        }
+        assert_eq!(field("drill", BREAKTHROUGH.client)["tier"], "hidden");
+        for key in ["tip", "breakThrough"] {
+            assert_eq!(
+                field("bore", HEIGHTS.client)["partHelp"][key]["figure"],
+                "boreExit"
+            );
+            assert!(field("counterbore", HEIGHTS.client)["partHelp"][key].is_null());
+        }
+        for key in [HEIGHTS.client, LEAVE_FLOORS.client] {
+            assert_eq!(field("adaptive", key)["showCutDepth"], true);
+        }
+        assert!(field("adaptive", STEPDOWN.client)["showCutDepth"].is_null());
         assert_eq!(
             field("adaptive", BOUNDARY.client)["partHelp"]["cutter"]["figure"],
             "cutterLimit"

@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { kindChoice } from '../contracts/features.js';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, scopeOf } from '../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, pickedTargets, scopeOf, scopeSummary, selectionReset } from '../contracts/construct.js';
 
 const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
 
@@ -315,4 +315,29 @@ test('geometry reads as the picks were made', () => {
   assert.equal(geometryWords({faces:['1', '2']}), '1 face set');
   assert.equal(geometryWords({chainSource:'r1'}), 'Linked chains');
   assert.equal(geometryWords({}), '');
+});
+
+test('only a saved whole-feature filter carries, and a manual chain displaces it', () => {
+  const kind = (id, filter) => ({id, name:id, nativeKind:id, schema:{fields:[tool],
+    targets:{featureKinds:['hole'], chainKinds:['closed'], geometry:{editor:'holes', label:'Holes', scope:{id:filter,label:'All',filter}}}}});
+  const m = new Manifest({toolpathKinds:[kind('drill','allHoles'), kind('bore','allHoles'), kind('seat','allCounterbores')]});
+  const old = {kind:'drill', toolSource:'override', toolId:'T1', enabled:true, targets:{}};
+  assert.deepEqual(draftNeeds(m, old, true), GEOMETRY);
+  assert.equal(changeOffer(m, old, 'bore').geometry, null);
+  const all = {...old, targets:{filter:'allHoles'}};
+  assert.deepEqual(selectionReset(m, 'drill'), {label:'Clear selection', targets:{}});
+  assert.deepEqual(selectionReset(manifest, 'swarf'), {label:'Clear selection', targets:{}});
+  assert.deepEqual(selectionReset(manifest, 'rough'), {label:'Reset to automatic', targets:null});
+  assert.equal(scopeSummary(m, old), '');
+  assert.equal(scopeSummary(m, all), 'All');
+  const resolved = {...all, resolvedTargets:{scopeSummary:'All 7 holes · Ø5 mm'}};
+  assert.equal(scopeSummary(m, resolved), 'All 7 holes · Ø5 mm');
+  assert.equal(scopeSummary(m, resolved, {}), '');
+  const offer = changeOffer(m, all, 'bore');
+  assert.equal(offer.geometry.whole, true);
+  const made = changeCommands(m, 'top', all, 'bore', offer, {carry:{geometry:true}});
+  assert.deepEqual(made.commands[0].body.targets, all.targets);
+  assert.equal(changeOffer(m, all, 'seat').geometry.targets, null);
+  const chains = [{edges:['e1'], closed:true}];
+  assert.deepEqual(pickedTargets(m, all, {...all.targets, chains}), {chains});
 });

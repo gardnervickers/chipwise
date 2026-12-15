@@ -33,6 +33,7 @@ mod machine_fit;
 pub use machine_fit::MachineFit;
 pub mod plan;
 mod plan_warning;
+mod projection;
 pub use plan_warning::{PlanWarning, PlanWarningCode, WarningTarget};
 mod problems;
 mod publication;
@@ -109,7 +110,7 @@ impl Part {
         source: Arc<Vec<u8>>,
         sha256: String,
         bbox: Bounds,
-        analysis: Value,
+        mut analysis: Value,
         mesh: Value,
     ) -> Result<Self, String> {
         if format!("{:x}", Sha256::digest(source.as_slice())) != sha256 {
@@ -119,7 +120,7 @@ impl Part {
         let identity =
             geometry_identity::GeometryIdentity::deserialize(&analysis["geometry_identity"])
                 .map_err(|error| format!("Cached STEP geometry identity: {error}"))?;
-        let model = PartModel::new(source, &sha256, bbox, &analysis, &mesh, identity)?;
+        let model = PartModel::new(source, &sha256, bbox, &mut analysis, &mesh, identity)?;
         Ok(Self {
             model: Some(model),
             sha256,
@@ -226,6 +227,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
     let mut analysis = {
         let _timing = timing::stage("STEP analysis");
         let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
+        plan::spline_walls::recognize(&loaded, &mut analysis);
         analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
             &loaded, &analysis
         ));
@@ -252,7 +254,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
     let others = bodies::other_products(&file, &loaded, &mesh, limit_mm)?;
     analysis["product"] = json!(product);
     analysis["geometry_identity"] = json!(&identity);
-    let model = PartModel::new(loaded.bytes, &sha256, bbox, &analysis, &mesh, identity)?;
+    let model = PartModel::new(loaded.bytes, &sha256, bbox, &mut analysis, &mesh, identity)?;
     let mut part = Part {
         model: Some(model),
         sha256,
@@ -421,6 +423,40 @@ impl OperationOutcome {
     /// contact, or a collision was cut out of it.
     pub fn holds_collision(&self) -> bool {
         !self.retained_contacts.is_empty() || self.collision_errors().next().is_some()
+    }
+
+    /// A clearance hold can include confirmed interference, checks the
+    /// planner could not settle, and pieces it left out. Keep those counts
+    /// separate, even when all three block the same operation.
+    pub fn clearance_summary(&self) -> String {
+        use chipwise_finding::Class;
+        let mut collisions = 0;
+        let mut unresolved = 0;
+        let mut other = 0;
+        for contact in self.retained_contacts() {
+            match contact.class {
+                Class::Collision | Class::Gouge => collisions += 1,
+                Class::Inconclusive => unresolved += 1,
+                _ => other += 1,
+            }
+        }
+        for error in self.collision_errors() {
+            if error["code"] == "collision" {
+                collisions += 1;
+            } else {
+                other += 1;
+            }
+        }
+        [
+            (collisions, "collision"),
+            (unresolved, "unverified clearance check"),
+            (other, "toolpath issue"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(", ")
     }
 
     /// Trimmed or lifted stretches of the published cutting path.
@@ -2766,14 +2802,13 @@ fn plan_job(
     }
     for outcome in &operation_outcomes {
         let contacts = outcome.retained_contacts();
-        let count = outcome.collision_errors().count() + contacts.len();
-        if count == 0 {
+        if !outcome.holds_collision() {
             continue;
         }
         let mut text = format!(
-            "{}: {count} collision {}. Change the toolpath or the setup before posting.",
+            "{}: {}. Change the toolpath or the setup before posting.",
             outcome["name"].as_str().unwrap_or("Toolpath"),
-            if count == 1 { "finding" } else { "findings" }
+            outcome.clearance_summary()
         );
         if let Some(omission) = outcome["stockOmission"].as_str() {
             text.push(' ');
@@ -3191,10 +3226,10 @@ fn normalize_geometry(
             }
         };
         for (index, mut geometry) in templates.iter().cloned().enumerate() {
+            if geometry["target_filter"] == "edgeSelection" {
+                continue;
+            }
             if geometry["auto_deburr"] == true {
-                if geometry["target_filter"] == "edgeSelection" {
-                    continue;
-                }
                 let Some(regions) = auto_deburr.take() else {
                     continue;
                 };
@@ -4804,6 +4839,17 @@ mod suggest_setups_tests {
             PathCollision::refused(2, 0, 0.25, at, &refusal),
         ];
         let top = keep("top", &hits);
+        assert_eq!(
+            top.clearance_summary(),
+            "2 collisions, 1 unverified clearance check"
+        );
+        let unresolved = keep("top", &hits[3..]);
+        assert_eq!(
+            unresolved.clearance_summary(),
+            "1 unverified clearance check"
+        );
+        assert!(unresolved.holds_collision());
+        assert_eq!(keep("top", &hits[..2]).clearance_summary(), "2 collisions");
         let contacts = top.retained_contacts();
         assert_eq!(contacts.len(), 3, "{contacts:?}");
         assert!(top.holds_collision());

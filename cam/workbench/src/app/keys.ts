@@ -2,6 +2,7 @@
 // mode, a panel, the add pane, a menu, the selection, the open toolpath,
 // then working in one setup.
 import { S, redraw, viewport } from './state.ts';
+import { closeInspection } from './stockInspection.ts';
 import { redo, saveJob, undo } from './session.ts';
 import { stepSpeed, togglePlay } from './plan.ts';
 import { closeMenu, closePanel, deselect, leaveAdding, openActiveAdder, setFocus, setSelection } from './select.ts';
@@ -24,6 +25,10 @@ export function onKey(e: KeyboardEvent) {
   if (S.ctxMenu && e.key === 'Escape') { S.ctxMenu = null; redraw(); return; }
   if (e.key === 'Escape' && closeDial()) { e.preventDefault(); return; }
   const target = e.target as HTMLElement;
+  if (e.key === 'Escape' && S.inspection && !target.closest?.('input,select,textarea')) {
+    closeInspection();
+    return;
+  }
   if (target.closest?.('input,select,textarea,[role="slider"]')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveJob(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {

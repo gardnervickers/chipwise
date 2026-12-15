@@ -217,7 +217,7 @@ pub(crate) fn mesh(
 /// the unrounded opening in the same frame as its pick ray. Keep the wall
 /// and any larger seats available as ordinary face picks.
 fn hole_opening(record: &Value, frame: Frame) -> Option<Value> {
-    let center = frame.work(serde_json::from_value(record.get("location")?.clone()).ok()?);
+    let mouth = frame.work(serde_json::from_value(record.get("location")?.clone()).ok()?);
     let axis = frame.direction(serde_json::from_value(record.get("axis")?.clone()).ok()?);
     let length = dot(axis, axis).sqrt();
     let radius = record["diameter"].as_f64()? / 2.;
@@ -225,11 +225,18 @@ fn hole_opening(record: &Value, frame: Frame) -> Option<Value> {
         return None;
     }
     let axis = axis.map(|x| x / length);
+    // The record starts at the outer seat. The displayed diameter and
+    // depth belong to the pilot, starting at the innermost shoulder.
+    let offset = chipwise_cam::plan::pilot_offset_mm(record).ok()?;
+    let center: Vec3 = std::array::from_fn(|i| mouth[i] + axis[i] * offset);
     let exit = record["depth"]
         .as_f64()
         .filter(|&depth| record["bottom"] == "through" && depth > 0.)
         .map(|depth| -> Vec3 { std::array::from_fn(|i| center[i] + axis[i] * depth) });
-    Some(json!({"center":center,"axis":axis,"radius":radius,"exit":exit}))
+    // Keep axial length and distance from the outer rim distinct even
+    // when the bore is oblique to, or reversed in, the active setup.
+    let recess = (offset > 0.).then_some(offset);
+    Some(json!({"center":center,"axis":axis,"radius":radius,"exit":exit,"recess":recess}))
 }
 
 pub(crate) fn features(
@@ -250,6 +257,8 @@ pub(crate) fn features(
         .map(|point| frame.work(*point)[2])
         .fold(f64::NEG_INFINITY, f64::max);
     let mut top_faces = BTreeSet::new();
+    let seats = chipwise_cam::authoring::split_countersinks(part);
+    let cylinders = chipwise_cam::authoring::split_cylinders(part, frame.rows[2]);
     let mut result = Vec::new();
     for face in values(&part.analysis["faces"]) {
         let index: usize = read(&face["id"], "STEP face ID")?;
@@ -292,7 +301,9 @@ pub(crate) fn features(
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "looks":facing, "shape":face["kind"],
-            "normal":plane.then_some(normal),
+            // Both in the setup frame, at STEP analysis precision. The
+            // rounded display height cannot distinguish nearby planes.
+            "normal":plane.then_some(normal), "planePoint":plane.then_some(centroid),
             // A cylinder's radius, or a fillet's (a torus's minor radius):
             // a corner radius or diameter can be read off it.
             "radius":face["radius"].as_f64().filter(|radius| *radius > 0.0).map(|radius| rounded(radius, 1000.)),
@@ -301,6 +312,12 @@ pub(crate) fn features(
         });
         if let Some(torus) = part.mesh["face_tori"][index].as_array() {
             row["surfaceKey"] = json!(format!("torus:{torus:?}"));
+        }
+        if let Some(patch) = seats.get(&index) {
+            row["seat"] = json!({"group":patch.group, "degrees":patch.degrees});
+        }
+        if let Some(patch) = cylinders.get(&index) {
+            row["cylinder"] = json!({"group":patch.group, "degrees":patch.degrees});
         }
         // Expose only complete B-rep wires. Legacy meshes without wire data
         // still support single edges through their vertex incidence.
@@ -320,6 +337,10 @@ pub(crate) fn features(
             .into_iter()
             .find_map(|key| read(&record[key], key).ok())
             .map(|point| frame.work(point)[2]);
+        let opening = (kind == "hole")
+            .then(|| hole_opening(record, frame))
+            .flatten();
+        let z = opening.as_ref().and_then(|o| o["center"][2].as_f64()).or(z);
         let tags = if z.is_some_and(|z| (z - top).abs() <= 0.05)
             || face_numbers.iter().any(|index| top_faces.contains(index))
         {
@@ -349,9 +370,6 @@ pub(crate) fn features(
             }
             kinds
         });
-        let opening = (kind == "hole")
-            .then(|| hole_opening(record, frame))
-            .flatten();
         result.push(json!({
             "id":feature["id"], "kind":kind, "name":feature["description"], "holeKinds":hole_kinds,
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
@@ -535,11 +553,24 @@ mod tests {
         assert_eq!(disk["axis"], json!([0., -1., 0.]));
         assert_eq!(disk["radius"], 1.5625);
         assert!(disk["exit"].is_null());
+        assert!(disk["recess"].is_null());
         hole["bottom"] = json!("through");
         assert_eq!(
             hole_opening(&hole, frame).unwrap()["exit"],
             json!([3., -3.25, 2.])
         );
+        hole["cbore"] = json!({"diameter":6., "depth":1.25});
+        hole["outer_steps"] = json!([{"diameter":8., "depth":0.75}]);
+        let pilot = hole_opening(&hole, frame).unwrap();
+        assert_eq!(pilot["center"], json!([3., 2., 2.]));
+        assert_eq!(pilot["exit"], json!([3., -5.25, 2.]));
+        assert_eq!(pilot["radius"], 1.5625);
+        assert_eq!(pilot["recess"], 2.0);
+        hole["axis"] = json!([1., 0., 0.]);
+        let reversed = hole_opening(&hole, frame).unwrap();
+        assert_eq!(reversed["center"], json!([3., 4., 4.]));
+        assert_eq!(reversed["exit"], json!([3., 4., 11.25]));
+        assert_eq!(reversed["recess"], 2.0);
         hole["axis"] = json!([0, 0, 0]);
         assert!(hole_opening(&hole, frame).is_none());
     }

@@ -19,9 +19,10 @@ function statusPill() {
   const listed = S.issues && S.issues.asked === S.job?.rev && !S.issues.loading && !S.issues.error
     ? (S.issues.issues ?? []).filter((i: any) => !i.accepted && i.severity === 'blocks-post') : null;
   const plan = planning();
-  const p = pill(S.job, {offline:S.offline, planning:Boolean(plan), blocking:listed, preview:Boolean(S.preview), draft:S.preview ? draftStatus() : null});
+  const p = pill(S.job, {offline:S.offline, planning:Boolean(plan || S.edits.size), blocking:listed, preview:Boolean(S.preview), draft:S.preview ? draftStatus() : null});
   let text = p.text;
-  if (p.tone === 'busy' && plan) text = planText(plan, S.phase?.rev === S.job?.rev ? S.phase : null, (id: string) => S.doc.ops.get(id)?.name);
+  if (p.tone === 'busy' && S.edits.size) text = 'Updating…';
+  else if (p.tone === 'busy' && plan) text = planText(plan, S.phase?.rev === S.job?.rev ? S.phase : null, (id: string) => S.doc.ops.get(id)?.name);
   S.pill = p;
   return {...p, text};
 }

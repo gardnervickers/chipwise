@@ -35,6 +35,95 @@ const SPACING: f64 = 0.25;
 const COLD_PLAN_BUDGET_MS: f64 = 1_000.0;
 
 #[test]
+fn walls_and_bores_share_only_the_selected_cylindrical_stage() {
+    use super::super::modeled_wall::CircularWall;
+    use chipwise_geom::{Rigid, glam::DQuat, plane2d::Contour2};
+
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/bores.step"
+    ))
+    .unwrap();
+    let model = part.model.as_ref().unwrap();
+    let mesh = model.prepared_mesh(false).unwrap();
+    // The right hole has a counterbore over a through pilot. The blind
+    // pocket on the left must stay separate despite its greater diameter.
+    for (x, z, radius, depth, reversed) in [
+        (-11., 12., 8., 6., false),
+        (11., 12., 7., 4., false),
+        (11., 8., 3., 8., false),
+        (11., 0., 3., 8., true),
+    ] {
+        let face = model
+            .faces()
+            .find(|face| face.radius == Some(radius))
+            .unwrap();
+        let ids = [face.id];
+        let feature = part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["family"] == "holes" && f["faces"].as_array().unwrap().contains(&json!(face.id))
+            })
+            .unwrap();
+        let mouth = Point3::new(x, 0., z);
+        let axis = if reversed { -Unit3::Z } else { Unit3::Z };
+        let rotation = if reversed {
+            DQuat::from_rotation_x(std::f64::consts::PI)
+        } else {
+            DQuat::IDENTITY
+        };
+        let frame = Rigid::from_rotation_translation(rotation, mouth).unwrap();
+        let guide =
+            Contour2::from_bulges(&[[radius, 0., 1.], [-radius, 0., 1.]], true, 1e-8).unwrap();
+        let wall = CircularWall::resolve(&guide, &part.analysis["faces"], &ids, frame).unwrap();
+        let mill = |p, a, dz, r| {
+            milled_opening(
+                &part,
+                &mesh,
+                feature,
+                RemovalCylinder::new(p, a, dz, r).unwrap(),
+            )
+        };
+        for requested in [1.5, depth, depth + 2.] {
+            let bore = mill(mouth, axis, requested, radius).unwrap();
+            let ring = wall.opening(&part, &mesh, 0., -requested).unwrap();
+            for proof in [bore, ring] {
+                assert!(proof.mouth().distance(mouth) < 1e-8);
+                assert!((proof.depth_mm() - requested.min(depth)).abs() < 1e-8);
+                assert!((proof.radius_mm() - radius).abs() < 1e-8);
+                assert_eq!(proof.point_mm(), 0.);
+            }
+        }
+        assert!(mill(mouth, axis, depth, radius + 0.1).is_none());
+        assert!(mill(mouth + Point3::X * 0.05, axis, depth, radius).is_none());
+        let tilted = Unit3::new(axis.get() + Point3::Y * 0.001).unwrap();
+        assert!(mill(mouth, tilted, depth, radius).is_none());
+    }
+}
+
+#[test]
+fn milled_blind_opening_stops_before_a_modeled_drill_point() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/step-holes.step"
+    ))
+    .unwrap();
+    let mesh = part.model.as_ref().unwrap().prepared_mesh(false).unwrap();
+    let feature = part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["record"]["bottom"] == "drill_point")
+        .unwrap();
+    let mouth = Point3::new(-10., 7., 20.);
+    let requested = RemovalCylinder::new(mouth, Unit3::Z, 12., 2.1).unwrap();
+    let bore = milled_opening(&part, &mesh, feature, requested).unwrap();
+    assert_eq!((bore.depth_mm(), bore.point_mm()), (8., 0.));
+    let drill = modeled_bore(&part, &mesh, feature, mouth, Unit3::Z, 4.2, 8.);
+    assert!(drill[0].point_mm() > 1.);
+}
+
+#[test]
 fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
     let operation = Operation {
         overrides: serde_json::from_value(json!({"tap_drill_mm":5.0,"pitch_mm":1.0})).unwrap(),
@@ -235,6 +324,287 @@ fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
     assert!(
         refused.starts_with("The drill tip needs") && refused.ends_with("only 1.800 mm is clear."),
         "{refused}"
+    );
+}
+
+#[test]
+fn helical_breakthrough_uses_each_exit_and_keeps_automatic_and_zero_distinct() {
+    let bore = |top: f64, exit: f64, stock_bottom, clear: Value, heights: Value| {
+        let group = json!({"diameter": 8., "top_z": top, "bottom_z": exit,
+            "bottom": "through", "exit_clear_mm": clear});
+        let read = Dimensions::read(
+            &group,
+            PlanOperation::unrecorded(&Operation::new(OpKind::Holes)),
+            HoleKind::Bore,
+            stock_bottom,
+            Some(-7.),
+            4.,
+            None,
+            0.75,
+            hole_heights(heights).as_ref(),
+        )?;
+        Ok::<_, String>(top - read.tip_depth.unwrap_or(read.depth))
+    };
+    let through = json!({"drillTipThroughBottom":true, "breakThroughDepth":0.2});
+    // Both a flush exit and a backed exit need room through the blank.
+    for (top, exit) in [(0., -7.), (-1., -4.)] {
+        let z = bore(top, exit, -7., Value::Null, through.clone()).unwrap();
+        assert!((z + 7.2).abs() < 1e-9);
+    }
+    // The 0.2 mm reserve below a bounded exit may shorten automatic travel
+    // but cannot shorten an explicit request.
+    assert_eq!(
+        bore(0., -4., -7., json!(0.4), through.clone()).unwrap(),
+        -4.2
+    );
+    assert!(
+        bore(0., -4., -7., json!(0.399), through)
+            .unwrap_err()
+            .contains("0.199 mm is clear")
+    );
+    assert_eq!(bore(0., -4., -7., json!(0.3), json!({})).unwrap(), -4.1);
+    assert_eq!(bore(0., -4., -7., Value::Null, json!({})).unwrap(), -7.);
+    for (heights, expected) in [
+        (json!({"drillTipThroughBottom":true}), -7.75),
+        (
+            json!({"drillTipThroughBottom":true, "breakThroughDepth":0.}),
+            -7.,
+        ),
+        (json!({"drillTipThroughBottom":false}), -4.),
+    ] {
+        assert_eq!(bore(0., -4., -7., Value::Null, heights).unwrap(), expected);
+    }
+}
+
+#[test]
+fn helical_breakthrough_counts_thin_backing_and_records_non_z_stock_reads() {
+    use crate::engine::stock_reads::{Reads, Recorder};
+    use chipwise_geom::Aabb3;
+    use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
+
+    // Looking into the block along +X, the modeled pilot ends 0.04 mm
+    // before the far face. Breakthrough is only 0.01 mm. Both distances
+    // are below the sampling uncertainty of either resolution.
+    let hole = Hole {
+        mouth: Point3::new(0., 5., 5.),
+        axis: -Unit3::X,
+        depth_mm: 9.96,
+        diameter_mm: 4.,
+        through: true,
+        thread_pitch_mm: None,
+        thread: None,
+        tip_depth_mm: None,
+    };
+    let frame = PlaneFrame::from_axes(hole.mouth, Unit3::Z, Unit3::Y, 1e-10).unwrap();
+    for pitch in [0.5, 0.125] {
+        let block = |width| {
+            DexelStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::ZERO,
+                    max: Point3::new(width, 10., 10.),
+                }),
+                DexelSettings {
+                    spacing: Some(pitch),
+                    finish_tolerance: 0.01,
+                },
+            )
+            .unwrap()
+        };
+        let blank = block(10.);
+        let reads = Reads::new();
+        let depth =
+            bore_material_depth(&Recorder::new(&blank, &reads), &frame, &hole, 0., 0.01).unwrap();
+        assert!((depth + 0.01 - 10.01).abs() < 1e-9, "{pitch} {depth}");
+        let log = reads.finish().unwrap();
+        assert!(log.holds(&blank));
+        assert!(!log.holds(&block(9.96)));
+    }
+}
+
+#[test]
+fn helical_breakthrough_follows_the_remaining_pilot_backing_across_a_flip() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/holes.step"
+    ))
+    .unwrap();
+    // A 10 mm plate has a 5 mm through hole under a 9 x 3 seat. Cut
+    // inside both diameters, then approach the pilot from the underside.
+    let mut planner = JobPlanner::default();
+    for (seat, diameter, tool, expected_z) in [
+        (0., 8.5, "em6", 10.2),
+        (3., 8.5, "em6", 7.2),
+        (1., 8.5, "em6", 9.2),
+        // An open centre leaves the surrounding ring to the back of the blank.
+        (3., 3.4, "em2", 10.2),
+        (3., 4.6, "em4", 7.2),
+        (0., 8.5, "em6", 10.2),
+    ] {
+        let job = Job {
+            workholding: Some(Workholding::None),
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            setups: ["top", "bottom"]
+                .map(|side| {
+                    let mut setup = Setup {
+                        id: side.into(),
+                        axes: crate::SetupAxes::facing(side).unwrap(),
+                        ..Setup::default()
+                    };
+                    setup.origin.xy = crate::OriginXY::Center;
+                    setup
+                })
+                .into(),
+            operations: vec![
+                Operation {
+                    id: "e6b1f9b1-65c9-499a-8d14-68b4cfa93942".into(),
+                    enabled: seat > 0.,
+                    setup: "top".into(),
+                    overrides: serde_json::from_value(json!({"tool":tool})).unwrap(),
+                    geometry: Some(json!({"centers":[[13.,0.]],"diameter":diameter,
+                        "top_z":0.,"floor_z":-seat})),
+                    ..Operation::new(OpKind::Counterbore)
+                },
+                Operation {
+                    id: "326f4801-1802-4280-9cd1-fe14b9681359".into(),
+                    setup: "bottom".into(),
+                    overrides: serde_json::from_value(json!({"tool":"em4","heights":{
+                        "drillTipThroughBottom":true,"breakThroughDepth":0.2}}))
+                    .unwrap(),
+                    geometry: Some(json!({"centers":[[13.,0.]],"diameter":4.6,
+                        "top_z":0.,"bottom_z":-7.,"bottom":"through"})),
+                    ..Operation::new(OpKind::Holes)
+                },
+            ],
+            ..Default::default()
+        };
+        // A partially machined seat has no exact CAD floor. Its remaining
+        // backing is sampled at stock resolution. Both endpoints are exact.
+        let tolerance = if seat > 0. && seat < 3. {
+            job.finish_tolerance_mm
+        } else {
+            1e-6
+        };
+        let result = planner
+            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .unwrap();
+        for outcome in &result.operation_outcomes {
+            if outcome["setup"] == "bottom" || seat > 0. {
+                assert_eq!(outcome["status"], "planned", "{outcome:?}");
+            }
+        }
+        let path = &result
+            .programs
+            .iter()
+            .find(|program| program.setup == "bottom")
+            .unwrap()
+            .toolpaths[0];
+        let reached = path.bounds().max.z;
+        assert!(
+            (reached - expected_z).abs() < tolerance,
+            "seat Ø{diameter} × {seat}, reached {reached}"
+        );
+    }
+}
+
+#[test]
+fn helical_breakthrough_checks_reach_and_fixtures_at_the_programmed_plane() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/step-holes.step"
+    ))
+    .unwrap();
+    // A pilot inside the 9 mm through hole in a 20 mm plate. The selected
+    // mill has 22 mm of flute. Vary the backing gap on one warm planner.
+    let mut setup = Setup::default();
+    setup.origin.xy = crate::OriginXY::Center;
+    let mut planner = JobPlanner::default();
+    let mut plan = |extra: f64, gap: f64| {
+        let job = Job {
+            workholding: Some(Workholding::Plate),
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            setups: vec![setup.clone()],
+            operations: vec![Operation {
+                id: "010e458f-5cb6-4d9d-97d6-87748173dc58".into(),
+                setup: setup.id.clone(),
+                overrides: serde_json::from_value(json!({"tool":"em6", "heights":{
+                    "drillTipThroughBottom":true, "breakThroughDepth":extra}}))
+                .unwrap(),
+                geometry: Some(json!({"centers":[[-10.,-7.]], "diameter":6.6,
+                    "top_z":0., "bottom_z":-20., "bottom":"through"})),
+                ..Operation::new(OpKind::Holes)
+            }],
+            fixtures: serde_json::from_value(json!({"items":[{
+                "id":"plate","kind":"box","seat":"stockBottom","stockBottomGap":gap,
+                "center":[0.,0.],"size":[100.,100.],"zMin":-30.,"zMax":-20.
+            }]}))
+            .unwrap(),
+            ..Default::default()
+        };
+        planner
+            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .unwrap()
+    };
+    let short = plan(2.5, 5.);
+    let refused = &short.operation_outcomes[0];
+    assert_eq!(refused["diagnostic"]["code"], "flute_length", "{refused:?}");
+    assert!(
+        refused["diagnostic"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("22.50 mm")
+    );
+    for gap in [2., 0.1, 2.] {
+        let result = plan(0.2, gap);
+        let outcome = &result.operation_outcomes[0];
+        if gap < 0.2 {
+            assert_eq!(outcome["status"], "refused", "{outcome:?}");
+            assert_eq!(
+                outcome["diagnostic"]["code"], "fixture_clearance",
+                "{outcome:?}"
+            );
+            continue;
+        }
+        assert_eq!(outcome["status"], "planned", "{outcome:?}");
+        let path = &result.programs[0].toolpaths[0];
+        assert!((path.bounds().min.z + 0.2).abs() < 1e-8, "{outcome:?}");
+    }
+}
+
+#[test]
+fn helical_breakthrough_refuses_blind_holes_and_competing_depths() {
+    let check = |bottom: &str, overrides: Value| {
+        let mut op = Operation::new(OpKind::Holes);
+        op.overrides = overrides.as_object().unwrap().clone();
+        let result = Dimensions::read(
+            &json!({"diameter":8., "top_z":0., "bottom_z":-6., "bottom":bottom}),
+            PlanOperation::unrecorded(&op),
+            HoleKind::Bore,
+            -6.,
+            Some(-6.),
+            4.,
+            None,
+            1.,
+            hole_heights(json!({"drillTipThroughBottom":true, "breakThroughDepth":0.35})).as_ref(),
+        );
+        result.map(|dimensions| dimensions.tip_depth)
+    };
+    for bottom in ["flat", "unknown", "drill_point"] {
+        assert!(
+            check(bottom, json!({}))
+                .unwrap_err()
+                .contains("through hole")
+        );
+    }
+    for request in [
+        json!({"floor_z_mm":-5.}),
+        json!({"floor_z_mm":-6.1}),
+        json!({"depth_z_mm":-6.1}),
+        json!({"bottom_allowance_mm":0.1}),
+        json!({"stock_to_leave_mm":0.1}),
+    ] {
+        assert!(check("through", request.clone()).is_err(), "{request}");
+    }
+    assert_eq!(
+        check("through", json!({"radial_allowance_mm":0.1})).unwrap(),
+        Some(6.35)
     );
 }
 

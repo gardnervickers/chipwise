@@ -31,6 +31,24 @@ export const radial = (chart) => chart?.surface === 'cylinder';
 // Colour of the surface a fixed-axis operation turns to its orientation inside.
 export const BETWEEN_COLOR = '#c7c7c7';
 
+// Both levels are in the toolpath's own chart. A depth or radius difference
+// does not establish the thickness or even the presence of remaining stock.
+export function cutDepthComparison(readout, drill) {
+  // These are distances from the mouths. A stepped pilot's cylindrical
+  // length and the Z coordinate of the deepest tip are separate measures.
+  if (Number.isFinite(drill?.fullDiameterMm) && Number.isFinite(drill?.tipTravelMm)) {
+    return `Max travel · full diameter ${level(drill.fullDiameterMm)} mm · tip ${level(drill.tipTravelMm)} mm`;
+  }
+  const wanted = readout?.bottom?.z ?? readout?.levels?.bottomLimit;
+  const cut = readout?.used?.bottom?.z;
+  if (!Number.isFinite(wanted) || !Number.isFinite(cut) || level(wanted) === level(cut)) return '';
+  const delta = cut - wanted;
+  if (Math.abs(delta) < .0005) return '';
+  const around = radial(readout.chart);
+  const direction = around ? (delta > 0 ? 'outside' : 'inside') : (delta > 0 ? 'above' : 'below');
+  return `Deepest cut ${around ? 'R' : 'Z'} ${level(cut)} · ${level(Math.abs(delta))} mm ${direction} bottom`;
+}
+
 // One row per height the kind takes: its level now and where it came from.
 // About a rotary axis the plan's other levels show too, read-only. A row
 // for the safe surface between orientations follows when there is one.
@@ -44,16 +62,13 @@ export function heightLevels(block, value, readout) {
       const used = readout?.used?.[slot.key];
       if (set) {
         const z = now?.z ?? null;
-        // A bottom the toolpath could not reach says where its cuts stop.
-        const short = slot.key === 'bottom' && z != null && used && used.z > z + 0.01;
         return {key:slot.key, label:slot.label, color, set:true, z, high:null,
-          source:`Set by you · ${definition(set, slot)}${short ? ` · cuts stop at ${level(used.z)}` : ''}`, pending:z == null && !now};
+          source:`Set by you · ${definition(set, slot)}`, pending:z == null && !now};
       }
       const limit = slot.key === 'bottom' ? readout?.levels?.bottomLimit : null;
       if (Number.isFinite(limit)) {
-        const stop = used && used.z > limit + 0.01 ? ` · cuts stop at ${level(used.z)}` : '';
         return {key:slot.key, label:slot.label, color, set:false, z:limit, high:null,
-          source:`Auto · depth limit${stop}`, pending:false};
+          source:'Auto · depth limit', pending:false};
       }
       return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
         source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};

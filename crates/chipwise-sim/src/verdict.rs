@@ -41,8 +41,8 @@ mod surface_gouge;
 pub use crate::joint::{
     simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
     simulate_with_tiles, simulate_with_transfer, simulate_with_transfer_and_removal_until,
-    simulate_with_transfer_until, sweep_from_with_removal_until, sweep_with_tiles,
-    sweep_with_transfer_and_removal_until,
+    simulate_with_transfer_until, sweep_from_with_removal_until, sweep_inspection_until,
+    sweep_with_tiles, sweep_with_transfer_and_removal_until,
 };
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 
@@ -216,6 +216,11 @@ impl Unjudged {
         removal: Option<RemovalAuthorization>,
     ) -> Self {
         Self(Simulation::unjudged(swept, part, tolerance, removal))
+    }
+
+    /// The playback target in the same work frame as the swept stock.
+    pub fn target(&self) -> Option<&PartMesh> {
+        self.0.part.as_ref()
     }
 
     /// As [Simulation::volume_spec].

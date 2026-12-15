@@ -211,7 +211,7 @@ test('Duplicate at angle opens each copy and applies the chosen angle to it alon
   };
   const sources = [], previews = [];
   t.mock.method(api, 'job', async (id) => ({...job, jobId:id}));
-  t.mock.method(api, 'preview', async (id, rev) => { previews.push([id, rev]); return {jobId:'indexed~1', rev}; });
+  t.mock.method(api, 'preview', async (id, rev) => { previews.push([id, rev]); return {jobId:'indexed~1', rev, job:{...job, jobId:'indexed~1'}}; });
   t.mock.method(api, 'discardPreview', async () => {});
   t.mock.method(api, 'axisPreview', async (_id, _op, {orientation}) => ({
     rev:job.rev, inTravel:true, orientation,

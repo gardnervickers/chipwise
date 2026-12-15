@@ -66,7 +66,13 @@ fn a_floor_loop_beside_a_wall_is_entered_by_a_drop_not_a_spiral() {
 /// Roughing that leaves `allowance` mm of `key` stock, more than a finish
 /// takes but within what the cutter can, still lets the coupon's suggested
 /// `kind` finish plan, and the finish says where the extra stock stood.
-fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &str) {
+fn finishes_through(
+    step: &[u8],
+    key: &str,
+    allowance: f64,
+    kind: &str,
+    name: &str,
+) -> serde_json::Value {
     let coupon = Coupon::open(step);
     let ops = &coupon.suggested.operations;
     let finish = ops
@@ -117,20 +123,32 @@ fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &s
         ),
         "{note}"
     );
+    warning.clone()
+}
+
+fn check_depth(diagnostic: &serde_json::Value, limit: f64, checked: f64, stock: f64) {
+    assert_eq!(diagnostic["code"], "finish_stock", "{diagnostic}");
+    assert_eq!(diagnostic["finishStockLimit"], "depth");
+    assert_eq!(diagnostic["finishStockLimitMm"], limit);
+    assert!((diagnostic["finishStockCheckedLimitMm"].as_f64().unwrap() - checked).abs() < 1e-10);
+    let observed = diagnostic["finishStockObservedMm"].as_f64().unwrap();
+    assert!((observed - stock).abs() < 0.1, "{diagnostic}");
 }
 
 /// 1 mm left on the floor plans the floor finish with a warning. With no
-/// roughing at all the 5 mm over the floor is past what a finish can take,
+/// roughing at all the 4 mm over the floor is past what a finish can take,
 /// and the floor finish is refused.
 #[test]
 fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
-    finishes_through(
+    let warning = finishes_through(
         BOSS_POCKET,
         "bottom_allowance_mm",
         1.0,
         "flat_finish",
         "Finish floor",
     );
+    // A successful retry reports the stock above the requested finish limit.
+    check_depth(&warning, 0.2, 0.3, 1.0);
     let coupon = Coupon::open(BOSS_POCKET);
     let ops = &coupon.suggested.operations;
     let floor = ops
@@ -154,13 +172,7 @@ fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
             .iter()
             .any(|n| n["kind"] == "finish_engagement" && n["target"]["op"] == floor)
     );
-    let diagnostic = &refused["diagnostic"];
-    // The uncut pocket stands 4 mm above the floor. This is measured
-    // excess at an entry, even when the first coarse stock bound overlaps.
-    assert_eq!(diagnostic["code"], "finish_stock", "{refused}");
-    assert_eq!(diagnostic["finishStockLimit"], "depth");
-    assert_eq!(diagnostic["finishStockLimitMm"], 0.2);
-    assert!((diagnostic["finishStockCheckedLimitMm"].as_f64().unwrap() - 0.3).abs() < 1e-10);
-    let observed = diagnostic["finishStockObservedMm"].as_f64().unwrap();
-    assert!((observed - 4.).abs() < 0.1, "{refused}");
+    // The retry still measured excess at entry above the 12 mm cutter's
+    // quarter-diameter limit, even with the 0.1 mm stock tolerance.
+    check_depth(&refused["diagnostic"], 3.0, 3.1, 4.0);
 }

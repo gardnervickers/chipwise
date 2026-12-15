@@ -3,6 +3,101 @@ use serde_json::{Value, json};
 use super::Planner;
 use crate::engine::holes::params_tests::assert_parameter_errors;
 
+/// Open a 4 x 14 mm pilot slot inside the coupon's 16 mm through bore.
+/// The blank ends at model Z0, ten millimetres below the setup origin.
+#[test]
+fn an_explicit_bottom_can_extend_a_through_slot_past_the_exit() {
+    use crate::{Job, Operation, OriginXY, Setup, Stock, Workholding, spec::OpKind};
+
+    const PILOT: &str = "4c1f947c-5f3e-49e8-abea-94e9780080cd";
+    let part = crate::analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/motor-seats.step"
+    ))
+    .unwrap();
+    let mut setup = Setup::default();
+    setup.origin.xy = OriginXY::Center;
+    let mut job = Job {
+        stock: Stock::grown([0.; 3], [0.; 3]),
+        workholding: Some(Workholding::None),
+        operations: vec![Operation {
+            id: PILOT.into(),
+            setup: setup.id.clone(),
+            overrides: [("tool".into(), json!("em4"))].into_iter().collect(),
+            geometry: Some(json!({"a":[-5.,0.], "b":[5.,0.], "width":4.,
+                "top_z":0., "floor_z":-10., "bottom":"through"})),
+            ..Operation::new(OpKind::Slot)
+        }],
+        setups: vec![setup],
+        ..Job::default()
+    };
+    let mut planner = crate::Planner::default();
+    let registry = crate::engine::NextRegistry::production();
+    let mut plan = |job: &Job| {
+        planner
+            .plan_preview_with_registry(&part, job.clone(), registry)
+            .unwrap()
+    };
+    let mut floor = |job: &Job| {
+        let planned = plan(job);
+        let result = &planned.operation_outcomes[0];
+        assert_eq!(result["status"], "planned", "{result:?}");
+        registry
+            .plan_operation(&planned, PILOT)
+            .unwrap()
+            .bounds()
+            .min
+            .z
+    };
+    assert!(floor(&job).abs() < 1e-6);
+    job.operations[0]
+        .overrides
+        .insert("floor_z_mm".into(), json!(-10.6));
+    assert!((floor(&job) + 0.6).abs() < 1e-6);
+    job.operations[0].overrides.remove("floor_z_mm");
+    job.operations[0].overrides.insert(
+        "heights".into(),
+        json!({"bottom":{"from":"modelBottom","offset":-0.4}}),
+    );
+    let reached = floor(&job);
+    assert!((reached + 0.4).abs() < 1e-6, "reached Z{reached}");
+    job.operations[0]
+        .overrides
+        .insert("bottom_allowance_mm".into(), json!(0.15));
+    assert!((floor(&job) + 0.25).abs() < 1e-6);
+
+    // The same cutter only has 12 mm of flute for a 12.85 mm cut.
+    job.operations[0].overrides.insert(
+        "heights".into(),
+        json!({"bottom":{"from":"modelBottom","offset":-3.}}),
+    );
+    let refused = plan(&job);
+    let result = &refused.operation_outcomes[0];
+    assert_eq!(result["status"], "refused", "{result:?}");
+    assert_eq!(result["diagnostic"]["code"], "flute_length", "{result:?}");
+    assert_eq!(result["diagnostic"]["stage"], "Pattern", "{result:?}");
+    assert!(registry.plan_operation(&refused, PILOT).is_err());
+}
+
+#[test]
+fn a_common_bottom_respects_each_slots_floor_and_requires_explicit_breakthrough() {
+    let slot = |z: f64, bottom: Option<&str>| -> super::ResolvedSlot {
+        serde_json::from_value(json!({"a":[0.,0.], "b":[10.,0.], "width":4.,
+            "top_z":0., "floor_z":z, "bottom":bottom}))
+        .unwrap()
+    };
+    let slots = [
+        slot(-4., Some("through")),
+        slot(-8., Some("through")),
+        slot(-3., Some("blind")),
+        slot(-2., None),
+        slot(-6., Some("unknown")),
+    ];
+    let floors = |z, explicit| slots.each_ref().map(|s| s.floor(Some(z), explicit));
+    assert_eq!(floors(-8., false), [-4., -8., -3., -2., -6.]);
+    assert_eq!(floors(-8.5, true), [-8.5, -8.5, -3., -2., -6.]);
+    assert_eq!(floors(-1., true), [-1.; 5]);
+}
+
 fn slot_errors(tool: Option<&Value>, cases: &[(Value, &str)]) {
     assert_parameter_errors(
         &Planner,

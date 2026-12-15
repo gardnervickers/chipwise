@@ -521,8 +521,14 @@ function Items({setup, editable}: {setup: any, editable: boolean}) {
           <NumberBox value={p[k] == null ? '' : num(p[k], 3)} unit="mm" disabled={!editable || k === fixed} label={`${item.name} ${label}`}
             onCommit={(value) => { if (value !== (p[k] == null ? '' : num(p[k], 3))) change({id:item.id, part:k, value}); }} />
         </label>)}</div>
-        {fixed && <p class="note jp-small">{fixed === 'z1' ? 'Z to follows the stock bottom.' : 'Z from follows the stock top.'} Use a keep-out block for independent Z limits.</p>}
-        {clearOfEverything(item, setup, auto) && <p class="note warn jp-small">Touches neither the stock nor the workholding.</p>}
+        {seat === 'stockBottom' && <label class="jp-cell"><span>Gap below stock</span>
+          <NumberBox value={num(item.stockBottomGap ?? 0, 3)} unit="mm" disabled={!editable} label={`${item.name} Gap below stock`}
+            onCommit={(value) => { if (value !== num(item.stockBottomGap ?? 0, 3)) change({id:item.id, part:'stockBottomGap', value}); }} />
+        </label>}
+        {fixed && <p class="note jp-small">{fixed === 'z1'
+          ? 'Z to follows the stock bottom minus the gap to the hard fixture. Spacers and clamps are separate fixtures. Backing is not simulated.'
+          : 'Z from follows the stock top. Use a keep-out block for independent Z limits.'}</p>}
+        {clearOfEverything(item, setup, auto, mine) && <p class="note warn jp-small">Touches neither the stock nor the workholding.</p>}
         {!item.setup && <p class="note jp-small">Applies to every setup.</p>}
       </div>;
     })}

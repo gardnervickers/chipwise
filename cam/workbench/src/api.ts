@@ -149,7 +149,7 @@ export const api = {
   setRevision(id: Id, rev: number) { if (id && rev != null) revisions.set(id, rev); },
   // A copy of the job to edit toolpaths in, planned like any job and read
   // and edited by its own id; Apply makes it one change of the job.
-  preview: (id: Id, rev: number): Promise<{jobId: string, rev: number}> => request(job(id, '/preview'), {method: 'POST', body: {}, rev}),
+  preview: (id: Id, rev: number): Promise<{jobId: string, rev: number, job: Job}> => request(job(id, '/preview'), {method: 'POST', body: {}, rev}),
   applyPreview: (id: Id, rev: number, child: {jobId: string, rev: number}) => request(job(id, '/preview/apply'), {method: 'POST', body: child, rev}),
   discardPreview: (child: Id) => request(job(child, '/preview'), {method: 'DELETE'}),
   // Which writes go where while a preview is open (see previewRefusal).
@@ -180,6 +180,8 @@ export const api = {
   },
   loads: (id: Id, rev: number, setup: string, built: number | undefined, signal: AbortSignal) =>
     request(query(job(id, '/sim/loads'), {rev, setup, built}), {signal}),
+  stockSection: (id: Id, rev: number, setup: string, plane: string, [x, y, z]: number[], span: number, clock: number, op: Id | undefined, signal: AbortSignal) =>
+    request(query(job(id, '/sim/section'), {rev, setup, plane, x, y, z, span, clock, op}), {signal}),
   simUrl: (id: Id, rev: number, setup: string, resolution?: number) => url(query(job(id, '/sim'), {rev, setup, resolution})),
   settings: (id: Id, body: any) => request(job(id, '/settings'), {method: 'PATCH', body}),
   fixtures: (id: Id, body: any) => request(job(id, '/fixtures'), {method: 'PUT', body}),

@@ -19,6 +19,21 @@ use super::{
 /// Smallest piece kept when a rapid is split at the feed height, in mm.
 const SPLIT_EPSILON: f64 = 1e-6;
 
+/// Named setup and operation heights resolve to the same chart Z as
+/// an authored numeric clearance. Read it before any linking retries.
+pub(super) fn clearance(operation: super::PlanOperation<'_>) -> Result<Option<f64>, String> {
+    use super::spec::params::CLEARANCE;
+    operation
+        .overrides()
+        .get(CLEARANCE.key())
+        .map(|value| {
+            CLEARANCE
+                .decode(Some(value))
+                .ok_or_else(|| "Clearance Z must be finite.".into())
+        })
+        .transpose()
+}
+
 pub(crate) struct MillingHeights {
     resolved: Resolved,
     origin: Point3,

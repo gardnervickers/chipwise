@@ -40,12 +40,27 @@ pub struct RoughingParams {
     pub stepover: f64,
     /// Material reserved radially at the part.
     pub radial_allowance: f64,
-    /// Material reserved axially on the floor.
+    /// Programmed axial stock allowance.
     pub bottom_allowance: f64,
+    /// Clearance required over a modeled shelf. A depth limit in an
+    /// opening has no surface for the cutter to stay clear of.
+    pub min_floor_clearance: f64,
     /// Maximum engagement on the leading cutter semicircle, in radians.
     pub max_engagement: f64,
     /// Required side-cutting sense for a clockwise spindle.
     pub cut_direction: CutDirection,
+}
+
+impl RoughingParams {
+    /// Material reserved above an actual planar face in the cutting chart.
+    pub fn floor_allowance(&self) -> f64 {
+        self.bottom_allowance.max(self.min_floor_clearance)
+    }
+
+    /// A shallower operation limit keeps its own programmed allowance.
+    pub fn floor_stop(&self, face_z: f64) -> f64 {
+        (face_z + self.floor_allowance()).max(self.floor + self.bottom_allowance)
+    }
 }
 
 /// The pattern supplies its own fitted entries. The shared linker certifies

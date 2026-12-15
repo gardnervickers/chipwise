@@ -265,6 +265,43 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
     });
     assert_eq!(axes.next(), Some(&Unit3::NEG_Z));
     assert!(axes.all(|axis| *axis == Unit3::NEG_Z));
+
+    // Full approaches and withdrawals use the higher of automatic clearance
+    // and the requested level. A clearance edit must neither shrink the
+    // automatic margin nor add the requested offset to it.
+    let origin = planned.plan["setups"][0]["origin_model"][2]
+        .as_f64()
+        .unwrap();
+    let stock_top = planned.plan["setups"][0]["stock"]["max"][2]
+        .as_f64()
+        .unwrap();
+    let automatic = origin - path.bounds().min.z;
+    assert!(automatic > stock_top + 1.);
+    for offset in [1., automatic - stock_top, automatic - stock_top + 6.] {
+        let mut edited = planned.job.clone();
+        let op = edited
+            .operations
+            .iter_mut()
+            .find(|op| op.id == profile.id)
+            .unwrap();
+        op.overrides.insert(
+            "heights".into(),
+            json!({"clearance": {"from": "stockTop", "offset": offset}}),
+        );
+        let result = Planner::default().plan_preview(&part, edited).unwrap();
+        let path = result.programs[0]
+            .toolpaths
+            .iter()
+            .find(|path| path.op.0 == profile.id)
+            .unwrap_or_else(|| panic!("{:?}", result.operation_outcomes));
+        for tip in [path.start_pose().unwrap().tip, path.end_pose().unwrap().tip] {
+            let z = origin - tip.z;
+            assert!(
+                (z - automatic.max(stock_top + offset)).abs() < 1e-6,
+                "{offset}: {z}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1096,7 +1133,7 @@ fn contour_parameter_errors() {
             ),
             (
                 json!({"overrides": {"breakthrough_mm": 1., "floor_z_mm": 0.}}),
-                "test-op (Contour setup): Breakthrough requires the part and stock bottoms to match, without a vise depth limit or an explicit floor at [0, 0, 0] mm",
+                "test-op (Contour setup): Choose either Breakthrough or an explicit bottom height at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"bottom_allowance_mm": "bad"}}),

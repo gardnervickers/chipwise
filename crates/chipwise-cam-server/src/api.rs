@@ -113,6 +113,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/sim", get(simulation))
         .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
         .route("/api/jobs/{id}/sim/loads", get(simulation_loads))
+        .route("/api/jobs/{id}/sim/section", get(simulation_section))
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
             post(accept),
@@ -1878,6 +1879,93 @@ async fn simulation_loads(
         .await?
     };
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+/// A local section is tied to a completed plan, even while its independent
+/// verification is pending. A provisional motion index is never interchangeable
+/// with the same index in a completed setup.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionQuery {
+    rev: u64,
+    setup: String,
+    plane: String,
+    x: f64,
+    y: f64,
+    z: f64,
+    span: f64,
+    clock: f64,
+    op: Option<String>,
+}
+
+async fn simulation_section(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(request): Query<SectionQuery>,
+) -> Result<Response, ApiError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use chipwise::replay::SectionPlane;
+
+    let plane = match request.plane.as_str() {
+        "XY" => SectionPlane::Xy,
+        "XZ" => SectionPlane::Xz,
+        "YZ" => SectionPlane::Yz,
+        _ => return Err(ApiError::invalid("Choose an XY, XZ or YZ section.")),
+    };
+    let job = app.find_job(&id).await?;
+    let query = SimulationQuery {
+        rev: Some(request.rev),
+        setup: Some(request.setup),
+        resolution: None,
+        built: None,
+    };
+    let center = [request.x, request.y, request.z];
+    let section = with_playback(
+        &app,
+        job,
+        query,
+        move |rev, setup, playback, _, _, _, canceled| {
+            let highlighted = request
+                .op
+                .as_ref()
+                .map(|id| {
+                    playback
+                        .native
+                        .ops
+                        .iter()
+                        .position(|op| op == id)
+                        .ok_or("The selected operation is not in this setup's playback.")
+                })
+                .transpose()?;
+            let result = playback
+                .native
+                .inspect_stock(plane, center, request.span, request.clock, canceled)
+                .map_err(|error| crate::simulation::SimulationError::from(error).to_string())?;
+            // One byte per sample, bottom row first. Bit 0 is material.
+            // Bits 1–2 are the independent target (outside, inside, unknown).
+            // Bit 3 identifies removal by the selected operation so far.
+            let pixels: Vec<_> = result
+                .stock
+                .into_iter()
+                .zip(result.target)
+                .zip(result.removed_by)
+                .map(|((stock, target), owner)| {
+                    let removed = highlighted.is_some() && owner == highlighted;
+                    stock | (target << 1) | (u8::from(removed) << 3)
+                })
+                .collect();
+            Ok(json!({
+                "rev": rev, "setup": setup, "source": "planned",
+                "plane": request.plane, "center": center, "span": request.span,
+                "clock": request.clock, "pitchMm": result.pitch_mm, "size": result.size,
+                "wholeCutMm3":highlighted.and_then(|op| playback.cut_volume(op)),
+                "op":request.op, "pixels": STANDARD.encode(pixels),
+            }))
+        },
+        false,
+    )
+    .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(section)).into_response())
 }
 
 async fn simulation_volume(

@@ -31,7 +31,7 @@ use chipwise_cam::{
     chain::{self, ChainError},
     engine::environment::ProgramGeometry,
 };
-use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_contact::clearance::{BodyAssembly, SweepOptions};
 use chipwise_dexel::{
     stock::{Settings, StockShape, StockTransfer, SweepCause, SweepError, SweptStock},
     tool::Tool,
@@ -56,8 +56,12 @@ use chipwise_verify::{
 
 mod checks;
 mod decoded;
+mod fixtures;
+mod inspection;
 mod sweeps;
 mod tiles;
+
+pub use inspection::{SectionPlane, StockSection};
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -242,8 +246,12 @@ pub struct Handover {
 /// from the blank.
 pub type Previous<'a> = Option<&'a (dyn Fn() -> Option<Handover> + Sync)>;
 
-/// Stock from the preceding playback, which sweeps planned motion.
-pub type PreviousPlayback<'a> = Option<&'a (dyn Fn() -> Option<StockHandover> + Sync)>;
+/// The preceding planned playback and the transform from this work frame
+/// into its work frame. Retain the playback while inspecting later setups.
+pub type PlaybackHandover = (Arc<Playback>, chipwise_kinematics::Transform);
+
+/// Stock and its original motion must come from the same playback.
+pub type PreviousPlayback<'a> = Option<&'a (dyn Fn() -> Option<PlaybackHandover> + Sync)>;
 
 /// Traces of successful stages shared across revisions. Keys identify their
 /// immutable inputs. Each replay binds the decoded tool numbers to its own
@@ -770,6 +778,7 @@ pub struct Playback {
     /// The operation behind each playback index.
     pub ops: Vec<String>,
     pub transferred: bool,
+    inspection: Option<inspection::Source>,
 }
 
 /// What a host supplies to one playback.
@@ -838,7 +847,7 @@ impl Playback {
         let lowered = &playback.setup;
         let transfer = handover
             .as_ref()
-            .and_then(|(stock, transform)| StockTransfer::new(&**stock, *transform));
+            .and_then(|(prior, transform)| StockTransfer::new(&*prior.stock, *transform));
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
         let mut motion = lowered_motion(&playback, &frame);
@@ -856,7 +865,12 @@ impl Playback {
             .map_err(|error| error.to_string())?;
         let transferred = transfer.is_some();
         let started = Instant::now();
-        let (tools, stock, volume_key) = StockSweep {
+        let sweeps::Played {
+            tools,
+            stock,
+            volume_key,
+            blank,
+        } = StockSweep {
             part,
             planned,
             program,
@@ -872,6 +886,19 @@ impl Playback {
         .play(&mut motion, memo)?;
         timing("playback stock sweep", started);
         Ok(Self {
+            inspection: match handover {
+                Some((prior, transform)) if transferred => {
+                    inspection::Source::remount(&prior, transform)
+                }
+                Some(_) => None,
+                None => blank.and_then(|shape| {
+                    inspection::Source::blank(
+                        shape,
+                        frame,
+                        previous_program(planned, setup_id).is_some(),
+                    )
+                }),
+            },
             volume_key,
             stock,
             motion,
@@ -1057,7 +1084,7 @@ impl StockSweep<'_> {
                 &motion.moves,
             )
         };
-        let ordered = sweeps::ordered(&motion.moves);
+        let ordered = sweeps::ordered(&motion.moves).collect::<Vec<_>>();
         let moves = |ordered: Vec<sweeps::Ordered>| {
             ordered
                 .into_iter()
@@ -1080,7 +1107,12 @@ impl StockSweep<'_> {
                 self.canceled,
             )
             .map_err(located)?;
-            return Ok((tools, Arc::new(stock), None));
+            return Ok(sweeps::Played {
+                tools,
+                stock: Arc::new(stock),
+                volume_key: None,
+                blank: None,
+            });
         }
         let key = memo.and_then(|_| {
             self.key(
@@ -1091,6 +1123,7 @@ impl StockSweep<'_> {
                 settings,
             )
         });
+        let blank = self.transfer.is_none().then_some(stock_shape);
         let stock = sweeps::get_or_build(memo.map(|m| &m.played), key, self.canceled, || {
             let moves = moves(ordered);
             sweep_with_tiles(
@@ -1107,7 +1140,12 @@ impl StockSweep<'_> {
             )
         })
         .map_err(located)?;
-        Ok((tools, stock, key))
+        Ok(sweeps::Played {
+            tools,
+            stock,
+            volume_key: key,
+            blank,
+        })
     }
 }
 
@@ -1341,7 +1379,6 @@ pub fn fixture_findings(
     context: &Context<'_>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
-    let superseded = || "Simulation revision was superseded".to_owned();
     let to_part = |pose: Pose| Pose {
         tip: frame.model(pose.tip),
         axis: frame.model_direction(pose.axis),
@@ -1349,17 +1386,6 @@ pub fn fixture_findings(
     let assemblies = tool_assemblies(lowered, motion);
     let mut findings = Vec::new();
     if !lowered.fixtures.is_empty() {
-        let mut scene = ClearanceScene::new();
-        for fixture in &lowered.fixtures {
-            scene
-                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
-                .map_err(|error| error.to_string())?;
-        }
-        let bounds: Vec<_> = lowered
-            .fixtures
-            .iter()
-            .map(|fixture| fixture.mesh.bounds())
-            .collect();
         // The setup's stated clearance from its fixtures is part of the
         // claim checked, not only touching.
         let options = SweepOptions {
@@ -1372,29 +1398,19 @@ pub fn fixture_findings(
                 continue;
             };
             if canceled.load(Ordering::Relaxed) {
-                return Err(superseded());
+                return Err(SUPERSEDED.into());
             }
             let chords =
                 clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-            let bands = assembly.bounding_cylinders();
-            let mut contacts =
-                clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
-                    .map_err(|error| error.to_string())?;
-            // The scene holds every fixture of the setup's operations; each
-            // operation answers only to the fixtures in place while it runs.
-            contacts.retain(|contact| {
-                let Some((name, _)) = &contact.witness else {
-                    return true;
-                };
-                let op = chords[contact.chord]
-                    .op
-                    .and_then(|index| context.ops.get(index));
-                lowered
-                    .fixtures
-                    .iter()
-                    .find(|fixture| &fixture.name == name)
-                    .is_none_or(|fixture| op.is_none_or(|op| fixture.applies_to(op)))
-            });
+            let contacts = fixtures::sweep(
+                &lowered.fixtures,
+                assembly,
+                &chords,
+                options,
+                frame,
+                context.ops,
+                canceled,
+            )?;
             findings.extend(clearance::fixture_findings(&chords, &contacts, context));
         }
     }

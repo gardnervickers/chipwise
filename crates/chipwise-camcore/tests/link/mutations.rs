@@ -217,6 +217,107 @@ impl Coupon {
 }
 
 #[test]
+fn on_demand_finish_replays_only_the_earlier_layer() {
+    let bounds = Aabb3 {
+        min: Point3::new(-0.6, -0.2, -0.4),
+        max: Point3::new(0.6, 0.2, 0.9),
+    };
+    let upper = row(0, Point3::new(-1., 0., 0.45), Point3::new(1., 0., 0.45));
+    let lower = row(1, Point3::X, -Point3::X);
+    let coupon = Coupon::new(bounds, vec![upper, lower.clone()]);
+    let stock = coupon.stock();
+    let mut policy = finish_options(0.5);
+    policy.stock.finish.as_mut().unwrap().max_width_mm = 0.51;
+    let refused = |error: PlanError| {
+        assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock);
+        let evidence = error.finish_stock.unwrap();
+        assert_eq!(evidence.dimension, FinishStockLimit::Depth);
+        assert!(evidence.observed_mm.unwrap() > evidence.checked_limit_mm);
+    };
+    refused(coupon.try_plan(&stock, policy.clone(), None).unwrap_err());
+    policy.stock.linking = StockLinking::OnDemand;
+    refused(
+        coupon
+            .try_plan(&stock, policy.clone(), Some(TestFault::SkipStockCommits))
+            .unwrap_err(),
+    );
+    // A read-only provider cannot turn an earlier move into proof of removal.
+    let analytic = AnalyticStock::new(coupon.blank, 0.02).unwrap();
+    refused(
+        coupon
+            .try_plan(&analytic, policy.clone(), None)
+            .unwrap_err(),
+    );
+    for local in [false, true] {
+        policy.stock.local_clearance = local;
+        let (path, report) = coupon.plan(&stock, policy.clone(), None);
+        assert_eq!(report.pieces.len(), 2);
+        assert_eq!(report.stock_commits, 1);
+        assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.);
+    }
+    // A cut cannot supply its own clearance, nor can a different row.
+    for prior in [
+        Vec::new(),
+        vec![row(
+            0,
+            Point3::new(-1., 0.8, 0.45),
+            Point3::new(1., 0.8, 0.45),
+        )],
+    ] {
+        let mut rows = prior;
+        rows.push(lower.clone());
+        let shifted = Coupon::new(bounds, rows);
+        refused(shifted.try_plan(&stock, policy.clone(), None).unwrap_err());
+    }
+}
+
+#[test]
+fn on_demand_rechecks_successive_layers_but_leaves_clear_batches_alone() {
+    let bounds = Aabb3 {
+        min: Point3::new(-0.2, -0.65, -0.4),
+        max: Point3::new(0.2, 0.65, 1.2),
+    };
+    // Run along Y. Every lower stroke needs the one above it, including
+    // after the first replay. One rewind to the original blank won't do.
+    let rows = |levels: &[f64]| {
+        levels
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| {
+                let offset = Vec3::Z * z;
+                let along = if i % 2 == 0 { Vec3::Y } else { -Vec3::Y };
+                row(i as u32, offset - along, offset + along)
+            })
+            .collect()
+    };
+    let layers = Coupon::new(bounds, rows(&[0.8, 0.4, 0.0]));
+    let stock = layers.stock();
+    let mut policy = finish_options(0.5);
+    policy.stock.linking = StockLinking::OnDemand;
+    policy.stock.finish.as_mut().unwrap().max_width_mm = 0.51;
+    let (path, report) = layers.plan(&stock, policy.clone(), None);
+    assert_eq!(report.stock_commits, 2);
+    assert_eq!(report.pieces.len(), 3);
+    audit::audit(&path, &layers.scene(), &layers.assembly, &stock).unwrap();
+
+    let skin = Coupon::new(bounds, rows(&[1.15, 1.1, 1.05]));
+    let (_, clear) = skin.plan(&stock, policy.clone(), None);
+    assert_eq!(clear.stock_commits, 0);
+    assert_eq!(clear.pieces.len(), 3);
+    // Removal from the first operation was private. Skipping the middle
+    // layer in a new job must fail even on the very same stock object.
+    let missing = Coupon::new(bounds, rows(&[0.8, 0.0]));
+    let error = missing.try_plan(&stock, policy, None).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock);
+    let evidence = error.finish_stock.unwrap();
+    assert_eq!(evidence.dimension, FinishStockLimit::Depth);
+    // A witness can be a stock sample within one cell of the cut surface.
+    let height = evidence.observed_mm.unwrap();
+    assert!(height > evidence.checked_limit_mm);
+    assert!((height - 0.8).abs() <= stock.spacing()[2], "{evidence:?}");
+}
+
+#[test]
 fn finish_stock_refuses_excess_height_with_a_midspan_off_axis_witness() {
     let coupon = Coupon::new(
         Aabb3 {
@@ -442,8 +543,7 @@ fn real_linker_ignoring_stock_emits_a_link_rejected_by_replay() {
     let failure = audit::audit(&mutant, &scene, &coupon.assembly, &stock).unwrap_err();
     assert_eq!(failure.item, 0);
     assert!(
-        failure.reason.contains("Link simulator collisions")
-            || failure.reason.contains("link would remove"),
+        failure.violation == Some(audit::Violation::StockContact(MoveKind::Link)),
         "{failure:?}"
     );
 }
@@ -867,7 +967,7 @@ fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit()
         audit::audit_with_margin(&mutant, &scene, &coupon.assembly, &stock, margin).unwrap_err();
     assert_eq!(failure.item, 0);
     assert!(
-        failure.reason.contains("required whole-tool stock margin"),
+        failure.violation == Some(audit::Violation::StockMargin),
         "{failure:?}"
     );
     // Replay without the margin would accept this physically collision-free

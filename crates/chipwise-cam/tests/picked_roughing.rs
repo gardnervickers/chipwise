@@ -1104,6 +1104,117 @@ fn bounded(chain: &chipwise_cam::GeometryChain, tool: &str) -> Operation {
     op
 }
 
+/// The central bore opens through the underside. The loop on the seat
+/// sets only the boundary. Stock extends 1 mm above and below the model.
+#[test]
+fn a_through_boundary_obeys_the_programmed_bottom_and_small_allowances() {
+    let coupon = Coupon::open(include_bytes!(
+        "../../../cam/fixtures/coupons/motor-seats.step"
+    ));
+    let rim = face_loops(&coupon, 7.5)
+        .into_iter()
+        .find(|chain| {
+            let [x, y, _] = coupon.part.resolve_chain(chain).unwrap()[0];
+            (x.hypot(y) - 8.).abs() < 1e-6
+        })
+        .expect("Ø16 through opening");
+    for leave in [0., 0.001] {
+        let mut rough = bounded(&rim, "em6");
+        rough.overrides.insert(
+            "heights".into(),
+            json!({"bottom":{"from":"stockTop","offset":-12.}}),
+        );
+        rough
+            .overrides
+            .insert("radial_allowance_mm".into(), json!(0.));
+        rough
+            .overrides
+            .insert("bottom_allowance_mm".into(), json!(leave));
+        let planned = coupon.plan(vec![rough]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{result}");
+        let (deepest, _) = extent(&cut_ends(&planned, PICKED), |p| p.z);
+        assert!((deepest - (-1. + leave)).abs() < 1e-8, "{leave}: {deepest}");
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == PICKED)
+            .unwrap();
+        assert!(op.readouts["viseLimited"].is_null(), "{}", op.readouts);
+        assert!(op.readouts["fixtureNote"].is_null(), "{}", op.readouts);
+        assert!(
+            !op.readouts["operationNotes"]
+                .to_string()
+                .contains("0.005 mm"),
+            "{}",
+            op.readouts
+        );
+    }
+}
+
+#[test]
+fn unbounded_exterior_roughing_reports_the_applied_vise_limit() {
+    let coupon = Coupon::open(POCKET);
+    let mut rough = picked("top", json!({}), Some("em8"));
+    rough.overrides.insert("floor_z_mm".into(), json!(-11.));
+    let planned = coupon.plan(vec![rough]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+        .as_f64()
+        .unwrap();
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    let (deepest, _) = extent(&cut_ends(&planned, PICKED), |p| p.z);
+    assert!(
+        (deepest - (11. + jaws + leave)).abs() < 1e-6,
+        "{jaws}: {deepest}"
+    );
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == PICKED)
+        .unwrap();
+    assert_eq!(op.readouts["viseLimited"], true, "{}", op.readouts);
+    assert!(
+        op.readouts["fixtureNote"]
+            .as_str()
+            .unwrap()
+            .contains("vise")
+    );
+}
+
+#[test]
+fn an_inverted_blind_floor_reports_clearance_only_when_it_limits_the_stop() {
+    let coupon = Coupon::open(UNDERSIDE);
+    for (bottom, expected, guarded) in [(-5., 4. - 0.005, true), (-4., 3., false)] {
+        let mut rough = picked(
+            "bottom",
+            json!({"faces":[UNDERSIDE_FLOOR_FACE]}),
+            Some("em8"),
+        );
+        rough.overrides.insert("floor_z_mm".into(), json!(bottom));
+        rough
+            .overrides
+            .insert("bottom_allowance_mm".into(), json!(0.));
+        let planned = coupon.plan(vec![rough]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{result}");
+        assert!(result["stockLeft"].is_null(), "{result}");
+        let (_, deepest) = extent(&cut_ends(&planned, PICKED), |p| p.z);
+        assert!((deepest - expected).abs() < 1e-8, "{bottom}: {deepest}");
+        let notes = &planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == PICKED)
+            .unwrap()
+            .readouts["operationNotes"];
+        assert_eq!(notes.to_string().contains("0.005 mm"), guarded, "{notes}");
+    }
+}
+
 // The slots coupon: a 12 mm slot open at X-20, floor at Z5, from X-21 to
 // X8 and Y-14 to Y-2, and a closed 6 x 24 mm obround 4 mm deep at Y10, in a
 // 40 x 40 x 16 plate.
@@ -1430,5 +1541,61 @@ fn motor_mount_roughing_visits_both_counterbore_depths() {
             "seat at ({x},{y}), bottom={bottom}, expected {}",
             z + leave
         );
+    }
+}
+
+/// With 1 mm extra stock above the plate, a 1 mm maximum stepdown
+/// divides the 4.8 mm to the stop into five 0.96 mm passes. The first
+/// one at Z12.04 must respect the boss's Z12.2 stop inside the rim.
+#[test]
+fn a_boundary_around_a_boss_preserves_its_allowance_from_an_oversized_blank() {
+    let coupon = Coupon::open(include_bytes!(
+        "../../../cam/fixtures/coupons/boss-pocket.step"
+    ));
+    let rim = face_loops(&coupon, 8.)
+        .into_iter()
+        .find(|chain| chain.edges.len() == 8)
+        .expect("rounded pocket perimeter");
+    let mut op = bounded(&rim, "em4");
+    for (key, value) in [
+        ("stepdown_mm", 1.),
+        ("bottom_allowance_mm", 0.2),
+        ("radial_allowance_mm", 0.25),
+    ] {
+        op.overrides.insert(key.into(), json!(value));
+    }
+    let planned = coupon.plan(vec![op]);
+    assert_eq!(
+        outcome(&planned, PICKED)["status"],
+        "planned",
+        "{}",
+        outcome(&planned, PICKED)
+    );
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, highest) = extent(&ends, |p| p.z);
+    assert!((deepest - 8.2).abs() < 0.01, "{deepest}");
+    assert!((highest - 12.04).abs() < 0.01, "{highest}");
+    let centre = chipwise_geom::Point2::new(5., 2.);
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == PICKED)
+        .unwrap();
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
+            for pair in motion.curve.flatten(0.001).windows(2) {
+                let chord = chipwise_geom::Seg2::Line {
+                    from: pair[0].truncate(),
+                    to: pair[1].truncate(),
+                };
+                // Boss radius 3, cutter radius 2, plus radial allowance.
+                let d = chord.closest_point(centre).distance(centre);
+                assert!(d >= 5.25 - 0.01, "{chord:?} at {d}");
+            }
+        }
     }
 }

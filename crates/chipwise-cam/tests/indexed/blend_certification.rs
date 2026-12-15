@@ -203,33 +203,61 @@ fn certify_at(
     options
 }
 
+// At Z1 the block ends at X1.8 Y1.3. Both legs clear it by 0.3 mm
+// after the cutter radius. Only the rounding chord can reach the part.
+fn rounded_link(
+    machine: &MachineModel,
+    memo: Option<&product::BlendMemo>,
+    start: f64,
+    feed: f64,
+) -> Vec<tcp::UncheckedBlend> {
+    certify_moves(
+        machine,
+        None,
+        |opts| opts.path_mode = None,
+        memo,
+        |lowered| {
+            let mut leg = lowered.moves().next().unwrap().clone();
+            leg.motion = chipwise_kinematics::TcpMotion::Linear;
+            leg.semantic = MoveKind::Link;
+            leg.feed = chipwise_toolpath::Feed::PerMinute(feed);
+            leg.from = [start, 2., 1., 0., 0., 0.];
+            leg.to = [2.5, 2., 1., 0., 0., 0.];
+            let mut next = leg.clone();
+            next.from = leg.to;
+            next.to[1] = -4.;
+            lowered.items = vec![LoweredItem::Move(leg), LoweredItem::Move(next)];
+        },
+    )
+    .unchecked_blends
+}
+
+#[test]
+fn controller_blend_reuse_follows_the_rounding_chord_across_feed_edits() {
+    let machine = bare_xyz();
+    let memo = product::BlendMemo::default();
+    let check = |feed| rounded_link(&machine, Some(&memo), -3.5, feed);
+    // At 1000 mm/s² the 90° setback grows from 0.729 to 0.9 mm.
+    // The cutter reaches the corner when (1.4 - setback) / sqrt(2) <= 0.4.
+    assert!(check(1620.).is_empty());
+    let blocked = check(1800.);
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked, rounded_link(&machine, None, -3.5, 1800.));
+    assert_eq!(memo.counts(), (0, 2));
+    assert!(check(1620.).is_empty());
+    assert_eq!(memo.counts(), (1, 2));
+
+    // Both higher feeds reach the same half-leg limit of 3 mm.
+    let fast = check(6000.);
+    assert_eq!(fast.len(), 1);
+    assert_eq!(check(5400.), fast);
+    assert_eq!(memo.counts(), (2, 3));
+}
+
 #[test]
 fn a_fast_link_rounds_into_the_part_only_without_a_limit() {
-    // At Z1 the block ends at X1.8 Y1.3. Both legs clear it by
-    // 0.3 mm after the cutter radius. A 3 mm setback crosses the
-    // part, while the 0.05 mm cap keeps the chord clear.
     let memo = product::BlendMemo::default();
-    let check = |machine: &MachineModel, start| {
-        certify_moves(
-            machine,
-            None,
-            |opts| opts.path_mode = None,
-            Some(&memo),
-            |lowered| {
-                let mut leg = lowered.moves().next().unwrap().clone();
-                leg.motion = chipwise_kinematics::TcpMotion::Linear;
-                leg.semantic = MoveKind::Link;
-                leg.feed = chipwise_toolpath::Feed::PerMinute(6000.);
-                leg.from = [start, 2., 1., 0., 0., 0.];
-                leg.to = [2.5, 2., 1., 0., 0., 0.];
-                let mut next = leg.clone();
-                next.from = leg.to;
-                next.to[1] = -4.;
-                lowered.items = vec![LoweredItem::Move(leg), LoweredItem::Move(next)];
-            },
-        )
-        .unchecked_blends
-    };
+    let check = |machine: &MachineModel, start| rounded_link(machine, Some(&memo), start, 6000.);
     let mut machine = bare_xyz();
     let warnings = check(&machine, -3.5);
     assert_eq!(warnings.len(), 1);

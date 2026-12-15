@@ -37,7 +37,7 @@ function startPreview() {
 
 // The copy is made once the edits sent before it are in the job.
 async function fork(p: Preview) {
-  let made: {jobId: string, rev: number} | null = null;
+  let made: Awaited<ReturnType<typeof api.preview>> | null = null;
   try {
     for (let attempt = 0; !made; attempt++) {
       const job = await api.job(p.baseId);
@@ -52,8 +52,7 @@ async function fork(p: Preview) {
     }
     if (p.state !== 'forking') { void api.discardPreview(made.jobId).catch(() => {}); return; }
     api.setRevision(made.jobId, made.rev);
-    const copy = await api.job(made.jobId);
-    if (p.state !== 'forking') { void api.discardPreview(made.jobId).catch(() => {}); return; }
+    const copy = made.job;
     // The copy holds the job's plan: what the page has of it stays on
     // screen, and comes back on Discard.
     const loaded = S.jobId === p.baseId && S.planDone === `${p.baseId}:${p.baseRev}`;

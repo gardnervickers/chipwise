@@ -292,7 +292,7 @@ setViewport(viewport);
 
 function attachJob(j) {
   Object.assign(S, {jobId:j.jobId, job:j, doc:docOf(j), gen:null, progress:null, phase:null, ready:0, cut:null,
-    planned:new Map(), pending:new Map(), preview:null, selected:null, current:null, planKey:`${j.jobId}:${j.rev}`});
+    planned:new Map(), pending:new Map(), preview:null, selected:null, current:null, planDone:`${j.jobId}:${j.rev}`});
   S.timeline = Timeline.fromDocument(S.doc);
 }
 
@@ -334,6 +334,23 @@ test('the open toolpath says it shows its previous path until its new one is mad
   assert.deepEqual(feedback.liveStatus(), {tone:'', name:'3 · Parallel', state:'No cuts', reason:'No material remaining.', shown:'2 · Adaptive'});
 });
 
+test('a closed inspector still identifies the path at the playhead while a new revision loads', () => {
+  const j = job(7, [[op('face', 1, {playbackTime:42})]], {jobId:'load'});
+  attachJob(j);
+  S.current = 'face';
+  assert.equal(feedback.clockState(null, 3).at, 3);
+  S.ready = 8;
+  assert.equal(feedback.liveStatus().state, 'Previous path · loading');
+  assert.equal(feedback.previousTimes(), true);
+  S.job = {...j, rev:8, planRevision:7}; // The server reused plan 7.
+  S.planKey = 'load:8';
+  assert.equal(feedback.liveStatus().state, 'Previous path · loading');
+  assert.deepEqual(feedback.clockState(null, 3), {total:42, at:null, tag:'previous'});
+  S.planDone = 'load:8';
+  assert.equal(feedback.liveStatus(), null);
+  assert.equal(feedback.clockState(null, 3).at, 3);
+});
+
 test('while an edit is planned the clock keeps the settled time before it, never a mixed one', () => {
   // The reported sequence: 10:30 settled, only the last toolpath edited.
   const j = job(7, [[op('face', 1, {playbackTime:42}), op('adaptive', 2, {playbackTime:402}), op('parallel', 3, {playbackTime:186})]], {jobId:'m', verification:{current:true, pct:100}});
@@ -355,7 +372,7 @@ test('while an edit is planned the clock keeps the settled time before it, never
   // settled clock of this revision.
   S.gen = null;
   S.job = {...j, rev:8, verification:{current:true, pct:100}};
-  S.planKey = 'm:8';
+  S.planDone = 'm:8';
   S.timeline = Timeline.fromDocument(S.doc, new Map([['s1', sim(7)]]));
   assert.equal(feedback.clockState(null, 10).tag, 'previous');
   S.timeline = Timeline.fromDocument(S.doc, new Map([['s1', sim(8, true)]]));

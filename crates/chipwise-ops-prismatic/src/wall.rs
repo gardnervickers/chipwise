@@ -9,7 +9,10 @@ use chipwise_camcore::{
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point2, Point3, plane2d::Seg2, tolerance::ToleranceStage};
+use chipwise_geom::{
+    Point2, Point3, RemovalCylinder, plane2d::Seg2, removal::RemovalVolumes,
+    tolerance::ToleranceStage,
+};
 
 use crate::{
     contour::{Boundary, Compensation, Contour, Direction, Level, MAX_PASSES, Ordering, Side},
@@ -26,6 +29,8 @@ pub struct WallBand {
     pub top: f64,
     /// Finished floor or lower wall edge in setup Z.
     pub floor: f64,
+    /// Radial offset retained on every pass for an uncertain wall guide.
+    pub mesh_reserve_mm: f64,
 }
 
 /// Fixed-axis wall finishing settings in millimetres.
@@ -33,7 +38,8 @@ pub struct WallBand {
 pub struct WallOptions {
     /// Maximum axial increment when full-depth finishing is unavailable.
     pub stepdown_mm: f64,
-    /// Initial radial offset from the finished wall. Last passes leave zero.
+    /// Initial radial stock above the band reserve. Final and spring passes
+    /// remove this increment and keep only the reserve.
     pub radial_allowance_mm: f64,
     /// Maximum standing wall stock and programmed radial increment.
     pub max_radial_stock_mm: f64,
@@ -63,6 +69,8 @@ pub struct WallOptions {
 /// Planned passes for one wall band, before fixture trim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WallBandReport {
+    /// Radial offset programmed on final and spring passes.
+    pub mesh_reserve_mm: f64,
     /// Distinct setup Z levels, deepest last.
     pub axial_depths_mm: Vec<f64>,
     /// Radial contours per level, including any spring pass.
@@ -105,8 +113,8 @@ pub struct CornerFillet {
 /// Finish fixed-axis walls using the compensated contour generator.
 pub struct WallFinish {
     bands: Vec<WallBand>,
+    modeled_bores: Vec<RemovalCylinder>,
     options: WallOptions,
-    mesh_reserve_mm: f64,
     radial_step_limit_mm: Option<f64>,
     report: OnceLock<WallReport>,
 }
@@ -116,16 +124,17 @@ impl WallFinish {
     pub const fn new(bands: Vec<WallBand>, options: WallOptions) -> Self {
         Self {
             bands,
+            modeled_bores: Vec::new(),
             options,
-            mesh_reserve_mm: 0.0,
             radial_step_limit_mm: None,
             report: OnceLock::new(),
         }
     }
 
-    /// Keep an analytic wall contour clear of the tessellation error.
-    pub const fn with_mesh_reserve(mut self, reserve_mm: f64) -> Self {
-        self.mesh_reserve_mm = reserve_mm;
+    /// Finite, model-proven openings supplied by the host. The cutting edge
+    /// may touch their walls despite chords in the part's clearance mesh.
+    pub fn with_modeled_bores(mut self, bores: Vec<RemovalCylinder>) -> Self {
+        self.modeled_bores = bores;
         self
     }
 
@@ -188,13 +197,13 @@ impl WallFinish {
         }
     }
 
-    fn contour(&self, boundaries: Vec<Boundary>, top: f64, floor: f64) -> Contour {
+    fn contour(&self, guide: Boundary, band: &WallBand, floor: f64) -> Contour {
         Contour {
-            boundaries,
-            top,
+            boundaries: vec![guide],
+            top: band.top,
             floor,
             stepdown: self.options.stepdown_mm,
-            radial_stock: 0.0,
+            radial_stock: band.mesh_reserve_mm,
             direction: self.options.direction,
             finishing: None,
             spring_pass: false,
@@ -237,9 +246,9 @@ impl WallFinish {
                 options.floor_skin_mm,
                 options.overlap_mm,
                 options.floor_clearance_mm,
-                self.mesh_reserve_mm,
             ]
             .into_iter()
+            .chain(self.bands.iter().map(|band| band.mesh_reserve_mm))
             .all(|value| value.is_finite() && value >= 0.0)
         {
             return Err(invalid(
@@ -259,8 +268,12 @@ impl WallFinish {
             .radial_step_limit_mm
             .unwrap_or(options.max_radial_stock_mm)
             .min(options.max_radial_stock_mm);
-        let radial_steps = (options.radial_allowance_mm / radial_step).ceil() as usize;
-        let passes_per_level = radial_steps.saturating_add(1 + usize::from(options.spring_pass));
+        // The allowance describes the incoming surface. A cut at that
+        // offset would trace the rougher's last pass without taking a
+        // radial increment. Divide the stock into positive cuts ending on
+        // the finished wall. A zero allowance still requests one finish.
+        let radial_steps = ((options.radial_allowance_mm / radial_step).ceil() as usize).max(1);
+        let passes_per_level = radial_steps.saturating_add(usize::from(options.spring_pass));
         let mut passes = Vec::new();
         let mut reports = Vec::with_capacity(self.bands.len());
         let mut leftovers = Vec::new();
@@ -301,17 +314,16 @@ impl WallFinish {
                 }
                 previous = depth;
                 depths.push(depth);
-                steps.extend((0..=radial_steps).rev().map(|remaining| Level {
+                steps.extend((0..radial_steps).rev().map(|remaining| Level {
                     depth,
-                    finish_stock: self.mesh_reserve_mm
-                        + options.radial_allowance_mm
-                            * (remaining as f64 / radial_steps.max(1) as f64),
+                    finish_stock: options.radial_allowance_mm
+                        * (remaining as f64 / radial_steps as f64),
                     finishing: remaining == 0,
                 }));
                 if options.spring_pass {
                     steps.push(Level {
                         depth,
-                        finish_stock: self.mesh_reserve_mm,
+                        finish_stock: 0.0,
                         finishing: true,
                     });
                 }
@@ -341,7 +353,7 @@ impl WallFinish {
             } else {
                 boundary.clone()
             };
-            let profile = self.contour(vec![guide], band.top, floor);
+            let profile = self.contour(guide, band, floor);
             let prepared = match profile.prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
             {
                 Ok(prepared) => prepared.passes,
@@ -357,6 +369,7 @@ impl WallFinish {
                         corner: None,
                     });
                     reports.push(WallBandReport {
+                        mesh_reserve_mm: band.mesh_reserve_mm,
                         axial_depths_mm: Vec::new(),
                         radial_passes_per_level: 0,
                         max_stepdown_mm: 0.0,
@@ -378,6 +391,7 @@ impl WallFinish {
                 &prepared,
             ));
             reports.push(WallBandReport {
+                mesh_reserve_mm: band.mesh_reserve_mm,
                 axial_depths_mm: depths,
                 radial_passes_per_level: prepared.len() / count,
                 max_stepdown_mm: height / count as f64,
@@ -409,6 +423,10 @@ impl WallFinish {
 }
 
 impl Pattern for WallFinish {
+    fn authorized_removal(&self, _ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
+        Ok(RemovalVolumes::from_cylinders(self.modeled_bores.clone()))
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.plan_bands(ctx)
     }
@@ -534,6 +552,7 @@ mod tests {
         change(&mut options);
         WallFinish::new(
             vec![WallBand {
+                mesh_reserve_mm: 0.0,
                 boundary,
                 top: 0.0,
                 floor: -2.15,
@@ -568,25 +587,57 @@ mod tests {
     }
 
     #[test]
+    fn wall_increments_start_inside_the_allowance_and_only_repeat_for_spring() {
+        for (stock, count) in [(0., 1), (0.15, 1), (0.35, 1), (0.36, 2), (0.91, 3)] {
+            for spring in [false, true] {
+                let pattern = wall(open_boundary(), |options| {
+                    options.full_depth = true;
+                    options.radial_allowance_mm = stock;
+                    options.spring_pass = spring;
+                });
+                let passes = plan(&pattern).unwrap();
+                assert_eq!(passes.len(), count + usize::from(spring), "{stock}");
+                let mut previous = stock;
+                for (i, pass) in passes.iter().enumerate() {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!("expected a chart pass");
+                    };
+                    let remaining = path.segments[0].from().y.abs() - 1.;
+                    let increment = previous - remaining;
+                    if stock > 0. && i < count {
+                        assert!(increment > 0. && increment <= 0.35 + 1e-9);
+                    } else {
+                        assert!(increment.abs() < 1e-9);
+                    }
+                    if i + 1 >= count {
+                        assert!(remaining.abs() < 1e-9);
+                    }
+                    previous = remaining;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn finishes_radially_at_each_depth_and_honours_cut_direction() {
         for direction in [Direction::Climb, Direction::Conventional] {
             let wall = wall(open_boundary(), |options| options.direction = direction);
             let passes = plan(&wall).unwrap();
             let bands = &wall.report().unwrap().bands;
             assert_eq!(bands.len(), 1);
-            assert_eq!(bands[0].passes, 8);
-            assert_eq!(bands[0].radial_passes_per_level, 4);
+            assert_eq!(bands[0].passes, 6);
+            assert_eq!(bands[0].radial_passes_per_level, 3);
             assert!((bands[0].max_stepdown_mm - 1.05).abs() < 1e-10);
             for (index, (pass, y)) in passes
                 .iter()
-                .zip([-1.6, -1.3, -1.0, -1.0].into_iter().cycle())
+                .zip([-1.3, -1.0, -1.0].into_iter().cycle())
                 .enumerate()
             {
                 let Pass::Chart { info, path, .. } = pass else {
                     panic!("expected compensated chart pass")
                 };
                 assert_eq!(info.id as usize, index);
-                let z = if index < 4 { -1.05 } else { -2.10 };
+                let z = if index < 3 { -1.05 } else { -2.10 };
                 assert!((info.depth - z).abs() < 1e-10);
                 let segment = path.segments[0];
                 assert!((segment.from().y - y).abs() < 1e-8);
@@ -594,6 +645,61 @@ mod tests {
                     segment.to().x < segment.from().x,
                     direction == Direction::Climb
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn each_band_keeps_its_own_reserve_through_start_final_and_spring() {
+        let center = Point2::new(3.75, -1.25);
+        let circle = |r| Boundary {
+            contour: Contour2::from_bulges(
+                &[[center.x + r, center.y, 1.0], [center.x - r, center.y, 1.0]],
+                true,
+                1e-8,
+            )
+            .unwrap(),
+            side: Side::Inside,
+        };
+        let mut pattern = wall(circle(7.125), |options| {
+            options.full_depth = true;
+            options.start = Some(center + Point2::new(3., 4.));
+        });
+        pattern.bands.push(WallBand {
+            boundary: circle(4.25),
+            top: -2.15,
+            floor: -4.3,
+            mesh_reserve_mm: 0.042,
+        });
+        let passes = plan(&pattern).unwrap();
+        assert_eq!(passes.len(), 6);
+        for (stage, (radius, reserve)) in [(7.125, 0.), (4.25, 0.042)].into_iter().enumerate() {
+            assert_eq!(
+                pattern.report().unwrap().bands[stage].mesh_reserve_mm,
+                reserve
+            );
+            for (i, stock) in [0.3, 0., 0.].into_iter().enumerate() {
+                let Pass::Chart { path, .. } = &passes[3 * stage + i] else {
+                    panic!("expected a chart pass");
+                };
+                let mut sweep = 0.;
+                for &segment in &path.segments {
+                    let Seg2::Arc {
+                        center: c,
+                        from,
+                        to,
+                        ..
+                    } = segment
+                    else {
+                        panic!("lost cylinder arc");
+                    };
+                    assert!(c.distance(center) < 1e-8);
+                    for p in [from, to] {
+                        assert!((p.distance(center) + 1. + stock + reserve - radius).abs() < 1e-8);
+                    }
+                    sweep += segment.sweep();
+                }
+                assert!((sweep.abs() - std::f64::consts::TAU).abs() < 1e-8);
             }
         }
     }
@@ -634,7 +740,7 @@ mod tests {
             },
             |_| {},
         );
-        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        assert_eq!(plan(&pattern).unwrap().len(), 6);
         let leftovers = &pattern.report().unwrap().leftovers;
         assert_eq!(leftovers.len(), 4);
         for leftover in leftovers {
@@ -713,7 +819,7 @@ mod tests {
             },
             |_| {},
         );
-        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        assert_eq!(plan(&pattern).unwrap().len(), 6);
         let leftovers = &pattern.report().unwrap().leftovers;
         assert_eq!(leftovers.len(), 4);
         for leftover in leftovers {
@@ -748,11 +854,12 @@ mod tests {
         assert!(error.location.is_some());
         assert_eq!(error.finding().code.as_str(), "plan.cutter_too_large");
         pattern.bands.push(WallBand {
+            mesh_reserve_mm: 0.0,
             boundary: open_boundary(),
             top: 0.0,
             floor: -2.15,
         });
-        assert_eq!(plan(&pattern).unwrap().len(), 8);
+        assert_eq!(plan(&pattern).unwrap().len(), 6);
         let report = pattern.report().unwrap();
         assert_eq!(report.bands[0].passes, 0);
         assert_eq!(report.leftovers.len(), 1);

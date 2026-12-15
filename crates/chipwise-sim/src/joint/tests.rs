@@ -110,6 +110,23 @@ fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
     assert_eq!(removed.keys().copied().collect::<Vec<_>>(), [2, 3]);
     assert!((removed[&2] - std::f64::consts::PI).abs() < 0.04);
     assert!((removed[&3] - 12.0).abs() < 0.04);
+    // An unposted path can have one line for many operations. A subsequent
+    // pass through the same slot must not claim the original cut again.
+    let mut recut = motion.moves.clone();
+    let mut back = recut[1].clone();
+    std::mem::swap(&mut back.from, &mut back.to);
+    back.t0 = recut[1].t1;
+    back.t1 += recut[1].t1 - recut[1].t0;
+    recut.push(back);
+    for (movement, op) in recut.iter_mut().zip([8, 3, 9]) {
+        movement.line = 0;
+        movement.op = Some(op);
+    }
+    let repeated = simulate(&machine, &recut, shape, &tools, None, settings).unwrap();
+    let by_op = repeated.removed_volume_by_operation();
+    assert_eq!(by_op[&8], removed[&2]);
+    assert_eq!(by_op[&3], removed[&3]);
+    assert_eq!(by_op[&9], 0.);
     let witness = [4.0, 4.0, 3.5];
     assert!(first.contains(witness, 0.0));
     assert!(!first.contains(witness, motion.total));
@@ -123,6 +140,7 @@ fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
         simulate_with_transfer(&machine, &[], shape, &[], None, settings, Some(transfer)).unwrap();
     assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 1e-9);
     assert!(!second.contains([4.0, 4.0, 0.5], 0.0));
+    assert!(second.removed_volume_by_operation().is_empty());
     assert!(second.contains([4.0, 4.0, 3.5], 0.0));
 }
 

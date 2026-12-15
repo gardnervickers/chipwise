@@ -62,6 +62,31 @@ async fn assert_two_sides(job: &Job, name: &str) {
         let id = setup["id"].as_str().unwrap();
         let manifest = get(&job.path(&format!("/sim?rev=1&setup={id}&resolution=32"))).await;
         assert_eq!(manifest["summary"]["stockTransferred"], index > 0);
+        assert_eq!(manifest["stockInspection"], true);
+        // Before either setup starts, sample the same layer of the
+        // original 1 mm top allowance. After the flip that layer is at
+        // the bottom and must have been removed by the earlier facing.
+        let volume = &manifest["volume"];
+        let mid = |i: usize| {
+            (volume["min"][i].as_f64().unwrap() + volume["max"][i].as_f64().unwrap()) * 0.5
+        };
+        let z = if index == 0 {
+            volume["max"][2].as_f64().unwrap() - 0.5
+        } else {
+            volume["min"][2].as_f64().unwrap() + 0.5
+        };
+        let section = get(&job.path(&format!(
+            "/sim/section?rev=1&setup={id}&plane=XY&x={}&y={}&z={z}&span=2&clock=0",
+            mid(0),
+            mid(1)
+        )))
+        .await;
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let pixels = STANDARD
+            .decode(section["pixels"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(pixels.len(), 256 * 256);
+        assert!(pixels.iter().all(|code| code & 1 == u8::from(index == 0)));
         assert_eq!(manifest["summary"]["collisions"], 0);
         assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
     }

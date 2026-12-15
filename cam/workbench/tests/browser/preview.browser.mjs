@@ -411,6 +411,31 @@ test('roughing stepover sets the bite until an independent limit is pinned', {sk
   }
 });
 
+test('adding the last coplanar face keeps the draft commit target in place', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await sample(page, {kind:'flatFinish', name:'Pads', toolId:'em6',
+      targets:{faces:['face-6','face-28']}}, '../../../samples/bracket.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Pads/}).click();
+    await page.getByRole('tab', {name:/Geometry/}).click();
+    await page.getByRole('button', {name:'Edit 2 faces', exact:true}).click();
+    const extra = page.getByRole('button', {name:'Select coplanar (+1)', exact:true});
+    const apply = page.getByRole('button', {name:'Apply changes', exact:true});
+    await extra.waitFor();
+    const before = await apply.boundingBox();
+    await extra.click();
+    await extra.waitFor({state:'detached'});
+    assert.deepEqual(await apply.boundingBox(), before);
+    await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+    const preview = await previewStarted(page);
+    const changed = await jobWhen(page, url, preview.jobId, (j) => j.setups[0]?.ops[0]?.targets?.faces?.length === 3);
+    assert.deepEqual(changed.setups[0].ops[0].targets.faces.slice().sort(), ['face-26','face-28','face-6']);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('split off a deselected floor in one preview step with the pinned cutter and settings', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
@@ -420,7 +445,7 @@ test('split off a deselected floor in one preview step with the pinned cutter an
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Seats/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
-    await page.getByRole('button', {name:'3 faces', exact:true}).click();
+    await page.getByRole('button', {name:'Edit 3 faces', exact:true}).click();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
       return S.features.get(viewport.active)?.length && S.geo?.editor.draft?.faces.length === 3;
@@ -431,8 +456,13 @@ test('split off a deselected floor in one preview step with the pinned cutter an
       const r = viewport.canvas.getBoundingClientRect(), p = viewport.project([102,52,-11]);
       return [r.left+p.x, r.top+p.y];
     });
+    const commit = page.getByRole('button', {name:'Apply changes', exact:true});
+    const fixed = await commit.boundingBox();
     await page.mouse.click(x,y);
-    await page.getByRole('button', {name:'Split off 1 face', exact:true}).click();
+    const split = page.getByRole('button', {name:'Split off 1 face', exact:true});
+    await split.waitFor();
+    assert.deepEqual(await commit.boundingBox(), fixed);
+    await split.click();
     const preview = await previewStarted(page);
     const result = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops.length === 2);
     const [kept, moved] = result.setups[0].ops;

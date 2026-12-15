@@ -6,8 +6,8 @@ use chipwise_dexel::{
     part::PartMesh,
     stock::{
         Collision, MachineMoves, MoveClock, MoveRecord, ReplayInput, ReplayTileStore, Settings,
-        StockShape, StockSource, StockTransfer, SweepCompiler, SweepError, SweepSpan, SweptStock,
-        sweep_input_remembering,
+        StockShape, StockSource, StockTransfer, StockWindow, SweepCompiler, SweepError, SweepSpan,
+        SweptStock, sweep_input_remembering,
     },
     tool::Tool,
 };
@@ -64,7 +64,7 @@ impl MachineMoves for Joints<'_> {
             sweeps.toolpath(
                 first,
                 || program.sweep_key(),
-                |sweeps| program.compile_at(first, sweeps, canceled),
+                |sweeps| program.compile_at::<false>(first, sweeps, canceled),
             )?;
             first += path.len();
         }
@@ -138,7 +138,7 @@ impl Joints<'_> {
         Some(hash.finalize().into())
     }
 
-    fn compile_at(
+    fn compile_at<const INSPECTION: bool>(
         &self,
         first: usize,
         sweeps: &mut SweepCompiler<'_>,
@@ -146,6 +146,9 @@ impl Joints<'_> {
     ) -> Result<(), SweepError> {
         let machine = self.machine;
         let spacing = sweeps.spacing();
+        // The inspection path compiles the entire program in a single call.
+        // Bound remote curved segments as well as sweeps retained in the slab.
+        let mut remaining = INSPECTION_SEGMENTS;
         for (offset, movement) in self.moves.iter().enumerate() {
             let index = offset + first;
             sweeps.check_canceled(canceled)?;
@@ -183,9 +186,23 @@ impl Joints<'_> {
                 let reaches = sweeps.layer_reaches(tool).unwrap_or_default();
                 let mut pieces = Vec::new();
                 for (layer, &extent) in reaches.iter().enumerate() {
-                    let samples = movement
-                        .samples_with_extent_until(machine, spacing, extent.min(reach), canceled)
-                        .map_err(|error| error.to_string())?;
+                    let samples = if INSPECTION {
+                        let limit = remaining.min(INSPECTION_MOVE_SEGMENTS - pieces.len());
+                        let samples = movement
+                            .samples_bounded_until(machine, spacing, extent.min(reach), limit + 1, canceled)
+                            .map_err(|error| format!("Stock inspection could not subdivide this motion within its budget: {error}"))?;
+                        remaining -= samples.len() - 1;
+                        samples
+                    } else {
+                        movement
+                            .samples_with_extent_until(
+                                machine,
+                                spacing,
+                                extent.min(reach),
+                                canceled,
+                            )
+                            .map_err(|error| error.to_string())?
+                    };
                     pieces.extend(samples.windows(2).map(|pair| (layer, pair[0], pair[1])));
                 }
                 // Layers above meet stock first on a move up the tool, so
@@ -204,10 +221,59 @@ impl Joints<'_> {
                     sweeps.layer_span(tool, layer, span(from.f, to.f, from.pose, to.pose))?;
                 }
             }
+            if INSPECTION && sweeps.sweep_count() > INSPECTION_SWEEPS {
+                return Err("Stock inspection exceeds the local sweep budget"
+                    .to_owned()
+                    .into());
+            }
         }
         Ok(())
     }
 }
+
+// A curved move buffers its sorted layer spans, while retained sweeps
+// also generate ray intersections in the local window.
+const INSPECTION_SEGMENTS: usize = 1_048_576;
+const INSPECTION_MOVE_SEGMENTS: usize = 65_536;
+const INSPECTION_SWEEPS: usize = 16_384;
+
+/// A bounded, uncached local replay. Keep the same kinematics, attribution
+/// and clock even for moves that turn out to miss the requested section.
+struct Inspection<'a>(Joints<'a>);
+
+impl MachineMoves for Inspection<'_> {
+    fn records(&self) -> Vec<MoveRecord> {
+        self.0.records()
+    }
+
+    fn clock(&self) -> Arc<dyn MoveClock> {
+        self.0.clock()
+    }
+
+    fn compile(
+        &self,
+        sweeps: &mut SweepCompiler<'_>,
+        canceled: &AtomicBool,
+    ) -> Result<(), SweepError> {
+        self.0.compile_at::<true>(0, sweeps, canceled)?;
+        sweeps.check_canceled(canceled)
+    }
+}
+
+/// Sweep a small window for inspection, refusing excessive subdivision and
+/// local sweep counts. A remount inherits the preceding window's fine grid.
+/// No replay caches or verification results participate.
+pub fn sweep_inspection_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    window: StockWindow<'_>,
+    tools: &[Tool],
+    canceled: &AtomicBool,
+) -> Result<SweptStock, SweepError> {
+    let program = Inspection(Joints { machine, moves });
+    window.sweep(ReplayInput::Machine(&program, tools), canceled)
+}
+
 /// Sweep timed joint moves. Each move's tool index addresses `tools`.
 pub fn simulate(
     machine: &dyn Kinematics,

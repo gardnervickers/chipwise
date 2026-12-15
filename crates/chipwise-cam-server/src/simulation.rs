@@ -23,18 +23,13 @@ use std::{
 use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chipwise::replay::{
-    Handover, Playback, PlaybackInput, Previous, PreviousPlayback, Replay, ReplayError,
-    ReplayInput, ReplayMemo, StockCoverage, StockHandover, previous_program,
+    Handover, Playback, PlaybackHandover, PlaybackInput, Previous, PreviousPlayback, Replay,
+    ReplayError, ReplayInput, ReplayMemo, StockCoverage, previous_program,
 };
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
-use chipwise_dexel::{stock::SweptStock, tool::Tool};
+use chipwise_dexel::stock::SweptStock;
 use chipwise_finding::{Body, Class, Finding, Frame, code};
-use chipwise_kinematics::Kinematics;
-use chipwise_sim::{
-    motion::MotionProgram,
-    playback,
-    verdict::{Simulation, Unjudged},
-};
+use chipwise_sim::{motion::MotionProgram, playback, verdict::Simulation};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
@@ -187,7 +182,7 @@ impl Simulations {
                 let previous_id =
                     previous_program(planned, setup_id).map(|program| program.setup.as_str());
                 // Played beside this setup's own lowering.
-                let previous = || -> Option<StockHandover> {
+                let previous = || -> Option<PlaybackHandover> {
                     let id = previous_id?;
                     // Stock removed during a collision preview cannot establish
                     // the incoming material for a subsequent setup.
@@ -197,7 +192,7 @@ impl Simulations {
                     let result = self.playback(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    Some((result as _, this.transform_into(other)))
+                    Some((Arc::clone(&result.native), this.transform_into(other)))
                 };
                 let result = SetupPlayback::build(
                     setup_id,
@@ -320,7 +315,7 @@ pub(crate) struct SetupSimulation {
     machine_ops: BTreeMap<String, f64>,
     /// The machine the program was replayed on, which tests sweep again.
     #[cfg(test)]
-    pub(crate) machine: Box<dyn Kinematics>,
+    pub(crate) machine: Box<dyn chipwise_kinematics::Kinematics>,
     /// When each toolpath runs on the replay's own clock.
     ops: Vec<Operation>,
 }
@@ -345,14 +340,11 @@ pub(crate) struct Checked<'a> {
 
 /// One setup's toolpaths as the simulation view plays them.
 pub(crate) struct SetupPlayback {
-    pub(crate) stock: Arc<Unjudged>,
-    volume_key: Option<[u8; 32]>,
-    transferred: bool,
-    motion: MotionProgram,
-    machine: Box<dyn Kinematics>,
-    tools: Vec<Tool>,
+    // Keep the complete input to inspection together, including the
+    // original blank and the clock and tools bound to these moves.
+    pub(crate) native: Arc<Playback>,
     ops: Vec<Operation>,
-    op_ids: Vec<String>,
+    cut_volumes: OnceLock<BTreeMap<usize, f64>>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
 
@@ -364,7 +356,7 @@ impl AsRef<SweptStock> for SetupSimulation {
 
 impl AsRef<SweptStock> for SetupPlayback {
     fn as_ref(&self) -> &SweptStock {
-        self.stock.as_ref()
+        self.native.stock.as_ref()
     }
 }
 
@@ -550,15 +542,7 @@ impl SetupPlayback {
             .iter()
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
-        let Playback {
-            volume_key,
-            stock,
-            motion,
-            machine,
-            tools,
-            ops: op_ids,
-            transferred,
-        } = Playback::build(PlaybackInput {
+        let native = Playback::build(PlaybackInput {
             setup: setup_id,
             part,
             planned,
@@ -567,18 +551,22 @@ impl SetupPlayback {
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
-        let ops = operations(program, &op_ids, &motion);
+        let ops = operations(program, &native.ops, &native.motion);
         Ok(Self {
-            volume_key,
-            stock,
-            transferred,
-            motion,
-            machine,
-            tools,
+            native: Arc::new(native),
             ops,
-            op_ids,
+            cut_volumes: OnceLock::new(),
             volume: Mutex::default(),
         })
+    }
+
+    /// A whole-operation estimate on the job grid. Only inspection requests
+    /// pay for this scan. The playhead and the fine section never change it.
+    pub(crate) fn cut_volume(&self, op: usize) -> Option<f64> {
+        self.cut_volumes
+            .get_or_init(|| self.as_ref().removed_volume_by_operation())
+            .get(&op)
+            .copied()
     }
 
     /// Playback can precede verification. Look up the named moves only
@@ -589,7 +577,12 @@ impl SetupPlayback {
         }
         let replayed = replay.map_or(&[][..], |replay| replay.operations());
         let mut played = self.ops.clone();
-        source_times(&mut played, &self.op_ids, &self.motion.moves, problems);
+        source_times(
+            &mut played,
+            &self.native.ops,
+            &self.native.motion.moves,
+            problems,
+        );
         retime(problems, replayed, &played);
     }
 
@@ -608,13 +601,14 @@ impl SetupPlayback {
         let replay = checked.and_then(|checked| checked.replay);
         let problems = checked.map_or(&[][..], |checked| checked.problems);
         let volume = self
+            .native
             .stock
-            .volume_spec(resolution, self.motion.moves.len() as f64);
+            .volume_spec(resolution, self.native.motion.moves.len() as f64);
         // How much is left is the stock on screen. Whether it should be
         // there, and whether the part was cut into or hit, is the
         // verification replay's to say, and only its.
         let verdict = replay.map(|replay| &replay.stock.summary);
-        let joints = playback::joint_names(self.machine.as_ref());
+        let joints = playback::joint_names(self.native.machine.as_ref());
         let ops: Vec<_> = self
             .ops
             .iter()
@@ -628,17 +622,18 @@ impl SetupPlayback {
             .collect();
         json!({
             "rev":rev,"setup":setup,"source":"planned","verified":checked.is_some(),"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
-            "kinematics":playback::kinematics(self.machine.as_ref()),
-            "tools":self.tools, "ops":ops,
-            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
+            "kinematics":playback::kinematics(self.native.machine.as_ref()),
+            "tools":self.native.tools, "ops":ops,
+            "segments":playback::segments(&self.native.motion.moves, &joints), "total":self.native.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.native.motion.timing,
             "stockPitchMm":self.as_ref().grid().pitch,
-            "volume":{"url":url,"clock":"move","key":self.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
+            "stockInspection":self.native.can_inspect_stock(),
+            "volume":{"url":url,"clock":"move","key":self.native.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
-                "remainingMm3":self.stock.remaining_mm3(),
+                "remainingMm3":self.native.stock.remaining_mm3(),
                 "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
                 "gougeMaxMm":verdict.map(|stock| stock.gouge_max_mm),
                 "collisions":verdict.map(|stock| stock.collisions),
-                "stockTransferred":self.transferred,
+                "stockTransferred":self.native.transferred,
             },
             "problems":problems,
         })
@@ -659,8 +654,9 @@ impl SetupPlayback {
         }
         let started = Instant::now();
         let volume = self
+            .native
             .stock
-            .volume_until(resolution, self.motion.moves.len() as f64, canceled)
+            .volume_until(resolution, self.native.motion.moves.len() as f64, canceled)
             .ok_or("Simulation revision was superseded")?;
         let bytes = Bytes::from(volume.bytes);
         log_timing(rev, &format!("simulation volume {resolution}"), started);
@@ -1316,7 +1312,7 @@ mod tests {
                 &prior.completed(top).unwrap().stock
             ));
             let playback = next.playback(2, top, &part, &edited).unwrap();
-            assert!(Arc::ptr_eq(&playback.stock, &original.stock));
+            assert!(Arc::ptr_eq(&playback.native.stock, &original.native.stock));
         }
     }
 }

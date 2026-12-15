@@ -3,7 +3,7 @@
 //! with `label`, and offers `scope` as the explicit no-pick choice. No scope
 //! means the selection is required.
 //!
-//! A scope names the set the host resolves with no picks. Kinds share an id
+//! Feature scopes require the stated filter. Other scopes resolve with no picks. Kinds share an id
 //! only when they resolve the same set, so carrying a scope across a kind
 //! change never widens what is targeted. A kind whose empty selection
 //! depends on a setting has no scope.
@@ -42,11 +42,7 @@ pub fn field(kind: OpKind) -> Value {
         // The setup's flat floor levels.
         FlatFinish => ("area", "Floors", Some(("setup-floors", "Setup floors"))),
         // A floor outline or an open centerline.
-        Slot => (
-            "area",
-            "Slots",
-            Some(("recognized-slots", "Recognized slots")),
-        ),
+        Slot => ("area", "Slots", Some(("recognized-slots", "All slots"))),
         // The recognized exterior, or the model's projection.
         OutsideProfile => (
             "contour",
@@ -61,21 +57,19 @@ pub fn field(kind: OpKind) -> Value {
         Trace | WrappedTrace => ("trace", "Curves", None),
         // All resolve the combined holes suggestions; a served `bore` is a
         // preset of `holes`.
-        Drilling | Reaming | Holes | Bore => (
-            "holes",
-            "Holes",
-            Some(("recognized-holes", "Recognized holes")),
-        ),
+        Drilling | Reaming | Holes | Bore => {
+            ("holes", "Holes", Some(("recognized-holes", "All holes")))
+        }
         Counterbore => (
             "holes",
             "Holes",
-            Some(("recognized-counterbores", "Recognized counterbores")),
+            Some(("recognized-counterbores", "All counterbores")),
         ),
         // Recognized threads, leaving out bores that only match a tap drill.
         Thread => (
             "holes",
             "Holes",
-            Some(("recognized-threads", "Recognized threads")),
+            Some(("recognized-threads", "All threads")),
         ),
         // With a tap drill set, no picks would take every recognized hole.
         Tap => ("holes", "Holes", None),
@@ -93,8 +87,14 @@ pub fn field(kind: OpKind) -> Value {
         RotaryRough | RotaryFinish => ("rotary", "Faces", Some(("turned-faces", "Turned faces"))),
     };
     let mut field = json!({"editor":editor, "label":label});
+    if kind == WallFinish {
+        field["completeCylinders"] = json!(true);
+    }
     if let Some((id, label)) = scope {
         field["scope"] = json!({"id":id, "label":label});
+        if let Some(filter) = kind.spec().targets.feature_scope() {
+            field["scope"]["filter"] = json!(filter.as_str());
+        }
     }
     if let Some(mode) = feature_mode(&kind.spec().targets) {
         field["featureMode"] = json!(mode);
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(
             drill,
             json!({"editor":"holes", "label":"Holes", "featureMode":"holes",
-                "scope":{"id":"recognized-holes", "label":"Recognized holes"}})
+                "scope":{"id":"recognized-holes", "label":"All holes", "filter":"allHoles"}})
         );
         for id in ["peck", "bore", "drilling", "reaming"] {
             assert_eq!(geometry(id), drill, "{id}");
@@ -286,6 +286,7 @@ mod tests {
                 "scope":{"id":"part-outline", "label":"Part outline"}})
         );
         assert_eq!(geometry("wallFinish")["editor"], "contour");
+        assert_eq!(geometry("wallFinish")["completeCylinders"], true);
         assert_eq!(
             geometry("trace"),
             json!({"editor":"trace", "label":"Curves"})

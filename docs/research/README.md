@@ -4,6 +4,8 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Preparatory passes in roughing](roughing-horizon/README.md) (Dec 14 2026) | Separating the value of lookahead from the choice of cut depths, with [minimum pass counts for open steps](roughing-horizon/shoulders.md). |
+| [Local replay of thin stock](local-refinement/README.md) (Dec 14 2026) | Comparing an inspection window with a full fine grid and an independent analytic section. |
 | [Roughing adjacent open shoulders](depth-width/open-shoulders.md) (Dec 14 2026) | Isolating a hidden width limit, sharing depth across shelves and measuring the first return cut. |
 | [Replanning from a rectangular blank](depth-width/edit-sections.md) (Dec 14 2026) | Measuring the first linked preview and complete plan across edits, including a control after facing. |
 | [Toolpath and option audit](portfolio/README.md) (Dec 13 2026) | Decisions for all 27 picker choices, ineffective controls and posted thread-hand conflicts. |

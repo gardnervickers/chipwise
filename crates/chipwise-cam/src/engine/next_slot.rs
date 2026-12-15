@@ -25,8 +25,21 @@ struct ResolvedSlot {
     top_z: f64,
     rim_z: Option<f64>,
     floor_z: f64,
+    bottom: Option<String>,
     ends: Option<[SlotEnd; 2]>,
     slot_mesh_reserve_mm: Option<f64>,
+}
+
+impl ResolvedSlot {
+    fn floor(&self, limit: Option<f64>, explicit: bool) -> f64 {
+        // Only an authored bottom can extend a through slot past its exit.
+        // A calculated limit can be the lowest exit in a group of slots.
+        match limit {
+            Some(z) if explicit && self.bottom.as_deref() == Some("through") => z,
+            Some(z) => self.floor_z.max(z),
+            None => self.floor_z,
+        }
+    }
 }
 
 struct Slots(Vec<Slotting>);
@@ -79,10 +92,11 @@ impl NextPlanner for Planner {
                 .filter(|n| *n > 0.0)
                 .ok_or_else(|| invalid(format!("{} must be positive.", param.key())))
         };
-        let stock_top = input.operation_setup["stock"]["max"][2]
+        input.operation_setup["stock"]["max"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no top height.".into()))?;
         let floor_limit = optional_number(&params::FLOOR_Z)?;
+        let explicit_bottom = op.overrides().contains_key(params::FLOOR_Z.key());
         let chip_clearance = parameter(op, &params::CHIP_CLEARANCE).map_or(Ok(true), |value| {
             params::CHIP_CLEARANCE
                 .decode(Some(value))
@@ -94,8 +108,7 @@ impl NextPlanner for Planner {
             rough_wall_allowance_mm: input.job().prefs().finish_allowance.values().0,
             radial_allowance_mm: optional_number(&params::LEAVE_WALLS)?.unwrap_or(0.0),
             bottom_allowance_mm: optional_number(&params::LEAVE_FLOORS)?.unwrap_or(0.0),
-            extra_clearance_mm: optional_number(&params::CLEARANCE)?
-                .map_or(0.0, |z| (z - stock_top).max(0.0)),
+            extra_clearance_mm: 0.0,
             chip_clearance,
             ramp_angle_deg: params::ramp_angle_deg(parameter(op, &params::RAMP_ANGLE))
                 .map_err(invalid)?
@@ -114,9 +127,7 @@ impl NextPlanner for Planner {
                 b: Point2::from_array(geometry.b),
                 width: geometry.width,
                 top: geometry.rim_z.unwrap_or(geometry.top_z),
-                floor: geometry
-                    .floor_z
-                    .max(floor_limit.unwrap_or(geometry.floor_z)),
+                floor: geometry.floor(floor_limit, explicit_bottom),
                 ends: geometry.ends.unwrap_or([SlotEnd::Round; 2]),
             };
             depth = depth.min(slot.floor + options.bottom_allowance_mm);
@@ -125,12 +136,15 @@ impl NextPlanner for Planner {
                     .with_mesh_reserve(geometry.slot_mesh_reserve_mm.unwrap_or(0.)),
             );
         }
-        let links = slots
+        let mut links = slots
             .first()
             .ok_or_else(|| invalid("Select at least one resolved slot.".into()))?
             .link_options(diameter);
         let pattern = Slots(slots);
         let resolved = input.frame.clone().map_err(invalid)?;
+        if let Some(z) = optional_number(&params::CLEARANCE)? {
+            resolved.raise_clearance(&mut links, z);
+        }
         let frame = resolved.frame;
         let chart = resolved.chart();
         let feed = positive(&params::FEED)?;

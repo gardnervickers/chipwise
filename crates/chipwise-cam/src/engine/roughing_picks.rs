@@ -6,7 +6,8 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{
-    AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel, RoughingParams,
+    AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
+    RoughingParams,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -196,7 +197,7 @@ pub fn picked_levels(
             // (allowance or a depth limit) must not open a neighbouring
             // higher shelf to cuts below its own allowance.
             let extent = approach(&pick.region, pick.floor)?;
-            pick.floor = pick.floor.max(params.floor) + params.bottom_allowance;
+            pick.floor = params.floor_stop(pick.floor);
             picks.push((pick, Some(extent)));
         }
     }
@@ -204,13 +205,13 @@ pub fn picked_levels(
         for bore in serde_json::from_value::<Vec<PickedBore>>(bores.clone())
             .map_err(|error| format!("Invalid picked bores: {error}"))?
         {
-            let allowance = if bore.through {
-                0.0
+            let floor = if bore.through {
+                bore.floor.max(params.floor)
             } else {
-                params.bottom_allowance
+                params.floor_stop(bore.floor)
             };
             picks.push((PickedRegion {
-                floor: bore.floor.max(params.floor) + allowance,
+                floor,
                 region: Region2::circle(bore.centre, bore.radius - params.radial_allowance)
                     .map_err(|_| "The selected tool cannot fit the picked bore with its radial allowance.")?,
             }, None));
@@ -280,11 +281,13 @@ impl PickedLevels {
         &'a self,
         planar: &'a PlanarLevels<'a>,
         reserved: &'a [PlanarBore],
+        floors: &'a [PlanarFloor],
     ) -> impl LevelFamily + 'a {
         PickedFamily {
             picks: self,
             planar,
             reserved,
+            floors,
         }
     }
 }
@@ -293,6 +296,7 @@ struct PickedFamily<'a> {
     picks: &'a PickedLevels,
     planar: &'a PlanarLevels<'a>,
     reserved: &'a [PlanarBore],
+    floors: &'a [PlanarFloor],
 }
 
 impl LevelFamily for PickedFamily<'_> {
@@ -361,20 +365,13 @@ impl LevelFamily for PickedFamily<'_> {
             },
             ..*ctx
         };
+        // The pick already carries its adjusted stop (through bores have
+        // no bottom). Other faces in reach still need both allowances.
+        let stop = local.region.map(|_| (&layer.cut, layer.floor));
         let mut section = self
             .planar
-            .with_features(self.reserved, &[], ctx.region.map(|_| &layer.cut))
-            .section(
-                &local,
-                level,
-                &RoughingParams {
-                    floor: layer.floor,
-                    bottom_allowance: 0.0,
-                    // The analytic bore footprint already includes the wall allowance.
-                    radial_allowance: if closed { 0.0 } else { params.radial_allowance },
-                    ..*params
-                },
-            )?;
+            .with_features(self.reserved, self.floors, stop)
+            .section(&local, level, params)?;
         if closed {
             for edge in &mut section.edges {
                 edge.kind = EdgeKind::Closed;
@@ -410,6 +407,7 @@ mod tests {
             stepover: 1.,
             radial_allowance: 0.5,
             bottom_allowance: 0.25,
+            min_floor_clearance: 0.,
             max_engagement: 1.,
             cut_direction: CutDirection::Climb,
         };
@@ -447,6 +445,80 @@ mod tests {
         for depth in [-4., -11., -14.] {
             assert!(!contains(depth, -0.5));
             assert!(!contains(depth, 38.));
+        }
+    }
+
+    #[test]
+    fn a_picked_stop_keeps_the_allowance_on_an_intermediate_shelf() {
+        use chipwise_camcheck::Fixture;
+        use chipwise_camcore::{chart::PlaneChart, pipeline::CancellationToken};
+        use chipwise_cutter::{Cutter, CutterShape};
+        use chipwise_geom::{Aabb3, FaceId, Point3, Rigid, Unit3, tolerance::ToleranceBudget};
+        use chipwise_stockview::{AnalyticStock, StockBlank};
+        use chipwise_toolpath::OpId;
+
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(-20., -20., 0.),
+                max: Point3::new(20., 20., 8.),
+            }),
+            0.05,
+        )
+        .unwrap();
+        let island =
+            Fixture::box_from_bounds("shelf", Point3::new(-2., -1., 0.), Point3::new(2., 1., 5.))
+                .unwrap();
+        let planar = PlanarLevels { part: &island.mesh };
+        let shelves = [PlanarFloor {
+            z: 5.,
+            faces: vec![FaceId(1)],
+        }];
+        let params = RoughingParams {
+            floor: 1.,
+            stepdown: 3.,
+            stepover: 1.,
+            radial_allowance: 0.4,
+            bottom_allowance: 0.3,
+            min_floor_clearance: 0.,
+            max_engagement: 1.,
+            cut_direction: CutDirection::Climb,
+        };
+        let region = Region2::rectangle(Point2::splat(-12.), Point2::splat(12.)).unwrap();
+        for geometry in [
+            json!({"roughing_pockets":[{"floor":1., "region":region}]}),
+            json!({"roughing_bores":[{"centre":[0.,0.],"radius":12., "floor":1.,"through":false,"faces":[]}]}),
+        ] {
+            let picks = picked_levels(&geometry, &params, None, |r, _| Ok(r.clone()))
+                .unwrap()
+                .unwrap();
+            let ctx = PatternCtx {
+                op: &OpId("picked".into()),
+                chart: &PlaneChart::new(
+                    Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap(),
+                ),
+                region: picks.region_at(5.),
+                cutter: &Cutter::new(CutterShape::Flat { diameter: 4. }, 10.).unwrap(),
+                tolerance: &ToleranceBudget::roughing(),
+                stock: Some(&stock),
+                depth: params.floor,
+                cancellation: &CancellationToken::default(),
+            };
+            let family = picks.family(&planar, &[], &shelves);
+            let levels = family.levels(&ctx, &params).unwrap();
+            assert_eq!(levels.last().unwrap().depth, 1.3);
+            let section = |depth| {
+                family
+                    .section(&ctx, RoughingLevel { depth, top: 8. }, &params)
+                    .unwrap()
+            };
+            for depth in [1.3, 5., 5.05, 5.299] {
+                let s = section(depth);
+                assert!(s.removable.signed_clearance(Point2::ZERO) < 0.);
+                // Half width 2 + tool radius 2 + radial allowance 0.4.
+                assert!(s.centre_domain.signed_clearance(Point2::new(4.35, 0.)) < 0.);
+                assert!(s.centre_domain.signed_clearance(Point2::new(4.5, 0.)) > 0.);
+            }
+            assert!(section(5.3).centre_domain.signed_clearance(Point2::ZERO) > 0.);
         }
     }
 }

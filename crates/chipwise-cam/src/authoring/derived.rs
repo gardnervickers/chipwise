@@ -72,7 +72,15 @@ pub fn derived_parameters(
                 add(&fields::PASS_ANGLE, &json!(0), "auto");
             }
         }
-        CalculatedParams::Chamfer => add(&fields::CHAMFER_WIDTH, &geometry["width"], "auto"),
+        CalculatedParams::Chamfer => {
+            add(&fields::CHAMFER_WIDTH, &geometry["width"], "auto");
+            if let Some(count) = crate::engine::chamfer::inward_passes(
+                geometry,
+                crate::engine::PlanOperation::unrecorded(op),
+            ) {
+                add(&fields::PASSES, &json!(count), "calc");
+            }
+        }
         CalculatedParams::Depth { top, bottom } => {
             if let Some(depth) = subtract(&geometry[top], &geometry[bottom]) {
                 add(&fields::DEPTH, &json!(depth), "calc");

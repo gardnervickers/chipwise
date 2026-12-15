@@ -6,7 +6,7 @@ use crate::{
 };
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +36,13 @@ pub(crate) fn flat_target_faces(geometry: &Value) -> Result<BTreeSet<FaceId>, St
         }
     }
     Ok(faces)
+}
+
+/// Keep the axial leave distinct from an avoid zone's all-direction clearance.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct FlatProtection {
+    pub faces: Vec<FaceId>,
+    pub allowance_mm: f64,
 }
 
 /// Pass floor ownership to surface strategies as a resolved planning input.
@@ -131,10 +138,9 @@ pub(crate) fn assign_flat_faces(
         }
         let zones: Vec<_> = by_allowance
             .into_iter()
-            .map(|(allowance, faces)| Avoid {
-                name: "Flat finish faces".into(),
-                geometry: AvoidGeometry::ProtectedFaces(faces.into_iter().collect()),
-                clearance: f64::from_bits(allowance),
+            .map(|(allowance, faces)| FlatProtection {
+                faces: faces.into_iter().collect(),
+                allowance_mm: f64::from_bits(allowance),
             })
             .collect();
         if !zones.is_empty() {
@@ -429,7 +435,9 @@ impl AvoidSpec {
             return Err("Each avoid zone needs a name and a nonnegative clearance.".into());
         }
         match &zone.geometry {
-            AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => {
+            AvoidGeometry::Faces(faces)
+            | AvoidGeometry::ProtectedFaces(faces)
+            | AvoidGeometry::ProtectedFlat { faces, .. } => {
                 if faces.is_empty()
                     || part.is_some_and(|part| {
                         faces.iter().any(|id| {
@@ -512,11 +520,18 @@ mod tests {
         .into_iter()
         .chain(finishing.into_iter().map(finish))
         .collect();
+        entries[4]
+            .0
+            .overrides
+            .insert("bottom_allowance_mm".into(), json!(0.3));
         assign_flat_faces(&mut entries, &[], 0.025);
         for (_, geometry) in &entries[5..] {
             assert_eq!(
-                geometry["flat_finish_protection"][0]["geometry"]["protected_faces"],
-                json!([1, 4, 5])
+                geometry["flat_finish_protection"],
+                json!([
+                    {"faces":[1, 4], "allowance_mm":0.0},
+                    {"faces":[5], "allowance_mm":0.3}
+                ])
             );
             assert_eq!(geometry["target_faces"], json!([1, 2, 3, 4]));
         }

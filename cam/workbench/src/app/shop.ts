@@ -3,7 +3,7 @@
 // manifest's description of it: where its records come from, which fields
 // to show in which groups, and how a record is chosen for the job.
 import { api } from '../api.ts';
-import { fitting, matches, toolsInUse } from '../../contracts/drawer.js';
+import { drawerTools, fitting, matches, toolsInUse } from '../../contracts/drawer.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { edit } from './edits.ts';
@@ -220,14 +220,18 @@ export function setShopOnly(on: boolean) {
 
 // ---------- the tool drawer ----------
 
+export function toolTypes(op: any): string[] {
+  return op.toolTypes ?? S.manifest!.kind(op.kind)?.schema?.toolTypes ?? [];
+}
+
 export function openDrawer(op: any) {
   const sec = rack();
   if (!sec) return;
   const fits = op.readouts?.toolFits ?? [];
-  const types = S.manifest!.kind(op.kind)?.schema?.toolTypes ?? [];
+  const types = toolTypes(op);
   const fitOnly = Boolean(fits.length);
   S.drawer = {open:true, op:op.id, label:`${op.n ?? ''} ${op.name}`.trim(), types, current:op.toolId ?? null, chosen:op.toolId ?? null,
-    query:'', fitOnly, filters:!fitOnly && types.length ? {type:new Set(types)} : {}};
+    query:'', fitOnly, filters:{}};
   redraw();
   void loadShop();
 }
@@ -238,16 +242,15 @@ export function closeDrawer() {
   redraw();
 }
 
-// What the drawer lists: the section, every record, the tools the job uses
-// and the ones the plan says fit this toolpath.
+// Only the drawer is restricted. The Shop still sees the complete library.
 export function drawerSource() {
   const sec = rack();
   const op = S.drawer && S.doc?.ops.get(S.drawer.op);
-  return {section:sec, records:records(sec), used:new Set(inJob(sec)), fits:op?.readouts?.toolFits ?? []};
+  const tools = drawerTools(records(sec), op ? toolTypes(op) : S.drawer?.types, op?.readouts?.toolFits);
+  return {section:sec, used:new Set(inJob(sec)), ...tools};
 }
 
-// The tools shown, in order. A search looks through the whole library: the
-// short list is where it opens, not a wall round what can be found.
+// A search includes compatible cutters outside the geometry shortlist.
 export function drawerShown() {
   const d = S.drawer!;
   const {section:sec, records:all, used, fits} = drawerSource();

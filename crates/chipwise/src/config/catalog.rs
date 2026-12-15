@@ -397,13 +397,13 @@ pub fn operation_schema(choice: &Value) -> Value {
     targets["stockContours"] = json!(spec::targets::stock_contours(strategy.native_kind));
     targets["geometry"] = geometry::field(strategy.native_kind);
     json!({
-        "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "toolTypes":spec::targets::tool_types(strategy.native_kind, id),
         "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
         "targets":targets,
-        "heights":spec::heights::HeightSupport::for_spec(strategy).describe(),
+        "heights":spec::heights::HeightSupport::for_client(strategy, id).describe(),
     })
 }
 

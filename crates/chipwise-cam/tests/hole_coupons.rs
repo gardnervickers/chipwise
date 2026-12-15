@@ -92,6 +92,71 @@ fn paired_holes(coupon: &Coupon) -> chipwise_cam::OperationTargets {
 }
 
 #[test]
+fn a_seated_plates_gap_changes_contact_without_changing_the_drill_stroke() {
+    let coupon = Coupon::open(HOLES);
+    let setup = chipwise_cam::Setup::default();
+    let mut job = chipwise_cam::Job {
+        workholding: Some(chipwise_cam::Workholding::Plate),
+        stock: chipwise_cam::Stock::grown([0.; 3], [0.; 3]),
+        operations: vec![Operation {
+            id: TAP.into(),
+            setup: setup.id.clone(),
+            targets: Some(paired_holes(&coupon)),
+            overrides: [("tool".into(), json!("drill5"))].into_iter().collect(),
+            ..Operation::new(OpKind::Drilling)
+        }],
+        setups: vec![setup],
+        ..Default::default()
+    };
+    let mut planner = Planner::default();
+    let mut original = None;
+    // The paired through holes require room for the drill point. Move the
+    // plate away and back on the same planner to exercise invalidation.
+    for (gap, blocked) in [
+        (None, true),
+        (Some(0.1), true),
+        (Some(5.), false),
+        (Some(0.), true),
+    ] {
+        let mut plate = json!({"id":"plate","kind":"box","seat":"stockBottom",
+            "center":[0.,0.],"size":[150.,150.],"zMin":-25.,"zMax":-10.});
+        if let Some(gap) = gap {
+            plate["stockBottomGap"] = json!(gap);
+        }
+        job.fixtures = serde_json::from_value(json!({"items":[plate]})).unwrap();
+        let planned = coupon.plan_with(&mut planner, job.clone());
+        let setup = &planned.plan["setups"][0];
+        let bottom = setup["incoming_stock"]["min"][2].as_f64().unwrap();
+        assert_eq!(setup["fixtures"][0]["max"][2], bottom - gap.unwrap_or(0.));
+        let result = &planned.operation_outcomes[0];
+        assert_eq!(result["status"], "planned", "{result:?}");
+        if blocked {
+            assert_eq!(
+                result["diagnostic"]["code"], "breakthrough_fixture",
+                "{result:?}"
+            );
+            assert!(result["diagnostic"]["raiseMm"].is_null());
+            assert!(
+                result
+                    .retained_contacts()
+                    .iter()
+                    .any(|hit| hit.blocks_post())
+            );
+        } else {
+            assert!(result["diagnostic"].is_null(), "{result:?}");
+            assert!(result.retained_contacts().is_empty());
+        }
+        let spans = &planned.programs[0].toolpaths[0].spans;
+        assert!(
+            spans
+                .iter()
+                .any(|s| matches!(s, chipwise_toolpath::Span::Cycle { .. }))
+        );
+        assert_eq!(spans, original.get_or_insert_with(|| spans.clone()));
+    }
+}
+
+#[test]
 fn multiple_indexed_holes_spot_and_drill_at_the_selected_angle() {
     let coupon = Coupon::open(HOLES);
     // Tilt the mount. The two straight holes in the model now require
@@ -651,4 +716,82 @@ fn suggested_roughing_reserves_holes_only_beside_hole_operations() {
         suggested_roughing_reserves_holes_per_setup(&Coupon::open(POCKET).suggested);
     assert!(roughing > 0);
     assert_eq!(reserving, 0);
+}
+
+/// One drill runs past the seat in free space while the other one may
+/// touch its parallel. A deeper tip on the latter must still be held.
+#[test]
+fn support_clearance_is_specific_to_the_operation_and_the_drill_point() {
+    use chipwise_cam::{Job, Setup, Stock, Workholding};
+    const SECOND: &str = "3e5ebee7-50fd-4373-b962-4a4134375de0";
+    let coupon = Coupon::open(HOLES);
+    let setup = Setup::default();
+    let cycle = |id: &str, y: f64, tip: f64| {
+        let feature = coupon.part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["family"] == "holes"
+                    && f["record"]["diameter"] == 5.
+                    && f["record"]["location"][1]
+                        .as_f64()
+                        .is_some_and(|at| (at - y).abs() < 1e-6)
+            })
+            .unwrap();
+        Operation {
+            id: id.into(),
+            setup: setup.id.clone(),
+            targets: Some(serde_json::from_value(json!({"features":[feature["id"]]})).unwrap()),
+            overrides: [
+                ("tool".into(), json!("drill5")),
+                ("depth_z_mm".into(), json!(tip)),
+            ]
+            .into_iter()
+            .collect(),
+            ..Operation::new(OpKind::Drilling)
+        }
+    };
+    let mut planner = Planner::default();
+    for tip in [-10., -10.02, -10.] {
+        let job = Job {
+            workholding: Some(Workholding::Plate),
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            operations: vec![cycle(TAP, 8., -12.), cycle(SECOND, -8., tip)],
+            setups: vec![setup.clone()],
+            fixtures: serde_json::from_value(json!({"items":[{
+               "id":"parallel-a","kind":"box","frame":"model","center":[0.,-8.],
+               "size":[40.,6.],"zMin":-6.,"zMax":0.,"appliesTo":"all"
+            },{
+               "id":"parallel-b","kind":"box","frame":"model","center":[0.,14.],
+               "size":[40.,2.],"zMin":-6.,"zMax":0.,"appliesTo":"all"
+            }]}))
+            .unwrap(),
+            ..Default::default()
+        };
+        let planned = coupon.plan_with(&mut planner, job);
+        for (id, bottom) in [(TAP, -2.), (SECOND, tip + 10.)] {
+            let result = outcome(&planned, id);
+            let blocked = planned
+                .operation_outcomes
+                .iter()
+                .find(|op| op["id"] == id)
+                .unwrap()
+                .retained_contacts()
+                .iter()
+                .any(|hit| hit.blocks_post());
+            assert_eq!(result["status"], "planned", "{result}");
+            assert_eq!(blocked, id == SECOND && tip < -10., "{result}");
+            let path = planned.programs[0]
+                .toolpaths
+                .iter()
+                .find(|p| p.op.0 == id)
+                .unwrap();
+            assert!(
+                (path.bounds().min.z - bottom).abs() < 1e-7,
+                "{:?}",
+                path.bounds()
+            );
+        }
+    }
 }

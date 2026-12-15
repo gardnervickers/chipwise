@@ -78,17 +78,13 @@ impl NextPlanner for Planner {
             0.,
         )
         .map_err(invalid)?;
-        if breakthrough > 0. {
-            let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
-                .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
-            if (stock.min[2] - part.min[2]).abs() > 1e-6
-                || crate::fixtures::lowest_side_depth(input.operation_setup).is_some()
-                || params::FLOOR_Z.get(&settings).is_some()
-            {
-                return Err(invalid(
-                    "Breakthrough requires the part and stock bottoms to match, without a vise depth limit or an explicit floor".into(),
-                ));
-            }
+        let authored = params::FLOOR_Z
+            .decode(params::FLOOR_Z.get(&settings))
+            .is_some();
+        if breakthrough > 0. && authored {
+            return Err(invalid(
+                "Choose either Breakthrough or an explicit bottom height".into(),
+            ));
         }
         let allowance = optional_number(
             &params::LEAVE_FLOORS,
@@ -98,11 +94,6 @@ impl NextPlanner for Planner {
         )
         .map_err(invalid)?;
         let floor = crate::job_policy::contour_floor(floor, stock.min[2], breakthrough, allowance);
-        if floor < stock.min[2] - breakthrough - 1e-6 {
-            return Err(invalid(
-                "The contour floor is below the allowed stock breakthrough".into(),
-            ));
-        }
         let direction_override = params::CUT_DIRECTION.get(&settings);
         let direction = match params::CUT_DIRECTION
             .decode(direction_override)
@@ -185,6 +176,26 @@ impl NextPlanner for Planner {
             tolerance,
         )
         .map_err(invalid)?;
+        if breakthrough > 0. || floor < stock.min[2] - SAME_MM {
+            let inside = interior(&boundaries, stock);
+            if breakthrough == 0. && !(authored && inside) {
+                return Err(invalid(
+                    "The contour floor is below the allowed stock breakthrough".into(),
+                ));
+            }
+            if !inside && crate::fixtures::lowest_side_depth(input.operation_setup).is_some() {
+                return Err(invalid(
+                    "The vise limits breakthrough on exterior or open contours".into(),
+                ));
+            }
+            let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
+                .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
+            if (stock.min[2] - part.min[2]).abs() > SAME_MM {
+                return Err(invalid(
+                    "Contour breakthrough requires matching model and stock bottoms".into(),
+                ));
+            }
+        }
         // An open chain's passes run on past its ends by the tangential
         // extension, and past its end by a distance of its own when asked.
         let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
@@ -333,7 +344,7 @@ impl NextPlanner for Planner {
                     "Clearance height must be at or above the incoming stock".into(),
                 ));
             }
-            links.clearance.safe_distance = clearance - top;
+            frame.raise_clearance(&mut links, clearance);
         }
         let feed = sizing(&params::FEED)?;
         let plunge = sizing(&params::PLUNGE)?;
@@ -472,7 +483,7 @@ impl NextPlanner for Planner {
             let reach = Reach::of(path, |point| {
                 to_chart.apply_point(PointIn::new(point)).into_inner()
             });
-            let note = reach.note(floor, loops, tolerance).filter(|_| trimmed);
+            let note = reach.note(floor, loops, SAME_MM).filter(|_| trimmed);
             (reach.readout(floor), note)
         });
         let mut spindle = rpm;
@@ -763,6 +774,34 @@ fn release_order(boundaries: &mut [Boundary]) {
         .map(|&index| boundaries[index].clone())
         .collect();
     boundaries.clone_from_slice(&sorted);
+}
+
+/// A closed inside offset keeps the cutter inside the guide. An open guide's
+/// "inside" means left, and a mixed operation shares one depth across all
+/// loops. Neither proves this property. The chain still checks the entire
+/// assembly and all motion against the model, jaws and supports.
+fn interior(boundaries: &[Boundary], stock: crate::Bounds) -> bool {
+    !boundaries.is_empty()
+        && boundaries.iter().all(|boundary| {
+            let b = boundary.contour.bounds();
+            boundary.side == Side::Inside
+                && boundary.contour.is_closed()
+                && b.min.x > stock.min[0]
+                && b.max.x < stock.max[0]
+                && b.min.y > stock.min[1]
+                && b.max.y < stock.max[1]
+        })
+}
+
+pub(crate) fn interior_targets(
+    target: &Value,
+    side: &Value,
+    tolerance: f64,
+    stock: &Value,
+) -> bool {
+    serde_json::from_value(stock.clone()).is_ok_and(|stock| {
+        boundaries(target, side, tolerance).is_ok_and(|loops| interior(&loops, stock))
+    })
 }
 
 fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Boundary>, String> {

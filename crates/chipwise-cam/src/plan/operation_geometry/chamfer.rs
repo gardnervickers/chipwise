@@ -297,7 +297,12 @@ fn modeled(
     let mut all_modeled_edges = HashSet::new();
     let beveled_faces = features
         .iter()
-        .filter(|f| matches!(f["family"].as_str(), Some("chamfers" | "oriented_chamfers")))
+        .filter(|f| {
+            matches!(
+                f["family"].as_str(),
+                Some("chamfers" | "oriented_chamfers" | "countersinks")
+            )
+        })
         .flat_map(|feature| {
             feature["faces"]
                 .as_array()
@@ -373,6 +378,19 @@ fn modeled(
         if width <= LEVEL_EPS || !(1. ..89.).contains(&angle) {
             continue;
         }
+        // An explicitly picked seat is a modeled bevel. Its rim is already
+        // tangent to a matching cutter, so treating it as a sharp edge would
+        // have no finite solution. Keep seats out of ordinary suggestions
+        // even when a nearby bevel has the same dimensions.
+        let seat = feature["family"] == "countersinks";
+        if seat && (center.is_none() || outside_cone) {
+            continue;
+        }
+        let filter = if seat {
+            "edgeSelection"
+        } else {
+            "modeledChamfers"
+        };
         let upper_edges = edges
             .iter()
             .filter(|edge| (edge.z - top).abs() < LEVEL_EPS && edge.faces.contains(&id))
@@ -394,6 +412,10 @@ fn modeled(
             let Some(mut path) = edge.path(center) else {
                 continue;
             };
+            if seat {
+                // A pick on the pilot wall alone does not request a seat.
+                path.faces = vec![id];
+            }
             // An upper-trim pick belongs to this exact bevel face. The
             // plotted path continues to follow its lower-edge geometry.
             if upper_edges.len() == 1 && edge.faces.contains(&id) {
@@ -411,17 +433,16 @@ fn modeled(
             } else {
                 continue;
             }
-            let group = if let Some(group) = groups
-                .iter_mut()
-                .find(|g| g.top == top && g.width == width && g.angle == angle)
-            {
+            let group = if let Some(group) = groups.iter_mut().find(|g| {
+                g.top == top && g.width == width && g.angle == angle && g.filter == filter
+            }) {
                 group
             } else {
                 groups.push(Group {
                     top,
                     width,
                     angle,
-                    filter: "modeledChamfers",
+                    filter,
                     modeled: true,
                     ..Group::default()
                 });
@@ -790,4 +811,77 @@ pub(super) fn operations(
         imported.is_some(),
     ));
     groups.into_iter().map(Group::operation).collect()
+}
+
+#[test]
+fn a_selected_seat_keeps_its_own_guide_beside_an_equal_modeled_bevel() {
+    // Two half annuli at the same height, each one mm wide with two mm
+    // axial drop. Sharing the setup must not make the seat a suggestion.
+    let frame = Frame {
+        rows: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        zeroed_on: "custom",
+        shift: [0.; 3],
+        stock: ([-10.; 3], [10.; 3]),
+        origin_model: [0.; 3],
+        triangles: OnceCell::new(),
+    };
+    let mut triangles = vec![];
+    let mut edges = vec![];
+    let mut faces = vec![];
+    for (id, x) in [(0, -5.), (1, 5.)] {
+        let ring = |r, z| [[x + r, 0., z], [x, r, z], [x - r, 0., z]];
+        let low = ring(2., -2.);
+        let high = ring(3., 0.);
+        for i in 0..2 {
+            triangles.push([low[i], high[i], high[i + 1]]);
+            triangles.push([low[i], high[i + 1], low[i + 1]]);
+        }
+        faces.push(json!({"kind":"cone", "direction":[0.,0.,1.], "origin":[x,0.,0.]}));
+        for (tag, points) in [("low", low), ("high", high)] {
+            edges.push(Edge {
+                id: format!("{tag}{id}"),
+                points: points.to_vec(),
+                z: points[0][2],
+                faces: vec![id, 9],
+                sharp: None,
+            });
+        }
+    }
+    let section = Section {
+        triangles: &triangles,
+        ranges: &[json!([0, 4]), json!([4, 4])],
+        faces: &HashMap::from([(0, &faces[0]), (1, &faces[1])]),
+        frame: &frame,
+    };
+    let features = [
+        json!({"family":"chamfers","faces":[0]}),
+        json!({"family":"countersinks","faces":[1]}),
+    ];
+    let (groups, claimed) = modeled(&section, &edges, &features);
+    assert_eq!(claimed.len(), 4);
+    let [ordinary, seat] = groups.as_slice() else {
+        panic!("distinct groups")
+    };
+    assert_eq!(ordinary.filter, "modeledChamfers");
+    assert_eq!(seat.filter, "edgeSelection");
+    assert!(seat.modeled);
+    assert_eq!(seat.width, 1.);
+    assert!((seat.angle - chipwise_trig::atan(0.5).to_degrees()).abs() < 1e-4);
+    let path = &seat.paths[0];
+    assert_eq!(path.edge_id, "low1");
+    assert_eq!(path.upper_edges, ["high1"]);
+    assert_eq!(path.faces, [1]);
+    assert_eq!(path.arc, Some(([5., 0.], -std::f64::consts::PI)));
+    assert_eq!(path.wall_draft, None);
+
+    // Viewing the seat from underneath cannot make it reachable.
+    let mut reversed = triangles.clone();
+    for triangle in &mut reversed[4..] {
+        triangle.swap(1, 2);
+    }
+    let section = Section {
+        triangles: &reversed,
+        ..section
+    };
+    assert!(modeled(&section, &edges, &features[1..]).0.is_empty());
 }

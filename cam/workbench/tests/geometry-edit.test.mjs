@@ -4,9 +4,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, draftParts, extendDraft, featureChains,
+import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, coplanarWith, draftParts, extendDraft, featureChains,
   heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
-  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, splitCommands, splitFaces, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, splitCommands, splitFaces, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+
+test('display rounding never turns a partial face into a full turn or an empty selection', () => {
+  assert.equal(sectorAngle(179.999999), '180°');
+  assert.equal(sectorAngle(359.98), '>359.9°');
+  assert.equal(sectorAngle(.02), '<0.1°');
+});
 
 test('deselected faces move once, preserving set boundaries and the saved order', () => {
   const targets = {faces:[1, 'face-2', 3, '4', 5, 6], faceSetSizes:[1,4,1]};
@@ -105,6 +111,24 @@ test('removing the last face set drops the face list and nothing else', () => {
   assert.deepEqual(removeRow(two, itemsOf(two, null), {kind:'faces', index:0}), {targets:{faces:[6, 7]}});
   const three = {faces:[5, 6, 7, 8], faceSetSizes:[1, 2, 1]};
   assert.deepEqual(removeRow(three, itemsOf(three, null), {kind:'faces', index:1}), {targets:{faces:[5, 8], faceSetSizes:[1, 1]}});
+});
+
+test('coplanarity compares oriented STEP supports, independent of the setup origin and display Z', () => {
+  const a = {shape:'plane', normal:[0, .6, .8], planePoint:[200, -904, 320]};
+  // Tangential shift with one last-place difference in the STEP centroid.
+  const b = {...a, planePoint:[-130, -824, 260.000001]};
+  assert.ok(coplanarWith([a])(b) && coplanarWith([b])(a));
+  for (const other of [
+    {...b, planePoint:[-130, -824, 260.00001]},
+    {...a, planePoint:[200, -904.01, 320]},
+    {...a, normal:[0, -.6, -.8]},
+    {...a, normal:[.00001, .6, .8]},
+    {...a, shape:'cylinder'}, {...a, shape:'other'}, {...a, normal:[0, 0, 0]},
+    {...a, planePoint:null}, {...a, planePoint:[0, 0]}, {...a, normal:[null, .6, .8]},
+  ]) {
+    assert.equal(coplanarWith([a])(other), false);
+    assert.equal(coplanarWith([other])(a), false);
+  }
 });
 
 test('face picks toggle, refuse faces another set holds, and undo one pick at a time', () => {

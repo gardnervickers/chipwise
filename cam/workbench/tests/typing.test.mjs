@@ -46,6 +46,19 @@ test('Enter or leaving sends at once, and the pending send never follows', (ctx)
   assert.deepEqual(same.job.sent, []);
 });
 
+test('leaving a refocused box after the last answer arrives never writes its stale display back', () => {
+  const {job, t} = box({value:'10'});
+  t.input('20');
+  t.done('20');
+  // A redraw before the reply restored 10. Focus holds that text across the reply.
+  job.value = '20';
+  assert.equal(t.done('10'), '20');
+  assert.deepEqual(job.sent, ['20']);
+  t.input('10');
+  t.done('10');
+  assert.deepEqual(job.sent, ['20', '10']);
+});
+
 test('incomplete, blank or out-of-range typing waits for Enter or leaving', (ctx) => {
   ctx.mock.timers.enable({apis:['setTimeout']});
   for (const text of ['', ' ', '-', '+', '.', '1.', '1,', '1e', 'abc', '1..2']) {

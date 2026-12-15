@@ -4,7 +4,7 @@
 // uses come first, then the rest of the job's library, then the shop's.
 // Choosing one is a finishing act: the drawer closes and the Tool step folds.
 // When the plan says which tools fit the toolpath, the drawer opens on just
-// those in tool library order; one chip shows the whole library.
+// those in tool library order. One chip shows all compatible types.
 import { template } from '../src/lib/format.ts';
 import { choicesOf } from './shop.js';
 
@@ -30,13 +30,23 @@ export function toolsInUse(setups) {
   return used;
 }
 
+// The authored method limits the drawer, including a search, a saved shop
+// tool or the current selection. Geometry fits are only an initial shortlist.
+export function drawerTools(library, types, candidates) {
+  const records = types?.length ? library.filter(t => types.includes(t.type)) : library;
+  if (!candidates?.length) return {records, fits:[]};
+  const ids = new Set(records.map(t => t.id));
+  const fits = candidates.filter(id => ids.has(id));
+  return {records, fits};
+}
+
 // A shortcut to an explicit tool edit. Keep the library order, including
 // distinct cutters of the same size. An empty candidate list carries no
 // positive evidence about reach; retain the normal type filter in that case.
-export function jobToolChoices(library, setups, types, fits) {
+export function jobToolChoices(library, setups, types, candidates) {
   const used = toolsInUse(setups);
-  return library.filter(t => used.has(t.id) && (!types?.length || types.includes(t.type)) &&
-    (!fits?.length || fits.includes(t.id)));
+  const {records} = drawerTools(library, types);
+  return records.filter(t => used.has(t.id) && (!candidates?.length || candidates.includes(t.id)));
 }
 
 // Filtering never reorders the library. Keep the current cutter visible

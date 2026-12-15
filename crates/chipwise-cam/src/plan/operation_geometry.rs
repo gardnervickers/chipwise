@@ -6,7 +6,7 @@ use std::collections::HashSet;
 mod chamfer;
 mod wall;
 pub(crate) use chamfer::chamfer_edge_data;
-pub(crate) use wall::picked_exterior;
+pub(crate) use wall::{picked_counterbore_walls, picked_exterior};
 
 struct Level {
     z: f64,
@@ -108,13 +108,14 @@ fn by_height(mut horizontal: Vec<(f64, u64, &[Tri])>) -> Vec<Level> {
     levels
 }
 
-/// Whole-blank roughing in an oriented operation has no facing, hole or
-/// slot pass reserved in that chart. Include the highest flat too.
-pub fn indexed_roughing_floors(
+/// Reconstruct a section in the operation frame. A face restriction limits
+/// floor candidates only. Enclosure and collision geometry need the whole part.
+fn with_section<T>(
     part: &crate::Part,
     setup: &Value,
-    floor: f64,
-) -> Result<Vec<chipwise_ops_prismatic::adaptive::PlanarFloor>, String> {
+    picked: Option<&HashSet<u64>>,
+    run: impl FnOnce(&Section<'_>) -> T,
+) -> Result<T, String> {
     let frame = setup_frame(setup)?;
     let triangles = mesh_triangles(&part.mesh)?;
     let faces = part.analysis["faces"]
@@ -122,6 +123,7 @@ pub fn indexed_roughing_floors(
         .into_iter()
         .flatten()
         .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .filter(|(id, _)| picked.is_none_or(|ids| ids.contains(id)))
         .collect();
     let section = Section {
         triangles: frame.triangles(&triangles),
@@ -131,18 +133,56 @@ pub fn indexed_roughing_floors(
         faces: &faces,
         frame: &frame,
     };
-    Ok(section
-        .levels(floor, &[], &[])
-        .into_iter()
-        .map(|level| chipwise_ops_prismatic::adaptive::PlanarFloor {
-            z: level.z,
-            faces: level
-                .faces
-                .into_iter()
-                .map(|face| chipwise_geom::FaceId(face as u32))
-                .collect(),
-        })
-        .collect())
+    Ok(run(&section))
+}
+
+/// Whole-blank roughing in an oriented operation has no facing, hole or
+/// slot pass reserved in that chart. Include the highest flat too.
+pub fn indexed_roughing_floors(
+    part: &crate::Part,
+    setup: &Value,
+    floor: f64,
+) -> Result<Vec<chipwise_ops_prismatic::adaptive::PlanarFloor>, String> {
+    with_section(part, setup, None, |section| {
+        section
+            .levels(floor, &[], &[])
+            .into_iter()
+            .map(|level| chipwise_ops_prismatic::adaptive::PlanarFloor {
+                z: level.z,
+                faces: level
+                    .faces
+                    .into_iter()
+                    .map(|face| chipwise_geom::FaceId(face as u32))
+                    .collect(),
+            })
+            .collect()
+    })
+}
+
+/// Explicit picks can name planar bottoms and seats that the setup reserves
+/// for other processes. Apply the same setup depth, stock and plane tests as
+/// ordinary flats, without excluding a face because it belongs to a feature.
+pub(crate) fn picked_flats(
+    part: &crate::Part,
+    setup: &Value,
+    model: &Value,
+    picked: &HashSet<u64>,
+) -> Result<Vec<Value>, String> {
+    let floor = model["floor_z"].as_f64().ok_or("Missing setup floor")?;
+    with_section(part, setup, Some(picked), |section| {
+        let top = section
+            .triangles
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(f64::MIN, f64::max);
+        section
+            .levels(floor, &[], &[])
+            .into_iter()
+            .filter(|level| level.z < section.frame.stock.1[2] - LEVEL_EPS)
+            .map(|level| regular_flat(model, section, &level, top, &level.faces))
+            .collect()
+    })
 }
 
 /// How far a plane's mesh vertices may stand from its level and still be
@@ -659,10 +699,7 @@ pub(super) fn solids(
             }
         }
         if !regular.is_empty() {
-            let mut flat = flat_finish(roughing, &section, level.z, top, &regular);
-            if let Some(width) = floor_channel_diameter(&section, level) {
-                flat["channel_tool_diameter"] = json!(r(width - 0.06));
-            }
+            let mut flat = regular_flat(roughing, &section, level, top, &regular);
             if regular.len() == 1
                 && let [slot] = filleted_slots.as_mut_slice()
             {
@@ -704,6 +741,20 @@ pub(super) fn solids(
         ops.push(outside);
     }
     ops
+}
+
+fn regular_flat(
+    roughing: &Value,
+    section: &Section<'_>,
+    level: &Level,
+    top: f64,
+    faces: &[u64],
+) -> Value {
+    let mut flat = flat_finish(roughing, section, level.z, top, faces);
+    if let Some(width) = floor_channel_diameter(section, level) {
+        flat["channel_tool_diameter"] = json!(r(width - 0.06));
+    }
+    flat
 }
 
 fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces: &[u64]) -> Value {

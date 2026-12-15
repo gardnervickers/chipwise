@@ -83,7 +83,7 @@ function server(t) {
       if (ifMatch !== String(entry.snap.rev)) return fail(409);
       const copy = `${id}~${++copies}`;
       jobs.set(copy, {snap:{...clone(entry.snap), jobId:copy}, past:[], future:[]});
-      return Response.json({jobId:copy, rev:entry.snap.rev});
+      return Response.json({jobId:copy, rev:entry.snap.rev, job:jobs.get(copy).snap});
     }
     if (method === 'POST' && tail === '/preview/apply') {
       const copy = jobs.get(body.jobId);
@@ -136,6 +136,7 @@ test('the first toolpath edit makes a preview in place; the rest follow it in or
   assert.deepEqual(S.preview.baseJob, base);
   const fork = srv.log.find((r) => r.path === '/api/jobs/job/preview');
   assert.equal(fork.ifMatch, '3');
+  assert.equal(srv.log.filter(r => r.path === '/api/jobs/job~1').length, 0, 'the fork already returned the snapshot');
   assert.deepEqual(srv.writes(copy).map((r) => [r.method, r.ifMatch, r.body]), [
     ['PATCH', '3', {params:{stepover:1.0}}], ['PATCH', '4', {params:{stepover:1.4}}], ['PATCH', '5', {toolId:'T5'}]]);
   assert.deepEqual(srv.writes('job').map((r) => r.path), ['/api/jobs/job/preview']);
@@ -159,9 +160,11 @@ test('Apply makes the preview one change of the job, and one undo takes it back'
   edit(target('finish'), STEPOVER, 0.3);
   await settle();
   void applyPreview();
+  void applyPreview();
   assert.equal(S.preview.applying, true);
   await settle();
-  const apply = srv.log.find((r) => r.path === '/api/jobs/job/preview/apply');
+  const [apply, duplicate] = srv.log.filter((r) => r.path === '/api/jobs/job/preview/apply');
+  assert.equal(duplicate, undefined);
   assert.deepEqual([apply.ifMatch, apply.body], ['3', {jobId:'job~1', rev:5}]);
   assert.equal(S.preview, null);
   assert.equal(S.jobId, 'job');

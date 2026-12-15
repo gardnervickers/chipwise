@@ -1078,7 +1078,14 @@ impl JointMove {
         spacing: f64,
         chord_tolerance: f64,
     ) -> Result<Vec<Sample>, MotionError> {
-        self.sample_until(machine, spacing, 0.0, chord_tolerance, &NEVER_CANCELED)
+        self.sample_until(
+            machine,
+            spacing,
+            0.0,
+            chord_tolerance,
+            MAX_SAMPLES,
+            &NEVER_CANCELED,
+        )
     }
 
     /// `extent` bounds the distance from the tool tip to any sampled point on
@@ -1100,7 +1107,25 @@ impl JointMove {
         extent: f64,
         canceled: &AtomicBool,
     ) -> Result<Vec<Sample>, MotionError> {
-        self.sample_until(machine, spacing, extent, CHORD_TOLERANCE, canceled)
+        self.samples_bounded_until(machine, spacing, extent, MAX_SAMPLES, canceled)
+    }
+
+    pub(crate) fn samples_bounded_until(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        extent: f64,
+        max_samples: usize,
+        canceled: &AtomicBool,
+    ) -> Result<Vec<Sample>, MotionError> {
+        self.sample_until(
+            machine,
+            spacing,
+            extent,
+            CHORD_TOLERANCE,
+            max_samples.min(MAX_SAMPLES),
+            canceled,
+        )
     }
 
     fn sample_until(
@@ -1109,6 +1134,7 @@ impl JointMove {
         spacing: f64,
         extent: f64,
         chord_tolerance: f64,
+        max_samples: usize,
         canceled: &AtomicBool,
     ) -> Result<Vec<Sample>, MotionError> {
         let error = MotionError { line: self.line };
@@ -1148,7 +1174,7 @@ impl JointMove {
             if !speed.is_finite()
                 || !curvature.is_finite()
                 || !angular_speed.is_finite()
-                || output.len() == MAX_SAMPLES
+                || output.len() >= max_samples
             {
                 return Err(error);
             }

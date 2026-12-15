@@ -1,8 +1,8 @@
 //! The planning chart and fixed tool axis an operation plans in, resolved
 //! once by dispatch before its strategy runs.
 
-use chipwise_camcore::{axis::Fixed, chart::PlaneChart};
-use chipwise_geom::{Chart, Part as PartFrame, Point3, Rigid, Unit3, Vec3};
+use chipwise_camcore::{axis::Fixed, chart::PlaneChart, link::LinkOptions};
+use chipwise_geom::{Chart, Part as PartFrame, Point3, PointIn, Rigid, Unit3, Vec3};
 use serde_json::Value;
 
 use super::environment;
@@ -22,6 +22,20 @@ impl OperationFrame {
 
     pub fn policy(&self) -> Fixed {
         Fixed(self.axis)
+    }
+
+    /// A clearance height sets a lower bound on full withdrawals in this
+    /// chart. Keep the linker's additive safety margins and the separate
+    /// retract height for lower transfers unchanged.
+    pub(super) fn raise_clearance(&self, links: &mut LinkOptions, z: f64) {
+        let floor = self
+            .frame
+            .apply_point(PointIn::new(Point3::Z * z))
+            .into_inner();
+        let current = &mut links.clearance.retract_floor_point;
+        if current.is_none_or(|at| (floor - at).dot(self.axis.get()) > 0.) {
+            *current = Some(floor);
+        }
     }
 }
 

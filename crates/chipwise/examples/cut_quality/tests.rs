@@ -80,6 +80,60 @@ fn measure(moves: &[JointMove], op: &Operation) -> Vec<Row> {
 }
 
 #[test]
+fn removal_clock_separates_retracing_the_same_line_and_the_air_at_both_ends() {
+    let mut moves = path(
+        &[[-2., 0., -1.], [12., 0., -1.], [-2., 0., -1.]],
+        &[Sem::Cut, Sem::Cut],
+    );
+    moves[1].line = moves[0].line;
+    let (stock, tool) = sweep(&moves, None);
+    let rows = timeline::capture(&Xyz::default(), &stock, &moves, &[tool], FRAME).unwrap();
+    let volume = |span: &[f64; 7]| span[4..].iter().sum::<f64>();
+    let first = &rows[0].spans;
+    let hit: Vec<_> = first.iter().filter(|s| volume(s) > 1e-10).collect();
+    assert!((first.iter().map(volume).sum::<f64>() - 20.).abs() < 0.2);
+    // R1 first touches X0 with its centre at -1, last clears X10 at
+    // X9 through X10 depending on position across the slot.
+    assert!((hit[0][0] - 1. / 14.).abs() < 0.01);
+    assert!((11. / 14. ..=12.1 / 14.).contains(&hit.last().unwrap()[0]));
+    assert!(rows[1].spans.iter().all(|s| volume(s) < 1e-10));
+}
+
+#[test]
+fn first_removal_tracks_axial_feed_and_arcs_in_model_coordinates() {
+    let mut moves = path(
+        &[[3., 0., 1.], [3., 0., -1.], [7., 0., -1.]],
+        &[Sem::Plunge, Sem::Cut],
+    );
+    moves[1].kind = MoveKind::Arc {
+        center: [5., 0., -1.],
+        normal: [0., 0., 1.],
+        sweep: std::f64::consts::PI,
+    };
+    let (stock, tool) = sweep(&moves, None);
+    let frame = Frame {
+        origin: [10., -7., 3.],
+        ..FRAME
+    };
+    let trace = timeline::capture(&Xyz::default(), &stock, &moves, &[tool], frame).unwrap();
+    let plunge = &trace[0].spans;
+    let arc = &trace[1].spans;
+    let first = plunge
+        .iter()
+        .find(|s| s[4..].iter().sum::<f64>() > 0.)
+        .unwrap();
+    assert!((first[0] - 0.5).abs() < 0.03);
+    assert!(arc.iter().any(|s| s[2] < -8.99));
+    assert!(arc.iter().all(|s| (s[3] - 2.).abs() < 1e-8));
+    let total: f64 = trace
+        .iter()
+        .flat_map(|r| &r.spans)
+        .flat_map(|s| &s[4..])
+        .sum();
+    assert!((total - stock.removed_volume_by_operation()[&0]).abs() < 1e-8);
+}
+
+#[test]
 fn slot_repeat_and_positive_return_are_distinct() {
     // Cross a 10 mm blank, then reverse with or without a fresh edge.
     for (offset, category) in [(0., "empty"), (0.2, "light"), (0.8, "ordinary")] {

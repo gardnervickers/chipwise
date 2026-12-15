@@ -30,17 +30,6 @@ fn coupon(step: &[u8]) -> Part {
     analyse_step(step).unwrap()
 }
 
-/// Plan a full-turn rotary finish of every face of a coupon on 12.4 mm bar.
-fn finish(part: &Part, tool: &str, stepover: f64) -> Outcome {
-    let (job, id) = finish_job(part, tool, Some(stepover));
-    let started = Instant::now();
-    let planned = Planner::default()
-        .plan_preview_with_registry(part, job, &NextRegistry::with_builtin_strategies())
-        .unwrap();
-    let took = started.elapsed();
-    outcome(&planned, &id, took)
-}
-
 /// A job with a full-turn rotary finish of every face of a coupon on 12.4
 /// mm bar, and the finish's id.
 fn finish_job(part: &Part, tool: &str, stepover: Option<f64>) -> (Job, String) {
@@ -88,7 +77,7 @@ fn outcome(planned: &chipwise_cam::Planned, id: &str, took: Duration) -> Outcome
         .iter()
         .find(|outcome| outcome["id"] == id)
         .unwrap();
-    // The op's own notes, such as the faces it left out.
+    // The operation's own limit notes.
     let notes = planned.readiness["notes"]
         .as_array()
         .into_iter()
@@ -105,140 +94,163 @@ fn outcome(planned: &chipwise_cam::Planned, id: &str, took: Duration) -> Outcome
     }
 }
 
-fn check(name: &str, outcome: &Outcome, status: &str, reason: &str, notes: &[&str]) {
-    eprintln!(
-        "{name}: {} in {:?}: {} {:?}",
-        outcome.status, outcome.took, outcome.reason, outcome.notes
-    );
-    assert_eq!(outcome.notes, notes, "{name}");
-    assert_eq!(outcome.status, status, "{name}: {}", outcome.reason);
-    assert!(
-        outcome.reason.contains(reason),
-        "{name}: {:?} lacks {reason:?}",
-        outcome.reason
-    );
-    assert!(
-        outcome.took < PLAN_LIMIT,
-        "{name} planned in {:?}",
-        outcome.took
-    );
-}
-
 const ECCENTRIC: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-eccentric.step");
 const JOURNAL_STEP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-journal-step.step");
 const GROOVE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-groove.step");
 const SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-slot.step");
 
-/// Every coupon plans with a ball mill and with a flat end mill, whatever
-/// the tool's kind. Faces across the axis are left out, and so are faces
-/// the tool cannot reach held radial to the axis, such as the slot's walls
-/// along it (A1, #319).
-fn finishes(name: &str, step: &[u8], tool: &str, across: &str, unreached: Option<&str>) {
-    let mut notes = vec![format!("Left out {across}: not around the rotary axis")];
-    notes.extend(unreached.map(|faces| {
-        format!(
-            "Left out {faces}: this tool cannot reach them from around the axis; finish them at an index"
-        )
-    }));
-    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OmittedFaces {
+    across_axis: usize,
+    outside_radial_reach: usize,
+}
+
+impl OmittedFaces {
+    fn from_notes<'a>(notes: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut counts = Self::default();
+        for note in notes {
+            let (faces, explanation) = note.split_once(": ").expect(note);
+            let count: usize = faces
+                .strip_prefix("Left out ")
+                .and_then(|faces| faces.split_ascii_whitespace().next())
+                .and_then(|count| count.parse().ok())
+                .expect(note);
+            assert!(count > 0, "{note}");
+            let cause = match explanation {
+                "not around the rotary axis" => &mut counts.across_axis,
+                reason if reason.starts_with("this tool cannot reach") => {
+                    &mut counts.outside_radial_reach
+                }
+                _ => panic!("unexpected rotary limit: {note}"),
+            };
+            assert_eq!(*cause, 0, "duplicate rotary limit: {note}");
+            *cause = count;
+        }
+        counts
+    }
+}
+
+/// Across-axis faces and faces outside the cutter's radial reach are omitted
+/// independently. These limit notes report counts. Changing the picks tests
+/// which specific faces contribute to each omission.
+fn finishes(name: &str, step: &[u8], tool: &str, across: &[u64], unreached: &[u64]) {
+    let part = coupon(step);
     let stepover = if tool == "bm3" { 0.5 } else { 2.0 };
-    check(
-        name,
-        &finish(&coupon(step), tool, stepover),
-        "planned",
-        "",
-        &notes,
+    let (job, id) = finish_job(&part, tool, Some(stepover));
+    let registry = NextRegistry::with_builtin_strategies();
+    let started = Instant::now();
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .unwrap();
+    let outcome = outcome(&planned, &id, started.elapsed());
+    assert_eq!(outcome.status, "planned", "{name}: {}", outcome.reason);
+    assert!(
+        outcome.took < PLAN_LIMIT,
+        "{name} planned in {:?}",
+        outcome.took
     );
+    assert!(
+        planned.programs[0]
+            .toolpaths
+            .iter()
+            .any(|path| path.op.0 == id),
+        "{name}: no rotary path"
+    );
+    let expected = OmittedFaces {
+        across_axis: across.len(),
+        outside_radial_reach: unreached.len(),
+    };
+    assert_eq!(
+        OmittedFaces::from_notes(outcome.notes.iter().map(String::as_str)),
+        expected,
+        "{name} ({tool}): {:?}",
+        outcome.notes
+    );
+
+    for (removed, expected) in [
+        (
+            across,
+            OmittedFaces {
+                across_axis: 0,
+                outside_radial_reach: unreached.len(),
+            },
+        ),
+        (
+            unreached,
+            OmittedFaces {
+                across_axis: across.len(),
+                outside_radial_reach: 0,
+            },
+        ),
+    ] {
+        if removed.is_empty() {
+            continue;
+        }
+        let mut subset = job.clone();
+        subset.operations[0]
+            .targets
+            .as_mut()
+            .unwrap()
+            .faces
+            .retain(|face| !removed.contains(face));
+        let estimates = Planner::default()
+            .rotary_finish_estimates(&part, &subset, &id, &[tool.to_owned()], &registry)
+            .unwrap();
+        let estimate = &estimates[0];
+        assert_eq!(estimate["status"], "estimated", "{name}: {estimate}");
+        let notes = estimate["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|note| note.as_str().unwrap());
+        assert_eq!(
+            OmittedFaces::from_notes(notes),
+            expected,
+            "{name} ({tool}) without faces {removed:?}: {estimate}"
+        );
+    }
 }
 
 #[test]
 fn coupon_rotary_finish_eccentric_ball_mill() {
-    finishes(
-        "eccentric",
-        ECCENTRIC,
-        "bm3",
-        "face 1, face 2 and face 4",
-        None,
-    );
+    finishes("eccentric", ECCENTRIC, "bm3", &[1, 2, 4], &[]);
 }
 
 #[test]
 fn coupon_rotary_finish_eccentric_flat_end_mill() {
-    finishes(
-        "eccentric",
-        ECCENTRIC,
-        "em6",
-        "face 1, face 2 and face 4",
-        None,
-    );
+    finishes("eccentric", ECCENTRIC, "em6", &[1, 2, 4], &[]);
 }
 
 #[test]
 fn coupon_rotary_finish_journal_step_ball_mill() {
-    finishes(
-        "journal step",
-        JOURNAL_STEP,
-        "bm3",
-        "face 1, face 2 and face 4",
-        None,
-    );
+    finishes("journal step", JOURNAL_STEP, "bm3", &[1, 2, 4], &[]);
 }
 
 #[test]
 fn coupon_rotary_finish_journal_step_flat_end_mill() {
-    finishes(
-        "journal step",
-        JOURNAL_STEP,
-        "em6",
-        "face 1, face 2 and face 4",
-        None,
-    );
+    finishes("journal step", JOURNAL_STEP, "em6", &[1, 2, 4], &[]);
 }
 
 #[test]
 fn coupon_rotary_finish_groove_ball_mill() {
-    finishes(
-        "groove",
-        GROOVE,
-        "bm3",
-        "face 1, face 2, face 4 and face 6",
-        None,
-    );
+    finishes("groove", GROOVE, "bm3", &[1, 2, 4, 6], &[]);
 }
 
-/// The 6 mm flat is wider than the 5 mm groove: its floor is named.
+/// The 6 mm flat is wider than the 5 mm groove, leaving its floor out.
 #[test]
 fn coupon_rotary_finish_groove_flat_end_mill() {
-    finishes(
-        "groove",
-        GROOVE,
-        "em6",
-        "face 1, face 2, face 4 and face 6",
-        Some("face 3"),
-    );
+    finishes("groove", GROOVE, "em6", &[1, 2, 4, 6], &[3]);
 }
 
 #[test]
 fn coupon_rotary_finish_slot_ball_mill() {
-    finishes(
-        "slot",
-        SLOT,
-        "bm3",
-        "face 1 and face 3",
-        Some("face 2 and face 4"),
-    );
+    finishes("slot", SLOT, "bm3", &[1, 3], &[2, 4]);
 }
 
-/// The 6 mm flat is wider than the 4 mm slot: its floor is named too.
+/// The 6 mm flat is wider than the 4 mm slot, leaving out its floor and walls.
 #[test]
 fn coupon_rotary_finish_slot_flat_end_mill() {
-    finishes(
-        "slot",
-        SLOT,
-        "em6",
-        "face 1 and face 3",
-        Some("face 2, face 4 and face 5"),
-    );
+    finishes("slot", SLOT, "em6", &[1, 3], &[2, 4, 5]);
 }
 
 /// Each tool's cost on the eccentric coupon, from its reach map alone and

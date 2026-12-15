@@ -277,7 +277,7 @@ impl NextPlanner for RestPlanner {
                     "Clearance height must be at or above the blank.".into(),
                 ));
             }
-            links.clearance.safe_distance = clearance - blank.max.z;
+            resolved.raise_clearance(&mut links, clearance);
         }
         let job = OpInput {
             op: OpId(op.id().to_owned()),

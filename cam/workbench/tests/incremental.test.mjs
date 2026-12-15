@@ -52,9 +52,10 @@ globalThis.Worker = class {
 };
 
 const {S, clockSig, setViewport} = await import('../src/app/state.ts');
-const {attach, refresh} = await import('../src/app/session.ts');
-const {discardPreview} = await import('../src/app/preview.ts');
+const {attach, refresh, enqueue} = await import('../src/app/session.ts');
+const {applyPreview, discardPreview} = await import('../src/app/preview.ts');
 const {planning, seek} = await import('../src/app/plan.ts');
+const {clockState, liveStatus, previousTimes} = await import('../src/app/feedback.ts');
 const {edit} = await import('../src/app/edits.ts');
 const {api} = await import('../src/api.ts');
 
@@ -132,7 +133,13 @@ function server() {
     if (method === 'POST' && tail === '/preview') {
       const copy = `${id}~${++copies}`;
       jobs.set(copy, {snap:{...clone(entry.snap), jobId:copy}, built:new Set()});
-      return Response.json({jobId:copy, rev:entry.snap.rev});
+      return Response.json({jobId:copy, rev:entry.snap.rev, job:jobs.get(copy).snap});
+    }
+    if (method === 'POST' && tail === '/preview/apply') {
+      const copy = jobs.get(body.jobId).snap;
+      const snap = entry.snap = {...clone(copy), jobId:id, rev:entry.snap.rev + 1, planning:true, planRevision:null};
+      jobs.delete(body.jobId);
+      return Response.json({job:snap});
     }
     if (method === 'DELETE' && tail === '/preview') { jobs.delete(decodeURIComponent(id)); return new Response(null, {status:204}); }
     const opEdit = tail.match(/^\/ops\/([^/]+)$/);
@@ -159,7 +166,9 @@ function server() {
     async built(id, rev, op) {
       const entry = jobs.get(id);
       if (entry.snap.rev !== rev || !entry.snap.planning) return [];
-      return [...entry.built].filter((o) => !op || o === op).map((o) => ({id:o, positions:pathOf(entry.snap, o), result:{}}));
+      const paths = [...entry.built].filter((o) => !op || o === op).map((o) => ({id:o, positions:pathOf(entry.snap, o), result:{}}));
+      await held(`built ${op}`);
+      return paths;
     },
   });
   const send = (id, event) => sources.get(id).onmessage({data:JSON.stringify(event)});
@@ -342,4 +351,87 @@ test('a second edit before the first is planned plays on from what the first mad
   assert.deepEqual(reads, []);
   discardPreview();
   await settle();
+});
+
+test('the previous clock spans fork, queued edits, discard and the base playback load', async () => {
+  const srv = await open();
+  S.selected = 'rough';
+  const previous = () => assert.deepEqual(clockState(null, 13), {total:30, at:null, tag:'previous'});
+  const current = () => assert.equal(clockState(null, 13).at, 13);
+  current();
+  const patch = srv.holdRequest('PATCH /api/jobs/job~1/ops/rough');
+  edit(target('rough'), STEPOVER, 2);
+  previous();
+  assert.equal(liveStatus().state, 'waiting');
+  edit(target('drill'), STEPOVER, 3);
+  await until(() => S.jobId === 'job~1', 'the copy shown');
+  await settle();
+  previous();
+  assert.equal(previousTimes(), true);
+  const base = srv.holdRequest('toolpaths job');
+  discardPreview();
+  previous();
+  assert.equal(liveStatus().state, 'loading');
+  base.resolve();
+  await until(() => S.planDone === 'job:3', 'base reloaded');
+  current();
+  assert.equal(liveStatus(), null);
+  assert.equal(previousTimes(), false);
+  patch.resolve();
+  await settle();
+  current();
+  assert.equal(S.job.rev, 3);
+});
+
+test('failed job-wide edit restores the current clock, even with no preview', async () => {
+  await open();
+  const rejected = Promise.withResolvers();
+  assert.equal(clockState(null, 6).at, 6);
+  const sent = enqueue('Stock', () => rejected.promise);
+  assert.deepEqual(clockState(null, 6), {total:30, at:null, tag:'previous'});
+  rejected.reject(new Error('Stock rejected'));
+  await sent;
+  assert.equal(clockState(null, 6).at, 6);
+  assert.equal(previousTimes(), false);
+});
+
+test('late incremental geometry cannot replace a published path during playback loading', async () => {
+  const srv = await open();
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  const late = srv.holdRequest('built rough');
+  srv.makes('job~1', 'rough');
+  await until(() => !holds.has('built rough'), 'the incremental path requested');
+  const sim = srv.holdSim('job~1', 'top');
+  srv.publish('job~1');
+  await refresh();
+  await until(() => reads.includes('sim job~1 4 top'), 'the published simulation requested');
+  const published = S.gen.paths.get('rough');
+  assert.ok(published);
+  late.resolve();
+  await settle();
+  assert.equal(S.gen.paths.get('rough'), published);
+  sim.resolve();
+  await until(() => S.planDone === 'job~1:4', 'the revision loaded');
+});
+
+test('an asynchronous Apply cannot promote preview playback before the base publishes', async () => {
+  const srv = await open();
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  srv.publish('job~1');
+  await refresh();
+  await until(() => S.planDone === 'job~1:4', 'preview loaded');
+  assert.equal(clockState(null, 6).at, 6);
+  await applyPreview();
+  assert.equal(S.jobId, 'job');
+  assert.equal(S.job.rev, 4, 'base and preview can have equal revision numbers');
+  assert.equal(S.job.planning, true);
+  assert.deepEqual(pending(), {face:true, rough:true, drill:true});
+  assert.equal(clockState(null, 6).at, null);
+  srv.publish('job');
+  await refresh();
+  await until(() => S.planDone === 'job:4', 'base published');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+  assert.equal(clockState(null, 6).at, 6);
 });

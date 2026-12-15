@@ -168,7 +168,7 @@ const heights = {
   slots(ctx) { return (ctx.kind?.schema?.heights?.heights ?? []).filter((slot) => slot.supported); },
   parts(state, ctx) {
     const v = state.value ?? {};
-    const p = {retraction:v.retraction ?? '', tip:Boolean(v.drillTipThroughBottom), breakThrough:v.breakThroughDepth ?? ''};
+    const p = {retraction:v.retraction ?? '', tip:v.drillTipThroughBottom == null ? '' : v.drillTipThroughBottom ? 'through' : 'stop', breakThrough:v.breakThroughDepth ?? ''};
     for (const slot of this.slots(ctx)) {
       const one = v[slot.key] ?? {};
       p[`${slot.key}.from`] = one.from ?? '';
@@ -204,12 +204,18 @@ const heights = {
     }
     if (parts.retraction) value.retraction = parts.retraction;
     if (parts.tip) {
-      value.drillTipThroughBottom = true;
+      if (!ctx.kind?.schema?.heights?.throughBottom) return {draft:parts, error:'This cycle does not support a hole exit setting.'};
+      if (CHAMFER.has(value.bottom?.from)) return {draft:parts, error:'Choose Automatic exit for a chamfer depth.'};
+      value.drillTipThroughBottom = parts.tip === 'through';
+    }
+    if (value.drillTipThroughBottom) {
       const raw = String(parts.breakThrough ?? '').trim();
       if (raw !== '') {
         const depth = number(raw);
-        if (!(depth >= 0)) return {draft:parts, error:'Break-through depth is 0 mm or more.'};
-        if (depth) value.breakThroughDepth = depth;
+        if (!Number.isFinite(depth) || depth < 0) return {draft:parts, error:'Break-through depth is 0 mm or more.'};
+        // Zero deliberately requests full diameter at the bottom. With no
+        // depth the operation uses its configured breakthrough allowance.
+        value.breakThroughDepth = depth;
       }
     }
     if (!Object.keys(value).length) return state.value == null ? {same:true} : {reset:true};

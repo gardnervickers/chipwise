@@ -231,6 +231,33 @@ impl Domain {
         self.distance_within(p, 1)
     }
 
+    /// Cover the entire chord with discs inside the polygonal domain. The
+    /// grid field alone can miss a narrow island, even at the chord midpoint.
+    /// A tight or unresolved chord stays a link for the arrival planner.
+    pub fn contains_chord(&self, a: P, b: P, margin: f64, resolution: f64) -> bool {
+        if !self.inside(a) {
+            return false;
+        }
+        let length = super::dist(a, b);
+        let mut along = 0.;
+        let mut p = a;
+        loop {
+            // No boundary within one bucket proves at least that much room.
+            // Stay strictly inside each disc, so the next centre is inside too.
+            let room = self.exact_unsigned(p).unwrap_or(self.bucket_cells as f64);
+            let advance = room - margin;
+            if advance >= length - along {
+                return true;
+            }
+            if advance < resolution {
+                return false;
+            }
+            along += advance;
+            let t = along / length;
+            p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        }
+    }
+
     /// Exact radius of a disc centred at p, bounded by the caller's search.
     pub fn inscribed_radius(&self, p: P, limit: f64) -> Option<f64> {
         if !self.inside(p) {

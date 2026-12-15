@@ -256,6 +256,7 @@ impl Trace<'_> {
         // number can occur with different stickouts in one playback.
         let index_in_table = movement.tool.ok_or("Missing playback tool")?;
         let tool = playback
+            .native
             .tools
             .get(index_in_table)
             .ok_or("Missing playback tool")?;
@@ -267,7 +268,7 @@ impl Trace<'_> {
             .map_err(Clone::clone)?;
         let points = sweep_samples(
             movement,
-            playback.machine.as_ref(),
+            playback.native.machine.as_ref(),
             stock.grid().pitch,
             self.canceled,
         )?;
@@ -326,7 +327,7 @@ pub(crate) fn loads(
         samples: Vec::new(),
     };
     let mut cursor = 0.0;
-    for (index, movement) in playback.motion.moves.iter().enumerate() {
+    for (index, movement) in playback.native.motion.moves.iter().enumerate() {
         if canceled.load(Ordering::Relaxed) {
             return Err("Playback load analysis canceled".into());
         }
@@ -334,11 +335,11 @@ pub(crate) fn loads(
             continue;
         };
         if trace.samples.len() + 2 >= MAX_INTERVALS || trace.probes_left == 0 {
-            if playback.motion.total > cursor {
+            if playback.native.motion.total > cursor {
                 trace
                     .samples
-                    .push(gap(cursor, playback.motion.total, BUDGET));
-                cursor = playback.motion.total;
+                    .push(gap(cursor, playback.native.motion.total, BUDGET));
+                cursor = playback.native.motion.total;
             }
             break;
         }
@@ -357,10 +358,10 @@ pub(crate) fn loads(
     if canceled.load(Ordering::Relaxed) {
         return Err("Playback load analysis canceled".into());
     }
-    if playback.motion.total > cursor {
+    if playback.native.motion.total > cursor {
         trace
             .samples
-            .push(gap(cursor, playback.motion.total, "Pause"));
+            .push(gap(cursor, playback.native.motion.total, "Pause"));
     }
     let mut result = json!({});
     result["stockPitchMm"] = json!(playback.as_ref().grid().pitch);

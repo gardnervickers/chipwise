@@ -258,8 +258,13 @@ impl Seat {
         let mode = setup["workholding"]["value"].as_str().unwrap_or("");
         let z = footprint.min[2];
         let rect = xy_bounds(footprint);
+        // An explicitly separated plate cannot support the work, even if
+        // the gap is smaller than the contact tolerance. Count actual support
+        // boxes independently and keep missing support visible.
+        let separated = |item: &Value| item["stockBottomGap"].as_f64().is_some_and(|gap| gap > 0.);
         let mut patches: Vec<_> = rows(&setup["fixtures"])
             .filter(|box_| box_["kind"] == "box" && box_["appliesTo"].as_array().is_none())
+            .filter(|item| !separated(item))
             .filter_map(bounds)
             .filter(|patch| (patch.max[2] - z).abs() <= CONTACT_TOLERANCE_MM)
             .collect();
@@ -289,7 +294,7 @@ impl Seat {
                 patches.push(Bounds { min, max });
             }
             "nominal edge parallels"
-        } else if matches!(mode, "clamps" | "plate") {
+        } else if matches!(mode, "clamps" | "plate") && !rows(&setup["fixtures"]).any(separated) {
             patches.push(footprint);
             "nominal flat plate"
         } else {
@@ -1175,6 +1180,25 @@ mod tests {
 
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn plate_gap_never_implies_support_even_within_contact_tolerance() {
+        let (_, stock) = plate();
+        for mode in ["plate", "clamps"] {
+            let mut setup = json!({"workholding":{"value":mode},"fixtures":[
+                {"kind":"box","stockBottomGap":0.01,"min":[-10.,-10.,-4.],"max":[10.,10.,-0.01]}
+            ]});
+            let seat = Seat::resolve(&setup, stock);
+            assert_eq!(seat.source, "unresolved");
+            assert_eq!(seat.contact_area_mm2, 0.);
+            setup["fixtures"].as_array_mut().unwrap().push(json!({
+                "kind":"box", "min":[-5.,-2.,-0.01],"max":[5.,2.,0.]
+            }));
+            let seat = Seat::resolve(&setup, stock);
+            assert_eq!(seat.source, "resolved supports");
+            assert_eq!(seat.contact_area_mm2, 40.);
+        }
     }
 
     #[test]

@@ -227,6 +227,12 @@ pub(crate) fn snapshot(
                         }
                         view["errors"] = json!(errors);
                     }
+                    if let Some(outcome) = outcome.filter(|o| o.holds_collision())
+                        && let Some(errors) = view["errors"].as_array()
+                        && errors.len() > 1
+                    {
+                        view["errorSummary"] = json!(outcome.clearance_summary());
+                    }
                     if let Some(z) = motion.and_then(|motion| motion.z_min) {
                         view["zMin"] = json!(rounded(z, 100.));
                         if view["params"]["clearance"]["value"].is_null()
@@ -999,7 +1005,18 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     });
     let resolved_targets = (!geometry.is_null()
         && (targets.get("filter").is_some() || geometry.get("resolved_chains").is_some()))
-    .then(|| geometry_targets(geometry));
+    .then(|| {
+        let mut resolved = geometry_targets(geometry);
+        if let Some(scope) = op.kind.spec().targets.feature_scope()
+            && targets["filter"] == scope.as_str()
+            && !working
+            && op.enabled
+            && geometry.get("refusal").is_none()
+        {
+            describe_feature_scope(&mut resolved, scope, geometry);
+        }
+        resolved
+    });
     let tool_id = edit
         .and_then(|edit| edit.tool_id.as_deref())
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
@@ -1496,7 +1513,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "recipe":op.recipe, "time":Value::Null,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "toolTypes":op.selectable_tool_types(), "recipe":op.recipe, "time":Value::Null,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
@@ -2056,6 +2073,70 @@ fn saved_targets(op: &Operation) -> Option<Value> {
     has_targets(&value).then_some(value)
 }
 
+// A slot template may absorb several recognition records. A counterbore
+// may have several stages on one feature. Count the actual resolved cuts,
+// and read seat diameters from the selected stages, never the pilot.
+fn describe_feature_scope(
+    resolved: &mut Value,
+    scope: spec::targets::TargetPreset,
+    geometry: &Value,
+) {
+    use spec::targets::TargetPreset::*;
+    let noun = match scope {
+        AllSlots => "slot",
+        AllHoles => "hole",
+        AllCounterbores => "counterbore",
+        AllThreads => "thread",
+        _ => return,
+    };
+    let mut count = 0;
+    let mut sizes = BTreeMap::new();
+    let mut features = Vec::new();
+    for stage in geometry["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(geometry), Vec::as_slice)
+    {
+        let n = if scope == AllSlots {
+            usize::from(stage["a"].is_array() && stage["b"].is_array())
+        } else {
+            rows(&stage["centers"]).count()
+        };
+        count += n;
+        if n > 0
+            && let Some(d) = stage[if scope == AllThreads {
+                "major"
+            } else {
+                "diameter"
+            }]
+            .as_f64()
+        {
+            *sizes
+                .entry(format!("Ø{} mm", rounded(d, 10000.)))
+                .or_insert(0) += n;
+        }
+        features.extend(rows(&stage["features"]).filter_map(Value::as_str));
+    }
+    if count == 0 {
+        return;
+    }
+    features.sort_unstable();
+    features.dedup();
+    let mut summary = if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("All {count} {noun}s")
+    };
+    for (size, n) in sizes {
+        if n == count {
+            summary.push_str(&format!(" · {size}"));
+        } else {
+            summary.push_str(&format!(" · {n} × {size}"));
+        }
+    }
+    resolved["scopeSummary"] = json!(summary);
+    resolved["features"] = json!(features);
+}
+
 fn geometry_targets(geometry: &Value) -> Value {
     let mut features = Vec::new();
     let mut faces = rows(&geometry["target_faces"])
@@ -2342,6 +2423,40 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn scoped_features_count_cuts_and_report_seat_dimensions() {
+        use spec::targets::TargetPreset::*;
+        let mut result = json!({});
+        describe_feature_scope(
+            &mut result,
+            AllSlots,
+            &json!({"regions":[
+            {"a":[0,0],"b":[10,0],"features":["abc","def"]},
+            {"a":[0,1],"b":[10,1],"features":["ghi"]},
+            {"a":[0,2],"b":[10,2],"features":["xyz"]}]}),
+        );
+        assert_eq!(result["scopeSummary"], "All 3 slots");
+        assert_eq!(result["features"], json!(["abc", "def", "ghi", "xyz"]));
+        describe_feature_scope(
+            &mut result,
+            AllCounterbores,
+            &json!({
+            "centers":[[1,2],[2,3]],"diameter":12.5, "features":["left","right"]}),
+        );
+        assert_eq!(result["scopeSummary"], "All 2 counterbores · Ø12.5 mm");
+        describe_feature_scope(
+            &mut result,
+            AllHoles,
+            &json!({"regions":[
+            {"centers":[[1,2],[2,3]], "diameter":8.},
+            {"centers":[[3,4]], "diameter":5.}]}),
+        );
+        assert_eq!(
+            result["scopeSummary"],
+            "All 3 holes · 1 × Ø5 mm · 2 × Ø8 mm"
+        );
+    }
 
     #[test]
     fn replay_targets_keep_their_codes_in_a_snapshot() {
@@ -3482,6 +3597,35 @@ mod tests {
         assert_eq!(readouts["borePasses"]["boring"]["feedMmMin"], 69.8625);
         assert_eq!(readouts["borePasses"]["ramp"]["feedMmMin"], 54.45);
         assert_eq!(readouts["chipLoad"], 0.0236);
+    }
+
+    #[test]
+    fn cutter_types_follow_authored_hole_methods_and_leave_automatic_groups_open() {
+        let draft = Draft::new("part.step", "");
+        let mut op = Operation::new(OpKind::Holes);
+        op.calculated = Some(json!({"operation_kind":"drilling","peck_mm":2}));
+        let types = |op: &Operation| {
+            operation_view(
+                &draft,
+                &Value::Null,
+                op,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            )["toolTypes"]
+                .clone()
+        };
+        assert_eq!(types(&op), json!(["drill", "end_mill"]));
+        op.overrides.insert("hole_method".into(), json!("bore"));
+        assert_eq!(types(&op), json!(["end_mill"]));
+        op.overrides.clear();
+        op.method = Some("peck".into());
+        assert_eq!(types(&op), json!(["drill"]));
     }
 
     #[test]

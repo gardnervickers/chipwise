@@ -23,7 +23,9 @@ use chipwise_ops_surface::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
-use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
+use crate::finish_selection::{
+    AvoidSpec, BoundarySource, BoundarySpec, FlatProtection, height_range,
+};
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
@@ -155,6 +157,7 @@ impl NextPlanner for FinishingPlanner {
             })
             .map_err(|err| error(err.to_string()))?;
         let axis = resolved.policy();
+        let clearance = super::heights::clearance(operation).map_err(error)?;
         let depth = FLOOR_Z
             .decode(FLOOR_Z.get_resolved(operation.calculated_params()))
             .or(wanted(&FLOOR_Z)?)
@@ -183,6 +186,9 @@ impl NextPlanner for FinishingPlanner {
         ) && geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
+            if let Some(z) = clearance {
+                resolved.raise_clearance(&mut options, z);
+            }
             options.transfers.spline_stay_down = spline_stay_down;
             options.schedule.allow_partial_coverage = partial_coverage;
             // A piece it cannot connect is left out and reported, not the
@@ -954,7 +960,7 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     let mut flat_protection = input
         .geometry
         .get("flat_finish_protection")
-        .map(|value| serde_json::from_value::<Vec<Avoid>>(value.clone()))
+        .map(|value| serde_json::from_value::<Vec<FlatProtection>>(value.clone()))
         .transpose()
         .map_err(|err| input_error(input.operation, format!("Flat finish faces: {err}")))?
         .unwrap_or_default();
@@ -963,13 +969,9 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     // are an intended refinish, so they stay cuttable.
     if let Target::Faces(faces) = &target {
         for zone in &mut flat_protection {
-            if let AvoidGeometry::ProtectedFaces(ids) = &mut zone.geometry {
-                ids.retain(|id| !faces.contains(id));
-            }
+            zone.faces.retain(|id| !faces.contains(id));
         }
-        flat_protection.retain(
-            |zone| !matches!(&zone.geometry, AvoidGeometry::ProtectedFaces(ids) if ids.is_empty()),
-        );
+        flat_protection.retain(|zone| !zone.faces.is_empty());
     }
     let mut selection = selection_for_target(input, target)?;
     if !flat_protection.is_empty() {
@@ -977,10 +979,27 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
             .scaled_to(input.job().finish_tolerance_mm())
             .map_err(|err| input_error(input.operation, err.to_string()))?
             .share(ToleranceStage::Post);
-        for zone in &mut flat_protection {
-            zone.clearance += post_deviation;
+        // Ownership is shared only between operations in the same frame.
+        let axis = input
+            .frame
+            .clone()
+            .map_err(|err| input_error(input.operation, err))?
+            .axis;
+        for FlatProtection {
+            faces,
+            allowance_mm,
+        } in flat_protection
+        {
+            selection.avoid.push(Avoid {
+                name: "Flat finish faces".into(),
+                geometry: AvoidGeometry::ProtectedFlat {
+                    faces,
+                    axis,
+                    allowance_mm,
+                },
+                clearance: post_deviation,
+            });
         }
-        selection.avoid.extend(flat_protection);
     }
     Ok(selection)
 }

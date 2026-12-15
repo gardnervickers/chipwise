@@ -372,6 +372,26 @@ pub(super) struct Access {
     pub(super) selection: EntrySelection,
 }
 
+impl Access {
+    pub(super) fn descent(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        approach: Vec<Motion>,
+    ) -> Result<Vec<Motion>, PlanError> {
+        if self.selection == EntrySelection::RampToDrop {
+            // The entire column already has its travel proof and feed.
+            // Keep the short wall approach at its checked ramp feed.
+            let mut moves = through_air(checks, approach)?;
+            moves.extend_from_slice(&self.moves);
+            return Ok(moves);
+        }
+        through_air(
+            checks,
+            approach.into_iter().chain(self.moves.iter().copied()),
+        )
+    }
+}
+
 pub(super) fn air(checks: &Checks<'_, '_, '_>, pose: ToolPose) -> Result<bool, PlanError> {
     if checks.station_air(pose, checks.options.stock.margin)? {
         return Ok(true);

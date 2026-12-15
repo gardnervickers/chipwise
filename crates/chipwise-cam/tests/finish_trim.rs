@@ -23,6 +23,12 @@ const BOSS_WALL_POCKET: &[u8] =
 #[test]
 fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
     let coupon = Coupon::open(BOSS_WALL_POCKET);
+    for (tool, radius) in [("em6", 3.0), ("em12", 6.0)] {
+        check_pocket_wall(&coupon, tool, radius);
+    }
+}
+
+fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
     let ops = &coupon.suggested.operations;
     let walls = ops
         .iter()
@@ -30,12 +36,20 @@ fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
         .expect("the pocket wall is suggested a finish")
         .id
         .clone();
-    let planned = coupon.plan(
+    let mut job = coupon.job(
         ops.iter()
             .filter(|op| ["facing", "roughing"].contains(&op.kind.as_str()) || op.id == walls)
             .map(|op| suggested(&op.id))
             .collect(),
     );
+    // A larger rougher leaves extra stock at the corners. Keep the same
+    // cutter for both operations so this measures obstacle trimming.
+    for op in &mut job.operations {
+        if op.id == walls || op.kind.as_str() == "roughing" {
+            op.overrides.insert("tool".into(), serde_json::json!(tool));
+        }
+    }
+    let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
     let finished = outcome(&planned, &walls);
     assert_eq!(finished["status"], "planned", "{}", finished["reason"]);
     assert!(finished.get("errors").is_none(), "{finished}");
@@ -54,17 +68,31 @@ fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
         })
         .filter(|motion| motion.kind == MoveKind::Cut)
         .collect();
-    // The cutter centre runs 3.3 mm inside the 34 x 24 mm wall with its
-    // 4 mm corners: 88 mm a level. The gap and the stops short of it take
-    // under 25 mm of that.
-    let cut: f64 = cuts.iter().map(|motion| motion.curve.length()).sum();
-    assert!(cut > 63.0, "the wall finish cuts {cut:.1} mm");
-    // Toolpaths are in the part frame. No cut enters the gap: the cutter's
-    // 3 mm stays off the boss round X0 Y7.5.
-    for motion in cuts {
-        let end = motion.curve.end();
-        assert!(end.x.hypot(end.y - 7.5) >= 6.0 - 0.01, "{end:?}");
+    assert_eq!(path.tool.0, tool);
+    // Measure coverage in the part frame. Summed length lets repeated
+    // passes hide a skipped wall. Check both wings beside the boss, the
+    // opposite wall and both sides, clear of the 4 mm corner blends.
+    let (x, y) = (17.0 - radius, 12.0 - radius);
+    let mut stations = vec![(0.0, -y)];
+    for sign in [-1.0, 1.0] {
+        stations.extend([(sign * 10.0, y), (sign * 10.0, -y)]);
+        stations.extend([-5.0, 0.0, 5.0].map(|row| (sign * x, row)));
     }
+    for motion in &cuts {
+        let length = motion.curve.length();
+        let samples = (length / 0.05).ceil().max(1.0) as usize;
+        for i in 0..=samples {
+            let p = motion.curve.point_at(length * i as f64 / samples as f64);
+            assert!(p.x.hypot(p.y - 7.5) >= radius + 3.0 - 0.01, "{tool} {p:?}");
+            if (p.z - 8.05).abs() < 0.01 {
+                stations.retain(|&(u, v)| (p.x - u).hypot(p.y - v) > 0.05);
+            }
+        }
+    }
+    assert!(stations.is_empty(), "{tool} missed {stations:?}");
+    // Even an untrimmed rectangular loop would fit in this perimeter.
+    let length: f64 = cuts.iter().map(|motion| motion.curve.length()).sum();
+    assert!(length <= 4.0 * (x + y), "{tool} retraces the wall");
 }
 
 /// The 1.5 mm gap is narrower than every available tool. The pocket's
@@ -106,7 +134,9 @@ fn an_island_finish_trims_the_side_nearest_the_wall() {
                 motion.curve.end(),
             ] {
                 let radius = point.x.hypot(point.y - 7.5);
-                assert!((6.0..6.4).contains(&radius), "{point:?}");
+                // The analytic final arc lies on R6. Reconstructing its
+                // radius from points can round down by a few ulps.
+                assert!((6.0 - 1e-12..6.4).contains(&radius), "{point:?}");
                 assert!(point.y <= 9.0, "{point:?}");
             }
             if motion.curve.end().x.hypot(motion.curve.end().y - 7.5) < 6.1 {

@@ -12,28 +12,36 @@ import type { Job } from '../types.ts';
 
 // ---------- the clock ----------
 
-// The clock is this revision's plan: published and loaded, every setup's
-// simulation of it whole, nothing waiting and no edit on its way.
-function settledClock(job: Job | null) {
-  const tl = S.timeline;
-  if (!job || S.gen || S.pending.size || !hasPlan(job) || S.planKey !== `${job.jobId}:${job.rev}`) return false;
+// A queued edit can invalidate downstream times too. A newer revision's
+// events may beat the snapshot that replaces the previous plan.
+function replacingPlan() {
+  return Boolean(S.edits.size || S.pending.size || S.job && (S.ready > S.job.rev || S.gen?.rev > S.job.rev));
+}
+
+// Operation and setup times come from the snapshot. The timeline must
+// additionally have finished loading this revision's playback.
+export const previousTimes = () => replacingPlan() || !hasPlan(S.job);
+function settledClock() {
+  const job = S.job, tl = S.timeline;
+  if (!job || S.gen || previousTimes() || S.planDone !== `${job.jobId}:${job.rev}`) return false;
   if (tl.spans.some((s: any) => s.pending)) return false;
   return tl.setups.every((s: any) => !s.timeline || (s.rev === job.rev && !s.timeline.partial));
 }
 
 // The last settled clock of each job, read while the next plan is made.
-const settledTimes = new Map<string, {total: number, setups: Map<string, number>}>();
+const settledTimes = new Map<string, {total: number | null, setups: Map<string, number>}>();
 
 // The job clock's reading and the word beside it (contracts/feedback.js
 // clockReading): this plan's, the settled one before it, or the toolpaths
 // made so far. `setup` reads one setup; `t` is the playhead.
 export function clockState(setup: string | null = null, t: number | null = null) {
-  const job = S.job, current = settledClock(job);
-  if (current) settledTimes.set(job!.jobId, {total:S.timeline.total, setups:new Map(S.timeline.setups.map((s: any) => [s.id, s.t1 - s.t0]))});
+  const job = S.job, current = settledClock(), scope = setup ?? S.focus;
+  // A focused setup's clock must never stand in for the whole job.
+  if (current) settledTimes.set(job!.jobId, {total:S.focus ? null : S.timeline.total, setups:new Map(S.timeline.setups.map((s: any) => [s.id, s.t1 - s.t0]))});
   // An edit preview reads the job it started from until it has its own.
   const before = current ? null : settledTimes.get(S.jobId!) ?? (S.preview ? settledTimes.get(S.preview.baseId) : null);
-  const previous = before ? setup == null ? before.total : before.setups.get(setup) ?? null : null;
-  const reading = clockReading(S.timeline, {t, setup, current, previous, making:Boolean(S.gen), partial:partialJob(job, setup)});
+  const previous = before ? scope == null ? before.total : before.setups.get(scope) ?? null : null;
+  const reading = clockReading(S.timeline, {t, setup, current, previous, making:Boolean(S.gen), partial:partialJob(job, scope)});
   return {...reading, tag:reading.tag ?? (current && rechecking(job) ? 'checking' : null)};
 }
 
@@ -43,15 +51,21 @@ export const opName = (op: any) => op ? `${op.n} · ${op.name}` : '';
 
 // Where the open toolpath's new result is, while the view shows another.
 function stepOf(op: any) {
-  const id = op.id;
-  if ([...S.pending.keys()].some((key) => key === id || key.startsWith(`${id}:`))) return 'sending';
-  const gen = S.gen;
+  const id = op.id, gen = S.gen;
+  // Even a fresh incremental result belongs to the previous edit when a
+  // newer one is queued.
+  if (S.edits.size || S.pending.size) return 'sending';
+  if (S.ready > (gen?.rev ?? S.job?.rev)) return 'loading';
+  if (gen?.paths.get(id)?.result?.refused) return null;
+  // A published snapshot can arrive without any incremental path events.
+  // While its resources load, the viewport still holds the previous plan.
+  if (!gen && S.job && hasPlan(S.job) && S.planDone !== `${S.job.jobId}:${S.job.rev}`) return 'loading';
   if (gen && !gen.paths.has(id)) {
     const state = planning()?.state.get(id);
     return state === 'calc' || state === 'loading' ? state : 'queued';
   }
   // Made again just as it was: what is drawn is its result.
-  if (gen && gen.prints.get(id) === S.cut?.prints.get(id)) return null;
+  if (gen && !S.timeline.span(id)?.pending && gen.prints.get(id) === S.cut?.prints.get(id)) return null;
   if (gen || S.timeline.span(id)?.pending) return 'simulating';
   if (S.job && !hasPlan(S.job) && !S.job.planError && op.enabled !== false) return 'queued';
   return null;
@@ -60,11 +74,13 @@ function stepOf(op: any) {
 // What the view says of the open toolpath, or null when it plainly shows
 // that toolpath's current result.
 export function liveStatus() {
-  const op = S.doc?.ops.has(S.selected) ? S.doc.ops.get(S.selected) : null;
+  // Closing the inspector leaves the playhead's path on screen.
+  const selected = S.doc?.ops.get(S.selected);
+  const op = selected ?? S.doc?.ops.get(S.current);
   if (!op || op.enabled === false) return null;
+  const step = stepOf(op);
+  if (!selected && (!step || S.doc.opSetup.get(op.id) !== viewport.active || !pathShown(op.id))) return null;
   const made = S.gen?.paths.get(op.id)?.result;
-  // A refusal in the plan being made is its result, ahead of the plan.
-  const step = made?.refused ? null : stepOf(op);
   const row = keptRow(op);
   const status = made ? (made.refused ? 'refused' : 'generated') : row.status;
   const at = S.current !== op.id && S.timeline.span(S.current) ? S.doc.ops.get(S.current) : null;
@@ -107,7 +123,7 @@ export function baseline(): {base: Job, kind: 'preview' | 'reorder'} | null {
 let memo: {base: Job, job: Job, cq: any} | null = null;
 export function currentConsequences() {
   const b = baseline();
-  if (!b || !S.job) return null;
+  if (!b || !S.job || replacingPlan()) return null;
   if (memo?.base !== b.base || memo.job !== S.job) memo = {base:b.base, job:S.job, cq:consequences(b.base, S.job)};
   return memo.cq;
 }

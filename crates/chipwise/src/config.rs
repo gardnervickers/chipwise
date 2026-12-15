@@ -2120,7 +2120,13 @@ fn decode_targets(value: &Value) -> Result<OperationTargets, String> {
         None => &[],
     };
     if filters.iter().any(|filter| {
-        !["allTopFaces", "allHoleEdges", "allOuterTopEdges"].contains(&filter.as_str())
+        !spec::specs().iter().any(|strategy| {
+            strategy
+                .targets
+                .filters
+                .iter()
+                .any(|preset| preset.as_str() == filter)
+        })
     }) {
         return Err("unrecognized geometry filter".into());
     }

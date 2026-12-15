@@ -6,7 +6,7 @@ use chipwise_camcore::{
     link::{LeadShape, LeadStyle, StockLinking},
     pipeline::{CollisionResponse, OpInput, PlanError, PlanErrorKind, Projection, Stage},
 };
-use chipwise_geom::{FaceId, Point3, PointIn, plane2d::Contour2};
+use chipwise_geom::{Chart, FaceId, Part, Point3, PointIn, Rigid, plane2d::Contour2};
 use chipwise_ops_prismatic::{
     contour::{Boundary, Direction, Side},
     wall::{WallBand, WallFinish, WallOptions},
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::PlanOperation;
 use super::spec::params::{
-    CLEARANCE, CUT_DIRECTION, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM,
+    CUT_DIRECTION, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM,
     SPRING_PASSES, STEPDOWN, STEPOVER, STICKOUT,
 };
 use super::{
@@ -29,6 +29,9 @@ pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
 
 #[derive(Deserialize)]
 struct ResolvedBand {
+    #[serde(default)]
+    faces: Vec<usize>,
+    wall_mesh_reserve_mm: Option<f64>,
     profile: Vec<[f64; 3]>,
     closed: bool,
     side: WallSide,
@@ -36,6 +39,28 @@ struct ResolvedBand {
     floor_z: f64,
     #[serde(default)]
     draft_mm: f64,
+}
+
+impl ResolvedBand {
+    fn cylinder(
+        &self,
+        guide: &Contour2,
+        faces: &Value,
+        frame: Rigid<Chart, Part>,
+    ) -> Option<super::modeled_wall::CircularWall<'_>> {
+        if self.draft_mm != 0.0 {
+            return None;
+        }
+        super::modeled_wall::CircularWall::resolve(guide, faces, &self.faces, frame)
+    }
+
+    fn reserve(&self, cylinder: Option<&super::modeled_wall::CircularWall<'_>>) -> f64 {
+        if cylinder.is_some() {
+            0.
+        } else {
+            self.wall_mesh_reserve_mm.unwrap_or_default()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,6 +127,8 @@ impl NextPlanner for Planner {
         let radial_allowance_mm = allowance(&LEAVE_WALLS, wall_stock)?;
         let mut faces = BTreeSet::new();
         let mut bands = Vec::new();
+        let mut bores = Vec::new();
+        let floor_clearance = allowance(&LEAVE_FLOORS, DEFAULT_FLOOR_CLEARANCE_MM)?;
         // The deepest wall floor a floor depth asked to go below. A wall
         // band ends on its floor, so finishing stops there and says so.
         let mut floor_limit: Option<f64> = None;
@@ -181,7 +208,21 @@ impl NextPlanner for Planner {
                     vec![contour]
                 };
                 for contour in contours {
+                    let cylinder = band.cylinder(&contour, &input.part.analysis["faces"], frame);
+                    if matches!(band.side, WallSide::Inside)
+                        && operation.geometry().is_none()
+                        && let Some(cylinder) = &cylinder
+                        && let Some(bore) = cylinder.opening(
+                            input.part,
+                            input.part_mesh().map_err(error)?,
+                            band.top_z,
+                            floor + floor_clearance,
+                        )
+                    {
+                        bores.push(bore);
+                    }
                     bands.push(WallBand {
+                        mesh_reserve_mm: band.reserve(cylinder.as_ref()),
                         boundary: Boundary {
                             contour,
                             side: match band.side {
@@ -229,12 +270,8 @@ impl NextPlanner for Planner {
                     .into(),
             ));
         }
-        let floor_clearance = allowance(&LEAVE_FLOORS, DEFAULT_FLOOR_CLEARANCE_MM)?;
+
         let stepdown = positive(&STEPDOWN)?;
-        let reserve = regions
-            .iter()
-            .filter_map(|region| region["wall_mesh_reserve_mm"].as_f64())
-            .fold(0.0_f64, f64::max);
         let default_lead = Leads::default_radius(cutter_radius);
         let leads = Leads::of(operation, default_lead).map_err(error)?;
         let options = WallOptions {
@@ -270,7 +307,7 @@ impl NextPlanner for Planner {
                     .into(),
             ));
         }
-        let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
+        let pattern = WallFinish::new(bands.clone(), options).with_modeled_bores(bores.clone());
         let mut links = pattern.link_options();
         // The user's lead comes first; the pattern's tangent line stays as
         // the fallback for a slot too narrow to turn an arc in.
@@ -291,14 +328,11 @@ impl NextPlanner for Planner {
             ];
         }
         let lead_record = leads.offer(&mut links, |_| Some(rise));
-        if let Some(clearance) = operation.overrides().get(CLEARANCE.key()) {
-            let z = CLEARANCE
-                .decode(Some(clearance))
-                .ok_or_else(|| error("Clearance Z must be finite.".into()))?;
-            let top = input.operation_setup["stock"]["max"][2]
+        if let Some(z) = super::heights::clearance(operation).map_err(error)? {
+            input.operation_setup["stock"]["max"][2]
                 .as_f64()
                 .ok_or_else(|| error("The setup stock has no top height.".into()))?;
-            links.clearance.safe_distance = links.clearance.safe_distance.max(z - top);
+            resolved.raise_clearance(&mut links, z);
         }
         let (feeds, rpm, timing_log) =
             super::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
@@ -326,7 +360,7 @@ impl NextPlanner for Planner {
             parameters: Default::default(),
         };
         let retry_pattern = WallFinish::new(bands, options)
-            .with_mesh_reserve(reserve)
+            .with_modeled_bores(bores)
             .with_radial_step_limit(max_radial * 0.5);
         let safe = super::finish_excess::safe_limits(
             links.stock.finish.expect("wall finishing checks its stock"),
@@ -374,6 +408,7 @@ impl NextPlanner for Planner {
                 .iter()
                 .map(|band| {
                     json!({
+                        "meshReserveMm": band.mesh_reserve_mm,
                         "depthsMm": band.axial_depths_mm,
                         "radialPassesPerLevel": band.radial_passes_per_level,
                         "stepdownMm": band.max_stepdown_mm,
@@ -409,9 +444,15 @@ impl NextPlanner for Planner {
             }).collect();
             let mut wall_finish = json!({
                 "faces": faces, "bands": bands, "floorClearanceMm": floor_clearance,
+                "startingRadialAllowanceMm": radial_allowance_mm,
                 "radialStockLimitMm": max_radial, "springPass": spring_pass, "leftovers": leftovers,
             });
             let mut notes = Vec::new();
+            for (i, band) in report.bands.iter().enumerate() {
+                if band.passes > 0 {
+                    notes.extend(mesh_limit_note(i + 1, band.mesh_reserve_mm, tolerance));
+                }
+            }
             if let (Some(requested), Some(wall_floor)) = (depth_override, floor_limit) {
                 wall_finish["floorLimit"] = json!({
                     "requestedZ": requested, "wallFloorZ": wall_floor,
@@ -436,6 +477,12 @@ const LIMIT_EPSILON_MM: f64 = 1e-6;
 /// Readout key for notes that say where a toolpath stopped short of what
 /// its settings asked for, and why. Each becomes a readiness note.
 pub(crate) const LIMIT_NOTES: &str = "limitNotes";
+
+fn mesh_limit_note(band: usize, offset: f64, tolerance: f64) -> Option<String> {
+    (offset > tolerance).then(|| format!(
+        "Wall band {band} has a programmed final radial offset of {offset:.4} mm for mesh uncertainty, exceeding the {tolerance:.4} mm finish tolerance."
+    ))
+}
 
 /// Why wall finishing stops above a floor depth the user entered.
 fn floor_limit_note(requested: f64, wall_floor: f64, floor_clearance: f64) -> String {

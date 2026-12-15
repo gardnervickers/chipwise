@@ -327,6 +327,10 @@ impl<'a> StockTransfer<'a> {
         self.remount_bounds(old.min, old.max)
     }
 
+    fn inherited_dims(&self) -> Option<[usize; 3]> {
+        Some(self.axes?.map(|(axis, _)| self.previous.grid.dims[axis]))
+    }
+
     /// Bounds of the surviving material expressed in the new setup's frame.
     /// The envelope comes from the live intervals of the three dexel grids.
     pub fn material_bounds(&self) -> Option<(Point, Point)> {
@@ -455,8 +459,9 @@ impl Grid {
         Self::with_dims(min, max, dims)
     }
 
-    /// Cells along each axis at a requested pitch.
-    fn cells(min: Point, max: Point, pitch: f64) -> [usize; 3] {
+    /// Cells along each axis at a requested pitch, before applying grid
+    /// budgets. For aligning a small window without allocating the full grid.
+    pub fn cells(min: Point, max: Point, pitch: f64) -> [usize; 3] {
         std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1))
     }
 
@@ -1205,6 +1210,69 @@ pub fn sweep_input(
     sweep_input_remembering(input, stock, settings, canceled, None)
 }
 
+/// An uncached replay on a subvolume of the original analytic blank.
+/// Only the grid is cropped. Ray initialization still uses the full shape.
+pub struct StockWindow<'a> {
+    stock: StockSource<'a>,
+    grid: Grid,
+}
+
+impl<'a> StockWindow<'a> {
+    /// Restrict the replay to a box contained in the shape's bounds.
+    pub fn new(shape: StockShape, min: Point, max: Point, spacing: f64) -> Result<Self, String> {
+        let (low, high) = shape.bounds()?;
+        // A box seeds each ray to both grid limits. Extending the grid
+        // beyond the blank would manufacture material at a real edge.
+        if (0..3).any(|i| min[i] < low[i] || max[i] > high[i]) {
+            return Err("Stock window lies outside the blank bounds".into());
+        }
+        Ok(Self {
+            stock: StockSource::Shape(shape),
+            grid: Grid::new(min, max, spacing)?,
+        })
+    }
+
+    /// A rigid remount preserves a cropped window only under an exact
+    /// signed axis permutation. Even a small tilt can need outside rays.
+    pub fn supports_remount(transform: Transform) -> bool {
+        (0..3).all(|i| {
+            (0..3).all(|j| {
+                let x = transform[4 * i + j];
+                x == 0. || x.abs() == 1.
+            })
+        })
+    }
+
+    /// Inherit the completed window's lattice under an axis permutation.
+    pub fn remount(transfer: StockTransfer<'a>) -> Result<Self, String> {
+        let dims = transfer
+            .inherited_dims()
+            .filter(|_| Self::supports_remount(transfer.transform))
+            .ok_or("Stock window requires an aligned remount")?;
+        let (min, max) = transfer.bounds();
+        Ok(Self {
+            stock: StockSource::Transferred(transfer),
+            grid: Grid::with_dims(min, max, dims)?,
+        })
+    }
+
+    /// The fitted grid, available before allocating rays.
+    pub fn grid(&self) -> Grid {
+        self.grid
+    }
+
+    /// The result describes only this window and carries no verification.
+    pub fn sweep(
+        self,
+        input: ReplayInput<'_>,
+        canceled: &AtomicBool,
+    ) -> Result<SweptStock, SweepError> {
+        check_canceled(canceled)?;
+        let (stock, _) = sweep_on_grid(input, self.stock, self.grid, canceled, None)?;
+        Ok(stock)
+    }
+}
+
 /// Sweep the program, reusing the tiles a store kept from earlier replays.
 /// A tile is reused when its blank and its ordered sweeps are the same, so
 /// only the tiles an edited toolpath reaches are swept again. Motion
@@ -1218,7 +1286,6 @@ pub fn sweep_input_remembering(
     store: Option<&dyn ReplayTileStore>,
 ) -> Result<(SweptStock, Vec<Collision>), SweepError> {
     check_canceled(canceled)?;
-    let compile_started = std::time::Instant::now();
     let (min, max) = match &stock {
         StockSource::Shape(shape) => shape.bounds()?,
         StockSource::Mesh(mesh) => mesh.bounds(),
@@ -1232,15 +1299,23 @@ pub fn sweep_input_remembering(
             .into());
     }
     let grid = match (&stock, settings.spacing) {
-        (StockSource::Transferred(transfer), None) => match transfer.axes {
-            Some(axes) => {
-                let dims = axes.map(|(axis, _)| transfer.previous.grid.dims[axis]);
-                Grid::with_dims(min, max, dims)?
-            }
+        (StockSource::Transferred(transfer), None) => match transfer.inherited_dims() {
+            Some(dims) => Grid::with_dims(min, max, dims)?,
             None => Grid::with_pitch(min, max, spacing)?,
         },
         _ => Grid::with_pitch(min, max, spacing)?,
     };
+    sweep_on_grid(input, stock, grid, canceled, store)
+}
+
+fn sweep_on_grid(
+    input: ReplayInput<'_>,
+    stock: StockSource<'_>,
+    grid: Grid,
+    canceled: &AtomicBool,
+    store: Option<&dyn ReplayTileStore>,
+) -> Result<(SweptStock, Vec<Collision>), SweepError> {
+    let compile_started = std::time::Instant::now();
     let (sweeps, moves) = match input {
         ReplayInput::Machine(program, tools) => {
             let layers = tools
@@ -1332,7 +1407,7 @@ pub fn sweep_input_remembering(
     let sweep_started = std::time::Instant::now();
     for axis in 0..3 {
         let (u, v) = axes(axis);
-        let limits = Range::new(min[axis], max[axis]);
+        let limits = Range::new(grid.min[axis], grid.max[axis]);
         let tiles = sweep_tiles(
             grid,
             axis,
@@ -2227,28 +2302,34 @@ impl SweptStock {
         }
     }
 
-    /// Playback occupancy using the projected dexel witness. For a probe
-    /// on a moving cutting surface use [Self::engagement_index] instead.
-    pub fn contains(&self, point: Point, time: f64) -> bool {
+    /// Material at the playhead, including the removal witness only after
+    /// contact. Air inherited from a previous setup has no local owner.
+    pub fn material_at(&self, point: Point, time: f64) -> Material {
         if (0..3).any(|axis| {
             !point[axis].is_finite()
                 || point[axis] < self.grid.min[axis]
                 || point[axis] >= self.grid.max[axis]
         }) {
-            return false;
+            return Material::Air;
         }
-        match self.material(point, self.grid.coord_index(point)) {
-            Material::Air => false,
-            Material::Stock => true,
-            Material::Removed {
-                source,
-                point: witness,
-            } => {
-                let record = &self.sweeps[source as usize];
-                let movement = &self.moves[record.motion];
-                time < contact_time(record, movement, witness)
+        let sample = self.material(point, self.grid.coord_index(point));
+        if let Material::Removed {
+            source,
+            point: witness,
+        } = sample
+        {
+            let record = &self.sweeps[source as usize];
+            if time < contact_time(record, &self.moves[record.motion], witness) {
+                return Material::Stock;
             }
         }
+        sample
+    }
+
+    /// Playback occupancy using the projected dexel witness. For a probe
+    /// on a moving cutting surface use [Self::engagement_index] instead.
+    pub fn contains(&self, point: Point, time: f64) -> bool {
+        matches!(self.material_at(point, time), Material::Stock)
     }
 
     /// Whether the two horizontal dexel slices through a native voxel
@@ -2452,6 +2533,26 @@ pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_window_refuses_to_seed_beyond_the_blank_or_resample_a_remount() {
+        let shape = StockShape::Box {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        assert!(StockWindow::new(shape, [-0.01; 3], [0.5; 3], 0.1).is_err());
+        assert!(StockWindow::new(shape, [0.5; 3], [1.01; 3], 0.1).is_err());
+        let window = StockWindow::new(shape, [0.; 3], [0.5; 3], 0.1).unwrap();
+        let stock = window
+            .sweep(ReplayInput::Poses(&[], &BTreeMap::new()), &NEVER_CANCELED)
+            .unwrap();
+        // Below the ordinary replay's tolerance for aligned transfers.
+        let tilt = [
+            1., -1e-10, 0., 0., 1e-10, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let transfer = StockTransfer::new(&stock, tilt).unwrap();
+        assert!(StockWindow::remount(transfer).is_err());
+    }
 
     #[test]
     fn equal_live_runs_alone_do_not_certify_a_shared_archive() {

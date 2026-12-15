@@ -12,6 +12,35 @@ fn some_kind() -> &'static str {
 }
 
 #[test]
+fn swarf_uses_automatic_clearance_and_refuses_saved_plane_heights() {
+    let command = CommandId::FinishFaces;
+    let kind = spec::OpKind::SwarfFinish;
+    let support = spec::heights::HeightSupport::for_spec(kind.spec());
+    assert!(!support.clearance);
+    assert!(support.feed && support.retract);
+    assert!(
+        !owned_settings(command, "swarf")
+            .iter()
+            .any(|setting| names(setting, "clearance"))
+    );
+    let mut operation = Operation::new(kind);
+    assert_eq!(option_problem(&operation), None);
+    for pin in [
+        json!({"clearance":0}),
+        json!({"clearance_z_mm":12}),
+        json!({"heights":{"clearance":{"from":"stockTop","offset":5}}}),
+    ] {
+        operation.overrides = serde_json::from_value(pin).unwrap();
+        assert!(validate_options(command, "swarf", &operation.overrides).is_err());
+        let refusal = option_problem(&operation).unwrap();
+        assert!(
+            refusal.contains("Clearance") && refusal.contains("Swarf"),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
 fn an_unsupported_version_is_its_own_error() {
     let file = json!({
         "schema_version": SCHEMA_VERSION + 1,

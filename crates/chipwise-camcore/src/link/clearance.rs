@@ -705,20 +705,26 @@ fn roundoff(surface: Clearance, from: Point3, to: Point3) -> f64 {
 /// The minimum support on a chord is an endpoint for a plane and the
 /// closest point of the radial-space chord for a cylinder or sphere.
 pub(super) fn chord_outside(surface: Clearance, from: Point3, to: Point3) -> bool {
-    let pad = roundoff(surface, from, to);
     match surface {
         Clearance::Plane { point, normal } => {
-            let normal = normal.get();
-            (from - point).dot(normal).min((to - point).dot(normal)) > pad
+            // Signed height is affine, so two strictly exterior endpoints
+            // prove the whole segment. Each dot product depends only on its
+            // own endpoint and the plane, just as when exit padded it.
+            [from, to]
+                .into_iter()
+                .all(|tip| (tip - point).dot(normal.get()) > roundoff(surface, tip, tip))
         }
         Clearance::Sphere { center, radius } => {
-            chord_radius(from - center, to - center) > radius + pad
+            chord_radius(from - center, to - center) > radius + roundoff(surface, from, to)
         }
         Clearance::Cylinder {
             point,
             axis,
             radius,
-        } => chord_radius(radial(from - point, axis), radial(to - point, axis)) > radius + pad,
+        } => {
+            chord_radius(radial(from - point, axis), radial(to - point, axis))
+                > radius + roundoff(surface, from, to)
+        }
     }
 }
 
@@ -829,6 +835,42 @@ mod tests {
         assert!(point.distance(origin) < 1e-12);
         assert!(inferred.angle_to(&axis) < 1e-12);
         assert!((radius - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn plane_transfers_keep_both_exits_at_the_requested_height() {
+        for normal in [Unit3::Z, Unit3::new(Vec3::new(2., -1., 3.)).unwrap()] {
+            let point = Point3::new(-2., 1., 3.);
+            let surface = Clearance::Plane { point, normal };
+            let along = normal.any_orthonormal_pair().0.get();
+            let station = |x: f64| point + along * x;
+            let lift = |x| {
+                exit(
+                    surface,
+                    ToolPose {
+                        tip: station(x) - normal.get() * 5.,
+                        axis: normal,
+                    },
+                )
+                .unwrap()
+                .tip
+            };
+            let near = lift(1.);
+            let far = lift(160.);
+            for (a, b) in [(near, far), (far, near), (lift(-160.), far)] {
+                assert_eq!(transfer(surface, a, b), Some(vec![b]));
+                for tip in [a, b] {
+                    let height = height_above(surface, tip);
+                    assert!(height > 0. && height < 1e-9);
+                }
+            }
+            assert_eq!(transfer(surface, near, near), Some(Vec::new()));
+            // Touching either endpoint or falling below remains inadmissible.
+            for on in [station(1.), station(160.), point - normal.get()] {
+                assert!(transfer(surface, near, on).is_none());
+                assert!(transfer(surface, on, far).is_none());
+            }
+        }
     }
 
     #[test]

@@ -21,7 +21,9 @@ pub(super) fn select(
         .avoid
         .iter()
         .filter_map(|zone| match &zone.geometry {
-            AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => Some(faces),
+            AvoidGeometry::Faces(faces)
+            | AvoidGeometry::ProtectedFaces(faces)
+            | AvoidGeometry::ProtectedFlat { faces, .. } => Some(faces),
             _ => None,
         })
         .flatten()

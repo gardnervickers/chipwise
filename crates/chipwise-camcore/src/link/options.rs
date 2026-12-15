@@ -56,6 +56,9 @@ pub enum StockLinking {
     Rolling,
     /// Certify against the incoming stock throughout this operation.
     Incoming,
+    /// Use the last proved stock until it blocks a cut or connection. Replay
+    /// the accepted prefix and retry the same scheduled piece before refusing.
+    OnDemand,
 }
 
 /// Engagement limits for fixed-axis finishing against the chosen stock snapshot.
@@ -356,7 +359,7 @@ impl StockOptions {
         nonnegative(self.margin)
             && (!self.finish_wall || self.finish.is_some())
             && self.finish.is_none_or(|limit| {
-                (self.linking == StockLinking::Incoming
+                (self.linking != StockLinking::Rolling
                     || self.finish_wall
                     || ordering == OrderingMode::AsPrepared)
                     && nonnegative(limit.skin_mm)
@@ -552,6 +555,11 @@ pub struct TransferOptions {
     /// the skin over the start. Also permits a final fed drop through a
     /// proven floor skin when other approaches fail. Zero disables both.
     pub drop_beside_stock_rim: f64,
+    /// For an automatic finishing drop beside stock, permit approaching the
+    /// drop from inside a straight stroke, above its skin, at this maximum
+    /// slope in radians. The original axial plunge through the skin remains.
+    /// Requires a positive rim allowance. Default off.
+    pub drop_approach_angle: Option<f64>,
     /// Longest step in mm that may be cut straight from the end of one
     /// piece to the start of the next, as between rows that cut both ways.
     /// Its flutes may meet stock; a longer or blocked step is linked
@@ -593,6 +601,7 @@ impl Default for TransferOptions {
             exterior_row_links: false,
             direct_link_max_length: 2.0,
             drop_beside_stock_rim: 0.0,
+            drop_approach_angle: None,
             cutting_step_max_length: 0.0,
             full_retract_between_pieces: false,
             rapid_air_links: false,
@@ -617,6 +626,7 @@ impl TransferOptions {
         .all(nonnegative)
             && self.air_feed_mm_min.is_none_or(positive)
             && self.lift_back_angle.is_none_or(angle)
+            && self.drop_approach_angle.is_none_or(angle)
             && positive(self.min_lift_height)
     }
 }
@@ -840,6 +850,7 @@ flat_wire! {
     exterior_row_links: transfers.exterior_row_links if std::ops::Not::not,
     direct_link_max_length: transfers.direct_link_max_length,
     drop_beside_stock_rim: transfers.drop_beside_stock_rim if is_zero,
+    drop_approach_angle: transfers.drop_approach_angle if Option::is_none,
     lift_back_angle: transfers.lift_back_angle if Option::is_none,
     cutting_step_max_length: transfers.cutting_step_max_length if is_zero,
     full_retract_between_pieces: transfers.full_retract_between_pieces if std::ops::Not::not,

@@ -341,6 +341,9 @@ details > summary:hover { color: var(--text); }
 .opt small { display: block; color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .opt .t { color: var(--text-2); }
 .opt.err { grid-template-columns: 22px minmax(0, 1fr); }
+.clearance-group > summary { color: var(--bad); padding: 8px 6px; align-items: baseline; }
+.clearance-group > summary::before { flex-shrink: 0; }
+.clearance-group > .opt { width: 100%; }
 .opt.err .n { width: 20px; height: 20px; border-radius: 50%; background: var(--bad-bg); color: var(--bad); display: grid; place-items: center; font-weight: 700; }
 .opt .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--line-2); font: 500 11px var(--f-num); color: var(--text-2); }
 .panel-empty { padding: 32px 18px; color: var(--text-3); text-align: center; }

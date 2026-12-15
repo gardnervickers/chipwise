@@ -180,10 +180,10 @@ const TABLE: &[(&str, PickerInfo)] = &[
         info(
             Stage::FlatFinishing,
             "outline",
-            "The outer shape, cut to size or right through.",
-            "Outside profiles, cut-outs with tabs",
+            "Follow the inside or outside of a boundary, or cut along its center.",
+            "Profiles, bore walls, cut-outs with tabs",
             None,
-            "profile outside contour cut out tabs",
+            "profile inside outside contour bore wall cut out tabs",
         ),
     ),
     (

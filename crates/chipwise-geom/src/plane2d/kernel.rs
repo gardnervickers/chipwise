@@ -254,7 +254,7 @@ pub(super) fn match_components(
 
 pub(super) enum IntegerPathUse {
     Boolean,
-    Offset,
+    Offset(f64),
 }
 
 pub(super) const INTEGER_GRID_FLOOR_MM: f64 = 1e-8;
@@ -268,8 +268,8 @@ pub(super) fn integer_paths(
     chord: f64,
     path_use: IntegerPathUse,
 ) -> Result<Paths64> {
-    let quantize = |contour: &Contour2| {
-        let path = snap_path(contour, origin, grid, chord)?;
+    let quantize = |contour: &Contour2, hole: bool| {
+        let (path, mut sagitta) = snap_path(contour, origin, grid, chord)?;
         // A crossing can have cancelling signed area. Leave such paths to
         // the clipping kernel's winding rule.
         if has_noncollinear_vertices(&path) {
@@ -282,26 +282,38 @@ pub(super) fn integer_paths(
                 .iter()
                 .any(|s| matches!(s, Seg2::Arc { .. }))
         {
-            let refined = snap_path(contour, origin, grid, grid)?;
+            let (refined, error) = snap_path(contour, origin, grid, grid)?;
             if has_noncollinear_vertices(&refined) {
                 return Ok(Some(refined));
             }
+            sagitta = error;
         }
         match path_use {
             IntegerPathUse::Boolean => Ok(None),
-            // An offset can grow a collapsed boundary into a resolved island or hole.
-            IntegerPathUse::Offset => Err(Plane2dError::Resolution(COLLAPSED_OFFSET_BOUNDARY)),
+            IntegerPathUse::Offset(delta) => {
+                // All snapped vertices lie on one line (or point). Chords
+                // stay within one grid spacing of it, and arcs add at most
+                // their sagitta. No larger disk fits inside this strip, so a
+                // contraction beyond its half-width necessarily vanishes.
+                // Expanding the same ring could create a substantial feature.
+                let contraction = if hole { delta } else { -delta };
+                if contraction > grid + sagitta + contour.roundoff() {
+                    Ok(None)
+                } else {
+                    Err(Plane2dError::Resolution(COLLAPSED_OFFSET_BOUNDARY))
+                }
+            }
         }
     };
     let mut paths = Vec::new();
     for component in region.components() {
-        let Some(outer) = quantize(&component.outer)? else {
+        let Some(outer) = quantize(&component.outer, false)? else {
             // The component's holes have no enclosing filled area on this grid.
             continue;
         };
         paths.push(outer);
         for hole in &component.holes {
-            if let Some(path) = quantize(hole)? {
+            if let Some(path) = quantize(hole, true)? {
                 paths.push(path);
             }
         }
@@ -309,8 +321,13 @@ pub(super) fn integer_paths(
     Ok(paths)
 }
 
-fn snap_path(contour: &Contour2, origin: Point2, grid: f64, chord: f64) -> Result<Vec<Point64>> {
-    let (vertices, _) = contour.sample(chord, f64::INFINITY)?;
+fn snap_path(
+    contour: &Contour2,
+    origin: Point2,
+    grid: f64,
+    chord: f64,
+) -> Result<(Vec<Point64>, f64)> {
+    let (vertices, sagitta) = contour.sample(chord, f64::INFINITY)?;
     let mut path = Vec::with_capacity(vertices.len());
     for p in vertices {
         let point = integer_coordinate(p, origin, grid)?;
@@ -321,7 +338,7 @@ fn snap_path(contour: &Contour2, origin: Point2, grid: f64, chord: f64) -> Resul
     if path.len() > 1 && path.first() == path.last() {
         path.pop();
     }
-    Ok(path)
+    Ok((path, sagitta))
 }
 
 fn integer_cross(a: Point64, b: Point64, c: Point64) -> i128 {

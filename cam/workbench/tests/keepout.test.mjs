@@ -62,3 +62,33 @@ test('clamps follow stock top while a free keep-out keeps both Z limits', () => 
   assert.deepEqual([box.zMin, box.zMax], [-47, -42]);
   assert.equal(clearOfEverything(moved, taller), true);
 });
+
+test('a gap follows incoming stock and quick edits use the new seat without moving other fixtures', () => {
+  const [plate] = itemsAfter([], setup, {op:'add', preset:'fixture-plate'}).items;
+  const items = itemsAfter([plate], setup, {op:'add', preset:'toe-clamps'}).items;
+  const old = {...setup, fixtures:{items:[{id:plate.id, zMax:-20}]}};
+  const edit = (id, value) => itemsAfter(items, old, {id, part:'stockBottomGap', value});
+  for (const invalid of ['-1', 'Infinity', '', 'NaN']) assert.ok(edit(plate.id, invalid).error);
+  assert.ok(edit(items[1].id, '2').error);
+  const lowered = edit(plate.id, '2,5').items;
+  assert.deepEqual(lowered, [{...plate, stockBottomGap:2.5}, ...items.slice(1)]);
+  const work = inWork(lowered[0], old);
+  assert.deepEqual([work.zMin, work.zMax], [-37.5, -22.5]);
+  const thicker = itemsAfter(lowered, old, {id:plate.id, part:'z0', value:'-41'}).items;
+  const next = {...setup, stockBounds:{min:[0,0,-12], max:[100,60,0]}};
+  const moved = inWork(thicker[0], next);
+  assert.deepEqual([moved.zMin, moved.zMax], [-33, -14.5]);
+  assert.equal(clearOfEverything(thicker[0], next), true);
+  const spacer = block([30, 30], [8, 8], [-14.5, -12]);
+  assert.equal(clearOfEverything(thicker[0], next, [], [...thicker, spacer]), false);
+  assert.equal(clearOfEverything(thicker[0], next, [], [...thicker, {...spacer, setup:'other'}]), true);
+});
+
+test('a remounted plate uses the work-frame thickness before applying the gap', () => {
+  const h = Math.SQRT1_2;
+  const side = {...setup, frame:{rotation:[[h,0,h],[0,1,0],[-h,0,h]]}};
+  const plate = {...block([0,0],[8,8],[-8,0]), frame:'model', seat:'stockBottom', stockBottomGap:2};
+  const work = inWork(plate, side);
+  assert.equal(work.zMax, -22);
+  assert.ok(Math.abs(work.zMin - (-22 - 16*h)) < 1e-9);
+});

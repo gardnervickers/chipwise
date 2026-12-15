@@ -68,7 +68,10 @@ def check_distributions():
         if pin not in wheel_names or archive.read(pin).decode("ascii").strip() != digest:
             raise SystemExit("Wheel is missing its calculator source digest or contains a stale one")
     for name in names | wheel_names:
-        parts = Path(name).parts
+        path = Path(name)
+        parts = path.parts
+        if "cut_quality" in parts or path.name in {"motion_review.py", "test_motion_review.py"}:
+            raise SystemExit(f"Distribution includes offline cut review tools: {name}")
         if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
                 or "archive" in parts or "stepcam" in parts
                 or "target" in parts or "node_modules" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):

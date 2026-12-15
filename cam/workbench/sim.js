@@ -65,6 +65,7 @@ function prepareTimeline(manifest) {
     // A simulation plays before its plan is checked; `problems` are the
     // check's, and are empty until then.
     verified:manifest.verified !== false, built:manifest.built, stockPitchMm:manifest.stockPitchMm,
+    stockInspection:manifest.stockInspection === true,
     joints, jointIndex, kinematics, ops, tools, problems, count, total,
     t0:Float64Array.from(segments.t0),
     t1:Float64Array.from(segments.t1),

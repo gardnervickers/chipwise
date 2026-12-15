@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
+import { chartToModel, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -37,8 +37,14 @@ test('levels and planes follow the chart axis, so a flipped setup measures down 
 });
 
 test('a bottom the cuts do not reach says where they stop', () => {
-  const rows = heightLevels(block, {bottom:{from:'modelBottom', offset:-1}}, {bottom:{z:-24.5}, used:{bottom:{z:-22.95, how:'deepest cut'}}});
-  assert.match(rows.at(-1).source, /cuts stop at -22\.95$/);
+  const readout = {bottom:{z:-24.5}, used:{bottom:{z:-22.95, how:'deepest cut'}}};
+  const rows = heightLevels(block, {bottom:{from:'modelBottom', offset:-1}}, readout);
+  assert.equal(rows.at(-1).z, -24.5);
+  assert.equal(cutDepthComparison(readout), 'Deepest cut Z -22.95 · 1.55 mm above bottom');
+  assert.equal(cutDepthComparison({bottom:{z:-5}, used:{bottom:{z:-4.8}}}), 'Deepest cut Z -4.8 · 0.2 mm above bottom');
+  assert.equal(cutDepthComparison({chart:{surface:'cylinder'}, bottom:{z:12}, used:{bottom:{z:11.95}}}), 'Deepest cut R 11.95 · 0.05 mm inside bottom');
+  assert.equal(cutDepthComparison({bottom:{z:-5}, used:{bottom:{z:-5.00001}}}), '');
+  assert.equal(cutDepthComparison({bottom:{z:-5}}), '');
 });
 
 // A cut that turns the part: levels are radii from the rotary axis along model x.
@@ -110,7 +116,16 @@ test('an automatic side bottom shows the axis even with floor allowance', () => 
   const readout = {levels:{bottomLimit:0}, used:{bottom:{z:0.2, how:'deepest cut'}}};
   const bottom = heightLevels(block, {}, readout).at(-1);
   assert.equal(bottom.z, 0);
-  assert.match(bottom.source, /cuts stop at 0.2$/);
+  assert.equal(cutDepthComparison(readout), 'Deepest cut Z 0.2 · 0.2 mm above bottom');
   const edited = heightLevels(block, {bottom:{from:'stockTop', offset:-8.5}}, {...readout, bottom:{z:-1.5}});
   assert.equal(edited.at(-1).z, -1.5);
+});
+
+test('drill travel stays mouth-relative even with a raised origin and a stepped pilot', () => {
+  const travel = {fullDiameterMm:7.8, tipTravelMm:8.851506};
+  for (const top of [0, 23]) {
+    assert.equal(cutDepthComparison({used:{bottom:{z:top - travel.tipTravelMm}}}, travel),
+      'Max travel · full diameter 7.8 mm · tip 8.852 mm');
+  }
+  assert.equal(cutDepthComparison({}, {tipTravelMm:4}), '');
 });

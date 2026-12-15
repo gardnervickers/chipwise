@@ -108,6 +108,21 @@ export function subscribe(source, onEvent) {
   return () => source.close();
 }
 
+// Collapse adjacent repeats in the inspector only. The original indices,
+// positions and times remain separate stops. A source witness or identity
+// is never inferred from a display string.
+export function clearanceGroups(errors) {
+  const groups = [];
+  for (const [index, row] of errors.entries()) {
+    const f = row.findingEvidence;
+    const key = JSON.stringify([row.code, f?.class, f?.code, f?.body, f?.tool_part, row.text]);
+    const last = groups.at(-1);
+    if (last?.key === key) last.indices.push(index);
+    else groups.push({key, text:row.text, indices:[index]});
+  }
+  return groups;
+}
+
 // A toolpath's collisions: errors the planner found on a path it still
 // made. Each with a time on it lands on the job clock at its toolpath's
 // start plus that time, in clock order, so playback can stop there.

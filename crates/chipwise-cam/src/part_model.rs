@@ -18,6 +18,9 @@ use crate::{
     geometry_identity::{EdgeReference, FaceReference, GeometryIdentity, ImportedEntity},
 };
 
+mod bores;
+mod opening;
+
 struct PartMesh {
     vertices: Arc<[Point3]>,
     triangles: Vec<[u32; 3]>,
@@ -164,7 +167,7 @@ impl PartModel {
         source: Arc<Vec<u8>>,
         sha256: &str,
         bounds: Bounds,
-        analysis: &Value,
+        analysis: &mut Value,
         mesh: &Value,
         identity: GeometryIdentity,
     ) -> Result<Self, String> {
@@ -207,6 +210,12 @@ impl PartModel {
         if faces.len() != slots || faces.iter().enumerate().any(|(slot, face)| face.id != slot) {
             return Err("STEP face records must match the mesh slots".into());
         }
+        bores::qualify(
+            analysis,
+            &buffers,
+            &faces,
+            mesh["deflection_mm"].as_f64().unwrap_or_default(),
+        )?;
         let features: Vec<FeatureAssociation> = read(analysis, "features")?;
         let mut feature_slots = HashMap::new();
         for (slot, feature) in features.iter().enumerate() {

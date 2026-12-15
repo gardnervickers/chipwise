@@ -117,7 +117,7 @@ pub(super) fn geometry(
                     )?);
                 }
                 band.as_object_mut().unwrap().remove("complete_profile");
-                regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"wall_mesh_reserve_mm":band["wall_mesh_reserve_mm"],"max_tool_diameter":band["max_tool_diameter"]}));
+                regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"max_tool_diameter":band["max_tool_diameter"]}));
             }
             OpKind::EdgeChamfer => {
                 chamfer_guides.push(
@@ -164,8 +164,8 @@ pub(super) fn geometry(
                 let mut matching = templates
                     .iter()
                     .filter(|t| t["kind"] == kind && t.get("refusal").is_none())
-                    .filter(|t| slot_matches(t, &profile, guide.closed, z, &ids, surface));
-                let slot = matching.next().cloned().or_else(|| {
+                    .filter_map(|t| match_slot(t, &profile, guide.closed, z, &ids, surface));
+                let slot = matching.next().or_else(|| {
                     if !guide.closed {
                         return None;
                     }
@@ -253,132 +253,17 @@ pub(super) fn capsule_rim(
     surface: &SurfaceTargets<'_>,
     z: f64,
 ) -> Result<crate::GeometryChain, String> {
-    if slot["ends"]
-        .as_array()
-        .is_some_and(|ends| ends.iter().any(|v| v != "round"))
-    {
-        return Err("This slot has no full round-ended perimeter.".into());
-    }
-    let endpoint = |key: &str| {
-        serde_json::from_value::<[f64; 2]>(slot[key].clone())
-            .map(Point2::from_array)
-            .map_err(|_| "Missing slot centerline endpoint.")
-    };
-    let (a, b) = (endpoint("a")?, endpoint("b")?);
-    let radius = slot["width"]
-        .as_f64()
-        .filter(|v| *v > 0.0)
-        .ok_or("Missing slot width.")?
-        * 0.5;
-    let line = chipwise_geom::plane2d::Seg2::Line { from: a, to: b };
-    let transform = crate::plan::setup_transform(surface.setup)?;
-    let tolerance = surface.part.mesh["deflection_mm"].as_f64().unwrap_or(0.04) + 0.002;
-    let on_wall = |p: Point2| (line.closest_point(p).distance(p) - radius).abs() <= tolerance;
-    let incidence = surface
-        .edges
-        .get_or_init(|| surface.part.edge_faces())
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let features = slot["features"]
-        .as_array()
-        .ok_or("Slot has no recognized feature identity.")?;
-    let wall_ids: std::collections::BTreeSet<_> = surface.part.analysis["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|feature| features.contains(&feature["id"]))
-        .flat_map(|f| f["faces"].as_array().into_iter().flatten())
-        .filter_map(Value::as_u64)
-        .collect();
-    let axis: [f64; 3] = serde_json::from_value(surface.setup["rotation"][2].clone())
-        .map_err(|_| "Missing slot setup axis.")?;
-    let mut sweeps = [0.0_f64; 2];
-    let mut identified = false;
-    let mut ids = Vec::new();
-    for (i, owners) in incidence.iter().enumerate() {
-        if owners.is_empty() {
-            continue;
-        }
-        let flat: Vec<f64> = serde_json::from_value(surface.part.mesh["edges"][i].clone())
-            .map_err(|e| e.to_string())?;
-        let (samples, extra) = flat.as_chunks::<3>();
-        if !extra.is_empty() || samples.len() < 2 {
-            continue;
-        }
-        let pts: Vec<_> = samples.iter().copied().map(&transform).collect();
-        if pts.iter().any(|p| (p[2] - z).abs() > 0.002) {
-            continue;
-        }
-        let pts: Vec<_> = pts.iter().map(|p| Point2::new(p[0], p[1])).collect();
-        if !pts.iter().copied().all(on_wall) {
-            continue;
-        }
-        if let Some(circle) = surface.part.mesh["chamfer_edges"][i]
-            .get("circle")
-            .filter(|c| c.is_object())
-        {
-            // The display polyline can decimate a true semicircle to a handful
-            // of chords. Test its native center, axis and sweep, not chord midpoints.
-            let center = serde_json::from_value::<[f64; 3]>(circle["center"].clone())
-                .map_err(|_| "Invalid slot end arc center.")?;
-            let normal = serde_json::from_value::<[f64; 3]>(circle["axis"].clone())
-                .map_err(|_| "Invalid slot end arc axis.")?;
-            let [x, y, cz] = transform(center);
-            let Some(cap) = [a, b]
-                .iter()
-                .position(|c| c.distance(Point2::new(x, y)) <= 0.002)
-            else {
-                continue;
-            };
-            if (cz - z).abs() > 0.002
-                || axis
-                    .into_iter()
-                    .zip(normal)
-                    .map(|(x, y)| x * y)
-                    .sum::<f64>()
-                    .abs()
-                    < 0.999_999
-            {
-                continue;
-            }
-            sweeps[cap] += circle["sweep"]
-                .as_f64()
-                .ok_or("Invalid slot end arc sweep.")?
-                .abs();
-        } else if !pts.windows(2).all(|w| on_wall((w[0] + w[1]) * 0.5)) {
-            continue;
-        }
-        ids.push(format!("edge-{i}"));
-        identified |= owners
-            .iter()
-            .any(|&owner| wall_ids.contains(&(owner as u64)));
-    }
-    if !identified {
-        return Err("No slot rim adjoins its recognized walls at the selected level.".into());
-    }
-    let chain = surface.part.geometry_chain(&ids, false)?;
-    if !chain.closed {
-        return Err("The slot mouth is not a complete closed STEP loop.".into());
-    }
-    if sweeps
-        .iter()
-        .any(|sweep| (sweep - std::f64::consts::PI).abs() * radius > tolerance)
-    {
-        return Err(
-            "The STEP rim does not contain both complete round ends of the recognized slot.".into(),
-        );
-    }
-    Ok(chain)
+    capsule::recognized_rim(slot, surface, z).map(|(chain, _)| chain)
 }
 
-fn slot_matches(
+fn match_slot(
     slot: &Value,
     profile: &[[f64; 3]],
     closed: bool,
     z: f64,
     ids: &[String],
     surface: &SurfaceTargets<'_>,
-) -> bool {
+) -> Option<Value> {
     if ![
         &slot["floor_z"],
         slot.get("rim_z").unwrap_or(&slot["top_z"]),
@@ -386,7 +271,7 @@ fn slot_matches(
     .iter()
     .any(|v| v.as_f64().is_some_and(|h| (h - z).abs() < 0.001))
     {
-        return false;
+        return None;
     }
     let xy = |p: &[f64; 3]| Point2::new(p[0], p[1]);
     let endpoint = |key: &str| {
@@ -394,41 +279,37 @@ fn slot_matches(
             .ok()
             .map(Point2::from_array)
     };
-    let (Some(a), Some(b)) = (endpoint("a"), endpoint("b")) else {
-        return false;
-    };
+    let (a, b) = (endpoint("a")?, endpoint("b")?);
     if !closed {
         let start = xy(&profile[0]);
         let end = xy(profile.last().unwrap());
         let line = chipwise_geom::plane2d::Seg2::Line { from: a, to: b };
-        return ((start.distance(a) < 0.001 && end.distance(b) < 0.001)
+        return (((start.distance(a) < 0.001 && end.distance(b) < 0.001)
             || (start.distance(b) < 0.001 && end.distance(a) < 0.001))
             && profile
                 .iter()
-                .all(|p| line.closest_point(xy(p)).distance(xy(p)) < 0.001);
+                .all(|p| line.closest_point(xy(p)).distance(xy(p)) < 0.001))
+        .then(|| slot.clone());
     }
-    let floor_match = super::feature_chains::slot_floors(slot, surface).is_ok_and(|floors| {
-        floors.into_iter().any(|floor| {
-            surface.part.face_chains(floor as usize).is_ok_and(|rings| {
-                // Each selected guide must be one entire physical floor wire.
-                rings.iter().any(|rim| {
-                    rim.edges.len() == ids.len()
-                        && rim.edges.iter().all(|e| {
-                            ids.iter()
-                                .any(|id| e.strip_prefix("edge-") == Some(id.as_str()))
-                        })
-                })
+    let matches = |rim: &crate::GeometryChain| {
+        rim.edges.len() == ids.len()
+            && rim.edges.iter().all(|edge| {
+                ids.iter()
+                    .any(|id| edge.strip_prefix("edge-") == Some(id.as_str()))
             })
+    };
+    if super::feature_chains::slot_floors(slot, surface).is_ok_and(|floors| {
+        floors.into_iter().any(|floor| {
+            surface
+                .part
+                .face_chains(floor as usize)
+                .is_ok_and(|rings| rings.iter().any(matches))
         })
-    });
-    floor_match
-        || capsule_rim(slot, surface, z).is_ok_and(|rim| {
-            rim.edges.len() == ids.len()
-                && rim.edges.iter().all(|edge| {
-                    ids.iter()
-                        .any(|id| edge.strip_prefix("edge-") == Some(id.as_str()))
-                })
-        })
+    }) {
+        return Some(slot.clone());
+    }
+    let (rim, measured) = capsule::recognized_rim(slot, surface, z).ok()?;
+    matches(&rim).then_some(measured)
 }
 
 /// The lowest point, in the setup frame, of the faces either side of the
@@ -562,7 +443,6 @@ pub(super) fn wall_band(
                 })
                 .collect::<Vec<_>>();
             selected["faces"] = json!(selected_faces);
-            selected["wall_mesh_reserve_mm"] = template["wall_mesh_reserve_mm"].clone();
             selected["max_tool_diameter"] = template["max_tool_diameter"].clone();
             if selected_faces.len() == faces.len() && closed == ring.is_closed() && !closed {
                 let first = xy(&profile[0]);

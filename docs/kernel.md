@@ -39,6 +39,49 @@ For example, keep the same pocket, cutter and stock allowance. A fixed setup per
 | How will this machine express motion? | [Kinematics](../crates/chipwise-kinematics) and [posts](../crates/chipwise-post) | Select actual joint solutions and preserve winding, events and source intervals through coordinate conversion and output rounding. The controller owns real-time interpolation. |
 | What can the host release? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Bind evidence to the current inputs and posted motion. Preserve the affected operation, contact and location through replay. Presentation supplies wording. |
 
+## Local stock inspection
+
+An embedded client can ask [`Playback::can_inspect_stock`](../crates/chipwise/src/replay/inspection.rs)
+before opening an inspector. `inspect_stock` takes the setup plane, XYZ center,
+square width in millimetres, playback position and a cancellation flag. Position
+is the zero-based move index plus its fractional progress. The end is the move
+count. Use the matching **planned** playback for this clock. A posted program can
+have different segment boundaries.
+
+The inspector supports round bars and setup-aligned boxes.
+It crops the fine grid to the requested window. A bar keeps its original
+work-frame endpoints and radius, even when its axis is tilted. Each ray
+starts with the part of the cylinder inside the window. The inspector
+sweeps the original blank at a local pitch using all preceding motions
+and the full active motion. First contact at the requested time determines
+occupancy. An offscreen tool center can still cut the window. The section
+samples 256 × 256 points at pixel centers from the bottom row up, with independent
+stock and model masks. The grid is anchored to the blank with about 64 cells
+across the window. Actual XYZ pitches are returned. The sample count alone tells
+you little about resolved detail.
+
+The workbench can highlight the first cutting move to remove each sample.
+**Removed by** filters those samples by operation in the current setup up to
+the playhead. Earlier setups supply the incoming stock. A second pass through
+empty space gets no credit. **Here** counts highlighted pixels times their
+area in this plane. **Total** uses the whole operation, including future
+moves, on the coarser or finer job grid. The server computes the volume
+breakdown on first request and shares it within that setup playback. A thin
+cut can appear in a zoomed section and still have a zero volume estimate.
+
+Keep each preceding `Arc<Playback>` alive while inspecting a job with multiple
+setups. A flip, translation or axis swap maps the requested window back to the
+original blank. The inspector replays each earlier setup to completion on the
+fine window and transfers those intervals into the next setup. It stores only
+weak references to prior playbacks. Evicting one makes inspection unavailable.
+
+This view is approximate. It cannot change planning stock, verification,
+collision reports or permission to post. It cannot inspect mesh stock,
+tilted boxes or oblique remounts. Excessive sweep work or subdivision
+returns an error. A host must discard a response after a revision, setup,
+playhead or window change. See the [workbench client](../cam/workbench/src/ui/StockInspection.tsx)
+and [replay comparisons](research/local-refinement/README.md).
+
 ## Authored machining choices
 
 The [method catalog](../crates/chipwise-cam/src/engine/spec/commands.rs) and
@@ -59,6 +102,29 @@ can supply the traversal when Pattern was absent. Conflicting pins require
 an edit. Choosing a fresh Pattern clears the old Linking choice. Pass angle
 applies to rows. Waterline's flat-area stepover controls the rows across
 detected flats, while axial spacing controls the levels on the walls.
+
+## Stock during linking
+
+A scheduled pass can enter space opened by earlier cuts. Only moves the
+linker has accepted can remove material for a later check. An approach
+cannot clear its own path, and a rejected or skipped pass earns no credit.
+
+The [linker](../crates/chipwise-camcore/src/link/mod.rs) offers three
+[stock policies](../crates/chipwise-camcore/src/link/options.rs). Incoming
+uses the operation's initial snapshot throughout. Rolling commits accepted
+batches as it goes. Flat finish uses OnDemand. With fixed workholding,
+removal can only reduce the material present. An older snapshot is therefore
+conservative for clearance and upper bounds on engagement. When it blocks a
+pass, the linker can replay the accepted prefix, discard stock-dependent
+certificates and retry the same pass. This avoids replaying after every row.
+An unavailable successor leaves the original check in force.
+
+Each [link attempt](../crates/chipwise-camcore/src/link/progress.rs) owns
+its intermediate snapshots. Backing out an earlier batch discards its stock
+and any proofs that relied on it. Normal operation replay still determines
+the stock passed to the next operation. The [layer tests](../crates/chipwise-camcore/tests/link/mutations.rs)
+cover successive cuts, a missing middle cut, read-only stock and a batch
+that needs no replay.
 
 ## Adaptive roughing
 

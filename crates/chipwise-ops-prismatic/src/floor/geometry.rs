@@ -167,9 +167,9 @@ impl<'a> Floors<'a> {
         Ok(levels)
     }
 
-    /// The tool-centre area over a floor level and, when `run_out` is
-    /// positive, that area grown by `run_out` past open edges.
-    pub(super) fn region(
+    /// Each tool-centre area and its optional extension past open edges.
+    /// Off-edge centres have no extension of their own.
+    pub(super) fn regions(
         &self,
         ctx: &PatternCtx<'_>,
         level: Level,
@@ -179,7 +179,7 @@ impl<'a> Floors<'a> {
         max_opening: f64,
         run_out: f64,
         options: OffsetOptions,
-    ) -> Result<(Region2, Option<Region2>), PlanError> {
+    ) -> Result<Vec<(Region2, Option<Region2>)>, PlanError> {
         let mut region = Region2::from_projected_triangles(
             level.triangles.into_iter().map(|index| {
                 self.mesh.triangles()[index].map(|vertex| self.local[vertex as usize].truncate())
@@ -191,26 +191,45 @@ impl<'a> Floors<'a> {
             region = fill_openings_in(ctx, &region, max_opening, options)?;
         }
         let centres = self.reachable(ctx, region.clone(), tip, corner, wall, options)?;
-        if centres.components().is_empty() {
-            // A narrow outside step can be cut with the centre off the
-            // edge. Only the flat bottom can touch the floor. Keep the
-            // openings and recheck the full profile against raised material.
-            let reach = ctx.cutter.profile().max_radius() - corner;
-            let overhang = grow(ctx, &region, reach, options)?;
-            let centres = self.reachable(ctx, overhang, tip, corner, wall, options)?;
-            // These centres already reach the run-out edge.
-            return Ok((centres, None));
+        let mut areas = Vec::new();
+        let reach = ctx.cutter.profile().max_radius() - corner;
+        let pad = 4.0 * options.tolerance_mm;
+        if centres != region && reach > pad {
+            // A shelf can narrow along its length, or share its level with
+            // a wider flat. Add off-edge centres only where an ordinary
+            // centre cannot bring the flat bottom over the selected face.
+            // Allow for the wall shadow's padding and the return offset.
+            // Coincident boundaries can otherwise leave rounding strips.
+            let covered = centres
+                .offset(
+                    reach + 2.0 * pad + centres.approximation().total_error_mm(),
+                    options,
+                )
+                .map_err(|error| planar_at(ctx, "floor coverage", error))?
+                .region;
+            let remaining = combine(ctx, &region, &covered, BooleanOp::Difference, options)?;
+            if !remaining.components().is_empty() {
+                // Require resolvable overlap with the floor. Preserve its
+                // openings and recheck the full cutter against raised material.
+                let candidates = grow(ctx, &remaining, &region, reach - pad, options)?;
+                let overhang = self.reachable(ctx, candidates, tip, corner, wall, options)?;
+                if !overhang.components().is_empty() {
+                    areas.push((overhang, None));
+                }
+            }
         }
-        if run_out <= 0.0 {
-            return Ok((centres, None));
+        if !centres.components().is_empty() {
+            let extension = if run_out > 0.0 {
+                // The wall shadow can open a hole in the centre area out
+                // to the edge. It remains a hole in the selected floor.
+                let grown = grow(ctx, &centres, &region, run_out, options)?;
+                Some(self.reachable(ctx, grown, tip, corner, wall, options)?)
+            } else {
+                None
+            };
+            areas.insert(0, (centres, extension));
         }
-        // Where nothing stands above the floor past its outline, the cutter
-        // can carry on until it is clear of the face and the wall stock
-        // beside it, and come in from outside the part. What stands above
-        // the floor is taken out of that again.
-        let grown = grow(ctx, &centres, run_out, options)?;
-        let grown = self.reachable(ctx, grown, tip, corner, wall, options)?;
-        Ok((centres, Some(grown)))
+        Ok(areas)
     }
 
     /// The tool-centre area over `region` clear of the part that stands
@@ -346,11 +365,12 @@ impl<'a> Floors<'a> {
     }
 }
 
-/// `region` grown by `reach`, with its holes kept: [fill_openings_in] alone
-/// decides which openings the cutter crosses.
+/// Grow `region` by `reach`, keeping the openings of `floor`. Only
+/// [fill_openings_in] decides which openings the cutter crosses.
 fn grow(
     ctx: &PatternCtx<'_>,
     region: &Region2,
+    floor: &Region2,
     reach: f64,
     options: OffsetOptions,
 ) -> Result<Region2, PlanError> {
@@ -358,7 +378,7 @@ fn grow(
         .offset(reach, options)
         .map_err(|error| planar_at(ctx, "floor run-out past open edges", error))?
         .region;
-    let holes: Vec<_> = region
+    let holes: Vec<_> = floor
         .components()
         .iter()
         .flat_map(|component| component.holes.iter().cloned())
@@ -513,7 +533,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(
+                .regions(
                     &ctx,
                     level,
                     axial,
@@ -524,6 +544,7 @@ mod tests {
                     OffsetOptions::default(),
                 )
                 .unwrap()
+                .remove(0)
                 .0;
             assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
             assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);
@@ -582,8 +603,8 @@ mod tests {
             .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
             .unwrap()
             .remove(0);
-        let (centres, grown) = geometry
-            .region(
+        let areas = geometry
+            .regions(
                 &ctx,
                 level,
                 0.0,
@@ -594,7 +615,9 @@ mod tests {
                 OffsetOptions::default(),
             )
             .unwrap();
-        let grown = grown.expect("a run-out was asked for");
+        let [(centres, Some(grown))] = areas.as_slice() else {
+            panic!("the wall allowance should not create a separate overhang");
+        };
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let bounds = centres.bounds();
         assert!(
@@ -621,18 +644,146 @@ mod tests {
         }
     }
 
+    fn rectangle(x0: f64, x1: f64, y0: f64, y1: f64, z: f64) -> [Point3; 4] {
+        [
+            Point3::new(x0, y0, z),
+            Point3::new(x1, y0, z),
+            Point3::new(x1, y1, z),
+            Point3::new(x0, y1, z),
+        ]
+    }
+
+    fn patches(faces: &[[Point3; 4]]) -> TriMesh {
+        let count = faces.len() as u32;
+        TriMesh::new(
+            faces.concat(),
+            (0..count)
+                .flat_map(|i| {
+                    let a = 4 * i;
+                    [[a, a + 1, a + 2], [a, a + 2, a + 3]]
+                })
+                .collect(),
+            (0..count).flat_map(|i| [FaceId(i); 2]).collect(),
+            (0..count)
+                .map(|i| FaceInfo {
+                    id: FaceId(i),
+                    hint: SurfaceHint::Freeform,
+                })
+                .collect(),
+            Default::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rows_reach_the_narrow_end_of_a_taper_beside_a_wall() {
+        use super::super::{FloorDirection, FloorFinish, FloorOptions, FloorPattern, Pass};
+
+        // The wall is at X=0. The shelf tapers from 5 to 0.5 mm over 45 mm.
+        let mut shelf = rectangle(-5., 0., 0., 45., 0.);
+        shelf[3].x = -0.5;
+        let mesh = patches(&[shelf, rectangle(0., 10., -10., 55., 2.)]);
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let geometry = Floors::new(&mesh, frame.inverse());
+        let options = OffsetOptions::default();
+        for corner in [0.0, 1.0] {
+            let shape = if corner == 0.0 {
+                CutterShape::Flat { diameter: 6.0 }
+            } else {
+                CutterShape::Bull {
+                    diameter: 6.0,
+                    corner_radius: corner,
+                }
+            };
+            let cutter = Cutter::new(shape, 10.).unwrap();
+            let ctx = PatternCtx {
+                op: &OpId("taper".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            };
+            let level = geometry
+                .levels(&ctx, &Target::WholePart, Some(0.))
+                .unwrap()
+                .remove(0);
+            let areas = geometry
+                .regions(&ctx, level, 0., corner, 0.15, 0., 3.15, options)
+                .unwrap();
+            assert_eq!(areas.len(), 2);
+            assert!(areas[0].1.is_some() && areas[1].1.is_none());
+            assert_eq!(areas[1].0.components().len(), 1);
+            let pattern = FloorFinish::new(FloorOptions {
+                stepover_mm: 0.9,
+                wall_allowance_mm: 0.15,
+                floor_allowance_mm: 0.,
+                pattern: FloorPattern::Parallel {
+                    angle_rad: None,
+                    zigzag: false,
+                },
+                boundary_cleanup: false,
+                direction: FloorDirection::Climb,
+                detect_z: None,
+                cut_over_holes_mm: 0.,
+            });
+            let mut passes = Vec::new();
+            for (centres, run_out) in areas {
+                pattern
+                    .fill(
+                        &PatternCtx {
+                            region: Some(&centres),
+                            ..ctx
+                        },
+                        &centres,
+                        run_out.as_ref(),
+                        options,
+                        &mut passes,
+                    )
+                    .unwrap();
+            }
+            let rows: Vec<_> = passes
+                .iter()
+                .flat_map(|pass| {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!()
+                    };
+                    &path.segments
+                })
+                .collect();
+            for row in &rows {
+                for point in [row.from(), row.to()] {
+                    assert!(point.x <= -3.15, "wall allowance at {point:?}");
+                    assert!(
+                        point.y >= -3.151 && point.y <= 48.151,
+                        "run-out at {point:?}"
+                    );
+                }
+            }
+            // Both the broad end and the stretch narrower than the cutter
+            // radius must see actual strokes within flat-bottom reach.
+            for y in 1..45 {
+                let y = f64::from(y);
+                let x = -(corner + 0.3);
+                if x > -5. + 0.1 * y {
+                    let point = Point2::new(x, y);
+                    assert!(
+                        rows.iter()
+                            .any(|row| row.closest_point(point).distance(point) < 3. - corner),
+                        "missed {point:?} with corner {corner}: {rows:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn outside_lip_allows_overhang_but_a_closed_channel_does_not() {
         // The selected floor is 1.2 mm wide with a wall to its right.
         // A 6 mm cutter must run with its centre outside the left edge.
-        let rectangle = |x0, x1, y0, y1, z| {
-            [
-                Point3::new(x0, y0, z),
-                Point3::new(x1, y0, z),
-                Point3::new(x1, y1, z),
-                Point3::new(x0, y1, z),
-            ]
-        };
         let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
         let chart = PlaneChart::new(frame);
         let cutter = Cutter::new(CutterShape::Flat { diameter: 6.0 }, 10.0).unwrap();
@@ -646,7 +797,7 @@ mod tests {
             depth: 0.0,
             cancellation: &Default::default(),
         };
-        for closed in [false, true] {
+        for (closed, separate) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut faces = vec![
                 rectangle(0., 1.2, 0., 10., 0.),
                 rectangle(1.2, 10., -10., 20., 2.),
@@ -658,32 +809,17 @@ mod tests {
                     rectangle(0., 1.2, 10., 20., 2.),
                 ]);
             }
-            let count = faces.len() as u32;
-            let mesh = TriMesh::new(
-                faces.concat(),
-                (0..count)
-                    .flat_map(|i| {
-                        let a = 4 * i;
-                        [[a, a + 1, a + 2], [a, a + 2, a + 3]]
-                    })
-                    .collect(),
-                (0..count).flat_map(|i| [FaceId(i); 2]).collect(),
-                (0..count)
-                    .map(|i| FaceInfo {
-                        id: FaceId(i),
-                        hint: SurfaceHint::Freeform,
-                    })
-                    .collect(),
-                Default::default(),
-            )
-            .unwrap();
+            if separate {
+                faces.push(rectangle(30., 50., 0., 10., 0.));
+            }
+            let mesh = patches(&faces);
             let geometry = Floors::new(&mesh, frame.inverse());
             let level = geometry
-                .levels(&ctx, &Target::Faces(vec![FaceId(0)]), None)
+                .levels(&ctx, &Target::WholePart, Some(0.))
                 .unwrap()
                 .remove(0);
-            let (centres, _) = geometry
-                .region(
+            let areas = geometry
+                .regions(
                     &ctx,
                     level,
                     0.,
@@ -694,14 +830,70 @@ mod tests {
                     OffsetOptions::default(),
                 )
                 .unwrap();
-            if closed {
-                assert!(centres.components().is_empty());
-            } else {
-                assert!(centres.signed_clearance(Point2::new(-2., 5.)) > 0.);
-                let bounds = centres.bounds();
-                assert!((bounds.max.x + 1.95).abs() < 0.001, "{bounds:?}");
-                assert!((bounds.min.x + 3.).abs() < 0.001, "{bounds:?}");
+            assert_eq!(areas.len(), usize::from(separate) + usize::from(!closed));
+            if separate {
+                let centres = &areas[0].0;
+                assert!(centres.signed_clearance(Point2::new(30.01, 5.)) > 0.);
+                assert!(centres.signed_clearance(Point2::new(29.99, 5.)) < 0.);
             }
+            if !closed {
+                let (centres, run_out) = areas.last().unwrap();
+                assert!(run_out.is_none());
+                assert!(centres.signed_clearance(Point2::new(-2., 5.)) > 0.);
+                assert!(centres.signed_clearance(Point2::new(-1.949, 5.)) < 0.);
+                assert!(centres.signed_clearance(Point2::new(-1.951, 5.)) > 0.);
+                assert!((centres.bounds().min.x + 3.).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn overhang_respects_a_kept_opening_beside_a_narrow_shelf() {
+        // The right side of the 4 mm opening is only 0.5 mm from a
+        // raised wall. The centre can fit over the opening if allowed.
+        let mesh = patches(&[
+            rectangle(0., 8., 0., 20., 0.),
+            rectangle(8., 12., 0., 8., 0.),
+            rectangle(8., 12., 12., 20., 0.),
+            rectangle(12., 12.5, 0., 20., 0.),
+            rectangle(12.5, 20., -5., 25., 2.),
+        ]);
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2. }, 3.).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("shelf-hole".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        for fill in [0., 5.] {
+            let level = geometry
+                .levels(&ctx, &Target::WholePart, Some(0.))
+                .unwrap()
+                .remove(0);
+            let areas = geometry
+                .regions(&ctx, level, 0., 0., 0., fill, 1., OffsetOptions::default())
+                .unwrap();
+            let in_opening = Point2::new(11.4, 10.);
+            assert_eq!(
+                areas
+                    .iter()
+                    .any(|(centres, _)| centres.signed_clearance(in_opening) > 0.),
+                fill > 0.
+            );
+            assert_eq!(
+                areas
+                    .iter()
+                    .filter_map(|(_, extension)| extension.as_ref())
+                    .any(|extension| extension.signed_clearance(Point2::new(11.4, 8.5)) > 0.),
+                fill > 0.
+            );
         }
     }
 
@@ -789,7 +981,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(
+                .regions(
                     &ctx,
                     level,
                     0.0,
@@ -800,6 +992,7 @@ mod tests {
                     OffsetOptions::default(),
                 )
                 .unwrap()
+                .remove(0)
                 .0;
             assert_eq!(
                 region.signed_clearance(centre) > 0.0,
@@ -865,7 +1058,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(
+                .regions(
                     &ctx,
                     level,
                     0.0,
@@ -876,6 +1069,7 @@ mod tests {
                     OffsetOptions::default(),
                 )
                 .unwrap()
+                .remove(0)
                 .0;
             assert_eq!(
                 region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0,

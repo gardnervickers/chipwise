@@ -23,6 +23,8 @@ pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK
 
 mod derived;
 pub use derived::derived_parameters;
+mod seats;
+pub use seats::{AngularPatch, split_countersinks, split_cylinders};
 
 use crate::engine::spec::commands;
 pub use crate::engine::spec::commands::{
@@ -402,6 +404,7 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
         EdgeChamfer => const { &[&CHAMFER_ANGLE, &CUT_DIRECTION] },
         Trace => const { &[&LEAD_OVERLAP, &CUT_DIRECTION] },
         WaterlineFinish => const { &[&CUT_DIRECTION] },
+        SwarfFinish => const { &[&CLEARANCE] },
         Spot => const { &[&PECK, &CHIP_BREAK] },
         Slot | Bore | Holes | Drilling | Counterbore => const { &[&STEPOVER] },
         Roughing => const { &[&RAMP_ANGLE] },
@@ -422,9 +425,22 @@ fn check_options(
     let withdrawn = kind.map(withdrawn_options).unwrap_or_default();
     let mut errors = Vec::new();
     for (key, value) in overrides {
-        if withdrawn.iter().any(|setting| names(setting, key)) {
+        // A withdrawn height may also be stored as a named reference
+        // and offset, nested under the heights setting.
+        if let Some(field) = withdrawn.iter().find_map(|setting| {
+            if names(setting, key) {
+                Some(key.as_str())
+            } else if setting.family == spec::SettingFamily::Heights
+                && names(&settings::HEIGHTS, key)
+                && !value[setting.client].is_null()
+            {
+                Some(setting.client)
+            } else {
+                None
+            }
+        }) {
             errors.push(OptionError {
-                field: key.clone(),
+                field: field.into(),
                 reason: format!(
                     "not supported by {}. Clear the override",
                     method_label(command, method)

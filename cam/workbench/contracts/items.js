@@ -17,8 +17,7 @@ export function forSetup(item, setupId) {
 }
 
 // Setup frames are {originModel, rotation}, rotation row-wise model→work:
-// work = R (model − o), so model = Rᵀ work + o. Boxes stay axis-aligned under
-// the quarter-turn rotations setups use, so two corners carry a box across.
+// work = R (model − o), so model = Rᵀ work + o.
 export const toWork = (frame, p) => {
   const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
   const d = p.map((v, i) => v - o[i]);
@@ -29,8 +28,12 @@ export const toModel = (frame, p) => {
   return [0,1,2].map((i) => r[0][i]*p[0] + r[1][i]*p[1] + r[2][i]*p[2] + o[i]);
 };
 function carry(convert, frame, box) {
-  const a = convert(frame, box.min), b = convert(frame, box.max);
-  return {min:a.map((v, i) => Math.min(v, b[i])), max:a.map((v, i) => Math.max(v, b[i]))};
+  // A remounted model-frame plate can be oblique. The kernel encloses all
+  // eight corners before deriving its work-frame thickness and seating it.
+  const corners = Array.from({length:8}, (_, mask) =>
+    convert(frame, box.min.map((v, i) => mask & (1 << i) ? box.max[i] : v)));
+  const limits = (extreme) => box.min.map((_, i) => extreme(...corners.map((p) => p[i])));
+  return {min:limits(Math.min), max:limits(Math.max)};
 }
 // Whether the setup only turns the part by quarter turns, so boxes square to
 // the setup are square to the part too.
@@ -47,8 +50,8 @@ const placed = (box) => ({center:[(box.min[0] + box.max[0])/2, (box.min[1] + box
 export const fixtureSeat = (item) => item.kind === 'clamp' ? 'stockTop' : item.seat;
 
 // The server seats the transformed box against this setup's incoming stock.
-// Use its resolved face when available and the edited thickness even while
-// another edit is still in flight. Free blocks keep both entered Z limits.
+// Recompute the top from the incoming stock even while a new gap or thickness
+// is in flight. Free blocks keep both entered Z limits.
 export function inWork(item, setup) {
   const work = item.frame === 'model' && item.center && item.size
     ? {...item, ...placed(carry(toWork, setup.frame, boxOf(item)))} : item;
@@ -58,7 +61,8 @@ export function inWork(item, setup) {
   const height = work.zMax - work.zMin;
   if (!Number.isFinite(height)) return work;
   if (seat === 'stockBottom') {
-    const zMax = resolved?.zMax ?? setup.stockBounds?.min[2];
+    const bottom = setup.stockBounds?.min[2];
+    const zMax = Number.isFinite(bottom) ? bottom - (item.stockBottomGap ?? 0) : resolved?.zMax;
     if (Number.isFinite(zMax)) return {...work, zMin:zMax - height, zMax};
   } else if (seat === 'stockTop') {
     const zMin = resolved?.zMin ?? setup.stockBounds?.max[2];
@@ -76,12 +80,19 @@ const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] <= b.max[i] && b.min[
 // A block that touches neither the stock nor the workholding: right for a
 // clamp beside the part, but a block meant to sit on the part has likely been
 // entered in the wrong coordinates (#50).
-export function clearOfEverything(item, setup, auto = []) {
+export function clearOfEverything(item, setup, auto = [], authored = []) {
   const work = inWork(item, setup);
   if (!work.center || !work.size) return false;
   const box = boxOf(work);
   const stock = setup.stockBounds;
   if (stock && overlaps(box, stock)) return false;
+  // A plate can touch a separate spacer even when it is below the stock.
+  // This is only a placement hint. The kernel assesses support contact.
+  if (item.stockBottomGap > 0 && authored.some((other) => {
+    if (other.id === item.id || other.kind !== 'box' || !forSetup(other, setup.id)) return false;
+    const spacer = inWork(other, setup);
+    return spacer.center && spacer.size && overlaps(box, boxOf(spacer));
+  })) return false;
   return !auto.some((other) => other.center && other.size && overlaps(box, boxOf({...other, zMin:other.zMin ?? -Infinity, zMax:other.zMax ?? Infinity})));
 }
 
@@ -136,8 +147,15 @@ export function itemsAfter(jobItems, setup, change) {
     return {items};
   }
   if (change.part === 'name') { item.name = change.value.trim() || item.name; return {items}; }
-  const n = Number(String(change.value).replace(',', '.'));
-  if (!Number.isFinite(n)) return {error:'Enter a number in mm.'};
+  const text = String(change.value).trim().replace(',', '.');
+  const n = Number(text);
+  if (!text || !Number.isFinite(n)) return {error:'Enter a number in mm.'};
+  if (change.part === 'stockBottomGap') {
+    if (fixtureSeat(item) !== 'stockBottom') return {error:'Only a fixture under the stock can have a gap.'};
+    if (n < 0) return {error:'The gap below stock must be at least 0 mm.'};
+    item.stockBottomGap = n;
+    return {items};
+  }
   const p = {...parts(inWork(item, setup)), [change.part]:n};
   if (!(p.w > 0 && p.d > 0)) return {error:'Width and depth must be more than 0 mm.'};
   if (!(p.z0 < p.z1)) return {error:'Z from must be below Z to.'};

@@ -441,3 +441,173 @@ fn the_second_side_profile_reaches_past_where_the_first_side_stopped() {
         "first side stops at {top_low}, second side reaches {bottom_high}"
     );
 }
+
+#[test]
+fn an_inside_contour_can_cross_the_seat_only_where_there_is_room() {
+    use chipwise_cam::{ChainSide, Operation, OperationTargets, Setup};
+    const ID: &str = "c0f31b48-2dc3-40b5-a9e4-b9604ae1bd8d";
+    let coupon = coupon::Coupon::open_with(
+        include_bytes!("../../../cam/fixtures/coupons/motor-seats.step"),
+        Job {
+            stock: Stock::grown([2., 2., 0.], [2., 2., 0.]),
+            setups: vec![Setup {
+                vise: Some(
+                    serde_json::from_value(json!({"gripDepth":4., "underStockClearance":2.}))
+                        .unwrap(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    // Central Ø16 opening through the Ø22.5 counterbore in a 10 mm plate.
+    let rim = |z: f64, radius: f64| {
+        coupon.part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|face| {
+                face["centroid"][2]
+                    .as_f64()
+                    .is_some_and(|c| (c - z).abs() < 1e-6)
+            })
+            .flat_map(|face| {
+                coupon
+                    .part
+                    .face_chains(face["id"].as_u64().unwrap() as usize)
+                    .unwrap()
+            })
+            .find(|chain| {
+                let [x, y, _] = coupon.part.resolve_chain(chain).unwrap()[0];
+                (x.hypot(y) - radius).abs() < 1e-6
+            })
+            .unwrap()
+    };
+    let mut inner = rim(7.5, 8.);
+    inner.side = Some(ChainSide::Inside);
+    let build = |chains, below: f64| {
+        let mut op = Operation {
+            id: ID.into(),
+            setup: "top".into(),
+            targets: Some(OperationTargets {
+                chains,
+                ..Default::default()
+            }),
+            ..Operation::new(OpKind::OutsideProfile)
+        };
+        op.overrides.insert("tool".into(), json!("em6"));
+        op.overrides.insert(
+            "heights".into(),
+            json!({"bottom":{"from":"modelBottom","offset":-below}}),
+        );
+        let mut rough = Operation {
+            id: "c8b025d7-cafb-4450-b357-8bccd31a884a".into(),
+            setup: "top".into(),
+            targets: Some(serde_json::from_value(json!({"chains":[rim(7.5,8.)]})).unwrap()),
+            ..Operation::new(OpKind::Roughing)
+        };
+        rough.overrides.insert("tool".into(), json!("em6"));
+        rough
+            .overrides
+            .insert("heights".into(), json!({"bottom":{"from":"modelBottom"}}));
+        rough
+            .overrides
+            .insert("radial_allowance_mm".into(), json!(0.0));
+        rough
+            .overrides
+            .insert("bottom_allowance_mm".into(), json!(0.0));
+        coupon.job(vec![rough, op])
+    };
+    let mut planner = Planner::default();
+    let planned = coupon.plan_with(&mut planner, build(vec![inner.clone()], 0.2));
+    let result = coupon::outcome(&planned, ID);
+    assert_eq!(result["status"], "planned", "{result}");
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == ID)
+        .unwrap();
+    assert!(op.readouts["viseLimited"].is_null(), "{}", op.readouts);
+    assert!(
+        (op.readouts["contourDepth"]["deepestLoopZ"]
+            .as_f64()
+            .unwrap()
+            + 10.2)
+            .abs()
+            < 1e-7,
+        "{}",
+        op.readouts
+    );
+    let mut separate = build(vec![inner.clone()], 0.);
+    let op = separate
+        .operations
+        .iter_mut()
+        .find(|op| op.id == ID)
+        .unwrap();
+    op.overrides.remove("heights");
+    op.overrides.insert("breakthrough_mm".into(), json!(0.15));
+    let planned = coupon.plan_with(&mut planner, separate);
+    let result = coupon::outcome(&planned, ID);
+    assert_eq!(result["status"], "planned", "{result}");
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == ID)
+        .unwrap();
+    assert_eq!(
+        op.readouts["heights"]["used"]["bottom"]["z"], -10.15,
+        "{}",
+        op.readouts
+    );
+    let mut outer = rim(10., 35.0_f64.hypot(35.));
+    outer.side = Some(ChainSide::Outside);
+    let mixed = coupon.plan_with(&mut planner, build(vec![inner.clone(), outer], 0.2));
+    let result = coupon::outcome(&mixed, ID);
+    assert!(
+        result["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("vise side limit")),
+        "{result}"
+    );
+    // A vise with no room below the stock is itself a support.
+    let mut blocked = build(vec![inner.clone()], 0.02);
+    blocked.setups[0]
+        .vise
+        .as_mut()
+        .unwrap()
+        .under_stock_clearance = 0.;
+    let held = coupon.plan_with(&mut planner, blocked);
+    let result = coupon::outcome(&held, ID);
+    assert!(
+        result["reason"]
+            .as_str()
+            .is_some_and(|m| m.contains("Vise base below stock")),
+        "{result}"
+    );
+    for below in [0.0, 0.02, 0.2] {
+        let mut job = build(vec![inner.clone()], below);
+        job.fixtures = serde_json::from_value(json!({"items":[{
+            "id":"plate","name":"Fixture plate","kind":"box","center":[0,0],
+            "size":[22,22],"zMin":-2,"zMax":0,"frame":"model",
+            "appliesTo":"all","setup":"top"
+        }]}))
+        .unwrap();
+        let held = coupon.plan_with(&mut planner, job);
+        let result = coupon::outcome(&held, ID);
+        let op = held.job.operations.iter().find(|op| op.id == ID).unwrap();
+        if below == 0. {
+            assert_eq!(result["status"], "planned", "{result}");
+            assert_eq!(op.readouts["heights"]["used"]["bottom"]["z"], -10.);
+        } else {
+            assert_eq!(result["status"], "refused", "{result}");
+            assert!(
+                result["reason"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("plate")),
+                "{result}"
+            );
+        }
+    }
+}

@@ -945,6 +945,11 @@ impl State {
             && lead.motion.is_none()
             && let Some(access) = entry::drop_beside_stock(checks, target)?
         {
+            if let Some(connection) = super::rim::approach(checks, pass, &access, |candidate| {
+                self.access(checks, surface, candidate, tag, None)
+            })? {
+                return Ok(Some(connection));
+            }
             stats::link_candidate();
             if checks.station_air(access.start, checks.options.stock.margin)?
                 && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
@@ -1597,8 +1602,7 @@ impl State {
                     );
                 }
             }
-            let descent = approach.into_iter().chain(access.moves.iter().copied());
-            connection.add(entry::through_air(checks, descent)?, checks, tag);
+            connection.add(access.descent(checks, approach)?, checks, tag);
             connection.entry = Some(access.selection);
             return Ok(Some(connection));
         }
@@ -1765,8 +1769,7 @@ impl State {
             motion => motion,
         };
         connection.add(shift, checks, &shift_tag);
-        let descent = approach.into_iter().chain(access.moves.iter().copied());
-        connection.add(entry::through_air(checks, descent)?, checks, tag);
+        connection.add(access.descent(checks, approach)?, checks, tag);
         connection.entry = Some(access.selection);
         Ok(Some(connection))
     }

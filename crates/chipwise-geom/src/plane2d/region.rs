@@ -399,7 +399,7 @@ impl Region2 {
     /// Boundary points are included, with analytic line and circle intersections.
     pub fn segment_intervals(&self, segment: Seg2) -> Result<Vec<std::ops::Range<f64>>> {
         Ok(super::edges::ClearancePartition::new(self)
-            .intervals(segment, -1e-9)?
+            .closed_intervals(segment)?
             .into_iter()
             .filter_map(|(interval, outside)| (!outside).then_some(interval))
             .collect())
@@ -671,6 +671,36 @@ impl Ring {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn clipped_strokes_end_on_the_boundary_and_can_be_joined_along_it() {
+        let land = Region2::rectangle(Point2::new(-3.4, 4.1), Point2::new(83.2, 15.8)).unwrap();
+        let start = |y| {
+            let line = Seg2::Line {
+                from: Point2::new(-28.3, y),
+                to: Point2::new(90.1, y),
+            };
+            let spans = land.segment_intervals(line).unwrap();
+            assert_eq!(spans.len(), 1);
+            let point = line.point_at(spans[0].start);
+            assert!((point.x + 3.4).abs() < 1e-13, "{point:?}");
+            point
+        };
+        let along = Seg2::Line {
+            from: start(6.7),
+            to: start(7.6),
+        };
+        assert_eq!(land.segment_intervals(along).unwrap(), vec![0.0..1.0]);
+
+        // A tangent touches the disk at a single point. Clipping must not
+        // turn that contact into a finite cutting stroke.
+        let disk = Region2::circle(Point2::ZERO, 5.).unwrap();
+        let tangent = Seg2::Line {
+            from: Point2::new(-10., 5.),
+            to: Point2::new(10., 5.),
+        };
+        assert!(disk.segment_intervals(tangent).unwrap().is_empty());
+    }
 
     #[test]
     fn indexed_clearance_and_labels_match_the_brute_scan_bit_for_bit() {

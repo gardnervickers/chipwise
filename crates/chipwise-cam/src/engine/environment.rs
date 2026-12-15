@@ -281,10 +281,27 @@ pub fn assembly_for_machine(
 pub struct ResolvedFixture {
     pub name: String,
     pub mesh: TriMesh,
+    /// Physical geometry when `mesh` has numerical relief for support contact.
+    pub support: Option<Box<ContactSupport>>,
     /// The operations this fixture is in place for; `None` for every one.
     pub operations: Option<Vec<String>>,
     /// Distance in mm every part of the tool keeps from this fixture.
     pub clearance_mm: f64,
+}
+
+/// The unrelieved surface of a support. The plane is in setup work Z,
+/// while both fixture meshes are in the part frame.
+#[derive(serde::Serialize)]
+pub struct ContactSupport {
+    top: f64,
+    pub mesh: TriMesh,
+}
+
+impl ContactSupport {
+    /// Whether a lower bound on tool height rules out contact relief.
+    pub fn crossed(&self, floor: f64) -> bool {
+        crosses_plane(self.top, floor)
+    }
 }
 
 impl ResolvedFixture {
@@ -321,22 +338,17 @@ fn vise_base(setup: &Value) -> Result<Option<Aabb3>, String> {
 }
 
 /// Bound the vise base below the verified gap, across the stock footprint.
-pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+fn vise_support(setup: &Value, floor: f64) -> Result<Option<ResolvedFixture>, String> {
     let Some(base) = vise_base(setup)? else {
         return Ok(None);
     };
     let (frame, _) = operation_frame(setup)?;
     let to_part = |point: Point3| frame.apply_point(PointIn::new(point)).into_inner();
-    let a = to_part(base.min);
-    // A cut may come down to the top of this support, as to any other.
-    let b = to_part(Point3::new(
-        base.max.x,
-        base.max.y,
-        base.max.z - SUPPORT_CONTACT_MM,
-    ));
+    let (mesh, support) = support_box(base.min, base.max, floor, to_part)?;
     Ok(Some(ResolvedFixture {
-        name: "Vise base below stock".into(),
-        mesh: box_mesh(a.min(b), a.max(b))?,
+        name: VISE_BASE.into(),
+        mesh,
+        support,
         operations: None,
         // This box already stands for the vise's own gap under the stock.
         clearance_mm: 0.0,
@@ -346,11 +358,23 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
 /// Selected bodies are already in the part frame. Workholding boxes
 /// and vise jaws are transformed into that frame before meshing.
 pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<ResolvedFixture>, String> {
-    collect_fixture_meshes(setup, |item| {
+    fixtures_for_reach(setup, operations, f64::INFINITY)
+}
+
+pub(super) const VISE_BASE: &str = "Vise base below stock";
+
+pub(super) fn fixtures_for_reach(
+    setup: &Value,
+    operations: &[&str],
+    floor: f64,
+) -> Result<Vec<ResolvedFixture>, String> {
+    let mut fixtures = collect_for_reach(setup, floor, |item| {
         operations
             .iter()
             .any(|op| crate::fixtures::applies_to(item, op))
-    })
+    })?;
+    fixtures.extend(vise_support(setup, floor)?);
+    Ok(fixtures)
 }
 
 /// Workholding and blocks the user authored for the setup that apply to
@@ -392,6 +416,115 @@ pub(crate) fn collect_fixture_meshes(
     setup: &Value,
     include: impl Fn(&Value) -> bool,
 ) -> Result<Vec<ResolvedFixture>, String> {
+    collect_for_reach(setup, f64::INFINITY, include)
+}
+
+// The clearance solver needs separation at an allowed touch, but this
+// numerical relief must never authorize cutting into a support.
+fn crosses_plane(top: f64, floor: f64) -> bool {
+    floor < top - 1e-9
+}
+
+fn support_box(
+    min: Point3,
+    max: Point3,
+    floor: f64,
+    to_part: impl Fn(Point3) -> Point3,
+) -> Result<(TriMesh, Option<Box<ContactSupport>>), String> {
+    let mesh = mapped_box_mesh(min, max, &to_part)?;
+    let top = max.z;
+    if crosses_plane(top, floor) {
+        return Ok((mesh, None));
+    }
+    let relieved = Point3::new(max.x, max.y, top - SUPPORT_CONTACT_MM);
+    Ok((
+        mapped_box_mesh(min, relieved, to_part)?,
+        Some(Box::new(ContactSupport { top, mesh })),
+    ))
+}
+
+fn support_seat(setup: &Value) -> Option<f64> {
+    // A specified clearance excludes contact even at the seat.
+    if setup["fixture_clearance_mm"]
+        .as_f64()
+        .is_some_and(|mm| mm > 0.)
+    {
+        return None;
+    }
+    crate::fixtures::held_stock(setup)
+        .ok()
+        .or_else(|| serde_json::from_value::<Bounds>(setup["stock"].clone()).ok())
+        .map(|stock| stock.min[2])
+}
+
+fn support_plane(item: &Value, seat: Option<f64>) -> Option<f64> {
+    let top = item["max"][2].as_f64()?;
+    (top <= seat? + 1e-9
+        && top - item["min"][2].as_f64()? > 2. * SUPPORT_CONTACT_MM
+        && item["kind"] != "mesh"
+        && item.get("liveCentre").is_none())
+    .then_some(top)
+}
+
+/// Highest surface for which the clearance solver still has contact
+/// relief. A completed toolpath descending past it needs a fresh proof
+/// against all the crossed surfaces at their physical heights.
+pub(super) fn relieved_support(
+    setup: &Value,
+    operation: &str,
+    floor: f64,
+) -> Result<Option<f64>, String> {
+    let seat = support_seat(setup);
+    let boxes = setup["fixtures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            !crate::fixtures::drawn_only(item) && crate::fixtures::applies_to(item, operation)
+        })
+        .filter_map(|item| support_plane(item, seat));
+    Ok(boxes
+        .chain(vise_base(setup)?.map(|base| base.max.z))
+        .filter(|&top| !crosses_plane(top, floor))
+        .reduce(f64::max))
+}
+
+/// Programmed tips include the bottoms of drill cycles and the extrema
+/// of arcs and helices. Only for an upright cutter is the tip necessarily
+/// the lowest point of the tool. Otherwise use full supports throughout.
+pub(super) fn swept_floor(
+    setup: &Value,
+    path: &chipwise_toolpath::Toolpath,
+) -> Result<f64, String> {
+    use chipwise_toolpath::Span;
+    let (_, up) = operation_frame(setup)?;
+    let upright = path.spans.iter().all(|span| match span {
+        Span::ConstantAxis { axis, .. } | Span::Cycle { axis, .. } | Span::Spline { axis, .. } => {
+            *axis == up
+        }
+        Span::Reposition { from, to, .. } => from.axis == up && to.axis == up,
+        Span::Simultaneous { .. } => false,
+        Span::Event(_) => true,
+    });
+    if !upright {
+        return Ok(f64::NEG_INFINITY);
+    }
+    let bounds = path.bounds();
+    let tips = Bounds {
+        min: bounds.min.to_array(),
+        max: bounds.max.to_array(),
+    };
+    Ok(plan::stock_bounds(tips, setup, false)
+        .map(|b| b.min[2])
+        .filter(|z| z.is_finite())
+        .unwrap_or(f64::NEG_INFINITY))
+}
+
+fn collect_for_reach(
+    setup: &Value,
+    floor: f64,
+    include: impl Fn(&Value) -> bool,
+) -> Result<Vec<ResolvedFixture>, String> {
     let mount = setup_mount(setup)?;
     let origin: [f64; 3] = read(&setup["origin_model"], "setup origin")?;
     let rotation = mount.work_from_part;
@@ -409,10 +542,7 @@ pub(crate) fn collect_fixture_meshes(
         .map_or(0.0, |clearance| clearance.max(0.0));
     // The underside of the stock the setup starts from, which a support
     // such as a fixture plate carries.
-    let seat = crate::fixtures::held_stock(setup)
-        .ok()
-        .or_else(|| serde_json::from_value::<Bounds>(setup["stock"].clone()).ok())
-        .map(|stock| stock.min[2]);
+    let seat = support_seat(setup);
     setup["fixtures"]
         .as_array()
         .into_iter()
@@ -420,21 +550,14 @@ pub(crate) fn collect_fixture_meshes(
         .filter(|item| !crate::fixtures::drawn_only(item) && include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
-            let Bounds { min, mut max } =
+            let Bounds { min, max } =
                 read::<Bounds>(item, "fixture bounds")?.validate("fixture")?;
-            // A cut through the stock ends on the top of what the stock
-            // rests on. That touch is contact with a support, not a
-            // collision, so the support's top stands just below the seat.
-            // A cut that goes deeper still runs into it.
-            if seat.is_some_and(|seat| max[2] <= seat + 1e-9)
-                && max[2] - min[2] > 2.0 * SUPPORT_CONTACT_MM
-            {
-                max[2] -= SUPPORT_CONTACT_MM;
-            }
-            let a = to_part(min);
-            let b = to_part(max);
-            let mesh = if item["kind"] == "mesh" {
-                read::<crate::bodies::BodyMesh>(&item["mesh_model"], "fixture body")?.solid()?
+            let box_point = |point: Point3| to_part(point.to_array());
+            let (mesh, support) = if support_plane(item, seat).is_some() {
+                support_box(min.into(), max.into(), floor, box_point)?
+            } else if item["kind"] == "mesh" {
+                let body = read::<crate::bodies::BodyMesh>(&item["mesh_model"], "fixture body")?;
+                (body.solid()?, None)
             } else if let Some(centre) = item.get("liveCentre") {
                 let centre: crate::fixtures::LiveCentre = read(centre, "live centre")?;
                 let (vertices, triangles) = centre.mesh();
@@ -443,20 +566,22 @@ pub(crate) fn collect_fixture_meshes(
                     id: FaceId(0),
                     hint: SurfaceHint::Freeform,
                 }];
-                TriMesh::new(
+                let mesh = TriMesh::new(
                     vertices.into_iter().map(to_part).collect(),
                     triangles,
                     ids,
                     info,
                     MeshBuildOptions::default(),
                 )
-                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+                (mesh, None)
             } else {
-                box_mesh(a.min(b), a.max(b))?
+                (mapped_box_mesh(min.into(), max.into(), box_point)?, None)
             };
             Ok(ResolvedFixture {
                 name,
                 mesh,
+                support,
                 operations: (item["appliesTo"] != "all").then(|| {
                     item["appliesTo"]
                         .as_array()
@@ -473,9 +598,19 @@ pub(crate) fn collect_fixture_meshes(
 
 /// A closed box mesh between two corners.
 pub fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
+    mapped_box_mesh(min, max, std::convert::identity)
+}
+
+/// Transform the solid, including all eight corners. Opposite corners
+/// alone cannot describe a box turned relative to the model axes.
+fn mapped_box_mesh(
+    min: Point3,
+    max: Point3,
+    to_part: impl Fn(Point3) -> Point3,
+) -> Result<TriMesh, String> {
     let [x0, y0, z0] = min.to_array();
     let [x1, y1, z1] = max.to_array();
-    let vertices = vec![
+    let vertices = [
         Point3::new(x0, y0, z0),
         Point3::new(x1, y0, z0),
         Point3::new(x1, y1, z0),
@@ -484,7 +619,9 @@ pub fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
         Point3::new(x1, y0, z1),
         Point3::new(x1, y1, z1),
         Point3::new(x0, y1, z1),
-    ];
+    ]
+    .map(to_part)
+    .to_vec();
     let faces = [
         [3, 2, 1, 0],
         [4, 5, 6, 7],
@@ -638,4 +775,108 @@ pub(crate) fn cone_hint(
         axis: if slope > 0.0 { axis } else { -axis },
         half_angle,
     })
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, OpId, Span, ToolId, Toolpath};
+    use serde_json::json;
+
+    #[test]
+    fn a_support_yawed_45_degrees_keeps_its_eight_physical_corners() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let setup = json!({
+            "origin_model":[8.,5.,7.],
+            "rotation":[[c,c,0.],[-c,c,0.],[0.,0.,1.]],
+            "incoming_stock":{"min":[-4.,-4.,-2.],"max":[4.,4.,3.]},
+            "fixtures":[{"id":"plate","kind":"box","min":[-1.,-1.,-5.],
+                "max":[1.,1.,-2.],"appliesTo":"all"}]
+        });
+        let fixtures = fixtures_for_reach(&setup, &["op"], -2.02).unwrap();
+        let mesh = &fixtures[0].mesh;
+        for z in [2., 5.] {
+            for (x, y) in [(-2. * c, 0.), (2. * c, 0.), (0., -2. * c), (0., 2. * c)] {
+                let corner = Point3::new(8. + x, 5. + y, z);
+                assert!(
+                    mesh.vertices().iter().any(|v| v.distance(corner) < 1e-9),
+                    "{corner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drilling_in_a_turned_setup_restores_each_support_the_tip_can_enter() {
+        // Work Z is part X. The point reaches X=9.98, crossing the
+        // X=10 seat while just touching the second support.
+        let plate = |id: &str, top: f64, y: f64| {
+            json!({
+                "id":id,"kind":"box","min":[0.,y,-13.],"max":[10.,y+2.,top],"appliesTo":"all"
+            })
+        };
+        let setup = json!({
+            "origin_model":[20.,0.,0.],
+            "rotation":[[0.,1.,0.],[0.,0.,1.],[1.,0.,0.]],
+            "incoming_stock":{"min":[0.,0.,-10.],"max":[10.,10.,0.]},
+            "fixtures":[plate("left",-10.,0.),plate("right",-10.02,8.)],
+            "vise":{"underStockClearance":4.}
+        });
+        let drill = |axis| Toolpath {
+            op: OpId("test".into()),
+            tool: ToolId("drill".into()),
+            tolerance: Default::default(),
+            spans: vec![Span::Cycle {
+                axis,
+                cycle: HoleCycle {
+                    kind: CycleKind::Drill,
+                    feed: Feed::PerMinute(100.),
+                    dwell_s: None,
+                    peck: None,
+                    reentry: None,
+                    lift: None,
+                    shift: None,
+                    shift_angle: None,
+                    pitch: None,
+                },
+                holes: vec![HoleTarget {
+                    top: Point3::new(22., 2., 1.),
+                    depth: 12.02,
+                    retract: 1.,
+                }],
+            }],
+        };
+        let floor = swept_floor(&setup, &drill(Unit3::X)).unwrap();
+        assert!((floor + 10.02).abs() < 1e-9);
+        assert_eq!(
+            relieved_support(&setup, "test", f64::INFINITY).unwrap(),
+            Some(-10.)
+        );
+        assert_eq!(
+            relieved_support(&setup, "test", floor).unwrap(),
+            Some(-10.02)
+        );
+        let fixtures = fixtures_for_reach(&setup, &["test"], floor).unwrap();
+        let max_x = |id: &str| {
+            fixtures
+                .iter()
+                .find(|f| f.name == id)
+                .unwrap()
+                .mesh
+                .bounds()
+                .max
+                .x
+        };
+        assert_eq!(max_x("left"), 10.);
+        assert!((max_x("right") - 9.93).abs() < 1e-9);
+        assert!((max_x(VISE_BASE) - 5.95).abs() < 1e-9);
+        // A sideways tool cannot prove the assembly clears from tip Z alone.
+        let tilted = swept_floor(&setup, &drill(Unit3::Z)).unwrap();
+        assert_eq!(relieved_support(&setup, "test", tilted).unwrap(), None);
+        let mut spaced = setup;
+        spaced["fixture_clearance_mm"] = json!(0.02);
+        let fixtures = fixture_meshes(&spaced, &["test"]).unwrap();
+        assert_eq!(fixtures[0].mesh.bounds().max.x, 10.);
+        assert_eq!(fixtures[0].clearance_mm, 0.02);
+    }
 }

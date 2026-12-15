@@ -26,6 +26,29 @@ const MANIFOLD: &[u8] = include_bytes!("../../../../../cam/samples/manifold.step
 const MOLD: &[u8] = include_bytes!("../../../../../cam/samples/mold.step");
 
 #[test]
+fn inward_chamfer_staging_uses_the_current_step_and_preserves_manual_limits() {
+    let mut operation = crate::Operation::new(OpKind::EdgeChamfer);
+    operation.calculated = Some(json!({"stepdown_mm":1.0}));
+    let mut geometry = json!({"modeled":true,"width":2.0,"angle":45.,
+        "chamfer_paths":[{"arc":[[0.,0.],-std::f64::consts::TAU]}]});
+    let passes = |op: &crate::Operation, geometry: &Value| {
+        inward_passes(geometry, crate::engine::PlanOperation::unrecorded(op))
+    };
+    assert_eq!(passes(&operation, &geometry), Some(2));
+    geometry["angle"] = json!(30.);
+    assert_eq!(passes(&operation, &geometry), Some(4));
+    operation.calculated = Some(json!({"stepdown_mm":0.5}));
+    assert_eq!(passes(&operation, &geometry), Some(7));
+    for key in ["passes", "width_step_mm", "max_pass_width_mm"] {
+        operation.overrides.insert(key.into(), json!(1));
+        assert_eq!(passes(&operation, &geometry), None);
+        operation.overrides.remove(key);
+    }
+    geometry["chamfer_paths"][0]["arc"][1] = json!(std::f64::consts::TAU);
+    assert_eq!(passes(&operation, &geometry), None);
+}
+
+#[test]
 fn chamfer_adapter_preserves_analytics_and_incident_faces() {
     let selection = Selection {
         target: Target::Faces(vec![FaceId(6)]),

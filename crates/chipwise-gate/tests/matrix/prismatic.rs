@@ -248,6 +248,7 @@ fn wall(probe: &Probe<'_>) -> Observation {
         Contour2::from_bulges(&[[-2.5, -1.5, 0.0], [2.5, -1.5, 0.0]], false, 1e-8).unwrap();
     let pattern = WallFinish::new(
         vec![WallBand {
+            mesh_reserve_mm: 0.0,
             boundary: Boundary {
                 contour: south_edge,
                 side: Side::Outside,

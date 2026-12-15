@@ -118,3 +118,10 @@ test('a draft reads nothing chosen until a choice is made, and never picking and
   assert.deepEqual(choiceState({...saved, explicit:true}), {pick:true, scope:false});
   assert.deepEqual(choiceState({...saved, scope:false}), {pick:false, scope:false});
 });
+
+test('a saved filter, including one chosen before the tool, alone selects the complete set', () => {
+  const base = {draft:true, whole:false, explicit:false, inProgress:false, scope:true};
+  assert.deepEqual(choiceState({...base, saved:true}), {pick:false, scope:true});
+  assert.deepEqual(choiceState({...base, draft:false, saved:false}), {pick:false, scope:false});
+  assert.deepEqual(choiceState({...base, saved:true, inProgress:true}), {pick:true, scope:false});
+});

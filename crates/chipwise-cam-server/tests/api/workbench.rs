@@ -1,5 +1,25 @@
 use crate::common::*;
 
+#[tokio::test]
+async fn planar_picks_keep_their_support_beyond_the_display_precision() {
+    let step = std::str::from_utf8(CUBE)
+        .unwrap()
+        .replace("25.4", "25.4032");
+    let job = Job::upload_empty("fractional.step", step.as_bytes()).await;
+    job.plan(1).await;
+    let features = get(&job.path("/features")).await;
+    let faces = features.as_array().unwrap();
+    let top = faces.iter().find(|f| f["looks"] == "up").unwrap();
+    assert_eq!(top["z"], 25.4);
+    assert_eq!(top["normal"], json!([0., 0., 1.]));
+    assert_eq!(top["planePoint"], json!([12.7016, 12.7016, 25.4032]));
+    let side = faces
+        .iter()
+        .find(|f| f["normal"] == json!([-1., 0., 0.]))
+        .unwrap();
+    assert_eq!(side["planePoint"], json!([0., 12.7016, 12.7016]));
+}
+
 /// The manifest describes every toolpath kind and how features are addressed.
 #[tokio::test]
 async fn manifest_lists_kinds_features_and_entities() {

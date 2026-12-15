@@ -1,0 +1,572 @@
+use super::*;
+use chipwise_cutter::CutterShape;
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{NEVER_CANCELED, PlaneGrid, Settings},
+    tool::Tool,
+};
+use chipwise_kinematics::Xyz;
+use chipwise_sim::{
+    motion::{JointMove, MotionProgram, MoveKind, Timing},
+    verdict::{Unjudged, sweep_with_tiles},
+};
+use std::f64::consts::PI;
+
+const BOX: StockShape = StockShape::Box {
+    min: [-1., -1., -0.5],
+    max: [1., 1., 0.],
+};
+const CENTER: [f64; 3] = [0., 0., -0.125];
+
+fn target() -> PartMesh {
+    // Deliberately extends beyond the blank on +X.
+    let points = (0..8)
+        .map(|i| {
+            [
+                if i & 1 == 0 { -0.25 } else { 1.125 },
+                if i & 2 == 0 { -0.5 } else { 0.125 },
+                if i & 4 == 0 { -0.375 } else { -0.0625 },
+            ]
+        })
+        .collect();
+    PartMesh::new(
+        points,
+        vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+        ],
+    )
+    .unwrap()
+}
+
+fn pass(tool: usize, from: [f64; 2], to: [f64; 2]) -> JointMove {
+    let at = |[x, y]: [f64; 2]| [x, y, -0.1875, 0., 0., 0.];
+    let mut m = JointMove::new(MoveKind::Linear, at(from), at(to), 10., 90.);
+    m.tool = Some(tool);
+    m
+}
+
+// Whole blank oracle with an independently constructed move-index clock.
+fn whole(moves: &[JointMove], tools: &[Tool], spacing: Option<f64>) -> Unjudged {
+    whole_from(BOX, moves, tools, spacing, None)
+}
+
+fn whole_from(
+    shape: StockShape,
+    moves: &[JointMove],
+    tools: &[Tool],
+    spacing: Option<f64>,
+    previous: Option<StockTransfer<'_>>,
+) -> Unjudged {
+    let moves = moves
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut moved = JointMove::new(m.kind, m.from, m.to, i as f64, i as f64 + 1.);
+            moved.tool = m.tool;
+            moved.line = 1 + i;
+            moved
+        })
+        .collect::<Vec<_>>();
+    sweep_with_tiles(
+        &Xyz::default(),
+        &moves,
+        shape,
+        tools,
+        Some(&target()),
+        Settings {
+            spacing,
+            ..Settings::default()
+        },
+        previous,
+        None,
+        &NEVER_CANCELED,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn side_then_flip_replays_prior_cuts_at_the_requested_resolution() {
+    // The coarse playback loses this 30 µm web entirely. It lies along
+    // the next setup's Z axis, with both work origins translated.
+    let top = Arc::new(playback(vec![
+        pass(0, [-0.515, -2.], [-0.515, 2.]),
+        pass(0, [0.515, -2.], [0.515, 2.]),
+    ]));
+    let side_to_top = [
+        0., 0., -1., -0.125, 0., 1., 0., 0., 1., 0., 0., -0.125, 0., 0., 0., 1.,
+    ];
+    let mut side = playback(vec![pass(1, [-1., 0.], [1., 0.])]);
+    side.inspection = Source::remount(&top, side_to_top);
+    side.transferred = true;
+    assert!(side.can_inspect_stock());
+    let first = whole(&top.motion.moves, &top.tools, Some(1. / 128.));
+    let second = whole_from(
+        BOX,
+        &side.motion.moves,
+        &side.tools,
+        None,
+        StockTransfer::new(&first, side_to_top),
+    );
+    for t in [0., 0.5, 1.] {
+        let section = side
+            .inspect_stock(SectionPlane::Xy, CENTER, 0.5, t, &NEVER_CANCELED)
+            .unwrap();
+        assert_whole(&section.stock, &second, CENTER, t);
+        assert_eq!(section.stock[128 * SIZE + 156] != 0, t < 0.5);
+        assert_eq!(section.stock[128 * SIZE + 184] != 0, t < 1.);
+        assert_eq!(section.stock[128 * SIZE + 248], 0); // Beyond the original top
+    }
+
+    let side = Arc::new(side);
+    let back_to_side = [
+        -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., -0.25, 0., 0., 0., 1.,
+    ];
+    let mut back = playback(vec![pass(1, [0., -1.], [0., 1.])]);
+    back.inspection = Source::remount(&side, back_to_side);
+    back.transferred = true;
+    let third = whole_from(
+        BOX,
+        &back.motion.moves,
+        &back.tools,
+        None,
+        StockTransfer::new(&second, back_to_side),
+    );
+    for t in [0., 0.6, 1.] {
+        let section = back
+            .inspect_stock(SectionPlane::Xy, CENTER, 0.5, t, &NEVER_CANCELED)
+            .unwrap();
+        assert_whole(&section.stock, &third, CENTER, t);
+    }
+    // A dropped source does not keep large volumes alive or resurrect
+    // material. A caller must retain every participating playback.
+    assert_eq!(Arc::strong_count(&top), 1);
+    drop(top);
+    assert!(!back.can_inspect_stock());
+    assert!(
+        back.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 0., &NEVER_CANCELED)
+            .is_err()
+    );
+
+    let oblique = Frame {
+        origin: [0.; 3],
+        rows: [[0.8, -0.6, 0.], [0.6, 0.8, 0.], [0., 0., 1.]],
+    };
+    let straight = Frame {
+        origin: [0.; 3],
+        rows: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    };
+    assert!(Source::remount(&side, oblique.transform_into(straight)).is_none());
+}
+
+fn playback(moves: Vec<JointMove>) -> Playback {
+    playback_on(BOX, moves)
+}
+
+fn playback_on(shape: StockShape, moves: Vec<JointMove>) -> Playback {
+    let tools = [(1, 1.), (2, 0.125)]
+        .map(|(number, diameter)| {
+            Tool::from_shape(
+                number,
+                CutterShape::Flat { diameter },
+                0.5,
+                1.,
+                diameter,
+                &[],
+            )
+            .unwrap()
+        })
+        .to_vec();
+    Playback {
+        stock: whole_from(shape, &moves, &tools, None, None).into(),
+        machine: Box::new(Xyz::default()),
+        motion: MotionProgram {
+            moves,
+            tools: vec![1, 2],
+            total: 90.,
+            timing: Timing::Feed,
+            findings: vec![],
+            max_tip_feed_ratio: 1.,
+            winding_turns_by_axis: Default::default(),
+        },
+        tools,
+        ops: vec![],
+        transferred: false,
+        volume_key: None,
+        inspection: Some(Source::Blank(shape)),
+    }
+}
+
+fn plane(center: [f64; 3]) -> PlaneGrid {
+    PlaneGrid {
+        origin: [center[0] - 0.25, center[1] - 0.25, center[2]],
+        u: [0.5, 0., 0.],
+        v: [0., 0.5, 0.],
+        dims: [SIZE; 2],
+    }
+}
+
+fn assert_whole(mask: &[u8], full: &Unjudged, center: [f64; 3], t: f64) {
+    let expected = full.plane_section(plane(center), t).unwrap();
+    let mismatches = mask
+        .iter()
+        .zip(&expected)
+        .filter(|(a, b)| **a != u8::from(**b))
+        .count();
+    assert_eq!(mismatches, 0, "clock {t}");
+}
+
+#[test]
+fn removal_belongs_to_the_first_cut_and_appears_only_after_contact() {
+    let left = pass(0, [-0.5, -2.], [-0.5, 2.]);
+    let right = pass(0, [0.5, -2.], [0.5, 2.]);
+    let mut p = playback(vec![left.clone(), right, left]);
+    p.ops = vec!["other".into(), "first".into(), "recut".into()];
+    for (m, op) in p.motion.moves.iter_mut().zip([1, 0, 2]) {
+        m.op = Some(op);
+    }
+    let section = |t| {
+        p.inspect_stock(SectionPlane::Xy, CENTER, 0.5, t, &NEVER_CANCELED)
+            .unwrap()
+    };
+    let mid = section(1.5);
+    assert_eq!(mid.removed_by[100 * SIZE + 18], Some(1));
+    assert_eq!(mid.removed_by[100 * SIZE + 220], Some(0));
+    assert_eq!(mid.removed_by[246 * SIZE + 136], None);
+    let end = section(3.);
+    assert_eq!(end.removed_by[246 * SIZE + 136], Some(0));
+    assert_eq!(end.removed_by[100 * SIZE + 18], Some(1));
+    assert!(!end.removed_by.contains(&Some(2)));
+    assert!(section(0.).removed_by.iter().all(Option::is_none));
+}
+
+#[test]
+fn recovers_the_thin_web_and_its_edge_cut_on_the_playback_clock() {
+    let playback = playback(vec![
+        pass(0, [-0.515, -2.], [-0.515, 2.]),
+        pass(0, [0.515, -2.], [0.515, 2.]),
+        // The centreline misses the square. The cutter reaches 1/32 mm into it.
+        pass(1, [-1., 0.28125], [1., 0.28125]),
+        JointMove::new(
+            MoveKind::Rapid,
+            [0., 0., 1., 0., 0., 0.],
+            [1., 0., 1., 0., 0., 0.],
+            90.,
+            100.,
+        ),
+    ]);
+    assert!(playback.can_inspect_stock());
+    assert!(
+        !playback
+            .stock
+            .plane_section(plane(CENTER), 2.)
+            .unwrap()
+            .contains(&true)
+    );
+    let whole = whole(&playback.motion.moves, &playback.tools, Some(1. / 128.));
+    let mut after = None;
+    for t in [0., 1.5, 2., 2.5, 3., 3.9, 4.] {
+        let section = playback
+            .inspect_stock(SectionPlane::Xy, CENTER, 0.5, t, &NEVER_CANCELED)
+            .unwrap();
+        assert_eq!(section.pitch_mm, [1. / 128.; 3]);
+        assert_eq!(section.size, SIZE);
+        assert_whole(&section.stock, &whole, CENTER, t);
+        let occupied = |x, y| section.stock[y * SIZE + x] == 1;
+        if t == 1.5 {
+            // At x=0.032 the leading edge reaches y=0.13 at mid-stroke.
+            assert!(!occupied(144, 20));
+            assert!(occupied(144, 240));
+        }
+        if t == 2. || t >= 3. {
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    assert_eq!(
+                        occupied(x, y),
+                        (120..136).contains(&x) && (t == 2. || y < 240)
+                    );
+                }
+            }
+        }
+        if t == 3. {
+            after = Some(section.stock);
+        } else if t > 3. {
+            assert_eq!(section.stock, *after.as_ref().unwrap());
+        }
+    }
+    assert!(
+        !playback
+            .stock
+            .plane_section(plane(CENTER), 2.)
+            .unwrap()
+            .contains(&true)
+    );
+}
+
+#[test]
+fn off_center_arc_enters_the_window_between_endpoints() {
+    let mut arc = pass(1, [0.5, -0.5], [-0.5, -0.5]);
+    arc.kind = MoveKind::Arc {
+        center: [0., -0.5, -0.1875],
+        normal: [0., 0., 1.],
+        sweep: PI,
+    };
+    let playback = playback(vec![arc]);
+    let full = whole(&playback.motion.moves, &playback.tools, Some(1. / 128.));
+    let center = [0.013, -0.002, -0.125];
+    for t in [0.5, 1.] {
+        let section = playback
+            .inspect_stock(SectionPlane::Xy, center, 0.5, t, &NEVER_CANCELED)
+            .unwrap();
+        assert_whole(&section.stock, &full, center, t);
+        assert_eq!(section.stock[128 * SIZE + 128], 0);
+        assert_eq!(section.stock[128 * SIZE + 50], u8::from(t < 1.));
+    }
+}
+
+#[test]
+fn side_sections_have_positive_up_and_keep_the_target_outside_the_blank() {
+    let playback = playback(vec![pass(0, [3., 3.], [4., 4.])]);
+    let get = |plane, center| {
+        playback
+            .inspect_stock(plane, center, 0.5, 1., &NEVER_CANCELED)
+            .unwrap()
+    };
+    let xz = get(SectionPlane::Xz, [1., 0., 0.]);
+    let yz = get(SectionPlane::Yz, [0., 0., 0.]);
+    let outside = get(SectionPlane::Yz, [1.0625, 0., 0.]);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let i = y * SIZE + x;
+            assert_eq!(xz.stock[i], u8::from(x < 128 && y < 128));
+            assert_eq!(yz.stock[i], u8::from(y < 128));
+            assert_eq!(outside.stock[i], 0);
+            for section in [&xz, &yz, &outside] {
+                assert_eq!(section.target[i], u8::from(x < 192 && y < 96));
+            }
+        }
+    }
+}
+
+#[test]
+fn limits_and_supersession_refuse_instead_of_reusing_coarse_stock() {
+    let mut play = playback(vec![pass(0, [3., 3.], [4., 4.])]);
+    for (center, span, clock) in [
+        ([f64::NAN; 3], 1., 1.),
+        ([f64::MAX; 3], 1., 1.),
+        (CENTER, 0., 1.),
+        (CENTER, 101., 1.),
+        (CENTER, f64::NAN, 1.),
+        (CENTER, 0.5, -0.1),
+        (CENTER, 0.5, 1.1),
+        (CENTER, 0.5, f64::NAN),
+    ] {
+        assert!(
+            play.inspect_stock(SectionPlane::Xy, center, span, clock, &NEVER_CANCELED)
+                .is_err()
+        );
+    }
+    for span in [0.1, 100.] {
+        let section = play
+            .inspect_stock(SectionPlane::Xz, CENTER, span, 0., &NEVER_CANCELED)
+            .unwrap();
+        assert!(
+            section
+                .pitch_mm
+                .iter()
+                .all(|&p| p <= span / CELLS as f64 + 1e-12)
+        );
+    }
+    let inspect =
+        |play: &Playback| play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 0., &NEVER_CANCELED);
+    play.transferred = true;
+    assert!(!play.can_inspect_stock());
+    assert!(inspect(&play).is_err());
+    play.transferred = false;
+    play.inspection = None;
+    assert!(inspect(&play).is_err());
+    play.inspection = Some(Source::Blank(BOX));
+    play.motion.moves.clear();
+    assert!(inspect(&play).is_err());
+    assert!(matches!(
+        play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 0., &AtomicBool::new(true)),
+        Err(ReplayError::Canceled)
+    ));
+}
+
+#[test]
+fn supported_original_shapes_depend_on_their_work_frame_representation() {
+    let frame = Frame {
+        origin: [12., 45., 25.],
+        rows: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+    };
+    assert!(Source::blank(BOX, frame, false).is_some());
+    assert!(Source::blank(BOX, frame, true).is_none());
+    let tilted = Frame {
+        rows: [[0.8, -0.6, 0.], [0.6, 0.8, 0.], [0., 0., 1.]],
+        ..frame
+    };
+    assert!(Source::blank(BOX, tilted, false).is_none());
+    assert!(Source::blank(BAR, tilted, false).is_some());
+    assert!(Source::blank(BAR, tilted, true).is_none());
+}
+
+const BAR: StockShape = StockShape::Cylinder {
+    start: [0., 0., -0.5],
+    end: [0., 0., 0.],
+    radius: 1.,
+};
+
+#[test]
+fn round_edge_matches_whole_replay_and_air_gets_no_removal_credit() {
+    // The stroke crosses both the true rim and empty space within its bounds.
+    let mut cut = pass(1, [0.75, -1.], [0.75, 1.]);
+    cut.op = Some(0);
+    let mut play = playback_on(BAR, vec![cut]);
+    play.ops = vec!["slot".into()];
+    let full = whole_from(BAR, &play.motion.moves, &play.tools, Some(1. / 128.), None);
+    let center = [0.75, 0.625, -0.125];
+    for t in [0., 0.75, 1.] {
+        let section = play
+            .inspect_stock(SectionPlane::Xy, center, 0.5, t, &NEVER_CANCELED)
+            .unwrap();
+        assert_whole(&section.stock, &full, center, t);
+        let slot = SIZE * 84 + 128; // y ≈ 0.54
+        let corner = SIZE * 224 + 128; // y ≈ 0.81
+        assert_eq!(section.stock[slot], u8::from(t == 0.));
+        assert_eq!(section.removed_by[slot], (t != 0.).then_some(0));
+        assert_eq!(section.stock[corner], 0);
+        assert_eq!(section.removed_by[corner], None);
+    }
+}
+
+#[test]
+fn tilted_cylinder_preserves_its_caps_and_radius_after_translation() {
+    // Axis (3/5, 4/5, 0) in the first work frame. A translated setup
+    // observes the high cap and one side. The second stroke is remote.
+    let bar = StockShape::Cylinder {
+        start: [-0.3, -0.4, -0.125],
+        end: [0.3, 0.4, -0.125],
+        radius: 0.25,
+    };
+    let remote = pass(1, [3., 3.], [4., 4.]);
+    let prior = Arc::new(playback_on(bar, vec![remote]));
+    let mut next = playback(vec![remote]);
+    let shift = [
+        1., 0., 0., 0.5, 0., 1., 0., 0.25, 0., 0., 1., 0., 0., 0., 0., 1.,
+    ];
+    next.inspection = Source::remount(&prior, shift);
+    next.transferred = true;
+    let section = next
+        .inspect_stock(SectionPlane::Xy, CENTER, 0.5, 1., &NEVER_CANCELED)
+        .unwrap();
+    let mut counts = [0; 3];
+    for j in 0..SIZE {
+        for i in 0..SIZE {
+            let x = 0.25 + (i as f64 + 0.5) / 512.;
+            let y = (j as f64 + 0.5) / 512.;
+            let axial = 0.6 * x + 0.8 * y;
+            let radial = (0.8 * x - 0.6 * y).abs();
+            // Avoid pixel/ray ties within two pitches of either surface.
+            if (axial - 0.5).abs() < 0.016 || (radial - 0.25).abs() < 0.016 {
+                continue;
+            }
+            let inside = axial < 0.5 && radial < 0.25;
+            assert_eq!(section.stock[j * SIZE + i], u8::from(inside));
+            if inside {
+                counts[0] += 1;
+            } else if axial > 0.5 {
+                counts[1] += 1;
+            } else {
+                counts[2] += 1;
+            }
+        }
+    }
+    assert!(counts.iter().all(|&n| n > 1000));
+}
+
+#[test]
+fn fine_section_of_large_bar_fits_even_when_the_whole_grid_is_refused() {
+    let bar = StockShape::Cylinder {
+        start: [0., -20., 0.],
+        end: [0., 20., 0.],
+        radius: 12.,
+    };
+    let (min, max) = bar.bounds().unwrap();
+    assert!(Grid::new(min, max, 0.1 / CELLS as f64).is_err());
+    let play = playback_on(bar, vec![pass(1, [30., 30.], [31., 31.])]);
+    for (x, occupied) in [(7., 1), (10., 0)] {
+        let section = play
+            .inspect_stock(SectionPlane::Xz, [x, 0., 8.], 0.1, 1., &NEVER_CANCELED)
+            .unwrap();
+        assert!(section.stock.iter().all(|&value| value == occupied));
+        assert!(
+            section
+                .pitch_mm
+                .iter()
+                .all(|&pitch| pitch <= 0.1 / CELLS as f64 + 1e-12)
+        );
+    }
+}
+
+#[test]
+fn excessive_curved_work_is_refused_even_if_the_endpoints_are_remote() {
+    let mut arc = pass(1, [40., -40.], [-40., -40.]);
+    arc.kind = MoveKind::Arc {
+        center: [0., -40., -0.1875],
+        normal: [0., 0., 1.],
+        sweep: PI,
+    };
+    let play = playback(vec![arc]);
+    let result = play.inspect_stock(SectionPlane::Xy, CENTER, 0.1, 1., &NEVER_CANCELED);
+    let Err(ReplayError::Failed(finding)) = result else {
+        panic!("expected the fine sweep to exceed its subdivision budget");
+    };
+    assert!(finding.detail.as_deref().unwrap().contains("budget"));
+}
+
+#[test]
+fn repeated_local_sweeps_refuse_before_ray_allocation() {
+    let mut play = playback(vec![pass(0, [-1., 0.], [1., 0.])]);
+    let early = |play: &Playback| {
+        play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 0.45, &NEVER_CANCELED)
+            .unwrap()
+            .stock
+    };
+    let first = early(&play);
+    // A valid playback can exceed the smaller local inspection budget.
+    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    assert_eq!(early(&play), first);
+    let result = play.inspect_stock(SectionPlane::Xy, CENTER, 0.5, 16_385., &NEVER_CANCELED);
+    let Err(ReplayError::Failed(finding)) = result else {
+        panic!("expected refusal for too many overlapping local sweeps");
+    };
+    assert!(finding.detail.as_deref().unwrap().contains("sweep budget"));
+    play.motion
+        .moves
+        .resize(MAX_MOVES + 1, play.motion.moves[0]);
+    assert!(play.can_inspect_stock());
+    assert_eq!(early(&play), first);
+    let result = play.inspect_stock(
+        SectionPlane::Xy,
+        CENTER,
+        0.5,
+        MAX_MOVES as f64,
+        &NEVER_CANCELED,
+    );
+    let Err(ReplayError::Failed(finding)) = result else {
+        panic!("expected refusal for too long a prefix");
+    };
+    assert!(finding.detail.as_deref().unwrap().contains("move budget"));
+}

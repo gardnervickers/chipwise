@@ -2393,8 +2393,8 @@ fn flip_coupon_edit_scenarios() {
         .unwrap();
     let last = planned[planned.len() - 1].clone();
     // Facing stamps the new feed onto an unchanged path. Applying that
-    // same rate to wall finishing still reruns the last operation. The
-    // clearance and coolant edits do not affect a path.
+    // same rate to wall finishing still reruns the last operation. Facing
+    // must relink for clearance, but a coolant edit leaves the motion alone.
     let scenarios = [
         (
             "feed, first toolpath",
@@ -2408,7 +2408,7 @@ fn flip_coupon_edit_scenarios() {
             &middle,
             "clearance_z_mm",
             json!(40.0),
-            false,
+            true,
         ),
         (
             "coolant, first toolpath",
@@ -2439,21 +2439,51 @@ fn flip_coupon_edit_scenarios() {
         );
         let expected: Vec<&str> = if replans { vec![id] } else { Vec::new() };
         assert_eq!(replanned(&warm), expected, "{name}");
+        let path = |plan: &Planned| {
+            plan.programs
+                .iter()
+                .flat_map(|setup| &setup.toolpaths)
+                .find(|path| &path.op.0 == id)
+                .unwrap()
+                .clone()
+        };
         if key == "feed_mm_min" && !replans {
-            let path = |plan: &Planned| {
-                plan.programs
-                    .iter()
-                    .flat_map(|setup| &setup.toolpaths)
-                    .find(|path| &path.op.0 == id)
-                    .unwrap()
-                    .clone()
-            };
             let (before, after) = (path(&cold), path(&warm));
             assert!(before != after, "{name}: feed did not change");
             assert!(
                 stock::untimed(&before) == stock::untimed(&after),
                 "{name}: geometry changed"
             );
+        }
+        if key == "clearance_z_mm" {
+            let (before, after) = (path(&cold), path(&warm));
+            let op = warm.job.operations.iter().find(|op| &op.id == id).unwrap();
+            let setup = warm.plan["setups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setup| setup["id"] == op.setup)
+                .unwrap();
+            let to_setup = crate::plan::setup_transform(setup).unwrap();
+            for pose in [Toolpath::start_pose, Toolpath::end_pose] {
+                let z = |path| to_setup(pose(path).unwrap().tip.to_array())[2];
+                assert!(z(&before) < 40.0);
+                assert!((z(&after) - 40.0).abs() < 1e-9, "{name}: {}", z(&after));
+            }
+            let cuts = |path: &Toolpath| {
+                path.spans
+                    .iter()
+                    .flat_map(|span| match span {
+                        Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                        _ => &[],
+                    })
+                    .filter(|motion| motion.kind == MoveKind::Cut)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let original = cuts(&before);
+            assert!(!original.is_empty());
+            assert_eq!(cuts(&after), original);
         }
         // Return the cache to the cold job for the next scenario.
         cache.plan_preview(&part, cold.job.clone()).unwrap();

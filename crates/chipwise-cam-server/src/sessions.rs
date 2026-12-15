@@ -3443,10 +3443,8 @@ mod tests {
         );
     }
 
-    /// The replay's sweep of the cutter against the part is asked again only
-    /// about motion it has not seen. A feed edit changes when the tool is
-    /// where, not where it goes, so the verification after it takes its
-    /// answers from the one before and finds the same.
+    /// A feed edit preserves the programmed chords swept against the part.
+    /// The controller's rounding across their corners may change with speed.
     #[tokio::test(flavor = "multi_thread")]
     async fn verification_after_an_edit_sweeps_only_new_motion_against_the_part() {
         use axum::{
@@ -3489,16 +3487,6 @@ mod tests {
         let (reused, certified) = app.replay_memo.blends.counts();
         assert_eq!(reused, 0);
         assert!(certified > 0, "blending was certified for some operation");
-        // The post options with the blend cap certified for each operation.
-        let caps = |job: &Session| -> String {
-            let state = job.lock().unwrap();
-            let replays = app.replayed(&job.id, state.rev).expect("replays");
-            let setup = state.require_plan().unwrap().programs[0].setup.clone();
-            let replay = replays.completed(&setup).expect("the setup was replayed");
-            let lowering = replay.lowering.as_ref().expect("it was posted");
-            serde_json::to_string(lowering.certified()).unwrap()
-        };
-        let first_caps = caps(&job);
         let playback = || {
             let state = job.lock().unwrap();
             let plan = state.require_plan().unwrap();
@@ -3553,10 +3541,38 @@ mod tests {
             (1..=swept).contains(&now_reused),
             "the edited toolpath's chords were answered from the first verification: {now_reused}"
         );
-        // The same for blending: no operation was certified again, and the
-        // post got the same caps.
-        assert_eq!(app.replay_memo.blends.counts(), (certified, certified));
-        assert_eq!(caps(&job), first_caps);
+        // Only facing can have new rounding chords. Its answer, and every
+        // reused answer, must agree with certifying the edited program afresh.
+        let (hits, now_certified) = app.replay_memo.blends.counts();
+        assert_eq!(hits + now_certified, 2 * certified);
+        assert!(
+            now_certified <= certified + 1,
+            "unchanged operations were rechecked"
+        );
+        let (part, plan) = {
+            let state = job.lock().unwrap();
+            (state.part.clone().unwrap(), state.require_plan().unwrap())
+        };
+        let program = &plan.programs[0];
+        let replays = app.replayed(&job.id, edited).unwrap();
+        let replay = replays.completed(&program.setup).unwrap();
+        let warm = replay.lowering.as_ref().unwrap().certified();
+        let labels = presentation::DiagnosticLabels::new(None, Some(&plan));
+        let (_, fresh) = chipwise::post::post_setup_for_replay(
+            &part,
+            &plan,
+            program,
+            &output::operation_names(&labels, program),
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        // Serialization skips the per-operation certificates and warnings.
+        let fresh = fresh.certified();
+        assert_eq!(warm.path_mode, fresh.path_mode);
+        assert_eq!(warm.exact_operations, fresh.exact_operations);
+        assert_eq!(warm.operation_blend_caps_mm, fresh.operation_blend_caps_mm);
+        assert_eq!(warm.unchecked_blends, fresh.unchecked_blends);
         let after = playback();
         assert_ne!(initial["segments"]["feed"], after["segments"]["feed"]);
         assert_ne!(initial["segments"]["t1"], after["segments"]["t1"]);

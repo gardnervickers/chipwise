@@ -7,6 +7,61 @@ use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
 
 use super::super::trace::params_tests::assert_param_errors;
 
+#[test]
+fn only_coaxial_analytic_arcs_qualify_in_the_cutting_frame() {
+    use chipwise_geom::glam::DQuat;
+    let frame = Rigid::from_rotation_translation(
+        DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+        Point3::new(30., 7., -12.),
+    )
+    .unwrap();
+    // Setup centre (2,-1) with both senses of the model X axis. The two
+    // faces use different reference planes along that axis.
+    let faces = json!([
+        {"id":0,"kind":"cylinder","origin":[30.,6.,-14.],"direction":[1.,0.,0.],"radius":4.125},
+        {"id":1,"kind":"cylinder","origin":[24.,6.,-14.],"direction":[-1.,0.,0.],"radius":4.125}
+    ]);
+    let band: ResolvedBand = serde_json::from_value(json!({
+        "profile":[[6.125,-1.,1.],[-2.125,-1.,1.]],"closed":true,"side":"inside",
+        "top_z":0., "floor_z":-6., "faces":[0,1], "wall_mesh_reserve_mm":0.042
+    }))
+    .unwrap();
+    let guide = Contour2::from_bulges(&band.profile, true, 1e-8).unwrap();
+    let reserve = |g: &Contour2, f: &Value| band.reserve(band.cylinder(g, f, frame).as_ref());
+    assert_eq!(reserve(&guide, &faces), 0.);
+    assert_eq!(reserve(&guide.reversed(), &faces), 0.);
+    // An open arc straddles the periodic seam.
+    let open = |x, bulge| {
+        Contour2::from_bulges(
+            &[[2., -5.125, bulge], [x, -1., bulge], [2., 3.125, 0.]],
+            false,
+            1e-8,
+        )
+        .unwrap()
+    };
+    let quarter = std::f64::consts::SQRT_2 - 1.;
+    assert_eq!(reserve(&open(6.125, quarter), &faces), 0.);
+    assert_eq!(reserve(&open(6.12501, quarter), &faces), 0.042);
+    assert_eq!(reserve(&open(6.125, 0.), &faces), 0.042);
+    assert_eq!(reserve(&open(6.125, 0.4), &faces), 0.042);
+    for (key, value) in [
+        ("kind", json!("cone")),
+        ("direction", json!([-1., 0.000001, 0.])),
+        ("radius", json!(4.1251)),
+        ("origin", json!([24., 6.0001, -14.])),
+        ("id", json!(3)),
+    ] {
+        let mut changed = faces.clone();
+        changed[1][key] = value;
+        assert_eq!(reserve(&guide, &changed), 0.042, "{key}");
+    }
+    let unknown = reserve(&guide, &Value::Null);
+    assert_eq!(unknown, 0.042);
+    assert!(mesh_limit_note(2, unknown, 0.042).is_none());
+    let note = mesh_limit_note(2, unknown, 0.03).unwrap();
+    assert!(note.contains("band 2") && note.contains("0.0420 mm") && note.contains("0.0300 mm"));
+}
+
 const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
     (
         "bracket",

@@ -13,6 +13,19 @@ export const featureSketches = {
     {guide('M20 17H266V39H20Z')}{arrow(48,28,237,28)}
     {line('M143 65H183',gold,1.3)}{note(220,70,'Reserved',gold)}
   </>),
+  boreLength: () => sketch(<>
+    {part('M18 18H58V50H83V100H18ZM182 18H142V50H117V100H182Z')}
+    {guide('M58 18H142M58 50H202M117 100H202')}
+    {span(100,18,100,50)}{note(217,22,'Recess')}
+    {line('M143 18H184',grey,1)}{span(198,50,198,100)}{note(242,80,'Length',blue)}
+  </>),
+  boreExit: () => sketch(<>
+    {part('M20 24H61V78H20ZM149 24H190V78H149Z')}
+    {guide('M20 78H212M105 99H212')}
+    {line('M106 10V99H149V10')}{line('M106 50L149 18M106 78L149 46M117 98L149 74',blue,1.3)}
+    {line('M62 19C62 35 147 35 147 19M62 39C62 55 147 55 147 39M62 59C62 75 147 75 147 59',gold,1.4)}
+    {span(203,78,203,99)}{note(241,93,'Extra',blue)}
+  </>),
   drillPoint: () => sketch(<>
     {part('M21 26H64V76L95 94L126 76V26H149V108H21Z')}
     {line('M64 11V76L95 94L126 76V11M64 76H126')}

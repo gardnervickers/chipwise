@@ -151,6 +151,9 @@ impl NextPlanner for Planner {
             stand_off: &stand_off,
         };
         let mut links = link_options(direction);
+        if let Some(z) = super::heights::clearance(op).map_err(invalid)? {
+            resolved.raise_clearance(&mut links, z);
+        }
         links.runtime.timing_log = timing_log;
         let bounded = input.geometry.get("area_region").is_some();
         if bounded {

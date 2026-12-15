@@ -7,6 +7,8 @@ include cam/workbench/vendor/fonts/*.txt
 prune cam/lab/node_modules
 prune cam/workbench/node_modules
 prune cam/vendor
+prune crates/chipwise/examples/cut_quality
+exclude cam/acceptance/trials/motion_review.py cam/acceptance/trials/test_motion_review.py
 recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl *.md
 recursive-include docs *.md *.tsv
 recursive-include scripts *.py *.sh

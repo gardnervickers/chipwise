@@ -32,6 +32,42 @@ use crate::chain::PlanInput;
 
 pub(super) struct Planner;
 
+/// The deepest modeled seat sets the pass count. With material on the
+/// left, a clockwise circular guide is an inside edge. A mixed selection
+/// keeps its ordinary pass policy, as do sharp or exterior edges.
+pub(crate) fn inward_passes(geometry: &Value, op: super::PlanOperation<'_>) -> Option<u32> {
+    if [
+        &params::PASSES,
+        &params::CHAMFER_WIDTH_STEP,
+        &params::CHAMFER_MAX_PASS_WIDTH,
+    ]
+    .iter()
+    .any(|setting| op.overrides().contains_key(setting.key()))
+    {
+        return None;
+    }
+    let mut depth = 0.0_f64;
+    for region in geometry["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(geometry), Vec::as_slice)
+    {
+        let paths = region["chamfer_paths"].as_array()?;
+        if region["modeled"] != true
+            || paths.is_empty()
+            || !paths
+                .iter()
+                .all(|path| path["arc"][1].as_f64().is_some_and(|sweep| sweep < 0.0))
+        {
+            return None;
+        }
+        let slope = chipwise_trig::tan(region["angle"].as_f64()?.to_radians());
+        depth = depth.max(region["width"].as_f64()? / slope);
+    }
+    let stepdown = params::STEPDOWN.decode(op.resolved(params::STEPDOWN.key()))?;
+    // tan(45°) can round one ulp below one at an exact pass boundary.
+    (depth > 0.0 && stepdown > 0.0).then(|| (depth / stepdown).next_down().ceil().max(1.) as u32)
+}
+
 impl NextPlanner for Planner {
     fn plan(
         &self,
@@ -171,6 +207,17 @@ impl NextPlanner for Planner {
             link.schedule.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
         }
         link.stock.local_clearance = true;
+        // A wide seat may have no air entry through its original pilot at
+        // full depth. Stage by the recipe's axial step unless the programmer
+        // specified the passes. Every later entry must clear the actual
+        // stock left by preceding cuts, including any skipped portions.
+        if edges
+            .iter()
+            .all(|edge| edge.modeled.is_some() && edge.curve.sweep() < 0.)
+        {
+            link.stock.linking = chipwise_camcore::link::StockLinking::Rolling;
+        }
+        let count = count.or_else(|| inward_passes(input.geometry, operation).map(f64::from));
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         if let Some(clearance) = settings(&[&params::CLEARANCE])? {
@@ -179,7 +226,7 @@ impl NextPlanner for Planner {
                     "Chamfer clearance must be above the setup stock".into(),
                 ));
             }
-            link.clearance.safe_distance = clearance - stock.max[2];
+            resolved.raise_clearance(&mut link, clearance);
         }
         let mesh_reserve = input.part.mesh["deflection_mm"]
             .as_f64()

@@ -75,6 +75,56 @@ test('fixture coordinates follow the protected setup geometry', {skip:!url && 's
     assert.match(panel, /follows the stock bottom/);
     assert.doesNotMatch(panel, /Touches neither/);
 
+    const gap = page.getByLabel('Fixture plate Gap below stock');
+    assert.equal(Number(await gap.inputValue()), 0);
+    const changeGap = async (mm) => {
+      const done = page.waitForResponse(r => r.url() === job + '/fixtures' && r.request().method() === 'PUT');
+      await gap.fill(String(mm));
+      await gap.press('Enter');
+      const response = await done;
+      assert.ok(response.ok(), await response.text());
+      snapshot = await settled();
+      const item = snapshot.setups[0].fixtures.items.find(i => i.id === plate.id);
+      assert.equal(item.zMax, bottom - mm);
+      assert.equal(item.zMin, bottom - mm - 5);
+      assert.equal(Number(await top.inputValue()), item.zMax);
+      assert.equal(Number(await base.inputValue()), item.zMin);
+      return snapshot.setups[0].ops[0];
+    };
+    assert.equal((await changeGap(0.1)).refusal.code, 'breakthrough_fixture');
+    const cleared = await changeGap(5);
+    assert.equal(cleared.status, 'generated');
+    assert.ok(!cleared.refusal && !cleared.errors?.length);
+    const support = snapshot.setups[0].workholdingAdequacy;
+    assert.equal(support.supportContactMm2, 0);
+    assert.match(support.summary, /No support contact/);
+    // The viewport reads this GLB in setup coordinates.
+    const glb = await (await page.request.get(job + '/mesh?what=fixtures&setup=top')).body();
+    const doc = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
+    const face = doc.meshes.flatMap(m => m.primitives).find(p => p.extras?.fixtureId === plate.id);
+    const positions = doc.accessors[face.attributes.POSITION];
+    assert.deepEqual([positions.min[2], positions.max[2]], [bottom - 10, bottom - 5]);
+    const saved = await (await page.request.get(job + '/file')).json();
+    assert.equal(saved.fixtures.items.find(i => i.id === plate.id).stockBottomGap, 5);
+    await changeGap(0);
+    protectedPlate();
+
+    // A spacer across the middle of the coupon supports it between the
+    // through holes. Moving it under an exit blocks that drill independently.
+    const center = [0, 1].map(i => (stock.min[i] + stock.max[i])/2);
+    const spacer = {id:'spacer', kind:'box', center, size:[6,24], zMin:bottom - 5, zMax:bottom};
+    const withSpacer = (x) => edit('PUT','/fixtures',{items:[...saved.fixtures.items, {...spacer, center:[x,center[1]]}]});
+    await withSpacer(center[0]);
+    const supported = snapshot.setups[0];
+    assert.equal(supported.workholdingAdequacy.supportContactMm2, 144);
+    assert.ok(!supported.ops[0].refusal && !supported.ops[0].errors?.length);
+    await withSpacer(center[0] - 13);
+    const obstructed = snapshot.setups[0].ops[0];
+    assert.equal(obstructed.refusal.code, 'breakthrough_fixture');
+    assert.match(obstructed.refusal.detail, /spacer/);
+    assert.equal(obstructed.errors[0].code, 'collision');
+    await edit('PUT','/fixtures',{items:[plate]});
+
     // No automatic workholding still leaves the explicit obstacle in place.
     await edit('PATCH','/setups/top',{fixture:'none'});
     protectedPlate();

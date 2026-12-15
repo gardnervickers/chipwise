@@ -104,11 +104,14 @@ fn clear_start(
         let Some(to) = best else { break };
         let spans = region.segment_intervals(Seg2::Line { from: join, to })?;
         let Some(first) = spans.first() else { break };
-        // The join is itself a clipped endpoint. Compare in millimetres
-        // at segment_intervals precision, never across a second interval.
-        let gap = if first.start * run > 1e-9 {
+        // The join is itself a clipped endpoint. Allow the endpoint
+        // tolerance plus reconstruction roundoff in model coordinates,
+        // never a gap between separate intervals.
+        let scale = join.abs().max(to.abs()).max_element().max(run);
+        let endpoint = 1e-9 + 64.0 * f64::EPSILON * scale;
+        let gap = if first.start * run > endpoint {
             0.0..first.start
-        } else if (1.0 - first.end) * run > 1e-9 {
+        } else if spans.len() > 1 || (1.0 - first.end) * run > endpoint {
             first.end..spans.get(1).map_or(1.0, |s| s.start)
         } else {
             return Ok(Some(to));

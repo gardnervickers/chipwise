@@ -1,7 +1,8 @@
 // What one pick does to the edge chain being drawn: the route a hovered edge
 // would add, the edge a click would take away, or the route that closes the
-// chain. Routes follow B-rep vertices only and take the least total edge
-// length. Only edges drawn by finite samples of positive length are offered.
+// chain. Routes follow B-rep vertices only. A pick takes the least total
+// edge length. Planar closure can also follow a face's complete trimming wire.
+// Only edges drawn by finite samples of positive length are offered.
 // A route never branches the chain, passes through one of its vertices or
 // uses another chain's edges, and a loop forms only when the picked edge
 // joins the two ends or Auto close is asked for.
@@ -12,6 +13,8 @@ export type Chain = {edges: string[], closed: boolean, reversed: boolean};
 // `path` holds only the edges the pick adds, from the chain's end outward,
 // or the one it removes.
 export type EdgePick = {path: string[], chain: Chain | null, remove: boolean};
+export type Closure = {chain: Chain, rim: boolean};
+type Face = {shape?: string, normal?: number[] | null, wires?: string[][]};
 
 type Link = {id: string, n: number, a: number, b: number, length: number};
 type Tree = {dist: Map<number, number>, hops: Map<number, number>, via: Map<number, Link>};
@@ -20,6 +23,36 @@ type Graph = {links: Map<string, Link>, at: Map<number, Link[]>, state?: {key: s
 // Lengths closer than this (mm) tie.
 const EPS = 1e-6;
 const graphs = new WeakMap<readonly ChainEdge[], Graph>();
+
+// A short path can return along the opposite lip of a wall via two seams.
+// Given a tool axis, prefer the complete trim of a plane normal to it.
+// The operator can still take the shortest route when it differs. A wire
+// must contain the whole draft and respect the same reservations as a pick.
+export function closingChoices(edges: readonly ChainEdge[], current: Chain, reserved: readonly string[],
+  faces: Iterable<Face>, axis?: readonly number[]): Closure[] {
+  const shortest = planEdgePick(edges, current, reserved, null)?.chain;
+  if (!shortest?.closed) return [];
+  const fallback = {chain:shortest, rim:false};
+  if (!axis) return [fallback];
+  const graph = graphOf(edges);
+  const before = travel(graph, shortest).filter(step => step.id === current.edges[0]);
+  const rims = new Map<string, Closure>();
+  for (const {shape, normal, wires} of faces) {
+    if (shape !== 'plane' || !normal || !wires) continue;
+    // A lower lip is just as level as an upper one.
+    const parallel = (sign: number) => Math.hypot(normal[0]-sign*axis[0], normal[1]-sign*axis[1], normal[2]-sign*axis[2]) <= 1e-6;
+    if (!parallel(1) && !parallel(-1)) continue;
+    for (const wire of wires) {
+      if (!current.edges.every(id => wire.includes(id)) || wire.some(id => reserved.includes(id) || !drawn(graph.links.get(id)))) continue;
+      let chain: Chain;
+      try { chain = canonical(graph, wire, before); } catch { continue; }
+      if (chain.closed) rims.set(chain.edges.join(), {chain, rim:true});
+    }
+  }
+  const choices = [...rims.values()].sort((a, b) => a.chain.edges.join().localeCompare(b.chain.edges.join()));
+  if (!rims.has(shortest.edges.join())) choices.push(fallback);
+  return choices;
+}
 
 // `target` null asks for Auto close. Null when the pick cannot apply.
 export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null, reserved: readonly string[], target: string | null): EdgePick | null {

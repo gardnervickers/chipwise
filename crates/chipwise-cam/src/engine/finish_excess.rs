@@ -57,26 +57,20 @@ pub(super) fn plan<T>(
     describe: impl Fn(NextPlanError) -> NextPlanError,
 ) -> Result<(T, Option<Warning>), NextPlanError> {
     let refusal = match plan(links.clone()) {
-        Err(error) if finish_stock_kind(&error).is_some() => describe(error),
+        Err(error)
+            if matches!(&error, NextPlanError::Pipeline { source, .. }
+            if source.kind.is_finish_stock_refusal()) =>
+        {
+            error
+        }
         result => return result.map(|planned| (planned, None)).map_err(describe),
     };
     let mut links = links;
     links.stock.finish = Some(safe);
-    // Keep the first witness when both limits proved excess. Otherwise
-    // the safe attempt's verdict says whether this cut was actually cleared.
-    let planned = match plan(links) {
-        Ok(planned) => planned,
-        Err(error)
-            if finish_stock_kind(&refusal) == Some(&PlanErrorKind::ExcessFinishStock)
-                && finish_stock_kind(&error) == Some(&PlanErrorKind::ExcessFinishStock) =>
-        {
-            return Err(refusal);
-        }
-        Err(error) if finish_stock_kind(&error).is_some() => {
-            return Err(describe(error));
-        }
-        Err(error) => return Err(describe(error)),
-    };
+    // The first witness can be harmless under the broader limits. Only
+    // the retry knows which stock, if any, still prevents the cut.
+    let planned = plan(links).map_err(&describe)?;
+    let refusal = describe(refusal);
     let mut finding = refusal.finding();
     finding.severity = Severity::Warning;
     finding.setup = setup["id"].as_str().map(str::to_owned);
@@ -162,15 +156,6 @@ pub(super) fn stock_advice(source: &PlanError, setup: &Value) -> &'static str {
 /// How far past the part's box a point must lie to be in the side allowance.
 const OUTSIDE_PART_MM: f64 = 0.05;
 
-fn finish_stock_kind(error: &NextPlanError) -> Option<&PlanErrorKind> {
-    match error {
-        NextPlanError::Pipeline { source, .. } if source.kind.is_finish_stock_refusal() => {
-            Some(&source.kind)
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use chipwise_camcore::pipeline::{PlanError, Stage};
@@ -181,7 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finish_stock_retry_keeps_the_safe_attempts_unresolved_result() {
+    fn finish_stock_retry_reports_the_decisive_attempt() {
         use chipwise_camcore::pipeline::{FinishStockEvidence, FinishStockLimit};
 
         let requested = FinishStockLimits {
@@ -240,6 +225,34 @@ mod tests {
         assert_eq!(diagnostic["code"], "finish_stock_unresolved");
         assert_eq!(diagnostic["finishStockLimitMm"], 1.0);
         assert!(diagnostic.get("finishStockObservedMm").is_none());
+
+        // The first patch is thicker than requested, but within the
+        // permitted range. A second patch is what actually stops the cut.
+        let result = plan(
+            options.clone(),
+            safe,
+            &Value::Null,
+            |options| {
+                let limits = options.stock.finish.unwrap();
+                let observed = if limits.max_depth_mm == requested.max_depth_mm {
+                    0.5
+                } else {
+                    1.8
+                };
+                Err::<(), _>(failure(
+                    limits,
+                    PlanErrorKind::ExcessFinishStock,
+                    Some(observed),
+                ))
+            },
+            |error| error,
+        );
+        let Err(error) = result else {
+            panic!("stock above both limits must refuse the finish");
+        };
+        let diagnostic = error.diagnostic(&Value::Null);
+        assert_eq!(diagnostic["finishStockLimitMm"], 1.0);
+        assert_eq!(diagnostic["finishStockObservedMm"], 1.8);
 
         let (_, warning) = plan(
             options,

@@ -8,7 +8,7 @@ use chipwise_contact::{
     swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
 };
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, region::restrict_faces};
+use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, Vec3, region::restrict_faces};
 
 use super::AvoidGeometry;
 use crate::pipeline::{OpInput, PlanError, PlanErrorKind, PlanWork, Stage, stats};
@@ -17,7 +17,7 @@ struct AvoidMesh<'a> {
     name: &'a str,
     mesh: Cow<'a, TriMesh>,
     clearance: f64,
-    volume: bool,
+    solid: bool,
     protected_faces: &'a [FaceId],
 }
 
@@ -56,8 +56,10 @@ impl<'a> AvoidMeshes<'a> {
                     format!("Avoid zone '{}': {message}", avoid.name),
                 )
             };
-            let (mesh, volume) = match &avoid.geometry {
-                AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => {
+            let (mesh, solid) = match &avoid.geometry {
+                AvoidGeometry::Faces(faces)
+                | AvoidGeometry::ProtectedFaces(faces)
+                | AvoidGeometry::ProtectedFlat { faces, .. } => {
                     if faces.is_empty()
                         || faces
                             .iter()
@@ -68,11 +70,25 @@ impl<'a> AvoidMeshes<'a> {
                     let mut mesh = restrict_faces(part, faces)
                         .materialize(part)
                         .map_err(|_| error("could not build the selected face mesh."))?;
-                    if matches!(avoid.geometry, AvoidGeometry::ProtectedFaces(_)) {
+                    if !matches!(avoid.geometry, AvoidGeometry::Faces(_)) {
                         mesh = inset_border(&mesh, tolerance_mm)
                             .map_err(|_| error("could not build the selected face mesh."))?;
                     }
-                    (Cow::Owned(mesh), false)
+                    let mut solid = false;
+                    if let AvoidGeometry::ProtectedFlat {
+                        axis, allowance_mm, ..
+                    } = &avoid.geometry
+                    {
+                        if !allowance_mm.is_finite() || *allowance_mm < 0.0 {
+                            return Err(error("supply a finite, nonnegative floor allowance."));
+                        }
+                        if *allowance_mm > 0.0 {
+                            mesh = raised_flat(&mesh, axis.get() * *allowance_mm)
+                                .ok_or_else(|| error("could not enclose the floor allowance."))?;
+                            solid = true;
+                        }
+                    }
+                    (Cow::Owned(mesh), solid)
                 }
                 AvoidGeometry::Volume(mesh) => {
                     if !mesh.is_closed() {
@@ -91,9 +107,10 @@ impl<'a> AvoidMeshes<'a> {
                 name: &avoid.name,
                 mesh,
                 clearance: avoid.clearance,
-                volume,
+                solid,
                 protected_faces: match &avoid.geometry {
-                    AvoidGeometry::ProtectedFaces(faces) => faces,
+                    AvoidGeometry::ProtectedFaces(faces)
+                    | AvoidGeometry::ProtectedFlat { faces, .. } => faces,
                     _ => &[],
                 },
             });
@@ -113,9 +130,12 @@ impl<'a> AvoidMeshes<'a> {
             let mut scene = ClearanceScene::with_backend(backend);
             let source = AvoidSource {
                 mesh: MeshSource::new(&mesh.mesh),
-                volume: mesh.volume,
+                volume: mesh.solid,
             };
-            let result = if mesh.volume {
+            // A raised flat has an interior but keeps the cutting-surface
+            // rule of the owned face. Fixture volumes cover the whole assembly.
+            let fixture = mesh.solid && mesh.protected_faces.is_empty();
+            let result = if fixture {
                 scene.add_source(
                     mesh.name,
                     ObstacleKind::Fixture,
@@ -147,7 +167,7 @@ impl<'a> AvoidMeshes<'a> {
             scenes.push(AvoidScene {
                 name: mesh.name,
                 scene,
-                volume: mesh.volume,
+                fixture,
                 protected_faces: mesh.protected_faces,
             });
         }
@@ -225,6 +245,41 @@ fn inset_border(mesh: &TriMesh, inset_mm: f64) -> Result<TriMesh, chipwise_geom:
     )
 }
 
+/// Sweep each flat along its operation axis. Close the top and bottom and
+/// every rim (including holes), so a tool approaching from the side cannot
+/// pass underneath the raised face. Preserve the originating face on each side.
+fn raised_flat(mesh: &TriMesh, rise: Vec3) -> Option<TriMesh> {
+    let n = u32::try_from(mesh.vertices().len()).ok()?;
+    n.checked_mul(2)?;
+    let mut vertices = mesh.vertices().to_vec();
+    vertices.extend(mesh.vertices().iter().map(|&point| point + rise));
+    let mut triangles = Vec::new();
+    let mut faces = Vec::new();
+    for (&[a, b, c], &face) in mesh.triangles().iter().zip(mesh.face_of()) {
+        triangles.extend([[a, c, b], [a + n, b + n, c + n]]);
+        faces.extend([face; 2]);
+    }
+    for edge in mesh.edge_adjacency() {
+        if let [side] = edge.uses.as_slice() {
+            let [mut a, mut b] = edge.vertices;
+            if !side.forward {
+                std::mem::swap(&mut a, &mut b);
+            }
+            triangles.extend([[a, b, b + n], [a, b + n, a + n]]);
+            faces.extend([mesh.face_of()[side.triangle as usize]; 2]);
+        }
+    }
+    let solid = TriMesh::new(
+        vertices,
+        triangles,
+        faces,
+        mesh.faces().to_vec(),
+        Default::default(),
+    )
+    .ok()?;
+    solid.is_closed().then_some(solid)
+}
+
 struct AvoidSource<'a> {
     mesh: MeshSource<'a>,
     volume: bool,
@@ -274,7 +329,7 @@ impl DistanceSource for AvoidSource<'_> {
 struct AvoidScene<'a> {
     name: &'a str,
     scene: ClearanceScene<'a>,
-    volume: bool,
+    fixture: bool,
     protected_faces: &'a [FaceId],
 }
 
@@ -326,13 +381,13 @@ impl<'a> AvoidScenes<'a> {
         for zone in &self.0 {
             stats::record(|work| {
                 work.avoid_pose_checks += 1;
-                if zone.volume {
+                if zone.fixture {
                     work.pose_clearance_checks += 1;
                 } else {
                     work.pose_gouge_checks += 1;
                 }
             });
-            let lower = if zone.volume {
+            let lower = if zone.fixture {
                 clearance(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
             } else {
                 gouge(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
@@ -356,7 +411,7 @@ impl<'a> AvoidScenes<'a> {
     ) -> Result<Option<AvoidHit<'a>>, ContactError> {
         for zone in &self.0 {
             stats::record(|work| work.avoid_swept_checks += 1);
-            let fraction = if zone.volume {
+            let fraction = if zone.fixture {
                 let report = swept_clearance(&zone.scene, assembly, motion, options)?;
                 stats::sweep_evaluations(report.evaluations);
                 blocked(report.status)
@@ -394,7 +449,7 @@ impl<'a> AvoidScenes<'a> {
                 break;
             }
             let curves: Vec<_> = active.iter().map(|&(_, curve)| curve).collect();
-            let reports: Vec<_> = if zone.volume {
+            let reports: Vec<_> = if zone.fixture {
                 swept_clearance_batch(&zone.scene, assembly, &curves, options)
                     .into_iter()
                     .map(|report| report.map(|report| (blocked(report.status), report.evaluations)))

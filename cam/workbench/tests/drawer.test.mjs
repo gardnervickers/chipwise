@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chipFields, fitting, fluteLength, jobToolChoices, matches, sharesMount } from '../contracts/drawer.js';
+import { chipFields, drawerTools, fitting, fluteLength, jobToolChoices, matches, sharesMount } from '../contracts/drawer.js';
 
 test('explicit draft shortcuts reuse active tool IDs and respect type and candidate filters', () => {
   const library = [
@@ -13,6 +13,7 @@ test('explicit draft shortcuts reuse active tool IDs and respect type and candid
   assert.deepEqual(jobToolChoices(library, [], flat), []);
   assert.deepEqual(jobToolChoices(library, setups, flat, []), library.slice(0, 2));
   assert.deepEqual(jobToolChoices(library, setups, flat, ['three','drill','other']), [library[1]]);
+  assert.deepEqual(jobToolChoices(library, setups, flat, ['drill']), []);
   assert.deepEqual(jobToolChoices(library, setups, ['drill']), [library[3]]);
 });
 
@@ -42,6 +43,24 @@ const tools = [
   {id:'c', number:6, name:'60 deg chamfer', type:'chamfer', diameter:10, stickout:60, flutes:6, description:'chamfer'},
   {id:'my-1', mine:true, name:'6 mm long reach', type:'bull_nose', diameter:6, stickout:45},
 ];
+
+test('method limits survive a misleading name, search, current choice and stale geometry fits', () => {
+  const mill = {id:'m', name:'4 mm twist drill', type:'end_mill'};
+  const drill = {id:'d', name:'4 mm twist drill', type:'drill'};
+  const other = {id:'s', name:'4 mm long', type:'drill', mine:true};
+  const reamer = {id:'r', name:'4 mm', type:'reamer'};
+  const library = [mill, drill, other, reamer];
+  const {records, fits} = drawerTools(library, ['drill'], ['m', 'd', 'r']);
+  assert.deepEqual(fits, ['d']);
+  assert.deepEqual(fitting(records, fits, 'm'), [drill]);
+  assert.deepEqual(fitting(records, fits, 's'), [drill, other]);
+  assert.deepEqual(records.filter(t => matches(section, t, '4 mm')), [drill, other]);
+  assert.deepEqual(drawerTools(library, ['drill'], ['m']), {records:[drill, other], fits:[]});
+  assert.deepEqual(drawerTools(library, ['end_mill']).records, [mill]);
+  assert.deepEqual(drawerTools(library, ['reamer']).records, [reamer]);
+  assert.deepEqual(drawerTools(library, ['drill', 'end_mill']).records, [mill, drill, other]);
+  assert.deepEqual(library, [mill, drill, other, reamer]);
+});
 
 test('a number finds that size, not a longer one or a slot or flute count', () => {
   const found = tools.filter((t) => matches(section, t, '6'));

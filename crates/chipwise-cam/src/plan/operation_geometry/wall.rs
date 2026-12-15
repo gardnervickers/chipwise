@@ -20,6 +20,8 @@ struct WallBand {
     faces: BTreeSet<usize>,
     draft_mm: f64,
     concave_corner_radius: Option<f64>,
+    #[serde(skip)]
+    spline: bool,
 }
 
 fn z_range(triangles: &[Tri]) -> (f64, f64) {
@@ -46,6 +48,19 @@ impl WallBand {
             "outside"
         };
         let mut profile = Vec::new();
+        // Rounding either endpoint changes the centre reconstructed from a
+        // bulge. Keep cylindrical sections at STEP precision through seams.
+        let coordinate: fn(f64) -> f64 = if chain.iter().all(|cut| {
+            section
+                .faces
+                .get(&(cut.2 as u64))
+                .is_some_and(|face| face["kind"] == "cylinder")
+        }) {
+            std::convert::identity
+        } else {
+            r
+        };
+        let mut spline = false;
         let mut top_z = floor_z;
         // Normal displacement from the low section, on the clear and material sides.
         let (mut outward, mut inward) = (0.0_f64, 0.0_f64);
@@ -55,16 +70,32 @@ impl WallBand {
             let face = section.faces.get(&id)?;
             let triangles = section.face(id)?;
             let (lo, hi) = z_range(triangles);
-            let direction = rotate(&section.frame.rows, v3(&face["direction"]).ok()?);
+            let direction = v3(&face["direction"])
+                .ok()
+                .map(|d| rotate(&section.frame.rows, d));
             let mut end = [r(b.0), r(b.1), 0.0];
-            let drift_per_z = match face["kind"].as_str()? {
-                "plane" if direction[2].abs() < 0.45 => {
+            let drift_per_z = match (face["kind"].as_str()?, direction) {
+                ("other", _) => {
+                    let (bottom, top) = spline_walls::vertical_span(face, section.frame)?;
+                    if (lo - bottom).abs() > GEOMETRY_TOLERANCE
+                        || (hi - top).abs() > GEOMETRY_TOLERANCE
+                        || (lo - floor_z).abs() > GEOMETRY_TOLERANCE
+                    {
+                        return None;
+                    }
+                    spline = true;
+                    profile.extend(run.iter().map(|&((x, y), _, _)| [x, y, 0.0]));
+                    0.0
+                }
+                ("plane", Some(direction)) if direction[2].abs() < 0.45 => {
                     profile.push([r(a.0), r(a.1), 0.0]);
                     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                     let right_normal = (direction[0] * dy - direction[1] * dx) / dx.hypot(dy);
                     -direction[2] / right_normal
                 }
-                kind @ ("cylinder" | "cone") if direction[0].hypot(direction[1]) <= 1e-8 => {
+                (kind @ ("cylinder" | "cone"), Some(direction))
+                    if direction[0].hypot(direction[1]) <= 1e-8 =>
+                {
                     let centre = section.frame.point(v3(&face["origin"]).ok()?);
                     let radial = |p: V3| (p[0] - centre[0]).hypot(p[1] - centre[1]);
                     let (radius, slope) = if kind == "cylinder" {
@@ -85,12 +116,12 @@ impl WallBand {
                     if radius <= 0.0 || slope.abs() > 0.5 {
                         return None;
                     }
-                    let (vertices, sweep) = arc_vertices(&run, centre, radius);
+                    let (vertices, sweep) = arc_vertices(&run, centre, radius, coordinate);
                     profile.extend(vertices);
                     let angle = (b.1 - centre[1]).atan2(b.0 - centre[0]);
                     end = [
-                        r(centre[0] + radius * angle.cos()),
-                        r(centre[1] + radius * angle.sin()),
+                        coordinate(centre[0] + radius * angle.cos()),
+                        coordinate(centre[1] + radius * angle.sin()),
                         0.0,
                     ];
                     slope * sweep.signum()
@@ -137,6 +168,7 @@ impl WallBand {
             faces: chain.iter().map(|cut| cut.2).collect(),
             draft_mm,
             concave_corner_radius,
+            spline,
         })
     }
 }
@@ -228,15 +260,22 @@ fn set_bands(
             )
             .reduce(f64::min)
     );
-    geometry["wall_bands"] = json!(bands);
-    if let Some(error) = mesh_error
-        && bands
+    // Keep the fallback bound with its own source band through shoulder
+    // merging and rim selection. The final guide can prove a smaller offset.
+    geometry["wall_bands"] = Value::Array(
+        bands
             .iter()
-            .flat_map(|band| &band.profile)
-            .any(|vertex| vertex[2].is_finite() && vertex[2] != 0.0)
-    {
-        geometry["wall_mesh_reserve_mm"] = error.clone();
-    }
+            .map(|band| {
+                let mut record = json!(band);
+                if let Some(error) = mesh_error
+                    && (band.spline || band.profile.iter().any(|vertex| vertex[2] != 0.0))
+                {
+                    record["wall_mesh_reserve_mm"] = error.clone();
+                }
+                record
+            })
+            .collect(),
+    );
 }
 
 fn open_channel_width(band: &WallBand) -> Option<f64> {
@@ -462,9 +501,6 @@ fn merge_shoulders(ops: Vec<Value>) -> Vec<Value> {
                 first[key] = json!(value);
             }
         }
-        if op.get("wall_mesh_reserve_mm").is_some() {
-            first["wall_mesh_reserve_mm"] = op["wall_mesh_reserve_mm"].clone();
-        }
     }
     merged
 }
@@ -521,6 +557,40 @@ fn selected_bands(
         }
     }
     bands
+}
+
+/// Automatic wall discovery reserves hole floors for axial processes. For
+/// explicit seat picks run the same inside-wall qualification on those
+/// shoulder levels, even in a setup that has no roughing operation.
+pub(crate) fn picked_counterbore_walls(
+    part: &crate::Part,
+    setup: &Value,
+    seats: &[(BTreeSet<usize>, f64, f64)],
+) -> Result<Vec<Value>, String> {
+    if seats.is_empty() || truthy(part.mesh.get("missing")) {
+        return Ok(vec![]);
+    }
+    with_section(part, setup, None, |section| {
+        // Enclosed seats have their own shoulders. The vise's side-grip
+        // plane limits the exterior profile, not the inside of a bore.
+        // Keep fixture clearance on the tool assembly and linked moves.
+        let mut levels = section.levels(section.frame.stock.0[2], &[], &[]);
+        levels.retain(|level| seats.iter().any(|(_, floor, _)| *floor == level.z));
+        let error = surface_error(&part.mesh, section.faces, f(&part.mesh, "deflection_mm")?)?;
+        let reserve = json!((error * 1e4).ceil() / 1e4);
+        let mut walls = inner_walls(section, &levels, None, &reserve);
+        walls.retain(|wall| {
+            let band = &wall["wall_bands"][0];
+            band["closed"] == true
+                && band["side"] == "inside"
+                && seats.iter().any(|(members, floor, top)| {
+                    band["floor_z"] == *floor
+                        && band["top_z"] == *top
+                        && band["faces"] == json!(members)
+                })
+        });
+        Ok(walls)
+    })?
 }
 
 /// A wall ending at the bottom of the part has no adjacent floor. For
@@ -599,6 +669,95 @@ pub(super) fn exterior(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn off_grid_section_preserves_the_cylinder_across_a_split_and_at_open_ends() {
+        let bounds = Bounds {
+            min: [0., 0., -5.],
+            max: [20., 20., 0.],
+        };
+        let frame = Frame::new(face_rows("top"), bounds, bounds, bounds, Origin::default());
+        let origin = [10.124578, 8.555555, 0.];
+        let [x, y, _] = frame.point(origin);
+        let radius = 5.123456;
+        let data =
+            json!({"kind":"cylinder","direction":[0.,0.,1.],"origin":origin,"radius":radius});
+        let triangles = [[
+            [x + radius, y, -5.],
+            [x, y + radius, -5.],
+            [x + radius, y, 0.],
+        ]];
+        let section = Section {
+            triangles: &triangles,
+            ranges: &[json!([0, 1]), json!([0, 1])],
+            faces: &HashMap::from([(0, &data), (1, &data)]),
+            frame: &frame,
+        };
+        let [a, b, c, d] = [
+            (x + radius, y),
+            (x, y + radius),
+            (x - radius, y),
+            (x, y - radius),
+        ];
+        let chain = [(a, b, 0), (b, c, 1), (c, d, 1), (d, a, 0)];
+        for (n, closed) in [(3, false), (4, true)] {
+            let wall = WallBand::from_chain(&section, &chain[..n], closed, -4.97, -5.).unwrap();
+            let profile = Contour2::from_bulges(&wall.profile, closed, 1e-8).unwrap();
+            let length = n as f64 * std::f64::consts::FRAC_PI_2 * radius;
+            assert!((profile.length() - length).abs() < 1e-9);
+            for &seg in profile.segments() {
+                let Seg2::Arc {
+                    center, from, to, ..
+                } = seg
+                else {
+                    panic!("lost analytic rim")
+                };
+                assert!(chipwise_trig::hypot(center.x - x, center.y - y) < 1e-9);
+                for p in [from, to] {
+                    assert!((p.distance(center) - radius).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spline_wall_requires_matching_setup_and_full_extent_and_retains_mesh_reserve() {
+        let bounds = Bounds {
+            min: [10., 0., 0.],
+            max: [20., 4., 4.],
+        };
+        let frame = Frame::new(
+            [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]],
+            bounds,
+            bounds,
+            bounds,
+            Origin::default(),
+        );
+        let triangles = [[[4., 0., -8.], [0., 4., -8.], [4., 0., -2.]]];
+        let chain = [((4., 0.), (2.828, 2.828), 0), ((2.828, 2.828), (0., 4.), 0)];
+        let band = |end: V3, floor| {
+            let data = json!({"kind":"other","extrusion_span":[[12.,4.,0.],end]});
+            let section = Section {
+                triangles: &triangles,
+                ranges: &[json!([0, 1])],
+                faces: &HashMap::from([(0, &data)]),
+                frame: &frame,
+            };
+            WallBand::from_chain(&section, &chain, false, floor + SLICE_ABOVE_FLOOR, floor)
+        };
+        let wall = band([18., 4., 0.], -8.).unwrap();
+        assert_eq!(
+            (wall.side, wall.floor_z, wall.top_z, wall.draft_mm),
+            ("outside", -8., -2., 0.)
+        );
+        assert_eq!(wall.profile.len(), 3);
+        let mut target = json!({});
+        set_bands(&mut target, &[wall], None, Some(&json!(0.01)));
+        assert_eq!(target["wall_bands"][0]["wall_mesh_reserve_mm"], 0.01);
+        assert!(band([18., 4.00001, 0.], -8.).is_none());
+        assert!(band([17., 4., 0.], -8.).is_none());
+        assert!(band([18., 4., 0.], -8.01).is_none());
+    }
 
     /// A riser met by two section loops, as on both sides of a slot, is one
     /// finish with both bands; another riser keeps its own.

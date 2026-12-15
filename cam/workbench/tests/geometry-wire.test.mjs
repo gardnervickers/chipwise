@@ -11,8 +11,9 @@ const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts'
 const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
-const { applyDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
+const { applyDraft, closeDraft, heldFaces, pickFaces, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
+const { opAction } = await import('../src/app/edits.ts');
 const { onKey } = await import('../src/app/keys.ts');
 
 // A square floor 0..10 in X and Y, its rim as four edges, an upright wall
@@ -78,12 +79,32 @@ test('the tab shows the part and its picks but takes no clicks until an explicit
   // The draft has its own actions in the list: no picking chip and Done over the view.
   assert.equal(pickChip(), null);
   // Another box takes the clicks; the draft waits, then a press on it takes them back.
-  S.cutLive = op.id;
+  S.cutLive = {op:op.id};
   assert.equal(pickBox(op), 'cut');
   geo.resumeGeometry(op);
   assert.equal(pickBox(op), 'geometry');
   assert.equal(S.cutLive, null);
 });
+
+for (const option of ['dia', 'plane']) {
+  test(`same ${option} lasts only for the current run of feature picks`, () => {
+    const op = open();
+    opAction(op, 'live-field', {key:''});
+    const toggle = () => opAction(op, 'same-' + option, {value:true});
+    toggle();
+    opAction(op, 'live-field', {key:''});
+    assert.deepEqual(S.cutLive, {op:op.id, expand:option});
+    opAction(op, 'live-field', {key:'', stop:true});
+    assert.equal(S.cutLive, null);
+    toggle();
+    assert.equal(S.cutLive, null, 'an event from a closed box cannot rearm it');
+    opAction(op, 'live-field', {key:''});
+    assert.deepEqual(S.cutLive, {op:op.id});
+    toggle();
+    opAction(op, 'pick-type', {value:'faces'});
+    assert.deepEqual(S.cutLive, {op:op.id});
+  });
+}
 
 test('a chain grows by the shortest route from either open end to the one edge pointed at', () => {
   const op = open();
@@ -113,7 +134,7 @@ test('a chain grows by the shortest route from either open end to the one edge p
   // part, draws them offered.
   hover(null);
   assert.deepEqual(view.lines.proposed, []);
-  const closing = geo.closingRoute(op);
+  const [{chain:closing}] = geo.closingRoutes(op);
   assert.equal(closing.closed, true);
   assert.deepEqual([...closing.edges].sort(), ['edge-0', 'edge-1', 'edge-2', 'edge-3']);
   geo.geometryListHover(op, {chain:closing, closing:true});
@@ -130,6 +151,52 @@ test('a chain grows by the shortest route from either open end to the one edge p
   assert.deepEqual(op.targets, {});
 });
 
+test('planar guide and area editors prefer the full rim, and a wall route remains an explicit choice', () => {
+  const op = open();
+  const targets = S.manifest.kind('trace').schema.targets;
+  targets.geometry = {editor:'area', label:'Area'};
+  const rim = ['edge-0','edge-1','edge-2','edge-3'], wall = ['edge-0','edge-5','edge-6','edge-7'];
+  const p = [10,0,-1], q = [0,0,-1];
+  const seams = [
+    {...edge(5,1,6), points:[at[1],p]},
+    {...edge(6,6,7), points:[p,q]},
+    {...edge(7,7,0), points:[q,at[0]]},
+  ];
+  S.features.set('top', [{...features[0], wires:[rim]}, {...features[1], wires:[wall]}, ...edges, ...seams]);
+  start(op, 'chain');
+  click(pointer(5, 0));
+  hover(null);
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+  const routes = geo.closingRoutes(op);
+  assert.deepEqual(routes.map(r => r.chain.edges), [rim, wall]);
+  for (const editor of ['contour', 'chamfer']) {
+    targets.geometry.editor = editor;
+    assert.deepEqual(geo.closingRoutes(op), routes, editor);
+    assert.deepEqual(draftOf(op).chain, {edges:['edge-0'], closed:false, reversed:false});
+  }
+  targets.geometry.editor = 'contour';
+  for (const {chain, rim} of routes) {
+    geo.geometryListHover(op, {chain, closing:true});
+    assert.deepEqual(view.lines.proposed, rim ? points('edge-1','edge-2','edge-3') : seams.map(e => e.points));
+    geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:closeDraft(draftOf(op), chain)});
+    assert.deepEqual(draftOf(op).chain.edges, chain.edges);
+    assert.deepEqual(view.lines.proposed, []);
+    geo.geometryHistory(op, false);
+    assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+    assert.deepEqual(op.targets, {});
+  }
+  // A physical index makes the former wall a level rim. Free curves
+  // and wrapped or swarf guides keep the original 3D route.
+  S.job.setups[0].frame.rotation = [[1,0,0],[0,0,1],[0,-1,0]];
+  op.orientation = {kind:'tool_axis',axis:[0,0,1]};
+  assert.deepEqual(geo.closingRoutes(op), [{chain:routes[1].chain,rim:true}]);
+  op.orientation = null;
+  for (const editor of ['trace', 'rotary', 'surface']) {
+    targets.geometry.editor = editor;
+    assert.deepEqual(geo.closingRoutes(op), [routes[1]], editor);
+  }
+});
+
 test('with no closed chains taken, Auto close is never offered', () => {
   const op = open();
   S.manifest.kind('trace').schema.targets.chainKinds = ['open'];
@@ -138,7 +205,143 @@ test('with no closed chains taken, Auto close is never offered', () => {
   click(pointer(10, 5));
   click(pointer(5, 10));
   assert.equal(draftOf(op).chain.edges.length, 3);
-  assert.equal(geo.closingRoute(op), null);
+  assert.deepEqual(geo.closingRoutes(op), []);
+});
+
+test('seat completion previews only missing sectors, preserves partial picks and undoes as one step', () => {
+  const op = open();
+  const targets = S.manifest.kind(op.kind).schema.targets;
+  targets.geometry = {editor:'chamfer', label:'Edges'};
+  targets.faces = ['surface'];
+  const patch = (id, group, degrees) => ({...face('face-' + id, null, 'curved'), shape:'cone', seat:{group, degrees}});
+  S.features.set('top', [patch(1,1,90), patch(2,1,90), patch(3,1,180), patch(4,4,180), patch(5,4,180),
+    patch(6,6,180), patch(7,6,180)]);
+  op.targets = {faces:[1, 'face-4']};
+  const offer = {extra:['face-2','face-3','face-5'], spans:[90,180]};
+  assert.deepEqual(geo.seatPicks(op), offer);
+  const items = geo.geometryItems(op);
+  const draft = startDraft(items, 'faces', 0);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
+  assert.deepEqual(geo.seatPicks(op), offer);
+  geo.geometryListHover(op, {faces:offer.extra});
+  assert.deepEqual(view.lit, [offer.extra, [], ['face-1','face-4']]);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:pickFaces(draft, offer.extra, heldFaces(items, draft))});
+  assert.equal(geo.seatPicks(op), undefined);
+  assert.deepEqual(applyDraft(op.targets, items, draftOf(op)).targets.faces, [1, 'face-4', ...offer.extra]);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).faces, [1,'face-4']);
+  assert.deepEqual(op.targets, {faces:[1,'face-4']});
+  geo.cancelGeometry(op);
+  op.targets = {faces:[1,2,4], faceSetSizes:[1,2]};
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:startDraft(geo.geometryItems(op), 'faces', 0)});
+  assert.deepEqual(geo.seatPicks(op), {extra:['face-3'], spans:[180]});
+  targets.faces = ['floor'];
+  assert.equal(geo.seatPicks(op), undefined);
+  targets.faces = ['surface'];
+  targets.geometry.editor = 'surface';
+  assert.equal(geo.seatPicks(op), undefined);
+});
+
+test('Finish walls shows partial cylinders and completes only their connected stages on request', () => {
+  const op = open();
+  const targets = S.manifest.kind(op.kind).schema.targets;
+  targets.geometry = {editor:'contour', label:'Walls', completeCylinders:true};
+  targets.faces = ['surface'];
+  const patch = (id, group, degrees) => ({...face('face-' + id, null, 'curved'),
+    shape:'cylinder', radius:3, cylinder:{group, degrees}});
+  S.features.set('top', [patch(0,0,90), patch(1,0,270), patch(2,2,180), patch(3,2,180),
+    patch(4,4,180), patch(5,4,180)]);
+  start(op, 'faces');
+  view.under = 'face-0';
+  hover(pointer(1, 1));
+  assert.equal(lensSig.value.word, '90° face');
+  click(pointer(1, 1));
+  view.under = 'face-2';
+  hover(pointer(5, 5));
+  assert.equal(lensSig.value.word, '180° face');
+  click(pointer(5, 5));
+  hover(null);
+  assert.deepEqual(draftOf(op).faces, ['face-0','face-2']);
+  const offer = geo.seatPicks(op);
+  assert.deepEqual(offer, {extra:['face-1','face-3'], spans:[90,180], cylinders:true});
+  geo.geometryListHover(op, {faces:offer.extra});
+  assert.deepEqual(view.lit, [offer.extra, [], ['face-0','face-2']]);
+  const items = geo.geometryItems(op);
+  const draft = draftOf(op);
+  assert.deepEqual(applyDraft(op.targets, items, draft).targets.faces, ['face-0','face-2']);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:pickFaces(draft, offer.extra, heldFaces(items, draft))});
+  assert.equal(geo.seatPicks(op), undefined);
+  assert.deepEqual(draftOf(op).faces, ['face-0','face-2','face-1','face-3']);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).faces, ['face-0','face-2']);
+  op.orientation = {z:{direction:[1,0,0]}};
+  assert.equal(geo.seatPicks(op), undefined);
+  delete op.orientation;
+  delete targets.geometry.completeCylinders;
+  assert.equal(geo.seatPicks(op), undefined);
+  targets.geometry.editor = 'chamfer';
+  assert.equal(geo.seatPicks(op), undefined);
+});
+
+test('a single floor click stays single until Select coplanar adds the preview as one undo step', () => {
+  const op = open();
+  const floor = (id, x, z = -12) => ({...face(id, [0,0,1], 'up'), planePoint:[x, 1, z], z:-12});
+  S.features.set('top', [floor('face-1', -25), floor('face-2', 25), floor('face-3', 34), floor('face-4', 43),
+    floor('face-5', 62, -12.001), {...floor('face-6', 70), looks:'down', normal:[0,0,-1]},
+    {...floor('face-7', 82), looks:'upright'}]);
+  op.targets = {faces:[2]};
+  start(op, 'faces');
+  assert.deepEqual(geo.coplanarPicks(op), []);
+  assert.equal(S.cutLive, null);
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  hover(null);
+  const draft = draftOf(op), items = geo.geometryItems(op);
+  assert.deepEqual(draft.faces, ['face-1']);
+  const extra = geo.coplanarPicks(op);
+  assert.deepEqual(extra, ['face-3', 'face-4']);
+  geo.geometryListHover(op, {faces:extra});
+  assert.deepEqual(view.lit, [extra, [], ['face-1']]);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:pickFaces(draft, extra, heldFaces(items, draft))});
+  assert.deepEqual(view.lit, [['face-2'], [], ['face-1', ...extra]]);
+  assert.deepEqual(geo.coplanarPicks(op), []);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).faces, draft.faces);
+  geo.geometryHistory(op, true);
+  assert.deepEqual(op.targets, {faces:[2]});
+  assert.deepEqual(applyDraft(op.targets, items, draftOf(op)).targets, {faces:[2, 'face-1', ...extra], faceSetSizes:[1,3]});
+});
+
+test('a saved mixed draft can grow from any selected plane and retains other sets on undo', () => {
+  const op = open();
+  const floor = (id, z) => ({...face(`face-${id}`, [0,0,1], 'up'), planePoint:[id,0,z]});
+  S.features.set('top', [floor(1, -8), floor(2, -3), floor(3, -6), floor(4, -8),
+    floor(5, -3), floor(6, -1), floor(7, -3)]);
+  op.targets = {faces:[7, '01', 2, 'face-3'], faceSetSizes:[1,3]};
+  const items = geo.geometryItems(op), draft = startDraft(items, 'faces', 1);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
+  const extra = geo.coplanarPicks(op);
+  assert.deepEqual(extra, ['face-4', 'face-5']);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:pickFaces(draft, extra, heldFaces(items, draft))});
+  assert.deepEqual(applyDraft(op.targets, items, draftOf(op)).targets, {faces:[...op.targets.faces, ...extra], faceSetSizes:[1,5]});
+  geo.geometryHistory(op, false);
+  assert.deepEqual(applyDraft(op.targets, items, draftOf(op)).targets, op.targets);
+});
+
+test('an indexed floor is compared in the setup frame and accepted along the current model axis', () => {
+  const op = open();
+  S.job.setups[0].frame = {rotation:[[1,0,0], [0,0,1], [0,-1,0]], originModel:[13,24,35]};
+  const wall = (id, y, z) => ({...face(id, [0,1,0], 'upright'), planePoint:[5,y,z]});
+  S.features.set('top', [wall('face-1', 7, 10), wall('face-2', 7, -5), wall('face-3', 6, 10)]);
+  op.orientation = {kind:'tool_axis', axis:[0,0,1]};
+  start(op, 'faces');
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.deepEqual(geo.coplanarPicks(op), ['face-2']);
+  op.orientation = {kind:'tool_axis', axis:[0,0,-1]};
+  assert.deepEqual(geo.coplanarPicks(op), []);
+  op.orientation = {kind:'rotary', a:90};
+  assert.deepEqual(geo.coplanarPicks(op), []);
 });
 
 test('faces: only those the toolpath takes, one set saved on Add, a refused save keeps the draft', async (t) => {
@@ -252,10 +455,17 @@ test('a bore centre works with Same diameter, while Faces keeps the bottom pick'
   const bore = (x, axis) => ({id:'bore-'+x, kind:'bore', dia:2, axis, faces:['wall-'+x],
     opening:{center:[x, 5, 3], radius:1, axis}});
   S.features.set('top', [...features, bore(5, [0, 0, -1]), bore(8, [0, 0, -1]), bore(2, [1, 0, 0])]);
-  S.cutLive = op.id;
-  S.sameDia = true;
+  S.cutLive = {op:op.id, expand:'dia'};
   view.under = 'face-1';
   try {
+    hover(pointer(5, 5));
+    assert.deepEqual(view.lit[1], ['wall-5', 'wall-8']);
+    assert.equal(lensSig.value.word, '2 holes');
+    opAction(op, 'same-dia', {value:false});
+    hover(pointer(5, 5));
+    assert.deepEqual(view.lit[1], ['wall-5']);
+    opAction(op, 'same-dia', {value:true});
+    hover(null);
     click(pointer(5, 5));
     assert.deepEqual(new Set(targetsOf(op).features), new Set(['bore-5', 'bore-8']));
     S.pending.clear();
@@ -264,7 +474,36 @@ test('a bore centre works with Same diameter, while Faces keeps the bottom pick'
     click(pointer(5, 5));
     assert.deepEqual(targetsOf(op).faces, ['face-1']);
   } finally {
-    S.sameDia = false;
+    S.cutLive = null;
+  }
+});
+
+test('Same diameter after a pick expands the live selection across depths, never across axes or operations', () => {
+  const op = open();
+  const t = S.manifest.kind(op.kind).schema.targets;
+  Object.assign(t, {featureKinds:['bore'], geometry:{editor:'holes', featureMode:'holes'}});
+  S.manifest.feature('bore').dimensions = 'Ø{dia} · {depth} deep';
+  const bore = (id, dia, depth, axis = [0, 0, -1]) =>
+    ({id, kind:'bore', faces:['wall-'+id], axis, dia, depth});
+  S.features.set('top', [bore('h1', 3.5, 4), bore('h2', 3.5, 12), bore('side', 3.5, 4, [1, 0, 0]),
+    bore('h3', 4, 6), bore('h4', 4, 6), bore('other', 4.01, 6)]);
+  op.targets = {features:['other']};
+  const latest = {targets:{features:['h1', 'h3']}, sent:false};
+  S.pending.set(op.id, latest);
+  S.cutLive = {op:op.id};
+  try {
+    opAction({...op, id:'elsewhere'}, 'same-dia', {value:true});
+    assert.deepEqual(latest.targets.features, ['h1', 'h3']);
+    opAction(op, 'same-dia', {value:true});
+    assert.deepEqual(latest.targets.features, ['h1', 'h3', 'h2', 'h4']);
+    opAction(op, 'same-dia', {value:false});
+    assert.deepEqual(latest.targets.features, ['h1', 'h3', 'h2', 'h4']);
+    latest.targets = {features:['side']};
+    opAction(op, 'same-dia', {value:true});
+    assert.deepEqual(latest.targets.features, ['side'], 'an ineligible existing seed cannot add active-side holes');
+  } finally {
+    S.cutLive = null;
+    S.pending.clear();
   }
 });
 
@@ -275,10 +514,13 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
   Object.assign(t, {featureKinds:['plane'], geometry:{editor:'trace', label:'Curves', featureMode:'pockets'}});
   // Both floors lie at Z 0.
   view.faceVertices = () => [[0, 0, 0]];
-  S.samePlane = true;
-  S.cutLive = op.id;
+  S.cutLive = {op:op.id, expand:'plane'};
   try {
     view.under = 'face-1';
+    hover(pointer(5, 5));
+    assert.deepEqual(view.lit[1], ['face-1', 'face-3']);
+    assert.equal(lensSig.value.word, '2 pockets');
+    hover(null);
     click(pointer(5, 5));
     assert.deepEqual(new Set(targetsOf(op).faces), new Set(['face-1', 'face-3']), 'Pockets takes the floor at the same height');
     S.pending.clear();
@@ -288,7 +530,7 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
     click(pointer(5, 5));
     assert.deepEqual(targetsOf(op).faces, ['face-1']);
   } finally {
-    S.samePlane = false;
+    S.cutLive = null;
     delete view.faceVertices;
   }
 });
@@ -299,7 +541,7 @@ test('a features-box click never takes a face set’s face again or off, and new
   Object.assign(S.manifest.kind('trace').schema.targets, {featureKinds:['plane']});
   // Unsent picks fold into this edit, so no server is needed.
   S.pending.set(op.id, {targets:{faces:[1, 'face-2'], faceSetSizes:[1, 1]}, sent:false});
-  S.cutLive = op.id;
+  S.cutLive = {op:op.id};
   view.under = 'face-1';
   click(pointer(5, 5));
   assert.deepEqual(targetsOf(op), {faces:[1, 'face-2'], faceSetSizes:[1, 1]});

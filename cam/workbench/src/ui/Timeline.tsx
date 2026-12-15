@@ -170,6 +170,7 @@ export function Timeline() {
   // the settled time before it, or what is made so far (feedback.ts).
   const reading = clockState(null, t);
   const jobClock = !timeline.total || reading.total == null ? '' : reading.at != null ? `${clock(reading.at)} / ${clock(reading.total)}` : clock(reading.total);
+  const previous = single && span && reading.tag === 'previous';
   const longest = Math.max(17, 2 * clock(timeline.total).length + 3, span ? opClock(span.t1 - span.t0, span.t1 - span.t0, true).length : 0);
   return <div class="tl">
     <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
@@ -181,7 +182,8 @@ export function Timeline() {
         <button aria-pressed={single} disabled={!single && !scopable()} onClick={() => setScope(true)}>Operation</button>
       </span>
       <Info label={label} motion={motion} />
-      <span class="num clock" style={{minWidth:`${longest}ch`}} title={single ? jobClock : undefined}>
+      <span class="num clock" style={{minWidth:`${longest}ch`}} title={single && jobClock ? [jobClock, reading.tag].filter(Boolean).join(' · ') : undefined}>
+        {previous && <small class="clock-tag">was </small>}
         {single ? span ? opClock(t - span.t0, span.t1 - span.t0, Boolean(S.scopeView)) : '' : jobClock}
       </span>
       {/* One slot for job status or the operation's inspection controls. */}

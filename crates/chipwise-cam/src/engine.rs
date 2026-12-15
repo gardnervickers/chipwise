@@ -30,7 +30,7 @@ use crate::{
 
 mod adaptive_gap;
 pub(crate) mod chamfer;
-mod contour;
+pub(crate) mod contour;
 pub mod environment;
 mod facing;
 mod finish_excess;
@@ -41,6 +41,7 @@ pub use finish_excess::WARNING_READOUT as FINISH_STOCK_WARNING;
 pub use frame::OperationFrame;
 mod holes;
 pub mod leads;
+mod modeled_wall;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_floor;
@@ -73,9 +74,7 @@ use spec::Chain;
 
 pub(crate) use adaptive_gap::stock_left_warning;
 
-use environment::{
-    ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
-};
+use environment::{ProgramGeometry, assembly_for_machine, import_library, setup_mount};
 use stock::{JobStock, Sweep};
 
 fn planar_pattern(
@@ -449,10 +448,7 @@ impl fmt::Display for NextPlanError {
                 }
                 Ok(())
             }
-            Self::Stock {
-                operation,
-                refusal,
-            } => write!(
+            Self::Stock { operation, refusal } => write!(
                 f,
                 "{operation}: Could not model stock for this operation. {}. Later operations use the last good stock.",
                 refusal.text().trim_end_matches('.')
@@ -570,6 +566,15 @@ impl PlannedOperation {
     /// Present a strategy decision on this generated operation.
     pub fn with_execution_note(mut self, note: String) -> Self {
         self.execution_mut().notes.push(note);
+        self
+    }
+
+    /// The rougher's exterior depth was limited by the jaws. Interior
+    /// levels can still reach their own stops below that plane.
+    pub fn with_roughing_vise_limit(mut self) -> Self {
+        let readouts = &mut self.execution_mut().readouts;
+        readouts["viseLimited"] = Value::Bool(true);
+        readouts["fixtureNote"] = Value::from("Exterior depth limited by vise.");
         self
     }
 
@@ -1148,6 +1153,46 @@ fn run_observed(
     reads: &stock_reads::Reads,
     draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
 ) -> Result<PlannedOperation, NextPlanError> {
+    let invalid = |message| input_error(operation, message);
+    let mut floor = f64::INFINITY;
+    loop {
+        let planned = run_in_scene(
+            planner,
+            operation,
+            geometry,
+            inputs,
+            (stock, reads),
+            draft,
+            floor,
+        )?;
+        let Some(path) = &planned.path else {
+            return Ok(planned);
+        };
+        let Some(top) =
+            environment::relieved_support(inputs.setup, operation.id(), floor).map_err(invalid)?
+        else {
+            return Ok(planned);
+        };
+        let reached = environment::swept_floor(inputs.setup, path).map_err(invalid)?;
+        if reached >= top - 1e-9 {
+            return Ok(planned);
+        }
+        // Use the emitted path instead of a strategy's default level,
+        // which can even be stock top for a drill. Discard this entire
+        // attempt. Every retry restores at least one physical surface.
+        floor = reached;
+    }
+}
+
+fn run_in_scene(
+    planner: &dyn NextPlanner,
+    operation: PlanOperation<'_>,
+    geometry: &Value,
+    inputs: JobInputs<'_>,
+    (stock, reads): (&JobStock, &stock_reads::Reads),
+    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+    support_floor: f64,
+) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
         job,
@@ -1224,6 +1269,7 @@ fn run_observed(
         Blocked::Auto
     };
     let operation_chain = OperationChain {
+        support_floor,
         inputs,
         operation,
         job_stock: stock,
@@ -1339,6 +1385,9 @@ fn run_observed(
                     return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
                 }
                 match dispatch {
+                    Chain::Authorized => {
+                        chain::plan_authorized(op, input, inputs.contact_backend, draft)
+                    }
                     Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
                     Chain::Roughing => chain::plan_roughing(op, input, inputs.contact_backend),
                     Chain::Finishing => {
@@ -1509,6 +1558,7 @@ fn run_observed(
             // every connection. A bespoke chain is previewed only by its own
             // preview, which keeps its removal rules.
             let previewed = match dispatch {
+                Chain::Authorized => Some(chain::preview_authorized_cuts as spec::CustomChain),
                 Chain::Standard | Chain::Finishing | Chain::Roughing => {
                     Some(chain::preview_linked_cuts as spec::CustomChain)
                 }
@@ -1576,6 +1626,7 @@ fn run_observed(
 }
 
 struct OperationChain<'a> {
+    support_floor: f64,
     inputs: JobInputs<'a>,
     operation: PlanOperation<'a>,
     job_stock: &'a JobStock,
@@ -1642,7 +1693,9 @@ impl OperationChain<'_> {
                 None => None,
             };
         let machine = unseated.as_ref().unwrap_or(&env.machine);
-        let fixtures = fixture_meshes(resolved_setup, &[operation.id()]).map_err(invalid)?;
+        let fixtures =
+            environment::fixtures_for_reach(resolved_setup, &[operation.id()], self.support_floor)
+                .map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
         link_options.transfers.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);

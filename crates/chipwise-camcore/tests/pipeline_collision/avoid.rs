@@ -313,6 +313,90 @@ fn finishing_omits_a_protected_face_entry_and_reports_partial_coverage() {
 }
 
 #[test]
+fn a_tilted_flat_leaves_height_without_extending_the_wall_sideways() {
+    let rotation = DQuat::from_rotation_x(70_f64.to_radians());
+    let axis = Unit3::new(rotation * Vec3::Z).unwrap();
+    let mut coupon = Coupon::new(rotation);
+    // A closed block ending at Y=0, with the two top triangles owned by
+    // another operation. In chart space its top is at 0.55 + 0.4 = 0.95.
+    let block = box_mesh(
+        Point3::new(-2., 0., -1.),
+        Point3::new(2., 3., 0.55),
+        rotation,
+    );
+    let mut ids = block.face_of().to_vec();
+    ids[2..4].fill(FaceId(1));
+    let mut faces = block.faces().to_vec();
+    faces.push(FaceInfo {
+        id: FaceId(1),
+        hint: SurfaceHint::Freeform,
+    });
+    coupon.floor = TriMesh::new(
+        block.vertices().to_vec(),
+        block.triangles().to_vec(),
+        ids,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(axis);
+    let trace = |y, z, geometry, clearance| {
+        let pattern = TraceCurve::new(
+            Polyline2::new(vec![Point2::new(-0.5, y), Point2::new(0.5, y)]).unwrap(),
+            z,
+        );
+        let job = OpInput {
+            pattern: &pattern,
+            depth: z,
+            projection: Projection::CheckOnly,
+            ..coupon.job(&policy, CollisionResponse::Fail)
+        };
+        let selection = Selection {
+            avoid: vec![Avoid {
+                name: "top".into(),
+                geometry,
+                clearance,
+            }],
+            ..Selection::default()
+        };
+        let selected = job.with_selection(&selection);
+        resolve(&selected.as_input(), &env)
+            .map(|r| r.passes.len())
+            .map_err(|e| e.kind)
+    };
+    let flat = || AvoidGeometry::ProtectedFlat {
+        faces: vec![FaceId(1)],
+        axis,
+        allowance_mm: 0.4,
+    };
+    // A 0.5-radius ball clears the side by 0.06. An authored isotropic
+    // keep-out at the same distance as the axial leave must still exclude it.
+    assert_eq!(trace(-0.56, 0.05, flat(), 0.01), Ok(1));
+    let isotropic = AvoidGeometry::ProtectedFaces(vec![FaceId(1)]);
+    assert_eq!(
+        trace(-0.56, 0.05, isotropic, 0.41),
+        Err(PlanErrorKind::MotionRemoved)
+    );
+    // Both the rounded corner and the top of the retained material matter.
+    assert_eq!(
+        trace(-0.24, 0.65, flat(), 0.01),
+        Err(PlanErrorKind::MotionRemoved)
+    );
+    assert_eq!(
+        trace(1., 0.90, flat(), 0.01),
+        Err(PlanErrorKind::MotionRemoved)
+    );
+    assert_eq!(trace(1., 0.99, flat(), 0.01), Ok(1));
+    assert_eq!(
+        trace(1., 0.99, flat(), 0.06),
+        Err(PlanErrorKind::MotionRemoved)
+    );
+}
+
+#[test]
 fn protected_face_respects_requested_cutting_clearance() {
     let mut coupon = Coupon::new(DQuat::IDENTITY);
     let mut vertices = coupon.floor.vertices().to_vec();

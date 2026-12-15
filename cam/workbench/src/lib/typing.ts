@@ -58,8 +58,14 @@ export function typing(host: () => TypingHost, pause = PAUSE_MS) {
     input,
     // An input method composing a character holds the pause until it ends.
     compose(on: boolean, text: string) { composing = on; if (!on) input(text); },
-    // Enter or leaving the box.
-    done(text: string) { send(text); start = sent = null; },
+    // A reply can change the model while the focused box still displays its
+    // old text. On blur refresh untouched text instead of writing it back.
+    done(text: string) {
+      if (!start) return host().value;
+      send(text);
+      start = sent = null;
+      return text;
+    },
     // Esc: the text the box goes back to, what was last sent or what it began with.
     cancel() { stop(); return sent ?? start?.text ?? host().value; },
     // The box goes away: nothing more is sent.

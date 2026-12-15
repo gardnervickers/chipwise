@@ -9,7 +9,7 @@
 // Add after, carrying only what is ticked. All of it goes through
 // previewEdit, and Apply waits for every draft to have its inputs.
 import { ApiError, api, shapeOpWrites } from '../api.ts';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath, scopeOf } from '../../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, incomplete, needsLine, newToolpath, pickedTargets, scopeOf } from '../../contracts/construct.js';
 import { kindChoice } from '../../contracts/features.js';
 import { previewEdit } from './preview.ts';
 import { S, redraw } from './state.ts';
@@ -85,8 +85,10 @@ export function applyHold(): {why: string, op?: string} | null {
 function shapeWrite(jobId: string, opId: string, body: any, action: 'edit' | 'duplicate') {
   const p = S.preview;
   const d = p?.jobId === jobId ? madeHere({id:opId}) : null;
-  const op = d && S.doc?.ops.get(opId);
+  const op = S.doc?.ops.get(opId);
   if (!op) return body;
+  if (body.targets) body = {...body, targets:pickedTargets(S.manifest, op, body.targets)};
+  if (!d) return body;
   if (action === 'duplicate') {
     if (draftOf(op)) throw new ApiError(`${op.name}: ${needsWords(op).toLowerCase()} before it can be copied`, 422);
     return body;
@@ -133,11 +135,19 @@ export function draftToolpath(setup: string, kind: string, features: any[] = [],
 // With a tool already picked, choosing it is the last input: it switches
 // the draft on, one edit that one undo takes back.
 export function chooseWhole(op: any, on: boolean) {
+  const {label, filter} = scopeOf(S.manifest, op.kind);
+  if (filter) {
+    // Save the choice even if another input is still pending. Choosing
+    // Select alone leaves the previous cut intact until the first pick.
+    if (on && op.targets?.filter !== filter && !explicitTargets(op.targets)) {
+      void previewEdit(`${label} for ${op.name}`, (id) => api.editOp(id, op.id, {targets:{filter}}));
+    }
+    return;
+  }
   const d = draftOf(op);
   if (!d || d.whole === on) return;
   d.whole = on;
   redraw();
-  const {label} = scopeOf(S.manifest, op.kind);
   if (on && !incomplete(draftNeedsOf(op))) void previewEdit(`${label} for ${op.name}`, (id) => api.editOp(id, op.id, {enabled:true}));
 }
 

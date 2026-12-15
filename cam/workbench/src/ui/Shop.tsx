@@ -292,7 +292,7 @@ function ToolDrawer() {
         <button class="btn quiet" onClick={() => showShop(rack()?.id, cur.id)} title="Change its size, stickout and holder"><Icon name="edit" />Edit in the Shop</button>
         <span class="grow" />
         <button class="btn primary" onClick={drawerUse}>{verb} {name}</button>
-      </> : <span class="grow" />}
+      </> : <button class="btn quiet" onClick={() => showShop(rack()?.id, d.chosen)}>Open Shop</button>}
     </div>
   </div>;
 }

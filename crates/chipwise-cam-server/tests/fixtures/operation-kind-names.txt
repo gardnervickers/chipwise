@@ -184,6 +184,7 @@ setting outsideOnly
 setting outside_only
 setting passAngle
 setting pass_angle_deg
+setting passes
 setting pattern
 setting peck
 setting peck_mm

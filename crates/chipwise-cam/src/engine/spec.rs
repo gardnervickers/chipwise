@@ -438,6 +438,8 @@ pub type CustomChain =
 #[derive(Clone, Copy)]
 pub enum Chain {
     Standard,
+    /// Standard pass resolution with the pattern's bounded removal volumes.
+    Authorized,
     Roughing,
     Finishing,
     Custom(CustomChain),
@@ -835,6 +837,13 @@ static SPECS: &[StrategySpec] = &[
     StrategySpec {
         client_kinds: client_aliases!(SWARF_CLIENT => ClientDisplay::named("Swarf flank finish")),
         direct_submission: true,
+        // Solver-owned axes can require a spherical clearance surface.
+        // A Z level in the guide chart cannot set its radius.
+        heights: heights::HeightSupport {
+            clearance: false,
+            ..heights::HeightSupport::MILLING
+        },
+        inspector_common: client::SWARF_COMMON,
         inspector_fields: client::SWARF_FIELDS,
         overrides: client::SWARF,
         app_supported: capabilities::SWARF_APP,
@@ -863,8 +872,8 @@ static SPECS: &[StrategySpec] = &[
                     &MAX_FANNING,
                     &MAX_TILT,
                     &NEAR_RULED_TOLERANCE,
+                    &HEIGHTS,
                 ],
-                CLEARANCE_LAST,
             ),
             capabilities::SWARF,
             || Box::new(next_swarf::Planner),
@@ -985,7 +994,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("contour" => ClientDisplay::named("Contour: outside"), "profile"),
+        client_kinds: client_aliases!("contour" => ClientDisplay::named("Contour"), "profile"),
         inspector_common: client::PROFILE_COMMON,
         inspector_fields: client::PROFILE_FIELDS,
         overrides: client::OUTSIDE_PROFILE,
@@ -1002,11 +1011,7 @@ static SPECS: &[StrategySpec] = &[
         ])),
         carries_trims: true,
         ..StrategySpec::new(
-            ui_kinds!(
-                "Outside profile",
-                Profile,
-                targets::OUTSIDE_PROFILE.as_str()
-            ),
+            ui_kinds!("Contour", Profile, targets::OUTSIDE_PROFILE.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1263,6 +1268,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::WALL_FINISH_FIELDS,
         overrides: client::WALL_FINISH,
         targets: targets::WALL,
+        chain: Chain::Authorized,
         cutting: cutting::WALL,
         naming: naming::WALL,
         ..StrategySpec::new(
@@ -1301,7 +1307,12 @@ static SPECS: &[StrategySpec] = &[
         frame_basis: super::frame::FrameBasis::Mounted,
         ..StrategySpec::new(
             ui_kinds!("Chamfer edges", Edges, targets::EDGE_CHAMFER.as_str()),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&CHAMFER_WIDTH], CLEARANCE_LAST),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&CHAMFER_WIDTH, &PASSES],
+                CLEARANCE_LAST
+            ),
             capabilities::CHAMFER,
             || Box::new(chamfer::Planner),
         )

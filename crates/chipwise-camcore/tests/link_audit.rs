@@ -514,7 +514,10 @@ fn pocket_levels_and_separate_regions_are_audited_at_both_plane_orientations() {
                 // A shortcut across the pockets would strike the bridge jaw.
                 let mutant = bypass(&path, |from, to| (from.y - to.y).abs() > 2.0);
                 let error = audit(&mutant, &scene, &assembly, &incoming).unwrap_err();
-                assert!(error.reason.contains("scene collision"), "{error:?}");
+                assert!(
+                    error.violation == Some(audit::Violation::Scene),
+                    "{error:?}"
+                );
             }
             run.push((links, local));
         }
@@ -1038,9 +1041,11 @@ fn mold_contact_trim_leaves_uncut_stock_in_the_gap() {
             a.distance(from) < 1e-8 && b.distance(to) < 1e-8
         });
         let error = audit(&shortcut, &scene, &cutter, &blank).unwrap_err();
-        assert!(
-            error.reason.contains("collisions") || error.reason.contains("would remove"),
-            "{error:?}"
+        assert_eq!(
+            error.violation,
+            Some(audit::Violation::StockContact(MoveKind::Link)),
+            "{}",
+            error.reason
         );
     }
 }
@@ -1108,7 +1113,10 @@ fn mold_fixture_trim_prevents_low_transfer_through_the_jaw() {
             a.distance(from) < 1e-8 && b.distance(to) < 1e-8
         });
         let error = audit(&mutant, &scene, &cutter, &blank).unwrap_err();
-        assert!(error.reason.contains("scene collision"), "{error:?}");
+        assert!(
+            error.violation == Some(audit::Violation::Scene),
+            "{error:?}"
+        );
         assert!(error.span > 0);
         assert_eq!(error.item, 0);
     }
@@ -1144,7 +1152,7 @@ fn audit_catches_a_skipped_fixture_sweep_between_clear_poses() {
     };
     let failure = audit(&mutant, &scene, &assembly, &stock).unwrap_err();
     assert!(
-        failure.reason.contains("scene collision violation"),
+        failure.violation == Some(audit::Violation::Scene),
         "{failure:?}"
     );
 }

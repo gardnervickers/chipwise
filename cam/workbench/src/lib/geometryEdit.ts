@@ -198,6 +198,71 @@ export function heldEdges(items: Items, draft: Draft | null) {
   return new Set(items.chains.flatMap((c, i) => draft?.kind === 'chain' && draft.index === i ? [] : c.edges));
 }
 
+type Sector = {group:number, degrees:number};
+interface SeatFace {seat?: Sector, cylinder?: Sector}
+export interface SeatCompletion {extra: FaceId[], spans: number[], cylinders?: boolean}
+
+// The caller has a proper sector. Rounding must never advertise a full
+// turn when even a narrow strip remains outside the selection.
+export function sectorAngle(degrees: number) {
+  const angle = Math.round(degrees * 10) / 10;
+  return angle <= 0 ? '<0.1°' : angle >= 360 ? '>359.9°' : `${angle}°`;
+}
+
+// Only a picked patch invites completing its ring. Count patches already
+// held in other rows, and never offer part of a remaining group.
+export function seatCompletion(selected: FaceId[], held: Set<string>, faces: Map<FaceId, SeatFace>,
+  allowed: (face: SeatFace) => boolean, field: keyof SeatFace): SeatCompletion | undefined {
+  const groups = new Map<number, {degrees:number, extra:FaceId[], blocked:boolean}>();
+  for (const id of asModel(selected, faces.keys())) {
+    const seat = faces.get(id)?.[field];
+    if (seat) groups.set(seat.group, {degrees:0, extra:[], blocked:false});
+  }
+  if (!groups.size) return;
+  const picked = keys(selected);
+  for (const [id, face] of faces) {
+    const sector = face[field];
+    if (!sector) continue;
+    const group = groups.get(sector.group);
+    if (!group) continue;
+    if (picked.has(faceKey(id)) || held.has(faceKey(id))) group.degrees += sector.degrees;
+    else if (allowed(face)) group.extra.push(id);
+    else group.blocked = true;
+  }
+  const remaining = [...groups.values()].filter((g) => !g.blocked && g.extra.length);
+  if (remaining.length) return {extra:remaining.flatMap((g) => g.extra), spans:remaining.map((g) => g.degrees),
+    ...(field === 'cylinder' ? {cylinders:true} : {})};
+}
+
+// The server describes analytic planes in the setup frame. Compare the
+// separation of their points along each outward normal, independent of
+// the setup origin or tool direction. STEP analysis rounds centroids to
+// six decimal places (mm) and unit normal components to nine.
+interface FaceSupport {shape?: string, normal?: number[] | null, planePoint?: number[] | null}
+function planeOf(face: FaceSupport) {
+  const {normal, planePoint} = face;
+  if (face.shape !== 'plane' || normal?.length !== 3 || !normal.every(Number.isFinite)
+    || planePoint?.length !== 3 || !planePoint.every(Number.isFinite)) return null;
+  if (Math.abs(Math.hypot(...normal) - 1) > 2e-9) return null;
+  return {normal, point:planePoint};
+}
+
+// Compare only to the original selection. Never grow transitively through
+// matches that could each be a little farther away.
+export function coplanarWith(selected: FaceSupport[]) {
+  const planes = selected.map(planeOf).filter((p) => p != null);
+  return (face: FaceSupport) => {
+    const q = planeOf(face);
+    if (!q) return false;
+    return planes.some((p) => {
+      const [a, b] = [p.normal, q.normal];
+      if (Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]) > 2e-9) return false;
+      const x = p.point[0] - q.point[0], y = p.point[1] - q.point[1], z = p.point[2] - q.point[2];
+      return Math.abs(x*a[0] + y*a[1] + z*a[2]) <= 2e-6 && Math.abs(x*b[0] + y*b[1] + z*b[2]) <= 2e-6;
+    });
+  };
+}
+
 // A click's faces leave the draft when all are in it, else join it. Faces
 // another set holds (heldFaces: keys) are refused (null), as is an empty click.
 export function pickFaces(draft: Draft, ids: FaceId[], held: Set<string>): Draft | null {

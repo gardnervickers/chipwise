@@ -19,7 +19,9 @@
 .geo-item.chain .sw { height: 3px; border-radius: 2px; }
 .geo-item.chain.closed .sw { width: 12px; height: 12px; border-radius: 50%; background: none; border: 2.5px solid var(--sw); }
 .geo-item .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-.geo-item > button.what { flex: 1 1 0; display: grid; min-height: 24px; padding: 2px 4px; margin-left: -4px; border-radius: 4px; text-align: left; white-space: normal; color: var(--text); }
+.geo-item > button.what { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-height: 24px; padding: 2px 0 2px 4px; margin-left: -4px; border-radius: 4px; text-align: left; white-space: normal; color: var(--text); }
+.geo-item > button.what .ico { grid-area: 1 / 2 / 3; pointer-events: none; }
+.geo-item > button.what[aria-disabled] .ico { visibility: hidden; }
 .geo-item > button.what .main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What is set on a chain wraps rather than being cut off. */
 .geo-item > button.what .detail { color: var(--text-2); font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere; }
@@ -50,5 +52,7 @@
 .geo-opts .fields { flex-basis: 100%; }
 .geo-opts .plus { margin-left: 6px; color: var(--text-3); font-size: 11px; }
 .geo-item.draft .msg { margin: 0; color: var(--amber-ink); font-size: 12px; }
-.geo-item.draft .acts { align-items: center; }
-.geo-item.draft .acts .grow { flex: 1; }
+/* Keep the commit buttons beside the pick count. Optional selection
+   shortcuts can come and go or wrap below without moving the target. */
+.draft-actions { display: flex; flex-wrap: wrap-reverse; gap: 6px; align-items: center; }
+.draft-actions .acts { flex-wrap: nowrap; margin-left: auto; }

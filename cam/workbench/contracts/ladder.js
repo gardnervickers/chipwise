@@ -299,15 +299,17 @@ export class Ladder {
   // every other hole of the same size, and those of them that start at the
   // same height. Nothing else grows by matching.
   grow(kind, targets, pick) {
-    if (!pick || pick.dia == null) return [];
+    if (!pick || !Number.isFinite(pick.dia) || pick.dia <= 0) return [];
     const cut = new Set([...targets.features ?? [], ...targets.edges ?? [], ...targets.faces ?? []]);
     const takes = (f) => !kind || accepts(this.manifest, kind, f);
     const kindOf = this.manifest.feature(pick.kind);
     if (kindOf.generic) return [];
     const {dimensions} = kindOf;
     const label = (f) => dimensions.replace(/\{(\w+)\}/g, (_, k) => f[k] ?? '');
+    // The label may also contain depth or start height. These belong to
+    // each hole, and changing the displayed dimensions must not change a pick.
     const like = this.features.filter((f) => f.kind === pick.kind && f.id !== pick.id && !cut.has(f.id) &&
-      f.dia === pick.dia && label(f) === label(pick) && takes(f));
+      f.dia === pick.dia && takes(f));
     if (!like.length) return [];
     const dims = label(pick).split(' · ')[0];
     const level = like.filter((f) => f.z != null && pick.z != null && Math.abs(f.z - pick.z) < 1e-3);

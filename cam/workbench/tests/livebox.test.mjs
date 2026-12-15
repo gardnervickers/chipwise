@@ -17,13 +17,13 @@ const op = {id:'rough', kind:'k', params:{}, targets:{}};
 function open() {
   Object.assign(S, {manifest:{kind:() => null, fields:() => [], operationRoute:[], availability:() => ({available:true})},
     doc:{ops:new Map([['rough', op]]), opSetup:new Map([['rough', 'top']])}, selected:'rough', panel:null, adding:null, sel:null,
-    chain:null, live:null, valuePick:null, orientPick:null, cutLive:'rough', geometryTab:'rough'});
+    chain:null, live:null, valuePick:null, orientPick:null, cutLive:{op:'rough'}, geometryTab:'rough'});
 }
 
 test('a click on the live Cut box keeps it live', () => {
   open();
   opAction(op, 'live-field', {key:''});
-  assert.equal(S.cutLive, 'rough');
+  assert.deepEqual(S.cutLive, {op:'rough'});
 });
 
 test('another box takes the clicks; its own stop button ends it', () => {

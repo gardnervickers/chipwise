@@ -35,6 +35,5 @@
 /* A toolpath row: what changed for it, and its time against before. */
 .orow .cq { flex: none; color: var(--accent); }
 .orow .cq.cuts { color: var(--amber-ink); }
-.orow .op-row-meta .was, .srow .num.was { opacity: .5; }
 /* A time says nothing of quality: neither direction is coloured as better. */
 .orow .cq-d { font-size: 10.5px; color: var(--text-2); }

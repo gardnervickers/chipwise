@@ -1535,7 +1535,7 @@ impl Planner {
                         travel.extend((previous_tail..=head).map(|i| at(i, 0.0)));
                     }
                     travel.push(points[0]);
-                    if guide::length(&travel, false) < SHORT_MOVE {
+                    if self.can_fold(&travel) {
                         travel.pop();
                         travel.append(&mut points);
                         points = travel;
@@ -1558,7 +1558,7 @@ impl Planner {
                     }
                 } else if let Some(from) = pos {
                     let link = self.link(from, points[0], dm, free_level, before);
-                    if link.kind == Kind::Link && guide::length(&link.points, false) < SHORT_MOVE {
+                    if link.kind == Kind::Link && self.can_fold(&link.points) {
                         // A hop this short reads as a stray move. Fold it
                         // into the pass as its approach.
                         let mut approach = link.points;
@@ -1588,6 +1588,22 @@ impl Planner {
             }
         }
         resume
+    }
+
+    /// Folding a hop makes it part of the cut. An invalid chord then
+    /// loses the pass and every pass relying on its load, whereas a link
+    /// can be replaced with another checked arrival. Prove the whole hop
+    /// stays in the domain, including room for subsequent simplification.
+    fn can_fold(&self, path: &[P]) -> bool {
+        guide::length(path, false) < SHORT_MOVE
+            && path.windows(2).all(|w| {
+                self.domain.contains_chord(
+                    self.coarse(w[0]),
+                    self.coarse(w[1]),
+                    (WALL_MARGIN + CUT_TOLERANCE) / self.cg,
+                    WALL_TOLERANCE / self.cg,
+                )
+            })
     }
 
     fn link(&mut self, from: P, to: P, dm: &Field, free_level: f32, stock: &Bitmap) -> Motion {
@@ -1895,6 +1911,83 @@ impl Planner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hop across a protected island thinner than one coarse cell.
+    /// Both ends and the midpoint are in air. Only a full chord check
+    /// keeps the unsafe approach separate from the otherwise valid cut.
+    #[test]
+    fn a_short_hop_across_an_island_stays_replaceable_travel() {
+        let (cw, ch, cg) = (40, 30, 0.2);
+        let bitmap = Bitmap::new(cw * COARSE, ch * COARSE);
+        let dm = Field {
+            width: cw,
+            height: ch,
+            values: vec![10.; cw * ch],
+        };
+        let samples = [5., 5.25, 5.5].map(|x| Sample {
+            g: [x, 3.],
+            n: [0., 1.],
+            step: 0.25,
+        });
+        let marched = Marched {
+            points: samples.iter().map(|s| s.g).collect(),
+            lambdas: vec![0.; 3],
+            removed: vec![0.1; 3],
+            advance: vec![0.25; 3],
+        };
+        for island in [false, true] {
+            let mut rings = vec![vec![[0., 0.], [40., 0.], [40., 30.], [0., 30.]]];
+            if island {
+                // X3.4..3.45, Y2.96..3.04 in mm, between grid nodes.
+                rings.push(vec![[17., 14.8], [17.25, 14.8], [17.25, 15.2], [17., 15.2]]);
+            }
+            let mut planner = Planner {
+                r: 1.,
+                w: 0.3,
+                standoff: 0.5,
+                wall_clearance: 0.,
+                c: cg / COARSE as f64,
+                cg,
+                origin: [0.; 2],
+                material: bitmap.clone(),
+                domain: Domain::new(cw, ch, &rings, 1.),
+                blocked: vec![false; cw * ch],
+                components: Vec::new(),
+                cw,
+                ch,
+                helix_discs: Vec::new(),
+                compact: Vec::new(),
+                entry_from: 0,
+                scratch: link::Scratch::default(),
+                rollout: None,
+                out: Output::default(),
+            };
+            let from = [3., 3.];
+            planner.emit(
+                &samples,
+                false,
+                &marched,
+                &[true; 3],
+                Some(from),
+                false,
+                &dm,
+                1.,
+                &bitmap,
+            );
+            let motions = &planner.out.motions;
+            assert_eq!(motions.len(), if island { 2 } else { 1 });
+            let cut = motions.last().unwrap();
+            assert_eq!(cut.kind, Kind::Cut);
+            if island {
+                assert_eq!(motions[0].kind, Kind::Link);
+                assert_eq!(motions[0].points[0], from);
+                assert_eq!(motions[0].points.last(), Some(&cut.points[0]));
+                assert!(cut.points.iter().all(|p| p[0] >= 5.));
+            } else {
+                assert_eq!(cut.points[0], from);
+            }
+        }
+    }
 
     /// #562: a straight pass along y = 0.7 with a tool of radius 1 over
     /// three strips of stock beside it: a crumb at x 0.5 to 1, the stock it

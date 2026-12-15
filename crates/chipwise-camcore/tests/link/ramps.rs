@@ -603,3 +603,189 @@ fn a_curved_finish_step_needs_its_original_endpoints_and_a_clear_sweep() {
         }
     }
 }
+
+fn wall_drop() -> LinkOptions {
+    let mut options = entry_options(Vec::new());
+    options.stock.linking = StockLinking::Incoming;
+    options.stock.finish = Some(FinishStockLimits {
+        skin_mm: SKIN,
+        max_depth_mm: SKIN,
+        max_width_mm: 0.8,
+    });
+    options.transfers.drop_beside_stock_rim = 0.3;
+    options.transfers.drop_approach_angle = Some(ANGLE);
+    options
+}
+
+fn standing_wall(tilt: DQuat) -> DexelStock {
+    DexelStock::new(
+        StockBlank::Box(Aabb3::from_points([
+            tilt * Point3::new(-3., -3., -1.),
+            tilt * Point3::new(-0.85, 3., 3.5),
+        ])),
+        DexelSettings {
+            spacing: Some(0.1),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn wall_drop_enters_from_inside_only_above_the_skin() {
+    let assembly = flat_with_shank(2., 4., 2., 5.);
+    for tilt in [DQuat::IDENTITY, DQuat::from_xyzw(0.5, 0.5, 0.5, 0.5)] {
+        let stock = standing_wall(tilt);
+        let plan = |options| linked(&assembly, Some(&stock), &[], tilt, options).unwrap();
+        let mut straight = wall_drop();
+        straight.transfers.drop_approach_angle = None;
+        let (baseline, old) = plan(straight);
+        assert_eq!(old.pieces[0].entry, Some(EntrySelection::DropBesideStock));
+        let (path, report) = plan(wall_drop());
+        assert_eq!(report.pieces[0].entry, Some(EntrySelection::RampToDrop));
+        let entry: Vec<_> = fixed_moves(&path)
+            .take_while(|m| m.kind != MoveKind::Cut)
+            .collect();
+        let [.., column, ramp, plunge] = entry.as_slice() else {
+            panic!("{entry:?}")
+        };
+        assert_eq!(column.kind, MoveKind::Link);
+        assert_eq!(ramp.kind, MoveKind::Ramp);
+        assert_eq!(plunge.kind, MoveKind::Plunge);
+        let delta = tilt.inverse() * (ramp.curve.start() - ramp.curve.end());
+        assert!(delta.z > 0. && delta.z <= delta.x * ANGLE.tan() + 1e-9);
+        assert!(delta.y.abs() < 1e-9 && delta.x <= END.x);
+        assert!((tilt.inverse() * ramp.curve.end()).z > 0.);
+        let finish = |p: &Toolpath| {
+            fixed_moves(p)
+                .filter(|m| matches!(m.kind, MoveKind::Cut | MoveKind::Plunge))
+                .map(|m| m.curve)
+                .collect::<Vec<_>>()
+        };
+        let before = finish(&baseline);
+        assert_eq!(finish(&path), before[before.len() - 2..]);
+        replay(&path, &assembly, &stock);
+    }
+}
+
+#[test]
+fn wall_drop_keeps_explicit_entry_and_rejects_an_obstructed_column() {
+    let stock = standing_wall(DQuat::IDENTITY);
+    let assembly = flat_with_shank(2., 4., 2., 5.);
+    let plan = |policy, fixtures: &[Aabb3]| {
+        linked(&assembly, Some(&stock), fixtures, DQuat::IDENTITY, policy)
+            .unwrap()
+            .1
+            .pieces[0]
+            .entry
+    };
+    assert_eq!(plan(wall_drop(), &[]), Some(EntrySelection::RampToDrop));
+    let mut explicit = wall_drop();
+    explicit.entry.styles = vec![EntryStyle::Plunge];
+    assert_eq!(plan(explicit, &[]), Some(EntrySelection::DropBesideStock));
+    // The row at Z0 passes below this bridge. It blocks both shifted
+    // columns during descent and leaves the original column untouched.
+    let bridge = bounds([1.4, -0.5, 5.5], [3.0, 0.5, 6.]);
+    assert_eq!(
+        plan(wall_drop(), &[bridge]),
+        Some(EntrySelection::DropBesideStock)
+    );
+}
+
+#[test]
+fn wall_drop_requires_engagement_and_clearance_evidence() {
+    let assembly = flat_with_shank(2., 4., 2., 5.);
+    let stock = standing_wall(DQuat::IDENTITY);
+    let plan = |tool, view, options| linked(tool, Some(view), &[], DQuat::IDENTITY, options);
+    // Approaching the wall laterally engages more of the flank than a
+    // straight drop. Tightening the width must restore the vertical entry.
+    let mut tight = wall_drop();
+    tight.stock.finish.as_mut().unwrap().max_width_mm = 0.4;
+    let (_, report) = plan(&assembly, &stock, tight).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    let shank = fluted(2., 1., 3.);
+    let error = plan(&shank, &stock, wall_drop()).unwrap_err();
+    assert_entry_failure(&error);
+    assert_eq!(error.finding().code.as_str(), "plan.entry_holder");
+
+    // No stock proof for the core, even though the same wall fits above.
+    let analytic = AnalyticStock::new(
+        StockBlank::Box(bounds([-3., -3., -1.], [-0.85, 3., 3.5])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    assert_entry_failure(&plan(&assembly, &analytic, wall_drop()).unwrap_err());
+}
+
+#[test]
+fn wall_drop_respects_retract_plane_lead_and_feed_edits() {
+    let assembly = flat_with_shank(2., 4., 2., 5.);
+    let stock = standing_wall(DQuat::IDENTITY);
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([Vec3::Y, END + Vec3::Y], Unit3::Z),
+    ]);
+    let run = |options| {
+        linked_pattern(
+            &assembly,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            options,
+            None,
+            &rows,
+        )
+        .unwrap()
+    };
+    let mut options = wall_drop();
+    options.transfers.full_retract_between_pieces = true;
+    options.clearance.minimum_transfer_plane_point = Some(8. * Vec3::Z);
+    let feeds = MoveFeeds {
+        cut: 120.,
+        lead: 100.,
+        plunge: 50.,
+        ramp: 65.,
+        link: 180.,
+        retract: 200.,
+        rapid: None,
+    };
+    let timing = chipwise_camcore::link::TimingLog::new(feeds);
+    options.runtime.timing_log = Some(timing.clone());
+    let (path, report) = run(options.clone());
+    assert_eq!(report.pieces.len(), 2);
+    assert!(
+        report
+            .pieces
+            .iter()
+            .all(|p| p.entry == Some(EntrySelection::RampToDrop))
+    );
+    let between = fixed_moves(&path)
+        .skip_while(|m| m.kind != MoveKind::Cut)
+        .skip(1)
+        .take_while(|m| m.kind != MoveKind::Cut);
+    let mut raised = false;
+    for m in between {
+        let (from, to) = (m.curve.start(), m.curve.end());
+        if from.y != to.y {
+            assert!(from.z.min(to.z) >= 8.);
+            raised = true;
+        }
+    }
+    assert!(raised);
+    assert!(timing.holds(feeds));
+    assert!(!timing.holds(MoveFeeds {
+        link: feeds.ramp,
+        ..feeds
+    }));
+    options.leads.inbound = vec![LeadStyle::PerpendicularLine { length: 0.5 }];
+    let (_, with_lead) = run(options);
+    assert!(
+        with_lead
+            .pieces
+            .iter()
+            .all(|p| p.entry != Some(EntrySelection::RampToDrop))
+    );
+}

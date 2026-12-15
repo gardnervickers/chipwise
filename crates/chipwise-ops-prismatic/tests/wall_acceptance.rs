@@ -343,6 +343,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
         .unwrap()
         .into_iter()
         .map(|wall| WallBand {
+            mesh_reserve_mm: 0.0,
             boundary: Boundary {
                 contour: wall.contour,
                 side: if wall.inside {

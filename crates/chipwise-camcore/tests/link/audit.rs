@@ -12,8 +12,18 @@ use chipwise_toolpath::{MoveKind, Span, Toolpath, ValidateOptions};
 
 pub(super) const BUDGET: ToleranceBudget = ToleranceBudget::roughing();
 
+/// Match independent audit evidence by what was observed. Diagnostic
+/// wording and which replay detects contact first can both vary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Violation {
+    Scene,
+    StockMargin,
+    StockContact(MoveKind),
+}
+
 #[derive(Debug)]
 pub(super) struct Failure {
+    pub violation: Option<Violation>,
     pub span: usize,
     pub item: usize,
     pub reason: String,
@@ -162,6 +172,7 @@ pub(super) fn audit_with_margin(
         ..ValidateOptions::default()
     };
     path.validate(&validation).map_err(|errors| Failure {
+        violation: None,
         span: 0,
         item: 0,
         reason: format!("canonical validation: {errors:?}"),
@@ -179,19 +190,31 @@ pub(super) fn audit_with_margin(
     };
     for (span, span_data) in path.spans.iter().enumerate() {
         for (item, m) in motion(span_data).into_iter().enumerate() {
-            let fail = |reason| Failure { span, item, reason };
+            let fail = |reason| Failure {
+                span,
+                item,
+                reason,
+                violation: None,
+            };
+            let violation = |kind, reason| Failure {
+                violation: Some(kind),
+                ..fail(reason)
+            };
+            let contact = |reason| violation(Violation::StockContact(m.kind), reason);
             if m.kind != MoveKind::Cut {
                 let curve = m.curve(assembly);
-                let prove = |name: &str, status: SweepStatus<_>| match status {
+                let prove = |kind, name: &str, status: SweepStatus<_>| match status {
                     SweepStatus::Clear => Ok(()),
-                    SweepStatus::Violation { s, .. } => {
-                        Err(fail(format!("{name} violation at {}", curve.pose(s).tip)))
-                    }
+                    SweepStatus::Violation { s, .. } => Err(violation(
+                        kind,
+                        format!("{name} violation at {}", curve.pose(s).tip),
+                    )),
                     SweepStatus::Unknown { s_range } => {
                         Err(fail(format!("{name} unresolved at {s_range:?}")))
                     }
                 };
                 prove(
+                    Violation::Scene,
                     "scene collision",
                     swept_clearance(scene, assembly, curve.as_ref(), collision)
                         .map_err(|e| fail(e.to_string()))?
@@ -236,6 +259,11 @@ pub(super) fn audit_with_margin(
                 // checks immediate stock contact and shadow removal.
                 prove(
                     if strict_link {
+                        Violation::StockMargin
+                    } else {
+                        Violation::StockContact(m.kind)
+                    },
+                    if strict_link {
                         "required whole-tool stock margin"
                     } else {
                         "stock assembly collision"
@@ -265,21 +293,20 @@ pub(super) fn audit_with_margin(
                 .map_err(|e| fail(e.to_string()))?;
             let actual = next.last_commit().unwrap();
             if !actual.collisions.is_empty() {
-                return Err(fail(format!(
+                return Err(contact(format!(
                     "{:?} simulator collisions: {:?}",
                     m.kind, actual.collisions
                 )));
             }
             if !m.kind.is_cutting() && actual.removed_mm3 != 0.0 {
-                return Err(fail(format!(
+                return Err(contact(format!(
                     "{:?} removed {} mm³",
                     m.kind, actual.removed_mm3
                 )));
             }
             if m.kind == MoveKind::Link {
-                // The simulator deliberately disables removal for Link/Rapid.
-                // Replay a shadow cutter on a clone to independently measure
-                // whether a fed link would have removed any material.
+                // When the simulator reports no removal on a link, also
+                // replay the same curve as a cut on a private snapshot.
                 match &mut small.spans[0] {
                     Span::ConstantAxis { moves, .. } => moves[0].kind = MoveKind::Cut,
                     Span::Simultaneous { samples, .. } => {
@@ -294,7 +321,7 @@ pub(super) fn audit_with_margin(
                     .map_err(|e| fail(e.to_string()))?;
                 let removed = shadow.last_commit().unwrap().removed_mm3;
                 if removed > 1.0e-9 {
-                    return Err(fail(format!("link would remove {removed} mm³")));
+                    return Err(contact(format!("link would remove {removed} mm³")));
                 }
             }
             if actual.removed_mm3 > 0.0 {
@@ -305,6 +332,7 @@ pub(super) fn audit_with_margin(
         }
     }
     let whole = incoming.commit(path, &tools, commit).map_err(|e| Failure {
+        violation: None,
         span: 0,
         item: 0,
         reason: e.to_string(),
@@ -313,6 +341,7 @@ pub(super) fn audit_with_margin(
         || (whole.remaining_mm3() - stock.remaining_mm3()).abs() > 1e-8
     {
         return Err(Failure {
+            violation: None,
             span: 0,
             item: 0,
             reason: "whole-path replay disagrees with segmented replay".into(),

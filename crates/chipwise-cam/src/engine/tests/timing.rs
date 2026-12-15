@@ -10,7 +10,7 @@ use chipwise_camcore::{
 use chipwise_geom::Bvh;
 
 use super::*;
-use crate::engine::environment::assembly;
+use crate::engine::environment::{assembly, fixture_meshes};
 use crate::{SetupFixture, effective_tool_library};
 
 #[test]

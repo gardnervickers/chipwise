@@ -177,8 +177,15 @@ impl Region2 {
     fn integer_offset(&self, delta: f64, tol: f64, origin: Point2) -> Result<Self> {
         let grid = (tol / 128.0).max(kernel::INTEGER_GRID_FLOOR_MM);
         let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
-        let paths_at_grid =
-            |grid| kernel::integer_paths(self, origin, grid, chord, kernel::IntegerPathUse::Offset);
+        let paths_at_grid = |grid| {
+            kernel::integer_paths(
+                self,
+                origin,
+                grid,
+                chord,
+                kernel::IntegerPathUse::Offset(delta),
+            )
+        };
         let (paths, grid) = match paths_at_grid(grid) {
             Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
                 if grid > kernel::INTEGER_GRID_FLOOR_MM =>
@@ -404,6 +411,64 @@ mod tests {
             corners.reverse();
         }
         Contour2::from_bulges(&corners, true, 1e-9).unwrap()
+    }
+
+    fn sliver(start: f64, length: f64) -> Contour2 {
+        let end = start + length;
+        Contour2::from_bulges(
+            &[
+                [start, start, 0.0],
+                [end, end, 0.0],
+                [start, start + 1e-11, 0.0],
+            ],
+            true,
+            0.0,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn offset_collapsed_pinhole_is_filled_only_by_dilation() {
+        let ring = Region2::from_contours(
+            vec![
+                square(0., 10., true),
+                sliver(2., 2e-11),
+                square(4., 7., false),
+            ],
+            0.,
+        )
+        .unwrap();
+        let offset = |delta| ring.integer_offset(delta, 0.001, Point2::splat(5.));
+        let grown = offset(0.25).unwrap();
+        assert_eq!(grown.components().len(), 1);
+        assert_eq!(grown.components()[0].holes.len(), 1);
+        assert!(grown.signed_clearance(Point2::splat(2.)) > 0.);
+        assert!(grown.signed_clearance(Point2::splat(5.)) < 0.);
+        assert!(matches!(
+            offset(-0.25),
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
+        ));
+    }
+
+    #[test]
+    fn offset_collapsed_diagonal_island_is_erased_only_by_erosion() {
+        // Both coordinate spans are larger than the offset. Only the
+        // transverse thickness vanishes when the vertices land on a line.
+        let islands =
+            Region2::from_contours(vec![square(-6., -1., true), sliver(2., 4.)], 0.).unwrap();
+        let offset = |delta| islands.integer_offset(delta, 0.001, Point2::ZERO);
+        let cut = offset(-0.25).unwrap();
+        assert_eq!(cut.components().len(), 1);
+        assert!((cut.area() - 4.5 * 4.5).abs() < 1e-6);
+        assert!(matches!(
+            offset(0.25),
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
+        ));
+        // A sub-grid contraction alone is insufficient evidence.
+        assert!(matches!(
+            offset(-1e-12),
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
+        ));
     }
 
     /// A dilation that loses a hole wider than twice the distance leaves no

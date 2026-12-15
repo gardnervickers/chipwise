@@ -346,12 +346,18 @@ impl Heights {
             return Err("Break-through depth must be zero or more.".into());
         }
         if self.break_through_depth.is_some() && self.drill_tip_through_bottom != Some(true) {
-            return Err(
-                "Break-through depth applies only with the drill tip through the bottom.".into(),
-            );
+            return Err("Break-through depth applies only with a through exit.".into());
         }
         Ok(())
     }
+}
+
+/// The cutting plane used when the exit of a hole is specified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThroughBottom {
+    DrillPoint,
+    FlatEnd,
 }
 
 /// Which heights a strategy honors. Anything else is refused rather than
@@ -365,8 +371,8 @@ pub struct HeightSupport {
     pub bottom: bool,
     /// Hole top and bottom references, per hole.
     pub holes: bool,
-    /// Drill tip through bottom and break-through depth.
-    pub drill_tip: bool,
+    /// Whether this cycle can deliberately stop at or pass the bottom.
+    pub through_bottom: Option<ThroughBottom>,
     /// To chamfer width or diameter, for pointed tools.
     pub chamfer_depth: bool,
     /// Full retraction policy between passes.
@@ -381,7 +387,7 @@ impl HeightSupport {
         top: false,
         bottom: false,
         holes: false,
-        drill_tip: false,
+        through_bottom: None,
         chamfer_depth: false,
         retraction: true,
     };
@@ -392,8 +398,8 @@ impl HeightSupport {
         top: false,
         bottom: true,
         holes: true,
-        drill_tip: true,
-        chamfer_depth: true,
+        through_bottom: None,
+        chamfer_depth: false,
         retraction: false,
     };
     /// Operations that turn the part while they cut: the clearance is the
@@ -405,7 +411,7 @@ impl HeightSupport {
         top: false,
         bottom: false,
         holes: false,
-        drill_tip: false,
+        through_bottom: None,
         chamfer_depth: false,
         retraction: false,
     };
@@ -416,7 +422,7 @@ impl HeightSupport {
         top: false,
         bottom: false,
         holes: false,
-        drill_tip: false,
+        through_bottom: None,
         chamfer_depth: false,
         retraction: false,
     };
@@ -427,10 +433,32 @@ impl HeightSupport {
             return Self::NONE;
         }
         let mut support = spec.heights;
+        // Hole-relative references apply to every hole cycle. Only pointed
+        // tools can use a chamfer datum, and only a drill or helical bore
+        // implements a choice of exit. Holes accepts both methods.
+        support.through_bottom = match spec.native_kind {
+            OpKind::Drilling | OpKind::Holes => Some(ThroughBottom::DrillPoint),
+            OpKind::Bore => Some(ThroughBottom::FlatEnd),
+            _ => None,
+        };
+        support.chamfer_depth = matches!(
+            spec.native_kind,
+            OpKind::Spot | OpKind::Drilling | OpKind::Holes
+        );
         // A height band limits from below as well as from above.
         support.bottom |= has(&settings::FLOOR_Z) || has(&settings::HEIGHT);
         support.top |= has(&settings::HEIGHT);
         support
+    }
+
+    /// A picker choice can narrow a shared native strategy to one cycle.
+    pub fn for_client(spec: &StrategySpec, id: &str) -> Self {
+        if spec.native_kind == OpKind::Holes
+            && matches!(super::client_display(id).hole_cycle, super::HoleCycle::Bore)
+        {
+            return Self::for_spec(OpKind::Bore.spec());
+        }
+        Self::for_spec(spec)
     }
 
     fn allows(self, slot: Slot) -> bool {
@@ -461,7 +489,7 @@ impl HeightSupport {
         json!({
             "heights": heights,
             "retraction": self.retraction,
-            "drillTipThroughBottom": self.drill_tip,
+            "throughBottom": self.through_bottom,
         })
     }
 }
@@ -701,8 +729,8 @@ impl Heights {
         if self.retraction == Some(Retraction::Full) && !support.retraction {
             return Err(not_used("Full retraction"));
         }
-        if self.drill_tip_through_bottom.is_some() && !support.drill_tip {
-            return Err(not_used("Drill tip through bottom"));
+        if self.drill_tip_through_bottom.is_some() && support.through_bottom.is_none() {
+            return Err(not_used("Hole exit control"));
         }
         let mut resolver = Resolver {
             heights: self,
@@ -913,7 +941,7 @@ impl Resolved {
         if self.drill_tip_through_bottom.is_some()
             && matches!(self.get(Slot::Bottom), Some(Level::Chamfer { .. }))
         {
-            return Err("Drill tip through bottom does not apply to a chamfer depth.".into());
+            return Err("Hole exit control does not apply to a chamfer depth.".into());
         }
         Ok(())
     }
@@ -973,6 +1001,18 @@ pub fn apply(
     let Some(resolved) = resolve_for(kind, &*overrides, setup)? else {
         return Ok(None);
     };
+    // Never overwrite a conflicting native setting with the nested height.
+    // Applying the same resolved values twice is harmless.
+    if let Some(enabled) = resolved.drill_tip_through_bottom
+        && let Some(value) = overrides.get(settings::BREAKTHROUGH.native)
+        && !value.is_null()
+        && (!enabled
+            || resolved
+                .break_through_depth
+                .is_some_and(|d| value.as_f64() != Some(d)))
+    {
+        return Err("Set breakthrough once, either in Heights or as a separate depth.".into());
+    }
     // Radii about the rotary are applied when the operation links.
     if resolved.surface == HeightSurface::Cylinder {
         return Ok(Some(resolved.readout()));

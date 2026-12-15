@@ -111,19 +111,7 @@ pub(super) fn from_floor(
             }
             let circle = &shape["circle"];
             let center = xy(&circle["center"])?;
-            let radius = center.distance(a);
-            let sweep = circle["sweep"].as_f64()?.abs();
-            if radius < EPS || (radius - center.distance(b)).abs() > EPS {
-                return None;
-            }
-            if let Some(cap) = caps
-                .iter_mut()
-                .find(|cap| cap.0.distance(center) < EPS && (cap.1 - radius).abs() < EPS)
-            {
-                cap.2 += sweep;
-            } else {
-                caps.push((center, radius, sweep));
-            }
+            add_arc(&mut caps, a, b, center, circle["sweep"].as_f64()?.abs())?;
         } else {
             if wall["kind"] != "plane" || axial(wall)?.abs() > 1e-6 {
                 return None;
@@ -171,38 +159,8 @@ pub(super) fn from_floor(
     if rim - lowest_rim > EPS {
         return None;
     }
-    let [(a, ra, sa), (b, rb, sb)] = caps.as_slice() else {
-        return None;
-    };
-    let length = a.distance(*b);
-    if length < EPS
-        || (ra - rb).abs() > EPS
-        || [sa, sb]
-            .iter()
-            .any(|s| (**s - std::f64::consts::PI).abs() > 1e-5)
-    {
-        return None;
-    }
-    // Inward-facing semicircles have the same two centers, rails and arc
-    // lengths. Their enclosed area differs by two full cap areas.
-    let area = face(floor)?["area"].as_f64()?;
-    let expected = 2. * ra * length + std::f64::consts::PI * ra * ra;
-    if (area - expected).abs() > EPS * (length + std::f64::consts::PI * ra) {
-        return None;
-    }
-    let dir = (*b - *a) / length;
-    let mut rails = [0.; 2];
-    for (p, q) in lines {
-        let delta = q - p;
-        let y = (p - *a).dot(dir.perp());
-        if delta.dot(dir.perp()).abs() > EPS || (y.abs() - ra).abs() > EPS {
-            return None;
-        }
-        rails[usize::from(y > 0.)] += delta.length();
-    }
-    if rails.iter().any(|r| (r - length).abs() > EPS) {
-        return None;
-    }
+    let (a, b, ra) = measure(&caps, lines, face(floor)?["area"].as_f64()?)?;
+    let length = a.distance(b);
     Some(
         json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),"width":2.*ra,"length":length+2.*ra,
         "ends":["round","round"],"top_z":rim,"rim_z":rim,"floor_z":floor_z,"bottom":"blind",
@@ -298,4 +256,244 @@ pub(super) fn from_rim(
         }
     }
     None
+}
+
+fn add_arc(
+    caps: &mut Vec<(Point2, f64, f64)>,
+    a: Point2,
+    b: Point2,
+    center: Point2,
+    sweep: f64,
+) -> Option<()> {
+    let radius = center.distance(a);
+    if radius < EPS || (radius - center.distance(b)).abs() > EPS {
+        return None;
+    }
+    if let Some(cap) = caps
+        .iter_mut()
+        .find(|cap| cap.0.distance(center) < EPS && (cap.1 - radius).abs() < EPS)
+    {
+        cap.2 += sweep;
+    } else {
+        caps.push((center, radius, sweep));
+    }
+    Some(())
+}
+
+fn measure(
+    caps: &[(Point2, f64, f64)],
+    lines: Vec<(Point2, Point2)>,
+    area: f64,
+) -> Option<(Point2, Point2, f64)> {
+    let [(a, ra, sa), (b, rb, sb)] = caps else {
+        return None;
+    };
+    let length = a.distance(*b);
+    if length < EPS
+        || (ra - rb).abs() > EPS
+        || [sa, sb]
+            .iter()
+            .any(|s| (**s - std::f64::consts::PI).abs() > 1e-5)
+    {
+        return None;
+    }
+    // Inward-facing semicircles have the same two centers, rails and arc
+    // lengths. Their enclosed area differs by two full cap areas.
+    let expected = 2. * ra * length + std::f64::consts::PI * ra * ra;
+    if (area - expected).abs() > EPS * (length + std::f64::consts::PI * ra) {
+        return None;
+    }
+    let dir = (*b - *a) / length;
+    let mut rails = [0.; 2];
+    for (p, q) in lines {
+        let delta = q - p;
+        let y = (p - *a).dot(dir.perp());
+        if delta.dot(dir.perp()).abs() > EPS || (y.abs() - ra).abs() > EPS {
+            return None;
+        }
+        rails[usize::from(y > 0.)] += delta.length();
+    }
+    if rails.iter().any(|r| (r - length).abs() > EPS) {
+        return None;
+    }
+    Some((*a, *b, *ra))
+}
+
+/// A recognized slot can have a rounded feature record. Use the record only
+/// to identify the ends, then qualify and measure the wall-owned STEP wire.
+pub(super) fn recognized_rim(
+    slot: &Value,
+    surface: &SurfaceTargets<'_>,
+    z: f64,
+) -> Result<(crate::GeometryChain, Value), String> {
+    if slot["ends"]
+        .as_array()
+        .is_some_and(|ends| ends.iter().any(|v| v != "round"))
+    {
+        return Err("This slot has no full round-ended perimeter.".into());
+    }
+    let endpoint = |key: &str| {
+        serde_json::from_value::<[f64; 2]>(slot[key].clone())
+            .map(Point2::from_array)
+            .map_err(|_| "Missing slot centerline endpoint.")
+    };
+    let (a, b) = (endpoint("a")?, endpoint("b")?);
+    let radius = slot["width"]
+        .as_f64()
+        .filter(|v| *v > 0.0)
+        .ok_or("Missing slot width.")?
+        * 0.5;
+    let transform = crate::plan::setup_transform(surface.setup)?;
+    let incidence = surface
+        .edges
+        .get_or_init(|| surface.part.edge_faces())
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let features = slot["features"]
+        .as_array()
+        .ok_or("Slot has no recognized feature identity.")?;
+    let wall_ids: std::collections::BTreeSet<_> = surface.part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| features.contains(&feature["id"]))
+        .flat_map(|f| f["faces"].as_array().into_iter().flatten())
+        .filter_map(Value::as_u64)
+        .collect();
+    let axis: [f64; 3] = serde_json::from_value(surface.setup["rotation"][2].clone())
+        .map_err(|_| "Missing slot setup axis.")?;
+    let mut caps = Vec::new();
+    let mut ids = Vec::new();
+    let mesh = &surface.part.mesh;
+    let local = |v: &Value| {
+        serde_json::from_value::<[f64; 3]>(v.clone())
+            .map(&transform)
+            .map_err(|e| e.to_string())
+    };
+    let xy = |p: [f64; 3]| Point2::new(p[0], p[1]);
+    for (i, owners) in incidence.iter().enumerate() {
+        if !owners
+            .iter()
+            .any(|&owner| wall_ids.contains(&(owner as u64)))
+        {
+            continue;
+        }
+        let edge = &mesh["chamfer_edges"][i];
+        let (start, end) = (local(&edge["start"])?, local(&edge["end"])?);
+        if (start[2] - z).abs() > EPS || (end[2] - z).abs() > EPS {
+            continue;
+        }
+        let circle = &edge["circle"];
+        if circle.is_object() {
+            let center = local(&circle["center"])?;
+            let normal: [f64; 3] = serde_json::from_value(circle["axis"].clone())
+                .map_err(|_| "Invalid slot end arc axis.")?;
+            if (center[2] - z).abs() > EPS
+                || Point3::from_array(axis)
+                    .dot(Point3::from_array(normal))
+                    .abs()
+                    < 0.999999
+            {
+                return Err("Slot end arc is outside the rim plane.".into());
+            }
+            let sweep = circle["sweep"]
+                .as_f64()
+                .ok_or("Invalid slot end arc sweep.")?;
+            add_arc(&mut caps, xy(start), xy(end), xy(center), sweep.abs())
+                .ok_or("Invalid slot end arc.")?;
+        }
+        ids.push(format!("edge-{i}"));
+    }
+    let chain = surface.part.geometry_chain(&ids, false)?;
+    if !chain.closed {
+        return Err("The slot mouth is not a complete closed STEP loop.".into());
+    }
+    let curve = surface.part.resolve_curve(&chain)?.in_frame(&transform);
+    curve.planar_profile()?;
+    let bulges = super::profile::bulges(surface.part, &chain, &curve.points, &transform)?;
+    let ring = chipwise_geom::plane2d::Contour2::from_bulges(&bulges, true, 1e-6)
+        .map_err(|e| e.to_string())?;
+    // Check each sampled run, so a bowed edge cannot pass as a straight
+    // rail merely because its two end vertices meet the caps.
+    let lines = ring
+        .segments()
+        .iter()
+        .filter_map(|&s| match s {
+            chipwise_geom::Seg2::Line { from, to } => Some((from, to)),
+            _ => None,
+        })
+        .collect();
+    let (mut from, mut to, r) = measure(&caps, lines, ring.signed_area().abs())
+        .ok_or("The STEP rim does not contain two complete round ends and tangent walls.")?;
+    if from.distance(a) > to.distance(a) {
+        std::mem::swap(&mut from, &mut to);
+    }
+    // The published slot rounds width, centre and axial extrema independently
+    // on a 0.01 mm grid. The derived end centre combines all three roundings.
+    const GRID: f64 = 0.01;
+    if from.distance(a) > GRID || to.distance(b) > GRID || (r - radius).abs() > GRID / 4. + 1e-6 {
+        return Err("The STEP rim does not match the recognized slot.".into());
+    }
+    let mut measured = slot.clone();
+    measured["a"] = json!(from.to_array());
+    measured["b"] = json!(to.to_array());
+    measured["width"] = json!(2. * r);
+    measured["length"] = json!(from.distance(to) + 2. * r);
+    Ok((chain, measured))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_uses_the_exact_owned_rim_despite_rounded_feature_coordinates() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../../cam/fixtures/coupons/slots.step"
+        ))
+        .unwrap();
+        let feature = part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["record"]["width"].as_f64() == Some(6.)
+                    && f["faces"].as_array().is_some_and(|ids| ids.len() >= 4)
+            })
+            .expect("walls of the 6 by 24 obround");
+        // The coupon's top rim has 3 mm radii centred at (+/-9,10).
+        // Turn the chart and offset the datum by fractions of a grid cell.
+        let setup = json!({"origin_model":[0.003,-0.004,16.],"rotation":[[0.,1.,0.],[-1.,0.,0.],[0.,0.,1.]]});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let mut slot = json!({"features":[feature["id"]],"a":[10.,9.],"b":[10.,-9.],"width":6.004,"rim_z":0.,"bottom":"through"});
+        let (chain, measured) = recognized_rim(&slot, &surface, 0.).unwrap();
+        assert!(chain.closed);
+        let ids = chain
+            .edges
+            .iter()
+            .map(|id| id.trim_start_matches("edge-").to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::super::match_slot(&slot, &[], true, 0., &ids, &surface),
+            Some(measured.clone())
+        );
+        for (name, expected) in [("a", [10.004, 9.003]), ("b", [10.004, -8.997])] {
+            let point: [f64; 2] = serde_json::from_value(measured[name].clone()).unwrap();
+            assert!(Point2::from_array(point).distance(Point2::from_array(expected)) < 1e-9);
+        }
+        assert!((measured["width"].as_f64().unwrap() - 6.).abs() < 1e-9);
+        assert!((measured["length"].as_f64().unwrap() - 24.).abs() < 1e-9);
+
+        // Even an exact geometric match cannot supply a missing owned cap or rail.
+        slot = measured;
+        for id in ids {
+            let broken = SurfaceTargets::new(&part, &setup);
+            let mut incidence = part.edge_faces().unwrap();
+            incidence[id.parse::<usize>().unwrap()] = vec![usize::MAX];
+            broken.edges.set(Ok(incidence)).unwrap();
+            assert!(recognized_rim(&slot, &broken, 0.).is_err());
+        }
+        slot["a"][0] = json!(10.02);
+        assert!(recognized_rim(&slot, &surface, 0.).is_err());
+    }
 }

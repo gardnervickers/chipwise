@@ -32,7 +32,7 @@ pub enum PlanWarningCode {
     ThreadDepthUnreadable,
     /// A STEP-authored thread lacks its size, pitch or usable length.
     ThreadDetailsMissing,
-    /// A through hole ends short of the part's far face in its setup.
+    /// A through hole ends inside the part bounds without a confirmed plain exit.
     ThroughHoleShort,
     /// A thread has no pilot smaller than its major diameter.
     ThreadPilotTooLarge,

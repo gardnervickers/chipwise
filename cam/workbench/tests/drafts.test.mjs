@@ -17,6 +17,7 @@ const {applyHold, chooseWhole, draftNeedsOf, draftOf, draftStatus, draftToolpath
 const {edit, opAction} = await import('../src/app/edits.ts');
 const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
+const {chooseScope, geometryTargets} = await import('../src/app/geometry.ts');
 const {issuesHead} = await import('../src/app/menus.ts');
 const {api} = await import('../src/api.ts');
 
@@ -29,6 +30,8 @@ S.manifest = new Manifest({
   toolpathKinds:[
     {id:'face', name:'Face', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0,
       geometry:{editor:'area', label:'Faces', scope:{id:'model', label:'Setup model'}}}}},
+    {id:'slot', name:'Slot', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['floor'], edges:[], minCount:1,
+      geometry:{editor:'area', label:'Slots', scope:{id:'recognized-slots', label:'All slots', filter:'allSlots'}}}}},
     {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:{editor:'surface', label:'Surfaces'}}}},
   ],
   featureKinds:[{id:'pocket', label:'Pocket'}], entityKinds:{setup:{label:'Setup', fields:[]}},
@@ -92,7 +95,7 @@ function server(t) {
     if (method === 'POST' && tail === '/preview') {
       const copy = `${id}~${++copies}`;
       jobs.set(copy, {snap:{...clone(entry.snap), jobId:copy}, past:[], future:[]});
-      return Response.json({jobId:copy, rev:entry.snap.rev});
+      return Response.json({jobId:copy, rev:entry.snap.rev, job:jobs.get(copy).snap});
     }
     if (method === 'POST' && tail === '/preview/apply') {
       const copy = jobs.get(body.jobId);
@@ -249,6 +252,50 @@ test('a new draft waits for its tool and geometry; the last input switches it on
   assert.deepEqual([S.jobId, S.job.history.undo], ['job', 'Preview']);
   assert.deepEqual([opOf(id).enabled, opOf(id).toolId, opOf(id).targets], [true, 'T5', {features:['p2']}]);
   assert.equal(srv.log.filter((r) => r.path.endsWith('/preview/apply')).length, 1);
+});
+
+test('All slots is a saved choice, replacing it with a pick then clearing never restores all', async (t) => {
+  const srv = await open(t);
+  draftToolpath('top', 'slot');
+  await settle();
+  const id = 'new1';
+  const filter = {filter:'allSlots'};
+  chooseWhole(opOf(id), true);
+  await settle();
+  assert.deepEqual(srv.sent().at(-1).body, {targets:filter});
+  assert.deepEqual(draftNeedsOf(opOf(id)), {tool:true, geometry:false});
+  toolEdit(id);
+  await settle();
+  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [true, filter]);
+  setTargets(opOf(id), {...opOf(id).targets, features:['p2']});
+  await settle();
+  assert.deepEqual(opOf(id).targets, {features:['p2']});
+  chooseScope(opOf(id));
+  await settle();
+  assert.deepEqual(opOf(id).targets, filter, 'All slots directly replaces a single pick');
+  await undo(); await settle();
+  assert.deepEqual(opOf(id).targets, {features:['p2']}, 'undo recovers the individual pick');
+  setTargets(opOf(id), {});
+  await settle();
+  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {}]);
+  assert.match(applyHold().why, /needs geometry/);
+  chooseWhole(opOf(id), true);
+  await settle();
+  assert.deepEqual(srv.sent().at(-1).body, {targets:filter, enabled:true});
+  await undo(); await settle();
+  assert.deepEqual([opOf(id).enabled, opOf(id).targets], [false, {}]);
+  setTargets(opOf(id), {chains:[{edges:['a']},{edges:['b']}]});
+  await settle();
+  assert.equal(opOf(id).enabled, true);
+  chooseScope(opOf(id));
+  await settle();
+  assert.equal(opOf(id).targets.chains.length, 2, 'feature scope cannot replace chains');
+  geometryTargets(opOf(id), {targets:null});
+  await settle();
+  assert.deepEqual(srv.sent().at(-1).body.commands[0].body, {targets:{}, enabled:false});
+  assert.match(applyHold().why, /needs geometry/);
+  discardPreview();
+  await settle();
 });
 
 test('the whole part is an explicit choice: chosen first it rides on the tool, chosen last it switches on alone, and undo asks again', async (t) => {

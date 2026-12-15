@@ -1076,6 +1076,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
             exterior_row_links: true,
             direct_link_max_length: 1.25,
             drop_beside_stock_rim: 0.75,
+            drop_approach_angle: Some(0.05),
             cutting_step_max_length: 2.5,
             full_retract_between_pieces: true,
             rapid_air_links: true,

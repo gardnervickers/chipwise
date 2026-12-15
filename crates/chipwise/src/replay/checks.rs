@@ -49,12 +49,7 @@ impl Query<'_> {
     /// Everything the checks read besides the decoded motion and what the
     /// lowering's inputs name.
     fn checks(&self) -> Option<[u8; 32]> {
-        let fixtures: Vec<_> = self
-            .lowered
-            .fixtures
-            .iter()
-            .map(|f| (&f.name, &f.operations))
-            .collect();
+        let fixtures = fixtures::check_inputs(&self.lowered.fixtures);
         let context = self.context;
         let entry = match self.entry {
             Some(stock) => Some(stock.material_fingerprint()?),

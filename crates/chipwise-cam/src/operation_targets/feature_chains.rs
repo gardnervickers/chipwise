@@ -214,7 +214,9 @@ pub(super) fn area_faces(
     match raised {
         0 => Ok(Some(ids.into_iter().collect())),
         1 => Err("The picked face is not an upward planar area in this setup.".into()),
-        n => Err(format!("{n} picked faces are not upward planar areas in this setup.")),
+        n => Err(format!(
+            "{n} picked faces are not upward planar areas in this setup."
+        )),
     }
 }
 
@@ -889,6 +891,82 @@ impl<'a> BoreSegment<'a> {
     }
 }
 
+/// Supply wall bands only for picked, setup-qualified enlargements. A shared
+/// hole feature also owns its pilot, so use the stage's own cylinder faces.
+pub(super) fn seat_walls(
+    targets: &OperationTargets,
+    surface: &SurfaceTargets<'_>,
+) -> Result<Option<Vec<Value>>, String> {
+    let incidence = surface
+        .edges
+        .get_or_init(|| surface.part.edge_faces())
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let transform = plan::setup_transform(surface.setup)?;
+    let mut picked: BTreeSet<_> = targets.faces.iter().map(|&i| i as usize).collect();
+    for id in targets.chains.iter().flat_map(|c| &c.edges) {
+        if let Some(owners) = id
+            .strip_prefix("edge-")
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|i| incidence.get(i))
+        {
+            picked.extend(owners.iter().copied());
+        }
+    }
+    let stages = plan::picked_seats(surface.part, surface.setup, &picked)?;
+    let mut seats = Vec::new();
+    for stage in BoreSegment::segments(&stages)
+        .into_iter()
+        .filter(|s| s.enlargement)
+    {
+        let Some(members) = stage.template["hole_faces"][stage.id].as_array() else {
+            continue;
+        };
+        let members: BTreeSet<_> = members
+            .iter()
+            .filter_map(|v| usize::try_from(v.as_u64()?).ok())
+            .collect();
+        if picked.is_disjoint(&members) {
+            continue;
+        }
+        // A cross hole or notch may leave a complete rim at just one end.
+        // Require both circular rims and no other exposed trim between them.
+        let mut rims = BTreeSet::new();
+        for z in [stage.top, stage.bottom] {
+            let chain = mouth_edges(
+                surface,
+                incidence,
+                &transform,
+                |owners| stage.owns_wall(surface, owners),
+                |p| stage.on_rim(p, z),
+            )?;
+            for edge in &chain.edges {
+                let index = edge
+                    .trim_start_matches("edge-")
+                    .parse::<usize>()
+                    .map_err(|e| e.to_string())?;
+                if !stage.exact_circle(index, z, surface, &transform) {
+                    return Err("Finish walls needs circular counterbore rims at both ends.".into());
+                }
+                rims.insert(index);
+            }
+        }
+        if incidence.iter().enumerate().any(|(i, owners)| {
+            !rims.contains(&i)
+                && owners.iter().any(|id| members.contains(id))
+                && owners.iter().any(|id| !members.contains(id))
+        }) {
+            return Err("This counterbore wall is interrupted. Pick a continuous rim with Contour and set its bottom height.".into());
+        }
+        seats.push((members, stage.bottom, stage.top));
+    }
+    let walls = plan::picked_counterbore_walls(surface.part, surface.setup, &seats)?;
+    if walls.len() != seats.len() {
+        return Err("Finish walls needs a continuous counterbore with a reachable shoulder. Select its rim with Contour and set the bottom height.".into());
+    }
+    Ok((!walls.is_empty()).then_some(walls))
+}
+
 /// Match the full top rim of one cylindrical stage, including split cylinder walls.
 pub(super) fn mouth_edges(
     surface: &SurfaceTargets<'_>,
@@ -1113,6 +1191,103 @@ mod tests {
     }
 
     #[test]
+    fn explicit_floors_are_independent_of_the_operation_that_normally_cuts_them() {
+        // Blind bore, annular counterbore seat, and both open and closed slots.
+        for (step, heights) in [
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/bores.step").as_slice(),
+                [6., 8.],
+            ),
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/slots.step").as_slice(),
+                [5., 12.],
+            ),
+        ] {
+            let part = crate::analyse_step(step).unwrap();
+            let proposal = top_templates(&part);
+            let setup = proposal["setups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == "top")
+                .unwrap();
+            let templates = setup["operations"].as_array().unwrap();
+            let surface = SurfaceTargets::new(&part, setup);
+            let resolve = |targets| {
+                super::super::geometry(
+                    &Operation {
+                        targets: Some(targets),
+                        ..Operation::new(OpKind::FlatFinish)
+                    },
+                    templates,
+                    &surface,
+                )
+            };
+            let mut ids = Vec::new();
+            for z in heights {
+                let id = part.analysis["faces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| {
+                        f["kind"] == "plane"
+                            && f["direction"][2].as_f64().unwrap() > 0.999_999
+                            && (f["centroid"][2].as_f64().unwrap() - z).abs() < 1e-6
+                    })
+                    .unwrap()["id"]
+                    .as_u64()
+                    .unwrap();
+                ids.push(id);
+                let floor = resolve(OperationTargets {
+                    faces: vec![id],
+                    ..Default::default()
+                })
+                .unwrap_or_else(|error| panic!("floor {id} at {z}: {error}"));
+                let wires = part.face_chains(id as usize).unwrap();
+                let rim = resolve(OperationTargets {
+                    chains: wires,
+                    ..Default::default()
+                })
+                .unwrap();
+                assert_eq!(floor["flat_levels"], rim["flat_levels"]);
+                assert_eq!(floor["target_faces"], json!([id]));
+                assert_eq!(floor["flat_levels"][0]["faces"], json!([id]));
+                assert!(
+                    !floor["flat_levels"][0]["triangles"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                );
+                let level = floor["flat_levels"][0]["z"].as_f64().unwrap();
+                assert!((level - (z - setup["origin_model"][2].as_f64().unwrap())).abs() < 1e-5);
+            }
+            let both = resolve(OperationTargets {
+                faces: ids.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut got: Vec<_> = both["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|region| region["target_faces"].as_array().unwrap())
+                .map(|face| face.as_u64().unwrap())
+                .collect();
+            got.sort_unstable();
+            ids.sort_unstable();
+            assert_eq!(got, ids);
+            ids.push(u32::MAX as u64);
+            assert!(
+                resolve(OperationTargets {
+                    faces: ids,
+                    ..Default::default()
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn rounded_pocket_feature_floor_and_rim_qualify_the_same_flat_finish() {
         let part = crate::analyse_step(include_bytes!(
             "../../../../cam/acceptance/chains/challenge.step"
@@ -1204,6 +1379,127 @@ mod tests {
         assert_eq!(feature["floor_z"], -5.0);
         for field in ["a", "b", "width", "floor_z", "resolved_chains"] {
             assert_eq!(feature[field], from_edges[field], "{field}");
+        }
+    }
+
+    #[test]
+    fn explicit_counterbore_wall_stops_at_its_own_shoulder_with_or_without_templates() {
+        for (step, diameter, depth) in [
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/holes.step").as_slice(),
+                9.,
+                3.,
+            ),
+            (
+                include_bytes!("../../../../cam/fixtures/coupons/bores.step").as_slice(),
+                14.,
+                4.,
+            ),
+        ] {
+            let part = crate::analyse_step(step).unwrap();
+            let proposal = top_templates(&part);
+            let setup = &proposal["setups"][0];
+            let templates = setup["operations"].as_array().unwrap();
+            let surface = SurfaceTargets::new(&part, setup);
+            let stages = BoreSegment::segments(templates);
+            let seat = stages
+                .iter()
+                .find(|s| s.enlargement && s.diameter == diameter)
+                .unwrap();
+            let pilot = stages
+                .iter()
+                .find(|s| !s.enlargement && s.id == seat.id)
+                .unwrap();
+            let wall = seat.template["hole_faces"][seat.id][0].as_u64().unwrap();
+            let bore = pilot.template["hole_faces"][seat.id][0].as_u64().unwrap();
+            let resolve = |faces, chains, ops: &[Value], surface: &SurfaceTargets<'_>| {
+                super::super::geometry(
+                    &Operation {
+                        targets: Some(OperationTargets {
+                            faces,
+                            chains,
+                            ..Default::default()
+                        }),
+                        ..Operation::new(OpKind::WallFinish)
+                    },
+                    ops,
+                    surface,
+                )
+            };
+            let picked = resolve(vec![wall], vec![], &[], &surface).unwrap();
+            let already_present = seat_walls(
+                &OperationTargets {
+                    faces: vec![wall],
+                    ..Default::default()
+                },
+                &surface,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                picked,
+                resolve(vec![wall], vec![], &already_present, &surface).unwrap()
+            );
+            assert_eq!(
+                picked,
+                resolve(vec![wall], vec![], templates, &surface).unwrap()
+            );
+            assert_eq!(picked["target_faces"], json!([wall]));
+            let band = &picked["wall_bands"][0];
+            assert_eq!(band["side"], "inside");
+            assert_eq!(band["closed"], true);
+            // The section retains the analytic cylinder through seam splits.
+            let radius = band["concave_corner_radius"].as_f64().unwrap();
+            assert!((radius - diameter * 0.5).abs() <= 1e-8);
+            assert_eq!(
+                band["top_z"].as_f64().unwrap() - band["floor_z"].as_f64().unwrap(),
+                depth
+            );
+            assert_eq!(band["floor_z"], seat.bottom);
+            assert!(band["wall_mesh_reserve_mm"].as_f64().unwrap() > 0.);
+            // A side-grip limit above an enclosed shoulder doesn't remove
+            // the shoulder from the model. Fixture clearance is checked on
+            // the actual wall path, including its entry and exit.
+            let mut gripped = setup.clone();
+            gripped["vise_lowest_side_z"] = json!({"value": seat.bottom + depth / 2.});
+            let gripped = SurfaceTargets::new(&part, &gripped);
+            assert_eq!(picked, resolve(vec![wall], vec![], &[], &gripped).unwrap());
+            let mut rims: Vec<GeometryChain> =
+                serde_json::from_value(picked["resolved_chains"].clone()).unwrap();
+            assert_eq!(rims.len(), 1);
+            assert!(rims[0].closed);
+            assert_eq!(
+                picked,
+                resolve(vec![], rims.clone(), &[], &surface).unwrap()
+            );
+            assert_eq!(
+                picked,
+                resolve(vec![], rims.clone(), &[], &gripped).unwrap()
+            );
+            rims[0].reversed = true;
+            let reversed = resolve(vec![], rims, &[], &surface).unwrap();
+            assert_eq!(reversed["wall_bands"][0]["side"], "inside");
+            assert_eq!(reversed["floor_z"], seat.bottom);
+            assert!(resolve(vec![bore], vec![], templates, &surface).is_err());
+            assert!(resolve(vec![wall, bore], vec![], templates, &surface).is_err());
+
+            // An additional exposed trim on a cylinder disqualifies the
+            // band even when both of its circular rims still close.
+            let mut incidence = part.edge_faces().unwrap();
+            let interrupted = SurfaceTargets::new(&part, setup);
+            incidence
+                .iter_mut()
+                .find(|owners| {
+                    owners.contains(&(bore as usize)) && !owners.contains(&(wall as usize))
+                })
+                .unwrap()
+                .push(wall as usize);
+            interrupted.edges.set(Ok(incidence)).unwrap();
+            assert!(
+                resolve(vec![wall], vec![], templates, &interrupted)
+                    .unwrap_err()
+                    .contains("interrupted")
+            );
         }
     }
 

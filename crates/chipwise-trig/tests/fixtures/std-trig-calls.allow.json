@@ -13,7 +13,7 @@
   "crates/chipwise-cam/src/engine/tests/surface.rs": 23,
   "crates/chipwise-cam/src/job.rs": 1,
   "crates/chipwise-cam/src/job_policy.rs": 1,
-  "crates/chipwise-cam/src/plan.rs": 14,
+  "crates/chipwise-cam/src/plan.rs": 13,
   "crates/chipwise-cam/src/plan/operation_geometry.rs": 3,
   "crates/chipwise-cam/src/plan/operation_geometry/chamfer.rs": 14,
   "crates/chipwise-cam/src/plan/operation_geometry/chamfer/import.rs": 2,

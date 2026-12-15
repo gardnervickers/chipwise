@@ -11,7 +11,7 @@ import { opIsExperimental } from '../../contracts/adder.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
-import { clockState, lightOp, noteReorder, opConsequence } from '../app/feedback.ts';
+import { clockState, lightOp, noteReorder, opConsequence, previousTimes } from '../app/feedback.ts';
 import { signed } from '../../contracts/feedback.js';
 import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
@@ -140,6 +140,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const refused = !off && (shown.refusal || shown.status === 'refused' || shown.status === 'unavailable');
   const errors = off ? 0 : shown.errors?.length ?? 0;
   const done = S.timeline.span(op.id)?.t1 <= S.t + 1e-6;
+  const previous = previousTimes();
   const time = shown.playbackTime ?? (shown.time > 0 ? shown.time : null);
   const lab = opIsExperimental(S.manifest, op);
   const home = S.job!.setups.find(({id}) => id === setup);
@@ -155,7 +156,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
-  else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : `${errors} collisions`}</small>;
+  else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : shown.errorSummary ?? `${errors} toolpath issues`}</small>;
   else if (shown.warning && !off) sub = <small title={shown.warning.text}>{said}{shown.warning.text}</small>;
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
   const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
@@ -176,9 +177,9 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     <span class="n">{state === 'built' && !off ? <Check /> : <span>{shown.n}</span>}</span>
     <span class="t"><b><span>{shown.name}</span>{shown.isNew && <span class="tag new">New</span>}</b>{sub}</span>
     <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}
-      {/* Until it is made again, a row shows its last time, dimmed. */}
+      {/* A built path does not update the snapshot's time. */}
       {draft ? <span class="drafttag">Draft</span>
-        : <span class={cx(state && state !== 'built' && !off && 'was')}>{off ? 'off' : time ? clock(time) : ''}</span>}
+        : <span>{off ? 'off' : time ? <>{previous && <small class="clock-tag">was </small>}{clock(time)}</> : ''}</span>}
       {cq?.time && <span class="cq-d" title={`Was ${clock(cq.time.before)}`}>{signed(cq.time.after - cq.time.before)}</span>}
     </span>
   </button>;
@@ -211,10 +212,11 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
   const shut = S.shut?.has(setup.id);
   const focused = S.focus === setup.id;
   const appending = S.adding === setup.id && !S.switching && !insertionPoint(setup, S.addAfter).after;
-  // While its plan is made a setup shows its settled time before, dimmed;
+  // While its plan is made a setup shows its settled time before;
   // a subtotal is the job clock's to show, not a row's.
   const time = S.timeline.setups.find((x: any) => x.id === setup.id), reading = time && clockState(setup.id);
   const seconds = !time ? setup.time : reading.tag === 'so far' ? null : reading.total;
+  const tag = !time ? previousTimes() ? 'was' : null : reading.tag === 'previous' ? 'was' : reading.tag;
   const fold = (e: Event) => {
     e.stopPropagation();
     S.shut ??= new Set();
@@ -229,7 +231,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
       <button class="chev" onClick={fold} aria-label={shut ? 'Unfold' : 'Fold'} title={shut ? 'Unfold' : 'Fold'}><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg></button>
       <span class="sq">S{index + 1}</span>
       <span class="t"><b>Setup {index + 1}</b><small>{setupSub(setup)}</small></span>
-      <span class={cx('num', reading?.tag === 'previous' && 'was')}>{seconds ? clock(seconds) : ''}</span>
+      <span class="num">{seconds ? <>{tag && tag !== 'checking' && <small class="clock-tag">{tag} </small>}{clock(seconds)}</> : ''}</span>
       <button class="lock" onClick={(e) => { e.stopPropagation(); setFocus(focused ? null : setup.id); }} aria-pressed={focused} title={lock} aria-label={lock}>
         <svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="3.6" /><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2" /></svg>
       </button>
@@ -261,7 +263,7 @@ export function Browser() {
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
       <h2>Job</h2>
-      {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag === 'so far' || reading.tag === 'previous' || reading.tag === 'partial') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
+      {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
       {job && (job.setups.length
         ? <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
         : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}

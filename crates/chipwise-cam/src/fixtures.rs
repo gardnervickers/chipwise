@@ -139,6 +139,20 @@ impl Fixtures {
             if item.id.trim().is_empty() || !ids.insert(&item.id) {
                 return Err("fixture IDs must be nonempty and unique".into());
             }
+            if let Some(gap) = item.stock_bottom_gap {
+                if item.seat != Some(Seat::StockBottom) || item.kind == FixtureKind::Clamp {
+                    return Err(format!(
+                        "fixture {} needs a stock-bottom seat to set a gap",
+                        item.id
+                    ));
+                }
+                if !gap.is_finite() || gap < 0. {
+                    return Err(format!(
+                        "fixture {} needs a finite, nonnegative gap in mm",
+                        item.id
+                    ));
+                }
+            }
             if item
                 .name
                 .as_ref()
@@ -708,6 +722,10 @@ pub struct FixtureItem {
     /// changes. A clamp always bears on the stock's top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<Seat>,
+    /// Distance in mm from incoming stock bottom to the hard fixture's top
+    /// along setup Z. Defaults to zero. Supports in that gap are separate items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_bottom_gap: Option<f64>,
 }
 
 /// A stock face an item stands on.
@@ -732,7 +750,8 @@ impl FixtureItem {
         match seat {
             Some(Seat::StockTop) => (bounds.min[2], bounds.max[2]) = (stock.max[2], stock.max[2] + height),
             Some(Seat::StockBottom) => {
-                (bounds.min[2], bounds.max[2]) = (stock.min[2] - height, stock.min[2]);
+                let top = stock.min[2] - self.stock_bottom_gap.unwrap_or(0.);
+                (bounds.min[2], bounds.max[2]) = (top - height, top);
             }
             None => {}
         }
@@ -764,6 +783,7 @@ impl FixtureItem {
             z_min: None,
             z_max: None,
             seat: None,
+            stock_bottom_gap: None,
         }
     }
 
@@ -952,10 +972,14 @@ fn authored_items(
                     ItemFrame::Model => item.model_bounds(&transform)?,
                 },
                 stock,
-            ),
+            )
+            .validate(&item.id)?,
             &item.applies_to,
         );
         resolved["id"] = json!(item.id);
+        if let Some(gap) = item.stock_bottom_gap.filter(|&gap| gap > 0.) {
+            resolved["stockBottomGap"] = json!(gap);
+        }
         boxes.push(resolved);
     }
     Ok(boxes)
@@ -1522,6 +1546,60 @@ mod tests {
             max: [35., 30., 2.],
         };
         assert_eq!(resolved(grown), ([2., 17.], [-26., -11.], [-10., -3.]));
+    }
+
+    #[test]
+    fn plate_gap_tracks_carried_stock_in_the_remounted_work_frame() {
+        // Work Z is model X, so the plate is 4 mm thick after remounting.
+        let authored: Fixtures = serde_json::from_value(json!({"items":[
+            {"id":"plate","kind":"box","frame":"model","seat":"stockBottom",
+             "stockBottomGap":2.5,"center":[0.,4.],"size":[4.,30.],"zMin":-8.,"zMax":0.},
+            {"id":"toe","kind":"clamp","center":[5.,5.],"size":[8.,8.],"height":3.}
+        ]}))
+        .unwrap();
+        let fixtures: Fixtures =
+            serde_json::from_slice(&serde_json::to_vec(&authored).unwrap()).unwrap();
+        fixtures.validate().unwrap();
+        let stock = Bounds {
+            min: [-10.; 3],
+            max: [10.; 3],
+        };
+        let mut setup = json!({"id":"side","origin_model":[0.,0.,0.],
+            "rotation":[[0.,1.,0.],[0.,0.,1.],[1.,0.,0.]],
+            "stock":stock, "incoming_stock":stock, "gripped_stock":stock});
+        resolve_in(
+            &mut setup,
+            &fixtures,
+            Some(SetupFixture::Plate),
+            stock,
+            &Value::Null,
+        )
+        .unwrap();
+        assert_eq!(setup["fixtures"][0]["min"], json!([-11., -8., -16.5]));
+        assert_eq!(setup["fixtures"][0]["max"], json!([19., 0., -12.5]));
+        let clamp = setup["fixtures"][1].clone();
+        setup["incoming_stock"]["min"][2] = json!(-7.);
+        resolve_carried(&mut setup, &fixtures, Some(SetupFixture::Plate)).unwrap();
+        assert_eq!(setup["fixtures"][0]["min"], json!([-11., -8., -13.5]));
+        assert_eq!(setup["fixtures"][0]["max"], json!([19., 0., -9.5]));
+        assert_eq!(setup["fixtures"][1], clamp);
+    }
+
+    #[test]
+    fn plate_gap_requires_a_bottom_seat_and_nonnegative_distance() {
+        for (kind, seat, gap) in [
+            ("box", Some("stockBottom"), -0.1),
+            ("clamp", Some("stockBottom"), 1.),
+            ("box", Some("stockTop"), 1.),
+            ("box", None, 1.),
+        ] {
+            let fixture: Fixtures = serde_json::from_value(json!({"items":[
+                {"id":"fixture","kind":kind,"seat":seat,"stockBottomGap":gap,
+                 "center":[0.,0.],"size":[10.,10.],"zMin":-5.,"zMax":0.}
+            ]}))
+            .unwrap();
+            assert!(fixture.validate().unwrap_err().contains("gap"));
+        }
     }
 
     #[test]

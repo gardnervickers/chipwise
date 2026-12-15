@@ -144,7 +144,7 @@ struct WithFeatures<'a> {
     planar: &'a PlanarLevels<'a>,
     bores: &'a [PlanarBore],
     floors: &'a [PlanarFloor],
-    picked_floor: Option<&'a Region2>,
+    picked_floor: Option<(&'a Region2, f64)>,
 }
 
 impl PlanarLevels<'_> {
@@ -171,12 +171,13 @@ impl PlanarLevels<'_> {
 
     /// Reserve dedicated bore stock and land at the bottom allowance above
     /// each intermediate flat floor, given in the operation chart. A picked
-    /// floor bounds cutter fit when the operation region also includes air access.
+    /// floor supplies the footprint for cutter fit and the exact stop after
+    /// allowance, even when the operation region also includes air access.
     pub fn with_features<'a>(
         &'a self,
         bores: &'a [PlanarBore],
         floors: &'a [PlanarFloor],
-        picked_floor: Option<&'a Region2>,
+        picked_floor: Option<(&'a Region2, f64)>,
     ) -> impl LevelFamily + 'a {
         WithFeatures {
             planar: self,
@@ -220,12 +221,12 @@ impl LevelFamily for WithFeatures<'_> {
         schedule: &[RoughingLevel],
     ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
         let tolerance = ctx.tolerance.total();
-        let axial_epsilon = (tolerance / 5.0).min(params.bottom_allowance / 4.0);
+        let axial_epsilon = (tolerance / 5.0).min(params.floor_allowance() / 4.0);
         let work: Vec<_> = self
             .floors
             .iter()
             .filter_map(|floor| {
-                let depth = floor.z + params.bottom_allowance;
+                let depth = floor.z + params.floor_allowance();
                 let index = schedule.partition_point(|level| level.depth >= depth - 1e-8);
                 let preceding = schedule.get(index)?;
                 (depth < preceding.top - axial_epsilon).then_some((
@@ -434,13 +435,15 @@ impl LevelFamily for PlanarLevels<'_> {
             || params.stepdown <= 0.0
             || !params.bottom_allowance.is_finite()
             || params.bottom_allowance < 0.0
+            || !params.min_floor_clearance.is_finite()
+            || params.min_floor_clearance < 0.0
         {
             return Err(error(
                 ctx,
                 Stage::Pattern,
                 PlanErrorKind::InvalidInput,
                 params.floor,
-                "Roughing needs a finite floor, nonnegative bottom allowance and positive stepdown.",
+                "Roughing needs a finite floor, nonnegative bottom allowance and floor clearance, and positive stepdown.",
             ));
         }
         // A picked region still schedules from the incoming material.
@@ -532,7 +535,7 @@ impl PlanarLevels<'_> {
         params: &RoughingParams,
         bores: &[PlanarBore],
         floors: &[PlanarFloor],
-        picked_floor: Option<&Region2>,
+        picked_floor: Option<(&Region2, f64)>,
     ) -> Result<AdaptiveSection, PlanError> {
         let started = std::time::Instant::now();
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -554,17 +557,9 @@ impl PlanarLevels<'_> {
         let stock = stock_section(ctx, incoming, level.depth)?;
         let stock_time = started.elapsed();
 
-        if stock.components().is_empty() {
-            return Ok(AdaptiveSection {
-                stock,
-                approach_stock: None,
-                removable: Region2::default(),
-                centre_domain: Region2::default(),
-                edges: Vec::new(),
-                protected: Region2::default(),
-                wall_offset: Region2::default(),
-            });
-        }
+        // The tip plane can be empty while the flute still cuts stock in
+        // this slab, notably on breakthrough. Preserve the projected walls
+        // and pick enclosure for material found above the plane.
         let options = OffsetOptions {
             tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
         };
@@ -588,7 +583,7 @@ impl PlanarLevels<'_> {
             frame,
             floors,
             level.depth,
-            params.bottom_allowance,
+            params.floor_allowance(),
             options,
             caps,
         )
@@ -642,8 +637,12 @@ impl PlanarLevels<'_> {
         // At the floor, a pick the tool cannot get into is refused. One the
         // part fills at this depth holds nothing to reach: a boundary picked
         // on a rim, whose own floor lies above the operation's, ends there.
-        if let Some(extent) = picked_floor.or(ctx.region)
-            && level.depth == params.floor + params.bottom_allowance
+        let stop = picked_floor.or_else(|| {
+            ctx.region
+                .map(|extent| (extent, params.floor + params.bottom_allowance))
+        });
+        if let Some((extent, depth)) = stop
+            && level.depth == depth
             && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
                 .components()
                 .is_empty()

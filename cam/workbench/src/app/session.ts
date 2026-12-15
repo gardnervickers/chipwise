@@ -232,7 +232,7 @@ export function apply(job: Job) {
     S.published = job.rev;
     clearPlayback();
     pauseForEdit();
-    S.gen = S.cut = S.planKey = null;
+    S.gen = S.cut = S.planKey = S.planDone = null;
     S.current = S.hotError = S.pausedAt = null;
     S.sims.clear();
     S.volumes.clear();
@@ -369,7 +369,9 @@ export function showJob(job: Job, same: boolean, known: any = null) {
   reading = null;
   clearPlayback();
   pauseForEdit();
-  const shift = from ? job.rev - from.rev - (same ? 0 : 1) : 0;
+  // Apply can acknowledge a revision before its inputs have been checked
+  // against the preview. Only a published plan can inherit current playback.
+  const shift = from ? job.rev - from.rev - (carry ? 0 : 1) : 0;
   for (const sim of S.sims.values()) sim.rev += shift;
   Object.assign(S, {jobId:job.jobId, job:null, phase:null, published:null, ready:0, gen:null, progress:null,
     planKey:null, planDone:null, controller:null, issues:null, offline:null, post:{}});
@@ -407,6 +409,7 @@ export function dropPreview(p: Preview, same: boolean) {
   closePreview(p, 'discarded');
   // Picks and values on their way to the copy are not the job's.
   S.pending.clear();
+  for (const [token, owner] of S.edits) if (owner === p) S.edits.delete(token);
   S.geoSave = S.geoReview = null;
   if (shown) {
     showJob(p.baseJob, same, p.baseCut);
@@ -446,6 +449,11 @@ let queue: Promise<any> = Promise.resolve();
 export function enqueue(label: string, run: (id: string) => Promise<any>, step: 'edit' | 'undo' | 'redo' = 'edit'): Promise<any> {
   pauseForEdit();
   const p = S.preview, session = attached, shown = S.jobId;
+  // Include time spent waiting for the preview copy and earlier edits.
+  // Discard and reattachment can retire an edit before its reply comes in.
+  const edits = S.edits, token = Symbol();
+  edits.set(token, p);
+  redraw();
   // An edit made while a preview is open is the preview's. It goes to the
   // preview once it is made, to the job once the preview is applied, and
   // nowhere once the preview is discarded.
@@ -482,6 +490,8 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
       else if (error.status === 425) { refreshSoon(400); toast('Still planning. Try again in a moment.'); }
       else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
     }
+  }).finally(() => {
+    if (edits.delete(token) && edits === S.edits && !edits.size) redraw();
   });
   return queue;
 }

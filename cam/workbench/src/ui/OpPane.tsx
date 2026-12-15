@@ -11,13 +11,16 @@ import { compound } from '../../contracts/compound.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
 import { widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
-import { depthLine } from '../../contracts/planes.js';
+import { cutDepthComparison, depthLine } from '../../contracts/planes.js';
+import { clearanceGroups } from '../../contracts/status.js';
 import { S, version } from '../app/state.ts';
-import { updating } from '../app/plan.ts';
+import { keptRow, updating } from '../app/plan.ts';
+import { previousTimes } from '../app/feedback.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
-import { needsLine } from '../../contracts/construct.js';
+import { toolTypes } from '../app/shop.ts';
+import { needsLine, scopeSummary } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometryWorkflow, light } from './GeometryWorkflow.tsx';
@@ -97,7 +100,7 @@ function ToolPick({op, editable, id, choose}: {op: any, editable: boolean, id: s
   const library = S.job!.toolLibrary ?? [];
   const t = shown && library.find((tool: any) => tool.id === shown);
   const available = editable && draft && !shown ? jobToolChoices(library, S.job!.setups,
-    S.manifest!.kind(op.kind)?.schema?.toolTypes, op.readouts?.toolFits) : [];
+    toolTypes(op), op.readouts?.toolFits) : [];
   const name = (tool: any) => `T${tool.number} · ${tool.description ?? tool.name}`;
   return <div>
     <button type="button" id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
@@ -138,8 +141,6 @@ function Status({op, kind}: {op: any, kind: any}) {
       {r.technical && <details><summary>Details</summary><p class="note">{r.technical}</p></details>}
     </div>);
   } else if (op.reason && !off && op.status !== 'generated' && !updating(op.id)) items.push(<div class="callout">{op.reason}</div>);
-  // Collisions on a path it still made: one line each, which puts the
-  // playhead on that move and lights its mark.
   // Each angle of a 3+2 roughing that cut nothing or could not plan.
   const visits = new Map((op.readouts?.visits ?? []).map((v: any) => [v.id, v]));
   for (const n of off ? [] : op.visitNotes ?? []) {
@@ -147,8 +148,24 @@ function Status({op, kind}: {op: any, kind: any}) {
     const at = v?.rotaryIndex ? Object.entries(v.rotaryIndex).map(([k, a]) => `${k.toUpperCase()}${rotaryDirection(Number(a))}°`).join(' ') : n.visit;
     items.push(<div class="callout">{at}: {n.reason ?? n.status}</div>);
   }
-  if (op.errors?.length && !off) items.push(<div class="stack">{op.errors.map((e: any, i: number) =>
-    <button key={i} class="opt err" onClick={() => opAction(op, 'collision', {index:i})}><span class="n">!</span><span><b>{e.text}</b></span></button>)}</div>);
+  if (op.errors?.length && !off) {
+    const stop = (index: number, grouped: boolean) => {
+      const e = op.errors[index];
+      const position = e.at?.xyz?.map((v: number, i: number) => 'XYZ'[i] + num(v, 3)).join(' ');
+      const detail = [Number.isFinite(e.t) ? clock(e.t) : null, position].filter(Boolean).join(' · ');
+      return <button key={index} class="opt err" title={e.text}
+        onClick={() => opAction(op, 'collision', {index})}>
+        <span class="n">!</span><span><b>{grouped ? detail || `Finding ${index+1}` : e.text}</b></span>
+      </button>;
+    };
+    items.push(<div class="stack">{clearanceGroups(op.errors).map(({key, text, indices}) =>
+      indices.length === 1 ? stop(indices[0], false)
+        : <details key={key + indices[0]} class="clearance-group">
+          <summary><span>{text} <b class="num">×{indices.length}</b></span></summary>
+          {indices.map((i: number) => stop(i, true))}
+        </details>
+    )}</div>);
+  }
   if (!items.length) return null;
   return <div class="sec">{items}</div>;
 }
@@ -219,18 +236,25 @@ export function OpPane({op: raw}: {op: any}) {
   const strategy = manifest.kindLabel(kindChoice(manifest, op));
   const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
   const {groups, values, chains, context} = opGroups(op);
-  if (op === raw && op.status === 'generated' && !updating(op.id) && op.readouts?.roughingOrder) {
+  if (op === raw && op.status === 'generated' && !updating(op.id)) {
     const order = values.traversal;
-    if (order) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
+    if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
+    // Keep the outcome beside both inputs. The bottom reference can be on
+    // another tab and the actual depth is independent of its description.
+    const resultLine = cutDepthComparison(op.readouts?.heights, op.readouts?.drillDepths);
+    if (resultLine) for (const field of kind?.schema?.fields ?? []) {
+      if (field.showCutDepth && values[field.key]) values[field.key] = {...values[field.key], resultLine};
+    }
   }
   const setup = S.doc.opSetup.get(op.id);
   const cutsCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
-  const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0)});
+  const scope = scopeSummary(manifest, op);
+  const problem = problemStep(groups, op, {needsTargets:needsTargets(op, cutsCount > 0 || Boolean(scope))});
   const open = openStep(op, groups);
   const changed = changedFrom(values);
   const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
   const what = 'features';
-  const cutLine = [cutsCount ? `${cutsCount} ${cutsCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  const cutLine = scope || [cutsCount ? `${cutsCount} ${cutsCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   const onEdit = (field: any, value: any, reset?: boolean) => edit({type:'toolpath', op:raw}, field, value, reset);
   const widgets: FieldCtx['widgets'] = {tool:(f, s, {id, editable}) =>
     <ToolPick op={op} editable={editable} id={id} choose={toolId => onEdit(f, toolId)} />};
@@ -283,12 +307,13 @@ export function OpPane({op: raw}: {op: any}) {
   const stops = op.readouts?.limitNotes ?? [];
   const readouts = cutData(op.readouts, programmed.length > 0);
   const notes = [...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : []), ...(op.readouts?.operationNotes ?? []).filter((n: string) => !stops.includes(n))];
-  const time = op.playbackTime ?? op.time;
+  const timed = keptRow(raw);
+  const time = timed.playbackTime ?? timed.time;
   const offLabel = op.enabled === false ? 'Switch on' : 'Switch off';
   return <>
     <div class="phead">
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
-      {time > 0 && <span class="num">{clock(time)}</span>}
+      {time > 0 && <span class="num">{clock(time)}{previousTimes() && <small class="clock-tag">previous</small>}</span>}
       <IconButton icon="swap" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
       {draft ? <span class="ico" aria-hidden="true" /> :
         <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}

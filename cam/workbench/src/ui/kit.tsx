@@ -38,7 +38,7 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
     onInput={live ? (e) => typed.input(text(e)) : undefined}
     onCompositionStart={live ? (e) => typed.compose(true, text(e)) : undefined}
     onCompositionEnd={live ? (e) => typed.compose(false, text(e)) : undefined}
-    onBlur={live ? (e) => typed.done(text(e)) : undefined}
+    onBlur={live ? (e) => { e.currentTarget.value = typed.done(text(e)); } : undefined}
     onKeyDown={(e) => {
       const el = e.currentTarget as HTMLInputElement;
       // Enter and Esc inside an input method finish or drop its character.

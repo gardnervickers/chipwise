@@ -423,11 +423,32 @@ fn validate_time(time: f64) -> Result<(), String> {
 }
 
 impl SweptStock {
+    /// First-removal volume for each operation in this setup. Joining by
+    /// operation before any line aggregation also handles unposted motion
+    /// with shared line numbers. Unassigned moves contribute to no operation.
+    pub fn removed_volume_by_operation(&self) -> BTreeMap<usize, f64> {
+        let mut by_op = BTreeMap::new();
+        for (movement, volume) in self.moves.iter().zip(self.removed_volume_by_move()) {
+            if let Some(op) = movement.op {
+                *by_op.entry(op).or_insert(0.0) += volume;
+            }
+        }
+        by_op
+    }
+
     /// First-removal volume attributed to each replay line. Multiple sweep
     /// subdivisions of a move share its line. Integrate the archived cutting
     /// interval lengths across each dexel grid and average the three volume
     /// estimates. Stock intersections from collisions are excluded.
     pub fn removed_volume_by_line(&self) -> BTreeMap<usize, f64> {
+        let mut by_line = BTreeMap::new();
+        for (movement, volume) in self.moves.iter().zip(self.removed_volume_by_move()) {
+            *by_line.entry(movement.line).or_insert(0.0) += volume;
+        }
+        by_line
+    }
+
+    fn removed_volume_by_move(&self) -> Vec<f64> {
         let mut by_move = vec![0.0; self.moves.len()];
         for (axis, rays) in self.rays.iter().enumerate() {
             let (u, v) = axes(axis);
@@ -441,11 +462,7 @@ impl SweptStock {
                 }
             }
         }
-        let mut by_line = BTreeMap::new();
-        for (movement, volume) in self.moves.iter().zip(by_move) {
-            *by_line.entry(movement.line).or_insert(0.0) += volume;
-        }
-        by_line
+        by_move
     }
 }
 

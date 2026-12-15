@@ -27,6 +27,10 @@ fn production_facing_uses_the_bottom_mount() {
             id: "bottom".into(),
             axes: crate::SetupAxes::facing("bottom").unwrap(),
             fixture_program: true,
+            heights: serde_json::from_value(json!({
+                "clearance": {"from":"stockTop","offset":23.}
+            }))
+            .unwrap(),
             ..JobSetup::default()
         }],
         ..Job::default()
@@ -44,6 +48,12 @@ fn production_facing_uses_the_bottom_mount() {
         cuts += 1;
     }
     assert!(cuts > 0);
+    let setup = &planned.plan["setups"][0];
+    let top = setup["stock"]["max"][2].as_f64().unwrap();
+    let zero = setup["origin_model"][2].as_f64().unwrap();
+    for pose in [path.start_pose().unwrap(), path.end_pose().unwrap()] {
+        assert!((zero - pose.tip.z - top - 23.).abs() < 1e-6);
+    }
 
     let mut job = planned.job;
     let finish = job

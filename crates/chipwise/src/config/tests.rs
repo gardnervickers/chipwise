@@ -20,6 +20,44 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn saved_feature_scopes_survive_prepare_and_clear_without_reappearing() {
+    let part = example_part();
+    for (kind, filter) in [
+        ("slot", "allSlots"),
+        ("counterbore", "allCounterbores"),
+        ("drill", "allHoles"),
+        ("threadMill", "allThreads"),
+    ] {
+        let mut draft = Draft::new("plate.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        let body = json!({"kind":kind,"setup":"top","targets":{"filter":filter}});
+        let added = draft.edit("add", None, &body, None, &part).unwrap();
+        let id = added["opId"].as_str().unwrap();
+        let mut draft: Draft = serde_json::from_value(json!(draft)).unwrap();
+        let saved = draft.prepare(&part).unwrap();
+        let op = &saved.operations[0];
+        assert_eq!(
+            op.kind.spec().targets.feature_scope().unwrap().as_str(),
+            filter
+        );
+        assert_eq!(json!(op.targets)["filter"], filter);
+        draft
+            .edit("edit", Some(id), &json!({"targets":{}}), None, &part)
+            .unwrap();
+        let cleared = draft.prepare(&part).unwrap();
+        assert!(
+            cleared.operations[0]
+                .targets
+                .as_ref()
+                .unwrap()
+                .filter
+                .is_none()
+        );
+    }
+    assert!(validate_targets(&json!({"filter":"allFeatures"})).is_err());
+}
+
+#[test]
 fn drill_option_ownership_follows_the_dispatch_kind_on_add_and_later_edits() {
     let part = example_part();
     let mut draft = Draft::new("plate.step", &part.sha256);
@@ -1657,6 +1695,26 @@ fn workbench_catalog_serializes_axis_modes() {
             assert!(cylinder.contains(&&cell), "{kind} is missing {cell}");
         }
     }
+}
+
+#[test]
+fn cutter_types_follow_the_method_even_before_picking_geometry() {
+    let choices = catalog::operation_kinds();
+    let types = |id: &str| {
+        let choice = choices.iter().find(|choice| choice["id"] == id).unwrap();
+        catalog::operation_schema(choice)["toolTypes"].clone()
+    };
+    assert_eq!(types("drill"), json!(["drill"]));
+    assert_eq!(types("peck"), json!(["drill"]));
+    assert_eq!(types("bore"), json!(["end_mill"]));
+    assert_eq!(types("reaming"), json!(["reamer"]));
+    assert_eq!(types("spot"), json!(["spot_drill"]));
+    assert!(
+        types("parallel")
+            .as_array()
+            .unwrap()
+            .contains(&json!("end_mill"))
+    );
 }
 
 #[test]

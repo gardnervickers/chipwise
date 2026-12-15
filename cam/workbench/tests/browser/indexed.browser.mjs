@@ -49,7 +49,9 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
       }));
     };
     const isRoughing = (op) => op.kind === 'adaptive' && (op.orientation?.a ?? 0) === 0;
-    const snapshot = await readWhen((job) => job.setups[0]?.ops.some(isRoughing));
+    // Restored operations are readable while their initial plan is still
+    // running. The first mutating request needs a settled revision.
+    const snapshot = await settled((job) => job.setups[0]?.ops.some(isRoughing));
     const setup = snapshot.setups[0];
     const source = setup.ops.find(isRoughing);
     assert.ok(source, 'bearing block starts with roughing at setup Z');

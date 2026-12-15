@@ -12,6 +12,13 @@ Open `quality.html` locally. It contains its own data and works offline. Pick a 
 
 The example replans with **this checkout** and calls `Engine::verify` on the ordered setups. It evaluates the default post request with no saved acceptances and writes no NC. Compare program identities before comparing a report to a previous export. The review has no role in any hold or release. Setups with fallback motion, broken stock transfer or stock collisions are excluded. Other held programs may have usable posted motion. The report shows their decision.
 
+## Time in cut and direction changes
+
+The optional timeline feeds a [standalone motion review](../../../../cam/acceptance/trials/README.md#offline-motion-review).
+The exporter records posted tool-tip positions and first material removal. All
+judgment, threshold choices and summaries live in the trial script. This mode
+writes `timeline.json` instead of generating the HTML report.
+
 ## Reading the evidence
 
 `quality.json` mirrors the embedded data. For each setup, `events` are ordered by elapsed duration and `finish` by volume. The page groups intervals by category and operation, then ranks groups by summed duration. These are review priorities. Several observations may overlap, and elapsed time is not a savings estimate.

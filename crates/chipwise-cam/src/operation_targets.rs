@@ -34,6 +34,10 @@ use uuid::Uuid;
 
 pub(crate) const WORKBENCH_TARGETS: &str = "__workbench_targets";
 
+fn requires_feature_selection(kind: OpKind) -> bool {
+    spec::native_targets(kind).empty_centers || kind == OpKind::Slot
+}
+
 impl Operation {
     /// Retarget an operation without changing its identity or machining overrides.
     pub fn set_targets(&mut self, targets: OperationTargets) {
@@ -41,7 +45,8 @@ impl Operation {
             self.targets = Some(targets);
             self.geometry = None;
             self.geometry_frame = None;
-        } else if targets.faces.is_empty()
+        } else if !requires_feature_selection(self.kind)
+            && targets.faces.is_empty()
             && targets.edges.is_empty()
             && !targets.has_geometry_references()
             && targets.chains.is_empty()
@@ -270,6 +275,63 @@ pub(crate) fn geometry(
     } else {
         operation
     };
+    // Suggested holes are assigned to one setup. Resolve an explicitly
+    // picked through pilot in the requested setup without adding cuts to
+    // any automatic operation.
+    let augmented;
+    let templates = if matches!(
+        operation.kind,
+        OpKind::Holes | OpKind::Drilling | OpKind::Bore
+    ) && let Some(targets) = operation.targets.as_ref()
+        && (!targets.features.is_empty() || !targets.faces.is_empty())
+        && let Some(more) =
+            crate::plan::picked_holes(surface.part, surface.setup, templates, targets)?
+    {
+        augmented = templates
+            .iter()
+            .filter(|t| t.get("centers").is_some())
+            .cloned()
+            .chain(more.into_iter().map(|mut t| {
+                if operation.orientation.is_some() {
+                    t["index_chart"] = json!(true);
+                }
+                t
+            }))
+            .collect::<Vec<_>>();
+        augmented.as_slice()
+    } else if operation.kind == OpKind::WallFinish
+        && let Some(targets) = operation.targets.as_ref()
+        && (!targets.faces.is_empty() || !targets.chains.is_empty())
+        && surface.part.mesh.get("face_wires").is_some()
+        && let Some(walls) = feature_chains::seat_walls(targets, surface)?
+    {
+        // Pass only contact bands into guide expansion. This also keeps
+        // recursive resolution of the resulting STEP chains on the same bands.
+        let mut bands = templates
+            .iter()
+            .filter(|t| t["kind"] == OpKind::WallFinish)
+            // The setup may already expose the same shoulder as a pocket.
+            .filter(|t| {
+                !walls
+                    .iter()
+                    .any(|wall| wall["wall_bands"] == t["wall_bands"])
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        bands.extend(walls);
+        let qualified: HashSet<_> = bands
+            .iter()
+            .flat_map(|wall| wall["target_faces"].as_array().into_iter().flatten())
+            .filter_map(Value::as_u64)
+            .collect();
+        if !targets.faces.iter().all(|id| qualified.contains(id)) {
+            return Err("Select the counterbore walls without the pilot or floor. Finish the pilot with Bore.".into());
+        }
+        augmented = bands;
+        augmented.as_slice()
+    } else {
+        templates
+    };
     let mut result = resolve_geometry(operation, templates, surface)?;
     if operation.kind == OpKind::Thread {
         if let Some(groups) = result.get_mut("regions").and_then(Value::as_array_mut) {
@@ -369,6 +431,19 @@ fn resolve_geometry(
     let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
+    if requires_feature_selection(kind)
+        && let Some(filter) = &targets.filter
+        && (!targets.faces.is_empty()
+            || !targets.edges.is_empty()
+            || !targets.features.is_empty()
+            || !targets.chains.is_empty()
+            || targets.chain_source.is_some()
+            || !matches!(filter, TargetFilter::One(id) if rules.feature_scope().is_some_and(|scope| scope.as_str() == id)))
+    {
+        return Err(
+            "Choose the complete set for this toolpath or pick individual geometry.".into(),
+        );
+    }
     if targets.chain_source.is_some() {
         return Err("Operation chain reference has not been resolved.".into());
     }
@@ -558,6 +633,13 @@ fn resolve_geometry(
             _ => {}
         }
         if !expanded_targets.chains.is_empty() {
+            if kind == OpKind::WallFinish {
+                // The wall templates already include the picked stages in
+                // this frame. Resolve their chains without re-slicing the part.
+                let mut result = resolve_geometry(&expanded, templates, surface)?;
+                result["resolved_chains"] = json!(expanded.targets.unwrap().chains);
+                return Ok(result);
+            }
             return geometry(&expanded, templates, surface);
         }
     }
@@ -608,16 +690,6 @@ fn geometry_without_chains(
         .targets
         .as_ref()
         .ok_or("missing operation targets")?;
-    // An authored spot drill waits for hole picks. Suggested spot drills
-    // still carry their qualified template for a particular group of holes.
-    if kind == OpKind::Spot
-        && targets.faces.is_empty()
-        && targets.features.is_empty()
-        && targets.edges.is_empty()
-        && targets.filter.is_none()
-    {
-        return Ok(json!({"centers": []}));
-    }
     if rules.resolution == Resolution::Roughing
         && (!targets.faces.is_empty() || !targets.features.is_empty() || !targets.edges.is_empty())
     {
@@ -738,10 +810,34 @@ fn geometry_without_chains(
     let mut missing_edges: HashSet<_> = targets.edges.iter().map(String::as_str).collect();
     let mut missing_features: HashSet<_> = targets.features.iter().map(String::as_str).collect();
     let filter = targets.filter.as_ref();
-    let no_targets = filter.is_none()
-        && missing_faces.is_empty()
-        && missing_edges.is_empty()
-        && missing_features.is_empty();
+    let unpicked =
+        missing_faces.is_empty() && missing_edges.is_empty() && missing_features.is_empty();
+    let empty = unpicked && filter.is_none();
+    let all_features = unpicked
+        && matches!(filter, Some(TargetFilter::One(id)) if rules.feature_scope().is_some_and(|scope| scope.as_str() == id));
+    if empty && requires_feature_selection(kind) {
+        // Spot drills and setups without holes already have an explicit
+        // waiting state. Never offer an empty bore to cutter selection.
+        if kind == OpKind::Spot
+            || rules.empty_centers
+                && !templates.iter().any(|t| {
+                    t["kind"] == source_kind
+                        || source_rules
+                            .alternate_template_kind
+                            .is_some_and(|k| t["kind"] == k)
+                })
+        {
+            return Ok(json!({"centers":[]}));
+        }
+        return Err(match kind {
+            OpKind::Slot => "No slots selected.",
+            OpKind::Counterbore => "No counterbores selected.",
+            OpKind::Thread | OpKind::Tap => "No threaded holes selected.",
+            _ => "No holes selected.",
+        }
+        .into());
+    }
+    let no_targets = empty || all_features;
     let mut matches = Vec::new();
     for candidate in templates {
         let candidate_kind = OpKind::of(&candidate["kind"]);
@@ -873,7 +969,10 @@ fn geometry_without_chains(
                 surface.part.edge_loop(&ids)?;
             }
         }
-        if filter_matches || no_targets {
+        // A modeled seat is a separate cut even when every ordinary sharp
+        // edge is being deburred. Require a pick on the seat or its trims.
+        let seat = candidate["target_filter"] == "edgeSelection" && candidate["modeled"] == true;
+        if (filter_matches || no_targets) && !seat {
             matches.push(candidate.clone());
         } else if !exact.faces.is_empty() || !exact.edges.is_empty() || !exact.features.is_empty() {
             if let Some(hole_faces) = hole_faces {
@@ -891,6 +990,26 @@ fn geometry_without_chains(
                 exact.faces.clear();
             }
             matches.push(select(candidate, &exact)?);
+        }
+    }
+    // Setup floors exclude bottoms assigned to dedicated operations. A face
+    // or its complete trimming loops explicitly ask to finish that surface.
+    if kind == OpKind::FlatFinish
+        && !missing_faces.is_empty()
+        && let Some(model) = templates
+            .iter()
+            .find(|target| target["kind"] == OpKind::Roughing && target.get("refusal").is_none())
+    {
+        for flat in crate::plan::picked_flats(surface.part, surface.setup, model, &missing_faces)? {
+            for id in flat["target_faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+            {
+                missing_faces.remove(&id);
+            }
+            matches.push(flat);
         }
     }
     if !missing_edges.is_empty() {
@@ -1176,7 +1295,7 @@ impl<'a> SurfaceTargets<'a> {
                             .flat_map(|labels| labels.keys().cloned()),
                     );
                 }
-                None => return Err(format!("Unknown finishing target filter {filter}")),
+                _ => return Err(format!("Unknown finishing target filter {filter}")),
             }
         }
         if !edges.is_empty() {
@@ -1520,6 +1639,65 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_scopes_require_an_exact_choice_and_never_expand_a_pick() {
+        let mut part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        // Exercise plain recognition templates here. Real STEP rims and
+        // manual chains have their own resolution tests.
+        part.mesh.as_object_mut().unwrap().remove("face_wires");
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        for (kind, scope) in [
+            (OpKind::Slot, "allSlots"),
+            (OpKind::Counterbore, "allCounterbores"),
+            (OpKind::Holes, "allHoles"),
+            (OpKind::Drilling, "allHoles"),
+            (OpKind::Reaming, "allHoles"),
+        ] {
+            let source = kind.spec().targets.template_kind.unwrap_or(kind);
+            let templates = ["left", "right"]
+                .map(|id| json!({"kind":source,"features":[id],"centers":[[1.,2.]]}));
+            let resolve = |scope: Option<&str>, feature: Option<&str>| {
+                geometry(
+                    &Operation {
+                        targets: Some(OperationTargets {
+                            filter: scope.map(|s| TargetFilter::One(s.into())),
+                            features: feature.into_iter().map(str::to_owned).collect(),
+                            ..Default::default()
+                        }),
+                        ..Operation::new(kind)
+                    },
+                    &templates,
+                    &surface,
+                )
+            };
+            assert!(
+                resolve(None, None).unwrap_err().contains("selected"),
+                "{kind}"
+            );
+            assert_eq!(
+                resolve(Some(scope), None).unwrap()["regions"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2,
+                "{kind}"
+            );
+            assert!(resolve(Some("allThreads"), None).is_err());
+            assert!(resolve(Some(scope), Some("left")).is_err());
+            assert_eq!(
+                resolve(None, Some("left")).unwrap()["features"],
+                json!(["left"])
+            );
+            let mut suggested = Operation::new(kind);
+            suggested.set_targets(OperationTargets::default());
+            assert!(suggested.overrides.contains_key(WORKBENCH_TARGETS));
+        }
+    }
 
     #[test]
     fn user_added_finish_and_outside_contour_can_target_the_existing_setup_model() {
@@ -1913,6 +2091,16 @@ mod tests {
             geometry(&operation, std::slice::from_ref(&template), &surface).unwrap(),
             template
         );
+        let mut seat = template.clone();
+        seat["modeled"] = json!(true);
+        assert_eq!(
+            geometry(&operation, &[template.clone(), seat.clone()], &surface).unwrap(),
+            template
+        );
+        operation.targets.as_mut().unwrap().edges = vec!["20".into()];
+        let selected = geometry(&operation, &[seat], &surface).unwrap();
+        assert_eq!(selected["edge_ids"], json!(["10"]));
+        operation.targets = Some(OperationTargets::default());
         assert_eq!(
             geometry(&operation, &[], &surface).unwrap(),
             json!({"regions":[]})

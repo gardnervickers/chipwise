@@ -22,6 +22,10 @@ target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./job
 
 Open `http://127.0.0.1:8737`, or add `--open` on a desktop. A new STEP opens as a blank job. Pick a machine, create a setup and define the stock, workholding and work zero. Add a toolpath, select its geometry where required and choose a cutter. The operation copies the cutter’s **Default** recipe. Edit the values in the operation, or click **Calculate…** to preview cutting data for the selected tool, machine and material. Review the values before use. Changing the shop recipe affects future selections.
 
+**Inspect stock** pauses planned playback and opens a local section near the tool. Click the part or enter setup coordinates, choose XY, XZ or YZ, then zoom or edit the width. Drag a ruler across the section to estimate a distance. Amber shows material outside the model. The displayed grid spacing is the local replay resolution. Moving or zooming the window leaves the job’s stock accuracy unchanged. [Local inspection](docs/kernel.md#local-stock-inspection) supports round bars and setup-aligned boxes. Flips and side setups require aligned axes and all earlier playbacks.
+
+Select a toolpath under **Removed by** to see what it cut. Green shows its removal in this section up to the playhead. **Here** estimates that area in mm². **Total** estimates the volume for the entire toolpath in mm³ using the job grid, including later moves.
+
 The CLI accepts the saved workbench job payload as well as standalone native job JSON. `chipwise-cam post` replays each setup program and makes the same release decision as the workbench: a finding that blocks export there, including an unaccepted reviewable one, stops the CLI with the same reasons.
 
 ```sh

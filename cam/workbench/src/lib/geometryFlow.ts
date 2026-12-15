@@ -7,23 +7,26 @@ import { addChoices, type Caps, type Draft, type ItemKind } from './geometryEdit
 
 export interface GeometrySpec {
   editor: string, label: string,
-  scope?: {id: string, label: string},
+  completeCylinders?: boolean,
+  scope?: {id: string, label: string, filter?: string},
   featureMode?: string,
 }
 
 // The items each editor adds to its list, in its order; what the kind's
 // caps do not take is left out. Holes are picked in the features box only;
 // edges to break add chains and, where declared, the faces beside them.
+interface Flow {items: ItemKind[], planarRims?: boolean, seats?: boolean}
 const FLOWS = {
-  area:['chain', 'faces'] as ItemKind[],
-  contour:['chain', 'faces'] as ItemKind[],
-  trace:['chain', 'faces'] as ItemKind[],
-  surface:['faces', 'chain'] as ItemKind[],
-  rotary:['chain', 'faces'] as ItemKind[],
-  holes:[] as ItemKind[],
-  chamfer:['chain', 'faces'] as ItemKind[],
-};
+  area:{items:['chain', 'faces'], planarRims:true},
+  contour:{items:['chain', 'faces'], planarRims:true},
+  trace:{items:['chain', 'faces']},
+  surface:{items:['faces', 'chain']},
+  rotary:{items:['chain', 'faces']},
+  holes:{items:[]},
+  chamfer:{items:['chain', 'faces'], planarRims:true, seats:true},
+} satisfies Record<string, Flow>;
 export type EditorName = keyof typeof FLOWS;
+export const flowOf = (editor: EditorName | null): Flow | null => editor ? FLOWS[editor] : null;
 
 export function geometrySpec(t: any): GeometrySpec | null {
   const g = t?.geometry;
@@ -37,7 +40,7 @@ export function editorOf(spec: GeometrySpec | null): EditorName | null {
 
 export function addsOf(editor: EditorName | null, caps: Caps): ItemKind[] {
   const allowed = addChoices(caps);
-  return editor ? FLOWS[editor].filter((kind) => allowed.includes(kind)) : [];
+  return flowOf(editor)?.items.filter((kind) => allowed.includes(kind)) ?? [];
 }
 
 // While picking, only the current item's button is pressed. At rest show
@@ -53,10 +56,10 @@ export function itemChosen(kind: ItemKind, targets: any, draft: Draft | null) {
 // or an item or the features box taking clicks) or the kind's no-pick
 // scope. A draft has the scope only once it is chosen; a saved toolpath
 // with no picks runs on it. Never both, and an unchosen draft has neither.
-export function choiceState({draft, whole, explicit, inProgress, scope}:
-  {draft: boolean, whole: boolean, explicit: boolean, inProgress: boolean, scope: boolean}) {
+export function choiceState({draft, whole, explicit, inProgress, scope, saved}:
+  {draft: boolean, whole: boolean, explicit: boolean, inProgress: boolean, scope: boolean, saved?: boolean}) {
   const pick = explicit || inProgress;
-  return {pick, scope:scope && !pick && (!draft || whole)};
+  return {pick, scope:scope && !pick && (saved ?? (!draft || whole))};
 }
 
 // Whether the kind takes anything picked on the part, so needs an editor.

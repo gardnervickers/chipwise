@@ -11,6 +11,7 @@ import { Timeline } from '../../contracts/timeline.js';
 import type { Manifest } from '../../contracts/manifest.js';
 import type { Viewport } from '../../view/viewport.js';
 import type { Job } from '../types.ts';
+import type { Inspection } from '../lib/stockSection.ts';
 
 export const SAMPLES: [string, string][] = [['bracket', 'Bracket'], ['manifold', 'Manifold'], ['mold', 'Mold'], ['shaft', 'Shaft (4th axis)'], ['bearing-block', 'Bearing block (4th axis)']];
 export const STORE = 'chipwise.workbench.job';
@@ -30,6 +31,7 @@ export interface State {
   t: number;
   playing: boolean;
   showLoads: boolean;
+  inspection: Inspection | null;
   pausedAt: any;
   scope: string | null;
   scopeView: [number, number] | null;
@@ -53,12 +55,15 @@ export interface State {
   mark: any;
   focus: string | null;
   sel: any;
+  edits: Map<symbol, Preview | null>;
   pending: Map<string, any>;
   pointNames: Map<string, any>;
   typed: Map<string, any>;
   typedStock: any;
   typedSetups: Map<string, any>;
   live: any;
+  // A selection modifier lives only while its features box is picking.
+  cutLive: {op: string, expand?: 'dia' | 'plane'} | null;
   rung: any;
   made: Map<string, any>;
   grown: any;
@@ -81,7 +86,7 @@ export function jobState(jobId: string | null) {
   return {
     jobId, job:null, doc:null,
     features:new Map(), pickAxes:new Map(), sims:new Map(), volumes:new Map(),
-    timeline:new Timeline(), t:0, playing:false, showLoads:false, pausedAt:null,
+    timeline:new Timeline(), t:0, playing:false, showLoads:false, inspection:null, pausedAt:null,
     // The toolpath the timeline plays alone, and the window of it in view.
     scope:null, scopeView:null,
     selected:null, current:null, hover:null,
@@ -91,7 +96,7 @@ export function jobState(jobId: string | null) {
     // (`shownCut`), and the plan loaded whole, simulations and all (`planDone`).
     gen:null, published:null, shownCut:null, cut:null, planDone:null, planned:new Map(),
     anchor:null, mark:null, focus:null, sel:null,
-    pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
+    edits:new Map<symbol, Preview | null>(), pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
     live:null, rung:null, made:new Map(), grown:null, items:null,
     stage:null, step:null, routeSetup:null, panel:null,
     orient:new Map(), armed:null, pendingX:null, bodies:null,
@@ -107,7 +112,7 @@ export function jobState(jobId: string | null) {
     chain:null, valuePick:null, orientPick:null,
     axisAngles:new Map(), lastAxis:new Map(), pendingAdds:new Set(),
     firstView:null, outlined:null, hotError:null, stops:null, programError:null,
-    cutLive:null, geometryTab:null, planeTags:null, partNear:null, partShown:null,
+    cutLive:null, pickType:null, geometryTab:null, planeTags:null, partNear:null, partShown:null,
     zeroPick:null, stockDrag:null, bottomDrag:null, snapHot:null, bodyHot:null,
     stockHot:null, heightGhost:null, heightHover:null, ctxMenu:null,
     preview:null,

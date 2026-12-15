@@ -8,7 +8,7 @@
 import type { ComponentChildren } from 'preact';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
-import { explicitTargets, scopeOf } from '../../contracts/construct.js';
+import { explicitTargets, featureScope, scopeOf, scopeSummary, selectionReset } from '../../contracts/construct.js';
 import { cutChips } from '../lib/cuts.ts';
 import { addsOf, choiceState, featureModes, itemChosen, modeLabel, modeWidens, type EditorName } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
@@ -17,8 +17,8 @@ import { edit, opAction } from '../app/edits.ts';
 import { draftOf } from '../app/construct.ts';
 import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
-import { chooseScope, choosePicking, closingRoute, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, setGeometryEditor, splitGeometry } from '../app/geometry.ts';
+import { chooseScope, choosePicking, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
+  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setGeometryEditor, splitGeometry } from '../app/geometry.ts';
 import { GeometryEditor } from './GeometryEditor.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
@@ -47,7 +47,7 @@ const boxClick = (op: any, key: string) => (e: MouseEvent) => {
 
 const setupOf = (op: any) => S.doc.opSetup.get(op.id) ?? viewport.active;
 const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
-const featuresLive = (op: any) => S.cutLive === op.id;
+const featuresLive = (op: any) => S.cutLive?.op === op.id;
 const drafting = (op: any) => Boolean(geometryEditor(op).draft);
 
 // ---------- shared pieces ----------
@@ -60,12 +60,14 @@ function Selection({op, title, inProgress, pick}: {op: any, title: string, inPro
   const d = draftOf(op);
   const explicit = explicitTargets(op.targets);
   const offered = Boolean(scope.whole && scope.label);
-  const state = choiceState({draft:Boolean(d), whole:Boolean(d?.whole), explicit, inProgress, scope:offered});
+  const state = choiceState({draft:Boolean(d), whole:Boolean(d?.whole), explicit, inProgress, scope:offered,
+    saved:scope.filter ? op.targets?.filter === scope.filter : undefined});
   return <div class="geo-sel">
     <span class="label">{title}</span>
     <div class="seg full geo-choice" role="group" aria-label={title}>
       {pick(state.pick)}
-      {offered && <button type="button" aria-pressed={state.scope} disabled={explicit} onClick={() => chooseScope(op)}>{scope.label}</button>}
+      {offered && <button type="button" aria-pressed={state.scope} disabled={explicit && !featureScope(scope, op.targets)}
+        onClick={() => chooseScope(op)}>{scope.label}</button>}
     </div>
   </div>;
 }
@@ -84,9 +86,9 @@ function ItemChoices({op, adds}: {op: any, adds: ReturnType<typeof addsOf>}) {
 // The face sets and chains. Where Select heads the features box, offer
 // the item choices below the list instead.
 function Items({op, adds, addHere = true}: {op: any, adds: ReturnType<typeof addsOf>, addHere?: boolean}) {
-  return <GeometryEditor targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
-    adds={adds} onAdd={addHere ? (kind) => choosePicking(op, kind) : undefined} sources={geometrySources(op)} closing={closingRoute(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
-    onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
+  return <GeometryEditor resetLabel={selectionReset(S.manifest, op.kind).label} targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
+    adds={adds} onAdd={addHere ? (kind) => choosePicking(op, kind) : undefined} sources={geometrySources(op)} closures={closingRoutes(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
+    coplanar={coplanarPicks(op)} seats={seatPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
     onSplit={draftOf(op) ? undefined : (draft) => splitGeometry(op, draft)}
     onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }
@@ -103,19 +105,24 @@ function Features({op, label}: {op: any, label?: string}) {
   const modes = featureModes(geometryWorkflow(op).spec, t);
   const mode = pickMode(op);
   const live = featuresLive(op);
-  if (!label && !cuts.length && !live) return null;
+  const scope = scopeOf(S.manifest, op.kind);
+  const summary = scopeSummary(S.manifest, op);
+  if (!label && !cuts.length && !live && !summary) return null;
   const widens = live && modeWidens(mode);
   return <div class={cx('pick', live && 'live')} onClick={modes.length ? boxClick(op, '') : undefined}>
     {(label || live) && <div class="phd"><span class="label">{label}</span>{live && <span class="live-hint">Picking</span>}</div>}
-    {(label || cuts.length > 0) && <div class="chips">
-      {cuts.map((c) => <Chip key={c.name} label={c.name} ids={c.ids} onShow={() => light(c.ids)} onRemove={() => untarget(op, c.entries)} removeLabel={`Stop cutting ${c.base}`} />)}
-      {!cuts.length && <span class="empty">None</span>}
-    </div>}
+    {/* Keep the click mode above the list as selected features wrap. */}
     {live && (modes.length > 1 || widens) && <div class="picktype">
       {modes.length > 1 && <div class="seg full" role="group" aria-label="Select">{modes.map((key) =>
         <button type="button" key={key} aria-pressed={key === mode} onClick={() => opAction(op, 'pick-type', {value:key})}>{modeLabel(key)}</button>)}</div>}
-      {widens === 'dia' && <Check checked={Boolean(S.sameDia)} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
-      {widens === 'plane' && <Check checked={Boolean(S.samePlane)} onChange={(on) => opAction(op, 'same-plane', {value:on})}>Same plane faces</Check>}
+      {widens === 'dia' && <Check checked={S.cutLive?.expand === 'dia'} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
+      {widens === 'plane' && <Check checked={S.cutLive?.expand === 'plane'} onChange={(on) => opAction(op, 'same-plane', {value:on})}>Same plane faces</Check>}
+    </div>}
+    {(label || cuts.length > 0 || summary) && <div class="chips">
+      {summary && <Chip label={summary} onShow={() => light(op.resolvedTargets?.features ?? [])}
+        onRemove={() => geometryTargets(op, {targets:null})} removeLabel={`Clear ${scope.label}`} />}
+      {cuts.map((c) => <Chip key={c.name} label={c.name} ids={c.ids} onShow={() => light(c.ids)} onRemove={() => untarget(op, c.entries)} removeLabel={`Stop cutting ${c.base}`} />)}
+      {!cuts.length && !summary && <span class="empty">None</span>}
     </div>}
   </div>;
 }

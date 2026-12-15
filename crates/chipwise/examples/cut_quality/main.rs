@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::{env, fs, path::Path};
 mod evidence;
 mod review;
+mod timeline;
 use evidence::Row;
 
 #[derive(Serialize)]
@@ -87,8 +88,10 @@ fn document(part: Part, bytes: &[u8]) -> Result<Document> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [step, job, out] = args.as_slice() else {
-        return Err("Usage: cut_quality STEP JOB.json REPORT_DIRECTORY".into());
+    let (step, job, out, trace) = match args.as_slice() {
+        [step, job, out] => (step, job, out, false),
+        [flag, step, job, out] if flag == "--timeline" => (step, job, out, true),
+        _ => return Err("Usage: cut_quality [--timeline] STEP JOB.json REPORT_DIRECTORY".into()),
     };
     let doc = document(Part::from_step(&fs::read(step)?)?, &fs::read(job)?)?;
     let engine = Engine::new(EngineOptions::default());
@@ -113,6 +116,26 @@ fn main() -> Result<()> {
         } else {
             None
         };
+        if trace {
+            let records = if skip.is_none() {
+                timeline::capture(
+                    replay.machine.as_ref(),
+                    stock,
+                    &sim.motion().moves,
+                    &replay.tools,
+                    frame,
+                )?
+            } else {
+                vec![]
+            };
+            setups.push(json!({
+                "id": sim.setup(), "skip": skip, "ops": ops,
+                "pitch": stock.grid().pitch, "seconds": sim.motion().total,
+                "timing": sim.motion().timing, "transferred": replay.transferred,
+                "program": replay.program, "moves": records,
+            }));
+            continue;
+        }
         let mut rows = Vec::new();
         let mut events = Vec::new();
         let mut finish = Vec::new();
@@ -147,6 +170,11 @@ fn main() -> Result<()> {
         }));
     }
     let report = json!({"part":step,"sha256":doc.part().sha256(),"decisions":post.decisions,"setups":setups});
+    if trace {
+        let mut writer = std::io::BufWriter::new(fs::File::create(out.join("timeline.json"))?);
+        serde_json::to_writer(&mut writer, &report)?;
+        return Ok(std::io::Write::flush(&mut writer)?);
+    }
     let data = serde_json::to_string(&report)?;
     fs::write(out.join("quality.json"), &data)?;
     fs::write(out.join("quality.html"), html(&data))?;

@@ -432,8 +432,11 @@ impl LevelFamily for RegionBound<'_> {
             removable,
             centre_domain,
             edges: bounded.edges,
-            protected: combine(&open.protected, &outside, BooleanOp::Union)?,
-            wall_offset: combine(&open.wall_offset, &keep_out, BooleanOp::Union)?,
+            // Travel uses the actual stock at this plane. Material added
+            // later from the slab above it must still respect the pick over
+            // the entire flute, even where the tip is below the blank.
+            protected: bounded.protected,
+            wall_offset: bounded.wall_offset,
         })
     }
 
@@ -490,6 +493,103 @@ mod tests {
     use chipwise_toolpath::OpId;
 
     use super::*;
+
+    /// Two square through openings under one continuous blank. At breakthrough
+    /// the empty tip plane contributes no boundary. A fresh slab read must
+    /// still exclude the wall allowance and the separate opening at X13.
+    #[test]
+    fn breakthrough_keeps_the_walls_and_only_the_picked_opening() {
+        use chipwise_geom::{Aabb3, FaceId, FaceInfo, SurfaceHint, TriMesh};
+        use chipwise_ops_prismatic::adaptive::PlanarLevels;
+        use chipwise_stockview::{AnalyticStock, StockBlank};
+
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for (x0, x1, y0, y1) in [
+            (0., 18., 0., 2.),
+            (0., 18., 8., 10.),
+            (0., 2., 2., 8.),
+            (8., 10., 2., 8.),
+            (16., 18., 2., 8.),
+        ] {
+            let i = vertices.len() as u32;
+            vertices.extend(
+                [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Point3::new(x, y, 2.)),
+            );
+            triangles.extend([[i, i + 1, i + 2], [i, i + 2, i + 3]]);
+        }
+        let part = TriMesh::new(
+            vertices,
+            triangles,
+            vec![FaceId(1); 10],
+            vec![FaceInfo {
+                id: FaceId(1),
+                hint: SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::ZERO,
+                max: Point3::new(18., 10., 2.),
+            }),
+            0.001,
+        )
+        .unwrap();
+        let region = Region2::rectangle(Point2::ONE, Point2::new(9., 9.)).unwrap();
+        let chart =
+            PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap());
+        let ctx = PatternCtx {
+            op: &OpId("through".into()),
+            chart: &chart,
+            region: None,
+            cutter: &Cutter::new(CutterShape::Flat { diameter: 2. }, 6.).unwrap(),
+            tolerance: &ToleranceBudget::roughing(),
+            stock: Some(&stock),
+            depth: 0.,
+            cancellation: &CancellationToken::default(),
+        };
+        let params = RoughingParams {
+            floor: -0.1,
+            stepdown: 1.,
+            stepover: 0.4,
+            radial_allowance: 0.25,
+            bottom_allowance: 0.,
+            min_floor_clearance: 0.,
+            max_engagement: std::f64::consts::FRAC_PI_4,
+            cut_direction: CutDirection::Climb,
+        };
+        let planar = PlanarLevels { part: &part };
+        let bound = RegionBound {
+            inner: &planar,
+            picks: None,
+            region: Some(&region),
+            centre_limit: None,
+            rest: false,
+        };
+        let level = RoughingLevel {
+            depth: -0.1,
+            top: 0.8,
+        };
+        let open = planar.section(&ctx, level, &params).unwrap();
+        let picked = bound.section(&ctx, level, &params).unwrap();
+        assert!(picked.stock.components().is_empty());
+        let inside = |guard: &Region2, x| guard.signed_clearance(Point2::new(x, 5.)) > 0.;
+        for section in [&open, &picked] {
+            assert!(inside(&section.protected, 2.15));
+            assert!(!inside(&section.protected, 2.4));
+            assert!(inside(&section.wall_offset, 3.15));
+            assert!(!inside(&section.wall_offset, 3.4));
+        }
+        for guard in [&open.protected, &open.wall_offset] {
+            assert!(!inside(guard, 13.));
+        }
+        for guard in [&picked.protected, &picked.wall_offset] {
+            assert!(inside(guard, 13.));
+            assert!(!inside(guard, 5.));
+        }
+    }
 
     /// A level family whose bounded sections hold stock only below 5 mm
     /// deep, counting the whole-part sections it is asked for.
@@ -565,6 +665,7 @@ mod tests {
             stepover: 0.5,
             radial_allowance: 0.,
             bottom_allowance: 0.,
+            min_floor_clearance: 0.,
             max_engagement: std::f64::consts::FRAC_PI_4,
             cut_direction: CutDirection::Climb,
         };

@@ -179,7 +179,12 @@ function Heights({c}: {c: CompoundCtx}) {
   const now = c.op.readouts?.heights ?? {};
   const live = S.live?.op === c.op.id && S.live.key === c.field.key;
   const hover = (key: string) => opAction(c.op, 'height-hover', {key});
-  const tip = partHelp(c, 'tip');
+  const bore = block.throughBottom === 'flatEnd';
+  const exits: [string, string][] = [
+    ['', 'Automatic'],
+    ['stop', bore ? 'Stop at bottom' : 'Tip at bottom'],
+    ['through', bore ? 'Break through' : 'Full diameter through'],
+  ];
   return <div class="hrows" onPointerLeave={() => hover('')}>
     {heightLevels(block, c.state.value, now).map((row: any) => {
       const slot = slots.find((s: any) => s.key === row.key);
@@ -212,9 +217,9 @@ function Heights({c}: {c: CompoundCtx}) {
       </details>;
     })}
     {block.retraction && <div class="fields" style={{marginTop:'8px'}}><PartSelect c={c} control={control} part="retraction" label="Between passes" list={RETRACTION} /></div>}
-    {block.drillTipThroughBottom && <div class="fields" style={{marginTop:'8px'}}>
-      <div class="fld wide">{tip.card}<label class="check"><input type="checkbox" aria-describedby={tip.description} checked={Boolean(p.tip)} disabled={!c.editable} onChange={(e) => change(c, control, {tip:(e.currentTarget as HTMLInputElement).checked})} />Drill tip through bottom</label></div>
-      {p.tip && <Part c={c} control={control} part="breakThrough" label="Break-through depth" placeholder={0} />}
+    {block.throughBottom && <div class="fields" style={{marginTop:'8px'}}>
+      <PartSelect c={c} control={control} part="tip" label={bore ? 'Bore exit' : 'Drill exit'} list={exits} />
+      {p.tip === 'through' && <Part c={c} control={control} part="breakThrough" label="Break-through depth" placeholder="Auto" />}
     </div>}
     {radial(now.chart) && <p class="note">Levels are radii from the rotary axis.</p>}
     <Error c={c} />

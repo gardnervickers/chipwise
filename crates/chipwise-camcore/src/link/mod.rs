@@ -14,7 +14,9 @@ mod live;
 mod options;
 mod order;
 mod prepared;
+mod progress;
 mod recovery;
+mod rim;
 mod runway;
 mod seam;
 mod stock;
@@ -38,18 +40,14 @@ pub use timing::{TimingLog, TransferTiming};
 
 use std::{
     borrow::Cow,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
 use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, LocalClearanceStats, LocalStockClearance, StockBlank, StockError,
-    StockView, ToolTable,
+    AnalyticStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockError, StockView,
 };
 use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
 use serde::{Deserialize, Serialize};
@@ -62,17 +60,12 @@ use crate::pipeline::{
 use crate::select::obstacles::AvoidMeshes;
 
 use self::{
-    check::{
-        Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
-    },
+    check::{Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     live::LiveStock,
     order::{order, reverse_piece},
     stock::{LocalStock, corners},
 };
-
-const BATCH_PIECES: usize = 16;
-const LOCAL_BATCH_PIECES: usize = 64;
 
 #[cfg(test)]
 #[path = "../../tests/link/mutations.rs"]
@@ -208,6 +201,9 @@ pub enum EntrySelection {
     FixtureRamp,
     /// A fed drop beside stock that only the cutter's rim touches.
     DropBesideStock,
+    /// A clear descent inside a straight stroke, then a ramp to the
+    /// finishing skin at its start and the original axial plunge.
+    RampToDrop,
     /// A fed approach from air through the finishing skin alone.
     DropThroughSkin,
     /// A fed drop down a column the operation has already cut, then a
@@ -523,6 +519,13 @@ impl<'a> StandardLinker<'a> {
             )
         };
         let rolling = self.options.stock.linking == StockLinking::Rolling;
+        // A discovery probe cannot rely on a speculative removal.
+        let mode = if probe.is_some() {
+            StockLinking::Incoming
+        } else {
+            self.options.stock.linking
+        };
+        let on_demand = mode == StockLinking::OnDemand;
         let schedule = if probe.is_some() {
             if rolling || self.options.transfers.prefer_local_link {
                 return Err(inconclusive());
@@ -569,23 +572,6 @@ impl<'a> StandardLinker<'a> {
             .stock
             .zip(local_scope)
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
-        let incoming_finish_check = self
-            .options
-            .stock
-            .finish
-            .filter(|_| !rolling)
-            .map(|limits| {
-                finish_stock::Check::new(
-                    job,
-                    env,
-                    self.stock,
-                    local_incoming.as_ref(),
-                    limits,
-                    self.options.stock.finish_wall,
-                    witness,
-                )
-            })
-            .transpose()?;
         let probe_stock = self.stock.filter(|_| {
             probe.is_some()
                 && !self.local_stock
@@ -691,8 +677,7 @@ impl<'a> StandardLinker<'a> {
         .map_err(|err| contact_error(job, witness, err))?;
         let mut state = links::State::default();
         state.findings = (cuts == CutClearance::OnPreviewPath).then(Vec::new);
-        let mut snapshot: Option<Arc<dyn StockView>> = None;
-        let mut stock_commits = 0;
+        let mut progress = progress::Progress::new(self, job, env, mode);
         let profile = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
         let mut local_profile =
             (profile && local_scope.is_some()).then(LocalClearanceStats::default);
@@ -703,44 +688,16 @@ impl<'a> StandardLinker<'a> {
             total.cache_misses += batch.cache_misses;
             total.outside_scope += batch.outside_scope;
         };
-        // Under fixed workholding and removal-only machining, remaining
-        // material is a subset of the incoming snapshot. Certifying the
-        // same motions against incoming stock therefore cannot hide a stock
-        // collision. Part and fixture checks and cutting-role rules still
-        // apply. Inter-operation and workbench replay are independent.
-        let mut simulate = self.stock.is_some() && rolling;
-        #[cfg(test)]
-        if self.test_fault == TestFault::SkipStockCommits {
-            simulate = false;
-        }
-        let mut tools = ToolTable::new();
-        if simulate {
-            tools.insert(job.tool.clone(), env.assembly.clone());
-        }
-
-        let rolling_limits = self.options.stock.finish.filter(|_| rolling);
-        let batch_size = if rolling_limits.is_some() {
-            // Check each pass against the stock left by its accepted predecessors.
-            1
-        } else if rolling && local_scope.is_some() && self.options.transfers.prefer_local_link {
-            // A scoped stock checker can retry as soon as the available
-            // snapshot blocks an entry. Amortize commits while it stays useful.
-            LOCAL_BATCH_PIECES
-        } else if rolling {
-            BATCH_PIECES
-        } else {
-            schedule.len()
-        };
-        let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
         let mut recovery = recovery::Recovery::default();
         while cursor < schedule.len() {
-            let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
+            let chunk =
+                &schedule[cursor..cursor + progress.batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
             let restart = 'batch: {
                 // The clearance source follows the latest accepted snapshot.
                 // Until a batch commits, its uncut predecessor is conservative.
-                let successor = snapshot.as_deref();
+                let successor = progress.successor();
                 let local_successor = successor
                     .zip(local_scope)
                     .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
@@ -749,7 +706,10 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     local_incoming.as_ref()
                 };
-                let rolling_finish_check = rolling_limits
+                let finish_check = self
+                    .options
+                    .stock
+                    .finish
                     .map(|limits| {
                         finish_stock::Check::new(
                             job,
@@ -762,9 +722,7 @@ impl<'a> StandardLinker<'a> {
                         )
                     })
                     .transpose()?;
-                let finish_stock = rolling_finish_check
-                    .as_ref()
-                    .or(incoming_finish_check.as_ref());
+                let finish_stock = finish_check.as_ref();
                 let local_view = successor
                     .or(self.stock)
                     .filter(|_| self.local_stock || scoped.is_some());
@@ -811,7 +769,7 @@ impl<'a> StandardLinker<'a> {
                     line_certificates: &line_certificates,
                     cut_track: &cut_track,
                     scene_checked: resolved,
-                    stock_certificates: &stock_certificates,
+                    stock_certificates: &progress.certificates,
                     virtual_stock: self.stock.is_none(),
                     #[cfg(test)]
                     test_fault: self.test_fault,
@@ -823,7 +781,7 @@ impl<'a> StandardLinker<'a> {
                     stock,
                     local_stock: local,
                     entry_screen: None,
-                    incoming_stock: self.stock.filter(|_| !rolling),
+                    incoming_stock: successor.or(self.stock).filter(|_| !rolling),
                     live: live.as_ref(),
                     finish_stock,
                     count: &count,
@@ -847,6 +805,7 @@ impl<'a> StandardLinker<'a> {
                 }
                 let mut linked = 0;
                 let mut linked_pieces = Vec::new();
+                let mut entries_from = from;
                 loop {
                     let Some(item) = chunk.get(linked) else {
                         if probe.is_some() || cursor + linked != schedule.len() {
@@ -861,6 +820,7 @@ impl<'a> StandardLinker<'a> {
                             // Reconsider every later piece, including any
                             // partial-coverage refusals, in schedule order.
                             state.restore(mark, &cut_track);
+                            entries_from = entries_from.min(state.spans.len());
                             linked = position;
                             continue;
                         }
@@ -872,30 +832,41 @@ impl<'a> StandardLinker<'a> {
                     } else {
                         Cow::Borrowed(pass)
                     };
-                    if let Some(check) = finish_stock {
-                        let start = link_profile.as_ref().map(|_| Instant::now());
-                        check.pass(pass.as_ref())?;
-                        if let Some((profile, start)) = link_profile.as_mut().zip(start) {
-                            profile.finish_time += start.elapsed();
-                        }
-                    }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let mark = self
-                        .options
-                        .schedule
-                        .skip_unlinkable
-                        .then(|| state.checkpoint(&cut_track));
-                    let result = recovery.link(
-                        &mut state,
-                        &checks,
-                        surface,
-                        &pass,
-                        *item,
-                        simulate && linked > 0,
-                    );
-                    // Only emitted cuts can block a later departure.
-                    if let (Ok(true), Some(mark)) = (&result, mark) {
-                        linked_pieces.push((linked, mark));
+                    let retry = progress.can_retry(&state, from);
+                    let may_omit = self.options.schedule.skip_unlinkable || at_obstacle(&pass);
+                    // A retry or an omission keeps none of the trial's motion,
+                    // material history or coverage. Its approach cannot clear
+                    // its own way. Never replay a fraction of a refused pass.
+                    let mark = (may_omit || retry).then(|| state.checkpoint(&cut_track));
+                    let result = (|| {
+                        if let Some(check) = finish_stock {
+                            let start = link_profile.as_ref().map(|_| Instant::now());
+                            let result = check.pass(pass.as_ref());
+                            if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                                profile.finish_time += start.elapsed();
+                            }
+                            result?;
+                        }
+                        let cut =
+                            recovery.link(&mut state, &checks, surface, &pass, *item, retry)?;
+                        if on_demand
+                            && cut
+                            && let Some(check) = finish_stock
+                        {
+                            check.entries(&state.spans[entries_from..])?;
+                            entries_from = state.spans.len();
+                        }
+                        Ok::<_, PlanError>(cut)
+                    })();
+                    if let Some(mark) = mark {
+                        match &result {
+                            Err(_) => state.restore(mark, &cut_track),
+                            Ok(true) if self.options.schedule.skip_unlinkable => {
+                                linked_pieces.push((linked, mark));
+                            }
+                            _ => {}
+                        }
                     }
                     let profile = link_profile
                         .as_mut()
@@ -915,9 +886,9 @@ impl<'a> StandardLinker<'a> {
                         // or another way round the machine. Commit just that
                         // prefix and retry the unchanged piece.
                         Err(error)
-                            if simulate
-                                && linked > 0
+                            if retry
                                 && (error.kind == PlanErrorKind::NoAdmissibleEntry
+                                    || error.kind.is_finish_stock_refusal()
                                     || error.pose_hit.is_some()) =>
                         {
                             if let Some((profile, queries)) = profile {
@@ -929,9 +900,7 @@ impl<'a> StandardLinker<'a> {
                         // already run, so this piece cannot be linked here.
                         // A trimmed piece no lead reaches stays uncut too.
                         Err(error)
-                            if (self.options.schedule.skip_unlinkable || at_obstacle(&pass))
-                                && probe.is_none()
-                                && recovery::obstruction(&error) =>
+                            if may_omit && probe.is_none() && recovery::obstruction(&error) =>
                         {
                             state.left_out.push(error);
                             linked += 1;
@@ -954,7 +923,7 @@ impl<'a> StandardLinker<'a> {
                     // Check every emitted cutting approach and departure before
                     // it can contribute to the next stock snapshot.
                     let start = link_profile.as_ref().map(|_| Instant::now());
-                    check.entries(&state.spans[from.min(state.spans.len())..])?;
+                    check.entries(&state.spans[entries_from.min(state.spans.len())..])?;
                     if let Some((profile, start)) = link_profile.as_mut().zip(start) {
                         profile.finish_time += start.elapsed();
                     }
@@ -970,80 +939,17 @@ impl<'a> StandardLinker<'a> {
                 state = links::State::default();
                 state.findings = (cuts == CutClearance::OnPreviewPath).then(Vec::new);
                 cut_track.rewind(0);
-                snapshot = None;
-                stock_commits = 0;
-                stock_certificates = StockCertificates::default();
+                progress.rewind();
                 cursor = 0;
                 continue;
             }
-            // Native holes can omit the final private snapshot. Scoped rolling
-            // paths still replay every accepted batch. A batch whose pieces
-            // were all left out adds no motion and leaves the snapshot as is.
-            if simulate
-                && state.spans.len() > from
-                && (local_scope.is_some() || !self.local_stock || cursor < schedule.len())
-            {
-                env.cancellation.check(&job.op, Stage::Linking)?;
-                let source = snapshot.as_deref().or(self.stock);
-                if let Some(source) = source {
-                    let path = Toolpath {
-                        op: job.op.clone(),
-                        tool: job.tool.clone(),
-                        spans: state.spans[from.min(state.spans.len())..].to_vec(),
-                        tolerance: ToleranceUse::default(),
-                    };
-                    let start = link_profile.as_ref().map(|_| Instant::now());
-                    let result = source.commit(
-                        &path,
-                        &tools,
-                        CommitOptions {
-                            budget: env.tolerance,
-                            ..CommitOptions::default()
-                        },
-                    );
-                    if let Some((profile, start)) = link_profile.as_mut().zip(start) {
-                        profile.commit_time += start.elapsed();
-                    }
-                    match result {
-                        // A preview's uncertified cut may meet the stock in
-                        // the replay, and what a shank or holder removes
-                        // there must open no route. Later pieces are linked
-                        // against the stock from before this batch, which
-                        // holds all the material it leaves.
-                        Ok(next)
-                            if state.has_findings_from(from)
-                                && next
-                                    .last_commit()
-                                    .is_some_and(|record| !record.collisions.is_empty()) => {}
-                        Ok(next) => {
-                            if let Some(collision) = next
-                                .last_commit()
-                                .and_then(|record| record.collisions.first())
-                            {
-                                return Err(PlanError::new(
-                                    &job.op,
-                                    Stage::Linking,
-                                    Some(Point3::from_array(collision.location)),
-                                    PlanErrorKind::CollisionUnresolved,
-                                    format!(
-                                        "Stock replay found a collision in a linked batch. Check entry, cutter reach and clearance. {collision:?}"
-                                    ),
-                                ));
-                            }
-                            snapshot = Some(next);
-                            stock_commits += 1;
-                            if let Some(profile) = &mut link_profile {
-                                profile.stock_certificate_hits += stock_certificates.hits();
-                            }
-                            stock_certificates = StockCertificates::default();
-                        }
-                        Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
-                            simulate = false;
-                        }
-                        Err(err) => return Err(error(err)),
-                    }
-                }
-            }
+            progress.advance(
+                &state,
+                from,
+                cursor == schedule.len(),
+                &mut link_profile,
+                error,
+            )?;
         }
 
         if !state.left_out.is_empty() && state.reports.is_empty() {
@@ -1079,8 +985,8 @@ impl<'a> StandardLinker<'a> {
             eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
         }
         if let Some(mut profile) = link_profile {
-            profile.stock_certificate_hits += stock_certificates.hits();
-            profile.log(&job.op.0, stock_commits, count.load(Ordering::Relaxed));
+            profile.stock_certificate_hits += progress.certificates.hits();
+            profile.log(&job.op.0, progress.commits, count.load(Ordering::Relaxed));
         }
 
         let findings = state.findings.unwrap_or_default();
@@ -1109,7 +1015,7 @@ impl<'a> StandardLinker<'a> {
                 clearance: surface,
                 pieces: state.reports,
                 swept_queries: count.load(Ordering::Relaxed),
-                stock_commits,
+                stock_commits: progress.commits,
                 omitted,
             },
             findings,

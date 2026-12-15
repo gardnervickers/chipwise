@@ -72,6 +72,7 @@ pub(in crate::engine) fn assert_parameter_errors(
             .unwrap()
         };
         let operation_chain = OperationChain {
+            support_floor: f64::INFINITY,
             reads: &crate::engine::stock_reads::Reads::new(),
             inputs,
             operation: crate::engine::PlanOperation::unrecorded(&operation),
