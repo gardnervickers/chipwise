@@ -234,6 +234,59 @@ fn hole_heights(value: Value) -> Option<Resolved> {
     heights::resolve_for(kind, &overrides, &upright_setup()).unwrap()
 }
 
+#[test]
+fn sizing_and_generation_bind_the_same_per_mouth_drill_stop() {
+    let setup = upright_setup();
+    let tool = json!({"diameter": 4., "point_angle": 90.});
+    let mut op = Operation::new(OpKind::Drilling);
+    op.overrides
+        .insert(params::LEAVE_FLOORS.key().into(), json!(0.25));
+    for top in [0.0, -3.0] {
+        let group = json!({"diameter": 4., "top_z": top, "bottom_z": -18., "bottom": "flat"});
+        for through in [false, true] {
+            op.overrides.insert(
+                heights::KEY.into(),
+                json!({
+                    "bottom": {"from": "holeTop", "offset": -8.},
+                    "drillTipThroughBottom": through,
+                }),
+            );
+            let (z, reference) =
+                dimensions::drilling_depth(&op, &group, &tool, &setup, 1.).unwrap();
+            assert_eq!(reference, if through { "full_diameter" } else { "tip" });
+            assert!((z - (top - 7.75)).abs() < 1e-10);
+            let heights = heights::resolve_for(op.kind, &op.overrides, &setup).unwrap();
+            let dims = Dimensions::read(
+                &group,
+                PlanOperation::unrecorded(&op),
+                HoleKind::Drilling,
+                -30.,
+                Some(-25.),
+                4.,
+                Some(90_f64.to_radians()),
+                1.,
+                heights.as_ref(),
+            )
+            .unwrap();
+            assert_eq!(dims.modeled_floor, Some(-18.));
+            assert_eq!(dims.bottom, Some(top - 8.));
+            let tip = top - dims.tip_depth.unwrap() + 0.25;
+            // A 90 degree point on a 4 mm drill adds exactly 2 mm of travel.
+            assert!((tip - z + if through { 2. } else { 0. }).abs() < 1e-10);
+        }
+    }
+    let group = json!({"diameter": 4., "top_z": 0., "bottom_z": -10., "bottom":"through"});
+    op.overrides
+        .insert(params::DEPTH_Z.key().into(), json!(-6.));
+    let conflict = dimensions::drilling_depth(&op, &group, &tool, &setup, 1.).unwrap_err();
+    assert!(conflict.contains("explicit tip depth"), "{conflict}");
+    op.overrides.remove(heights::KEY);
+    assert_eq!(
+        dimensions::drilling_depth(&op, &group, &tool, &setup, 1.).unwrap(),
+        (-5.75, "tip")
+    );
+}
+
 /// As in Fusion, a drill feeds from the feed height, its cycle's R, and
 /// moves to and between holes at the retract height. Without a feed height
 /// the retract height is the R plane (#90, #106).
@@ -498,6 +551,41 @@ fn helical_breakthrough_follows_the_remaining_pilot_backing_across_a_flip() {
             .unwrap()
             .toolpaths[0];
         let reached = path.bounds().max.z;
+        let bottom = result
+            .operation_outcomes
+            .iter()
+            .find(|o| o["setup"] == "bottom")
+            .unwrap()
+            .intent()
+            .unwrap();
+        let crate::intent::Target::Holes(pilot) = &bottom.target else {
+            panic!()
+        };
+        let (reference, cut) = pilot.sites().next().unwrap();
+        assert_eq!(reference.mouth_z, 0.);
+        assert_eq!(reference.modeled_floor_z, Some(-7.));
+        assert_eq!(reference.bottom_z, Some(-7.));
+        assert_eq!(reference.stop, HoleStop::BoreThrough { extra_mm: 0.2 });
+        assert!((reference.stock_exit_z.unwrap() + expected_z - 0.2).abs() < tolerance);
+        assert!((cut.tip_travel_mm - reached).abs() < 1e-6);
+        let top = result
+            .operation_outcomes
+            .iter()
+            .find(|o| o["setup"] == "top")
+            .and_then(|o| o.intent());
+        if seat > 0. {
+            let top = top.unwrap();
+            assert_eq!(top.kind, OpKind::Counterbore);
+            let crate::intent::Target::Holes(enlargement) = &top.target else {
+                panic!()
+            };
+            let (reference, cut) = enlargement.sites().next().unwrap();
+            assert_eq!(reference.modeled_floor_z, Some(-seat));
+            assert_eq!(cut.tip_travel_mm, seat);
+            assert_eq!(cut.cut_diameter_mm, diameter);
+        } else {
+            assert!(top.is_none());
+        }
         assert!(
             (reached - expected_z).abs() < tolerance,
             "seat Ø{diameter} × {seat}, reached {reached}"
@@ -739,6 +827,18 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert_eq!(location["frame"], "setup", "{result:?}");
     let tip_z = location["xyz"][2].as_f64().unwrap();
     assert!((tip_z - (-29.703872785624)).abs() < 1e-9, "{result:?}");
+    let crate::intent::Target::Holes(goal) = &result.intent().unwrap().target else {
+        panic!()
+    };
+    assert_eq!(goal.cuts.kind, HoleKind::Drilling);
+    assert!(goal.sites().len() > 0);
+    for (reference, cut) in goal.sites() {
+        assert_eq!(reference.modeled_floor_z, Some(-26.));
+        assert!((reference.mouth_z - cut.tip_travel_mm - tip_z).abs() < 1e-9);
+        // The drill's shoulder passes the selected exit by a millimetre.
+        let shoulder = reference.mouth_z - cut.full_diameter_depth_mm.unwrap();
+        assert!((shoulder + 27.).abs() < 1e-9);
+    }
     assert_eq!(result["diagnostic"]["code"], "breakthrough_fixture");
     let raise = result["diagnostic"]["raiseMm"].as_f64().unwrap();
     assert!(raise > -27.0 - tip_z, "{result:?}");

@@ -83,13 +83,22 @@ impl<'a> CheckedPasses<'a> {
         env: &PlanEnv<'e>,
         options: &PlanOptions,
     ) -> Result<(Self, ResolvedOperation), PlanError> {
-        let mut resolved = resolve_with_options(job, env, options)?;
+        let resolved = resolve_with_options(job, env, options)?;
+        Ok(Self::from_resolved(job, env, options, resolved))
+    }
+
+    pub(super) fn from_resolved<'j: 'a, 'e: 'a>(
+        job: &OpInput<'j>,
+        env: &PlanEnv<'e>,
+        options: &PlanOptions,
+        mut resolved: ResolvedOperation,
+    ) -> (Self, ResolvedOperation) {
         let passes = std::mem::take(&mut resolved.passes);
         let shortcuts = resolution_shortcuts(job, options);
-        Ok((
+        (
             Self::checked(passes, Scope::of(job, env), shortcuts),
             resolved,
-        ))
+        )
     }
 
     /// Passes checked in `scope`.

@@ -31,7 +31,7 @@ use chipwise_geom::{
 };
 
 /// A straight or circular edge, directed with retained material on its left.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Edge {
     /// Stable B-rep identifier for diagnostics.
     pub id: String,
@@ -48,7 +48,7 @@ pub struct Edge {
 }
 
 /// Horizontal and axial legs of a modeled bevel.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bevel {
     /// Horizontal leg in millimetres.
     pub width: f64,

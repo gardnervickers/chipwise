@@ -30,7 +30,7 @@ pub const DEFAULT_RAMP_ANGLE: f64 = PI / 60.0;
 pub const UNREACHABLE_PICKED_FLOOR: &str = "The selected tool cannot reach the picked roughing floor with the programmed allowances. Select a smaller tool or adjust the allowances.";
 
 /// Dimensions and cutting limits of a roughing operation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RoughingParams {
     /// Programmed floor in chart millimetres, before bottom allowance.
     pub floor: f64,

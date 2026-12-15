@@ -1707,3 +1707,149 @@ fn profile_depth_rejects_interrupted_loops() {
     assert_eq!(reach.level, Some(-5.0));
     assert_eq!(reach.cutting, Some(-6.0));
 }
+
+#[test]
+fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions() {
+    use chipwise_camcore::pattern::{Pass, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{Point2, tolerance::ToleranceBudget};
+    use chipwise_ops_prismatic::contour::Side;
+
+    // Same nominal span in both cases. Inside runs forward at +Y with
+    // climb cutting. Outside runs backward at -Y. A 2 mm tool leaves
+    // an additional 0.25 mm on the work side of the offset.
+    for (side, expected, start, end, y) in [
+        ("inside", Side::Inside, 1., 8.5, 5.25),
+        ("outside", Side::Outside, 8.5, 1., 2.75),
+    ] {
+        let cuts = std::cell::RefCell::new(Vec::new());
+        let geometry = json!({"guide_profile":[[2.,4.,0.],[8.,4.,0.]], "closed":false, "chain_side":side,
+             "resolved_chains":[{"edges":["edge-42"],"closed":false,"side":side}]});
+        let tool = json!({"id":"mill","diameter":2.});
+        let operation = json!({
+            "targets":{"chains":[{"edges":["edge-42"], "closed":false, "side":side}]},
+            "params":{"floor_z_mm":{"value":-3.}},
+            "overrides":{"tangential_extension_mm":1., "tangential_end_different":true,
+                "tangential_end_extension_mm":0.5, "cut_direction":"climb",
+                "radial_allowance_mm":0.25, "bottom_allowance_mm":0.125},
+            "calculated":{"stepdown_mm":5., "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
+        });
+        let planned = crate::engine::next_floor::tests::plan_with_stub(
+            &super::Planner,
+            &geometry,
+            Some(&tool),
+            &operation,
+            &|op, _| {
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: None,
+                    stock: None,
+                    cutter: &Cutter::new(CutterShape::Flat { diameter: 2. }, 5.).unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                for pass in op.pattern.generate(&ctx)? {
+                    let Pass::Chart { info, path, .. } = pass else {
+                        panic!("expected chart pass")
+                    };
+                    cuts.borrow_mut().push((
+                        info.depth,
+                        path.segments[0].from(),
+                        path.segments.last().unwrap().to(),
+                    ));
+                }
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        let intent = planned.intent().unwrap();
+        let crate::intent::Target::Profile(target) = &intent.target else {
+            panic!("expected profile")
+        };
+        assert_eq!(target.sources.guides.resolved_chains[0].edges, ["edge-42"]);
+        let guide = &target.boundaries[0];
+        assert_eq!(guide.side, expected);
+        assert!(!guide.contour.is_closed());
+        assert_eq!(guide.contour.point_at(0.), Point2::new(2., 4.));
+        assert_eq!(guide.contour.length(), 6.);
+        assert_eq!(
+            (target.start_extension_mm, target.end_extension_mm),
+            (1., 0.5)
+        );
+        assert_eq!(target.wall_allowance_mm, 0.25);
+        assert_eq!(target.nominal_floor_z, -3.);
+        assert_eq!(target.cut_z, -2.875);
+        let cuts = cuts.into_inner();
+        assert_eq!(cuts.len(), 1);
+        let (depth, from, to) = cuts[0];
+        assert_eq!(depth, target.cut_z);
+        assert!(from.distance(Point2::new(start, y)) < 1e-8);
+        assert!(to.distance(Point2::new(end, y)) < 1e-8);
+        let bytes = serde_json::to_vec(intent).unwrap();
+        assert_eq!(
+            &serde_json::from_slice::<crate::intent::MachiningIntent>(&bytes).unwrap(),
+            intent
+        );
+    }
+}
+
+#[test]
+fn profile_intent_holds_tab_size_at_the_blank_bottom_across_breakthroughs() {
+    use chipwise_camcore::pattern::{Pass, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::tolerance::ToleranceBudget;
+
+    let geometry = json!({"outer":[[1.,1.,0.],[9.,1.,0.],[9.,9.,0.],[1.,9.,0.]]});
+    let tool = json!({"id":"mill","diameter":1.});
+    for through in [0., 0.25] {
+        let operation = json!({
+            "params":{"floor_z_mm":{"value":-10.}},
+            "overrides":{"side":"inside", "lead_in_radius_mm":0., "breakthrough_mm":through,
+                "tabs":{"count":1, "shape":"triangle", "width":1., "height":0.5}},
+            "calculated":{"stepdown_mm":12., "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
+        });
+        let depths = std::cell::RefCell::new(Vec::new());
+        let planned = crate::engine::next_floor::tests::plan_with_stub(
+            &super::Planner,
+            &geometry,
+            Some(&tool),
+            &operation,
+            &|op, _| {
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: None,
+                    stock: None,
+                    cutter: &Cutter::new(CutterShape::Flat { diameter: 1. }, 12.).unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                for pass in op.pattern.generate(&ctx)? {
+                    let Pass::Chart { path, .. } = pass else {
+                        panic!("expected chart pass")
+                    };
+                    depths.borrow_mut().extend(path.depths.unwrap());
+                }
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        let crate::intent::Target::Profile(target) = &planned.intent().unwrap().target else {
+            panic!("expected profile")
+        };
+        assert_eq!(target.stock_bottom_z, -10.);
+        assert_eq!(target.breakthrough_mm, through);
+        assert_eq!(target.cut_z, -10. - through);
+        let tab = target.tabs.as_ref().unwrap();
+        assert_eq!((tab.width, tab.height), (1., 0.5));
+        let depths = depths.into_inner();
+        assert_eq!(depths.iter().copied().reduce(f64::min), Some(target.cut_z));
+        assert_eq!(
+            depths.iter().copied().reduce(f64::max),
+            Some(target.stock_bottom_z + tab.height)
+        );
+    }
+}

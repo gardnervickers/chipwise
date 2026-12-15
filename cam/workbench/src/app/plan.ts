@@ -26,6 +26,7 @@ export function track(event: any) {
   // Progress can arrive after its plan came back with the edit.
   if (!planningIsNews(event.rev, S.published)) return;
   let p = S.progress;
+  if (p && (event.rev < p.rev || event.rev === p.rev && event.pass < p.pass)) return;
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
   beginGen(event.rev);
   if (p.current && p.current !== event.op) p.done.add(p.current);

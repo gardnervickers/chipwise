@@ -19,6 +19,7 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error, next_surface::selection_for_target,
 };
+use crate::intent::SwarfIntent;
 
 pub(super) struct Planner;
 
@@ -62,11 +63,10 @@ impl NextPlanner for Planner {
         }
         let resolved = input.frame.clone().map_err(error)?;
         let z = resolved.axis;
-        let chart = resolved.chart();
         let geometry = input.geometry;
-        let target = if geometry["target_faces"].is_array() {
+        let target = if let Some(faces) = geometry.get("target_faces") {
             Target::Faces(
-                serde_json::from_value(geometry["target_faces"].clone())
+                serde_json::from_value(faces.clone())
                     .map_err(|err| error(format!("Swarf target faces: {err}")))?,
             )
         } else {
@@ -107,20 +107,24 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let pattern = Swarf::new(
+        let options = SwarfOptions {
+            axial_step_mm: number(&STEPDOWN)?,
+            floor_offset_mm: number(&FLOOR_OFFSET)?.unwrap_or(defaults.floor_offset_mm),
+            max_segment_mm: number(&MAX_SEGMENT)?.unwrap_or(defaults.max_segment_mm),
+            max_fanning_deg_per_mm: number(&MAX_FANNING)?
+                .unwrap_or(defaults.max_fanning_deg_per_mm),
+            max_tilt_deg: number(&MAX_TILT)?.unwrap_or(defaults.max_tilt_deg),
+            near_ruled_tolerance_mm: number(&NEAR_RULED_TOLERANCE)?
+                .unwrap_or(defaults.near_ruled_tolerance_mm),
+            direction,
+        };
+        let intent = SwarfIntent {
+            frame: resolved,
             source,
-            SwarfOptions {
-                axial_step_mm: number(&STEPDOWN)?,
-                floor_offset_mm: number(&FLOOR_OFFSET)?.unwrap_or(defaults.floor_offset_mm),
-                max_segment_mm: number(&MAX_SEGMENT)?.unwrap_or(defaults.max_segment_mm),
-                max_fanning_deg_per_mm: number(&MAX_FANNING)?
-                    .unwrap_or(defaults.max_fanning_deg_per_mm),
-                max_tilt_deg: number(&MAX_TILT)?.unwrap_or(defaults.max_tilt_deg),
-                near_ruled_tolerance_mm: number(&NEAR_RULED_TOLERANCE)?
-                    .unwrap_or(defaults.near_ruled_tolerance_mm),
-                direction,
-            },
-        );
+            selection,
+            options,
+            radial_offset_mm: allowance,
+        };
         let lateral_lead = LeadStyle::PerpendicularLine {
             length: cutter["diameter"].as_f64().unwrap_or(0.0).max(5.0),
         };
@@ -138,82 +142,91 @@ impl NextPlanner for Planner {
             .entry
             .styles
             .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
-        let job = OpInput {
-            op: OpId(operation.id().to_owned()),
-            tool: ToolId(tool.to_owned()),
-            chart: &chart,
-            region: None,
-            pattern: &pattern,
-            policy: &SolverAxes,
-            projection: Projection::CheckOnly,
-            fit_located_arcs: false,
-            collision_response: CollisionResponse::Fail,
-            allowance,
-            depth: 0.0,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    cut,
-                    None,
-                    plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    3.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
-            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
-            parameters: Default::default(),
-        };
         // Read last, so a bad setting is reported before a missing speed.
         let rpm = positive_feed(&SPINDLE_RPM)?;
-        let selected = job.with_selection(&selection);
-        let mut planned = chain(&selected.as_input(), links)?;
-        planned.spindle_rpm = Some(rpm);
-        let report = pattern
-            .report()
-            .ok_or_else(|| error("The swarf planner returned no deviation report".into()))?;
-        let (overcut, undercut) = report
-            .passes
-            .iter()
-            .fold((0.0_f64, 0.0_f64), |worst, pass| {
-                (
-                    worst.0.max(pass.refined.max_overcut.mm),
-                    worst.1.max(pass.refined.max_undercut.mm),
-                )
-            });
-        // How far the tool leans from the setup axis while it cuts, and on
-        // how many faces its flank runs.
-        let tilt = planned.path.as_ref().map_or(0.0, |path| {
-            path.spans
+        let feeds = MoveFeeds {
+            cut: feed,
+            lead: feed,
+            plunge,
+            ramp: super::ramp_feed::entry_ramp_feed(
+                cut,
+                None,
+                plunge,
+                feed,
+                input.machine.max_feed_mm_min,
+                3.0,
+            ),
+            link: feed,
+            retract: feed,
+            rapid: None,
+        };
+        input.plan_intent(tool, intent, chain, |goal| {
+            let chart = goal.frame.chart();
+            let pattern = Swarf::new(goal.source.clone(), goal.options);
+            let job = OpInput {
+                op: OpId(operation.id().to_owned()),
+                tool: ToolId(tool.to_owned()),
+                chart: &chart,
+                region: None,
+                pattern: &pattern,
+                policy: &SolverAxes,
+                projection: Projection::CheckOnly,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: goal.radial_offset_mm,
+                depth: 0.0,
+                feeds,
+                clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
+                parameters: Default::default(),
+            };
+            let selected = job.with_selection(&goal.selection);
+            let mut planned = chain(&selected.as_input(), links)?;
+            planned.spindle_rpm = Some(rpm);
+            let report = pattern
+                .report()
+                .ok_or_else(|| error("The swarf planner returned no deviation report".into()))?;
+            let (overcut, undercut) = report
+                .passes
                 .iter()
-                .flat_map(|span| match span {
-                    Span::ConstantAxis { axis, .. } | Span::Spline { axis, .. } => vec![*axis],
-                    Span::Simultaneous { samples, .. } => {
-                        samples.iter().map(|sample| sample.axis).collect()
-                    }
-                    _ => Vec::new(),
-                })
-                .map(|axis| axis.angle_to(&z).to_degrees())
-                .fold(0.0, f64::max)
-        });
-        let faces = report
-            .passes
-            .iter()
-            .filter_map(|pass| pass.face)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        planned.execution = Some(OperationExecution {
-            readouts: json!({"swarfDeviation":report, "swarfMaxTiltDeg":tilt, "swarfFlankFaces":faces}),
-            notes: vec![format!(
-                "Predicted swarf deviation is {overcut:.4} mm overcut and {undercut:.4} mm undercut."
-            )],
-        });
-        Ok(planned)
+                .fold((0.0_f64, 0.0_f64), |worst, pass| {
+                    (
+                        worst.0.max(pass.refined.max_overcut.mm),
+                        worst.1.max(pass.refined.max_undercut.mm),
+                    )
+                });
+            // How far the tool leans from the setup axis while it cuts, and on
+            // how many faces its flank runs.
+            let tilt = planned.path.as_ref().map_or(0.0, |path| {
+                path.spans
+                    .iter()
+                    .flat_map(|span| match span {
+                        Span::ConstantAxis { axis, .. } | Span::Spline { axis, .. } => vec![*axis],
+                        Span::Simultaneous { samples, .. } => {
+                            samples.iter().map(|sample| sample.axis).collect()
+                        }
+                        _ => Vec::new(),
+                    })
+                    .map(|axis| axis.angle_to(&goal.frame.axis).to_degrees())
+                    .fold(0.0, f64::max)
+            });
+            let faces = report
+                .passes
+                .iter()
+                .filter_map(|pass| pass.face)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            planned.execution = Some(OperationExecution {
+                readouts: json!({
+                    "swarfDeviation": report,
+                    "swarfMaxTiltDeg": tilt,
+                    "swarfFlankFaces": faces
+                }),
+                notes: vec![format!(
+                    "Predicted swarf deviation is {overcut:.4} mm overcut and {undercut:.4} mm undercut."
+                )],
+            });
+            Ok(planned)
+        })
     }
 }
 

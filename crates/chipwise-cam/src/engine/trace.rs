@@ -16,7 +16,10 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{LeadRecord, Leads},
 };
-use crate::chain::PlanInput;
+use crate::{
+    chain::PlanInput,
+    intent::{TraceDepth, TraceIntent, TraceStroke},
+};
 
 /// Picked edges must lie this close to one level in the setup frame, in mm.
 const EDGE_LEVEL_TOLERANCE_MM: f64 = 0.05;
@@ -114,19 +117,6 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let stroke = |path: Polyline2,
-                      start_level: f64,
-                      final_level: f64,
-                      plunge_entry: Option<f64>| Trace {
-            path: TracePath::Continuous(path),
-            start_level,
-            final_level,
-            stepdown,
-            cut_feed_mm_min: feed,
-            plunge_entry_mm_min: plunge_entry.filter(|_| !leads_set),
-            // Picked edges enter along their stroke on the setup plane.
-            ramp_angle_rad: plunge_entry.filter(|_| !leads_set).map(|_| ramp_angle),
-        };
         let strokes = if input.geometry.get("points").is_some() {
             // Authored chart points from a template.
             let points: Vec<[f64; 2]> = serde_json::from_value(input.geometry["points"].clone())
@@ -135,7 +125,13 @@ impl NextPlanner for Planner {
                 .map_err(|error| invalid(error.to_string()))?;
             let final_level = number(&FLOOR_Z)?;
             let start_level = input.geometry["top_z"].as_f64().unwrap_or(final_level);
-            vec![stroke(guide, start_level, final_level, None)]
+            vec![TraceStroke {
+                edges: Vec::new(),
+                guide,
+                depth: TraceDepth::Floor,
+                start_z: start_level,
+                cut_z: final_level,
+            }]
         } else {
             let from = match parameter(operation, &TRACE_DEPTH_FROM) {
                 None => "edge",
@@ -170,7 +166,10 @@ impl NextPlanner for Planner {
             })
             .map_err(invalid)?;
             let mut strokes = Vec::with_capacity(chains.len());
-            for (_, points) in chains {
+            for (edges, points) in chains {
+                if points.len() < 2 || points.iter().any(|p| !p.is_finite()) {
+                    return Err(invalid("A picked edge has no usable geometry".into()));
+                }
                 let low = points.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
                 let high = points.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
                 let reference = match from {
@@ -182,7 +181,7 @@ impl NextPlanner for Planner {
                                 high - low
                             )));
                         }
-                        (low + high) / 2.0
+                        low.midpoint(high)
                     }
                     _ => {
                         return Err(invalid(
@@ -191,74 +190,130 @@ impl NextPlanner for Planner {
                     }
                 };
                 // A depth picked as a point on the part reaches its height.
-                let final_level = match depth_to {
-                    Some(point) => to_chart.apply_point(PointIn::new(point)).into_inner().z,
-                    None => reference - depth,
+                let (cut_z, depth) = match depth_to {
+                    Some(part_point) => (
+                        to_chart
+                            .apply_point(PointIn::new(part_point))
+                            .into_inner()
+                            .z,
+                        TraceDepth::Point { part_point },
+                    ),
+                    None if from == "stock_top" => (
+                        reference - depth,
+                        TraceDepth::StockTop {
+                            stock_top_z: reference,
+                            depth_mm: depth,
+                        },
+                    ),
+                    None => (
+                        reference - depth,
+                        TraceDepth::Edge {
+                            edge_z: reference,
+                            depth_mm: depth,
+                        },
+                    ),
                 };
                 let guide = Polyline2::new(points.iter().map(|p| p.truncate()).collect())
                     .map_err(|error| invalid(format!("A traced edge: {error}")))?;
-                // Picked edges start inside the part's authorized groove.
-                strokes.push(stroke(
+                strokes.push(TraceStroke {
+                    edges,
                     guide,
-                    stock_top.max(final_level),
-                    final_level,
-                    Some(plunge),
-                ));
+                    depth,
+                    start_z: stock_top.max(cut_z),
+                    cut_z,
+                });
             }
             strokes
         };
-        let final_level = strokes
+        if strokes.is_empty() {
+            return Err(invalid("Pick the edges to trace".into()));
+        }
+        if strokes
             .iter()
-            .map(|stroke| stroke.final_level)
-            .fold(f64::INFINITY, f64::min);
-        let pattern = Engraving(strokes);
-        let mut links = {
-            let mut policy = link_options();
-            policy.transfers.full_retract_between_pieces = input.geometry["trace_chains"]
+            .any(|stroke| !stroke.cut_z.is_finite() || stroke.cut_z > stroke.start_z)
+        {
+            return Err(invalid(
+                "Supply finite trace levels with the final level at or below the start.".into(),
+            ));
+        }
+        let intent = TraceIntent {
+            frame: resolved,
+            sources: crate::intent::CurveSources::resolve(input.geometry, operation.targets())
+                .map_err(invalid)?,
+            separate_chains: input.geometry["trace_chains"]
                 .as_array()
-                .is_some_and(|v| v.len() > 1);
-            policy
+                .is_some_and(|v| v.len() > 1),
+            strokes,
         };
-        let lead_record = leads_set.then(|| {
-            links.leads.inbound.clear();
-            links.leads.outbound.clear();
-            links.leads.require_lateral = true;
-            leads.offer(&mut links, |_| None)
-        });
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id().to_owned()),
-                tool: ToolId(tool.into()),
-                chart: &resolved.chart(),
-                region: None,
-                pattern: &pattern,
-                policy: &resolved.policy(),
-                // The tip runs the guide exactly; the groove is authorized.
-                projection: Projection::CheckOnly,
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: final_level,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
+        input.plan_intent(tool, intent, chain, |target| {
+            let final_level = target
+                .strokes
+                .iter()
+                .map(|stroke| stroke.cut_z)
+                .reduce(f64::min)
+                .expect("nonempty trace");
+            let pattern = Engraving(
+                target
+                    .strokes
+                    .iter()
+                    .map(|stroke| {
+                        // Picked edges prepare their own entry inside the authorized groove unless leads are specified.
+                        let enter = !leads_set && !matches!(stroke.depth, TraceDepth::Floor);
+                        Trace {
+                            path: TracePath::Continuous(stroke.guide.clone()),
+                            start_level: stroke.start_z,
+                            final_level: stroke.cut_z,
+                            stepdown,
+                            cut_feed_mm_min: feed,
+                            plunge_entry_mm_min: enter.then_some(plunge),
+                            ramp_angle_rad: enter.then_some(ramp_angle),
+                        }
+                    })
+                    .collect(),
+            );
+            let mut links = link_options();
+            links.transfers.full_retract_between_pieces = target.separate_chains;
+            let lead_record = leads_set.then(|| {
+                links.leads.inbound.clear();
+                links.leads.outbound.clear();
+                links.leads.require_lateral = true;
+                leads.offer(&mut links, |_| None)
+            });
+            let mut planned = chain(
+                &OpInput {
+                    op: OpId(operation.id().to_owned()),
+                    tool: ToolId(tool.into()),
+                    chart: &target.frame.chart(),
+                    region: None,
+                    pattern: &pattern,
+                    policy: &target.frame.policy(),
+                    // The tip runs the guide exactly; the groove is authorized.
+                    projection: Projection::CheckOnly,
+                    fit_located_arcs: false,
+                    collision_response: CollisionResponse::Fail,
+                    allowance: 0.0,
+                    depth: final_level,
+                    feeds: MoveFeeds {
+                        cut: feed,
+                        lead: feed,
+                        plunge,
+                        ramp: plunge,
+                        link: feed,
+                        retract: feed,
+                        rapid: None,
+                    },
+                    clearance_margin: 2.0,
+                    parameters: Default::default(),
                 },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
-            },
-            links,
-        )?;
-        planned.spindle_rpm = Some(rpm);
-        planned
-            .record
-            .leads
-            .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
-        Ok(planned)
+                links,
+            )?;
+            planned.spindle_rpm = Some(rpm);
+            planned
+                .record
+                .leads
+                .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
+            Ok(planned)
+        })
     }
 }
 
@@ -276,7 +331,7 @@ fn edge_chains(
     geometry: &Value,
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
-) -> Result<Vec<(String, Vec<Point3>)>, String> {
+) -> Result<Vec<(Vec<String>, Vec<Point3>)>, String> {
     if let Some(chains) = geometry["trace_chains"].as_array() {
         return chains
             .iter()
@@ -286,7 +341,7 @@ fn edge_chains(
                 let edges: Vec<String> = serde_json::from_value(chain["edges"].clone())
                     .map_err(|err| err.to_string())?;
                 Ok((
-                    edges.join(", "),
+                    edges,
                     points
                         .into_iter()
                         .map(|p| to_chart(Point3::from_array(p)))
@@ -299,15 +354,18 @@ fn edge_chains(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|edge| match edge {
-            Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
-            other => other.as_u64(),
+        .map(|edge| {
+            match edge {
+                Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
+                other => other.as_u64(),
+            }
+            .ok_or("Invalid trace edge ID")
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     if edges.is_empty() {
         return Err("Pick the edges to trace".into());
     }
-    let mut chains: Vec<(String, Vec<Point3>)> = Vec::new();
+    let mut chains: Vec<(Vec<String>, Vec<Point3>)> = Vec::new();
     for edge in edges {
         let points: Vec<Point3> = part.mesh["edges"]
             .get(edge as usize)
@@ -329,7 +387,7 @@ fn edge_chains(
         if let Some((names, chain)) = chains.last_mut() {
             // A lone first edge may have been drawn the other way.
             let (first, last) = (points[0], points[points.len() - 1]);
-            if !names.contains(',')
+            if names.len() == 1
                 && !chain
                     .last()
                     .is_some_and(|&end| near(end, first) || near(end, last))
@@ -352,11 +410,11 @@ fn edge_chains(
                     points[..points.len() - 1].iter().rev().copied().collect()
                 };
                 chain.extend(rest);
-                *names = format!("{names}, {edge}");
+                names.push(edge.to_string());
                 continue;
             }
         }
-        chains.push((edge.to_string(), points));
+        chains.push((vec![edge.to_string()], points));
     }
     Ok(chains)
 }

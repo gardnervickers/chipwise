@@ -4,3 +4,23 @@ export type Job = Record<string, any> & {jobId: string, rev: number, setups: Set
 export type Setup = Record<string, any> & {id: string, ops: Op[]};
 export type Op = Record<string, any> & {id: string, kind: string, name: string};
 export type Feature = Record<string, any> & {id: string, kind: string};
+
+export interface TargetFact {
+  label: string;
+  value: string | number;
+  unit?: string;
+}
+
+export interface TargetGroup {
+  label?: string;
+  facts: TargetFact[];
+}
+
+export interface MachiningTarget {
+  operation: string;
+  setup: string;
+  kind: string;
+  tool: string;
+  summary: string;
+  groups: TargetGroup[];
+}

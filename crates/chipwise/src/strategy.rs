@@ -5,7 +5,13 @@
 //! [Registry::register] recomputes the operation. Opt into reuse only if
 //! the implementation satisfies the corresponding registry contract.
 //!
-//! A planner can delegate to [builtin] with a wrapped [PlanChain] to change
+//! For a new generator with the same machining objective, pass
+//! [StrategyInput::with_generator] to [builtin]. The replacement receives
+//! [crate::intent::MachiningIntent] before the built-in constructs passes. It
+//! supplies motion, feeds and spindle speed through the original [PlanChain].
+//! [crate::Plan::intent] returns the objective retained for that candidate.
+//!
+//! A planner can also delegate to [builtin] with a wrapped [PlanChain] to change
 //! one stage while retaining the operation's authored settings and linking.
 //! Use [OpInput::with_pattern] to keep the operation’s geometry selection.
 //! For a different surface, use [OpInput::with_frame] before replacing the

@@ -3,12 +3,13 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame, PlanOperation,
         roughing_picks::{
-            PickedLevels, contained_geometry, extend_open_mouth, keep_out_triangles,
-            min_bore_diameter, picked_levels, picked_scope, vise_triangles,
+            contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
+            picked_levels, picked_scope, vise_triangles,
         },
     },
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
+    intent::{PlanarSources, RoughingExclusion, RoughingIntent, RoughingVise},
     spec::adaptive::Traversal,
 };
 use chipwise_camcore::{
@@ -29,6 +30,7 @@ use chipwise_ops_prismatic::{
     facing::CutDirection,
 };
 use rayon::prelude::*;
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -72,52 +74,19 @@ const MIN_FLOOR_CLEARANCE_MM: f64 = 0.005;
 /// roughing used before it cut deep.
 const FINE_STEPDOWN_RATIO: f64 = 0.35;
 
-pub(super) struct Recipe<'a> {
-    pub frame: OperationFrame,
-    pub params: RoughingParams,
+/// Only per-run dependencies. No path or timing data is stored in the objective.
+pub(super) struct Cutting<'a> {
     pub cut_feed: f64,
     pub entry_feed: f64,
-    /// Feed for helix and ramp entries.
     pub ramp_feed: f64,
-    /// Every fresh entry approaches from outside the stock: no helix, ramp
-    /// or plunge into enclosed stock. Off, the planner chooses each entry.
-    pub outside_only: bool,
-    pub traversal: Traversal,
     part: &'a chipwise_geom::TriMesh,
-    /// Floors protected within the bottom allowance.
-    floors: Vec<PlanarFloor>,
-    /// Nominal shelves to land on when the operation has no picked stops.
-    shelf_depths: Vec<f64>,
-    /// Heights of the floors that only holes end on: each is reached by a
-    /// step-up rather than a level across the whole part.
-    hole_depths: Vec<f64>,
-    bores: Vec<PlanarBore>,
-    picks: Option<PickedLevels>,
-    side_floor: Option<f64>,
-    pub(super) vise_limited: bool,
-    /// Height of the rotary line in this side's chart.
-    axis_height: Option<f64>,
-    /// Picked floor footprint, in chart coordinates.
-    region: Option<Region2>,
-    centre_limit: Option<Region2>,
-    /// The parts of the tool that do not cut: the height above the tip
-    /// each starts at, and its radius.
+    /// Non-cutting components as height above the tip and radius.
     collars: Vec<(f64, f64)>,
-    /// A generated rest roughing: it cuts only within its region.
-    rest: bool,
-    /// Cut narrow straight strips with trochoidal loops.
-    trochoid: bool,
-    /// Step-up levels between two base levels, at most this far apart,
-    /// cut after the deeper one: the stairs a deep stepdown leaves on a
-    /// sloped or curved wall, and nothing else.
-    fine_stepdown: Option<f64>,
-    /// The part's outline along the tool axis, holes filled, and the vise
-    /// jaws grown by their clearance, where a vise limits the depth beside
-    /// the part.
-    silhouette: Option<(Region2, Region2)>,
-    /// Setup keep-outs in the chart: where tool centres may not go, and the
-    /// stock the operation leaves standing under them.
-    keep_outs: Vec<KeepOutShape>,
+}
+
+pub(super) struct Recipe<'a> {
+    pub goal: &'a RoughingIntent,
+    pub cutting: Cutting<'a>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,330 +131,346 @@ const SLAB_TOP_SLACK_MM: f64 = 0.1;
 /// of these is not found.
 const SLAB_SEARCH_PITCH_MM: f64 = 0.4;
 
-impl<'a> Recipe<'a> {
-    pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        // A picked machining boundary is moved for the tool before anything
-        // reads the footprint it limits.
-        let diameter = input
-            .tool
-            .and_then(|tool| tool["diameter"].as_f64())
-            .unwrap_or(0.0);
-        let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
-            .as_f64()
-            .unwrap_or(0.0);
-        let geometry = match contained_geometry(input, diameter, wall_allowance)? {
-            Some(moved) => std::borrow::Cow::Owned(moved),
-            None => std::borrow::Cow::Borrowed(input.geometry),
-        };
-        let region: Option<Region2> = geometry
-            .get("roughing_region")
-            .filter(|region| !region.is_null())
-            .map(|region| serde_json::from_value(region.clone()))
-            .transpose()
-            .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
-        picked_scope(input, region.as_ref())?;
-        let centre_limit = input
-            .operation
-            .overrides()
-            .get("containment")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                let [Some(x0), Some(y0), Some(x1), Some(y1)] =
-                    ["minX", "minY", "maxX", "maxY"].map(|key| value[key].as_f64())
-                else {
-                    return Err("Containment needs four finite chart coordinates.".to_owned());
-                };
-                Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
-                    .map_err(|error| format!("Invalid roughing containment: {error}"))
-            })
-            .transpose()?;
-        let frame = input.frame.clone()?;
-        let part = input.part_mesh()?;
-        let boundary = input
-            .operation
-            .overrides()
-            .get("boundary")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                roughing_boundary(value, input.part, part, frame, diameter, wall_allowance)
-            })
-            .transpose()?;
-        let has_boundary = boundary.is_some();
-        let region = match (region, boundary) {
-            (Some(picked), Some(boundary)) => {
-                let clipped = picked
-                    .boolean(&boundary, BooleanOp::Intersection, BOUNDARY_OPTIONS)
-                    .map_err(|error| format!("Combining roughing boundaries: {error}"))?
-                    .region;
-                if clipped.components().is_empty() {
-                    return Err(
-                        "The machining boundary and roughing targets have no common area.".into(),
-                    );
-                }
-                Some(clipped)
-            }
-            (picked, boundary) => picked.or(boundary),
-        };
-        let parameter = |key| super::resolved(input.operation, key);
-        let number = |key| {
-            parameter(key)
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| format!("Missing finite roughing setting {key}"))
-        };
-        use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
-        let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
-        let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
-        let traversal =
-            Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
-        if parameter("cut_direction") != "climb" {
-            return Err(
-                "Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into(),
-            );
-        }
-        let engagement = number("max_engagement_pct")?;
-        if !(engagement > 0.0 && engagement <= 100.0) {
-            return Err("Engagement must be in (0, 100] percent of diameter".into());
-        }
-        let mut params = RoughingParams {
-            floor: number("floor_z_mm")?,
-            stepdown: input
-                .operation
-                .resolved("stepdown_mm")
-                .and_then(Value::as_f64)
-                .filter(|step| step.is_finite() && *step > 0.0)
-                .ok_or("Roughing stepdown must be a positive number.")?,
-            stepover: number("stepover_mm")?,
-            radial_allowance: number("radial_allowance_mm")?,
-            bottom_allowance: number("bottom_allowance_mm")?,
-            min_floor_clearance: MIN_FLOOR_CLEARANCE_MM,
-            max_engagement: 2.0 * (engagement / 100.0).sqrt().asin(),
-            cut_direction: CutDirection::Climb,
-        };
-        if let Some(bore) = min_bore_diameter(input.geometry)
-            && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
-        {
-            let largest =
-                chipwise_cam::spec::adaptive::largest_tool_for_bore(bore, params.radial_allowance);
-            if diameter + 2.0 * params.radial_allowance >= bore {
-                return Err(format!(
-                    "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
-                ));
-            }
-            if diameter > largest + 1e-9 {
-                return Err(format!(
-                    "The selected Ø{diameter} mm tool has no room to helix into and clear the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
-                ));
-            }
-        }
-        // A deep stepdown leaves stairs on a sloped wall. Levels between
-        // fill them in from below, as the shallow default stepdown did.
-        let fine_stepdown = parameter("fine_stepdown_mm")
-            .as_f64()
-            .or_else(|| {
-                input
-                    .tool
-                    .and_then(|tool| tool["diameter"].as_f64())
-                    .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
-            })
-            .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
-        // The feeds are stamped by move kind, and the
-        // links are decided with their values under a question the plan
-        // asks (see `LivePattern`), so the plan is not keyed by them.
-        let operation = input.operation;
-        let machine_feed = input.machine.max_feed_mm_min;
-        if !operation.ask(Arc::new(move |operation| {
-            feeds(operation, machine_feed).is_ok()
-        })) {
-            return Err(feeds(operation, machine_feed).expect_err("the feeds were refused"));
-        }
-        use chipwise_toolpath::MoveKind as Kind;
-        let stamp = |index: usize, kinds: &'static [Kind]| {
-            operation
-                .stamp(
-                    kinds,
-                    Arc::new(move |operation| {
-                        feeds(operation, machine_feed)
-                            .ok()
-                            .map(|feeds| feeds[index])
-                    }),
-                )
-                .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
-        };
-        let cut_feed = stamp(0, &[Kind::Cut, Kind::Lead, Kind::Retract])?;
-        // A plunge through cleared space is published as a Link.
-        let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
-        let ramp_feed = stamp(2, &[Kind::Ramp])?;
-        // Protect all upward flats in the cutting chart, including the top
-        // of the part under excess stock and islands inside a boundary.
-        // The picks and setup independently determine which depths to visit.
-        let floors = chipwise_cam::plan::indexed_roughing_floors(
-            input.part,
-            input.operation_setup,
-            params.floor,
-        )?;
-        let picked_depth =
-            geometry["selected_floor_z"].is_number() || !geometry["roughing_bores"].is_null();
-        let setup_depths = |key: &str| -> Result<Vec<f64>, String> {
-            let levels: Vec<PlanarFloor> = geometry
-                .get(key)
-                .map(|floors| serde_json::from_value(floors.clone()))
-                .transpose()
-                .map_err(|error| format!("Resolving roughing floors: {error}"))?
-                .unwrap_or_default();
-            Ok(levels.into_iter().map(|floor| floor.z).collect())
-        };
-        let (shelf_depths, hole_depths) = if geometry["generated_rest"] == true {
-            // Rest regions carry a nominal floor without a picked layer.
-            // Land on its guarded level before the terminal section, where
-            // that face may already be entirely protected.
-            let shelf = geometry["selected_floor_z"]
-                .as_f64()
-                .filter(|_| params.bottom_allowance < params.min_floor_clearance);
-            (shelf.into_iter().collect(), Vec::new())
-        } else if picked_depth {
-            (Vec::new(), Vec::new())
-        } else if input.operation.orientation().is_some() {
-            (floors.iter().map(|floor| floor.z).collect(), Vec::new())
-        } else {
-            let shelves = setup_depths("flat_floor_levels")?;
-            let mut holes = if reserve_holes {
-                Vec::new()
-            } else {
-                setup_depths("hole_floor_levels")?
+pub(super) fn resolve<'a>(
+    input: &'a NextPlanInput<'a>,
+) -> Result<(RoughingIntent, Cutting<'a>), String> {
+    // A picked machining boundary is moved for the tool before anything
+    // reads the footprint it limits.
+    let diameter = input
+        .tool
+        .and_then(|tool| tool["diameter"].as_f64())
+        .unwrap_or(0.0);
+    let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
+        .as_f64()
+        .unwrap_or(0.0);
+    let geometry = match contained_geometry(input, diameter, wall_allowance)? {
+        Some(moved) => std::borrow::Cow::Owned(moved),
+        None => std::borrow::Cow::Borrowed(input.geometry),
+    };
+    let region: Option<Region2> = geometry
+        .get("roughing_region")
+        .filter(|region| !region.is_null())
+        .map(|region| serde_json::from_value(region.clone()))
+        .transpose()
+        .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
+    picked_scope(input, region.as_ref())?;
+    let centre_limit = input
+        .operation
+        .overrides()
+        .get("containment")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            let [Some(x0), Some(y0), Some(x1), Some(y1)] =
+                ["minX", "minY", "maxX", "maxY"].map(|key| value[key].as_f64())
+            else {
+                return Err("Containment needs four finite chart coordinates.".to_owned());
             };
-            // Hole-only depths are reached by a step-up after the lower pass.
-            holes.retain(|z| !shelves.contains(z));
-            (shelves, holes)
-        };
-        // Every cavity the tool reaches is cleared, recognized holes among
-        // them, as other CAM systems' adaptive clearing does, whatever the
-        // boundary, orientation or other toolpaths. Reserving holes leaves
-        // each recognized hole along the tool axis for its hole operation.
-        let bores = if reserve_holes {
-            reserved_bores(input.part, part, frame)
-        } else {
+            Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
+                .map_err(|error| format!("Invalid roughing containment: {error}"))
+        })
+        .transpose()?;
+    let frame = input.frame.clone()?;
+    let part = input.part_mesh()?;
+    let boundary = input
+        .operation
+        .overrides()
+        .get("boundary")
+        .filter(|value| !value.is_null())
+        .map(|value| roughing_boundary(value, input.part, part, frame, diameter, wall_allowance))
+        .transpose()?;
+    let has_boundary = boundary.is_some();
+    let region = match (region, boundary) {
+        (Some(picked), Some(boundary)) => {
+            let clipped = picked
+                .boolean(&boundary, BooleanOp::Intersection, BOUNDARY_OPTIONS)
+                .map_err(|error| format!("Combining roughing boundaries: {error}"))?
+                .region;
+            if clipped.components().is_empty() {
+                return Err(
+                    "The machining boundary and roughing targets have no common area.".into(),
+                );
+            }
+            Some(clipped)
+        }
+        (picked, boundary) => picked.or(boundary),
+    };
+    let parameter = |key| super::resolved(input.operation, key);
+    let number = |key| {
+        parameter(key)
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| format!("Missing finite roughing setting {key}"))
+    };
+    use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
+    let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
+    let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
+    let traversal = Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
+    if parameter("cut_direction") != "climb" {
+        return Err("Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into());
+    }
+    let engagement = number("max_engagement_pct")?;
+    if !(engagement > 0.0 && engagement <= 100.0) {
+        return Err("Engagement must be in (0, 100] percent of diameter".into());
+    }
+    let mut params = RoughingParams {
+        floor: number("floor_z_mm")?,
+        stepdown: input
+            .operation
+            .resolved("stepdown_mm")
+            .and_then(Value::as_f64)
+            .filter(|step| step.is_finite() && *step > 0.0)
+            .ok_or("Roughing stepdown must be a positive number.")?,
+        stepover: number("stepover_mm")?,
+        radial_allowance: number("radial_allowance_mm")?,
+        bottom_allowance: number("bottom_allowance_mm")?,
+        min_floor_clearance: MIN_FLOOR_CLEARANCE_MM,
+        max_engagement: 2.0 * (engagement / 100.0).sqrt().asin(),
+        cut_direction: CutDirection::Climb,
+    };
+    if let Some(bore) = min_bore_diameter(input.geometry)
+        && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
+    {
+        let largest =
+            chipwise_cam::spec::adaptive::largest_tool_for_bore(bore, params.radial_allowance);
+        if diameter + 2.0 * params.radial_allowance >= bore {
+            return Err(format!(
+                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+            ));
+        }
+        if diameter > largest + 1e-9 {
+            return Err(format!(
+                "The selected Ø{diameter} mm tool has no room to helix into and clear the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
+            ));
+        }
+    }
+    // A deep stepdown leaves stairs on a sloped wall. Levels between
+    // fill them in from below, as the shallow default stepdown did.
+    let fine_stepdown = parameter("fine_stepdown_mm")
+        .as_f64()
+        .or_else(|| {
+            input
+                .tool
+                .and_then(|tool| tool["diameter"].as_f64())
+                .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
+        })
+        .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
+    // The feeds are stamped by move kind, and the
+    // links are decided with their values under a question the plan
+    // asks (see `LivePattern`), so the plan is not keyed by them.
+    let operation = input.operation;
+    let machine_feed = input.machine.max_feed_mm_min;
+    if !operation.ask(Arc::new(move |operation| {
+        feeds(operation, machine_feed).is_ok()
+    })) {
+        return Err(feeds(operation, machine_feed).expect_err("the feeds were refused"));
+    }
+    use chipwise_toolpath::MoveKind as Kind;
+    let stamp = |index: usize, kinds: &'static [Kind]| {
+        operation
+            .stamp(
+                kinds,
+                Arc::new(move |operation| {
+                    feeds(operation, machine_feed)
+                        .ok()
+                        .map(|feeds| feeds[index])
+                }),
+            )
+            .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
+    };
+    let cut_feed = stamp(0, &[Kind::Cut, Kind::Lead, Kind::Retract])?;
+    // A plunge through cleared space is published as a Link.
+    let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
+    let ramp_feed = stamp(2, &[Kind::Ramp])?;
+    // Protect all upward flats in the cutting chart, including the top
+    // of the part under excess stock and islands inside a boundary.
+    // The picks and setup independently determine which depths to visit.
+    let floors = chipwise_cam::plan::indexed_roughing_floors(
+        input.part,
+        input.operation_setup,
+        params.floor,
+    )?;
+    let picked_depth =
+        geometry["selected_floor_z"].is_number() || !geometry["roughing_bores"].is_null();
+    let setup_depths = |key: &str| -> Result<Vec<f64>, String> {
+        let levels: Vec<PlanarFloor> = geometry
+            .get(key)
+            .map(|floors| serde_json::from_value(floors.clone()))
+            .transpose()
+            .map_err(|error| format!("Resolving roughing floors: {error}"))?
+            .unwrap_or_default();
+        Ok(levels.into_iter().map(|floor| floor.z).collect())
+    };
+    let (shelf_depths, hole_depths) = if geometry["generated_rest"] == true {
+        // Rest regions carry a nominal floor without a picked layer.
+        // Land on its guarded level before the terminal section, where
+        // that face may already be entirely protected.
+        let shelf = geometry["selected_floor_z"]
+            .as_f64()
+            .filter(|_| params.bottom_allowance < params.min_floor_clearance);
+        (shelf.into_iter().collect(), Vec::new())
+    } else if picked_depth {
+        (Vec::new(), Vec::new())
+    } else if input.operation.orientation().is_some() {
+        (floors.iter().map(|floor| floor.z).collect(), Vec::new())
+    } else {
+        let shelves = setup_depths("flat_floor_levels")?;
+        let mut holes = if reserve_holes {
             Vec::new()
-        };
-        // A picked bore is cleared; one that is also a reserved hole is
-        // asked to be both.
-        if let Some(picked) = geometry.get("roughing_bores")
-            && picks_reserved(picked, &bores)?
-        {
-            return Err(PICKED_RESERVED.into());
-        }
-        // Below the vise jaws only what the part encloses is roughed, so
-        // whole-blank roughing steps on below them only as far as the
-        // part's lowest floor. A picked floor is its own depth.
-        let side_floor = lowest_side_depth(input.operation_setup);
-        let requested_floor = params.floor;
-        if let Some(limit) = side_floor
-            && region.is_none()
-            && params.floor < limit
-        {
-            let lowest = shelf_depths
-                .iter()
-                .chain(&hole_depths)
-                .copied()
-                .fold(limit, f64::min);
-            params.floor = params.floor.max(lowest);
-        }
-        let silhouette = match side_floor {
-            Some(_) => {
-                let invalid = |error: chipwise_geom::Plane2dError| {
-                    format!("Outlining the part below the vise jaws: {error}")
-                };
-                let (jaws, clearance) = vise_triangles(input)?;
-                let footprint = project(&jaws, frame);
-                let options = chipwise_geom::OffsetOptions {
-                    tolerance_mm: 0.005,
-                };
-                let jaws = if footprint.is_empty() {
-                    Region2::default()
-                } else {
-                    Region2::union_triangles(&footprint, options)
-                        .and_then(|jaws| jaws.offset(clearance, options))
-                        .map(|grown| grown.region)
-                        .map_err(invalid)?
-                };
-                Some((silhouette(&part, frame).map_err(invalid)?, jaws))
-            }
-            None => None,
-        };
-        // The tool, shank and holder stay off every setup keep-out, at every
-        // level: its footprint grown by the widest of them and a clearance
-        // is closed to tool centres. The judge still checks every move
-        // against the keep-out's real shape.
-        // Each keep-out triangle in the chart, with its highest point along
-        // the tool axis: a tip above that cannot bring the tool down on it.
-        let keep_outs = roughing_keep_outs(input, part, frame)?;
-        // Limit the active footprint at each elevation, including its own
-        // approaches. Keep an authored boundary even when a floor opens.
-        let chained = geometry["chain_bounded_roughing"] == true;
-        let limit = if has_boundary || chained {
-            region.as_ref()
         } else {
-            None
+            setup_depths("hole_floor_levels")?
         };
-        let picks = picked_levels(&geometry, &params, limit, |floor, depth| {
-            if has_boundary {
-                return Ok(floor.clone());
-            }
-            if chained {
-                return extend_open_mouth(floor.clone(), input.operation_setup)
-                    .map_err(|error| error.to_string());
-            }
-            let standing = PlanarLevels { part }
-                .shadow_above(frame.frame, depth, BOUNDARY_OPTIONS)
-                .map_err(|error| format!("Projecting walls above a roughing floor: {error}"))?;
-            open_floor_approach(floor, &standing, input.operation_setup, diameter)
-                .map_err(|error| format!("Extending the open floor approach: {error}"))
-        })?;
-        Ok(Self {
-            frame,
-            params,
+        // Hole-only depths are reached by a step-up after the lower pass.
+        holes.retain(|z| !shelves.contains(z));
+        (shelves, holes)
+    };
+    // Every cavity the tool reaches is cleared, recognized holes among
+    // them, as other CAM systems' adaptive clearing does, whatever the
+    // boundary, orientation or other toolpaths. Reserving holes leaves
+    // each recognized hole along the tool axis for its hole operation.
+    let bores = if reserve_holes {
+        reserved_bores(input.part, part, frame)
+    } else {
+        Vec::new()
+    };
+    // A picked bore is cleared; one that is also a reserved hole is
+    // asked to be both.
+    if let Some(picked) = geometry.get("roughing_bores")
+        && picks_reserved(picked, &bores)?
+    {
+        return Err(PICKED_RESERVED.into());
+    }
+    // Below the vise jaws only what the part encloses is roughed, so
+    // whole-blank roughing steps on below them only as far as the
+    // part's lowest floor. A picked floor is its own depth.
+    let side_floor = lowest_side_depth(input.operation_setup);
+    let requested_floor = params.floor;
+    if let Some(limit) = side_floor
+        && region.is_none()
+        && params.floor < limit
+    {
+        let lowest = shelf_depths
+            .iter()
+            .chain(&hole_depths)
+            .copied()
+            .fold(limit, f64::min);
+        params.floor = params.floor.max(lowest);
+    }
+    let vise = match side_floor {
+        Some(limit) => {
+            let invalid = |error: chipwise_geom::Plane2dError| {
+                format!("Outlining the part below the vise jaws: {error}")
+            };
+            let (jaws, clearance) = vise_triangles(input)?;
+            let footprint = project(&jaws, frame);
+            let options = chipwise_geom::OffsetOptions {
+                tolerance_mm: 0.005,
+            };
+            let jaws = if footprint.is_empty() {
+                Region2::default()
+            } else {
+                Region2::union_triangles(&footprint, options)
+                    .and_then(|jaws| jaws.offset(clearance, options))
+                    .map(|grown| grown.region)
+                    .map_err(invalid)?
+            };
+            Some(RoughingVise {
+                limit,
+                silhouette: silhouette(part, frame).map_err(invalid)?,
+                jaws,
+            })
+        }
+        None => None,
+    };
+    // The tool, shank and holder stay off every setup keep-out, at every
+    // level: its footprint grown by the widest of them and a clearance
+    // is closed to tool centres. The judge still checks every move
+    // against the keep-out's real shape.
+    // Each keep-out triangle in the chart, with its highest point along
+    // the tool axis: a tip above that cannot bring the tool down on it.
+    let keep_outs = roughing_keep_outs(input, part, frame)?;
+    // Limit the active footprint at each elevation, including its own
+    // approaches. Keep an authored boundary even when a floor opens.
+    let chained = geometry["chain_bounded_roughing"] == true;
+    let limit = if has_boundary || chained {
+        region.as_ref()
+    } else {
+        None
+    };
+    let picks = picked_levels(&geometry, &params, limit, |floor, depth| {
+        if has_boundary {
+            return Ok(floor.clone());
+        }
+        if chained {
+            return extend_open_mouth(floor.clone(), input.operation_setup)
+                .map_err(|error| error.to_string());
+        }
+        let standing = PlanarLevels { part }
+            .shadow_above(frame.frame, depth, BOUNDARY_OPTIONS)
+            .map_err(|error| format!("Projecting walls above a roughing floor: {error}"))?;
+        open_floor_approach(floor, &standing, input.operation_setup, diameter)
+            .map_err(|error| format!("Extending the open floor approach: {error}"))
+    })?;
+    let sources = if geometry.is_null() {
+        PlanarSources::default()
+    } else {
+        PlanarSources::deserialize(&*geometry)
+            .map_err(|e| format!("Invalid roughing sources: {e}"))?
+    };
+    let faces = geometry
+        .get("target_faces")
+        .filter(|faces| !faces.is_null())
+        .map(Vec::deserialize)
+        .transpose()
+        .map_err(|e| format!("Invalid roughing face selection: {e}"))?
+        .unwrap_or_default();
+    let goal = RoughingIntent {
+        sources,
+        faces,
+        requested_floor,
+        reserve_holes,
+        frame,
+        params,
+        outside_only,
+        traversal,
+        floors,
+        shelf_depths,
+        hole_depths,
+        bores,
+        picks,
+        vise,
+        axis_height: vector(&input.operation_setup["rotary_line"]["point"]).map(|point| {
+            frame
+                .frame
+                .inverse()
+                .apply_point(PointIn::new(point))
+                .into_inner()
+                .z
+        }),
+        trochoid: input
+            .operation
+            .overrides()
+            .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        keep_outs,
+        region,
+        centre_limit,
+        rest: input.geometry["generated_rest"] == true,
+        fine_stepdown,
+    };
+    Ok((
+        goal,
+        Cutting {
+            part,
             cut_feed,
             entry_feed,
             ramp_feed,
-            outside_only,
-            traversal,
-            part,
-            floors,
-            shelf_depths,
-            hole_depths,
-            bores,
-            picks,
-            side_floor,
-            vise_limited: params.floor > requested_floor && Some(params.floor) == side_floor,
-            axis_height: vector(&input.operation_setup["rotary_line"]["point"]).map(|point| {
-                frame
-                    .frame
-                    .inverse()
-                    .apply_point(PointIn::new(point))
-                    .into_inner()
-                    .z
-            }),
-            silhouette,
-            trochoid: input
-                .operation
-                .overrides()
-                .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            keep_outs,
-            region,
-            centre_limit,
             collars: input.tool.map(collars).unwrap_or_default(),
-            rest: input.geometry["generated_rest"] == true,
-            fine_stepdown,
-        })
-    }
+        },
+    ))
+}
 
-    /// Whether this is a generated rest roughing.
-    pub(super) fn rest(&self) -> bool {
-        self.rest
-    }
-
+impl Recipe<'_> {
     /// Report a guard only where a cut actually reaches it. A stop at the
     /// same height elsewhere (e.g. inside the opening of a seat) isn't one.
     pub(super) fn floor_clearance_note(
@@ -493,11 +478,11 @@ impl<'a> Recipe<'a> {
         stream: &chipwise_camcore::link::PreparedStream,
         radius: f64,
     ) -> Option<String> {
-        let clearance = self.params.min_floor_clearance;
-        if self.params.bottom_allowance >= clearance {
+        let clearance = self.goal.params.min_floor_clearance;
+        if self.goal.params.bottom_allowance >= clearance {
             return None;
         }
-        let inverse = self.frame.frame.inverse();
+        let inverse = self.goal.frame.frame.inverse();
         let mut tips: Vec<_> = stream
             .legs
             .iter()
@@ -505,9 +490,9 @@ impl<'a> Recipe<'a> {
             .map(|leg| inverse.apply_point(PointIn::new(leg.to)).into_inner())
             .collect();
         tips.sort_unstable_by(|a, b| a.z.total_cmp(&b.z));
-        let guarded = self.floors.iter().any(|floor| {
+        let guarded = self.goal.floors.iter().any(|floor| {
             let stop = floor.z + clearance;
-            if stop <= self.params.floor + self.params.bottom_allowance {
+            if stop <= self.goal.params.floor + self.goal.params.bottom_allowance {
                 return false;
             }
             let start = tips.partition_point(|tip| tip.z < stop - 1e-8);
@@ -518,17 +503,16 @@ impl<'a> Recipe<'a> {
             let triangles: Vec<_> = floor
                 .faces
                 .iter()
-                .flat_map(|&face| self.part.face_triangle_ranges(face))
+                .flat_map(|&face| self.cutting.part.face_triangle_ranges(face))
                 .flat_map(|range| range.clone())
-                .filter_map(|index| self.part.triangle(index))
+                .filter_map(|index| self.cutting.part.triangle(index))
                 .collect();
-            Region2::union_triangles(&project(&triangles, self.frame), BOUNDARY_OPTIONS).is_ok_and(
-                |region| {
+            Region2::union_triangles(&project(&triangles, self.goal.frame), BOUNDARY_OPTIONS)
+                .is_ok_and(|region| {
                     tips[start..end]
                         .iter()
                         .any(|tip| region.signed_clearance(tip.truncate()) > -radius)
-                },
-            )
+                })
         });
         guarded.then(|| {
             format!(
@@ -537,30 +521,24 @@ impl<'a> Recipe<'a> {
         })
     }
 
-    /// The region every level's section is clipped to, if any.
-    pub(super) fn clearing_region(&self) -> Option<&Region2> {
-        self.picks
-            .as_ref()
-            .and_then(|picks| picks.region_at(f64::INFINITY))
-            .or(self.region.as_ref())
-    }
-
     /// Shelf heights used for both cutting levels and proposed transfers.
     pub(super) fn floor_stops(&self) -> Vec<f64> {
         // Every floor the part or a pick ends on is a level of its own,
         // except those only holes end on.
-        let mut stops: Vec<f64> = match &self.picks {
+        let mut stops: Vec<f64> = match &self.goal.picks {
             Some(picked) => picked.floors().collect(),
             None => self
+                .goal
                 .shelf_depths
                 .iter()
-                .map(|z| z + self.params.floor_allowance())
+                .map(|z| z + self.goal.params.floor_allowance())
                 .collect(),
         };
         // The last level beside the part is one too.
         stops.extend(
-            self.side_floor
-                .map(|limit| limit + self.params.bottom_allowance),
+            self.goal
+                .side_floor()
+                .map(|limit| limit + self.goal.params.bottom_allowance),
         );
         stops
     }
@@ -579,52 +557,52 @@ impl<'a> Recipe<'a> {
                 "Native adapter requires a planar chart and a flat end mill",
             ));
         }
-        let planar = PlanarLevels { part: self.part };
+        let planar = PlanarLevels {
+            part: self.cutting.part,
+        };
         let picked = self
+            .goal
             .picks
             .as_ref()
-            .map(|picks| picks.family(&planar, &self.bores, &self.floors));
-        let reserved = planar.with_features(&self.bores, &self.floors, None);
+            .map(|picks| picks.family(&planar, &self.goal.bores, &self.goal.floors));
+        let reserved = planar.with_features(&self.goal.bores, &self.goal.floors, None);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
         };
-        let below_jaws =
-            self.side_floor
-                .zip(self.silhouette.as_ref())
-                .map(|(limit, (silhouette, jaws))| BelowJaws {
-                    inner: unbounded,
-                    limit,
-                    silhouette,
-                    jaws,
-                });
+        let below_jaws = self.goal.vise.as_ref().map(|vise| BelowJaws {
+            inner: unbounded,
+            limit: vise.limit,
+            silhouette: &vise.silhouette,
+            jaws: &vise.jaws,
+        });
         let unbounded: &dyn LevelFamily = match &below_jaws {
             Some(below_jaws) => below_jaws,
             None => unbounded,
         };
         // Prepared motion is never clipped afterwards, so a picked region
         // bounds the level sections instead of the operation input.
-        let region = self.clearing_region();
-        let bounded = (region.is_some() || self.centre_limit.is_some()).then(|| RegionBound {
+        let region = self.goal.clearing_region();
+        let bounded = (region.is_some() || self.goal.centre_limit.is_some()).then(|| RegionBound {
             inner: unbounded,
-            picks: self.picks.as_ref(),
+            picks: self.goal.picks.as_ref(),
             region,
-            centre_limit: self.centre_limit.as_ref(),
-            rest: self.rest,
+            centre_limit: self.goal.centre_limit.as_ref(),
+            rest: self.goal.rest,
         });
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,
             None => unbounded,
         };
-        let kept_off = (!self.keep_outs.is_empty()).then(|| KeepOuts {
+        let kept_off = (!self.goal.keep_outs.is_empty()).then(|| KeepOuts {
             inner: family,
-            shapes: &self.keep_outs,
+            shapes: &self.goal.keep_outs,
         });
         let family: &dyn LevelFamily = match &kept_off {
             Some(kept_off) => kept_off,
             None => family,
         };
-        let stepped = family.levels(ctx, &self.params).map_err(|error| {
+        let stepped = family.levels(ctx, &self.goal.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
             if error.kind == PlanErrorKind::NoMaterialRemaining {
                 PlanError::new(ctx.op, Stage::Pattern, None, error.kind, super::NO_MATERIAL)
@@ -638,7 +616,7 @@ impl<'a> Recipe<'a> {
         // Each level's section is independent of the others.
         let prepared = base
             .par_iter()
-            .map(|&level| family.section(ctx, level, &self.params))
+            .map(|&level| family.section(ctx, level, &self.goal.params))
             .collect::<Vec<_>>();
         // A tool can clear material above a picked floor even when it
         // cannot reach that final level. Keep the reachable sections and
@@ -682,7 +660,7 @@ impl<'a> Recipe<'a> {
             for &level in &base {
                 let open = kept_off
                     .inner
-                    .section(ctx, level, &self.params)
+                    .section(ctx, level, &self.goal.params)
                     .map_err(|error| schedule_failure(ctx, error))?;
                 if !open.removable.components().is_empty() {
                     return Err(PlanError::new(
@@ -697,8 +675,12 @@ impl<'a> Recipe<'a> {
         }
         let levels = self.refine(ctx, family, &base, schedule)?;
         let mut shoulders = std::collections::BTreeMap::new();
-        if self.traversal != Traversal::LevelFirst && !self.rest && unreachable.is_none() {
-            let side = self.side_floor.map(|z| z + self.params.bottom_allowance);
+        if self.goal.traversal != Traversal::LevelFirst && !self.goal.rest && unreachable.is_none()
+        {
+            let side = self
+                .goal
+                .side_floor()
+                .map(|z| z + self.goal.params.bottom_allowance);
             let mut spare = MAX_LEVELS.saturating_sub(levels.len());
             for (range, floor) in shoulder::intervals(&levels, stops) {
                 ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -731,7 +713,7 @@ impl<'a> Recipe<'a> {
             .iter()
             .map(|scheduled| &scheduled.section)
             .collect();
-        let refined = refined_sections(ctx, family, &self.params, base, &sections)
+        let refined = refined_sections(ctx, family, &self.goal.params, base, &sections)
             .map_err(|error| schedule_failure(ctx, error))?;
         schedule.extend(refined.into_iter().map(|cut| Scheduled {
             level: cut.level,
@@ -764,15 +746,16 @@ impl<'a> Recipe<'a> {
         schedule: Vec<Scheduled>,
     ) -> Result<Vec<Scheduled>, PlanError> {
         let floors: Vec<f64> = self
+            .goal
             .hole_depths
             .iter()
-            .map(|z| z + self.params.floor_allowance())
+            .map(|z| z + self.goal.params.floor_allowance())
             .collect();
-        if self.fine_stepdown.is_none() && floors.is_empty() {
+        if self.goal.fine_stepdown.is_none() && floors.is_empty() {
             return Ok(schedule);
         }
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        let ups = step_ups(base, self.fine_stepdown, &floors, schedule.len())
+        let ups = step_ups(base, self.goal.fine_stepdown, &floors, schedule.len())
             .map_err(|message| preparation_input_error(ctx, message))?;
         let sections = ups
             .par_iter()
@@ -781,7 +764,7 @@ impl<'a> Recipe<'a> {
                     .iter()
                     .map(|&level| {
                         family
-                            .section(ctx, level, &self.params)
+                            .section(ctx, level, &self.goal.params)
                             .map(|section| Scheduled {
                                 level,
                                 section,
@@ -824,9 +807,15 @@ impl<'a> Recipe<'a> {
         };
         let tolerance = ctx.tolerance.total();
         let merge = (tolerance / 5.0)
-            .min(self.params.bottom_allowance / 4.0)
+            .min(self.goal.params.bottom_allowance / 4.0)
             .max(1e-6);
-        through_floors(first.top, last.depth, floors, self.params.stepdown, merge)
+        through_floors(
+            first.top,
+            last.depth,
+            floors,
+            self.goal.params.stepdown,
+            merge,
+        )
     }
 
     pub(super) fn stock_model(&self, ctx: &PatternCtx<'_>) -> Result<PostedModel, String> {
@@ -836,7 +825,7 @@ impl<'a> Recipe<'a> {
         let bounds = stock
             .material_bounds()
             .ok_or("Incoming StockView has no conservative enclosure")?;
-        let inverse = self.frame.frame.inverse();
+        let inverse = self.goal.frame.frame.inverse();
         let mut blank_min = [f64::INFINITY; 3];
         let mut blank_max = [f64::NEG_INFINITY; 3];
         for x in [bounds.min.x, bounds.max.x] {
@@ -864,9 +853,9 @@ impl<'a> Recipe<'a> {
         Ok(PostedModel {
             blank_min,
             blank_max,
-            cut_feed_mm_min: self.cut_feed,
-            entry_feed_mm_min: self.entry_feed,
-            ramp_feed_mm_min: self.ramp_feed,
+            cut_feed_mm_min: self.cutting.cut_feed,
+            entry_feed_mm_min: self.cutting.entry_feed,
+            ramp_feed_mm_min: self.cutting.ramp_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
     }
@@ -939,7 +928,7 @@ impl<'a> Recipe<'a> {
         // axial stations to resolve contour reconstruction at the wall.
         // Voxel excess and thickness are checked separately.
         let rest = stock
-            .rest_regions_in(self.part, ctx.tolerance.total(), part_bounds)
+            .rest_regions_in(self.cutting.part, ctx.tolerance.total(), part_bounds)
             .ok()?;
         let slices = (0..bands)
             .map(|band| {
@@ -1126,6 +1115,7 @@ impl<'a> Recipe<'a> {
                 pitch,
                 |[x, y]| {
                     let p = self
+                        .goal
                         .frame
                         .frame
                         .apply_point(PointIn::new(Point3::new(x, y, height)))
@@ -1140,7 +1130,7 @@ impl<'a> Recipe<'a> {
                 },
             );
         }
-        if !cut_here && !cut_below && self.centre_limit.is_none() {
+        if !cut_here && !cut_below && self.goal.centre_limit.is_none() {
             // Read over the scheduled stock. A tool-centre limit would
             // already bound the slab, so only unbounded levels need it.
             let slab = self.slab_stock(
@@ -1168,7 +1158,7 @@ impl<'a> Recipe<'a> {
         from: Option<PathPoint>,
         path: &[PathPoint],
     ) -> Result<(), usize> {
-        let Some(axis) = self.axis_height.filter(|axis| level.depth < *axis) else {
+        let Some(axis) = self.goal.axis_height.filter(|axis| level.depth < *axis) else {
             return Ok(());
         };
         check_drops(axis, from, path, |point| {
@@ -1228,7 +1218,7 @@ impl<'a> Recipe<'a> {
                 .expanded(margin),
             )
         };
-        for &(height, radius) in &self.collars {
+        for &(height, radius) in &self.cutting.collars {
             let under = level.depth + height;
             if under >= top {
                 continue;
@@ -1281,9 +1271,9 @@ impl<'a> Recipe<'a> {
             top: scheduled.level.top,
             depth: scheduled.level.depth,
             tool_radius: ctx.cutter.profile().max_radius(),
-            stepover: self.params.stepover,
-            max_engagement_rad: self.params.max_engagement,
-            trochoid: self.trochoid,
+            stepover: self.goal.params.stepover,
+            max_engagement_rad: self.goal.params.max_engagement,
+            trochoid: self.goal.trochoid,
             section,
         };
         level.validate(&[]).map_err(str::to_owned)?;
@@ -1466,53 +1456,33 @@ fn roughing_keep_outs(
         .max(width("holder_diameter"))
         * 0.5;
     let inverse = frame.frame.inverse();
-    let shape =
-        |triangles: Vec<[Point3; 3]>, reach: f64, clearance: f64, face_pick: bool| KeepOutShape {
-            triangles: triangles
-                .into_iter()
-                .map(|triangle| {
-                    let chart =
-                        triangle.map(|point| inverse.apply_point(PointIn::new(point)).into_inner());
-                    let mut footprint = chart.map(|point| point.truncate());
-                    if face_pick {
-                        let [a, b, c] = footprint;
-                        let [start, end] = [[a, b], [a, c], [b, c]]
-                            .into_iter()
-                            .max_by(|[a, b], [c, d]| {
-                                a.distance_squared(*b).total_cmp(&c.distance_squared(*d))
-                            })
-                            .expect("three projected edges");
-                        let edge = end - start;
-                        // Vertical faces project to line segments. Give those
-                        // segments a small footprint before growing by the
-                        // cutter radius, so the face exclusion still applies.
-                        if edge.length() > 1e-6
-                            && (b - a).perp_dot(c - a).abs() < 0.005 * edge.length()
-                        {
-                            footprint = [start, end, start + edge.perp().normalize() * 0.01];
-                        }
-                    }
-                    // A picked face's XY footprint is an operation selection.
-                    // A physical fixture only excludes levels that reach it.
-                    let top = if face_pick {
-                        f64::INFINITY
-                    } else {
-                        chart
-                            .iter()
-                            .map(|point| point.z)
-                            .fold(f64::NEG_INFINITY, f64::max)
-                    };
-                    (footprint, top)
-                })
-                .collect(),
-            centres: reach + clearance,
-            material: (reach + clearance - radius).max(0.0),
-            clearance,
-        };
+    let project = |triangle: [Point3; 3]| {
+        triangle.map(|point| inverse.apply_point(PointIn::new(point)).into_inner())
+    };
+    let shape = |exclusion, reach: f64, clearance: f64| KeepOutShape {
+        exclusion,
+        centres: reach + clearance,
+        material: (reach + clearance - radius).max(0.0),
+        clearance,
+    };
     let mut keep_outs = Vec::new();
     let fixtures = keep_out_triangles(input)?;
     if !fixtures.is_empty() {
-        keep_outs.push(shape(fixtures, reach, KEEP_OUT_CLEARANCE_MM, false));
+        let projections = fixtures
+            .into_iter()
+            .map(project)
+            .map(|[a, b, c]| {
+                (
+                    [a.truncate(), b.truncate(), c.truncate()],
+                    a.z.max(b.z).max(c.z),
+                )
+            })
+            .collect();
+        keep_outs.push(shape(
+            RoughingExclusion::Fixtures(projections),
+            reach,
+            KEEP_OUT_CLEARANCE_MM,
+        ));
     }
     if let Some(value) = input
         .operation
@@ -1535,6 +1505,8 @@ fn roughing_keep_outs(
                 .flat_map(|face| part.face_triangle_ranges(face))
                 .flat_map(|range| range.clone())
                 .filter_map(|index| part.triangle(index))
+                .map(project)
+                .map(|triangle| protected_projection(triangle.map(|point| point.truncate())))
                 .collect();
             if triangles.is_empty() {
                 return Err(format!(
@@ -1542,10 +1514,29 @@ fn roughing_keep_outs(
                     zone.name
                 ));
             }
-            keep_outs.push(shape(triangles, radius, zone.clearance.max(0.005), true));
+            keep_outs.push(shape(
+                RoughingExclusion::SelectedFaces(triangles),
+                radius,
+                zone.clearance.max(0.005),
+            ));
         }
     }
     Ok(keep_outs)
+}
+
+/// Vertical faces project to line segments. Give those segments a small
+/// footprint before growing by the cutter radius, so the exclusion still applies.
+fn protected_projection([a, b, c]: [Point2; 3]) -> [Point2; 3] {
+    let [start, end] = [[a, b], [a, c], [b, c]]
+        .into_iter()
+        .max_by(|[a, b], [c, d]| a.distance_squared(*b).total_cmp(&c.distance_squared(*d)))
+        .expect("three projected edges");
+    let edge = end - start;
+    if edge.length() > 1e-6 && (b - a).perp_dot(c - a).abs() < 0.005 * edge.length() {
+        [start, end, start + edge.perp().normalize() * 0.01]
+    } else {
+        [a, b, c]
+    }
 }
 
 fn roughing_boundary(

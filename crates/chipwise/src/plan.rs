@@ -72,6 +72,12 @@ pub struct PlanControl {
     /// Called synchronously before each operation with exclusive planner access.
     /// Do not call [Engine::plan] on this engine from the callback.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+    /// Observe each resolved objective before cutting passes are generated.
+    /// A synchronous borrowed event on a cache miss, under the same exclusive
+    /// access as progress. Never re-enter this engine. Discard tentative
+    /// observations on retry, supersession, cancellation or failure and use
+    /// [Plan::intent] on completion, including after cache hits.
+    pub intent: Option<chipwise_cam::intent::IntentObserver>,
     /// Optional display of [DraftGeometry] before linking. Runs synchronously
     /// with exclusive planner access. Borrow only during the callback. Do not call
     /// or wait for another plan on this engine from the callback.
@@ -166,6 +172,7 @@ impl Drop for Request<'_> {
     fn drop(&mut self) {
         self.0.set_progress(None);
         self.0.set_built(None);
+        self.0.set_intent_observer(None);
         self.0.set_draft_geometry(None);
         self.0.set_stock_record(false);
     }
@@ -221,6 +228,7 @@ impl Engine {
                 })
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
+        planner.set_intent_observer(control.intent.clone());
         planner.set_draft_geometry(control.draft_geometry.clone());
         planner.set_built(control.preview.clone().map(|report| {
             Box::new(move |built: PlanBuilt<'_>| report(built)) as Box<dyn Fn(PlanBuilt<'_>) + Send>
@@ -283,6 +291,17 @@ impl Plan {
             .iter()
             .find(|program| program.setup == setup)
             .map_or(&[], |program| &program.toolpaths[..])
+    }
+
+    /// The objective retained with an operation's chosen candidate. Absent
+    /// for a refusal, an unresolved operation or a provider without a target.
+    /// The actual linked cuts and omissions are reported separately.
+    pub fn intent(&self, setup: &str, operation: &str) -> Option<&crate::intent::MachiningIntent> {
+        self.planned
+            .operation_outcomes
+            .iter()
+            .filter_map(chipwise_cam::OperationOutcome::intent)
+            .find(|goal| goal.setup == setup && goal.operation == operation)
     }
 
     /// The physical fixed index selected for this operation, in the machine's

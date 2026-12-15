@@ -11,8 +11,8 @@ use chipwise_toolpath::{Span, Toolpath};
 use crate::link::StandardLinker;
 
 use super::{
-    FixedAxisCurve, Linked, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    Stage,
+    FixedAxisCurve, Linked, Linker, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind,
+    PlanOptions, Stage,
     prepared::{part_gouge, part_gouge_unverified},
     resolve::{confirmed_body_collision, linear_move, pose, resolve_passes, sweep_options},
     validation_options,
@@ -27,7 +27,14 @@ pub fn preview_linked_cuts(
     linker: &StandardLinker<'_>,
     options: &PlanOptions,
 ) -> Result<(Linked<Toolpath>, Vec<PathCollision>), PlanError> {
-    let resolved = resolve_passes(job, env, options, true, None)?;
+    let resolved = resolve_passes(
+        job,
+        env,
+        options,
+        true,
+        linker.scheduling_constraints(),
+        None,
+    )?;
     // The linker locates where a cut cannot be certified clear of the stock
     // it met; the sweeps below cover the fixed scene and the machine.
     let (spans, report, mut collisions) = linker.link_for_preview(&resolved.passes, job, env)?;

@@ -167,17 +167,23 @@ struct PickedRegion {
 
 /// All picks that still apply at a particular tool-tip height. An open
 /// approach grants access through stock outside the floor, never more depth.
-struct Layer {
-    floor: f64,
-    extent: Region2,
-    pocket: Option<Region2>,
-    cut: Region2,
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PickedLayer {
+    /// Lowest active tool-tip height, inclusive.
+    pub floor: f64,
+    /// Includes access outside open mouths.
+    pub extent: Region2,
+    /// Subset of the cut supplied by floor selections.
+    pub pocket: Option<Region2>,
+    /// Requested clearing only. Excludes extra access.
+    pub cut: Region2,
 }
 
 /// Cumulative footprints in order from the deepest stop to the top.
 /// Compute the booleans once per distinct depth, not on every section query.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PickedLevels {
-    layers: Vec<Layer>,
+    layers: Vec<PickedLayer>,
 }
 
 /// Resolve axial and radial allowance before grouping equal stops. Only
@@ -251,7 +257,7 @@ pub fn picked_levels(
                 extent = combine(&extent, &target, BooleanOp::Union)?;
             }
         }
-        layers.push(Layer {
+        layers.push(PickedLayer {
             floor: group[0].0.floor,
             extent: extent.clone(),
             cut: cut.clone(),
@@ -262,7 +268,9 @@ pub fn picked_levels(
 }
 
 impl PickedLevels {
-    fn at(&self, depth: f64) -> Option<&Layer> {
+    /// Active target and approach regions at this tip height. Below every
+    /// selected stop, there is no target even where stock remains.
+    pub fn at(&self, depth: f64) -> Option<&PickedLayer> {
         self.layers.iter().rev().find(|pick| depth >= pick.floor)
     }
 
@@ -425,7 +433,19 @@ mod tests {
         })
         .unwrap()
         .unwrap();
+        let restored: PickedLevels =
+            serde_json::from_slice(&serde_json::to_vec(&picked).unwrap()).unwrap();
+        assert_eq!(restored, picked);
         assert_eq!(picked.floors().collect::<Vec<_>>(), [-14., -11.75, -4.75]);
+        let shelf = restored.at(-4.75).unwrap();
+        let entry = Point2::new(8., 5.);
+        assert!(shelf.extent.signed_clearance(entry) > 0.);
+        assert!(shelf.cut.signed_clearance(entry) < 0.);
+        assert!(shelf.cut.signed_clearance(Point2::new(2., 5.)) > 0.);
+        let exit = restored.at(-14.).unwrap();
+        assert!(exit.pocket.is_none());
+        assert!(exit.cut.signed_clearance(Point2::new(36., 5.)) > 0.);
+        assert!(restored.at(-14.0001).is_none());
         let contains = |depth, x| {
             picked
                 .region_at(depth)

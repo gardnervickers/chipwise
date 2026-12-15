@@ -39,7 +39,7 @@ pub const OUTSIDE_ONLY: &str = "outside_only";
 pub const TRAVERSAL: &str = "traversal";
 
 /// Order of cuts within a pocket or across adjacent shelves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Traversal {
     #[default]
     LevelFirst,

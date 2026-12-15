@@ -1242,6 +1242,9 @@ impl State {
                 && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
         });
         let curved = pass.info.finish_link.is_some_and(|link| link.via.is_some());
+        // Both straight and curved cutting steps use the same authored
+        // distance limits. A longer connection remains eligible as air travel.
+        let cutting_step_reach = checks.options.cutting_step_reach();
         if previous.cut_here
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
@@ -1251,7 +1254,7 @@ impl State {
             && let Ok(curve @ Curve3::Arc { normal, .. }) =
                 Curve3::arc_through(from.tip, via, to.tip, CURVE_EPS)
             && normal.get().cross(from.axis.get()).length() <= ANGULAR_EPS
-            && curve.length() <= checks.options.transfers.cutting_step_max_length
+            && curve.length() <= cutting_step_reach
         {
             stats::link_candidate();
             let motion = Motion {
@@ -1274,7 +1277,7 @@ impl State {
             && lead.motion.is_none()
             && d > CURVE_EPS
             && !curved
-            && d <= checks.options.transfers.cutting_step_max_length
+            && d <= cutting_step_reach
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
             stats::link_candidate();
@@ -1345,25 +1348,6 @@ impl State {
                 checks.checked(motion, false, travel)?
             } {
                 let mut connection = Connection::new(LinkKind::Direct);
-                connection.add([motion], checks, tag);
-                return Ok(Some(connection));
-            }
-        }
-        if let Some(stock) = checks.finish_stock
-            && proposed.is_some()
-            && !curved
-            && previous.cut_here
-            && previous.lead.motion.is_none()
-            && lead.motion.is_none()
-            && d <= checks.options.stay_down_reach()
-            && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
-        {
-            stats::link_candidate();
-            if checks.stock_clear(motion, true, 0.0)?
-                && stock.link_clear(motion.curve, motion.axis)?
-                && checks.line_clear(motion)?
-            {
-                let mut connection = Connection::new(LinkKind::StayDown);
                 connection.add([motion], checks, tag);
                 return Ok(Some(connection));
             }

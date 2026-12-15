@@ -478,6 +478,23 @@ details > summary:hover { color: var(--text); }
 }
 
 /* ---------- toolpath pane details ---------- */
+.machining-target { border-bottom: 1px solid var(--line); background: var(--bg-2); }
+.machining-target > summary { padding: 8px 14px; min-height: 35px; align-items: baseline; }
+.machining-target > summary::before { flex: none; }
+.machining-target > summary:focus-visible { outline-offset: -3px; }
+.machining-target.target-line { display: flex; padding: 8px 14px; min-height: 35px; color: var(--text-2); }
+.target-summary { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; min-width: 0; gap: 1px 9px; overflow-wrap: anywhere; }
+.target-summary strong { color: var(--text); font-weight: 600; }
+.target-summary > span { font-size: 12px; }
+.target-provisional { color: var(--accent); margin-inline-start: auto; }
+.target-body { display: grid; gap: 9px; padding: 0 14px 10px 29px; }
+.target-group { display: grid; gap: 3px; min-width: 0; }
+.target-group h3 { margin: 0; color: var(--text); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.target-facts { display: grid; gap: 3px; margin: 0; min-width: 0; font-size: 12.5px; }
+.target-facts > div { display: grid; grid-template-columns: minmax(min(38%, 90px), 1fr) minmax(0, auto); gap: 10px; overflow-wrap: anywhere; }
+.target-facts dt { color: var(--text-2); }
+.target-facts dd { margin: 0; text-align: right; }
+.target-select { width: 100%; min-width: 0; height: 28px; padding-inline: 6px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--bg-0); }
 .hrows { display: grid; gap: 2px; }
 .hrow { border-radius: var(--r); border: 1px solid transparent; }
 .hrow[open], .hrow.live { border-color: var(--line); background: var(--bg-0); }

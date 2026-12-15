@@ -30,39 +30,7 @@ impl RegionBound<'_> {
     }
 }
 
-/// Setup keep-outs in an operation's chart: each triangle with its highest
-/// point along the tool axis, and how far the footprint is grown for tool
-/// centres and for the stock left under it.
-pub(super) struct KeepOutShape {
-    pub triangles: Vec<([Point2; 3], f64)>,
-    pub centres: f64,
-    pub material: f64,
-    /// Room kept above a keep-out, mm.
-    pub clearance: f64,
-}
-
-impl KeepOutShape {
-    /// Where tool centres may not go at a tip depth, and the stock left
-    /// standing there: the footprint of the keep-outs a tip at `depth`
-    /// comes down to. A keep-out wholly below the tip is out of its way.
-    fn at(&self, depth: f64) -> Result<Option<(Region2, Region2)>, Plane2dError> {
-        let footprint: Vec<[Point2; 3]> = self
-            .triangles
-            .iter()
-            .filter(|(_, top)| *top > depth - self.clearance)
-            .map(|(triangle, _)| *triangle)
-            .collect();
-        if footprint.is_empty() {
-            return Ok(None);
-        }
-        let options = OffsetOptions {
-            tolerance_mm: 0.005,
-        };
-        let shadow = Region2::union_triangles(&footprint, options)?;
-        let grow = |by: f64| shadow.offset(by, options).map(|grown| grown.region);
-        Ok(Some((grow(self.centres)?, grow(self.material)?)))
-    }
-}
+pub(super) use chipwise_cam::intent::RoughingKeepOut as KeepOutShape;
 
 /// Setup keep-outs the tool stays off at every level that comes down to
 /// them. Tool centres keep out of the footprint grown by the tool's reach;

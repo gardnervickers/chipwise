@@ -4,13 +4,16 @@ use crate::wrapped::{WrapError, WrapFrame, WrappedFloor};
 use chipwise_camcore::chart::ChartGeometry;
 
 /// The two ends of a cutter-width slot, matched to the picked groove.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlotEnds {
-    centres: [Point2; 2],
-    cutter: f64,
-    level: f64,
-    // Tangential reach of each half-disc towards the groove.
-    overhang: f64,
+    /// End centres in continuous chart millimetres.
+    pub centres: [Point2; 2],
+    /// Radius of each matching half-disc in millimetres.
+    pub cutter: f64,
+    /// Signed level of the flat end floors from the reference cylinder.
+    pub level: f64,
+    /// Tangential reach of each half-disc towards the groove.
+    pub overhang: f64,
 }
 
 impl WrapFrame {

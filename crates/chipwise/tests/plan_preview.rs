@@ -3,6 +3,9 @@
 #[path = "../examples/slicer_client.rs"]
 mod slicer_client;
 
+#[path = "plan_preview/intent.rs"]
+mod intent;
+
 use chipwise::{Engine, EngineOptions, Error, Part, PlanControl, PostRequest};
 use slicer_client::*;
 use std::sync::{Arc, Mutex};

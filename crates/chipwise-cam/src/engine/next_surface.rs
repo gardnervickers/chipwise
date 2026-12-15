@@ -1,9 +1,9 @@
 //! Map setup-local finishing parameters onto the shared strategy chain.
 
 use chipwise_camcore::{
-    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking, TimingLog},
     pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{CollisionResponse, OpInput, PlanError, Projection},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     },
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::finish_selection::{
     AvoidSpec, BoundarySource, BoundarySpec, FlatProtection, height_range,
 };
+use crate::intent::{ParallelRows, SurfaceFinish, SurfaceIntent, WaterlineLevels};
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
@@ -63,15 +64,8 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
 /// The piece order the operation asks for: `nearest`, which stays on the
 /// feature it is cutting, or `pattern`, the rows or levels in turn across
 /// the part.
-fn link_order(
-    operation: super::PlanOperation<'_>,
-    nearest: OrderingMode,
-    pattern: OrderingMode,
-) -> OrderingMode {
-    match LINK_ORDER.decode(operation.overrides().get(LINK_ORDER.key())) {
-        Some("pattern") => pattern,
-        _ => nearest,
-    }
+fn link_order(preserve_order: bool, nearest: OrderingMode, pattern: OrderingMode) -> OrderingMode {
+    if preserve_order { pattern } else { nearest }
 }
 
 pub(super) struct FinishingPlanner;
@@ -120,7 +114,6 @@ impl NextPlanner for FinishingPlanner {
             }
         };
         let wanted = |param: &Param<f64>| authored_number(operation, param).map_err(error);
-        let positive = |param: &Param<f64>| positive_number(operation, param).map_err(error);
         let machine = input.machine.max_feed_mm_min;
         // The rates are only written out and compared in link choices, so a
         // feed edit reuses the plan while those choices hold.
@@ -130,7 +123,6 @@ impl NextPlanner for FinishingPlanner {
             move |op| finish_rates(op, machine).ok(),
             || finish_rates(operation, machine).map_err(error),
         )?;
-        let feed = feeds.cut;
         let ramp_angle = entry_ramp_angle(operation).map_err(error)?;
         let allowance = wanted(&STOCK_TO_LEAVE)?
             .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
@@ -149,14 +141,6 @@ impl NextPlanner for FinishingPlanner {
         let resolved = input.frame.clone().map_err(error)?;
         let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
-        let chart = resolved
-            .chart()
-            .with_domain(Aabb2 {
-                min: bounds.min.truncate(),
-                max: bounds.max.truncate(),
-            })
-            .map_err(|err| error(err.to_string()))?;
-        let axis = resolved.policy();
         let clearance = super::heights::clearance(operation).map_err(error)?;
         let depth = FLOOR_Z
             .decode(FLOOR_Z.get_resolved(operation.calculated_params()))
@@ -177,17 +161,283 @@ impl NextPlanner for FinishingPlanner {
         // surface over one corner the roughing did not reach. The suggested
         // ball rest pass still refuses: on its own it would repeat the first
         // parallel pass with the same cutter.
-        let partial_coverage = matches!(
-            kind,
-            FinishKind::Parallel
-                | FinishKind::SteepShallow
-                | FinishKind::Waterline
-                | FinishKind::Scallop
-        ) && geometry["ball_rest"] != true
+        let partial_coverage = geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
+        let finish = resolve_finish(&input, kind, selection, frame)?;
+        let leads = match &finish {
+            SurfaceFinish::Waterline { .. }
+            | SurfaceFinish::SteepShallow { steep: Some(_), .. } => {
+                Some(Leads::of(operation, 0.0).map_err(error)?)
+            }
+            _ => None,
+        };
+        let preserve_order = kind != FinishKind::Scallop
+            && LINK_ORDER.decode(operation.overrides().get(LINK_ORDER.key())) == Some("pattern");
+        let ball = input
+            .tool
+            .filter(|tool| kind == FinishKind::Scallop && tool["type"] == "ball_mill")
+            .and_then(|tool| tool["diameter"].as_f64())
+            .map(|diameter| diameter / 2.0)
+            .filter(|radius| radius.is_finite() && *radius > 0.0);
+        let intent = SurfaceIntent {
+            frame: resolved,
+            domain: Aabb2 {
+                min: bounds.min.truncate(),
+                max: bounds.max.truncate(),
+            },
+            floor_z: depth,
+            normal_offset_mm: allowance,
+            finish_tolerance_mm: input.job().finish_tolerance_mm(),
+            finish,
+        };
+        let controls = Controls {
+            feeds,
+            rpm,
+            timing_log,
+            ramp_angle,
+            clearance,
+            partial_coverage,
+            spline_stay_down,
+            preserve_order,
+            leads,
+            ball,
+        };
+        input.plan_intent(tool, intent, chain, |goal| {
+            controls.generate(goal, &input, chain, tool)
+        })
+    }
+}
+
+/// Resolve only the spacing requests for bands the selection actually covers.
+fn resolve_finish(
+    input: &NextPlanInput<'_>,
+    kind: FinishKind,
+    selection: Selection,
+    frame: Rigid<chipwise_geom::Chart, chipwise_geom::Part>,
+) -> Result<SurfaceFinish, NextPlanError> {
+    let operation = input.operation;
+    let geometry = input.geometry;
+    let error = |message: String| input_error(operation, message);
+    let wanted = |param: &Param<f64>| authored_number(operation, param).map_err(error);
+    let positive = |param: &Param<f64>| positive_number(operation, param).map_err(error);
+    let parallel_rows = || -> Result<ParallelRows, NextPlanError> {
+        // Rows cut both ways unless one-way rows are asked for, so the
+        // cutter stays on the surface from one row to the next.
+        let direction = if !matches!(
+            LINKING.decode(operation.overrides().get(LINKING.key())),
+            Some("oneWay" | "one-way")
+        ) || PATTERN.decode(operation.overrides().get(PATTERN.key()))
+            == Some("zigzag")
+        {
+            CuttingDirection::Zigzag
+        } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(operation.calculated_params()))
+            == Some("conventional")
+        {
+            CuttingDirection::Conventional
+        } else {
+            CuttingDirection::Climb
+        };
+        let angle = wanted(&PASS_ANGLE)?
+            .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
+            .unwrap_or(if geometry["cross_finish"] == true {
+                90.0
+            } else {
+                0.0
+            });
+        let stepover = positive(&STEPOVER)?;
+
+        Ok(ParallelRows {
+            angle_rad: angle.to_radians(),
+            stepover_mm: stepover,
+            direction,
+        })
+    };
+    Ok(match kind {
+        FinishKind::Parallel => SurfaceFinish::Parallel {
+            selection,
+            rows: parallel_rows()?,
+        },
+        FinishKind::Waterline => SurfaceFinish::Waterline {
+            selection,
+            levels: WaterlineLevels {
+                stepdown_mm: positive(&STEPDOWN)?,
+                flat_stepover_mm: positive(&STEPOVER)?,
+            },
+        },
+        FinishKind::SteepShallow => {
+            let cut = operation.calculated();
+            let crossover = wanted(&CROSSOVER_SLOPE)?
+                .or_else(|| CROSSOVER_SLOPE.decode(CROSSOVER_SLOPE.get(cut)))
+                .unwrap_or(45.0);
+            let overlap = wanted(&SLOPE_OVERLAP)?
+                .or_else(|| SLOPE_OVERLAP.decode(SLOPE_OVERLAP.get(cut)))
+                .unwrap_or(5.0);
+            let bands = SlopeSplit::from_degrees(crossover, overlap)
+                .and_then(|split| split.bands(&selection))
+                .map_err(|invalid| {
+                    error(match invalid {
+                        InvalidSplit::Angle => {
+                            "Steep from and overlap must be between 0 and 90 degrees.".into()
+                        }
+                        InvalidSplit::Selection => {
+                            "Select a slope range within 0 to 180 degrees that intersects 0 to 90 degrees.".into()
+                        }
+                    })
+                })?;
+
+            let steep = if let Some(band) = bands.steep() {
+                // Absent an authored stepdown, match the cusp of the rows
+                // on the shallowest selected steep slope, subject to the
+                // cutting data's lower bound on the level spacing.
+                let specified = wanted(&STEPDOWN)?;
+                let stepover = positive(&STEPOVER)?;
+                let stepdown = match specified {
+                    Some(stepdown) if stepdown > 0.0 => stepdown,
+                    _ => {
+                        let shallowest = band.slope.map_or(0.0, |(low, _)| low);
+                        (stepover * chipwise_trig::sin(shallowest)).max(positive(&STEPDOWN)?)
+                    }
+                };
+                Some(WaterlineLevels {
+                    stepdown_mm: stepdown,
+                    flat_stepover_mm: stepover,
+                })
+            } else {
+                None
+            };
+            let shallow = bands.shallow().map(|_| parallel_rows()).transpose()?;
+            SurfaceFinish::SteepShallow {
+                bands: Box::new(bands),
+                steep,
+                shallow,
+            }
+        }
+        FinishKind::Scallop => {
+            let cusp = match wanted(&MAX_CUSP_HEIGHT)? {
+                Some(cusp) if cusp > 0.0 => cusp,
+                Some(_) => {
+                    return Err(error(
+                        "Enter a positive scallop cusp height in millimetres.".into(),
+                    ));
+                }
+                None => {
+                    // Existing finishing jobs author stepover. Interpret it
+                    // as the equivalent cusp on a plane with this cutter.
+                    let tool = input.tool.expect("the finishing tool was resolved above");
+                    let radius = if tool["type"] == "bull_mill" {
+                        tool["corner_radius"].as_f64()
+                    } else {
+                        tool["diameter"].as_f64().map(|diameter| diameter / 2.0)
+                    };
+                    let radius = radius
+                        .filter(|&radius| radius.is_finite() && radius > 0.0)
+                        .ok_or_else(|| {
+                            error(
+                                "Select a ball or bull-nose cutter with a known corner radius."
+                                    .into(),
+                            )
+                        })?;
+                    positive(&STEPOVER)?.powi(2) / (8.0 * radius)
+                }
+            };
+            let source = match operation.overrides().get(SCALLOP_SEEDS.key()) {
+                Some(value) => {
+                    let seeds: Vec<[f64; 3]> =
+                        serde_json::from_value(value.clone()).map_err(|err| {
+                            error(format!("Scallop needs setup-local XYZ seed points. {err}"))
+                        })?;
+                    Source::InsideOut(
+                        seeds
+                            .into_iter()
+                            .map(|point| {
+                                frame
+                                    .apply_point(PointIn::new(Point3::from_array(point)))
+                                    .into_inner()
+                            })
+                            .collect(),
+                    )
+                }
+                None => Source::OutsideIn,
+            };
+            let spiral = operation
+                .overrides()
+                .get(SCALLOP_SPIRAL.key())
+                .map(|value| {
+                    SCALLOP_SPIRAL
+                        .decode(Some(value))
+                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))
+                })
+                .transpose()?;
+
+            if !cusp.is_finite() || cusp <= 0.0 {
+                return Err(error(
+                    "Scallop spacing must yield a finite positive cusp height.".into(),
+                ));
+            }
+            SurfaceFinish::Scallop {
+                selection,
+                cusp_mm: cusp,
+                source,
+                spiral: spiral.unwrap_or(false),
+            }
+        }
+    })
+}
+
+/// Link and measurement settings separate from the requested surface.
+struct Controls {
+    feeds: MoveFeeds,
+    rpm: f64,
+    timing_log: Option<TimingLog>,
+    ramp_angle: f64,
+    clearance: Option<f64>,
+    partial_coverage: bool,
+    spline_stay_down: bool,
+    preserve_order: bool,
+    leads: Option<Leads>,
+    ball: Option<f64>,
+}
+
+impl Controls {
+    fn generate(
+        self,
+        goal: &SurfaceIntent,
+        input: &NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+        tool: &str,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let Self {
+            feeds,
+            rpm,
+            timing_log,
+            ramp_angle,
+            clearance,
+            partial_coverage,
+            spline_stay_down,
+            preserve_order,
+            leads,
+            ball,
+        } = self;
+        let operation = input.operation;
+        let error = |message: String| input_error(operation, message);
+        let kind = match &goal.finish {
+            SurfaceFinish::Parallel { .. } => FinishKind::Parallel,
+            SurfaceFinish::Waterline { .. } => FinishKind::Waterline,
+            SurfaceFinish::SteepShallow { .. } => FinishKind::SteepShallow,
+            SurfaceFinish::Scallop { .. } => FinishKind::Scallop,
+        };
+        let chart = goal
+            .frame
+            .chart()
+            .with_domain(goal.domain)
+            .map_err(|err| error(err.to_string()))?;
+        let axis = goal.frame.policy();
+        let feed = feeds.cut;
+        let allowance = goal.normal_offset_mm;
+        let depth = goal.floor_z;
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             if let Some(z) = clearance {
-                resolved.raise_clearance(&mut options, z);
+                goal.frame.raise_clearance(&mut options, z);
             }
             options.transfers.spline_stay_down = spline_stay_down;
             options.schedule.allow_partial_coverage = partial_coverage;
@@ -253,36 +503,18 @@ impl NextPlanner for FinishingPlanner {
             })
         };
 
-        let parallel = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
-            // Rows cut both ways unless one-way rows are asked for, so the
-            // cutter stays on the surface from one row to the next.
-            let direction = if !matches!(
-                LINKING.decode(operation.overrides().get(LINKING.key())),
-                Some("oneWay" | "one-way")
-            ) || PATTERN.decode(operation.overrides().get(PATTERN.key()))
-                == Some("zigzag")
-            {
-                CuttingDirection::Zigzag
-            } else if CUT_DIRECTION
-                .decode(CUT_DIRECTION.get_resolved(operation.calculated_params()))
-                == Some("conventional")
-            {
-                CuttingDirection::Conventional
-            } else {
-                CuttingDirection::Climb
-            };
-            let angle = wanted(&PASS_ANGLE)?
-                .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
-                .unwrap_or(if geometry["cross_finish"] == true {
-                    90.0
-                } else {
-                    0.0
-                });
-            let stepover = positive(&STEPOVER)?;
+        let parallel = |selection: &Selection,
+                        rows: ParallelRows|
+         -> Result<PlannedOperation, NextPlanError> {
+            let ParallelRows {
+                angle_rad,
+                stepover_mm: stepover,
+                direction,
+            } = rows;
             let mut options = LinkOptions {
                 schedule: chipwise_camcore::link::ScheduleOptions {
                     ordering: link_order(
-                        operation,
+                        preserve_order,
                         OrderingMode::ShortestLink,
                         OrderingMode::AsGiven,
                     ),
@@ -316,7 +548,7 @@ impl NextPlanner for FinishingPlanner {
                 _ => 2,
             });
             let pattern = ParallelFinish {
-                angle: angle.to_radians(),
+                angle: angle_rad,
                 stepover,
                 direction,
             };
@@ -329,9 +561,13 @@ impl NextPlanner for FinishingPlanner {
             )
         };
         let waterline = |selection: &Selection,
-                         stepdown: f64|
+                         levels: WaterlineLevels|
          -> Result<PlannedOperation, NextPlanError> {
             let mesh = input.part_mesh().map_err(error)?;
+            let WaterlineLevels {
+                stepdown_mm: stepdown,
+                flat_stepover_mm: stepover,
+            } = levels;
             let part = Bvh::new(mesh).with_simd_candidates(
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
             );
@@ -341,14 +577,18 @@ impl NextPlanner for FinishingPlanner {
                 stepdown,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
-                stepover: positive(&STEPOVER)?,
+                stepover,
                 max_scallop: None,
             };
             let mut options = LinkOptions {
                 schedule: chipwise_camcore::link::ScheduleOptions {
                     // Levels finish area by area, each through all its levels,
                     // as Fusion orders contours by area (#183).
-                    ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
+                    ordering: link_order(
+                        preserve_order,
+                        OrderingMode::ByRegion,
+                        OrderingMode::ByDepth,
+                    ),
                     ..Default::default()
                 },
                 stock: chipwise_camcore::link::StockOptions {
@@ -361,7 +601,7 @@ impl NextPlanner for FinishingPlanner {
                     // A level steps down the wall to the next one, and
                     // a flat's row steps across to the next, where the
                     // two are within twice their spacing.
-                    cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
+                    cutting_step_max_length: 2.0 * stepover.max(stepdown),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -372,7 +612,7 @@ impl NextPlanner for FinishingPlanner {
             // steps beside the wall, so the lead is tried again with a
             // vertical arc that starts above them. Where neither fits,
             // the planning record says so.
-            let leads = Leads::of(operation, 0.0).map_err(error)?;
+            let leads = leads.expect("waterline levels have resolved lead settings");
             let record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
                 options.leads.cutting = true;
                 leads.offer(&mut options, |lead| {
@@ -395,212 +635,129 @@ impl NextPlanner for FinishingPlanner {
             Ok(planned)
         };
 
-        let mut planned = if kind == FinishKind::Scallop {
-            let mesh = input.part_mesh().map_err(error)?;
-            let cusp = match wanted(&MAX_CUSP_HEIGHT)? {
-                Some(cusp) if cusp > 0.0 => cusp,
-                Some(_) => {
-                    return Err(error(
-                        "Enter a positive scallop cusp height in millimetres.".into(),
-                    ));
-                }
-                None => {
-                    // Existing finishing jobs author stepover. Interpret it
-                    // as the equivalent cusp on a plane with this cutter.
-                    let tool = input.tool.expect("the finishing tool was resolved above");
-                    let radius = if tool["type"] == "bull_mill" {
-                        tool["corner_radius"].as_f64()
-                    } else {
-                        tool["diameter"].as_f64().map(|diameter| diameter / 2.0)
-                    };
-                    let radius = radius
-                        .filter(|&radius| radius.is_finite() && radius > 0.0)
-                        .ok_or_else(|| {
-                            error(
-                                "Select a ball or bull-nose cutter with a known corner radius."
-                                    .into(),
-                            )
-                        })?;
-                    positive(&STEPOVER)?.powi(2) / (8.0 * radius)
-                }
-            };
-            let source = match operation.overrides().get(SCALLOP_SEEDS.key()) {
-                Some(value) => {
-                    let seeds: Vec<[f64; 3]> =
-                        serde_json::from_value(value.clone()).map_err(|err| {
-                            error(format!("Scallop needs setup-local XYZ seed points. {err}"))
-                        })?;
-                    Source::InsideOut(
-                        seeds
-                            .into_iter()
-                            .map(|point| {
-                                frame
-                                    .apply_point(PointIn::new(Point3::from_array(point)))
-                                    .into_inner()
-                            })
-                            .collect(),
-                    )
-                }
-                None => Source::OutsideIn,
-            };
-            let spiral = operation
-                .overrides()
-                .get(SCALLOP_SPIRAL.key())
-                .map(|value| {
-                    SCALLOP_SPIRAL
-                        .decode(Some(value))
-                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))
-                })
-                .transpose()?;
-            let ball = input
-                .tool
-                .filter(|tool| tool["type"] == "ball_mill")
-                .and_then(|tool| tool["diameter"].as_f64())
-                .map(|diameter| diameter / 2.0)
-                .filter(|radius| radius.is_finite() && *radius > 0.0);
-            let surface = std::sync::OnceLock::new();
-            let plan = |target: f64| {
-                let mut pattern = Scallop::new(mesh, target).with_cusp_metric(&axis, None);
-                pattern.source = source.clone();
-                if let Some(spiral) = spiral {
-                    pattern = pattern.with_spiral(spiral);
-                }
-                let mut links = LinkOptions {
-                    schedule: chipwise_camcore::link::ScheduleOptions {
-                        // The march can meet disconnected arcs on opposite sides
-                        // of a dome in succession. Keep explicit seeds and spirals
-                        // in pattern order, but route independent pieces locally.
-                        ordering: if matches!(source, Source::OutsideIn) && !spiral.unwrap_or(false)
-                        {
-                            OrderingMode::ShortestLink
-                        } else {
-                            OrderingMode::AsGiven
+        let mut planned = match &goal.finish {
+            SurfaceFinish::Scallop {
+                selection,
+                cusp_mm,
+                source,
+                spiral,
+            } => {
+                let cusp = *cusp_mm;
+                let mesh = input.part_mesh().map_err(error)?;
+                let surface = std::sync::OnceLock::new();
+                let plan = |target: f64| {
+                    let mut pattern = Scallop::new(mesh, target).with_cusp_metric(&axis, None);
+                    pattern.source = source.clone();
+                    pattern = pattern.with_spiral(*spiral);
+                    let mut links = LinkOptions {
+                        schedule: chipwise_camcore::link::ScheduleOptions {
+                            // The march can meet disconnected arcs on opposite sides
+                            // of a dome in succession. Keep explicit seeds and spirals
+                            // in pattern order, but route independent pieces locally.
+                            ordering: if matches!(source, Source::OutsideIn) && !*spiral {
+                                OrderingMode::ShortestLink
+                            } else {
+                                OrderingMode::AsGiven
+                            },
+                            ..Default::default()
+                        },
+                        stock: chipwise_camcore::link::StockOptions {
+                            linking: StockLinking::Incoming,
+                            local_clearance: true,
+                            ..Default::default()
+                        },
+                        transfers: chipwise_camcore::link::TransferOptions {
+                            drop_beside_stock_rim: 1.0,
+                            rapid_air_links: true,
+                            ..Default::default()
                         },
                         ..Default::default()
-                    },
-                    stock: chipwise_camcore::link::StockOptions {
-                        linking: StockLinking::Incoming,
-                        local_clearance: true,
-                        ..Default::default()
-                    },
-                    transfers: chipwise_camcore::link::TransferOptions {
-                        drop_beside_stock_rim: 1.0,
-                        rapid_air_links: true,
-                        ..Default::default()
-                    },
-                    ..Default::default()
+                    };
+                    // Try the checked open edge before cutting a helix.
+                    links
+                        .entry
+                        .styles
+                        .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
+                    let planned = run(&pattern, links, selection).map_err(|err| {
+                        finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+                    })?;
+                    let ridge = ball.zip(planned.path.as_ref()).and_then(|(radius, path)| {
+                        let surface = surface.get_or_init(|| Bvh::new(mesh));
+                        RidgeProbe::new(surface, path, RidgeOptions::new(radius, allowance, cusp))?
+                            .measure()
+                    });
+                    Ok::<_, NextPlanError>(((planned, pattern.diagnostics()), ridge))
                 };
-                // Try the checked open edge before cutting a helix.
-                links
-                    .entry
-                    .styles
-                    .sort_by_key(|style| !matches!(style, EntryStyle::FromOutsideStock { .. }));
-                let planned = run(&pattern, links, &selection).map_err(|err| {
-                    finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
-                })?;
-                let ridge = ball.zip(planned.path.as_ref()).and_then(|(radius, path)| {
-                    let surface = surface.get_or_init(|| Bvh::new(mesh));
-                    RidgeProbe::new(surface, path, RidgeOptions::new(radius, allowance, cusp))?
-                        .measure()
+                // The cusp is a nominal target. Measure the crests the plan
+                // leaves, and widen a conservative plan toward the target.
+                let plans = if ball.is_some() {
+                    SCALLOP_TUNE_PLANS
+                } else {
+                    1
+                };
+                let tuned = ridge::tune(cusp, cusp, 1.0, plans, plan)?;
+                let Tuned {
+                    plan: (mut planned, diagnostics),
+                    chosen,
+                    attempts,
+                    outcome,
+                } = tuned;
+                let attempt = &attempts[chosen];
+                let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                    readouts: json!({}),
+                    notes: Vec::new(),
                 });
-                Ok::<_, NextPlanError>(((planned, pattern.diagnostics()), ridge))
-            };
-            // The cusp is a nominal target. Measure the crests the plan
-            // leaves, and widen a conservative plan toward the target.
-            let plans = if ball.is_some() {
-                SCALLOP_TUNE_PLANS
-            } else {
-                1
-            };
-            let tuned = ridge::tune(cusp, cusp, 1.0, plans, plan)?;
-            let Tuned {
-                plan: (mut planned, diagnostics),
-                chosen,
-                attempts,
-                outcome,
-            } = tuned;
-            let attempt = &attempts[chosen];
-            let execution = planned.execution.get_or_insert_with(|| OperationExecution {
-                readouts: json!({}),
-                notes: Vec::new(),
-            });
-            let readout = &mut execution.readouts["scallop"];
-            if let Some(diagnostics) = diagnostics {
-                *readout = json!({
-                    "requestedCuspMm": cusp,
-                    "guideCoverage": diagnostics.coverage,
-                    "workingTriangles": diagnostics.triangles,
-                });
-                execution.notes.extend(diagnostics.notes());
-            }
-            if let Some(ridge) = &attempt.ridge {
-                readout["autoTune"] = json!({
-                    "targetCuspMm": attempt.parameter,
-                    "worstRidgeMm": ridge.worst_mm,
-                    "maxRidgeMm": ridge.max_mm,
-                    "meanRidgeMm": ridge.mean_mm,
-                    "crests": ridge.crests,
-                    "plans": attempts.len(),
-                    "inBand": outcome == TuneOutcome::InBand,
-                });
-                execution
-                    .notes
-                    .extend(tune_note(cusp, attempt.parameter, ridge, attempts.len()));
-            }
-            planned
-        } else if kind == FinishKind::Parallel {
-            parallel(&selection)?
-        } else if kind == FinishKind::Waterline {
-            waterline(&selection, positive(&STEPDOWN)?)?
-        } else {
-            // Steep first, then the shallow rows, each over its own band
-            // of the slopes the selection allows.
-            let crossover = wanted(&CROSSOVER_SLOPE)?
-                .or_else(|| CROSSOVER_SLOPE.decode(CROSSOVER_SLOPE.get(cut)))
-                .unwrap_or(45.0);
-            let overlap = wanted(&SLOPE_OVERLAP)?
-                .or_else(|| SLOPE_OVERLAP.decode(SLOPE_OVERLAP.get(cut)))
-                .unwrap_or(5.0);
-            let bands = SlopeSplit::from_degrees(crossover, overlap)
-                .and_then(|split| split.bands(&selection))
-                .map_err(|invalid| {
-                    error(match invalid {
-                        InvalidSplit::Angle => {
-                            "Steep from and overlap must be between 0 and 90 degrees.".into()
-                        }
-                        InvalidSplit::Selection => {
-                            "Select a slope range within 0 to 180 degrees that intersects 0 to 90 degrees.".into()
-                        }
-                    })
-                })?;
-            let planned = steep_shallow::plan_bands(
-                &bands,
-                |slope, band| match slope {
-                    Slope::Steep => {
-                        // Levels as far apart as the rows' cusp allows on the
-                        // shallowest slope of the steep band: there a level
-                        // spacing s along the axis leaves the same cusp as
-                        // rows s / sin(slope) apart. A stepdown set on the
-                        // toolpath wins.
-                        let stepdown = match wanted(&STEPDOWN)? {
-                            Some(stepdown) if stepdown > 0.0 => stepdown,
-                            _ => {
-                                let shallowest = band.slope.map_or(0.0, |(low, _)| low);
-                                let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
-                                matched.max(positive(&STEPDOWN)?)
-                            }
-                        };
-                        waterline(band, stepdown)
-                    }
-                    Slope::Shallow => parallel(band),
-                },
-                plan_cause,
-            )?;
-            match planned {
-                Bands::Both { steep, shallow } => {
-                    followed_by(steep, shallow).map_err(|join| join_error(operation, join))?
+                let readout = &mut execution.readouts["scallop"];
+                if let Some(diagnostics) = diagnostics {
+                    *readout = json!({
+                        "requestedCuspMm": cusp,
+                        "guideCoverage": diagnostics.coverage,
+                        "workingTriangles": diagnostics.triangles,
+                    });
+                    execution.notes.extend(diagnostics.notes());
                 }
-                Bands::Steep(planned) | Bands::Shallow(planned) => planned,
+                if let Some(ridge) = &attempt.ridge {
+                    readout["autoTune"] = json!({
+                        "targetCuspMm": attempt.parameter,
+                        "worstRidgeMm": ridge.worst_mm,
+                        "maxRidgeMm": ridge.max_mm,
+                        "meanRidgeMm": ridge.mean_mm,
+                        "crests": ridge.crests,
+                        "plans": attempts.len(),
+                        "inBand": outcome == TuneOutcome::InBand,
+                    });
+                    execution.notes.extend(tune_note(
+                        cusp,
+                        attempt.parameter,
+                        ridge,
+                        attempts.len(),
+                    ));
+                }
+                planned
+            }
+            SurfaceFinish::Parallel { selection, rows } => parallel(selection, *rows)?,
+            SurfaceFinish::Waterline { selection, levels } => waterline(selection, *levels)?,
+            SurfaceFinish::SteepShallow {
+                bands,
+                steep,
+                shallow,
+            } => {
+                let planned = steep_shallow::plan_bands(
+                    bands,
+                    |slope, band| match slope {
+                        Slope::Steep => waterline(band, steep.expect("selected steep spacing")),
+                        Slope::Shallow => {
+                            parallel(band, shallow.expect("selected shallow spacing"))
+                        }
+                    },
+                    plan_cause,
+                )?;
+                match planned {
+                    Bands::Both { steep, shallow } => {
+                        followed_by(steep, shallow).map_err(|join| join_error(operation, join))?
+                    }
+                    Bands::Steep(planned) | Bands::Shallow(planned) => planned,
+                }
             }
         };
         if planned.path.is_some()

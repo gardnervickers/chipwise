@@ -12,6 +12,7 @@
 //! milling uses the recognized pitch. With a clockwise cutter, an internal
 //! right-hand thread climbs bottom-up and cuts conventionally top-down.
 
+use crate::intent::{HoleIntent, HoleReference, HoleStop, ResolvedHoles};
 use crate::spec::OpKind;
 use std::collections::BTreeMap;
 
@@ -39,13 +40,24 @@ use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::{Operation, cutting::BoreExit, fixtures::DrillBreakthrough, timing};
 
+/// Geometry and permissions travel with each mouth through filtering.
+/// A counterbore and its pilot may share both an XY point and a feature ID.
+struct Candidate {
+    hole: Hole,
+    footprint: (Point2, f64, bool),
+    hand: Option<ThreadHand>,
+    permission: Vec<RemovalCylinder>,
+    backing_allowance: Option<f64>,
+    reference: HoleReference,
+}
+
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
     fn plan(
         &self,
         input: NextPlanInput<'_>,
-        _: &PlanChain<'_>,
+        chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let prepare = timing::stage("hole target preparation");
@@ -170,12 +182,7 @@ impl NextPlanner for Planner {
         let mut incompatible = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
-        let heights = heights::resolve_for(
-            operation.kind(),
-            operation.overrides(),
-            input.operation_setup,
-        )
-        .map_err(invalid)?;
+        let heights = input.resolved_heights().map_err(invalid)?;
         if heights
             .as_ref()
             .is_some_and(|h| h.drill_tip_through_bottom.is_some())
@@ -190,7 +197,7 @@ impl NextPlanner for Planner {
             initial: clearance,
             r_plane,
             transfer_floor,
-        } = CycleLevels::read(heights.as_ref(), clearance);
+        } = CycleLevels::read(heights, clearance);
         let axial_stock = axial_stock(operation).map_err(invalid)?;
         let radial_stock = number(&params::LEAVE_WALLS)?
             .or(number(&params::STOCK_TO_LEAVE)?)
@@ -213,7 +220,7 @@ impl NextPlanner for Planner {
                 tool_diameter,
                 point_angle,
                 breakthrough,
-                heights.as_ref(),
+                heights,
             )
             .map_err(invalid)?;
             let tool_fits = if kind == HoleKind::Bore {
@@ -287,9 +294,7 @@ impl NextPlanner for Planner {
                 };
                 let bore_volume = (cuts_modeled_wall && operation.geometry().is_none())
                     .then(|| {
-                        let bottom = group["bottom_z"]
-                            .as_f64()
-                            .or_else(|| group["floor_z"].as_f64())?;
+                        let bottom = dimensions.modeled_floor?;
                         let depth = (dimensions.top - bottom).min(dimensions.depth);
                         let feature = feature?;
                         let mesh = input.part_mesh().ok()?;
@@ -326,8 +331,14 @@ impl NextPlanner for Planner {
                 if !tool_fits {
                     incompatible.push((candidates.len(), mouth));
                 }
-                candidates.push((
-                    Hole {
+                let faces = feature_id
+                    .and_then(|id| group["hole_faces"][id].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| Some(FaceId(v.as_u64()?.try_into().ok()?)))
+                    .collect();
+                candidates.push(Candidate {
+                    hole: Hole {
                         mouth,
                         axis: hole_axis,
                         depth_mm: dimensions.depth,
@@ -337,7 +348,7 @@ impl NextPlanner for Planner {
                         thread_pitch_mm: dimensions.thread_pitch,
                         tip_depth_mm: dimensions.tip_depth,
                     },
-                    (
+                    footprint: (
                         uv,
                         dimensions
                             .thread
@@ -347,15 +358,24 @@ impl NextPlanner for Planner {
                         face_match,
                     ),
                     hand,
-                    bore_volume,
-                    dimensions.backing_allowance,
-                ));
+                    permission: bore_volume,
+                    backing_allowance: dimensions.backing_allowance,
+                    reference: HoleReference {
+                        feature: feature_id.map(str::to_owned),
+                        faces,
+                        mouth_z: dimensions.top,
+                        modeled_floor_z: dimensions.modeled_floor,
+                        bottom_z: dimensions.bottom,
+                        stop: dimensions.stop,
+                        stock_exit_z: None,
+                    },
+                });
             }
         }
         // A tap has a full-diameter face at its tip. Leave room for the
         // stock clearance envelope over the tapered wall of the spot.
         let retract = if kind == HoleKind::Tapping
-            && candidates.iter().any(|(hole, ..)| hole.thread.is_some())
+            && candidates.iter().any(|site| site.hole.thread.is_some())
         {
             1.0
         } else {
@@ -413,10 +433,7 @@ impl NextPlanner for Planner {
             .unwrap_or_default();
         // The final strategy receives physical avoid zones for swept validation.
         // The mouth query also applies the chart containment and exclusions.
-        let mouth_coordinates: Vec<_> = candidates
-            .iter()
-            .map(|(_, selection, ..)| *selection)
-            .collect();
+        let mouth_coordinates: Vec<_> = candidates.iter().map(|site| site.footprint).collect();
         let empty_pattern = strategy.clone();
         let op = OpInput {
             op: OpId(operation.id().to_owned()),
@@ -546,13 +563,11 @@ impl NextPlanner for Planner {
         let selected: Vec<_> = candidates
             .into_iter()
             .zip(selected)
-            .filter_map(|((hole, _, hand, bore_volume, backing), selected)| {
-                selected.then_some((hole, hand, bore_volume, backing))
-            })
+            .filter_map(|(site, selected)| selected.then_some(site))
             .collect();
         if threading {
             let hand = resolve_thread_hand(
-                selected.iter().filter_map(|(_, hand, ..)| *hand),
+                selected.iter().filter_map(|site| site.hand),
                 requested_hand,
                 tool_hand,
                 kind == HoleKind::Tapping,
@@ -564,7 +579,7 @@ impl NextPlanner for Planner {
             }
         }
         strategy.thread_mill = thread_mill;
-        strategy.holes = selected.iter().map(|(hole, ..)| *hole).collect();
+        strategy.holes = selected.iter().map(|site| site.hole).collect();
         if thread_mill.is_some() {
             // Centreline approaches share the drilled pilot with the head.
             // Reserve half its nominal radial clearance for the stock check.
@@ -589,33 +604,12 @@ impl NextPlanner for Planner {
                 }
             }
         }
-        let mut cylinders: Vec<_> = selected
-            .iter()
-            .flat_map(|(_, _, bores, _)| bores.iter().copied())
-            .collect();
-        cylinders.extend(selected.iter().filter_map(|(hole, ..)| {
-            let thread = hole.thread?;
-            if hole.axis.angle_to(&axis) > 1e-4 {
-                return None;
-            }
-            // A tap's lead cuts partial threads past the full-form length.
-            let lead = if kind == HoleKind::Tapping {
-                strategy.tap_lead_mm.unwrap_or(thread.pitch_mm)
-            } else {
-                0.0
-            };
-            RemovalCylinder::new(
-                hole.mouth,
-                axis,
-                thread.depth_mm + lead,
-                thread.major_diameter_mm / 2.0,
-            )
-        }));
-        let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
-        let mut blocked = Vec::new();
-        let planned = input.chain.with_input(&op, link_options, |env_input| {
-            for (hole, (_, _, _, backing)) in strategy.holes.iter_mut().zip(&selected) {
-                if let Some(extra) = backing {
+        input.chain.with_input(&op, link_options, |env_input| {
+            let mut references = Vec::with_capacity(selected.len());
+            let mut cylinders = Vec::new();
+            for (hole, site) in strategy.holes.iter_mut().zip(selected) {
+                let mut reference = site.reference;
+                if let Some(extra) = site.backing_allowance {
                     let depth = bore_material_depth(
                         env_input.stock,
                         &resolved.frame,
@@ -624,77 +618,110 @@ impl NextPlanner for Planner {
                         env_input.tolerance.total(),
                     )
                     .map_err(invalid)?;
+                    reference.stock_exit_z = Some(reference.mouth_z - depth);
                     hole.tip_depth_mm = Some(depth + extra);
                 }
+                cylinders.extend(site.permission);
+                references.push(reference);
             }
-            chipwise_chain::with_permitted_removal_with_backend(
-                &op,
-                env_input,
-                &authorized_removal,
-                input.contact_backend,
-                |op, env, linker| {
-                    let _timer = timing::stage("hole strategy");
-                    strategy.preview(op, env, linker, &mut blocked)
-                },
-            )
-            .map(|(planned, _)| planned)
-            .map_err(|failure| {
-                if let Some(error) = failure.plan_error.as_deref()
-                    && let Some(refusal) = breakthrough_refusal(error, &strategy, &input)
-                {
-                    return refusal;
+            let prepared = strategy
+                .resolve(&op, env_input.assembly.cutter().shape())
+                .map_err(to_next_error)?;
+            let cuts = prepared.target();
+            // Removal permission derives from the witnessed model, never from
+            // a requested depth or the radial path of a replacement generator.
+            cylinders.extend(cuts.sites.iter().filter_map(|site| {
+                let hole = &site.hole;
+                let thread = hole.thread?;
+                if hole.axis.angle_to(&axis) > 1e-4 {
+                    return None;
                 }
-                scene_error(failure)
-            })
-        })?;
-        // A drill's tip travels past the depth its full diameter reaches. A
-        // through hole that full diameter does not reach the exit of is left
-        // short, as a depth limited above a fixture leaves it, and says so.
-        let leftovers = short_through_hole_readouts(
-            &strategy.short_through_holes(&op, input.job().finish_tolerance_mm()),
-            input.resolved_setup,
-        );
-        let execution = strategy
-            .drill_depths(&op)
-            .map(|(tip, full)| super::OperationExecution {
-                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
-                    "leftovers": leftovers}}),
-                notes: Vec::new(),
-            });
-        let preview_diagnostic = blocked.iter().find_map(|(_, _, error)| {
-            breakthrough_refusal(error, &strategy, &input)
-                .map(|error| error.diagnostic(input.resolved_setup))
-        });
-        let mut collisions = Vec::new();
-        for (span, item, error) in blocked {
-            let (
-                PlanErrorKind::HoleFixtureCollision {
-                    fixture, fraction, ..
-                },
-                Some(at),
-            ) = (&error.kind, error.location)
-            else {
-                return Err(to_next_error(error));
+                RemovalCylinder::new(
+                    hole.mouth,
+                    axis,
+                    thread.depth_mm + site.tap_lead_mm,
+                    thread.major_diameter_mm / 2.0,
+                )
+            }));
+            let authorized_removal = RemovalVolumes::from_cylinders(cylinders);
+            let intent = HoleIntent {
+                frame: resolved,
+                cuts,
+                references,
             };
-            collisions.push(chipwise_camcore::pipeline::PathCollision::new(
-                span,
-                item,
-                *fraction,
-                at,
-                format!("The tool contacts fixture {fixture}."),
-                error.finding(),
-            ));
-        }
-        Ok(PlannedOperation {
-            collisions,
-            preview_diagnostic,
-            path: planned.path,
-            hole_notes: planned.notes,
-            omitted: planned.omitted,
-            authorized_removal,
-            spindle_rpm: Some(rpm),
-            execution,
-            ..Default::default()
+            input.plan_intent(tool_id, intent, chain, |goal| {
+                let mut blocked = Vec::new();
+                let planned = chipwise_chain::with_permitted_removal_with_backend(
+                    &op,
+                    env_input,
+                    &authorized_removal,
+                    input.contact_backend,
+                    |op, env, linker| {
+                        let _timer = timing::stage("hole strategy");
+                        prepared.preview(op, env, linker, &mut blocked)
+                    },
+                )
+                .map(|(planned, _)| planned)
+                .map_err(|failure| {
+                    if let Some(error) = failure.plan_error.as_deref()
+                        && let Some(refusal) = breakthrough_refusal(error, &goal.cuts, &input)
+                    {
+                        return refusal;
+                    }
+                    scene_error(failure)
+                })?;
+                // A drill's tip travels past the depth its full diameter reaches. A
+                // through hole that full diameter does not reach the exit of is left
+                // short, as a depth limited above a fixture leaves it, and says so.
+                let leftovers = short_through_hole_readouts(
+                    &goal
+                        .cuts
+                        .short_through_holes(input.job().finish_tolerance_mm()),
+                    input.resolved_setup,
+                );
+                let execution = goal.cuts.drill_depths().map(|(tip, full)| {
+                    super::OperationExecution {
+                        readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
+                    "leftovers": leftovers}}),
+                        notes: Vec::new(),
+                    }
+                });
+                let preview_diagnostic = blocked.iter().find_map(|(_, _, error)| {
+                    breakthrough_refusal(error, &goal.cuts, &input)
+                        .map(|error| error.diagnostic(input.resolved_setup))
+                });
+                let mut collisions = Vec::new();
+                for (span, item, error) in blocked {
+                    let (
+                        PlanErrorKind::HoleFixtureCollision {
+                            fixture, fraction, ..
+                        },
+                        Some(at),
+                    ) = (&error.kind, error.location)
+                    else {
+                        return Err(to_next_error(error));
+                    };
+                    collisions.push(chipwise_camcore::pipeline::PathCollision::new(
+                        span,
+                        item,
+                        *fraction,
+                        at,
+                        format!("The tool contacts fixture {fixture}."),
+                        error.finding(),
+                    ));
+                }
+                Ok(PlannedOperation {
+                    collisions,
+                    preview_diagnostic,
+                    path: planned.path,
+                    hole_notes: planned.notes,
+                    omitted: planned.omitted,
+                    authorized_removal,
+                    spindle_rpm: Some(rpm),
+                    execution,
+                    ..Default::default()
+                })
+            })
         })
     }
 }
@@ -742,7 +769,7 @@ impl CycleLevels {
 
 fn breakthrough_refusal(
     error: &PlanError,
-    strategy: &Holes,
+    strategy: &ResolvedHoles,
     input: &NextPlanInput<'_>,
 ) -> Option<NextPlanError> {
     let PlanErrorKind::HoleFixtureCollision {
@@ -769,7 +796,8 @@ fn breakthrough_refusal(
         || to_setup(tip.to_array())[2] >= stock_bottom
         // A tip below the surface the part rests on breaks through, whether
         // or not the model names the hole as through.
-        || !strategy.holes.iter().any(|hole| {
+        || !strategy.sites.iter().any(|site| {
+            let hole = &site.hole;
             let travel = hole.mouth - tip;
             travel.cross(axis).length() <= 1e-6 && travel.dot(axis) >= hole.depth_mm - 1e-6
         })
@@ -782,12 +810,11 @@ fn breakthrough_refusal(
         // A depth override applies to every hole in the operation. Only offer
         // it when all holes still have positive travel and none is deepened.
         strategy
-            .holes
+            .sites
             .iter()
-            .all(|hole| {
-                let mouth = to_operation(hole.mouth.to_array())[2];
-                hole.tip_depth_mm
-                    .is_some_and(|depth| limit >= mouth - depth)
+            .all(|site| {
+                let mouth = to_operation(site.hole.mouth.to_array())[2];
+                limit + strategy.axial_stock_mm >= mouth - site.tip_travel_mm
                     && limit + strategy.axial_stock_mm < mouth
             })
             .then_some(limit)
@@ -1211,270 +1238,11 @@ fn bore_material_depth(
     Ok(depth.max(hole.depth_mm))
 }
 
-struct Dimensions {
-    top: f64,
-    depth: f64,
-    diameter: f64,
-    through: bool,
-    thread_pitch: Option<f64>,
-    thread: Option<Thread>,
-    thread_pilot: bool,
-    tip_depth: Option<f64>,
-    backing_allowance: Option<f64>,
-}
+mod dimensions;
+use dimensions::Dimensions;
+pub(crate) use dimensions::drilling_depth;
 
 impl Dimensions {
-    fn read(
-        group: &Value,
-        operation: PlanOperation<'_>,
-        kind: HoleKind,
-        stock_bottom: f64,
-        part_bottom: Option<f64>,
-        tool_diameter: f64,
-        point_angle: Option<f64>,
-        breakthrough: f64,
-        heights: Option<&Resolved>,
-    ) -> Result<Self, String> {
-        let top = group["top_z"]
-            .as_f64()
-            .ok_or("Hole geometry needs a mouth level.")?;
-        let spot = matches!(kind, HoleKind::SpotDrill);
-        let drill = matches!(kind, HoleKind::Drilling);
-        let feature_through = group["bottom"] == "through" || group["through"] == true;
-        let diameter = group["major"]
-            .as_f64()
-            .or_else(|| group["diameter"].as_f64())
-            .ok_or("Hole geometry needs a diameter.")?;
-        let floor = group["bottom_z"]
-            .as_f64()
-            .or_else(|| group["floor_z"].as_f64());
-        let depth = if spot {
-            diameter
-        } else {
-            top - floor.ok_or("Hole geometry needs a bottom level.")?
-        };
-        let selected_floor = match heights.and_then(|h| h.get(Slot::Bottom)) {
-            Some(Level::At(z)) => Some(z),
-            Some(Level::Hole { anchor, offset }) => {
-                let base = match anchor {
-                    HoleAnchor::Top => top,
-                    HoleAnchor::Bottom => floor.ok_or("Hole geometry needs a bottom level.")?,
-                };
-                if base + offset >= top - 1e-9 {
-                    return Err("The bottom height is at or above this hole's top.".into());
-                }
-                Some(base + offset)
-            }
-            _ => explicit_number(operation, &params::FLOOR_Z)?,
-        };
-        let thread_pitch = group["pitch"].as_f64();
-        let thread = if matches!(kind, HoleKind::Tapping | HoleKind::ThreadMill)
-            && (group["thread_depth_mm"].is_number() || kind == HoleKind::ThreadMill)
-        {
-            let pitch_mm = thread_pitch.ok_or("Recognized thread geometry needs a pitch.")?;
-            if explicit_number(operation, &params::PITCH)?
-                .is_some_and(|requested| (requested - pitch_mm).abs() > 1e-6)
-            {
-                return Err("The requested pitch differs from the recognized thread pitch.".into());
-            }
-            let length = group["thread_depth_mm"].as_f64().unwrap_or(depth);
-            let depth_mm = selected_floor.map_or(length, |floor| top - floor);
-            if depth_mm <= 0.0 || depth_mm > length + 1e-6 {
-                return Err("The selected depth is outside the recognized thread length.".into());
-            }
-            Some(Thread {
-                major_diameter_mm: diameter,
-                depth_mm,
-                pitch_mm,
-            })
-        } else {
-            None
-        };
-        let diameter = if thread.is_some() {
-            group["start_diameter"]
-                .as_f64()
-                .ok_or("Recognized thread geometry needs a pilot diameter.")?
-        } else {
-            diameter
-        };
-        let through = feature_through
-            && selected_floor
-                .zip(floor)
-                .is_none_or(|(selected, exit)| selected <= exit);
-        let explicit_tip = explicit_number(operation, &params::DEPTH_Z)?;
-        let bore_exit = if kind == HoleKind::Bore {
-            BoreExit::new(
-                heights.and_then(|h| h.drill_tip_through_bottom),
-                heights.and_then(|h| h.break_through_depth),
-                breakthrough,
-            )
-        } else {
-            BoreExit::Automatic(breakthrough)
-        };
-        if !matches!(bore_exit, BoreExit::Automatic(_)) {
-            if explicit_tip.is_some() {
-                return Err("Choose either a bore tip depth or a breakthrough setting.".into());
-            }
-            if axial_stock(operation)? != 0. {
-                return Err(
-                    "Remove axial stock to leave before setting the bore breakthrough.".into(),
-                );
-            }
-        }
-        let mut backing_allowance = None;
-        if let BoreExit::Through(extra) = bore_exit {
-            if !feature_through {
-                return Err(
-                    "Bore breakthrough requires a through hole at every selected location.".into(),
-                );
-            }
-            if selected_floor
-                .zip(floor)
-                .is_some_and(|(selected, exit)| selected != exit)
-            {
-                return Err(
-                    "Bore breakthrough requires the bottom at each hole's modeled exit.".into(),
-                );
-            }
-            if group["exit_clear_mm"].is_null() {
-                if floor.is_some_and(|z| z > stock_bottom) {
-                    backing_allowance = Some(extra);
-                }
-            } else {
-                let room = group["exit_clear_mm"]
-                    .as_f64()
-                    .filter(|clear| clear.is_finite() && *clear >= 0.)
-                    .map(crate::cutting::exit_room)
-                    .ok_or("Invalid clearance below the bore.")?;
-                if extra > room + 1e-9 {
-                    return Err(format!(
-                        "The bore needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
-                    ));
-                }
-            }
-        }
-        let depth = selected_floor.map_or(depth, |floor| top - floor);
-        let mut tip_depth = explicit_tip.map(|tip| top - tip);
-        let tip_length = point_angle.map_or(0.0, |angle| tool_diameter / 2.0 / (angle / 2.0).tan());
-        let mut depth = depth;
-        if tip_depth.is_none() && drill && !through && selected_floor.is_none() {
-            let limit = match group["bottom"].as_str() {
-                Some("drill_point") => group["tip_limit_z"].as_f64(),
-                Some("flat" | "unknown") | None => floor,
-                _ => None,
-            };
-            if let Some(limit) = limit {
-                tip_depth = Some((depth + tip_length).min(top - limit.max(stock_bottom)));
-            }
-        }
-        if tip_depth.is_none() && through && drill {
-            let exit = top - depth;
-            let room = crate::cutting::through_drill_room(
-                exit,
-                group["exit_clear_mm"].as_f64(),
-                stock_bottom,
-                part_bottom,
-            );
-            tip_depth = Some(depth + (tip_length + breakthrough).min(room));
-        } else if tip_depth.is_none()
-            && through
-            && !matches!(
-                kind,
-                HoleKind::SpotDrill | HoleKind::Tapping | HoleKind::ThreadMill
-            )
-        {
-            let end = top - depth;
-            let clearance = group["exit_clear_mm"].as_f64();
-            let extra = bore_exit.travel(end, clearance, stock_bottom);
-            if clearance.is_some() || !matches!(bore_exit, BoreExit::Automatic(_)) {
-                tip_depth = Some(depth + extra);
-            } else {
-                depth += extra;
-            }
-        }
-        if let Some(Level::Chamfer {
-            diameter: by_diameter,
-            value,
-            offset,
-        }) = heights.and_then(|h| h.get(Slot::Bottom))
-        {
-            if point_angle.is_none() || !matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling) {
-                return Err("A chamfer depth needs a pointed spot drill or drill.".into());
-            }
-            let wanted = if by_diameter {
-                value
-            } else {
-                diameter + 2.0 * value
-            };
-            if wanted > tool_diameter + 1e-9 {
-                return Err(format!(
-                    "The chamfer needs a {wanted:.3} mm diameter, wider than the {tool_diameter:.3} mm tool."
-                ));
-            }
-            if by_diameter && wanted <= diameter {
-                return Err(format!(
-                    "The chamfer diameter must be larger than the {diameter:.3} mm hole."
-                ));
-            }
-            // The point's length scales with diameter: reuse the full tool's tip length.
-            let tip = wanted * tip_length / tool_diameter - offset;
-            if tip <= 0.0 {
-                return Err("The chamfer depth offset lifts the tip above the hole top.".into());
-            }
-            tip_depth = Some(tip);
-        }
-        if let Some(tip_through) = heights
-            .and_then(|h| h.drill_tip_through_bottom)
-            .filter(|_| drill)
-        {
-            // A blind hole has nothing to break through unless one is asked for.
-            let extra = if tip_through {
-                tip_length
-                    + heights
-                        .and_then(|h| h.break_through_depth)
-                        .unwrap_or(if through { breakthrough } else { 0.0 })
-            } else {
-                0.0
-            };
-            let tip = depth + extra;
-            let tip_z = top - tip;
-            if through {
-                let room = crate::cutting::through_drill_room(
-                    top - depth,
-                    group["exit_clear_mm"].as_f64(),
-                    stock_bottom,
-                    part_bottom,
-                );
-                if extra > room + 1e-9 {
-                    return Err(format!(
-                        "The drill tip needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
-                    ));
-                }
-            } else if let Some(limit) = floor
-                && tip_z < limit - 1e-6
-            {
-                return Err(
-                    "Drill tip through bottom would cut below this blind hole's floor. Raise the bottom height.".into(),
-                );
-            }
-            tip_depth = Some(tip);
-        }
-        Ok(Self {
-            top,
-            backing_allowance,
-            depth,
-            diameter,
-            through,
-            thread_pitch,
-            thread,
-            thread_pilot: group["thread"]["optional_thread"] != true
-                && group["thread"]["start_diameter"]
-                    .as_f64()
-                    .is_some_and(|pilot| (pilot - diameter).abs() < 1e-6),
-            tip_depth,
-        })
-    }
-
     fn compatible(&self, kind: HoleKind, tool: f64, tolerance: f64) -> bool {
         let gap = self.diameter - tool;
         match kind {

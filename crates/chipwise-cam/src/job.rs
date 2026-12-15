@@ -284,58 +284,6 @@ impl<'a> Library<'a> {
         ))
     }
 
-    fn drilling_depth(
-        target: &Value,
-        tool: &Value,
-        stock_bottom: f64,
-        part_bottom: Option<f64>,
-        breakthrough: f64,
-        wanted: &Value,
-    ) -> Result<(f64, &'static str), String> {
-        let axial_stock = wanted[setting::LEAVE_FLOORS.native]
-            .as_f64()
-            .or_else(|| wanted[setting::STOCK_TO_LEAVE.native].as_f64())
-            .unwrap_or_default();
-        if let Some(tip) = wanted[setting::DEPTH_Z.native].as_f64() {
-            return Ok((tip + axial_stock, "tip"));
-        }
-        let feature_bottom = num(target, "bottom_z")?;
-        let requested_floor = wanted[setting::FLOOR_Z.native].as_f64();
-        let bottom = requested_floor.unwrap_or(feature_bottom);
-        let tip = cutting::drill_tip_length(tool)?;
-        let through = (target["bottom"] == "through" || target["through"] == true)
-            && bottom <= feature_bottom;
-        let (depth, reference) = if through {
-            let room = cutting::through_drill_room(
-                bottom,
-                target["exit_clear_mm"].as_f64(),
-                stock_bottom,
-                part_bottom,
-            );
-            if room >= tip {
-                (bottom - breakthrough.min(room - tip), "full_diameter")
-            } else {
-                (bottom - room.max(0.), "tip")
-            }
-        } else if requested_floor.is_some()
-            || (target["bottom"] == "drill_point" && target["tip_limit_z"].is_null())
-        {
-            (bottom, "full_diameter")
-        } else if target["bottom"] == "drill_point"
-            && let Some(apex) = target["tip_limit_z"].as_f64()
-        {
-            let limit = apex.max(stock_bottom);
-            if bottom - tip >= limit {
-                (bottom, "full_diameter")
-            } else {
-                (limit, "tip")
-            }
-        } else {
-            (bottom.max(stock_bottom), "tip")
-        };
-        Ok((depth + axial_stock, reference))
-    }
-
     fn preferred(&self, kinds: &[&str], fits: impl Fn(&Value) -> bool) -> Option<&'a Value> {
         let order = |a: &&Value, b: &&Value| {
             diameter(a)
@@ -1761,17 +1709,14 @@ impl CutContext<'_> {
                 .as_f64()
                 .unwrap_or(diameter(tool))
                 .min(diameter(tool));
-            let half_angle = num(tool, "point_angle")?.to_radians() / 2.;
-            (Some(top - width / 2. / half_angle.tan()), "tip")
+            let point = chipwise_ops_prismatic::holes::point_height(
+                width,
+                Some(num(tool, "point_angle")?.to_radians()),
+            );
+            (Some(top - point), "tip")
         } else if kind == Drilling {
-            let (z, reference) = Library::drilling_depth(
-                target,
-                tool,
-                stock_bottom,
-                self.setup["part_bounds"]["min"][2].as_f64(),
-                breakthrough,
-                wanted,
-            )?;
+            let (z, reference) =
+                crate::engine::drilling_depth(operation, target, tool, self.setup, breakthrough)?;
             (Some(z), reference)
         } else if matches!(kind, Reaming | BoringCycle | Tapping) {
             (floor, "tip")

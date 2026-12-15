@@ -108,7 +108,9 @@ impl ResolvedOperation {
         linker: &dyn Linker,
         options: &PlanOptions,
     ) -> Result<(Linked<Toolpath>, Self), PlanError> {
-        let (mut passes, trimmed) = CheckedPasses::resolve(job, env, options)?;
+        let scheduling = linker.scheduling_constraints();
+        let trimmed = resolve_passes(job, env, options, false, scheduling, None)?;
+        let (mut passes, trimmed) = CheckedPasses::from_resolved(job, env, options, trimmed);
         // Fixture clipping leaves stretches out too; the authored cuts keep
         // it. What even they leave out is unknown, and trimmed.
         let authoring = PlanOptions {
@@ -119,7 +121,7 @@ impl ResolvedOperation {
             collision_response: super::CollisionResponse::Trim,
             ..job.clone()
         };
-        let authored = resolve_passes(&authoring_job, env, &authoring, true, None)?;
+        let authored = resolve_passes(&authoring_job, env, &authoring, true, scheduling, None)?;
         // The order the linker cuts the trimmed passes in is the one their
         // engagement is planned for.
         let reference = passes.link(job, env, linker, trimmed.tolerance)?.path;

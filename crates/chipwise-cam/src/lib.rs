@@ -16,6 +16,7 @@ pub mod finish_selection;
 pub mod fixtures;
 pub mod freeform;
 pub mod geometry_identity;
+pub mod intent;
 pub mod job;
 mod job_policy;
 mod model;
@@ -307,6 +308,9 @@ pub struct ExportEligibility {
 /// One operation's deterministic outcome and its activity during this plan.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 pub struct OperationOutcome {
+    /// Objective supplied to the generator, even for a successful empty plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intent: Option<Arc<intent::MachiningIntent>>,
     #[serde(flatten)]
     value: Value,
     /// Planner refusal or omission, before setup-frame presentation.
@@ -391,6 +395,12 @@ fn finish_planning(
 }
 
 impl OperationOutcome {
+    /// What this operation aimed to machine. A retained target makes no
+    /// claim about the material actually removed.
+    pub fn intent(&self) -> Option<&intent::MachiningIntent> {
+        self.intent.as_deref()
+    }
+
     /// Fixtures that trimmed this operation's published cutting path.
     pub fn fixture_leftovers(&self) -> impl Iterator<Item = &str> {
         self.value["fixture_leftovers"]
@@ -744,7 +754,13 @@ type DraftFn = Arc<dyn Fn(DraftGeometry<'_>) + Send + Sync>;
 
 // The strategy panic guard must never turn an observer unwind into a
 // machining refusal, or permit the interrupted operation to be cached.
-struct DraftPanic(Box<dyn std::any::Any + Send>);
+struct ObserverPanic(Box<dyn std::any::Any + Send>);
+
+fn observe(report: impl FnOnce()) {
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(report)) {
+        std::panic::resume_unwind(Box::new(ObserverPanic(payload)));
+    }
+}
 
 #[derive(Clone, Copy)]
 enum PlanScope<'a> {
@@ -766,6 +782,7 @@ pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
     built: Option<PlanBuiltFn>,
+    intent: Option<intent::IntentObserver>,
     draft_geometry: Option<DraftFn>,
     cancellation: CancellationToken,
     operations: engine::operation_cache::OperationCache,
@@ -799,6 +816,7 @@ impl Planner {
             contact_backend: Default::default(),
             progress: None,
             built: None,
+            intent: None,
             draft_geometry: None,
             cancellation: Default::default(),
             operations,
@@ -886,6 +904,12 @@ impl Planner {
     /// Hands over each operation's toolpath as soon as it is planned. `None` stops it.
     pub fn set_built(&mut self, built: Option<PlanBuiltFn>) {
         self.built = built;
+    }
+
+    /// Observe provisional targets synchronously before generation. Clear
+    /// the observer between requests. Cache hits need no generation.
+    pub fn set_intent_observer(&mut self, observer: Option<intent::IntentObserver>) {
+        self.intent = observer;
     }
 
     /// Observe scheduled geometry for direct standard submissions only.
@@ -1236,6 +1260,9 @@ fn apply_heights(operation: &mut Operation, setup: &Value) -> Result<Option<Valu
 
 fn cutting_setup(setup: &Value) -> Value {
     json!({
+        // The lower face distinguishes an interior exit from an opening
+        // onto the table. Drill sizing and generation need the same datum.
+        "part_bounds":setup["part_bounds"],
         "stock":setup["stock"],
         "work_offset":setup["work_offset"],
         "vise_lowest_side_z":setup["vise_lowest_side_z"],
@@ -1908,6 +1935,7 @@ fn plan_job(
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
             let mut planning = None;
+            let mut intent = None;
             let mut adaptive_gaps = Vec::new();
             let mut contacts = Vec::new();
             let mut no_material = false;
@@ -2005,13 +2033,7 @@ fn plan_job(
                                 pieces,
                                 attempt: attempt.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                             };
-                            if let Err(payload) =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    report(event)
-                                }))
-                            {
-                                std::panic::resume_unwind(Box::new(DraftPanic(payload)));
-                            }
+                            observe(|| report(event));
                         })
                     });
                     let (mut publication, mut activity) = cache.operations.plan(
@@ -2021,9 +2043,12 @@ fn plan_job(
                         job_inputs(),
                         &mut job_stock,
                         &coolant_unavailable,
-                        drafts
-                            .as_ref()
-                            .map(|f| f as &chipwise_camcore::link::DraftObserver<'_>),
+                        Some(engine::Observers {
+                            intent: cache.intent.as_ref(),
+                            draft: drafts
+                                .as_ref()
+                                .map(|f| f as &chipwise_camcore::link::DraftObserver<'_>),
+                        }),
                     );
                     cache.check_canceled()?;
                     // A holder or spindle nose that hits something can often be
@@ -2297,6 +2322,7 @@ fn plan_job(
                 });
             }
             if let Some((planned, published)) = planned {
+                intent = planned.intent;
                 adaptive_gaps = planned.adaptive_gaps;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
@@ -2470,6 +2496,7 @@ fn plan_job(
                 outcome["stockLeft"] = warning;
             }
             operation_outcomes.push(OperationOutcome {
+                intent,
                 planning_finding: finding,
                 value: outcome,
                 retained_contacts: contacts,
@@ -2519,6 +2546,7 @@ fn plan_job(
             op.planned_order = None;
             publish_operation(op, &outcome);
             operation_outcomes.push(OperationOutcome {
+                intent: None,
                 planning_finding: planning_finding(&outcome, None),
                 value: outcome,
                 retained_contacts: Vec::new(),

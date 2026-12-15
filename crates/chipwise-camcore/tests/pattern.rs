@@ -128,6 +128,48 @@ fn lines_clip_to_arcs_holes_and_order_the_pieces_along_each_row() {
 }
 
 #[test]
+fn lines_keep_exact_quarter_turns_and_preserve_a_real_extra_row() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    let test = PatternTest::new();
+    let chart = plane();
+    let rows = |angle, width, height| {
+        let region = Region2::rectangle(Point2::ZERO, Point2::new(width, height)).unwrap();
+        ParallelLines {
+            angle,
+            stepover: 1.0,
+            direction: LineDirection::OneWay,
+            extend: 0.0,
+        }
+        .generate(&test.ctx(&chart, Some(&region), -0.5))
+        .unwrap()
+    };
+    for angle in [FRAC_PI_2, -FRAC_PI_2, 3.0 * FRAC_PI_2, 5.0 * FRAC_PI_2] {
+        let passes = rows(angle, 3.0, 7.0);
+        assert_eq!(passes.len(), 3);
+        for (i, pass) in passes.iter().enumerate() {
+            let x = i as f64 + 0.5;
+            let expected = if angle == -FRAC_PI_2 || angle == 3.0 * FRAC_PI_2 {
+                [Point2::new(x, 7.0), Point2::new(x, 0.0)]
+            } else {
+                [Point2::new(3.0 - x, 0.0), Point2::new(3.0 - x, 7.0)]
+            };
+            assert_eq!(endpoints(pass), expected);
+        }
+    }
+    let reverse = rows(PI, 12.0, 5.0);
+    assert_eq!(reverse.len(), 5);
+    assert_eq!(
+        endpoints(&reverse[0]),
+        [Point2::new(12., 4.5), Point2::new(0., 4.5)]
+    );
+
+    // Both perturbations genuinely project to more than three steps.
+    assert_eq!(rows(FRAC_PI_2, 3.0_f64.next_up(), 7.0).len(), 4);
+    assert_eq!(rows(FRAC_PI_2.next_up(), 3.0, 7.0).len(), 4);
+}
+
+#[test]
 fn lines_use_depth_metric_for_parallel_spacing_and_extension() {
     let test = PatternTest::new();
     let domain = Aabb2 {

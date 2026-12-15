@@ -74,6 +74,7 @@ pub(in crate::engine) fn assert_param_errors(
             stock: None,
         };
         let input = NextPlanInput {
+            resolution: Default::default(),
             job: &job,
             operation: crate::engine::PlanOperation::unrecorded(&operation),
             geometry,

@@ -36,7 +36,7 @@ const MIN_COVERAGE: f64 = 0.95;
 const MAX_WORKING_TRIANGLES: usize = 2_000_000;
 
 /// Geodesic front initialization and resulting cut order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     /// Advance in from the open boundary of each selected component.
     #[default]

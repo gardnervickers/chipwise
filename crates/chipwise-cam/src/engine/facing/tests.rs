@@ -41,15 +41,33 @@ fn production_facing_uses_the_bottom_mount() {
         .toolpaths
         .first()
         .unwrap_or_else(|| panic!("No bottom-facing path: {:?}", planned.operation_outcomes));
+    let Some(crate::intent::Target::Facing(goal)) = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == path.op.0)
+        .and_then(|outcome| outcome.intent())
+        .map(|intent| &intent.target)
+    else {
+        panic!("expected bottom facing intent")
+    };
+    let to_chart = goal.frame.frame.inverse();
+    assert_eq!(goal.frame.axis, Unit3::new(-Vec3::Z).unwrap());
+    assert!(goal.selection.is_none());
+    assert!(goal.stock_top_z > goal.cut_z);
     let mut cuts = 0;
     for (axis, movement) in cut_moves(path) {
         assert_eq!(axis, Unit3::new(-Vec3::Z).unwrap());
         assert!((movement.curve.start().z - part.bbox.min[2]).abs() < 1e-8);
+        for tip in [movement.curve.start(), movement.curve.end()] {
+            let local = to_chart.apply_point(PointIn::new(tip)).into_inner();
+            assert!((local.z - goal.cut_z).abs() < 1e-8);
+        }
         cuts += 1;
     }
     assert!(cuts > 0);
     let setup = &planned.plan["setups"][0];
     let top = setup["stock"]["max"][2].as_f64().unwrap();
+    assert_eq!(goal.stock_top_z, top);
     let zero = setup["origin_model"][2].as_f64().unwrap();
     for pose in [path.start_pose().unwrap(), path.end_pose().unwrap()] {
         assert!((zero - pose.tip.z - top - 23.).abs() < 1e-6);

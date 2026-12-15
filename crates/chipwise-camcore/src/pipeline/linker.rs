@@ -12,9 +12,12 @@ use chipwise_toolpath::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::select::{
-    Avoid,
-    obstacles::{AvoidMeshes, AvoidScenes},
+use crate::{
+    pattern::SchedulingConstraints,
+    select::{
+        Avoid,
+        obstacles::{AvoidMeshes, AvoidScenes},
+    },
 };
 
 use super::{
@@ -139,6 +142,11 @@ pub trait Linker: Send + Sync {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Linked<Vec<Span>>, PlanError>;
+
+    /// Expose a known transfer limit for advisory pass scheduling.
+    fn scheduling_constraints(&self) -> Option<SchedulingConstraints> {
+        None
+    }
 
     /// Include connector inputs in an operation fingerprint. Custom linkers
     /// may provide a stable, complete encoding of their settings and stock use.

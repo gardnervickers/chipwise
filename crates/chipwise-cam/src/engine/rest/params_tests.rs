@@ -28,6 +28,69 @@ fn rest_errors(library: &str, cases: &[(Value, &str)]) {
 }
 
 #[test]
+fn residual_objectives_preserve_source_and_limits_even_before_any_remaining_stock_is_found() {
+    use crate::intent::{FinishPattern, RestMode, RestSource, Target};
+    for kind in ["RestRough", "Rest", "Pencil"] {
+        let mut op = rest_operation(kind);
+        op["calculated"]["spindle_rpm"] = json!(10000.);
+        op["overrides"] = json!({
+            "stock_to_leave_mm": 0.1, "rest_tolerance_mm": 0.04,
+            "minimum_rest_volume_mm3": 0.25, "rest_overlap_mm": 0.3,
+            "floor_z_mm": -3.0, "stepover_mm": 0.6,
+        });
+        match kind {
+            "RestRough" => op["overrides"]["stepdown_mm"] = json!(1.5),
+            "Pencil" => op["overrides"]["offset_passes"] = json!(2),
+            _ => {
+                op["overrides"]["rest_source"] = json!("reference_tool");
+                op["overrides"]["reference_diameter_mm"] = json!(8.);
+                op["overrides"]["reference_corner_radius_mm"] = json!(0.75);
+                op["overrides"]["reference_allowance_mm"] = json!(0.4);
+                op["overrides"]["finish_strategy"] = json!("parallel");
+            }
+        }
+        let planned = plan_with_stub(
+            &RestPlanner,
+            &Value::Null,
+            Some(&rest_tool()),
+            &op,
+            &|input, _| {
+                assert_eq!(input.depth, -3.);
+                assert_eq!(input.allowance, 0.1);
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+        let Target::Rest(goal) = &planned.intent().unwrap().target else {
+            panic!()
+        };
+        assert_eq!(goal.floor_z, -3.);
+        assert_eq!(goal.settings.allowance_mm, 0.1);
+        assert_eq!(goal.settings.tolerance_mm, 0.04);
+        assert_eq!(goal.settings.min_volume_mm3, 0.25);
+        assert_eq!(goal.settings.overlap_mm, 0.3);
+        assert_eq!(goal.stepover_mm, 0.6);
+        match (kind, goal.mode, goal.settings.source) {
+            (
+                "Rest",
+                RestMode::Finish {
+                    pattern: FinishPattern::Parallel,
+                    ..
+                },
+                RestSource::Reference(reference),
+            ) => {
+                assert_eq!(reference.diameter_mm, 8.);
+                assert_eq!(reference.corner_radius_mm, 0.75);
+                assert_eq!(reference.allowance_mm, 0.4);
+            }
+            ("RestRough", RestMode::Rough { stepdown_mm: 1.5 }, RestSource::InProcess)
+            | ("Pencil", RestMode::Pencil { offset_passes: 2 }, RestSource::InProcess) => {}
+            _ => panic!("unexpected objective: {goal:?}"),
+        }
+    }
+}
+
+#[test]
 fn rest_common_parameter_errors() {
     rest_errors(
         "Rest",

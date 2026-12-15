@@ -12,6 +12,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 rayon.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 chipwise-stockview = { path = "../chipwise-stockview" }

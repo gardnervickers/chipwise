@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
     pattern::PatternCtx,
-    pipeline::{PlanError, Stage},
+    pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage},
     select::Target,
 };
 use chipwise_geom::{
@@ -12,10 +12,11 @@ use chipwise_geom::{
 };
 
 use super::{combine, invalid, planar_at};
+use chipwise_toolpath::OpId;
 
 pub(super) struct Level {
     pub(super) z: f64,
-    triangles: Vec<usize>,
+    pub(super) triangles: Vec<usize>,
 }
 
 pub(super) struct Floors<'a> {
@@ -80,7 +81,9 @@ impl<'a> Floors<'a> {
 
     pub(super) fn levels(
         &self,
-        ctx: &PatternCtx<'_>,
+        op: &OpId,
+        cancellation: &CancellationToken,
+        tolerance: f64,
         target: &Target,
         wanted: Option<f64>,
     ) -> Result<Vec<Level>, PlanError> {
@@ -89,8 +92,11 @@ impl<'a> Floors<'a> {
             Target::Faces(faces) => {
                 for face in faces {
                     if self.mesh.face_triangle_ranges(*face).is_empty() {
-                        return Err(invalid(
-                            ctx,
+                        return Err(PlanError::new(
+                            op,
+                            Stage::Pattern,
+                            None,
+                            PlanErrorKind::InvalidInput,
                             format!("Selected floor face {} has no triangles.", face.0),
                         ));
                     }
@@ -113,7 +119,7 @@ impl<'a> Floors<'a> {
             .enumerate()
         {
             if index % 4096 == 0 {
-                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                cancellation.check(op, Stage::Pattern)?;
             }
             if selected.as_ref().is_some_and(|faces| !faces.contains(face))
                 || !matches!(
@@ -137,7 +143,7 @@ impl<'a> Floors<'a> {
                 }
                 _ => high,
             };
-            if wanted.is_some_and(|z| (z - high).abs() > ctx.tolerance.total().max(self.epsilon)) {
+            if wanted.is_some_and(|z| (z - high).abs() > tolerance.max(self.epsilon)) {
                 continue;
             }
             floors.push((high, index));
@@ -172,7 +178,7 @@ impl<'a> Floors<'a> {
     pub(super) fn regions(
         &self,
         ctx: &PatternCtx<'_>,
-        level: Level,
+        level: &Level,
         tip: f64,
         corner: f64,
         wall: f64,
@@ -181,7 +187,7 @@ impl<'a> Floors<'a> {
         options: OffsetOptions,
     ) -> Result<Vec<(Region2, Option<Region2>)>, PlanError> {
         let mut region = Region2::from_projected_triangles(
-            level.triangles.into_iter().map(|index| {
+            level.triangles.iter().map(|&index| {
                 self.mesh.triangles()[index].map(|vertex| self.local[vertex as usize].truncate())
             }),
             options.tolerance_mm,
@@ -529,13 +535,19 @@ mod tests {
         let geometry = Floors::new(&mesh, frame.inverse());
         for (axial, x_boundary) in [(0.0, 2.95), (0.1, 3.05)] {
             let level = geometry
-                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::Faces(vec![FaceId(1)]),
+                    None,
+                )
                 .unwrap()
                 .remove(0);
             let region = geometry
                 .regions(
                     &ctx,
-                    level,
+                    &level,
                     axial,
                     0.5,
                     0.15,
@@ -600,13 +612,19 @@ mod tests {
         };
         let geometry = Floors::new(&mesh, frame.inverse());
         let level = geometry
-            .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+            .levels(
+                ctx.op,
+                ctx.cancellation,
+                ctx.tolerance.total(),
+                &Target::Faces(vec![FaceId(1)]),
+                None,
+            )
             .unwrap()
             .remove(0);
         let areas = geometry
             .regions(
                 &ctx,
-                level,
+                &level,
                 0.0,
                 0.0,
                 0.15,
@@ -676,6 +694,46 @@ mod tests {
     }
 
     #[test]
+    fn stepped_floor_resolution_groups_only_picked_faces_in_the_cutting_frame() {
+        // Chart (u,v,z) maps to part (z + 10,u,v). Three selected flats
+        // share two levels. The unselected patch also lies on the high one.
+        let mut stepped = [8., 6., 8., 8.]
+            .map(|x| rectangle(0., 4., 0., 5., x).map(|p| Point3::new(p.z, p.x, p.y)));
+        for (i, face) in stepped.iter_mut().enumerate() {
+            for p in face {
+                p.y += 6. * i as f64;
+            }
+        }
+        let mesh = patches(&stepped);
+        let frame = Rigid::from_axes(
+            Point3::new(10., 0., 0.),
+            chipwise_geom::Unit3::Y,
+            chipwise_geom::Unit3::Z,
+            1e-9,
+        )
+        .unwrap();
+        let resolution = super::super::FloorResolution::resolve(
+            &mesh,
+            frame,
+            0.01,
+            &Target::Faces(vec![FaceId(2), FaceId(1), FaceId(0)]),
+            None,
+            0.125,
+            &OpId("stepped".into()),
+            &Default::default(),
+        )
+        .unwrap();
+        let planes = resolution.planes();
+        let [high, low] = planes.as_ref() else {
+            panic!("two selected levels")
+        };
+        assert_eq!(high.faces, BTreeSet::from([FaceId(0), FaceId(2)]));
+        assert_eq!(low.faces, BTreeSet::from([FaceId(1)]));
+        assert_eq!((high.nominal_floor_z, high.cut_z), (-2., -1.875));
+        assert_eq!((low.nominal_floor_z, low.cut_z), (-4., -3.875));
+    }
+
+    #[test]
     fn rows_reach_the_narrow_end_of_a_taper_beside_a_wall() {
         use super::super::{FloorDirection, FloorFinish, FloorOptions, FloorPattern, Pass};
 
@@ -708,11 +766,17 @@ mod tests {
                 cancellation: &Default::default(),
             };
             let level = geometry
-                .levels(&ctx, &Target::WholePart, Some(0.))
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::WholePart,
+                    Some(0.),
+                )
                 .unwrap()
                 .remove(0);
             let areas = geometry
-                .regions(&ctx, level, 0., corner, 0.15, 0., 3.15, options)
+                .regions(&ctx, &level, 0., corner, 0.15, 0., 3.15, options)
                 .unwrap();
             assert_eq!(areas.len(), 2);
             assert!(areas[0].1.is_some() && areas[1].1.is_none());
@@ -815,13 +879,19 @@ mod tests {
             let mesh = patches(&faces);
             let geometry = Floors::new(&mesh, frame.inverse());
             let level = geometry
-                .levels(&ctx, &Target::WholePart, Some(0.))
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::WholePart,
+                    Some(0.),
+                )
                 .unwrap()
                 .remove(0);
             let areas = geometry
                 .regions(
                     &ctx,
-                    level,
+                    &level,
                     0.,
                     0.,
                     0.15,
@@ -874,11 +944,17 @@ mod tests {
         let geometry = Floors::new(&mesh, frame.inverse());
         for fill in [0., 5.] {
             let level = geometry
-                .levels(&ctx, &Target::WholePart, Some(0.))
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::WholePart,
+                    Some(0.),
+                )
                 .unwrap()
                 .remove(0);
             let areas = geometry
-                .regions(&ctx, level, 0., 0., 0., fill, 1., OffsetOptions::default())
+                .regions(&ctx, &level, 0., 0., 0., fill, 1., OffsetOptions::default())
                 .unwrap();
             let in_opening = Point2::new(11.4, 10.);
             assert_eq!(
@@ -977,13 +1053,19 @@ mod tests {
             let mesh = mesh(island);
             let geometry = Floors::new(&mesh, frame.inverse());
             let level = geometry
-                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::Faces(vec![FaceId(1)]),
+                    None,
+                )
                 .unwrap()
                 .remove(0);
             let region = geometry
                 .regions(
                     &ctx,
-                    level,
+                    &level,
                     0.0,
                     0.0,
                     0.0,
@@ -1054,13 +1136,19 @@ mod tests {
         let geometry = Floors::new(&mesh, frame.inverse());
         for fill in [0.0, 10.0] {
             let level = geometry
-                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::Faces(vec![FaceId(1)]),
+                    None,
+                )
                 .unwrap()
                 .remove(0);
             let region = geometry
                 .regions(
                     &ctx,
-                    level,
+                    &level,
                     0.0,
                     0.0,
                     0.0,

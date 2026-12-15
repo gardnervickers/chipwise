@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, SettingMap};
-use crate::chain::PlanInput;
+use crate::{chain::PlanInput, intent::ChamferIntent};
 
 pub(super) struct Planner;
 
@@ -78,7 +78,6 @@ impl NextPlanner for Planner {
             .map_err(|error| config(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| config(&input, Some(origin), message);
         let resolved = input.frame.clone().map_err(invalid)?;
-        let chart = resolved.chart();
         let operation = input.operation;
         let overrides = operation.overrides();
         let selection = selection(&input, overrides).map_err(invalid)?;
@@ -190,224 +189,249 @@ impl NextPlanner for Planner {
         if stock_to_leave < 0.0 {
             return Err(invalid("Chamfer stock to leave must be nonnegative".into()));
         }
-        let max_width = edges
-            .iter()
-            .filter_map(|edge| edge.modeled.map(|bevel| bevel.width))
-            .reduce(f64::max)
-            .unwrap_or(width);
-        let mut link = match settings(&[&params::CHAMFER_LEAD_RADIUS])? {
-            Some(radius) if radius < 0.0 => {
-                return Err(invalid("Chamfer lead radius must be nonnegative".into()));
-            }
-            Some(radius) => Chamfer::link_options(radius),
-            None => Chamfer::default_link_options(max_width),
-        };
-        if !guides.is_empty() {
-            link.leads.side = chipwise_camcore::link::LeadSide::Auto;
-            link.schedule.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
-        }
-        link.stock.local_clearance = true;
-        // A wide seat may have no air entry through its original pilot at
-        // full depth. Stage by the recipe's axial step unless the programmer
-        // specified the passes. Every later entry must clear the actual
-        // stock left by preceding cuts, including any skipped portions.
-        if edges
-            .iter()
-            .all(|edge| edge.modeled.is_some() && edge.curve.sweep() < 0.)
-        {
-            link.stock.linking = chipwise_camcore::link::StockLinking::Rolling;
-        }
-        let count = count.or_else(|| inward_passes(input.geometry, operation).map(f64::from));
-        let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
-            .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
-        if let Some(clearance) = settings(&[&params::CLEARANCE])? {
-            if clearance <= stock.max[2] {
-                return Err(invalid(
-                    "Chamfer clearance must be above the setup stock".into(),
-                ));
-            }
-            resolved.raise_clearance(&mut link, clearance);
-        }
         let mesh_reserve = input.part.mesh["deflection_mm"]
             .as_f64()
             .unwrap_or(0.0)
             .clamp(0.0, input.job().finish_tolerance_mm() * 0.4);
-        let pattern_settings = Settings {
-            width,
-            tip_offset,
-            max_pass_width,
-            // Leave a small radial reserve for the authored mesh's chordal
-            // error. This also keeps the sweeps off exact cone tangency.
-            stock_to_leave: stock_to_leave + mesh_reserve,
-        };
-        let policy = resolved.policy();
-        let run_as = |pattern: &Chamfer,
-                      collision_response: CollisionResponse<'static>|
-         -> Result<PlannedOperation, NextPlanError> {
-            let mut planned = chain(
-                &OpInput {
-                    op: OpId(operation.id().to_owned()),
-                    tool: ToolId(id.into()),
-                    chart: &chart,
-                    region: None,
-                    pattern,
-                    policy: &policy,
-                    projection: Projection::CheckOnly,
-                    fit_located_arcs: false,
-                    collision_response,
-                    allowance: 0.0,
-                    depth: stock.max[2],
-                    feeds: MoveFeeds {
-                        cut: feed,
-                        lead: feed,
-                        plunge,
-                        ramp: super::ramp_feed::entry_ramp_feed(
-                            calculated,
-                            Some(rpm),
-                            plunge,
-                            feed,
-                            input.machine.max_feed_mm_min,
-                            3.0,
-                        ),
-                        link: feed,
-                        retract: feed,
-                        rapid: None,
-                    },
-                    clearance_margin: link.clearance.safe_distance,
-                    parameters: Default::default(),
-                },
-                link.clone(),
-            )?;
-            planned.chamfer_notes.extend(pattern.notes());
-            let seen: BTreeSet<_> = planned
-                .path
-                .iter()
-                .flat_map(|path| &path.spans)
-                .filter_map(|span| match span {
-                    Span::ConstantAxis { moves, .. } => Some(moves),
-                    _ => None,
-                })
-                .flatten()
-                .filter(|motion| motion.kind == MoveKind::Cut)
-                .filter_map(|motion| motion.tag.pass)
-                .collect();
-            for (pass, at) in pattern.pass_starts().into_iter().enumerate() {
-                if !seen.contains(&(pass as u32))
-                    && !planned
-                        .chamfer_notes
-                        .iter()
-                        .any(|note| note.at.distance(at) <= 1e-8)
-                {
-                    planned.chamfer_notes.push(SkipNote {
-                        edge: String::new(),
-                        at,
-                        reason: SkipReason::Clearance,
-                        detail: None,
-                    });
-                }
-            }
-            let to_chart = resolved.frame.inverse();
-            for note in planned
-                .chamfer_notes
-                .iter_mut()
-                .filter(|n| n.edge.is_empty())
-            {
-                let local = to_chart.apply_point(PointIn::new(note.at)).into_inner();
-                let xy = Point2::new(local.x, local.y);
-                let distance = |edge: &Edge| {
-                    chipwise_trig::hypot(
-                        edge.curve.closest_point(xy).distance(xy),
-                        edge.top - local.z,
-                    )
-                };
-                if let Some(closest) = edges
-                    .iter()
-                    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                {
-                    note.edge.clone_from(&closest.id);
-                }
-            }
-            Ok(planned)
-        };
-        let run = |pattern: &Chamfer| run_as(pattern, CollisionResponse::Trim);
-        // A chamfer that collisions leave with nothing to cut keeps its whole
-        // path instead, each collision located, and posting stays blocked.
-        // `None` when no collision reproduces on a complete route.
-        let preview = |pattern: &Chamfer| match run_as(pattern, CollisionResponse::Fail) {
-            Err(error) if input.chain.inputs.cancellation.is_cancelled() => Err(error),
-            Ok(kept) if kept.path.is_some() && kept.collision_refusal.is_some() => Ok(Some(kept)),
-            _ => Ok(None),
-        };
-        let build = |settings: Settings| {
-            let mut settings = settings;
-            if let Some(count) = count {
-                let step = (max_width - stock_to_leave).max(f64::EPSILON) / count;
-                settings.max_pass_width =
-                    Some(settings.max_pass_width.map_or(step, |max| max.min(step)));
-            }
-            Chamfer::new(edges.clone(), settings, selection.clone())
-                .protect_sharp_caps()
-                .with_guide_edges(guide_edges.clone())
-        };
-        let authored = build(pattern_settings.clone());
-        let mut planned = match run(&authored) {
-            Err(error) if collision_refusal(&error) => preview(&authored)?.ok_or(error)?,
-            result => result?,
-        };
-        if crate::chamfer_surface::interior(input.part, input.geometry)
-            && planned
-                .chamfer_notes
-                .iter()
-                .any(|n| n.reason == SkipReason::Clearance)
-        {
-            match run(&build(pattern_settings.clone()).with_local_sweeps()) {
-                Err(error) if input.chain.inputs.cancellation.is_cancelled() => return Err(error),
-                Ok(refined)
-                    if refined.path.is_some()
-                        && (planned.path.is_none() || refined.chamfer_notes.is_empty()) =>
-                {
-                    planned = refined;
-                }
-                _ => {}
-            }
+        if tip_offset.is_some_and(|offset| !offset.is_finite()) {
+            return Err(invalid("Chamfer tip offset must be finite.".into()));
         }
-        // A pinned tip offset stays as authored; its skipped intervals are
-        // reported. Only an automatic contact falls back to the tip.
-        if tip_offset.is_none()
-            && planned.path.is_none()
-            && planned.chamfer_notes.iter().any(|note| {
-                matches!(
-                    note.reason,
-                    SkipReason::Clearance
-                        | SkipReason::NoAirEntry
-                        | SkipReason::CutterMismatch
-                        | SkipReason::TooShort { .. }
-                )
-            })
-        {
-            let shallower = build(Settings {
-                tip_offset: Some(0.0),
-                ..pattern_settings
-            });
-            let alternate = match run(&shallower) {
-                Err(error) if collision_refusal(&error) => None,
-                result => Some(result?),
+        let intent = ChamferIntent {
+            frame: resolved,
+            sources: crate::intent::CurveSources::resolve(input.geometry, operation.targets())
+                .map_err(invalid)?,
+            edges,
+            selection,
+            guide_edges,
+            sharp_width_mm: width,
+            tip_offset_mm: tip_offset,
+            radial_allowance_mm: stock_to_leave,
+            mesh_reserve_mm: mesh_reserve,
+        };
+        input.plan_intent(id, intent, chain, |target| {
+            let chart = target.frame.chart();
+            let max_width = target
+                .edges
+                .iter()
+                .filter_map(|edge| edge.modeled.map(|bevel| bevel.width))
+                .reduce(f64::max)
+                .unwrap_or(target.sharp_width_mm);
+            let mut link = match settings(&[&params::CHAMFER_LEAD_RADIUS])? {
+                Some(radius) if radius < 0.0 => {
+                    return Err(invalid("Chamfer lead radius must be nonnegative".into()));
+                }
+                Some(radius) => Chamfer::link_options(radius),
+                None => Chamfer::default_link_options(max_width),
             };
-            if let Some(alternate) = alternate.filter(|alternate| {
-                alternate.path.is_some()
-                    || alternate.chamfer_notes.len() < planned.chamfer_notes.len()
-            }) {
-                planned = alternate;
+            if !target.guide_edges.is_empty() {
+                link.leads.side = chipwise_camcore::link::LeadSide::Auto;
+                link.schedule.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
             }
-        }
-        // The preview itself confirms a collision on a complete route.
-        if planned.path.is_none()
-            && let Some(kept) = preview(&authored)?
-        {
-            planned = kept;
-        }
-        planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+            link.stock.local_clearance = true;
+            // A wide seat may have no air entry through its original pilot at
+            // full depth. Stage by the recipe's axial step unless the programmer
+            // specified the passes. Every later entry must clear the actual
+            // stock left by preceding cuts, including any skipped portions.
+            if target
+                .edges
+                .iter()
+                .all(|edge| edge.modeled.is_some() && edge.curve.sweep() < 0.)
+            {
+                link.stock.linking = chipwise_camcore::link::StockLinking::Rolling;
+            }
+            let count = count.or_else(|| inward_passes(input.geometry, operation).map(f64::from));
+            let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
+                .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
+            if let Some(clearance) = settings(&[&params::CLEARANCE])? {
+                if clearance <= stock.max[2] {
+                    return Err(invalid(
+                        "Chamfer clearance must be above the setup stock".into(),
+                    ));
+                }
+                target.frame.raise_clearance(&mut link, clearance);
+            }
+            let pattern_settings = Settings {
+                width: target.sharp_width_mm,
+                tip_offset: target.tip_offset_mm,
+                max_pass_width,
+                // Leave a small radial reserve for the authored mesh's chordal
+                // error. This also keeps the sweeps off exact cone tangency.
+                stock_to_leave: target.radial_allowance_mm + target.mesh_reserve_mm,
+            };
+            let policy = target.frame.policy();
+            let run_as = |pattern: &Chamfer,
+                          collision_response: CollisionResponse<'static>|
+             -> Result<PlannedOperation, NextPlanError> {
+                let mut planned = chain(
+                    &OpInput {
+                        op: OpId(operation.id().to_owned()),
+                        tool: ToolId(id.into()),
+                        chart: &chart,
+                        region: None,
+                        pattern,
+                        policy: &policy,
+                        projection: Projection::CheckOnly,
+                        fit_located_arcs: false,
+                        collision_response,
+                        allowance: 0.0,
+                        depth: stock.max[2],
+                        feeds: MoveFeeds {
+                            cut: feed,
+                            lead: feed,
+                            plunge,
+                            ramp: super::ramp_feed::entry_ramp_feed(
+                                calculated,
+                                Some(rpm),
+                                plunge,
+                                feed,
+                                input.machine.max_feed_mm_min,
+                                3.0,
+                            ),
+                            link: feed,
+                            retract: feed,
+                            rapid: None,
+                        },
+                        clearance_margin: link.clearance.safe_distance,
+                        parameters: Default::default(),
+                    },
+                    link.clone(),
+                )?;
+                planned.chamfer_notes.extend(pattern.notes());
+                let seen: BTreeSet<_> = planned
+                    .path
+                    .iter()
+                    .flat_map(|path| &path.spans)
+                    .filter_map(|span| match span {
+                        Span::ConstantAxis { moves, .. } => Some(moves),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|motion| motion.kind == MoveKind::Cut)
+                    .filter_map(|motion| motion.tag.pass)
+                    .collect();
+                for (pass, at) in pattern.pass_starts().into_iter().enumerate() {
+                    if !seen.contains(&(pass as u32))
+                        && !planned
+                            .chamfer_notes
+                            .iter()
+                            .any(|note| note.at.distance(at) <= 1e-8)
+                    {
+                        planned.chamfer_notes.push(SkipNote {
+                            edge: String::new(),
+                            at,
+                            reason: SkipReason::Clearance,
+                            detail: None,
+                        });
+                    }
+                }
+                let to_chart = target.frame.frame.inverse();
+                for note in planned
+                    .chamfer_notes
+                    .iter_mut()
+                    .filter(|n| n.edge.is_empty())
+                {
+                    let local = to_chart.apply_point(PointIn::new(note.at)).into_inner();
+                    let xy = Point2::new(local.x, local.y);
+                    let distance = |edge: &Edge| {
+                        chipwise_trig::hypot(
+                            edge.curve.closest_point(xy).distance(xy),
+                            edge.top - local.z,
+                        )
+                    };
+                    if let Some(closest) = target
+                        .edges
+                        .iter()
+                        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                    {
+                        note.edge.clone_from(&closest.id);
+                    }
+                }
+                Ok(planned)
+            };
+            let run = |pattern: &Chamfer| run_as(pattern, CollisionResponse::Trim);
+            // A chamfer that collisions leave with nothing to cut keeps its whole
+            // path instead, each collision located, and posting stays blocked.
+            // `None` when no collision reproduces on a complete route.
+            let preview = |pattern: &Chamfer| match run_as(pattern, CollisionResponse::Fail) {
+                Err(error) if input.chain.inputs.cancellation.is_cancelled() => Err(error),
+                Ok(kept) if kept.path.is_some() && kept.collision_refusal.is_some() => {
+                    Ok(Some(kept))
+                }
+                _ => Ok(None),
+            };
+            let build = |settings: Settings| {
+                let mut settings = settings;
+                if let Some(count) = count {
+                    let step = (max_width - target.radial_allowance_mm).max(f64::EPSILON) / count;
+                    settings.max_pass_width =
+                        Some(settings.max_pass_width.map_or(step, |max| max.min(step)));
+                }
+                Chamfer::new(target.edges.clone(), settings, target.selection.clone())
+                    .protect_sharp_caps()
+                    .with_guide_edges(target.guide_edges.clone())
+            };
+            let authored = build(pattern_settings.clone());
+            let mut planned = match run(&authored) {
+                Err(error) if collision_refusal(&error) => preview(&authored)?.ok_or(error)?,
+                result => result?,
+            };
+            if crate::chamfer_surface::interior(input.part, input.geometry)
+                && planned
+                    .chamfer_notes
+                    .iter()
+                    .any(|n| n.reason == SkipReason::Clearance)
+            {
+                match run(&build(pattern_settings.clone()).with_local_sweeps()) {
+                    Err(error) if input.chain.inputs.cancellation.is_cancelled() => {
+                        return Err(error);
+                    }
+                    Ok(refined)
+                        if refined.path.is_some()
+                            && (planned.path.is_none() || refined.chamfer_notes.is_empty()) =>
+                    {
+                        planned = refined;
+                    }
+                    _ => {}
+                }
+            }
+            // A pinned tip offset stays as authored; its skipped intervals are
+            // reported. Only an automatic contact falls back to the tip.
+            if target.tip_offset_mm.is_none()
+                && planned.path.is_none()
+                && planned.chamfer_notes.iter().any(|note| {
+                    matches!(
+                        note.reason,
+                        SkipReason::Clearance
+                            | SkipReason::NoAirEntry
+                            | SkipReason::CutterMismatch
+                            | SkipReason::TooShort { .. }
+                    )
+                })
+            {
+                let shallower = build(Settings {
+                    tip_offset: Some(0.0),
+                    ..pattern_settings
+                });
+                let alternate = match run(&shallower) {
+                    Err(error) if collision_refusal(&error) => None,
+                    result => Some(result?),
+                };
+                if let Some(alternate) = alternate.filter(|alternate| {
+                    alternate.path.is_some()
+                        || alternate.chamfer_notes.len() < planned.chamfer_notes.len()
+                }) {
+                    planned = alternate;
+                }
+            }
+            // The preview itself confirms a collision on a complete route.
+            if planned.path.is_none()
+                && let Some(kept) = preview(&authored)?
+            {
+                planned = kept;
+            }
+            planned.spindle_rpm = Some(rpm);
+            Ok(planned)
+        })
     }
 }
 
@@ -645,10 +669,11 @@ fn resolved_edges(region: &Value, selection: &Selection) -> Result<Vec<Edge>, St
         if width <= 0.0 || !(0.0..std::f64::consts::FRAC_PI_2).contains(&angle) || angle == 0.0 {
             return Err("Invalid modeled chamfer width or angle".into());
         }
-        Some(Bevel {
-            width,
-            depth: width / angle.tan(),
-        })
+        let depth = width / angle.tan();
+        if !depth.is_finite() {
+            return Err("Invalid modeled chamfer depth".into());
+        }
+        Some(Bevel { width, depth })
     } else {
         None
     };

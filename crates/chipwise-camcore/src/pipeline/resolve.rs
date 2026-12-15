@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     axis::{AccessRefusal, AccessRefusalReason, AxisDecision, AxisFreedom, PassPoint},
     chart::StandardChart,
-    pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SegmentIntent},
+    pattern::{LiftedChartPath, Pass, PassInfo, PatternCtx, SchedulingConstraints, SegmentIntent},
     select::{
         SelectionRegion, derive_region,
         obstacles::{AvoidMeshes, AvoidScenes},
@@ -252,7 +252,7 @@ pub(super) fn resolve_inner(
     options: &PlanOptions,
     stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
-    resolve_passes(job, env, options, false, stats)
+    resolve_passes(job, env, options, false, None, stats)
 }
 
 /// Only the preview entry point may retain a blocked cut. It independently
@@ -262,6 +262,7 @@ pub(super) fn resolve_passes(
     env: &PlanEnv<'_>,
     options: &PlanOptions,
     preview_cuts: bool,
+    scheduling: Option<SchedulingConstraints>,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
     let error =
@@ -354,7 +355,10 @@ pub(super) fn resolve_passes(
     let scene_poses = measure_stage(
         &mut stats,
         |times| &mut times.pattern_ms,
-        || job.pattern.generate_scene_poses(&pattern_ctx, job, env),
+        || {
+            job.pattern
+                .generate_scene_poses(&pattern_ctx, job, env, scheduling)
+        },
     );
     let explicit_targets = scene_poses.is_some();
     let mut regions = BTreeMap::new();

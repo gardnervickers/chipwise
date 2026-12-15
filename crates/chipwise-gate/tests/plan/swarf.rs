@@ -508,9 +508,10 @@ impl Pattern for Mutated<'_> {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        scheduling: Option<chipwise_camcore::pattern::SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         self.strategy
-            .generate_scene_poses(ctx, job, env)
+            .generate_scene_poses(ctx, job, env, scheduling)
             .map(|result| {
                 let mut passes = result?;
                 for pass in &mut passes {

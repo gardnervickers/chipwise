@@ -18,7 +18,7 @@ use chipwise_geom::{
 };
 
 /// Geometry of a nominal previous cutter and the stock it left on the part.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReferenceTool {
     /// Cutter diameter in mm.
     pub diameter_mm: f64,
@@ -29,7 +29,7 @@ pub struct ReferenceTool {
 }
 
 /// Source of excess material.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RestSource {
     /// Use the stock supplied by the operation chain.
     #[default]
@@ -39,7 +39,7 @@ pub enum RestSource {
 }
 
 /// Parameters common to the three rest strategies.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RestSettings {
     /// Source of the residual material.
     pub source: RestSource,

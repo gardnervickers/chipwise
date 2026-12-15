@@ -1,0 +1,665 @@
+//! Project one resolved objective into the workbench. The live proposal and
+//! the retained snapshot use exactly the same projection. Never send meshes,
+//! infer a target from settings or measure coverage from these values.
+
+use chipwise::strategy::select::{Selection, Target as Scope};
+use chipwise_cam::intent::{
+    Bands, ChamferIntent, ContourDirection, HoleIntent, HoleKind, HoleStop, MachiningIntent,
+    RestSource, RotaryBandIntent, RoughingIntent, SlotEnd, SurfaceFinish, SurfaceIntent,
+    SwarfInput, Target, Traversal, WallIntent,
+};
+use chipwise_geom::PointIn;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+#[derive(Clone, PartialEq, Serialize)]
+struct Fact {
+    label: &'static str,
+    value: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<&'static str>,
+}
+
+fn fact(label: &'static str, value: impl Into<Value>) -> Fact {
+    Fact {
+        label,
+        value: value.into(),
+        unit: None,
+    }
+}
+
+fn measure(label: &'static str, value: f64, unit: &'static str) -> Fact {
+    Fact {
+        unit: Some(unit),
+        ..fact(label, value)
+    }
+}
+
+fn mm(label: &'static str, value: f64) -> Fact {
+    measure(label, value, "mm")
+}
+
+fn degrees(label: &'static str, radians: f64) -> Fact {
+    measure(label, radians.to_degrees(), "°")
+}
+
+fn number(value: f64) -> String {
+    let rounded = super::rounded(value, 10_000.);
+    if rounded == 0. && value != 0. {
+        value.to_string()
+    } else {
+        rounded.to_string()
+    }
+}
+
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+#[derive(Serialize)]
+struct Group {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    facts: Vec<Fact>,
+}
+
+struct Readout {
+    summary: String,
+    groups: Vec<Group>,
+}
+
+impl Readout {
+    fn new(summary: String, common: Vec<Fact>) -> Self {
+        let mut view = Self {
+            summary,
+            groups: vec![],
+        };
+        view.push(None, common);
+        view
+    }
+
+    fn push(&mut self, label: Option<String>, mut facts: Vec<Fact>) {
+        // A non-finite quantity has no JSON number representation. Keep it
+        // out of the inspector even if another provider supplies one.
+        facts.retain(|row| !row.value.is_null());
+        if !facts.is_empty() {
+            self.groups.push(Group { label, facts });
+        }
+    }
+
+    /// Preserve selection order. A common set of dimensions is shown once.
+    /// When any site differs keep each site's identity, even when two of the
+    /// displayed numbers happen to round to the same value.
+    fn sites(
+        mut self,
+        sites: impl Iterator<Item = Vec<Fact>>,
+        label: impl Fn(usize) -> String,
+    ) -> Self {
+        let mut sites = sites.enumerate();
+        let Some((_, first)) = sites.next() else {
+            return self;
+        };
+        let Some((index, different)) = sites.find(|(_, facts)| *facts != first) else {
+            self.push(None, first);
+            return self;
+        };
+        for i in 0..index {
+            self.push(Some(label(i)), first.clone());
+        }
+        self.push(Some(label(index)), different);
+        for (i, facts) in sites {
+            self.push(Some(label(i)), facts);
+        }
+        self
+    }
+}
+
+pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
+    let view = match &intent.target {
+        Target::Holes(group) => holes(group),
+        Target::Walls(group) => walls(group),
+        Target::Roughing(goal) => roughing(goal),
+        Target::Rest(goal) => {
+            let mut facts = vec![
+                mm("Floor limit Z", goal.floor_z),
+                mm("Stock to leave", goal.settings.allowance_mm),
+                mm("Excess threshold", goal.settings.tolerance_mm),
+                measure("Minimum volume", goal.settings.min_volume_mm3, "mm³"),
+                mm("Overlap", goal.settings.overlap_mm),
+            ];
+            let source = match goal.settings.source {
+                RestSource::InProcess => "In-process stock",
+                RestSource::Reference(tool) => {
+                    facts.extend([
+                        mm("Reference diameter", tool.diameter_mm),
+                        mm("Corner radius", tool.corner_radius_mm),
+                        mm("Previous stock to leave", tool.allowance_mm),
+                    ]);
+                    "Reference tool"
+                }
+            };
+            let mut view = Readout::new(source.into(), facts);
+            view.push(None, selection(&goal.selection));
+            view
+        }
+        Target::Facing(goal) => {
+            let mut facts = vec![mm("Stock top Z", goal.stock_top_z)];
+            if let Some(z) = goal.nominal_floor_z {
+                facts.push(mm("Face Z", z));
+            }
+            facts.extend([
+                mm("Floor stock", goal.floor_allowance_mm),
+                mm("Cut Z", goal.cut_z),
+            ]);
+            Readout::new(format!("Face to Z{} mm", number(goal.cut_z)), facts)
+        }
+        Target::Floor(goal) => {
+            let mut facts = vec![
+                mm("Starting skin", goal.incoming_skin_mm),
+                mm("Floor stock", goal.floor_allowance_mm),
+                mm("Wall stock", goal.wall_allowance_mm),
+            ];
+            if goal.cut_over_holes_mm > 0. {
+                facts.push(mm("Cross holes up to", goal.cut_over_holes_mm));
+            }
+            Readout::new(count(goal.planes.len(), "floor level"), facts).sites(
+                goal.planes.iter().map(|plane| {
+                    vec![
+                        mm("Modeled floor Z", plane.nominal_floor_z),
+                        mm("Cut Z", plane.cut_z),
+                    ]
+                }),
+                |i| format!("Level {}", i + 1),
+            )
+        }
+        Target::Slots(goal) => {
+            let mut facts = vec![
+                mm("Wall stock", goal.wall_allowance_mm),
+                mm("Floor stock", goal.floor_allowance_mm),
+            ];
+            if let Some(z) = goal.requested_floor_z {
+                facts.push(mm("Depth limit Z", z));
+            }
+            Readout::new(count(goal.slots.len(), "slot"), facts).sites(
+                goal.slots.iter().map(|region| {
+                    let slot = &region.slot;
+                    let open = slot
+                        .ends
+                        .iter()
+                        .filter(|end| matches!(end, SlotEnd::Open))
+                        .count();
+                    vec![
+                        mm("Width", slot.width),
+                        fact("Open ends", open),
+                        mm("Rim Z", slot.top),
+                        mm(
+                            if region.through {
+                                "Modeled exit Z"
+                            } else {
+                                "Modeled floor Z"
+                            },
+                            region.nominal_floor_z,
+                        ),
+                        mm("Cut Z", goal.cut_z(region)),
+                    ]
+                }),
+                |i| format!("Slot {}", i + 1),
+            )
+        }
+        Target::Profile(goal) => {
+            let mut facts = vec![
+                mm("Floor Z", goal.nominal_floor_z),
+                mm("Cut Z", goal.cut_z),
+                mm("Wall stock", goal.wall_allowance_mm),
+                mm("Floor stock", goal.floor_allowance_mm),
+            ];
+            if goal.breakthrough_mm > 0. {
+                facts.extend([
+                    mm("Stock bottom Z", goal.stock_bottom_z),
+                    mm("Breakthrough", goal.breakthrough_mm),
+                ]);
+            }
+            if let Some(tabs) = &goal.tabs {
+                facts.extend([mm("Tab width", tabs.width), mm("Tab height", tabs.height)]);
+            }
+            Readout::new(
+                format!(
+                    "{} · {}",
+                    count(goal.boundaries.len(), "profile"),
+                    direction(goal.direction)
+                ),
+                facts,
+            )
+        }
+        Target::Chamfer(goal) => chamfer(goal),
+        Target::Trace(goal) => Readout::new(count(goal.strokes.len(), "trace"), vec![]).sites(
+            goal.strokes
+                .iter()
+                .map(|stroke| vec![mm("Start Z", stroke.start_z), mm("Cut Z", stroke.cut_z)]),
+            |i| format!("Trace {}", i + 1),
+        ),
+        Target::Surface(goal) => surface(goal),
+        Target::Swarf(goal) => {
+            let source = match &goal.source {
+                SwarfInput::Faces { .. } => "Ruled faces",
+                SwarfInput::Guides { .. } => "Paired guides",
+            };
+            let mut facts = vec![
+                mm("Radial offset", goal.radial_offset_mm),
+                mm("Floor offset", goal.options.floor_offset_mm),
+                mm("Fit tolerance", goal.options.near_ruled_tolerance_mm),
+                measure("Maximum tilt", goal.options.max_tilt_deg, "°"),
+            ];
+            if let Some(step) = goal.options.axial_step_mm {
+                facts.push(mm("Axial step", step));
+            }
+            facts.extend(selection(&goal.selection));
+            Readout::new(source.into(), facts)
+        }
+        Target::RotaryRough(goal) => {
+            let mut facts = vec![mm("Stock to leave", goal.allowance_mm)];
+            facts.extend(rotary_band(&goal.band));
+            Readout::new("Full turn".into(), facts)
+        }
+        Target::RotaryFinish(goal) => {
+            let mut facts = vec![
+                mm("Contact offset", goal.contact_offset_mm),
+                mm("Ridge height", goal.ridge_mm),
+            ];
+            let span = if let Some([start, sweep]) = goal.sector_mm {
+                facts.extend([
+                    degrees("Sector start", start / goal.frame.radius_mm),
+                    degrees("Sweep", sweep / goal.frame.radius_mm),
+                ]);
+                "Partial turn"
+            } else {
+                "Full turn"
+            };
+            facts.extend(rotary_band(&goal.band));
+            Readout::new(span.into(), facts)
+        }
+        Target::WrappedPocket(goal) => Readout::new(
+            format!("Wrap R{} mm", number(goal.frame.radius_mm)),
+            vec![
+                mm("Top level", goal.top_level_mm),
+                mm("Floor level", goal.floor_level_mm),
+                mm("Wall stock", goal.wall_allowance_mm),
+            ],
+        ),
+        Target::WrappedTrace(goal) => Readout::new(
+            count(goal.strokes.len(), "wrapped trace"),
+            vec![mm("Wrap radius", goal.frame.radius_mm)],
+        )
+        .sites(
+            goal.strokes.iter().map(|stroke| {
+                vec![
+                    mm("Reference radius", stroke.datum_radius_mm),
+                    mm("Cut level", stroke.cut_level_mm),
+                ]
+            }),
+            |i| format!("Trace {}", i + 1),
+        ),
+        _ => return None,
+    };
+    if view.groups.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "operation": intent.operation,
+        "setup": intent.setup,
+        "kind": intent.kind.as_str(),
+        "tool": intent.tool,
+        "summary": view.summary,
+        "groups": view.groups,
+    }))
+}
+
+fn holes(group: &HoleIntent) -> Readout {
+    let method = match group.cuts.kind {
+        HoleKind::SpotDrill => "Spot drill",
+        HoleKind::Drilling => "Drill",
+        HoleKind::Bore => "Helical bore",
+        HoleKind::Counterbore => "Counterbore",
+        HoleKind::Reaming => "Ream",
+        HoleKind::Tapping => "Tap",
+        HoleKind::ThreadMill => "Thread mill",
+    };
+    let mut common = vec![fact("Method", method)];
+    if group.cuts.radial_stock_mm != 0. {
+        common.push(mm("Wall stock", group.cuts.radial_stock_mm));
+    }
+    if group.cuts.axial_stock_mm != 0. {
+        common.push(mm("Floor stock", group.cuts.axial_stock_mm));
+    }
+    let noun = if group.cuts.kind == HoleKind::SpotDrill {
+        "spot"
+    } else {
+        "hole"
+    };
+    let mut summary = count(group.sites().len(), noun);
+    if let Some(first) = group.cuts.sites.first()
+        && group
+            .cuts
+            .sites
+            .iter()
+            .all(|cut| cut.cut_diameter_mm == first.cut_diameter_mm)
+    {
+        summary.push_str(&format!(" · Ø{} mm", number(first.cut_diameter_mm)));
+    }
+    let sites = group.sites().map(|(reference, cut)| {
+        let mut facts = vec![mm("Cut diameter", cut.cut_diameter_mm)];
+        if cut.hole.diameter_mm != cut.cut_diameter_mm {
+            facts.push(mm("Feature diameter", cut.hole.diameter_mm));
+        }
+        if let Some(pilot) = cut.pilot_diameter_mm {
+            facts.push(mm("Pilot diameter", pilot));
+        }
+        if let Some(pitch) = cut.pitch_mm {
+            facts.push(mm("Pitch", pitch));
+        }
+        if cut.tap_lead_mm > 0. {
+            facts.push(mm("Tap lead", cut.tap_lead_mm));
+        }
+        facts.push(mm("Mouth Z", reference.mouth_z));
+        if let Some(z) = reference.modeled_floor_z {
+            facts.push(mm(
+                if cut.hole.through {
+                    "Modeled exit Z"
+                } else {
+                    "Modeled floor Z"
+                },
+                z,
+            ));
+        }
+        if reference.bottom_z != reference.modeled_floor_z
+            && let Some(z) = reference.bottom_z
+        {
+            facts.push(mm("Selected bottom Z", z));
+        }
+        if let Some(z) = reference.stock_exit_z {
+            facts.push(mm("Stock exit Z", z));
+        }
+        match reference.stop {
+            HoleStop::Feature | HoleStop::SelectedFloor => {}
+            HoleStop::Tip { level_z } => facts.push(mm("Requested tip Z", level_z)),
+            HoleStop::TipAtBottom => facts.push(fact("Stop at bottom", "Tip")),
+            HoleStop::BoreThrough { extra_mm } => facts.push(mm("Breakthrough", extra_mm)),
+            HoleStop::FullDiameter { extra_mm } => facts.push(mm("Shoulder past exit", extra_mm)),
+            HoleStop::Chamfer {
+                diameter_mm,
+                offset_mm,
+            } => {
+                facts.push(mm("Chamfer diameter", diameter_mm));
+                facts.push(mm("Chamfer offset", offset_mm));
+            }
+        }
+        if let Some(depth) = cut.full_diameter_depth_mm {
+            facts.push(mm("Full diameter depth", depth));
+        }
+        facts.push(mm("Tip travel", cut.tip_travel_mm));
+        facts.push(mm("Tip Z", reference.mouth_z - cut.tip_travel_mm));
+        facts
+    });
+    Readout::new(summary, common).sites(sites, |i| {
+        let point = group
+            .frame
+            .frame
+            .inverse()
+            .apply_point(PointIn::new(group.cuts.sites[i].hole.mouth))
+            .into_inner();
+        format!("Hole {} · X{} Y{}", i + 1, number(point.x), number(point.y))
+    })
+}
+
+fn direction(sense: ContourDirection) -> &'static str {
+    match sense {
+        ContourDirection::Climb => "Climb",
+        ContourDirection::Conventional => "Conventional",
+    }
+}
+
+fn walls(group: &WallIntent) -> Readout {
+    let mut common = vec![
+        mm("Starting stock", group.incoming_radial_stock_mm),
+        mm("Final wall stock", group.final_offset_mm),
+        mm("Floor clearance", group.floor_clearance_mm),
+        fact("Spring pass", if group.spring_pass { "Yes" } else { "No" }),
+    ];
+    if let Some(limit) = group.requested_floor_z {
+        common.push(mm("Depth limit Z", limit));
+    }
+    let summary = format!(
+        "{} · {}",
+        count(group.bands.len(), "wall"),
+        direction(group.direction)
+    );
+    Readout::new(summary, common).sites(
+        group.bands.iter().map(|band| {
+            let mut facts = vec![
+                fact(
+                    "Guide",
+                    if band.boundary.contour.is_closed() {
+                        "Closed"
+                    } else {
+                        "Open"
+                    },
+                ),
+                mm("Top Z", band.top_z),
+                mm("Modeled floor Z", band.nominal_floor_z),
+            ];
+            if band.selected_floor_z != band.nominal_floor_z {
+                facts.push(mm("Selected floor Z", band.selected_floor_z));
+            }
+            facts.push(mm("Cut Z", band.cut_z));
+            facts
+        }),
+        |i| format!("Wall {}", i + 1),
+    )
+}
+
+fn roughing(goal: &RoughingIntent) -> Readout {
+    let p = &goal.params;
+    let mut facts = vec![
+        mm("Floor limit Z", p.floor),
+        mm("Wall stock", p.radial_allowance),
+        mm("Floor stock", p.bottom_allowance),
+    ];
+    if p.floor_allowance() > p.bottom_allowance {
+        facts.push(mm("Minimum over flats", p.floor_allowance()));
+    }
+    if goal.vise_limited() {
+        facts.push(mm("Requested floor Z", goal.requested_floor));
+    }
+    if goal.reserve_holes {
+        facts.push(fact("Reserved bores", goal.bores.len()));
+    }
+    if !goal.keep_outs.is_empty() {
+        facts.push(fact("Keep-outs", goal.keep_outs.len()));
+    }
+    let scope = if goal.picks.is_some() {
+        "Selected regions"
+    } else if goal.centre_limit.is_some() || goal.region.is_some() {
+        "Bounded area"
+    } else if goal.rest {
+        "Remaining stock"
+    } else {
+        "Whole stock"
+    };
+    let mode = match goal.traversal {
+        Traversal::LevelFirst => "Level first",
+        Traversal::DepthFirst => "Depth first",
+        Traversal::Compare => "Compare",
+    };
+    facts.push(fact("Traversal", mode));
+    let mut view = Readout::new(scope.into(), facts);
+    if let Some(picked) = &goal.picks {
+        view = view.sites(
+            picked.floors().map(|floor| vec![mm("Tip stop Z", floor)]),
+            |i| format!("Stop {}", i + 1),
+        );
+    }
+    view
+}
+
+fn chamfer(goal: &ChamferIntent) -> Readout {
+    let mut facts = vec![mm("Radial stock", goal.radial_allowance_mm)];
+    if let Some(offset) = goal.tip_offset_mm {
+        facts.push(mm("Tip offset", offset));
+    }
+    Readout::new(count(goal.edges.len(), "edge"), facts).sites(
+        goal.edges.iter().map(|edge| {
+            let mut facts = vec![mm("Edge top Z", edge.top)];
+            match &edge.modeled {
+                Some(bevel) => facts.extend([
+                    mm("Modeled width", bevel.width),
+                    mm("Modeled depth", bevel.depth),
+                ]),
+                None => facts.push(mm("Chamfer width", goal.sharp_width_mm)),
+            }
+            facts
+        }),
+        |i| format!("Edge {}", i + 1),
+    )
+}
+
+fn selection(scope: &Selection) -> Vec<Fact> {
+    let mut facts = vec![fact(
+        "Contact",
+        match &scope.target {
+            Scope::WholePart => "All faces".to_owned(),
+            Scope::Faces(faces) => count(faces.len(), "face"),
+        },
+    )];
+    if let Some((low, high)) = scope.slope {
+        facts.push(degrees("Minimum slope", low));
+        facts.push(degrees("Maximum slope", high));
+    }
+    if let Some((low, high)) = scope.height {
+        if low > f64::MIN {
+            facts.push(mm("Contact bottom Z", low));
+        }
+        if high < f64::MAX {
+            facts.push(mm("Contact top Z", high));
+        }
+    }
+    if !scope.containment.is_empty() {
+        facts.push(fact("Boundaries", scope.containment.len()));
+    }
+    if !scope.avoid.is_empty() {
+        facts.push(fact("Avoid zones", scope.avoid.len()));
+    }
+    facts
+}
+
+fn surface(goal: &SurfaceIntent) -> Readout {
+    let mut facts = vec![
+        mm("Normal stock", goal.normal_offset_mm),
+        mm("Finish tolerance", goal.finish_tolerance_mm),
+    ];
+    let summary = match &goal.finish {
+        SurfaceFinish::Parallel {
+            selection: scope,
+            rows,
+        } => {
+            facts.push(degrees("Row angle", rows.angle_rad));
+            facts.extend(selection(scope));
+            format!("{} mm stepover", number(rows.stepover_mm))
+        }
+        SurfaceFinish::Waterline {
+            selection: scope,
+            levels,
+        } => {
+            facts.extend(selection(scope));
+            format!("{} mm stepdown", number(levels.stepdown_mm))
+        }
+        SurfaceFinish::Scallop {
+            selection: scope,
+            cusp_mm,
+            ..
+        } => {
+            facts.push(mm("Target scallop", *cusp_mm));
+            facts.extend(selection(scope));
+            format!("{} mm scallop", number(*cusp_mm))
+        }
+        SurfaceFinish::SteepShallow {
+            bands,
+            steep,
+            shallow,
+        } => {
+            let mut view = Readout::new(
+                match bands.as_ref() {
+                    Bands::Both { .. } => "Steep and shallow",
+                    Bands::Steep(_) => "Steep only",
+                    Bands::Shallow(_) => "Shallow only",
+                }
+                .into(),
+                facts,
+            );
+            if let (Bands::Both { steep: scope, .. } | Bands::Steep(scope), Some(levels)) =
+                (bands.as_ref(), steep)
+            {
+                let mut facts = selection(scope);
+                facts.push(mm("Stepdown", levels.stepdown_mm));
+                view.push(Some("Steep".into()), facts);
+            }
+            if let (Bands::Both { shallow: scope, .. } | Bands::Shallow(scope), Some(rows)) =
+                (bands.as_ref(), shallow)
+            {
+                let mut facts = selection(scope);
+                facts.push(mm("Stepover", rows.stepover_mm));
+                facts.push(degrees("Row angle", rows.angle_rad));
+                view.push(Some("Shallow".into()), facts);
+            }
+            return view;
+        }
+    };
+    Readout::new(summary, facts)
+}
+
+fn rotary_band(band: &RotaryBandIntent) -> Vec<Fact> {
+    let mut facts = vec![
+        mm("Axial start", band.axial_mm[0]),
+        mm("Axial end", band.axial_mm[1]),
+        mm("Inner radius", band.radial_mm[0]),
+        mm("Outer radius", band.radial_mm[1]),
+    ];
+    if band.axial_mm != band.requested_axial_mm {
+        facts.push(mm("Requested start", band.requested_axial_mm[0]));
+        facts.push(mm("Requested end", band.requested_axial_mm[1]));
+    }
+    if !band.across_axis.is_empty() {
+        facts.push(fact("Across axis", band.across_axis.len()));
+    }
+    if !band.unreached.is_empty() {
+        facts.push(fact("Outside reach", band.unreached.len()));
+    }
+    facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_different_site_keeps_every_identity_even_below_display_precision() {
+        let project = |depths: &[f64]| {
+            Readout::new(String::new(), vec![fact("Method", "Bore")])
+                .sites(depths.iter().map(|&z| vec![mm("Cut Z", z)]), |i| {
+                    format!("Site {}", i + 1)
+                })
+        };
+        let same = project(&[-4.; 8]);
+        assert_eq!(same.groups.len(), 2);
+        assert!(same.groups[1].label.is_none());
+
+        let depths = [-4., -4., -4.000_01, -4.];
+        assert_eq!(number(depths[0]), number(depths[2]));
+        let mixed = project(&depths);
+        assert_eq!(mixed.groups.len(), depths.len() + 1);
+        for (i, z) in depths.into_iter().enumerate() {
+            let group = &mixed.groups[i + 1];
+            assert_eq!(group.label, Some(format!("Site {}", i + 1)));
+            assert_eq!(group.facts[0].value, json!(z));
+        }
+    }
+}

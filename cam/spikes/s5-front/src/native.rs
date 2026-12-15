@@ -103,12 +103,33 @@ impl NextPlanner for NativeAdapter {
             .ok_or_else(|| {
                 invalid("Adaptive Wavefront requires a positive spindle speed.".into())
             })?;
-        let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
+        let (objective, cutting) = inputs::resolve(&input).map_err(invalid)?;
+        input.plan_intent(tool, objective, chain, |goal| {
+            let recipe = inputs::Recipe { goal, cutting };
+            self.generate(&input, chain, tool, rpm, recipe)
+        })
+    }
+}
+
+impl NativeAdapter {
+    fn generate(
+        &self,
+        input: &NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+        tool: &str,
+        rpm: f64,
+        recipe: inputs::Recipe<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let op = input.operation;
+        let invalid = |message| NextPlanError::Input {
+            operation: op.id().to_owned(),
+            message,
+        };
         // Leave one output step for work-frame transformation and NC rounding.
         let rapid_floor =
             input.roughing_clearance().map_err(invalid)? + crate::tolerance::POSTED_TOLERANCE_MM;
-        let chart = recipe.frame.chart();
-        let axis = recipe.frame.policy();
+        let chart = recipe.goal.frame.chart();
+        let axis = recipe.goal.frame.policy();
         let mut options = link_options();
         options.schedule.ordering = OrderingMode::AsPrepared;
         options.stock.linking = StockLinking::Rolling;
@@ -126,7 +147,7 @@ impl NextPlanner for NativeAdapter {
                 }),
             )
             .ok_or_else(|| invalid("Cut and entry feed must be positive".into()))?;
-        let frame = recipe.frame;
+        let frame = recipe.goal.frame;
         let machine = input.job().machine_model().map_err(invalid)?;
         let rapid_feed = machine.machine().max_rapid_mm_min.unwrap_or(machine_feed);
         let timing = TransferTiming::held(
@@ -161,14 +182,14 @@ impl NextPlanner for NativeAdapter {
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
             allowance: 0.0,
-            depth: recipe.params.floor,
+            depth: recipe.goal.params.floor,
             feeds: MoveFeeds {
-                cut: recipe.cut_feed,
-                lead: recipe.cut_feed,
-                plunge: recipe.entry_feed,
-                ramp: recipe.ramp_feed,
-                link: recipe.cut_feed,
-                retract: recipe.cut_feed,
+                cut: recipe.cutting.cut_feed,
+                lead: recipe.cutting.cut_feed,
+                plunge: recipe.cutting.entry_feed,
+                ramp: recipe.cutting.ramp_feed,
+                link: recipe.cutting.cut_feed,
+                retract: recipe.cutting.cut_feed,
                 rapid: None,
             },
             clearance_margin,
@@ -187,10 +208,10 @@ impl NextPlanner for NativeAdapter {
         // Failed trials can become admissible after a feed edit. Their
         // arrival choices stay in the reuse decision. Opt-in comparisons
         // also compare elapsed traversal at the resolved feed values.
-        let compared_at = (recipe.traversal == Traversal::Compare).then_some([
-            recipe.cut_feed,
-            recipe.entry_feed,
-            recipe.ramp_feed,
+        let compared_at = (recipe.goal.traversal == Traversal::Compare).then_some([
+            recipe.cutting.cut_feed,
+            recipe.cutting.entry_feed,
+            recipe.cutting.ramp_feed,
         ]);
         op.ask(Arc::new(move |op| {
             inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
@@ -213,7 +234,7 @@ impl NextPlanner for NativeAdapter {
                         "Picked roughing floor at Z{depth:.3} mm omitted. The tool cannot reach that level with the programmed allowances."
                     ));
                 }
-                if recipe.vise_limited {
+                if recipe.goal.vise_limited() {
                     planned = planned.with_roughing_vise_limit();
                 }
                 match gaps {
@@ -221,7 +242,7 @@ impl NextPlanner for NativeAdapter {
                         if let Some(note) = floor_note {
                             planned = planned.with_execution_note(note);
                         }
-                        if recipe.traversal != Traversal::LevelFirst {
+                        if recipe.goal.traversal != Traversal::LevelFirst {
                             planned = planned.with_roughing_order(used);
                         }
                         planned.with_adaptive_gaps(gaps)
@@ -479,12 +500,12 @@ impl LivePattern<'_> {
     fn rates(&self) -> drive::Rates<'_> {
         rates(
             self.timing,
-            self.recipe.frame,
+            self.recipe.goal.frame,
             self.travel_feed,
             [
-                self.recipe.cut_feed,
-                self.recipe.entry_feed,
-                self.recipe.ramp_feed,
+                self.recipe.cutting.cut_feed,
+                self.recipe.cutting.entry_feed,
+                self.recipe.cutting.ramp_feed,
             ],
         )
     }
@@ -506,8 +527,11 @@ impl LivePattern<'_> {
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PreparationError> {
         let mut progress = CutProgress::default();
-        let mut prepared =
-            prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
+        let mut prepared = prepared::Schedule::new(
+            ctx.op.clone(),
+            self.tool.clone(),
+            self.recipe.goal.frame.axis,
+        );
         prepared.travel_feed = Some(self.travel_feed);
         let mut clock = StageClock::default();
         let mut stops = self.recipe.floor_stops();
@@ -545,7 +569,7 @@ impl LivePattern<'_> {
             retract: self.heights.retract,
             feed: self.heights.feed,
             retraction: self.heights.retraction,
-            outside_only: self.recipe.outside_only,
+            outside_only: self.recipe.goal.outside_only,
             rates: self.rates(),
             choices: Some(&self.choices),
         };
@@ -561,7 +585,7 @@ impl LivePattern<'_> {
                 Some(Trial::Shoulder(shoulder))
             } else if let Some(base) = taper::base_after(&schedule, index)
                 && !heights.outside_only
-                && self.recipe.traversal != Traversal::LevelFirst
+                && self.recipe.goal.traversal != Traversal::LevelFirst
             {
                 end = base;
                 clock
@@ -578,7 +602,7 @@ impl LivePattern<'_> {
                 None
             };
             let accepted = if let Some(trial) = trial {
-                let prepare = if self.recipe.traversal == Traversal::Compare {
+                let prepare = if self.recipe.goal.traversal == Traversal::Compare {
                     Self::prepare_compare
                 } else {
                     Self::prepare_direct
@@ -634,7 +658,7 @@ impl LivePattern<'_> {
         // minimum clearing width is not: the tool fits there, and the
         // refusal reports it. Nor is stock the tool cannot reach inside a
         // picked area: that area is what the operation was asked to cut.
-        let picked = self.recipe.clearing_region().is_some();
+        let picked = self.recipe.goal.clearing_region().is_some();
         if pass_count == 0
             && let Some(floor) = omitted_floor
         {
@@ -681,7 +705,15 @@ impl LivePattern<'_> {
         {
             if let Some(path) = drive::retract(tail, heights) {
                 prepared
-                    .offer(judge, tail, &path, 0, pass_count, &self.recipe.frame, model)
+                    .offer(
+                        judge,
+                        tail,
+                        &path,
+                        0,
+                        pass_count,
+                        &self.recipe.goal.frame,
+                        model,
+                    )
                     .map_err(|_| "Prepared terminal retract has no clear axial column")?;
             }
         }
@@ -699,7 +731,7 @@ impl LivePattern<'_> {
 
     fn axial_limit(&self, ctx: &PatternCtx<'_>) -> prepared::AxialLimit {
         prepared::AxialLimit {
-            stepdown: self.recipe.params.stepdown,
+            stepdown: self.recipe.goal.params.stepdown,
             radius: ctx.cutter.profile().max_radius(),
             flute: ctx.cutter.flute_length(),
             tolerance: ctx.tolerance.total(),
@@ -805,10 +837,12 @@ impl LivePattern<'_> {
         let usual_time = seconds(&canonical, original.tail);
         let qualifies = |staged: &StagedTrial| {
             let trial_time = seconds(&staged.branch, staged.progress.tail);
-            let same_outside =
-                staged
-                    .branch
-                    .same_removal_outside(&canonical, &self.recipe.frame, bounds, reserve);
+            let same_outside = staged.branch.same_removal_outside(
+                &canonical,
+                &self.recipe.goal.frame,
+                bounds,
+                reserve,
+            );
             let alike = trial_time < usual_time
                 && same_outside
                 && reference.as_ref().is_some_and(|standard| {
@@ -949,7 +983,7 @@ impl LivePattern<'_> {
                             &path,
                             0,
                             candidate.passes,
-                            &self.recipe.frame,
+                            &self.recipe.goal.frame,
                             model,
                         )
                         .is_err()
@@ -1029,7 +1063,7 @@ impl LivePattern<'_> {
                     }
                 }
                 return Ok(branch.removal_confined(
-                    &self.recipe.frame,
+                    &self.recipe.goal.frame,
                     bounds,
                     ctx.cutter.profile().max_radius()
                         + ctx.tolerance.total()
@@ -1089,7 +1123,7 @@ impl LivePattern<'_> {
             }
         }
         if let Some(reserve) = direct_reserve {
-            if !branch.removal_confined(&self.recipe.frame, bounds, reserve) {
+            if !branch.removal_confined(&self.recipe.goal.frame, bounds, reserve) {
                 return Ok(false);
             }
             // Certify the reordered interval. The original lower levels
@@ -1195,7 +1229,7 @@ impl LivePattern<'_> {
                                 &path,
                                 0,
                                 candidate.passes,
-                                &self.recipe.frame,
+                                &self.recipe.goal.frame,
                                 model,
                             )
                             .is_ok();
@@ -1265,7 +1299,7 @@ impl LivePattern<'_> {
                 return Ok(false);
             }
             clock.time(1, || self.recipe.taper_wall(ctx, judge, &mut level, target))?;
-        } else if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
+        } else if !(self.recipe.goal.rest && level.section.removable_polylines.is_empty()) {
             clock.time(1, || {
                 self.recipe.roll(
                     ctx,
@@ -1438,7 +1472,7 @@ impl LivePattern<'_> {
                     .iter()
                     .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
             );
-            prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
+            prepared.add_gaps(&self.recipe.goal.frame, gaps.chain(uncut));
             if driven.passes + contour_passes > 0 {
                 progress.cut_depths.push(level.depth.to_bits());
                 progress.cut_above = level.section.stock_polylines.clone();
@@ -1476,7 +1510,7 @@ impl LivePattern<'_> {
         }
         let mut passes = Some(passes);
         let mut contour = prepared.branch(Some(prepared::AxialLimit {
-            stepdown: self.recipe.params.stepdown,
+            stepdown: self.recipe.goal.params.stepdown,
             radius: level.tool_radius,
             flute: ctx.cutter.flute_length(),
             tolerance: ctx.tolerance.total(),
@@ -1565,7 +1599,7 @@ impl LivePattern<'_> {
                 let turn = chipwise_stockview::Region::FlatCutterSweep {
                     from,
                     to,
-                    axis: self.recipe.frame.axis,
+                    axis: self.recipe.goal.frame.axis,
                     radius: level.tool_radius,
                     flute: model.flute_length_mm,
                 };
@@ -1593,7 +1627,7 @@ impl LivePattern<'_> {
                     level,
                     pitch,
                     heights.blank_top,
-                    self.recipe.params.stepdown.min(model.flute_length_mm),
+                    self.recipe.goal.params.stepdown.min(model.flute_length_mm),
                     || ctx.cancellation.is_cancelled(),
                 )
             },
@@ -1606,7 +1640,7 @@ impl LivePattern<'_> {
                     return false;
                 }
                 let stock = judge.stock();
-                let max_axial = self.recipe.params.stepdown.min(model.flute_length_mm);
+                let max_axial = self.recipe.goal.params.stepdown.min(model.flute_length_mm);
                 // Both sides of the same sweep are eligible. The prepared
                 // offer also checks axial load and audits the posted move.
                 drive::wall_band_clear(stock, &frame, from, to, level, max_axial, &abandoned)
@@ -1647,7 +1681,7 @@ impl LivePattern<'_> {
                     path,
                     index,
                     pass,
-                    &self.recipe.frame,
+                    &self.recipe.goal.frame,
                     model,
                     axial_scope,
                     |stock, leg| {
@@ -1673,7 +1707,7 @@ impl LivePattern<'_> {
                                 from.truncate().to_array(),
                                 to.truncate().to_array(),
                                 level,
-                                self.recipe.params.stepdown.min(model.flute_length_mm),
+                                self.recipe.goal.params.stepdown.min(model.flute_length_mm),
                                 &|| ctx.cancellation.is_cancelled(),
                             )
                     },

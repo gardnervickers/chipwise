@@ -675,6 +675,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "rayon",
+ "serde",
 ]
 
 [[package]]

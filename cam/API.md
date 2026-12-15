@@ -93,6 +93,20 @@ a new selection. Planning and verification run on the new job.
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. A STEP or sample starts with no setups or operations. A saved document carries its authored selections and operations. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
+An enabled operation in a current plan can carry `readouts.machiningTarget`.
+It describes the objective resolved by the strategy for this setup, tool and
+incoming stock. For example, a bore can have a modeled exit at Z−7 mm and a
+stock exit at Z−10 mm before the opposite setup cuts its seat. These values
+describe intent. Use the generated path for actual motion and simulation
+for remaining stock.
+
+The display object has `operation`, `setup`, `kind`, `tool`, `summary` and an
+ordered `groups` array. Each group has an optional `label` and a `facts` array.
+Facts have a display `label`, numeric or text `value` and optional `unit`.
+Repeated sites share a group when their facts agree. Labels and summaries
+are presentation text. Keep authored selections in `targets`. Discard
+readouts when the revision changes or the plan is no longer current.
+
 Planner warnings in `readiness.notes` carry a stable `warningCode` on each
 target. An operation warning has `op`, a feature warning has `feature`, and
 a job warning has neither. For grouped notes, read each entry in `targets`.
@@ -151,6 +165,14 @@ action labels. If verification fails, `verification.error` carries the failure,
 posting stays blocked, and the planned paths remain available. Run verification
 to retry the check at the same revision. Re-read the snapshot after reconnecting and ignore events
 older than the last applied revision.
+
+During planning, an operation's `phase` event can be followed by
+`{type:"target",rev,pass,op,target}` before any path is built. The target
+has the same shape as `readouts.machiningTarget`. Show it as provisional
+only for the matching job, revision, planning pass, operation and setup.
+A retry can replace it. Clear provisional data on disconnect, plan failure
+or publication and use the current snapshot when available. A cache hit
+may provide only the retained readout.
 
 Mesh, feature and toolpath requests accept an optional `rev` to read geometry
 for the displayed job revision. A mismatch returns **409** with the current

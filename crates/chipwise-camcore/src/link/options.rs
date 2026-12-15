@@ -708,6 +708,16 @@ impl LinkOptions {
             .unwrap_or(f64::INFINITY)
     }
 
+    /// Longest permitted cutting step after caps and required retracts.
+    pub(super) fn cutting_step_reach(&self) -> f64 {
+        if self.transfers.full_retract_between_pieces {
+            return 0.;
+        }
+        self.transfers
+            .cutting_step_max_length
+            .min(self.stay_down_reach())
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.stock.valid(self.schedule.ordering)
             && self.schedule.valid(self.stock.linking)

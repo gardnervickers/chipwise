@@ -23,6 +23,7 @@ use crate::{
 mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
+mod machining_target;
 mod plan_warnings;
 mod refusal;
 pub(crate) use refusal::entry_detail;
@@ -32,6 +33,7 @@ pub(crate) use chipwise::config::catalog::{
     tool_entry, tool_views, unit,
 };
 pub(crate) use diagnostics::{DiagnosticLabels, motion_message};
+pub(crate) use machining_target::machining_target;
 pub(crate) use row_trace::RowStore;
 use row_trace::{RowContext, RowInputs};
 
@@ -156,6 +158,16 @@ pub(crate) fn snapshot(
                     };
                     // Attach evidence after rendering so cached wording cannot carry
                     // a previous revision's witness into the current operation.
+                    // A row can be reused even when the stock that determines a
+                    // bore's exit has changed. Get its target from this plan only.
+                    // Verification errors do not invalidate the planned operation.
+                    if !stale && !working && op.enabled
+                        && let Some(target) = outcome.and_then(|row| row.intent())
+                        && target.setup == setup.id && target.operation == op.id
+                        && let Some(readout) = machining_target(target)
+                    {
+                        view["readouts"]["machiningTarget"] = readout;
+                    }
                     if !stale && view["switchedOff"].is_string() && outcome.and_then(|row| row.planning_finding.as_ref()).is_some_and(|finding| finding.code.as_str() == "plan.no_strategy") {
                         view["switchedOff"] = json!("No strategy available yet.");
                     }
@@ -1510,6 +1522,10 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
                 "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
+    // Saved/calculated readouts cannot supply the current plan's objective.
+    if let Some(fields) = readouts.as_object_mut() {
+        fields.remove("machiningTarget");
+    }
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,

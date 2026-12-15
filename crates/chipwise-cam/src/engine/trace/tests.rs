@@ -2,7 +2,22 @@ use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
 use crate::engine::spec::targets::TRACE;
+use crate::intent::{Target, TraceDepth, TraceIntent};
 use crate::{Job, OperationTargets, Planner as AppPlanner, analyse_step, engine::NextRegistry};
+
+fn trace_target<'a>(plan: &'a crate::Planned, id: &str) -> &'a TraceIntent {
+    let intent = plan
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id)
+        .unwrap()
+        .intent()
+        .unwrap();
+    let Target::Trace(target) = &intent.target else {
+        panic!("expected trace")
+    };
+    target
+}
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
@@ -133,6 +148,46 @@ fn trace_edges(
             .sum()
     };
     let stroke = length(levels[0]);
+    let target = trace_target(&planned, &id);
+    let [guide] = target.strokes.as_slice() else {
+        panic!("expected a single stroke")
+    };
+    assert_eq!(guide.edges, pick(&part));
+    assert!((guide.guide.length() - stroke).abs() < 1e-6);
+    let last = cuts.last().unwrap().curve.end();
+    let z = target
+        .frame
+        .frame
+        .inverse()
+        .apply_point(chipwise_geom::PointIn::new(last))
+        .into_inner()
+        .z;
+    assert!((z - guide.cut_z).abs() < 1e-6);
+    let stock_top = overrides
+        .iter()
+        .any(|(key, value)| *key == "depth_from" && *value == "stock_top");
+    let depth = overrides
+        .iter()
+        .find(|(key, _)| *key == "trace_depth_mm")
+        .unwrap()
+        .1
+        .as_f64()
+        .unwrap();
+    match guide.depth {
+        TraceDepth::StockTop {
+            stock_top_z,
+            depth_mm,
+        } if stock_top => {
+            assert_eq!(depth_mm, depth);
+            assert_eq!(stock_top_z, guide.start_z);
+            assert_eq!(guide.cut_z, stock_top_z - depth);
+        }
+        TraceDepth::Edge { edge_z, depth_mm } if !stock_top => {
+            assert_eq!(depth_mm, depth);
+            assert_eq!(guide.cut_z, edge_z - depth);
+        }
+        _ => panic!("wrong reference {:?}", guide.depth),
+    }
     for &level in &levels {
         assert!(
             (length(level) - stroke).abs() < 1e-6,
@@ -275,6 +330,28 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
         })
         .collect();
     assert!(!cuts.is_empty());
+    let target = trace_target(&planned, &id);
+    assert!(target.separate_chains);
+    assert_eq!(target.sources.guides.resolved_chains, picks);
+    assert_eq!(target.strokes.len(), picks.len());
+    for (index, stroke) in target.strokes.iter().enumerate() {
+        assert_eq!(stroke.edges, picks[index].edges);
+        let guide = stroke.guide.points();
+        for (xy, xyz) in [
+            (guide[0], expected[index][0]),
+            (*guide.last().unwrap(), *expected[index].last().unwrap()),
+        ] {
+            let point = target
+                .frame
+                .frame
+                .inverse()
+                .apply_point(chipwise_geom::PointIn::new(
+                    chipwise_geom::Point3::from_array(xyz),
+                ))
+                .into_inner();
+            assert!(point.truncate().distance(xy) < 1e-8);
+        }
+    }
     let mut seen = [false; 2];
     for motion in cuts {
         let (a, b) = (

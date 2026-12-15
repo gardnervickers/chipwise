@@ -2,7 +2,7 @@
 
 use chipwise_camcore::pattern::{Pass, Pattern, PatternCtx};
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection};
-use chipwise_geom::{Point2, Point3, PointIn};
+use chipwise_geom::{FaceId, Point2, Point3, PointIn};
 use chipwise_ops_prismatic::slot::{
     CornerLeftover, DEFAULT_RAMP_ANGLE_DEG, Slot, SlotEnd, SlotOptions, Slotting,
 };
@@ -16,9 +16,15 @@ use super::{
     input_error,
     spec::params::{self, Param},
 };
+use crate::intent::{SlotIntent, SlotRegionIntent};
 
 #[derive(Deserialize)]
 struct ResolvedSlot {
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    faces: Vec<FaceId>,
+    target_faces: Option<Vec<FaceId>>,
     a: [f64; 2],
     b: [f64; 2],
     width: f64,
@@ -92,7 +98,7 @@ impl NextPlanner for Planner {
                 .filter(|n| *n > 0.0)
                 .ok_or_else(|| invalid(format!("{} must be positive.", param.key())))
         };
-        input.operation_setup["stock"]["max"][2]
+        let stock_top_z = input.operation_setup["stock"]["max"][2]
             .as_f64()
             .ok_or_else(|| invalid("The setup stock has no top height.".into()))?;
         let floor_limit = optional_number(&params::FLOOR_Z)?;
@@ -102,23 +108,17 @@ impl NextPlanner for Planner {
                 .decode(Some(value))
                 .ok_or_else(|| invalid("Slot chip clearance must be true or false.".into()))
         })?;
-        let options = SlotOptions {
-            stepdown_mm: positive(&params::STEPDOWN)?,
-            stepover_mm: positive(&params::STEPOVER)?,
-            rough_wall_allowance_mm: input.job().prefs().finish_allowance.values().0,
-            radial_allowance_mm: optional_number(&params::LEAVE_WALLS)?.unwrap_or(0.0),
-            bottom_allowance_mm: optional_number(&params::LEAVE_FLOORS)?.unwrap_or(0.0),
-            extra_clearance_mm: 0.0,
-            chip_clearance,
-            ramp_angle_deg: params::ramp_angle_deg(parameter(op, &params::RAMP_ANGLE))
-                .map_err(invalid)?
-                .unwrap_or(DEFAULT_RAMP_ANGLE_DEG),
-        };
+        let stepdown_mm = positive(&params::STEPDOWN)?;
+        let stepover_mm = positive(&params::STEPOVER)?;
+        let wall_allowance_mm = optional_number(&params::LEAVE_WALLS)?.unwrap_or(0.0);
+        let floor_allowance_mm = optional_number(&params::LEAVE_FLOORS)?.unwrap_or(0.0);
+        let ramp_angle_deg = params::ramp_angle_deg(parameter(op, &params::RAMP_ANGLE))
+            .map_err(invalid)?
+            .unwrap_or(DEFAULT_RAMP_ANGLE_DEG);
         let regions = input.geometry["regions"]
             .as_array()
             .map_or(std::slice::from_ref(input.geometry), Vec::as_slice);
         let mut slots = Vec::with_capacity(regions.len());
-        let mut depth = f64::INFINITY;
         for region in regions {
             let geometry: ResolvedSlot = serde_json::from_value(region.clone())
                 .map_err(|err| invalid(format!("Select a resolved straight slot. {err}")))?;
@@ -130,23 +130,31 @@ impl NextPlanner for Planner {
                 floor: geometry.floor(floor_limit, explicit_bottom),
                 ends: geometry.ends.unwrap_or([SlotEnd::Round; 2]),
             };
-            depth = depth.min(slot.floor + options.bottom_allowance_mm);
-            slots.push(
-                Slotting::new(slot, options)
-                    .with_mesh_reserve(geometry.slot_mesh_reserve_mm.unwrap_or(0.)),
-            );
+            slots.push(SlotRegionIntent {
+                slot,
+                features: geometry.features,
+                faces: geometry.target_faces.unwrap_or(geometry.faces),
+                through: geometry.bottom.as_deref() == Some("through"),
+                nominal_floor_z: geometry.floor_z,
+                mesh_reserve_mm: geometry.slot_mesh_reserve_mm.unwrap_or(0.),
+            });
         }
-        let mut links = slots
-            .first()
-            .ok_or_else(|| invalid("Select at least one resolved slot.".into()))?
-            .link_options(diameter);
-        let pattern = Slots(slots);
-        let resolved = input.frame.clone().map_err(invalid)?;
-        if let Some(z) = optional_number(&params::CLEARANCE)? {
-            resolved.raise_clearance(&mut links, z);
+        if slots.is_empty() {
+            return Err(invalid("Select at least one resolved slot.".into()));
         }
-        let frame = resolved.frame;
-        let chart = resolved.chart();
+        let objective = SlotIntent {
+            sources: crate::intent::PlanarSources::deserialize(input.geometry)
+                .map_err(|err| invalid(format!("Invalid planar source chains: {err}")))?,
+            frame: input.frame.clone().map_err(invalid)?,
+            stock_top_z,
+            requested_floor_z: floor_limit,
+            explicit_bottom,
+            rough_wall_allowance_mm: input.job().prefs().finish_allowance.values().0,
+            wall_allowance_mm,
+            floor_allowance_mm,
+            slots,
+        };
+        let clearance = optional_number(&params::CLEARANCE)?;
         let feed = positive(&params::FEED)?;
         let plunge = positive(&params::PLUNGE)?;
         let ramp = match optional_number(&params::RAMP)? {
@@ -162,54 +170,93 @@ impl NextPlanner for Planner {
             Some(rpm) => rpm,
             None => positive(&params::SPINDLE_RPM)?,
         };
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(op.id().to_owned()),
-                tool: ToolId(tool_id.into()),
-                chart: &chart,
-                region: None,
-                pattern: &pattern,
-                policy: &resolved.policy(),
-                projection: Projection::CheckOnlyAnalytic,
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: links.clearance.safe_distance,
-                parameters: Default::default(),
-            },
-            links,
-        )
-        .map_err(|failure| super::next_wall::link_error(failure, input.resolved_setup))?;
-        planned.spindle_rpm = Some(rpm);
-        let reports: Vec<_> = pattern.0.iter().filter_map(Slotting::report).collect();
         let to_setup = crate::plan::setup_transform(input.resolved_setup).map_err(invalid)?;
-        let leftovers = corner_readouts(
-            reports.iter().flat_map(|report| report.leftovers.iter()),
-            |at| to_setup(frame.apply_point(PointIn::new(at)).into_inner().to_array()),
-        );
-        let execution = planned.execution.get_or_insert_with(|| OperationExecution {
-            readouts: json!({}),
-            notes: Vec::new(),
-        });
-        execution.readouts["slot"] = json!({
-            "depthsMm": reports.iter().flat_map(|r|r.depths_mm.iter()).collect::<Vec<_>>(),
-            "fullWidth": reports.iter().all(|r|r.full_width),
-            "stepdownMm": options.stepdown_mm,
-            "wallAllowanceMm": options.radial_allowance_mm,
-            "floorAllowanceMm": options.bottom_allowance_mm,
-            "leftovers": leftovers,
-        });
-        Ok(planned)
+        input.plan_intent(tool_id, objective, chain, |goal| {
+            let options = SlotOptions {
+                stepdown_mm,
+                stepover_mm,
+                rough_wall_allowance_mm: goal.rough_wall_allowance_mm,
+                radial_allowance_mm: goal.wall_allowance_mm,
+                bottom_allowance_mm: goal.floor_allowance_mm,
+                extra_clearance_mm: 0.0,
+                chip_clearance,
+                ramp_angle_deg,
+            };
+            let pattern = Slots(
+                goal.slots
+                    .iter()
+                    .map(|region| {
+                        Slotting::new(region.slot, options)
+                            .with_mesh_reserve(region.mesh_reserve_mm)
+                    })
+                    .collect(),
+            );
+            let depth = goal
+                .slots
+                .iter()
+                .map(|region| goal.cut_z(region))
+                .fold(f64::INFINITY, f64::min);
+            let mut links = pattern.0[0].link_options(diameter);
+            if let Some(z) = clearance {
+                goal.frame.raise_clearance(&mut links, z);
+            }
+            let chart = goal.frame.chart();
+            let mut planned = chain(
+                &OpInput {
+                    op: OpId(op.id().to_owned()),
+                    tool: ToolId(tool_id.into()),
+                    chart: &chart,
+                    region: None,
+                    pattern: &pattern,
+                    policy: &goal.frame.policy(),
+                    projection: Projection::CheckOnlyAnalytic,
+                    fit_located_arcs: false,
+                    collision_response: CollisionResponse::Fail,
+                    allowance: 0.0,
+                    depth,
+                    feeds: MoveFeeds {
+                        cut: feed,
+                        lead: feed,
+                        plunge,
+                        ramp,
+                        link: feed,
+                        retract: feed,
+                        rapid: None,
+                    },
+                    clearance_margin: links.clearance.safe_distance,
+                    parameters: Default::default(),
+                },
+                links,
+            )
+            .map_err(|failure| super::next_wall::link_error(failure, input.resolved_setup))?;
+            planned.spindle_rpm = Some(rpm);
+            let reports: Vec<_> = pattern.0.iter().filter_map(Slotting::report).collect();
+            let leftovers = corner_readouts(
+                reports.iter().flat_map(|report| report.leftovers.iter()),
+                |at| {
+                    to_setup(
+                        goal.frame
+                            .frame
+                            .apply_point(PointIn::new(at))
+                            .into_inner()
+                            .to_array(),
+                    )
+                },
+            );
+            let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                readouts: json!({}),
+                notes: Vec::new(),
+            });
+            execution.readouts["slot"] = json!({
+                "depthsMm": reports.iter().flat_map(|r|r.depths_mm.iter()).collect::<Vec<_>>(),
+                "fullWidth": reports.iter().all(|r|r.full_width),
+                "stepdownMm": options.stepdown_mm,
+                "wallAllowanceMm": options.radial_allowance_mm,
+                "floorAllowanceMm": options.bottom_allowance_mm,
+                "leftovers": leftovers,
+            });
+            Ok(planned)
+        })
     }
 }
 

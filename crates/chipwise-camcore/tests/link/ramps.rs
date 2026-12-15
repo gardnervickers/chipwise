@@ -1,5 +1,9 @@
 use super::*;
-use chipwise_camcore::{link::FinishStockLimits, pattern::EntryRunway};
+use chipwise_camcore::{
+    link::FinishStockLimits,
+    pattern::{EntryRunway, FinishLink},
+};
+use chipwise_stockview::StockModel;
 
 const ANGLE: f64 = 0.1;
 const SKIN: f64 = 0.2;
@@ -520,27 +524,27 @@ fn open_circular_entries_and_exits_follow_the_arc_in_the_cut_plane() {
     }
 }
 
+struct FinishPair(DQuat, FinishLink);
+impl Pattern for FinishPair {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let axis = Unit3::new(self.0 * Vec3::Z).unwrap();
+        let offset = 3. * Vec3::Y;
+        Ok([[START, END], [END + offset, offset]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, points)| Pass::Poses {
+                info: PassInfo {
+                    finish_link: (i == 1).then_some(self.1),
+                    ..PassInfo::cut(i as u32, 0.)
+                },
+                samples: Row::new(points.map(|p| self.0 * p), axis).0,
+            })
+            .collect())
+    }
+}
+
 #[test]
 fn a_curved_finish_step_needs_its_original_endpoints_and_a_clear_sweep() {
-    use chipwise_camcore::pattern::FinishLink;
-    struct Pair(DQuat, FinishLink);
-    impl Pattern for Pair {
-        fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-            let axis = Unit3::new(self.0 * Vec3::Z).unwrap();
-            let offset = 3. * Vec3::Y;
-            Ok([[START, END], [END + offset, offset]]
-                .into_iter()
-                .enumerate()
-                .map(|(i, points)| Pass::Poses {
-                    info: PassInfo {
-                        finish_link: (i == 1).then_some(self.1),
-                        ..PassInfo::cut(i as u32, 0.)
-                    },
-                    samples: Row::new(points.map(|p| self.0 * p), axis).0,
-                })
-                .collect())
-        }
-    }
     let assembly = tool(CutterShape::Flat { diameter: 0.8 });
     for tilt in [
         DQuat::IDENTITY,
@@ -564,7 +568,7 @@ fn a_curved_finish_step_needs_its_original_endpoints_and_a_clear_sweep() {
                 tilt,
                 options,
                 Some(&stock),
-                &Pair(tilt, link),
+                &FinishPair(tilt, link),
             )
             .unwrap();
             let count = fixed_moves(&path)
@@ -601,6 +605,81 @@ fn a_curved_finish_step_needs_its_original_endpoints_and_a_clear_sweep() {
         ] {
             assert_eq!(try_step(altered, &[], 4., false), 0);
         }
+    }
+}
+
+#[test]
+fn a_straight_finish_step_cuts_only_within_the_configured_reach() {
+    let assembly = tool(CutterShape::Flat { diameter: 0.8 });
+    let offer = FinishLink {
+        from: 0,
+        start: END,
+        via: None,
+        end: END + 3. * Vec3::Y,
+    };
+    let pattern = FinishPair(DQuat::IDENTITY, offer);
+    let witness = END + Point3::new(0., 1.5, 0.05);
+    for (top, cut_reach, stay_down, expected) in [
+        (0.1, 0., None, None),
+        (0.1, 2., None, None),
+        (0.1, 3., Some(2.), None),
+        (0.1, 3., None, Some(MoveKind::Lead)),
+        (-0.5, 0., None, Some(MoveKind::Link)),
+    ] {
+        let blank = StockBlank::Box(bounds([-3., -3., -1.], [9., 4., top]));
+        let stock = AnalyticStock::new(blank.clone(), BUDGET.total()).unwrap();
+        let mut options = ramp_options();
+        options.transfers.cutting_step_max_length = cut_reach;
+        options.transfers.max_stay_down_distance = stay_down;
+        options.transfers.direct_link_max_length = 4.;
+        let (path, report) = linked_pattern(
+            &assembly,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            options,
+            Some(&stock),
+            &pattern,
+        )
+        .unwrap();
+        assert!(report.omitted.is_empty());
+        let connector = fixed_moves(&path)
+            .find(|motion| motion.curve.start() == offer.start && motion.curve.end() == offer.end)
+            .map(|motion| motion.kind);
+        assert_eq!(
+            connector, expected,
+            "top {top}, reach {cut_reach}, stay down {stay_down:?}"
+        );
+        assert_eq!(
+            fixed_moves(&path)
+                .filter(|m| m.kind == MoveKind::Cut)
+                .count(),
+            2
+        );
+
+        let stock = DexelStock::new(
+            blank,
+            DexelSettings {
+                spacing: Some(0.05),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stock.contains(witness), top > 0.);
+        let mut tools = ToolTable::new();
+        tools.insert(path.tool.clone(), assembly.clone());
+        let result = stock
+            .commit(
+                &path,
+                &tools,
+                CommitOptions {
+                    budget: BUDGET,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(result.last_commit().unwrap().collisions.is_empty());
+        assert_eq!(result.contains(witness), top > 0. && expected.is_none());
     }
 }
 

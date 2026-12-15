@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Finishing pattern used on the residue.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FinishPattern {
     /// Use parallel below this slope in radians and waterline at or above it.
     Automatic {

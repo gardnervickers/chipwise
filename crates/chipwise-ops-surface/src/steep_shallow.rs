@@ -48,7 +48,7 @@ pub enum Slope {
 }
 
 /// What each band holds, with at least one band present.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Bands<T> {
     /// Both bands, steep first.
     Both {

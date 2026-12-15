@@ -6,7 +6,7 @@ use chipwise_camcore::{
     pattern::{LineDirection, Pattern},
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
-use chipwise_geom::{FaceId, Unit3, Vec3};
+use chipwise_geom::{FaceId, Point2, Unit3, Vec3};
 use chipwise_ops_rotary::{
     finish::{
         self, FinishStyle, HelicalFinish, OneWayLines, RotaryFinish, RowEntry, SectorRows, Stepover,
@@ -25,6 +25,7 @@ use super::spec::params::{
     MAX_CUSP_HEIGHT, PLUNGE, Param, ROTARY_EXTENT, ROTARY_LAYOUT, SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use crate::intent::{RotaryBandIntent, RotaryBoundary, RotaryFinishIntent, RotaryFrame};
 
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
@@ -127,6 +128,7 @@ impl PickedBand {
         // it, how close to and far from it they come, and which way round.
         let (mut axial, mut radial) = ([f64::INFINITY, f64::NEG_INFINITY], [f64::INFINITY, 0.0]);
         let mut corners = Vec::new();
+        let (u, v) = probe.axis().any_orthonormal_pair();
         for &face in &faces {
             let mut any = false;
             for index in mesh
@@ -139,18 +141,22 @@ impl PickedBand {
                     continue;
                 };
                 let mut angles = [0.0; 3];
-                for (angle, &vertex) in angles.iter_mut().zip(triangle) {
+                let mut projected = [Point2::ZERO; 3];
+                for (i, &vertex) in triangle.iter().enumerate() {
                     let point = mesh.vertices()[vertex as usize];
                     let (along, distance) = probe.cylindrical(point);
                     axial = [axial[0].min(along), axial[1].max(along)];
-                    radial = [radial[0].min(distance), radial[1].max(distance)];
+                    radial[1] = radial[1].max(distance);
+                    let delta = point - probe.origin();
+                    projected[i] = Point2::new(delta.dot(u.get()), delta.dot(v.get()));
                     // Arc at radius 1 is the angle from the seam.
-                    *angle = probe
+                    angles[i] = probe
                         .chart()
                         .to_chart(point)
                         .map_err(|error| invalid(error.to_string()))?
                         .y;
                 }
+                radial[0] = radial[0].min(inner_radius(projected));
                 corners.push(angles);
                 any = true;
             }
@@ -199,6 +205,9 @@ impl PickedBand {
             ends[0][0] + offset(&BAND_START, "start")?,
             ends[1][1] + offset(&BAND_END, "end")?,
         ];
+        if !axial.into_iter().chain(radial).all(f64::is_finite) {
+            return Err(invalid("The picked band must have finite extents".into()));
+        }
         if axial[0] >= axial[1] {
             return Err(invalid(format!(
                 "The band offsets leave no band: it would run from {:.3} to {:.3} mm along the axis",
@@ -218,6 +227,40 @@ impl PickedBand {
 }
 
 impl PickedBand {
+    pub fn intent(
+        &self,
+        requested_axial_mm: [f64; 2],
+        frame: &WrapFrame,
+        geometry: &Value,
+    ) -> Result<RotaryBandIntent, String> {
+        let boundary = geometry
+            .get("part_chains")
+            .map(|value| {
+                let paths: Vec<Vec<chipwise_geom::Point3>> = serde_json::from_value(value.clone())
+                    .map_err(|error| format!("Invalid rotary chains: {error}"))?;
+                let (region, around) = frame
+                    .project_loops(&paths)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(RotaryBoundary {
+                    chains: resolved_chains(geometry)?,
+                    region,
+                    around,
+                })
+            })
+            .transpose()?;
+        let ids = |faces: &[u32]| faces.iter().copied().map(FaceId).collect();
+        Ok(RotaryBandIntent {
+            faces: ids(&self.faces),
+            across_axis: ids(&self.dropped),
+            unreached: ids(&self.unreached),
+            requested_axial_mm,
+            axial_mm: self.axial,
+            radial_mm: self.radial,
+            face_sector_rad: self.sector,
+            boundary,
+        })
+    }
+
     /// The notes naming faces left out, for the toolpath's readiness notes.
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
@@ -388,6 +431,28 @@ impl PickedBand {
         }
         planned
     }
+}
+
+/// Distance to the projected triangle. A flat parallel to the rotary can
+/// project to just a segment with its nearest point between two corners.
+fn inner_radius([a, b, c]: [Point2; 3]) -> f64 {
+    let edges = [(a, b), (b, c), (c, a)];
+    let sides = edges.map(|(p, q)| p.perp_dot(q));
+    if sides.iter().all(|&side| side > 0.) || sides.iter().all(|&side| side < 0.) {
+        return 0.;
+    }
+    edges
+        .into_iter()
+        .map(|(p, q)| {
+            let edge = q - p;
+            let squared = edge.length_squared();
+            if squared == 0. {
+                return p.length();
+            }
+            let t = (-p.dot(edge) / squared).clamp(0., 1.);
+            (p + edge * t).length()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// First and last position of `points` along the rotary axis.
@@ -707,6 +772,7 @@ impl NextPlanner for Planner {
                 crate::plan::r(cutter)
             )));
         }
+        let requested_axial = picked.axial;
         let map = reach_map(&input, tool, &machine, &mount, seam, picked.axial, offset)?;
         let picked = picked
             .keep_reached(
@@ -736,30 +802,16 @@ impl NextPlanner for Planner {
                 .decode(value)
                 .ok_or_else(|| invalid("Choose picked faces or a full turn".into()))?,
         };
-        // Picked faces finish only the sector they span; a full turn is
-        // chosen, never widened to from a partial pick.
-        let sector = match extent {
-            "full_turn" => None,
-            _ => picked.sector,
-        };
-        let (axial, radial) = (picked.axial, picked.radial);
         // The reference cylinder is the smallest one around the picked faces.
-        let envelope = radial[1];
+        let envelope = picked.radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let (mut selection, arc) =
-            selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
-        let boundary_sweep = arc.end() - arc.start();
+        let band = picked
+            .intent(requested_axial, &frame, input.geometry)
+            .map_err(invalid)?;
         let period = std::f64::consts::TAU * envelope;
-        // Start within the shorter angular range. The contact target and the
-        // projected boundary still clip every pass to their intersection.
-        let sector = match sector {
-            Some([start, sweep]) if sweep * envelope <= boundary_sweep => {
-                Some([start * envelope, sweep * envelope])
-            }
-            _ if boundary_sweep < period => Some([*arc.start(), boundary_sweep]),
-            _ => None,
-        };
+        let full_turn_requested = extent == "full_turn";
+        let sector = finish_sector(&band, full_turn_requested, envelope);
         let [start_arc, sweep] = sector.unwrap_or([0.0, period]);
         frame
             .check_reachable(
@@ -769,88 +821,6 @@ impl NextPlanner for Planner {
                 REACH_TOLERANCE_RAD,
             )
             .map_err(|error| invalid(error.to_string()))?;
-        // A sector's arcs run on past an open edge by the cutter's radius
-        // before turning back, as Fusion's passes run off, and turn back at
-        // a wall. The faces they run onto are cut there too.
-        let cutter_radius = input
-            .tool
-            .and_then(|tool| tool["diameter"].as_f64())
-            .unwrap_or(0.0)
-            / 2.0;
-        let mut run_off = [0.0; 2];
-        if sector.is_some() && cutter_radius > 0.0 {
-            let mesh = input.part_mesh().map_err(invalid)?;
-            let edges = [start_arc, start_arc + sweep];
-            let (open, beyond) = open_edges(
-                mesh,
-                &frame,
-                &picked.faces,
-                axial,
-                edges,
-                cutter_radius,
-                envelope,
-            )
-            .map_err(invalid)?;
-            for side in 0..2 {
-                if open[side] {
-                    run_off[side] = cutter_radius;
-                }
-            }
-            if open.iter().any(|open| *open) {
-                for boundary in &mut selection.containment {
-                    boundary.offset = cutter_radius;
-                }
-                if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
-                    faces.extend(beyond.into_iter().map(FaceId));
-                    faces.sort_unstable_by_key(|face| face.0);
-                    faces.dedup();
-                }
-            }
-        }
-        // Rows around the axis unless the operation asks for lines along
-        // it; the layout is never switched for the user.
-        let along = match parameter(operation, &ROTARY_LAYOUT) {
-            None => false,
-            value => match ROTARY_LAYOUT.decode(value) {
-                Some("around") => false,
-                Some("along") => true,
-                _ => return Err(invalid("Choose passes around or along the axis".into())),
-            },
-        };
-        let one_way = match parameter(operation, &LINKING) {
-            None => true,
-            value => LINKING.decode(value) != Some("zigzag"),
-        };
-        let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
-        if envelope + level <= 0.0 {
-            return Err(invalid(
-                "The picked faces reach the rotary axis; finish them at an index instead".into(),
-            ));
-        }
-        let layout = RotaryFinish {
-            style: FinishStyle::Rings,
-            axial,
-            start_arc,
-            sweep: sector.map(|_| sweep),
-            level,
-            envelope_radius: envelope,
-            stepover: Stepover::Distance(stepover),
-            // Sector arcs and lines along the axis cut one way, with a
-            // lifted return, unless the operation asks for both ways.
-            direction: if one_way {
-                LineDirection::OneWay
-            } else {
-                LineDirection::Zigzag
-            },
-            run_off,
-        };
-        // A full turn starts just above the bar's surface, or the envelope
-        // without bar stock: a turn of ramp that takes off what a rough
-        // left, then one helix the length of the band, turning one way, so
-        // it leaves no seam and never enters that stock again. A sector
-        // cuts arcs to and fro across it.
-        let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
-        let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
         // Rows are placed from the cutter's own profile: each as far from
         // the last as the ridge limit allows where the tool sits on a face
         // being finished. A stepover the operation gives is the largest
@@ -862,246 +832,376 @@ impl NextPlanner for Planner {
         if !(ridge.is_finite() && ridge > 0.0) {
             return Err(invalid("The ridge height must be positive".into()));
         }
-        // A stepover the user gave, not one the calculator suggested.
-        let given = operation
-            .overrides()
-            .get(STEPOVER.key())
-            .or_else(|| {
-                STEPOVER
-                    .get(&operation.params())
-                    .filter(|param| param["source"] != "calc")
-                    .and_then(|param| param.get("value"))
-            })
-            .and_then(|value| STEPOVER.decode(Some(value)));
-        let most = match given {
-            Some(given) => given,
-            None => (WIDEST_STEP_SHARE * 2.0 * bottom.radius()).max(stepover),
+        let intent = RotaryFinishIntent {
+            frame: RotaryFrame::resolved(&frame, seam),
+            band,
+            full_turn_requested,
+            sector_mm: sector,
+            contact_offset_mm: offset,
+            ridge_mm: ridge,
         };
-        let faces: Vec<u32> = match &selection.target {
-            chipwise_camcore::select::Target::Faces(faces) => {
-                faces.iter().map(|face| face.0).collect()
-            }
-            _ => picked.faces.clone(),
-        };
-        let placed = rows::place_rows(
-            &map,
-            &bottom,
-            &faces,
-            axial,
-            ridge,
-            [LEAST_STEP_SHARE * most, most],
-        )
-        .map_err(invalid)?;
-        // The cost of these rows, from the map alone: shown on the
-        // toolpath so a poor tool for the surface is visible as such.
-        let estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
-        // A full turn adds a ring at the far end. Arcs that cut one way
-        // travel back across the sector. All at the cutting feed.
-        let turn_mm = std::f64::consts::TAU * envelope;
-        let mut minutes = match sector {
-            Some(_) if one_way => (estimate.cut_mm + estimate.rows as f64 * sweep) / feed,
-            Some(_) => estimate.cut_mm / feed,
-            None => (estimate.cut_mm + turn_mm) / feed,
-        };
-        let mut estimate = estimate;
-        if along {
-            // Lines along the axis, `stepover` apart on the envelope.
-            let span = sector.map_or(std::f64::consts::TAU * envelope, |_| sweep);
-            let lines = (span / stepover).ceil().max(1.0) as usize + usize::from(sector.is_some());
-            estimate = rows::Estimate {
-                rows: lines,
-                cut_mm: lines as f64 * (axial[1] - axial[0]),
-                steps: [stepover, stepover],
+        input.plan_intent(tool, intent, chain, |target| {
+            let frame = target
+                .frame
+                .wrap()
+                .map_err(|err| invalid(err.to_string()))?;
+            let envelope = frame.radius();
+            let sector = target.sector_mm;
+            let [start_arc, sweep] = sector.unwrap_or([0.0, std::f64::consts::TAU * envelope]);
+            let axial = target.band.axial_mm;
+            let offset = target.contact_offset_mm;
+            let ridge = target.ridge_mm;
+            // Rows around the axis unless the operation asks for lines along
+            // it; the layout is never switched for the user.
+            let along = match parameter(operation, &ROTARY_LAYOUT) {
+                None => false,
+                value => match ROTARY_LAYOUT.decode(value) {
+                    Some("around") => false,
+                    Some("along") => true,
+                    _ => return Err(invalid("Choose passes around or along the axis".into())),
+                },
             };
-            minutes = estimate.cut_mm / feed;
-            if one_way {
-                // Each line ramps in at the plunge feed, rises out and
-                // travels back at the cutting feed.
-                let length = axial[1] - axial[0];
-                minutes +=
-                    lines as f64 * (LINE_RAMP_MM / plunge + (length + 3.0 * LINE_RAMP_MM) / feed);
+            let one_way = match parameter(operation, &LINKING) {
+                None => true,
+                value => LINKING.decode(value) != Some("zigzag"),
+            };
+            // These layouts rely on one continuous pass with prepared entries
+            // and returns. Clipping that pass could sever the ramps. A picked
+            // sector alone has no extra containment boundary.
+            if target.band.boundary.is_some() && (if along { one_way } else { sector.is_some() }) {
+                return Err(invalid(
+                    "Rotary sector rows and one-way axial lines cannot follow a machining boundary. Choose zig-zag passes along the axis."
+                        .into(),
+                ));
             }
-        }
-        let estimate_readout = serde_json::json!({
-            "rows": estimate.rows,
-            "minutes": crate::plan::r(minutes),
-            "smallestStepMm": crate::plan::r(estimate.steps[0].min(most)),
-            "largestStepMm": crate::plan::r(estimate.steps[1]),
-            "ridgeMm": crate::plan::r(ridge),
-        });
-        // Asked only for the cost, as when comparing tools: no toolpath.
-        if operation.overrides().get(ESTIMATE_ONLY) == Some(&Value::Bool(true)) {
-            let mut planned = PlannedOperation::default();
-            planned.execution = Some(super::OperationExecution {
-                readouts: serde_json::json!({ ROTARY_ESTIMATE: estimate_readout }),
-                notes: Vec::new(),
+            let mut selection = selection(&frame, &target.band).map_err(invalid)?;
+            let selected: Vec<_> = target.band.faces.iter().map(|face| face.0).collect();
+            // A sector's arcs run on past an open edge by the cutter's radius
+            // before turning back, as Fusion's passes run off, and turn back at
+            // a wall. The faces they run onto are cut there too.
+            let cutter_radius = input
+                .tool
+                .and_then(|tool| tool["diameter"].as_f64())
+                .unwrap_or(0.0)
+                / 2.0;
+            let mut run_off = [0.0; 2];
+            if sector.is_some() && cutter_radius > 0.0 {
+                let mesh = input.part_mesh().map_err(invalid)?;
+                let edges = [start_arc, start_arc + sweep];
+                let (open, beyond) = open_edges(
+                    mesh,
+                    &frame,
+                    &selected,
+                    axial,
+                    edges,
+                    cutter_radius,
+                    envelope,
+                )
+                .map_err(invalid)?;
+                for side in 0..2 {
+                    if open[side] {
+                        run_off[side] = cutter_radius;
+                    }
+                }
+                if open.iter().any(|open| *open) {
+                    for boundary in &mut selection.containment {
+                        boundary.offset = cutter_radius;
+                    }
+                    if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
+                        faces.extend(beyond.into_iter().map(FaceId));
+                        faces.sort_unstable_by_key(|face| face.0);
+                        faces.dedup();
+                    }
+                }
+            }
+            let level = target.band.radial_mm[0] - envelope - GUIDE_CLEARANCE_MM;
+            if envelope + level <= 0.0 {
+                return Err(invalid(
+                    "The picked faces reach the rotary axis; finish them at an index instead"
+                        .into(),
+                ));
+            }
+            let layout = RotaryFinish {
+                style: FinishStyle::Rings,
+                axial,
+                start_arc,
+                sweep: sector.map(|_| sweep),
+                level,
+                envelope_radius: envelope,
+                stepover: Stepover::Distance(stepover),
+                // Sector arcs and lines along the axis cut one way, with a
+                // lifted return, unless the operation asks for both ways.
+                direction: if one_way {
+                    LineDirection::OneWay
+                } else {
+                    LineDirection::Zigzag
+                },
+                run_off,
+            };
+            // A full turn starts just above the bar's surface, or the envelope
+            // without bar stock: a turn of ramp that takes off what a rough
+            // left, then one helix the length of the band, turning one way, so
+            // it leaves no seam and never enters that stock again. A sector
+            // cuts arcs to and fro across it.
+            let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
+            let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
+            // A stepover the user gave, not one the calculator suggested.
+            let given = operation
+                .overrides()
+                .get(STEPOVER.key())
+                .or_else(|| {
+                    STEPOVER
+                        .get(&operation.params())
+                        .filter(|param| param["source"] != "calc")
+                        .and_then(|param| param.get("value"))
+                })
+                .and_then(|value| STEPOVER.decode(Some(value)));
+            let most = match given {
+                Some(given) => given,
+                None => (WIDEST_STEP_SHARE * 2.0 * bottom.radius()).max(stepover),
+            };
+            let faces: Vec<u32> = match &selection.target {
+                chipwise_camcore::select::Target::Faces(faces) => {
+                    faces.iter().map(|face| face.0).collect()
+                }
+                _ => selected,
+            };
+            let placed = rows::place_rows(
+                &map,
+                &bottom,
+                &faces,
+                axial,
+                ridge,
+                [LEAST_STEP_SHARE * most, most],
+            )
+            .map_err(invalid)?;
+            // The cost of these rows, from the map alone: shown on the
+            // toolpath so a poor tool for the surface is visible as such.
+            let estimate = rows::estimate(&map, &placed, sector.map(|_| sweep / envelope));
+            // A full turn adds a ring at the far end. Arcs that cut one way
+            // travel back across the sector. All at the cutting feed.
+            let turn_mm = std::f64::consts::TAU * envelope;
+            let mut minutes = match sector {
+                Some(_) if one_way => (estimate.cut_mm + estimate.rows as f64 * sweep) / feed,
+                Some(_) => estimate.cut_mm / feed,
+                None => (estimate.cut_mm + turn_mm) / feed,
+            };
+            let mut estimate = estimate;
+            if along {
+                // Lines along the axis, `stepover` apart on the envelope.
+                let span = sector.map_or(std::f64::consts::TAU * envelope, |_| sweep);
+                let lines =
+                    (span / stepover).ceil().max(1.0) as usize + usize::from(sector.is_some());
+                estimate = rows::Estimate {
+                    rows: lines,
+                    cut_mm: lines as f64 * (axial[1] - axial[0]),
+                    steps: [stepover, stepover],
+                };
+                minutes = estimate.cut_mm / feed;
+                if one_way {
+                    // Each line ramps in at the plunge feed, rises out and
+                    // travels back at the cutting feed.
+                    let length = axial[1] - axial[0];
+                    minutes += lines as f64
+                        * (LINE_RAMP_MM / plunge + (length + 3.0 * LINE_RAMP_MM) / feed);
+                }
+            }
+            let estimate_readout = serde_json::json!({
+                "rows": estimate.rows,
+                "minutes": crate::plan::r(minutes),
+                "smallestStepMm": crate::plan::r(estimate.steps[0].min(most)),
+                "largestStepMm": crate::plan::r(estimate.steps[1]),
+                "ridgeMm": crate::plan::r(ridge),
             });
-            return Ok(picked.annotate(planned));
-        }
-        // Above the part, the stock box and the bar: where passes travel
-        // back between rows or lines with the rotary turning, and above
-        // which no stock stands.
-        let clear = travel_radius(&input, &frame, stock.map(|bar| bar.radius)).map_err(invalid)?
-            + LINE_CLEARANCE_MM
-            - envelope;
-        let sector_rows;
-        let turning;
-        let lines;
-        let one_way_lines;
-        let pattern: &dyn Pattern = match sector {
-            // Lines along the axis both ways, each with the rotary still.
-            _ if along && !one_way => {
-                lines = RotaryFinish {
-                    style: FinishStyle::Axial,
-                    ..layout
-                };
-                &lines
+            // Asked only for the cost, as when comparing tools: no toolpath.
+            if operation.overrides().get(ESTIMATE_ONLY) == Some(&Value::Bool(true)) {
+                let mut planned = PlannedOperation::default();
+                planned.execution = Some(super::OperationExecution {
+                    readouts: serde_json::json!({ ROTARY_ESTIMATE: estimate_readout }),
+                    notes: Vec::new(),
+                });
+                return Ok(picked.annotate(planned));
             }
-            // One way: back above the part between lines, a little air
-            // rather than a retract and a fresh entry each time.
-            _ if along => {
-                // The lines run their whole band and travel back past its
-                // ends in one pass; a boundary would cut that pass apart.
-                selection.containment.clear();
-                one_way_lines = OneWayLines {
-                    finish: layout,
-                    clear_level: clear,
-                    ramp_length: LINE_RAMP_MM,
-                };
-                &one_way_lines
-            }
-            // Arcs across the sector, each row entered by a ramp along it
-            // from just above the stock.
-            Some(_) => {
-                let start = start_arc - layout.run_off[0];
-                let entries = placed
-                    .iter()
-                    .map(|&row| RowEntry {
-                        surface: surface_at(&map, row, start, envelope, level),
-                        ceiling: clear,
-                    })
-                    .collect();
-                // The contact target and the projected boundary would cut
-                // the ramps and the travel back apart; the sector's arcs
-                // and the picked faces keep the cuts where they belong.
-                selection.containment.clear();
-                sector_rows = SectorRows {
-                    finish: layout,
-                    rows: placed,
-                    entries,
-                    clear_level: clear,
-                };
-                &sector_rows
-            }
-            // One continuous helix with a turn of ramp in: no seam.
-            None => {
-                turning = HelicalFinish {
-                    finish: layout,
-                    top_level,
-                    surface: surface_at(&map, axial[0], start_arc, envelope, level),
-                    rows: Some(placed),
-                };
-                &turning
-            }
-        };
-        let offset_normal = OffsetNormal {
-            origin: frame.origin(),
-            direction: frame.axis(),
-            offset,
-        };
-        let policy: &dyn chipwise_camcore::axis::AxisPolicy = if offset == 0.0 {
-            &ChartNormal
-        } else {
-            &offset_normal
-        };
-        // An offset tool is located along its own axis, not the chart normal.
-        let along_tool = AlongTool(pattern);
-        let pattern: &dyn Pattern = if offset == 0.0 { pattern } else { &along_tool };
-        let job = OpInput {
-            op: OpId(operation.id().to_owned()),
-            tool: ToolId(tool.into()),
-            chart: frame.chart(),
-            region: None,
-            pattern,
-            policy,
-            projection: Default::default(),
-            fit_located_arcs: false,
-            collision_response: CollisionResponse::Fail,
-            allowance: 0.0,
-            depth: level,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                // A ramp onto the surface is shallow: it cuts at the
-                // cutting feed, as Fusion's ramp feed does by default.
-                ramp: feed,
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
-            clearance_margin: 2.0,
-            parameters: Default::default(),
-        };
-        let mut planned = chain(&job.with_selection(&selection).as_input(), {
-            let mut policy = finish::link_options();
-            // The rings ride up onto the part where it stands above the
-            // level; the tool stays down across those changes.
-            policy.transfers.join_contact_transitions = true;
-            policy
-        })?;
-        planned.spindle_rpm = Some(rpm);
-        let execution = planned
-            .execution
-            .get_or_insert_with(|| super::OperationExecution {
-                readouts: serde_json::json!({}),
-                notes: Vec::new(),
-            });
-        execution.readouts[ROTARY_ESTIMATE] = estimate_readout;
-        Ok(picked.annotate(planned))
+            // Above the part, the stock box and the bar: where passes travel
+            // back between rows or lines with the rotary turning, and above
+            // which no stock stands.
+            let clear = travel_radius(&input, &frame, stock.map(|bar| bar.radius))
+                .map_err(invalid)?
+                + LINE_CLEARANCE_MM
+                - envelope;
+            let sector_rows;
+            let turning;
+            let lines;
+            let one_way_lines;
+            let pattern: &dyn Pattern = match sector {
+                // Lines along the axis both ways, each with the rotary still.
+                _ if along && !one_way => {
+                    lines = RotaryFinish {
+                        style: FinishStyle::Axial,
+                        ..layout
+                    };
+                    &lines
+                }
+                // One way: back above the part between lines, a little air
+                // rather than a retract and a fresh entry each time.
+                _ if along => {
+                    one_way_lines = OneWayLines {
+                        finish: layout,
+                        clear_level: clear,
+                        ramp_length: LINE_RAMP_MM,
+                    };
+                    &one_way_lines
+                }
+                // Arcs across the sector, each row entered by a ramp along it
+                // from just above the stock.
+                Some(_) => {
+                    let start = start_arc - layout.run_off[0];
+                    let entries = placed
+                        .iter()
+                        .map(|&row| RowEntry {
+                            surface: surface_at(&map, row, start, envelope, level),
+                            ceiling: clear,
+                        })
+                        .collect();
+                    sector_rows = SectorRows {
+                        finish: layout,
+                        rows: placed,
+                        entries,
+                        clear_level: clear,
+                    };
+                    &sector_rows
+                }
+                // One continuous helix with a turn of ramp in: no seam.
+                None => {
+                    turning = HelicalFinish {
+                        finish: layout,
+                        top_level,
+                        surface: surface_at(&map, axial[0], start_arc, envelope, level),
+                        rows: Some(placed),
+                    };
+                    &turning
+                }
+            };
+            let offset_normal = OffsetNormal {
+                origin: frame.origin(),
+                direction: frame.axis(),
+                offset,
+            };
+            let policy: &dyn chipwise_camcore::axis::AxisPolicy = if offset == 0.0 {
+                &ChartNormal
+            } else {
+                &offset_normal
+            };
+            // An offset tool is located along its own axis, not the chart normal.
+            let along_tool = AlongTool(pattern);
+            let pattern: &dyn Pattern = if offset == 0.0 { pattern } else { &along_tool };
+            let job = OpInput {
+                op: OpId(operation.id().to_owned()),
+                tool: ToolId(tool.into()),
+                chart: frame.chart(),
+                region: None,
+                pattern,
+                policy,
+                projection: Default::default(),
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.0,
+                depth: level,
+                feeds: MoveFeeds {
+                    cut: feed,
+                    lead: feed,
+                    plunge,
+                    // A ramp onto the surface is shallow: it cuts at the
+                    // cutting feed, as Fusion's ramp feed does by default.
+                    ramp: feed,
+                    link: feed,
+                    retract: feed,
+                    rapid: None,
+                },
+                clearance_margin: 2.0,
+                parameters: Default::default(),
+            };
+            let mut planned = chain(&job.with_selection(&selection).as_input(), {
+                let mut policy = finish::link_options();
+                // The rings ride up onto the part where it stands above the
+                // level; the tool stays down across those changes.
+                policy.transfers.join_contact_transitions = true;
+                policy
+            })?;
+            planned.spindle_rpm = Some(rpm);
+            let execution = planned
+                .execution
+                .get_or_insert_with(|| super::OperationExecution {
+                    readouts: serde_json::json!({}),
+                    notes: Vec::new(),
+                });
+            execution.readouts[ROTARY_ESTIMATE] = estimate_readout;
+            Ok(picked.annotate(planned))
+        })
     }
 }
 
-/// Apply the geometric limits in the same cylindrical coordinates as the
-/// ring guides. A picked face remains the actual surface contact target.
-pub(super) fn selection(
+/// Preserve the original edges on each connected path if supplied.
+pub(super) fn resolved_chains(geometry: &Value) -> Result<Vec<crate::GeometryChain>, String> {
+    let Some(chains) = geometry.get("resolved_chains") else {
+        return Ok(Vec::new());
+    };
+    let chains: Vec<crate::GeometryChain> = serde_json::from_value(chains.clone())
+        .map_err(|error| format!("Invalid rotary chain sources: {error}"))?;
+    if geometry["part_chains"]
+        .as_array()
+        .is_none_or(|paths| paths.len() != chains.len())
+    {
+        return Err("Each rotary chain needs its own path.".into());
+    }
+    Ok(chains)
+}
+
+/// Bound the search by the shorter angular span. Keep the actual projected
+/// contours separately, including any gaps between components.
+fn finish_sector(band: &RotaryBandIntent, full_turn: bool, radius: f64) -> Option<[f64; 2]> {
+    let period = std::f64::consts::TAU * radius;
+    let [start, sweep] = band.boundary.as_ref().map_or([0.0, period], |boundary| {
+        let bounds = boundary.region.bounds();
+        [bounds.min.y, bounds.max.y - bounds.min.y]
+    });
+    if !full_turn
+        && let Some([angle, span]) = band.face_sector_rad
+        && span * radius <= sweep
+    {
+        return Some([angle * radius, span * radius]);
+    }
+    (sweep < period).then_some([start, sweep])
+}
+
+/// Make the pattern's copy of the limits, including periodic neighbours.
+fn selection(
     frame: &WrapFrame,
-    geometry: &Value,
-    faces: &[u32],
-) -> Result<
-    (
-        chipwise_camcore::select::Selection,
-        std::ops::RangeInclusive<f64>,
-    ),
-    String,
-> {
+    band: &RotaryBandIntent,
+) -> Result<chipwise_camcore::select::Selection, String> {
     use chipwise_camcore::select::{
         Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     };
-    use chipwise_geom::Point3;
-    let period = std::f64::consts::TAU * frame.radius();
-    let Some(value) = geometry.get("part_chains") else {
-        return Ok((Selection::default(), 0.0..=period));
+    let Some(boundary) = &band.boundary else {
+        return Ok(Selection::default());
     };
-    let paths: Vec<Vec<Point3>> = serde_json::from_value(value.clone())
-        .map_err(|error| format!("Invalid rotary chains: {error}"))?;
-    let (mut region, around) = frame
-        .project_loops(&paths)
-        .map_err(|error| error.to_string())?;
-    let mut bounds = region.bounds();
-    let arc = bounds.min.y..=bounds.max.y;
-    if around {
+    let mut region = &boundary.region;
+    let copies;
+    if boundary.around {
+        let mut bounds = region.bounds();
+        let period = std::f64::consts::TAU * frame.radius();
         // The seam between copies is not a material wall. Offset a continuous
         // band so cutter-footprint checks remain valid across that seam.
         bounds.min.y -= period / 2.0;
         bounds.max.y += period / 2.0;
-        region = chipwise_camcore::select::copy_to_bounds(
+        copies = chipwise_camcore::select::copy_to_bounds(
             frame.chart(),
-            &region,
+            region,
             bounds,
             Default::default(),
         )
         .map_err(|error| error.to_string())?;
+        region = &copies;
     }
     let loops = region
         .components()
@@ -1111,7 +1211,7 @@ pub(super) fn selection(
         })
         .collect();
     let selection = Selection {
-        target: Target::Faces(faces.iter().copied().map(FaceId).collect()),
+        target: Target::Faces(band.faces.clone()),
         containment: vec![Boundary {
             geometry: BoundaryGeometry::ChartLoops(loops),
             tool: ToolContainment::Inside,
@@ -1119,7 +1219,7 @@ pub(super) fn selection(
         }],
         ..Selection::default()
     };
-    Ok((selection, arc))
+    Ok(selection)
 }
 
 #[cfg(test)]
@@ -1213,3 +1313,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod intent_tests;

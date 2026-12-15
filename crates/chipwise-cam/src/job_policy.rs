@@ -271,8 +271,10 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
             let depth = number(operation, "depth_z_mm");
             if operation["depth_reference"] == "full_diameter" {
                 depth
-                    - 0.5 * number(tool, "diameter")
-                        / (0.5 * number(tool, "point_angle").to_radians()).tan()
+                    - chipwise_ops_prismatic::holes::point_height(
+                        number(tool, "diameter"),
+                        Some(number(tool, "point_angle").to_radians()),
+                    )
             } else {
                 depth
             }

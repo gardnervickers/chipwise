@@ -983,7 +983,23 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
     assert!(bytes(&warm) == bytes(&cold));
     assert!(*store.entries.lock().unwrap() == stored);
 
-    let cases: [(&str, fn(&mut PlannedOperation)); 4] = [
+    let cases: [(&str, fn(&mut PlannedOperation)); 8] = [
+        ("missing objective", |planned| planned.intent = None),
+        ("another setup", |planned| {
+            Arc::make_mut(planned.intent.as_mut().unwrap())
+                .setup
+                .push_str("-other");
+        }),
+        ("another cutter", |planned| {
+            Arc::make_mut(planned.intent.as_mut().unwrap())
+                .tool
+                .push_str("-other");
+        }),
+        ("another operation", |planned| {
+            Arc::make_mut(planned.intent.as_mut().unwrap())
+                .operation
+                .push_str("-other");
+        }),
         ("no spindle speed", |planned| planned.spindle_rpm = None),
         ("a spindle speed of zero", |planned| {
             planned.spindle_rpm = Some(0.0)

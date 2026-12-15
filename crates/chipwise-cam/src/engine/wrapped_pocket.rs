@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use crate::intent::{RotaryBoundary, RotaryFrame, WrappedPocketIntent};
 
 /// Ramp into each level no steeper than this.
 const RAMP_ANGLE_DEG: f64 = 5.0;
@@ -64,8 +65,7 @@ fn cylinder_face(part: &crate::Part, face: u64) -> Result<(Point3, Unit3, f64), 
             .map_err(|error| format!("The picked face's {key}: {error}"))?;
         Ok(Vec3::new(x, y, z))
     };
-    let axis = Unit3::new(vector("direction")?)
-        .ok_or("The picked face has no cylinder axis")?;
+    let axis = Unit3::new(vector("direction")?).ok_or("The picked face has no cylinder axis")?;
     let radius = record["radius"]
         .as_f64()
         .filter(|radius| radius.is_finite() && *radius > 0.0)
@@ -158,6 +158,7 @@ impl NextPlanner for Planner {
             })
             .transpose()?;
         let mut slot_ends = None;
+        let mut floor_faces = Vec::new();
         let WrappedFloor {
             region,
             level: floor,
@@ -172,6 +173,10 @@ impl NextPlanner for Planner {
                     let id = face
                         .as_u64()
                         .ok_or_else(|| invalid("Invalid wrapped floor face".into()))?;
+                    floor_faces
+                        .push(chipwise_geom::FaceId(u32::try_from(id).map_err(|_| {
+                            invalid("The picked face is not in the part".into())
+                        })?));
                     let wires = input.part.face_chains(id as usize).map_err(invalid)?;
                     let [wire] = wires.as_slice() else {
                         return Err(invalid("Each slot floor must have one boundary.".into()));
@@ -200,6 +205,7 @@ impl NextPlanner for Planner {
             (Some(face), bound) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid("The picked face is not in the part".into()))?;
+                floor_faces.push(chipwise_geom::FaceId(face));
                 let wires = input
                     .part
                     .wrapped_floor_chains(face as usize, bound.is_none())
@@ -280,48 +286,77 @@ impl NextPlanner for Planner {
                 ));
             }
         }
-        let pattern = WrappedPocket {
-            region,
-            start_level: geometry["top_level_mm"].as_f64().unwrap_or(0.0),
-            final_level: floor,
-            stepdown: required(&STEPDOWN)?,
-            stepover: required(&STEPOVER)?,
-            wall_allowance: number(&LEAVE_WALLS).unwrap_or(0.0),
-            ramp_angle: RAMP_ANGLE_DEG.to_radians(),
-            wall_pass: true,
-            cut_feed_mm_min: feed,
-            around,
+        let stepdown = required(&STEPDOWN)?;
+        let stepover = required(&STEPOVER)?;
+        let intent = WrappedPocketIntent {
+            frame: RotaryFrame::resolved(&frame, seam),
+            wrap_face: geometry
+                .get("wrap_face")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    serde_json::from_value(v.clone())
+                        .map_err(|_| invalid("Invalid wrap face".into()))
+                })
+                .transpose()?,
+            floor_faces,
+            boundary: RotaryBoundary {
+                region,
+                around,
+                chains: super::rotary_finish::resolved_chains(geometry).map_err(invalid)?,
+            },
+            top_level_mm: geometry["top_level_mm"].as_f64().unwrap_or(0.0),
+            floor_level_mm: floor,
+            wall_allowance_mm: number(&LEAVE_WALLS).unwrap_or(0.0),
             slot_ends,
         };
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id().to_owned()),
-                tool: ToolId(tool.into()),
-                chart: frame.chart(),
-                region: None,
-                pattern: &pattern,
-                policy: &SolverAxes,
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: floor,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
+        input.plan_intent(tool, intent, chain, |target| {
+            let frame = target
+                .frame
+                .wrap()
+                .map_err(|err| invalid(err.to_string()))?;
+            let pattern = WrappedPocket {
+                region: target.boundary.region.clone(),
+                start_level: target.top_level_mm,
+                final_level: target.floor_level_mm,
+                stepdown,
+                stepover,
+                wall_allowance: target.wall_allowance_mm,
+                ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+                wall_pass: true,
+                cut_feed_mm_min: feed,
+                around: target.boundary.around,
+                slot_ends: target.slot_ends,
+            };
+            let mut planned = chain(
+                &OpInput {
+                    op: OpId(operation.id().to_owned()),
+                    tool: ToolId(tool.into()),
+                    chart: frame.chart(),
+                    region: None,
+                    pattern: &pattern,
+                    policy: &SolverAxes,
+                    projection: Default::default(),
+                    fit_located_arcs: false,
+                    collision_response: CollisionResponse::Fail,
+                    allowance: 0.0,
+                    depth: target.floor_level_mm,
+                    feeds: MoveFeeds {
+                        cut: feed,
+                        lead: feed,
+                        plunge,
+                        ramp: plunge,
+                        link: feed,
+                        retract: feed,
+                        rapid: None,
+                    },
+                    clearance_margin: 2.0,
+                    parameters: Default::default(),
                 },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
-            },
-            pocket::link_options(),
-        )?;
-        planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+                pocket::link_options(),
+            )?;
+            planned.spindle_rpm = Some(rpm);
+            Ok(planned)
+        })
     }
 }
 

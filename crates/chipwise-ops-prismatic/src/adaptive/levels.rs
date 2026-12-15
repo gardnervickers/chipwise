@@ -117,7 +117,7 @@ pub struct PlanarLevels<'a> {
 }
 
 /// A cylindrical bore section to leave for the dedicated hole operation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlanarBore {
     /// Centre in chart millimetres.
     pub centre: Point2,
@@ -132,7 +132,7 @@ pub struct PlanarBore {
 }
 
 /// Upward-facing horizontal shelf in the setup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq, serde::Serialize)]
 pub struct PlanarFloor {
     /// Nominal floor elevation before stock allowance.
     pub z: f64,

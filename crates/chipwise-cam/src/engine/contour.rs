@@ -29,6 +29,7 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{Leads, WEAR_LEAD_LINE_MM, outcomes_except, shape_set},
 };
+use crate::intent::ProfileIntent;
 
 mod stock_links;
 
@@ -44,8 +45,6 @@ impl NextPlanner for Planner {
             .map_err(|error| configure_error(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| configure_error(&input, Some(origin), message);
         let frame = input.frame.clone().map_err(invalid)?;
-        let chart = frame.chart();
-        let policy = frame.policy();
         let operation = input.operation;
         let tab_error = |message| NextPlanError::HoldingTabs {
             operation: operation.id().to_owned(),
@@ -54,18 +53,10 @@ impl NextPlanner for Planner {
         let calculated = operation.calculated();
         let tool = input.require_tool_id("Select an end mill for this contour")?;
         let settings = operation.overrides();
-        let sizing = |param: &Param<f64>| {
-            number(
-                param,
-                param.get(&settings).or_else(|| param.get(calculated)),
-                param.label(),
-            )
-            .map_err(invalid)
-        };
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         let top = stock.max[2];
-        let floor = number(
+        let nominal_floor_z = number(
             &params::FLOOR_Z,
             params::FLOOR_Z.get_resolved(&operation.params()),
             params::FLOOR_Z.label(),
@@ -93,7 +84,12 @@ impl NextPlanner for Planner {
             0.,
         )
         .map_err(invalid)?;
-        let floor = crate::job_policy::contour_floor(floor, stock.min[2], breakthrough, allowance);
+        let floor = crate::job_policy::contour_floor(
+            nominal_floor_z,
+            stock.min[2],
+            breakthrough,
+            allowance,
+        );
         let direction_override = params::CUT_DIRECTION.get(&settings);
         let direction = match params::CUT_DIRECTION
             .decode(direction_override)
@@ -167,7 +163,7 @@ impl NextPlanner for Planner {
             }
         };
         let tolerance = input.job().finish_tolerance_mm();
-        let mut boundaries = boundaries(
+        let boundaries = boundaries(
             input.geometry,
             params::SIDE
                 .get(&settings)
@@ -176,6 +172,14 @@ impl NextPlanner for Planner {
             tolerance,
         )
         .map_err(invalid)?;
+        if boundaries.is_empty() {
+            return Err(invalid(
+                "The selected target has no resolved contour boundary".into(),
+            ));
+        }
+        if !floor.is_finite() {
+            return Err(invalid("Contour depth must be finite".into()));
+        }
         if breakthrough > 0. || floor < stock.min[2] - SAME_MM {
             let inside = interior(&boundaries, stock);
             if breakthrough == 0. && !(authored && inside) {
@@ -199,6 +203,110 @@ impl NextPlanner for Planner {
         // An open chain's passes run on past its ends by the tangential
         // extension, and past its end by a distance of its own when asked.
         let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+        let tabs = tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
+        if tabs.is_some() {
+            let bottom = stock.min[2];
+            if floor > bottom + 1e-6 {
+                let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
+                    .is_some_and(|limit| limit > bottom + 1e-6)
+                {
+                    "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
+                } else if allowance > 0.0 {
+                    "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
+                } else {
+                    "Set the floor to the stock bottom or turn off holding tabs."
+                };
+                return Err(tab_error(format!(
+                    "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
+                )));
+            }
+        }
+        let wear = compensation == Compensation::Wear;
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+        let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
+        let intent = ProfileIntent {
+            frame,
+            boundaries,
+            sources: crate::intent::CurveSources::resolve(input.geometry, operation.targets())
+                .map_err(invalid)?,
+            stock_top_z: top,
+            stock_bottom_z: stock.min[2],
+            nominal_floor_z,
+            breakthrough_mm: breakthrough,
+            floor_allowance_mm: allowance,
+            cut_z: floor,
+            wall_allowance_mm: radial_stock,
+            tabs,
+            start_extension_mm: extension,
+            end_extension_mm: end_extension,
+            start_near: profile_start,
+            direction,
+            compensation,
+            spring_pass,
+            overlap_mm: overlap,
+        };
+        let process = ProfileProcess {
+            origin,
+            stock,
+            lead_in,
+            lead_out,
+            finishing,
+        };
+        input.plan_intent(tool, intent, chain, |target| {
+            process.generate(&input, target, tool, chain)
+        })
+    }
+}
+
+struct ProfileProcess {
+    origin: [f64; 3],
+    stock: crate::Bounds,
+    lead_in: Lead,
+    lead_out: Lead,
+    finishing: Option<Finishing>,
+}
+
+impl ProfileProcess {
+    fn generate(
+        self,
+        input: &NextPlanInput<'_>,
+        target: &ProfileIntent,
+        tool: &str,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let Self {
+            origin,
+            stock,
+            lead_in,
+            lead_out,
+            finishing,
+        } = self;
+        let invalid = |message| configure_error(input, Some(origin), message);
+        let operation = input.operation;
+        let calculated = operation.calculated();
+        let settings = operation.overrides();
+        let tolerance = input.job().finish_tolerance_mm();
+        let sizing = |param: &Param<f64>| {
+            number(
+                param,
+                param.get(&settings).or_else(|| param.get(calculated)),
+                param.label(),
+            )
+            .map_err(invalid)
+        };
+        let chart = target.frame.chart();
+        let policy = target.frame.policy();
+        let to_chart = target.frame.frame.inverse();
+        let compensation = target.compensation;
+        let wear = compensation == Compensation::Wear;
+        let top = target.stock_top_z;
+        let floor = target.cut_z;
+        let mut boundaries = target.boundaries.clone();
+        let extension = target.start_extension_mm;
+        let end_extension = target.end_extension_mm;
         if extension > 0. || end_extension > 0. {
             for boundary in &mut boundaries {
                 *boundary = boundary
@@ -207,7 +315,7 @@ impl NextPlanner for Planner {
                     .map_err(|error| invalid(format!("Tangential extension: {error}")))?;
             }
         }
-        if let Some(start) = profile_start {
+        if let Some(start) = target.start_near {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
                     "An authored start requires one contour loop".into(),
@@ -222,10 +330,7 @@ impl NextPlanner for Planner {
             // straight edge, where the leads have the most room: half-way
             // along it, or a quarter of the way where holding tabs are on,
             // because a tab sits in the middle of that edge.
-            let tabbed = params::TABS
-                .get(&settings)
-                .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false));
-            let fraction = if tabbed { 0.25 } else { 0.5 };
+            let fraction = if target.tabs.is_some() { 0.25 } else { 0.5 };
             for boundary in &mut boundaries {
                 *boundary = boundary
                     .clone()
@@ -242,40 +347,16 @@ impl NextPlanner for Planner {
         } else {
             Ordering::ByDepth
         };
-        let mut tabs =
-            tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
+        let mut tabs = target.tabs.clone();
         if let Some(tabs) = &mut tabs {
-            let bottom = stock.min[2];
-            if floor > bottom + 1e-6 {
-                let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
-                    .is_some_and(|limit| limit > bottom + 1e-6)
-                {
-                    "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
-                } else if allowance > 0.0 {
-                    "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
-                } else {
-                    "Set the floor to the stock bottom or turn off holding tabs."
-                };
-                return Err(tab_error(format!(
-                    "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
-                )));
-            }
+            let bottom = target.stock_bottom_z;
             let below_stock = (bottom - floor).max(0.);
             if tabs.shape == TabShape::Triangle && below_stock > 0.0 {
                 // Keep the selected base width at the real blank's bottom.
                 tabs.width *= (tabs.height + below_stock) / tabs.height;
             }
             tabs.height += below_stock;
-        }
-        let wear = compensation == Compensation::Wear;
-        let diameter = input
-            .tool
-            .and_then(|tool| tool["diameter"].as_f64())
-            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
-        let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
-        // The leads enter and leave at the start of the loop at full depth,
-        // so the tabs keep the leads' reach away from it.
-        if let Some(tabs) = &mut tabs {
+            // Keep the full-depth leads clear of these bridges.
             let reach = |lead: Lead| match lead {
                 Lead::Shape(shape) => shape.radius + shape.line_length,
                 Lead::Line(size) | Lead::Arc(size) => size,
@@ -295,21 +376,23 @@ impl NextPlanner for Planner {
             } else {
                 sizing(&params::STEPDOWN)?
             },
-            radial_stock,
-            direction,
+            radial_stock: target.wall_allowance_mm,
+            direction: target.direction,
             finishing,
-            spring_pass,
+            spring_pass: target.spring_pass,
             tabs,
             ordering,
             compensation,
-            overlap,
+            overlap: target.overlap_mm,
         };
         let lateral_leads = !matches!(lead_in, Lead::None);
         let mut links = pattern.link_options(lead_in, lead_out);
         // A picked start, tab placement, wear transition or repeated overlap
         // fixes the point where the profile is allowed to begin and end.
-        links.schedule.allow_reseam =
-            profile_start.is_none() && pattern.tabs.is_none() && !wear && overlap == 0.0;
+        links.schedule.allow_reseam = target.start_near.is_none()
+            && pattern.tabs.is_none()
+            && !wear
+            && target.overlap_mm == 0.0;
         // A profile that stops short of the stock's underside, as in a vise,
         // leaves a ledge at its last level, and a lead whose outer end is
         // over that ledge would rest on it. The same lead with a vertical
@@ -344,7 +427,7 @@ impl NextPlanner for Planner {
                     "Clearance height must be at or above the incoming stock".into(),
                 ));
             }
-            frame.raise_clearance(&mut links, clearance);
+            target.frame.raise_clearance(&mut links, clearance);
         }
         let feed = sizing(&params::FEED)?;
         let plunge = sizing(&params::PLUNGE)?;

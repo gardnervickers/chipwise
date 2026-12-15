@@ -14,7 +14,7 @@ mod encoding;
 
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/10");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/14");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -233,6 +233,11 @@ pub fn plan_fingerprint(
     let mut h = operation_hasher(job, env, incoming_stock, options)?;
     h.write_str("chipwise/canonical-toolpath");
     linker.fingerprint(&mut h, linker_stock);
+    h.write_value(
+        &linker
+            .scheduling_constraints()
+            .map(|value| value.cutting_step_reach_mm()),
+    );
     h.finish()
 }
 

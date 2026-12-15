@@ -6,7 +6,10 @@ mod ordering;
 
 use approach::{RAMP_ANGLE, interior_runway};
 
+use chipwise_stockview::PlaneFrame;
+use chipwise_toolpath::OpId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chipwise_camcore::{
     axis::{AxisCtx, AxisFreedom, PassPoint},
@@ -14,28 +17,102 @@ use chipwise_camcore::{
     link::{EntryStyle, FinishStockLimits, LinkOptions, StockLinking},
     pattern::{
         ChartPath, DirectionHint, FinishLink, LineDirection, ParallelLines, Pass, PassInfo,
-        PassSection, Pattern, PatternCtx,
+        PassSection, Pattern, PatternCtx, SchedulingConstraints,
     },
     pipeline::{
-        CollisionResponse, FingerprintHasher, OpInput, PlanEnv, PlanError, PlanErrorKind,
-        Projection, Stage,
+        CancellationToken, CollisionResponse, FingerprintHasher, OpInput, PlanEnv, PlanError,
+        PlanErrorKind, Projection, Stage,
     },
-    select::{clip_pattern_region, minimum_contact_length},
+    select::{Target, clip_pattern_region, minimum_contact_length},
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
-    Point2, Vec2,
+    Point2, TriMesh, Vec2,
     plane2d::{BooleanOp, Containment, OffsetOptions, Plane2dError, Region2, Seg2},
     tolerance::ToleranceStage,
 };
 
 /// Tool travel for a clockwise spindle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FloorDirection {
     /// Put the remaining material on the right.
     Climb,
     /// Put the remaining material on the left.
     Conventional,
+}
+
+/// A selected flat in the operation chart. A single level may have
+/// disconnected components or several adjacent faces.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FloorPlane {
+    /// Faces with matching upward-facing triangles on this level.
+    pub faces: BTreeSet<chipwise_geom::FaceId>,
+    /// Modeled level, before floor stock.
+    pub nominal_floor_z: f64,
+    /// Requested tip height including floor stock.
+    pub cut_z: f64,
+}
+
+/// Transient association of selected levels with their exact source triangles.
+/// A plan or cache entry needs only the small plane descriptions. The local
+/// mesh projections stay here for all retries within this planning attempt.
+pub struct FloorResolution<'a> {
+    mesh: &'a TriMesh,
+    frame: PlaneFrame,
+    tolerance: f64,
+    target: Target,
+    detect_z: Option<f64>,
+    allowance: f64,
+    geometry: geometry::Floors<'a>,
+    levels: Vec<geometry::Level>,
+    planes: Arc<[FloorPlane]>,
+}
+
+impl<'a> FloorResolution<'a> {
+    /// Match a selection to planes in the same mesh and chart as the chain.
+    /// An empty result remains observable before generation reports it.
+    pub fn resolve(
+        mesh: &'a TriMesh,
+        frame: PlaneFrame,
+        tolerance: f64,
+        target: &Target,
+        detect_z: Option<f64>,
+        allowance: f64,
+        op: &OpId,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, PlanError> {
+        cancellation.check(op, Stage::Pattern)?;
+        let geometry = geometry::Floors::new(mesh, frame.inverse());
+        let levels = geometry.levels(op, cancellation, tolerance, target, detect_z)?;
+        let planes = levels
+            .iter()
+            .map(|level| FloorPlane {
+                faces: level
+                    .triangles
+                    .iter()
+                    .map(|&index| mesh.face_of()[index])
+                    .collect(),
+                nominal_floor_z: level.z,
+                cut_z: level.z + allowance,
+            })
+            .collect();
+        Ok(Self {
+            mesh,
+            frame,
+            tolerance,
+            target: target.clone(),
+            detect_z,
+            allowance,
+            geometry,
+            levels,
+            planes,
+        })
+    }
+
+    /// Planes in descending chart Z, before the inclusive height filter.
+    pub fn planes(&self) -> Arc<[FloorPlane]> {
+        Arc::clone(&self.planes)
+    }
 }
 
 /// Interior finishing passes.
@@ -86,18 +163,31 @@ pub struct FloorOptions {
 /// Plan on a plane chart normal to the setup's fixed tool axis. Use zero
 /// isotropic allowance in the pipeline and its part scene. This pattern
 /// constructs exact-Z guides with independent radial and axial allowance.
-pub struct FloorFinish {
+pub struct FloorFinish<'a> {
+    resolved: Option<(&'a FloorResolution<'a>, &'a [FloorPlane])>,
     options: FloorOptions,
     ramp_skin: Option<f64>,
 }
 
-impl FloorFinish {
+impl<'a> FloorFinish<'a> {
     /// Construct a floor pattern. Validation occurs during planning.
     pub const fn new(options: FloorOptions) -> Self {
         Self {
             options,
             ramp_skin: None,
+            resolved: None,
         }
+    }
+
+    /// Use the objective's tip planes with the matching source geometry.
+    /// A changed mesh, frame, selection or level fails before indexing triangles.
+    pub fn with_planes(
+        mut self,
+        source: &'a FloorResolution<'a>,
+        planes: &'a [FloorPlane],
+    ) -> Self {
+        self.resolved = Some((source, planes));
+        self
     }
 
     /// Require a ramp through remaining floor stock. A sloping approach
@@ -145,7 +235,7 @@ impl FloorFinish {
                 cutting_step_max_length: if one_way {
                     0.0
                 } else {
-                    10.0 * self.options.stepover_mm
+                    finish_step_reach(self.options.stepover_mm)
                 },
                 ..Default::default()
             },
@@ -182,6 +272,7 @@ impl FloorFinish {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        scheduling: Option<SchedulingConstraints>,
     ) -> Result<Vec<Pass>, PlanError> {
         let options = self.options;
         if !(options.stepover_mm.is_finite()
@@ -245,9 +336,36 @@ impl FloorFinish {
             tolerance_mm: (ctx.tolerance.share(ToleranceStage::Tessellation) / 64.0)
                 .clamp(1.0e-7, 0.01),
         };
-        let geometry = geometry::Floors::new(env.part, frame.inverse());
-        let levels = geometry.levels(ctx, &job.selection().target, options.detect_z)?;
-        if levels.is_empty() {
+        let local;
+        let (source, planes) = if let Some((source, planes)) = self.resolved {
+            if !std::ptr::eq(source.mesh, env.part)
+                || source.frame != frame
+                || source.tolerance != ctx.tolerance.total()
+                || source.target != job.selection().target
+                || source.detect_z != options.detect_z
+                || source.allowance != options.floor_allowance_mm
+                || source.planes.as_ref() != planes
+            {
+                return Err(invalid(
+                    ctx,
+                    "The resolved floors do not match this planning input.",
+                ));
+            }
+            (source, planes)
+        } else {
+            local = FloorResolution::resolve(
+                env.part,
+                frame,
+                ctx.tolerance.total(),
+                &job.selection().target,
+                options.detect_z,
+                options.floor_allowance_mm,
+                ctx.op,
+                ctx.cancellation,
+            )?;
+            (&local, local.planes.as_ref())
+        };
+        if planes.is_empty() {
             return Err(empty(
                 ctx,
                 "No upward-facing horizontal floors match this selection and setup Z.",
@@ -265,9 +383,9 @@ impl FloorFinish {
         } else {
             ctx.cutter.profile().max_radius() + options.wall_allowance_mm
         };
-        for level in levels {
+        for (level, plane) in source.levels.iter().zip(planes) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            let depth = level.z + options.floor_allowance_mm;
+            let depth = plane.cut_z;
             if job
                 .selection()
                 .height
@@ -275,7 +393,7 @@ impl FloorFinish {
             {
                 continue;
             }
-            let areas = geometry.regions(
+            let areas = source.geometry.regions(
                 ctx,
                 level,
                 depth,
@@ -331,11 +449,12 @@ impl FloorFinish {
                 if trace.is_empty() {
                     let start = passes.len();
                     let cleanup_start = cleanup.len();
-                    self.fill(
+                    self.fill_with_scheduling(
                         &level_ctx,
                         &region,
                         run_out.as_ref(),
                         geom_options,
+                        scheduling,
                         &mut passes,
                     )?;
                     if one_way && options.boundary_cleanup {
@@ -416,12 +535,25 @@ impl FloorFinish {
         )
     }
 
+    #[cfg(test)]
     fn fill(
         &self,
         ctx: &PatternCtx<'_>,
         region: &Region2,
         run_out: Option<&Region2>,
         options: OffsetOptions,
+        passes: &mut Vec<Pass>,
+    ) -> Result<(), PlanError> {
+        self.fill_with_scheduling(ctx, region, run_out, options, None, passes)
+    }
+
+    fn fill_with_scheduling(
+        &self,
+        ctx: &PatternCtx<'_>,
+        region: &Region2,
+        run_out: Option<&Region2>,
+        options: OffsetOptions,
+        scheduling: Option<SchedulingConstraints>,
         passes: &mut Vec<Pass>,
     ) -> Result<(), PlanError> {
         // The pitch origin, automatic angle and first stroke belong to
@@ -442,11 +574,11 @@ impl FloorFinish {
                     region: Some(&floor),
                     ..*ctx
                 };
-                self.fill_region(&local, &floor, run_out, options, passes)?;
+                self.fill_region(&local, &floor, run_out, options, scheduling, passes)?;
             }
             return Ok(());
         }
-        self.fill_region(ctx, region, run_out, options, passes)
+        self.fill_region(ctx, region, run_out, options, scheduling, passes)
     }
 
     fn fill_region(
@@ -455,10 +587,12 @@ impl FloorFinish {
         region: &Region2,
         run_out: Option<&Region2>,
         options: OffsetOptions,
+        scheduling: Option<SchedulingConstraints>,
         passes: &mut Vec<Pass>,
     ) -> Result<(), PlanError> {
         let first = passes.len();
         let stepover = self.options.stepover_mm;
+        let mut across_rows = None;
         match self.options.pattern {
             FloorPattern::Parallel {
                 angle_rad,
@@ -484,6 +618,8 @@ impl FloorFinish {
                         }
                     })?,
                 };
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                across_rows = Some(Vec2::new(-sin, cos));
                 match rows(angle).generate(ctx) {
                     Ok(rows) => {
                         for row in rows {
@@ -581,11 +717,17 @@ impl FloorFinish {
         // neighbours and propose their steps to the linker. The perimeter
         // finish still follows the selected floor itself.
         let row_region = run_out.unwrap_or(region);
-        let rows = if matches!(
-            self.options.pattern,
-            FloorPattern::Parallel { zigzag: true, .. }
-        ) {
-            order_zigzag_rows(ctx, row_region, stepover, &mut passes[first..])?;
+        let row_reach = finish_step_reach(stepover);
+        let rows = if let Some(across) = across_rows {
+            order_zigzag_rows(
+                ctx,
+                row_region,
+                across,
+                stepover,
+                row_reach,
+                scheduling,
+                &mut passes[first..],
+            )?;
             passes.len() - first
         } else {
             0
@@ -615,7 +757,13 @@ impl FloorFinish {
                     if i < rows { row_region } else { region },
                     from,
                     to,
-                    stepover,
+                    if i < rows
+                        && across_rows.is_some_and(|across| next_row(from, to, across, stepover))
+                    {
+                        row_reach
+                    } else {
+                        2.0 * stepover
+                    },
                     i < rows,
                 )
             {
@@ -992,15 +1140,8 @@ fn prefer_open_entry(
 /// Shortest admissible connector from a bounded family. Try the chord
 /// first. At a convex island, bow away from the obstacle, up to a quarter
 /// turn. Test each complete arc against all clips and holes in the region.
-fn finish_step(
-    region: &Region2,
-    from: Point2,
-    to: Point2,
-    stepover: f64,
-    bend: bool,
-) -> Option<Seg2> {
+fn finish_step(region: &Region2, from: Point2, to: Point2, max: f64, bend: bool) -> Option<Seg2> {
     let chord = Seg2::Line { from, to };
-    let max = 2.0 * stepover;
     if chord.length() <= 1e-9 || chord.length() > max {
         return None;
     }
@@ -1034,10 +1175,27 @@ fn finish_step(
     None
 }
 
+// A sloping boundary can shift row ends farther along the feed direction
+// than the row pitch. Use the same length bound to schedule and offer the
+// step as the linker uses to check it against stock and the scene.
+fn finish_step_reach(stepover: f64) -> f64 {
+    10.0 * stepover
+}
+
+fn next_row(from: Point2, to: Point2, across: Vec2, stepover: f64) -> bool {
+    // The scan emits a fixed lattice in the planar chart. A half-pitch
+    // window classifies the next row even after clipping or extending its ends.
+    let advance = (to - from).dot(across);
+    (0.5 * stepover..1.5 * stepover).contains(&advance)
+}
+
 fn order_zigzag_rows(
     ctx: &PatternCtx<'_>,
     region: &Region2,
+    across: Vec2,
     stepover: f64,
+    reach: f64,
+    scheduling: Option<SchedulingConstraints>,
     rows: &mut [Pass],
 ) -> Result<(), PlanError> {
     // Near islands, a row can have multiple pieces. Continue along the same
@@ -1052,10 +1210,22 @@ fn order_zigzag_rows(
             _ => unreachable!("parallel lines are chart paths"),
         })
         .collect();
+    let owners = match scheduling {
+        Some(policy) if policy.cutting_step_reach_mm() > 0. => isolated_merge_owners(
+            ctx,
+            region,
+            &endpoints,
+            across,
+            stepover,
+            reach,
+            policy.cutting_step_reach_mm(),
+        )?,
+        _ => BTreeMap::new(),
+    };
     // Index starts by physical reach. The number of row pieces between
     // two neighbours in the original list depends on the number of islands.
     let cell = |p: Point2| {
-        let key = |x: f64| (x / (2. * stepover)).floor() as i64;
+        let key = |x: f64| (x / reach).floor() as i64;
         (key(p.x), key(p.y))
     };
     let mut starts = BTreeMap::new();
@@ -1083,8 +1253,12 @@ fn order_zigzag_rows(
                         };
                         for &j in indices {
                             let to = endpoints[j].0;
-                            if from.distance(to) <= shortest
-                                && let Some(step) = finish_step(region, from, to, stepover, true)
+                            if owners
+                                .get(&j)
+                                .is_none_or(|&owner| owner == i || !pending.contains(&owner))
+                                && next_row(from, to, across, stepover)
+                                && from.distance(to) <= shortest
+                                && let Some(step) = finish_step(region, from, to, reach, true)
                                 && (step.length(), j) < (shortest, best.unwrap_or(usize::MAX))
                             {
                                 best = Some(j);
@@ -1108,6 +1282,85 @@ fn order_zigzag_rows(
     Ok(())
 }
 
+/// Reserve only components of the adjacent-row graph with several possible
+/// predecessors and one successor. A predecessor that can feed a second
+/// stroke makes all its destinations part of a mixed component.
+fn isolated_merge_owners(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    endpoints: &[(Point2, Point2)],
+    across: Vec2,
+    stepover: f64,
+    reach: f64,
+    cutting_reach: f64,
+) -> Result<BTreeMap<usize, usize>, PlanError> {
+    #[derive(Clone, Default)]
+    struct Destination {
+        predecessors: usize,
+        mixed: bool,
+        nearest: Option<(f64, usize)>,
+    }
+
+    let along = -across.perp();
+    let mut boundaries = vec![0];
+    for (index, &(start, _)) in endpoints.iter().enumerate().skip(1) {
+        if (start - endpoints[*boundaries.last().unwrap()].0).dot(across) >= 0.5 * stepover {
+            boundaries.push(index);
+        }
+    }
+    boundaries.push(endpoints.len());
+
+    let mut owners = BTreeMap::new();
+    let mut starts = Vec::new();
+    let mut destinations = Vec::new();
+    let mut steps = Vec::new();
+    for pair in boundaries.windows(3) {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let [first, next, end] = [pair[0], pair[1], pair[2]];
+        if next - first < 2 || !next_row(endpoints[first].0, endpoints[next].0, across, stepover) {
+            continue;
+        }
+        let origin = endpoints[next].0;
+        starts.clear();
+        starts.extend((next..end).map(|index| ((endpoints[index].0 - origin).dot(along), index)));
+        starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        destinations.clear();
+        destinations.resize(end - next, Destination::default());
+
+        for (index, &(_, from)) in endpoints.iter().enumerate().take(next).skip(first) {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let position = (from - origin).dot(along);
+            let low = starts.partition_point(|&(along, _)| along < position - reach);
+            let high = starts.partition_point(|&(along, _)| along <= position + reach);
+            steps.clear();
+            for &(_, target) in &starts[low..high] {
+                if let Some(step) = finish_step(region, from, endpoints[target].0, reach, true) {
+                    steps.push((target, step.length()));
+                }
+            }
+            for &(target, length) in &steps {
+                let dest = &mut destinations[target - next];
+                dest.mixed |= steps.len() > 1;
+                dest.predecessors += 1;
+                if length <= cutting_reach && dest.nearest.is_none_or(|best| (length, index) < best)
+                {
+                    dest.nearest = Some((length, index));
+                }
+            }
+        }
+
+        for (offset, dest) in destinations.iter().enumerate() {
+            if !dest.mixed
+                && dest.predecessors > 1
+                && let Some((_, owner)) = dest.nearest
+            {
+                owners.insert(next + offset, owner);
+            }
+        }
+    }
+    Ok(owners)
+}
+
 fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
     if order.iter().copied().eq(0..rows.len()) {
         return;
@@ -1123,9 +1376,9 @@ fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
     }
 }
 
-impl Pattern for FloorFinish {
+impl Pattern for FloorFinish<'_> {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/7");
+        h.write_str("chipwise/floor-finish/11");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1172,8 +1425,9 @@ impl Pattern for FloorFinish {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        scheduling: Option<SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
-        Some(self.generate_in_scene(ctx, job, env))
+        Some(self.generate_in_scene(ctx, job, env, scheduling))
     }
 }
 
@@ -1333,17 +1587,17 @@ mod tests {
         for normal in [Vec2::X, Vec2::new(-0.8, 0.6)] {
             let pair = [1., -1.].map(|side| center + normal * 4. + normal.perp() * (side * 3.));
             for [a, b] in [pair, [pair[1], pair[0]]] {
-                assert!(finish_step(&cut(6.), a, b, 4., false).is_none());
-                let step = finish_step(&cut(6.), a, b, 4., true).unwrap();
+                assert!(finish_step(&cut(6.), a, b, 8., false).is_none());
+                let step = finish_step(&cut(6.), a, b, 8., true).unwrap();
                 assert!(matches!(step, Seg2::Arc { .. }));
                 for i in 0..=100 {
                     let radius = step.point_at(i as f64 / 100.).distance(center);
                     assert!((5. - 1e-8..=6. + 1e-8).contains(&radius));
                 }
-                assert!(finish_step(&cut(6.), a, b, 3., true).is_none());
-                assert!(finish_step(&cut(5.1), a, b, 4., true).is_none());
+                assert!(finish_step(&cut(6.), a, b, 6., true).is_none());
+                assert!(finish_step(&cut(5.1), a, b, 8., true).is_none());
                 assert_eq!(
-                    finish_step(&disc, a, b, 4., true),
+                    finish_step(&disc, a, b, 8., true),
                     Some(Seg2::Line { from: a, to: b })
                 );
             }
@@ -1542,6 +1796,153 @@ mod tests {
     }
 
     #[test]
+    fn zigzag_advances_one_row_at_a_time_between_oblique_walls() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 8.0).unwrap();
+        // On the sheared strip (3, 3), a two-row jump to the start of
+        // a same-direction stroke is shorter than following the wall
+        // to the next row. Link length must not choose that traversal.
+        for (left_slope, right_slope, width, count) in [(0.0, 4.0, 10.0, 8), (3.0, 3.0, 8.0, 12)] {
+            let height = f64::from(count);
+            let wall = chipwise_geom::plane2d::Contour2::from_bulges(
+                &[
+                    [0., 0., 0.],
+                    [width, 0., 0.],
+                    [width + right_slope * height, height, 0.],
+                    [left_slope * height, height, 0.],
+                ],
+                true,
+                0.,
+            )
+            .unwrap();
+            let region = Region2::from_contours(vec![wall], 0.).unwrap();
+            let ctx = PatternCtx {
+                op: &OpId("oblique-walls".into()),
+                chart: &chart,
+                region: Some(&region),
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: -3.0,
+                cancellation: &Default::default(),
+            };
+            for direction in [FloorDirection::Climb, FloorDirection::Conventional] {
+                let pattern = FloorFinish::new(FloorOptions {
+                    stepover_mm: 1.,
+                    wall_allowance_mm: 0.,
+                    floor_allowance_mm: 0.,
+                    pattern: FloorPattern::Parallel {
+                        angle_rad: Some(0.),
+                        zigzag: true,
+                    },
+                    boundary_cleanup: false,
+                    direction,
+                    detect_z: None,
+                    cut_over_holes_mm: 0.,
+                });
+                let mut passes = Vec::new();
+                pattern
+                    .fill(&ctx, &region, None, OffsetOptions::default(), &mut passes)
+                    .unwrap();
+                let count = count as usize;
+                assert_eq!(passes.len(), count + 1);
+                for (index, pass) in passes[..count].iter().enumerate() {
+                    let Pass::Chart { info, path, .. } = pass else {
+                        unreachable!()
+                    };
+                    let y = index as f64 + 0.5;
+                    let left = Point2::new(left_slope * y, y);
+                    let right = Point2::new(width + right_slope * y, y);
+                    let (from, to, slope) =
+                        if (index % 2 == 0) == (direction == FloorDirection::Climb) {
+                            (right, left, right_slope)
+                        } else {
+                            (left, right, left_slope)
+                        };
+                    let [
+                        Seg2::Line {
+                            from: actual_from,
+                            to: actual_to,
+                        },
+                    ] = path.segments.as_slice()
+                    else {
+                        panic!("expected one directed row")
+                    };
+                    assert!(actual_from.distance(from) < 1e-9 && actual_to.distance(to) < 1e-9);
+                    if index > 0 {
+                        let link = info.finish_link.expect("join from the preceding row");
+                        assert_eq!(link.from, index as u32 - 1);
+                        assert!(link.end.distance(Point3::new(from.x, from.y, ctx.depth)) < 1e-9);
+                        assert!(link.via.is_none());
+                        assert!(
+                            (link.start.distance(link.end) - chipwise_trig::hypot(slope, 1.)).abs()
+                                < 1e-9
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_isolated_merge_is_independent_of_distant_and_mixed_pieces() {
+        let chart = PlaneChart::new(
+            Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
+        );
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 1.0 }, 8.).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("merge".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.,
+            cancellation: &Default::default(),
+        };
+        let region = Region2::rectangle(Point2::new(-5., -1.), Point2::new(5., 2.)).unwrap();
+        let remote = Region2::rectangle(Point2::new(29., -1.), Point2::new(35., 2.)).unwrap();
+        let combined = combine(
+            &ctx,
+            &region,
+            &remote,
+            BooleanOp::Union,
+            OffsetOptions::default(),
+        )
+        .unwrap();
+        let endpoints = |rows: &[[f64; 3]]| {
+            rows.iter()
+                .map(|&[y, start, end]| (Point2::new(start, y), Point2::new(end, y)))
+                .collect::<Vec<_>>()
+        };
+        let ends = endpoints(&[[0., -4., -3.], [0., 1., 2.], [1., 0., -4.]]);
+        let with_remote = endpoints(&[
+            [0., -4., -3.],
+            [0., 1., 2.],
+            [0., 31., 32.],
+            [1., 0., -4.],
+            [1., 32., 31.],
+        ]);
+        let cap = ends[1].1.distance(ends[2].0);
+        let owners = |region, endpoints: &[(Point2, Point2)], cap| {
+            isolated_merge_owners(&ctx, region, endpoints, Vec2::Y, 1., 4., cap).unwrap()
+        };
+        assert!(owners(&region, &ends, cap.next_down()).is_empty());
+        assert_eq!(owners(&region, &ends, cap), BTreeMap::from([(2, 1)]));
+        assert_eq!(
+            owners(&combined, &with_remote, cap),
+            BTreeMap::from([(3, 1)])
+        );
+
+        // The right predecessor can feed either successor. Reserving the
+        // first successor for it would consume the only way to the second.
+        let mixed = endpoints(&[[0., -4., -3.], [0., 1., 2.], [1., 0., -4.], [1., 4., 3.]]);
+        assert!(owners(&region, &mixed, 4.).is_empty());
+    }
+
+    #[test]
     fn split_rows_keep_to_the_same_side_of_an_island_through_the_run_out() {
         let chart = PlaneChart::new(
             Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
@@ -1569,52 +1970,61 @@ mod tests {
             depth: -2.,
             cancellation: &Default::default(),
         };
-        for direction in [FloorDirection::Climb, FloorDirection::Conventional] {
-            let mut passes = Vec::new();
-            FloorFinish::new(FloorOptions {
-                stepover_mm: 1.,
-                wall_allowance_mm: 0.,
-                floor_allowance_mm: 0.,
-                pattern: FloorPattern::Parallel {
-                    angle_rad: Some(0.),
-                    zigzag: true,
-                },
-                boundary_cleanup: false,
-                direction,
-                detect_z: None,
-                cut_over_holes_mm: 0.,
-            })
-            .fill(
-                &ctx,
-                &floor,
-                Some(&allowed),
-                OffsetOptions::default(),
-                &mut passes,
-            )
-            .unwrap();
-            // Each split scanline has two pieces, one on each side. There
-            // should be only a bounded number of transfers between sides.
-            let mut sides = Vec::new();
-            let mut joins = 0;
-            for pass in &passes {
-                let Pass::Chart { info, path, .. } = pass else {
-                    unreachable!()
-                };
-                if let [seg] = path.segments.as_slice()
-                    && seg.from().y.abs() < 9.
-                {
-                    assert_eq!(seg.from().x.signum(), seg.to().x.signum());
-                    sides.push(seg.from().x.is_sign_positive());
-                    joins += usize::from(info.finish_link.is_some());
+        for (angle, along, across) in [
+            (0., Vec2::X, Vec2::Y),
+            (std::f64::consts::FRAC_PI_2, Vec2::Y, -Vec2::X),
+        ] {
+            for direction in [FloorDirection::Climb, FloorDirection::Conventional] {
+                let mut passes = Vec::new();
+                FloorFinish::new(FloorOptions {
+                    stepover_mm: 1.,
+                    wall_allowance_mm: 0.,
+                    floor_allowance_mm: 0.,
+                    pattern: FloorPattern::Parallel {
+                        angle_rad: Some(angle),
+                        zigzag: true,
+                    },
+                    boundary_cleanup: false,
+                    direction,
+                    detect_z: None,
+                    cut_over_holes_mm: 0.,
+                })
+                .fill(
+                    &ctx,
+                    &floor,
+                    Some(&allowed),
+                    OffsetOptions::default(),
+                    &mut passes,
+                )
+                .unwrap();
+                // Each split scanline has two pieces, one on each side. There
+                // should be only a bounded number of transfers between sides.
+                let mut sides = Vec::new();
+                let mut joins = 0;
+                for pass in &passes {
+                    let Pass::Chart { info, path, .. } = pass else {
+                        unreachable!()
+                    };
+                    if let [seg] = path.segments.as_slice()
+                        && seg.from().dot(across).abs() < 9.
+                    {
+                        let side = seg.from().dot(along).signum();
+                        assert_eq!(side, seg.to().dot(along).signum());
+                        sides.push(side);
+                        if let Some(link) = info.finish_link {
+                            assert_eq!((link.end - link.start).truncate().dot(across), 1.);
+                            joins += 1;
+                        }
+                    }
                 }
+                assert_eq!(sides.len(), 36);
+                let transfers = sides.windows(2).filter(|p| p[0] != p[1]).count();
+                assert!(transfers <= 2, "{transfers} side changes for {direction:?}");
+                assert!(
+                    joins >= 33,
+                    "only {joins} short connections for {direction:?}"
+                );
             }
-            assert_eq!(sides.len(), 36);
-            let transfers = sides.windows(2).filter(|p| p[0] != p[1]).count();
-            assert!(transfers <= 2, "{transfers} side changes for {direction:?}");
-            assert!(
-                joins >= 33,
-                "only {joins} short connections for {direction:?}"
-            );
         }
     }
 

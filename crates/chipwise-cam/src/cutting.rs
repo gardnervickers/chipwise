@@ -204,9 +204,10 @@ fn required_number(value: &Value, field: &str) -> Result<f64, String> {
 }
 
 pub(crate) fn drill_tip_length(tool: &Value) -> Result<f64, String> {
-    let radius = required_number(tool, "diameter")? / 2.;
-    let half_angle = required_number(tool, "point_angle")?.to_radians() / 2.;
-    Ok(radius / half_angle.tan())
+    Ok(chipwise_ops_prismatic::holes::point_height(
+        required_number(tool, "diameter")?,
+        Some(required_number(tool, "point_angle")?.to_radians()),
+    ))
 }
 
 /// An open through bore must also clear any stock backing the modeled exit.

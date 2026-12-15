@@ -137,6 +137,62 @@ fn floor_fixtures_replay_canonical_and_linuxcnc() {
     }
 }
 
+#[test]
+fn island_merge_uses_the_final_link_policy() {
+    let case = coupon(Coupon::FilletedIsland).unwrap();
+    let options = coupon_options(Coupon::FilletedIsland);
+    let short_merge = |path: &Operation| {
+        path.path.spans.iter().find_map(|span| {
+            let Span::ConstantAxis { moves, .. } = span else {
+                return None;
+            };
+            moves.iter().find_map(|motion| {
+                let from = motion.curve.start();
+                let to = motion.curve.end();
+                (motion.kind == MoveKind::Lead
+                    && (from.z + 1.5).abs() < 1e-8
+                    && (to.z + 1.5).abs() < 1e-8
+                    && (from.y - 2.7).abs() < 1e-8
+                    && (to.y - 3.6).abs() < 1e-8
+                    && from.x < 0.
+                    && to.x < 0.)
+                    .then(|| motion.curve.length())
+            })
+        })
+    };
+    let (ordinary, _) = replan(&case, Coupon::FilletedIsland).unwrap();
+    let length = short_merge(&ordinary).expect("the shorter lead around the island");
+    for (cap, retract, connected) in [
+        (0., false, false),
+        (length - 0.001, false, false),
+        (length, false, true),
+        (length + 0.001, false, true),
+        (length + 1., true, false),
+    ] {
+        let (finish, _) = replan_with_links(&case, options, false, |links| {
+            links.transfers.max_stay_down_distance = Some(cap);
+            links.transfers.full_retract_between_pieces = retract;
+        })
+        .unwrap();
+        assert_eq!(
+            short_merge(&finish).is_some(),
+            connected,
+            "{cap}, retract={retract}"
+        );
+        let floor_cuts = finish
+            .path
+            .spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|move_| move_.kind == MoveKind::Cut)
+            .count();
+        assert!(floor_cuts > 0);
+    }
+}
+
 /// A lead set on a floor finish, offered as the flat finish offers it: the
 /// lead, the same lead on a vertical arc from above the floor stock, then
 /// none. Each horizontal lead arc joins its pass at a floor level, every end

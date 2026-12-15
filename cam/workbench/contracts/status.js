@@ -102,10 +102,14 @@ export function subscribe(source, onEvent) {
   // After the server restarts, the stream reconnects: say so, so the page
   // fetches the job again.
   source.onopen = () => onEvent({type:'open'});
+  source.onerror = () => onEvent({type:'disconnect'});
   source.onmessage = (event) => {
     try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed */ }
   };
-  return () => source.close();
+  return () => {
+    source.onopen = source.onerror = source.onmessage = null;
+    source.close();
+  };
 }
 
 // Collapse adjacent repeats in the inspector only. The original indices,

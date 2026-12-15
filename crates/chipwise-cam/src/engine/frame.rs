@@ -9,7 +9,7 @@ use super::environment;
 use crate::{Bounds, Setup, Stock};
 
 /// Chart origin and axes in the part frame, and the fixed tool axis.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OperationFrame {
     pub frame: Rigid<Chart, PartFrame>,
     pub axis: Unit3,

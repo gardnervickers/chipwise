@@ -371,6 +371,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let planned =
                     result.unwrap_or_else(|error| panic!("{sample}: {}: {error}", operation.name));
+                assert_tip_reaches_target(&planned);
                 generated += 1;
                 // Publishing a plan starts the spindle at this speed.
                 assert!(planned.spindle_rpm.is_some_and(|rpm| rpm > 0.0));
@@ -401,6 +402,17 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                         .overrides
                         .insert(FLOOR_Z.key().into(), json!(floor - 1.5));
                     let planned = plan(&deeper, &stock).unwrap();
+                    assert_tip_reaches_target(&planned);
+                    let target = wall_target(&planned);
+                    assert_eq!(target.requested_floor_z, Some(floor - 1.5));
+                    assert!(target.floor_clearance_mm > 0.);
+                    assert!(
+                        target.bands.iter().any(|band| (band.cut_z
+                            - floor
+                            - target.floor_clearance_mm)
+                            .abs()
+                            < 1e-6)
+                    );
                     let execution = planned.execution.unwrap();
                     let limit = &execution.readouts[WALL_FINISH]["floorLimit"];
                     let wall_floor = limit["wallFloorZ"].as_f64().unwrap();
@@ -507,4 +519,185 @@ fn a_floor_below_the_wall_floor_says_where_finishing_stops() {
         "Finish walls stops at the wall's floor at Z-23.000 and cuts down to Z-22.950, 0.050 mm above it to leave the floor clearance. The floor depth Z-24.500 is below that floor; finishing deeper would cut into it."
     );
     assert!(super::floor_limit_note(-24.5, -23.0, 0.0).contains("cuts down to Z-23.000."));
+}
+
+fn wall_target(planned: &PlannedOperation) -> &WallIntent {
+    let Some(crate::intent::Target::Walls(target)) = planned.intent().map(|intent| &intent.target)
+    else {
+        panic!("expected a resolved wall target");
+    };
+    target
+}
+
+#[test]
+fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes() {
+    use chipwise_camcore::pattern::{Pass, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{Point2, tolerance::ToleranceBudget};
+
+    // Two short picks on opposing walls. The depth limit shortens just
+    // the first. The second reaches its own floor before that limit.
+    let geometry = json!({"target_faces":[8,13], "wall_bands":[
+        {"faces":[8], "profile":[[2.,1.,0.],[7.,1.,0.]], "closed":false,
+         "side":"inside", "top_z":0., "floor_z":-4., "wall_mesh_reserve_mm":0.04},
+        {"faces":[13], "profile":[[3.,8.,0.],[6.,8.,0.]], "closed":false,
+         "side":"outside", "top_z":0., "floor_z":-2.}
+    ]});
+    let tool =
+        json!({"id":"mill", "type":"end_mill", "diameter":2., "flute_length":5., "stickout":7.});
+    let operation = json!({
+        "overrides":{"floor_z_mm":-3., "bottom_allowance_mm":0.125, "radial_allowance_mm":0.2,
+          "cut_direction":"conventional", "spring_passes":1., "stepover_mm":0.1, "stepdown_mm":5.},
+        "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
+    });
+    let cuts = std::cell::RefCell::new(Vec::new());
+    let planned = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &geometry,
+        Some(&tool),
+        &operation,
+        &|op, _| {
+            let ctx = PatternCtx {
+                op: &op.op,
+                chart: op.chart,
+                region: None,
+                stock: None,
+                cutter: &Cutter::new(CutterShape::Flat { diameter: 2. }, 5.).unwrap(),
+                tolerance: &ToleranceBudget::finishing(),
+                depth: op.depth,
+                cancellation: &Default::default(),
+            };
+            assert!(op.pattern.authorized_removal(&ctx)?.is_empty());
+            for pass in op.pattern.generate(&ctx)? {
+                let Pass::Chart { info, path, .. } = pass else {
+                    panic!("expected a planar wall pass");
+                };
+                cuts.borrow_mut().push((
+                    info.depth,
+                    path.segments[0].from(),
+                    path.segments.last().unwrap().to(),
+                ));
+            }
+            Ok(PlannedOperation::default())
+        },
+    )
+    .unwrap();
+    let target = wall_target(&planned);
+    assert_eq!(target.requested_floor_z, Some(-3.));
+    assert_eq!(target.floor_clearance_mm, 0.125);
+    assert_eq!(target.incoming_radial_stock_mm, 0.2);
+    assert_eq!(target.final_offset_mm, 0.);
+    assert_eq!(target.direction, Direction::Conventional);
+    assert!(target.spring_pass);
+    assert_eq!(target.bands.len(), 2);
+    let cuts = cuts.into_inner();
+    assert_eq!(cuts.len(), 6);
+    for (i, (id, side, floor, selected, tip, reserve, from, to, y, sign)) in [
+        (8, Side::Inside, -4., -3., -2.875, 0.04, 7., 2., 1., 1.),
+        (13, Side::Outside, -2., -2., -1.875, 0., 3., 6., 8., -1.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let band = &target.bands[i];
+        assert_eq!(band.faces, [FaceId(id)]);
+        assert_eq!(band.boundary.side, side);
+        assert!(!band.boundary.contour.is_closed());
+        assert_eq!(band.nominal_floor_z, floor);
+        assert_eq!(band.selected_floor_z, selected);
+        assert_eq!(band.cut_z, tip);
+        assert_eq!(band.mesh_reserve_mm, reserve);
+        // A 1 mm radius on the selected side. Intermediate, finish and
+        // spring passes must start and stop at the picked endpoints.
+        for (j, skin) in [0.1, 0., 0.].into_iter().enumerate() {
+            let (depth, start, end) = cuts[3 * i + j];
+            assert_eq!(depth, band.cut_z);
+            let center = y + sign * (1. + reserve + skin);
+            assert!(start.distance(Point2::new(from, center)) < 1e-8);
+            assert!(end.distance(Point2::new(to, center)) < 1e-8);
+        }
+    }
+    let mut empty = operation;
+    empty["overrides"]["floor_z_mm"] = json!(-0.125);
+    let Err(NextPlanError::Pipeline { source, .. }) = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &geometry,
+        Some(&tool),
+        &empty,
+        &|_, _| panic!("no cut fits the clearance"),
+    ) else {
+        panic!("clearance consumes the entire band");
+    };
+    assert_eq!(source.kind, PlanErrorKind::InvalidInput);
+}
+
+/// Measure the retained path in the operation chart, independently of the
+/// pattern report. Leads and transfers can be above the selected band.
+fn assert_tip_reaches_target(planned: &PlannedOperation) {
+    let target = wall_target(planned);
+    let to_chart = target.frame.frame.inverse();
+    let mut deepest = f64::INFINITY;
+    for span in &planned.path.as_ref().unwrap().spans {
+        if let Span::ConstantAxis { moves, .. } = span {
+            for motion in moves.iter().filter(|motion| motion.kind == MoveKind::Cut) {
+                for point in [motion.curve.start(), motion.curve.end()] {
+                    let z = to_chart.apply_point(PointIn::new(point)).into_inner().z;
+                    deepest = deepest.min(z);
+                }
+            }
+        }
+    }
+    let tip = target
+        .bands
+        .iter()
+        .map(|band| band.cut_z)
+        .reduce(f64::min)
+        .unwrap();
+    assert!(
+        (deepest - tip).abs() < 1e-6,
+        "deepest cut {deepest}, target {tip}"
+    );
+}
+
+#[test]
+fn wall_intent_retains_a_closed_island_when_only_two_runs_fit() {
+    let planned = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &json!({
+            "target_faces":[7], "max_tool_diameter":1.,
+            "island_pocket":[[0.,0.,0.],[10.,0.,0.],[10.,10.,0.],[0.,10.,0.]],
+            "wall_bands":[{
+                "faces":[7], "side":"outside", "closed":true, "top_z":0., "floor_z":-2.,
+                "profile":[[1.,4.,0.],[9.,4.,0.],[9.,6.,0.],[1.,6.,0.]]
+            }]
+        }),
+        Some(&json!({"id":"mill","type":"end_mill","diameter":2.,"flute_length":5.,"stickout":7.})),
+        &json!({"calculated":{
+            "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.,
+            "stepdown_mm":2., "stepover_mm":0.25, "radial_allowance_mm":0.25
+        }}),
+        &|_, _| Ok(PlannedOperation::default()),
+    )
+    .unwrap();
+    let target = wall_target(&planned);
+    assert_eq!(target.bands.len(), 1);
+    let guide = &target.bands[0].boundary.contour;
+    assert!(guide.is_closed());
+    assert_eq!(guide.length(), 20.);
+    let restored: WallIntent = serde_json::from_value(json!(target)).unwrap();
+    assert_eq!(&restored, target);
+
+    // Each long edge is usable between x=2.25 and x=7.75. The short
+    // edges have just 1 mm of room for a 2 mm cutter.
+    let runs = reachable_bands(&restored, "island", 2., 0.01).unwrap();
+    assert_eq!(runs.len(), 2);
+    for run in &runs {
+        let contour = &run.boundary.contour;
+        assert!(!contour.is_closed());
+        assert!((contour.length() - 5.5).abs() < 1e-8);
+        let mid = contour.point_at(2.75);
+        assert!((mid.x - 5.).abs() < 1e-8);
+        assert!(((mid.y - 5.).abs() - 1.).abs() < 1e-8);
+    }
+    assert_ne!(runs[0].boundary, runs[1].boundary);
 }

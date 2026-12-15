@@ -223,7 +223,34 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     Ok(planned) => {
                         // Publishing a plan starts the spindle at this speed.
                         assert!(planned.spindle_rpm.is_some_and(|rpm| rpm > 0.0));
-                        let path = planned.path.unwrap();
+                        let Some(crate::intent::Target::Floor(goal)) =
+                            planned.intent().map(|intent| &intent.target)
+                        else {
+                            panic!("expected a flat finishing objective")
+                        };
+                        let [plane] = &*goal.planes else {
+                            panic!("one selected level")
+                        };
+                        assert!((plane.nominal_floor_z - depth).abs() < 1e-6);
+                        assert!(!plane.faces.is_empty());
+                        let to_chart = goal.frame.frame.inverse();
+                        let path = planned.path.as_ref().unwrap();
+                        let deepest = path
+                            .spans
+                            .iter()
+                            .filter_map(|span| match span {
+                                Span::ConstantAxis { moves, .. } => Some(moves),
+                                _ => None,
+                            })
+                            .flatten()
+                            .filter(|m| m.kind == MoveKind::Cut)
+                            .flat_map(|m| [m.curve.start(), m.curve.end()])
+                            .map(|p| to_chart.apply_point(PointIn::new(p)).into_inner().z)
+                            .fold(f64::INFINITY, f64::min);
+                        assert!(
+                            (deepest - plane.cut_z).abs() < 1e-6,
+                            "{deepest} vs {plane:?}"
+                        );
                         generated += 1;
                         assert!(path.cutting_length() > 0.0);
                         assert!(
@@ -557,7 +584,7 @@ pub(in crate::engine) fn plan_with_stub(
         part: &part,
         job: &job,
         stock_bounds: part.bbox,
-        library: &Value::Null,
+        library: &effective_tool_library(&job).unwrap(),
         machine: &machine,
         setup: &resolved_setup,
         operation_setup: None,
@@ -579,6 +606,7 @@ pub(in crate::engine) fn plan_with_stub(
     };
     planner.plan(
         NextPlanInput {
+            resolution: Default::default(),
             job: &job,
             operation: crate::engine::PlanOperation::unrecorded(&operation),
             geometry,

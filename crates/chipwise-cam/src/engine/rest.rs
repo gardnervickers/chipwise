@@ -1,6 +1,9 @@
 //! Adapt the three rest machining patterns to workbench operations.
 
-use crate::spec::OpKind;
+use crate::{
+    intent::{RestIntent, RestMode},
+    spec::OpKind,
+};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -128,13 +131,10 @@ impl NextPlanner for RestPlanner {
         let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let blank = bounds_in_chart(input.stock_bounds, frame);
-        let chart = resolved
-            .chart()
-            .with_domain(Aabb2 {
-                min: blank.min.truncate(),
-                max: blank.max.truncate(),
-            })
-            .map_err(|error| invalid(error.to_string()))?;
+        let domain = Aabb2 {
+            min: blank.min.truncate(),
+            max: blank.max.truncate(),
+        };
         let depth = FLOOR_Z
             .decode(FLOOR_Z.get_resolved(op.calculated_params()))
             .or(number(&FLOOR_Z)?)
@@ -150,22 +150,11 @@ impl NextPlanner for RestPlanner {
             .and_then(|tool| tool["diameter"].as_f64())
             .unwrap_or(1.0);
         let stepover = size(&STEPOVER, diameter * 0.1)?;
-        let part = input.part_mesh().map_err(invalid)?;
-        let bvh = Bvh::new(part)
-            .with_simd_candidates(input.contact_backend == chipwise_contact::ContactBackend::Simd);
-        let notes = Mutex::new(Vec::new());
-        let strategy: Box<dyn Pattern + '_> = match op.kind() {
-            OpKind::RestRough => Box::new(RestRough {
-                part: &bvh,
-                settings,
+        let mode = match op.kind() {
+            OpKind::RestRough => RestMode::Rough {
                 stepdown_mm: size(&STEPDOWN, diameter * 0.25)?,
-                stepover_mm: stepover,
-                cut_feed: feed,
-                notes: &notes,
-            }),
-            OpKind::Rest => Box::new(RestFinish {
-                part: &bvh,
-                settings,
+            },
+            OpKind::Rest => RestMode::Finish {
                 pattern: match FINISH_STRATEGY.decode(op.overrides().get(FINISH_STRATEGY.key())) {
                     None | Some("automatic") => FinishPattern::Automatic {
                         slope: number(&REST_SLOPE)?.unwrap_or(45.0).to_radians(),
@@ -179,14 +168,9 @@ impl NextPlanner for RestPlanner {
                     }
                 },
                 stepdown_mm: size(&STEPDOWN, stepover)?,
-                stepover_mm: stepover,
-                angle: number(&PASS_ANGLE)?.unwrap_or(0.0).to_radians(),
-                cut_feed: feed,
-                notes: &notes,
-            }),
-            OpKind::Pencil => Box::new(Pencil {
-                part: &bvh,
-                settings,
+                angle_rad: number(&PASS_ANGLE)?.unwrap_or(0.0).to_radians(),
+            },
+            OpKind::Pencil => RestMode::Pencil {
                 offset_passes: match op.overrides().get(OFFSET_PASSES.key()) {
                     None => 0,
                     Some(value) => OFFSET_PASSES
@@ -196,152 +180,201 @@ impl NextPlanner for RestPlanner {
                             invalid("Choose zero to 64 pencil offsets per side.".into())
                         })? as u32,
                 },
-                stepover_mm: stepover,
-                cut_feed: feed,
-                notes: &notes,
-            }),
+            },
             other => return Err(NextPlanError::UnsupportedKind { kind: other.into() }),
         };
-        let pattern = RestPasses {
-            strategy: &*strategy,
-            empty: AtomicBool::new(false),
+        let objective = RestIntent {
+            frame: resolved,
+            domain,
+            selection: selection(&input)?,
+            floor_z: depth,
+            settings,
+            stepover_mm: stepover,
+            mode,
         };
-        let selection = selection(&input)?;
-        let ramp_angle = 8.0_f64.to_radians();
-        let access_leads = vec![
-            LeadStyle::Ramp {
-                length: diameter,
-                angle: ramp_angle,
-            },
-            LeadStyle::PerpendicularLine { length: diameter },
-            LeadStyle::None,
-        ];
-        let finishing = op.kind() != OpKind::RestRough;
-        let mut links = LinkOptions {
-            schedule: chipwise_camcore::link::ScheduleOptions {
-                ordering: OrderingMode::ByRegion,
-                allow_reverse: finishing,
-                // A finishing crease or region the holder cannot reach is left
-                // out and reported, not the whole operation.
-                skip_unlinkable: finishing,
-                ..Default::default()
-            },
-            stock: chipwise_camcore::link::StockOptions {
-                local_clearance: true,
-                margin: input.job().finish_tolerance_mm(),
-                linking: if op.kind() == OpKind::RestRough {
-                    StockLinking::Rolling
-                } else {
-                    StockLinking::Incoming
+        input.plan_intent(tool, objective, chain, |goal| {
+            let chart = goal
+                .frame
+                .chart()
+                .with_domain(goal.domain)
+                .map_err(|error| invalid(error.to_string()))?;
+            let part = input.part_mesh().map_err(invalid)?;
+            let bvh = Bvh::new(part).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            );
+            let notes = Mutex::new(Vec::new());
+            let strategy: Box<dyn Pattern + '_> = match goal.mode {
+                RestMode::Rough { stepdown_mm } => Box::new(RestRough {
+                    part: &bvh,
+                    settings: goal.settings,
+                    stepdown_mm,
+                    stepover_mm: goal.stepover_mm,
+                    cut_feed: feed,
+                    notes: &notes,
+                }),
+                RestMode::Finish {
+                    pattern,
+                    stepdown_mm,
+                    angle_rad,
+                } => Box::new(RestFinish {
+                    part: &bvh,
+                    settings: goal.settings,
+                    pattern,
+                    stepdown_mm,
+                    stepover_mm: goal.stepover_mm,
+                    angle: angle_rad,
+                    cut_feed: feed,
+                    notes: &notes,
+                }),
+                RestMode::Pencil { offset_passes } => Box::new(Pencil {
+                    part: &bvh,
+                    settings: goal.settings,
+                    offset_passes,
+                    stepover_mm: goal.stepover_mm,
+                    cut_feed: feed,
+                    notes: &notes,
+                }),
+            };
+            let pattern = RestPasses {
+                strategy: &*strategy,
+                empty: AtomicBool::new(false),
+            };
+            let ramp_angle = 8.0_f64.to_radians();
+            let access_leads = vec![
+                LeadStyle::Ramp {
+                    length: diameter,
+                    angle: ramp_angle,
+                },
+                LeadStyle::PerpendicularLine { length: diameter },
+                LeadStyle::None,
+            ];
+            let finishing = !matches!(goal.mode, RestMode::Rough { .. });
+            let mut links = LinkOptions {
+                schedule: chipwise_camcore::link::ScheduleOptions {
+                    ordering: OrderingMode::ByRegion,
+                    allow_reverse: finishing,
+                    // A finishing crease or region the holder cannot reach is left
+                    // out and reported, not the whole operation.
+                    skip_unlinkable: finishing,
+                    ..Default::default()
+                },
+                stock: chipwise_camcore::link::StockOptions {
+                    local_clearance: true,
+                    margin: input.job().finish_tolerance_mm(),
+                    linking: if !finishing {
+                        StockLinking::Rolling
+                    } else {
+                        StockLinking::Incoming
+                    },
+                    ..Default::default()
+                },
+                leads: chipwise_camcore::link::LeadOptions {
+                    inbound: access_leads.clone(),
+                    outbound: access_leads,
+                    ..Default::default()
+                },
+                transfers: chipwise_camcore::link::TransferOptions {
+                    prefer_local_link: !finishing,
+                    // A crease under a thin skin left by an earlier finish has no
+                    // open air at its start. Drop straight onto it beside that skin,
+                    // as floor and surface finishes do.
+                    drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
+                    ..Default::default()
+                },
+                entry: chipwise_camcore::link::EntryOptions {
+                    styles: vec![
+                        EntryStyle::RampAlongPass { ramp_angle },
+                        EntryStyle::RampZigzag { ramp_angle },
+                        EntryStyle::Helix {
+                            radius_fraction: 0.2,
+                            ramp_angle,
+                        },
+                    ],
+                    ..Default::default()
                 },
                 ..Default::default()
-            },
-            leads: chipwise_camcore::link::LeadOptions {
-                inbound: access_leads.clone(),
-                outbound: access_leads,
-                ..Default::default()
-            },
-            transfers: chipwise_camcore::link::TransferOptions {
-                prefer_local_link: op.kind() == OpKind::RestRough,
-                // A crease under a thin skin left by an earlier finish has no
-                // open air at its start. Drop straight onto it beside that skin,
-                // as floor and surface finishes do.
-                drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
-                ..Default::default()
-            },
-            entry: chipwise_camcore::link::EntryOptions {
-                styles: vec![
-                    EntryStyle::RampAlongPass { ramp_angle },
-                    EntryStyle::RampZigzag { ramp_angle },
-                    EntryStyle::Helix {
-                        radius_fraction: 0.2,
-                        ramp_angle,
-                    },
-                ],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        if op.kind() == OpKind::Rest {
-            // A residual strip can be just a fraction of a millimetre
-            // long. Never shuttle hundreds of times across it to enter.
-            // A straight ramp or helix still needs a checked approach.
-            links
-                .entry
-                .styles
-                .retain(|style| !matches!(style, EntryStyle::RampZigzag { .. }));
-        }
-        if let Some(clearance) = number(&CLEARANCE)? {
-            if clearance < blank.max.z {
-                return Err(invalid(
-                    "Clearance height must be at or above the blank.".into(),
-                ));
+            };
+            if matches!(goal.mode, RestMode::Finish { .. }) {
+                // A residual strip can be just a fraction of a millimetre
+                // long. Never shuttle hundreds of times across it to enter.
+                // A straight ramp or helix still needs a checked approach.
+                links
+                    .entry
+                    .styles
+                    .retain(|style| !matches!(style, EntryStyle::RampZigzag { .. }));
             }
-            resolved.raise_clearance(&mut links, clearance);
-        }
-        let job = OpInput {
-            op: OpId(op.id().to_owned()),
-            tool: ToolId(tool.into()),
-            chart: &chart,
-            region: None,
-            pattern: &pattern,
-            policy: &resolved.policy(),
-            projection: Projection::ToolAxis,
-            fit_located_arcs: false,
-            collision_response: CollisionResponse::Trim,
-            allowance: settings.allowance_mm,
-            depth,
-            feeds: MoveFeeds {
-                cut: feed,
-                lead: feed,
-                plunge,
-                ramp: super::ramp_feed::entry_ramp_feed(
-                    cut,
-                    None,
+            if let Some(clearance) = number(&CLEARANCE)? {
+                if clearance < blank.max.z {
+                    return Err(invalid(
+                        "Clearance height must be at or above the blank.".into(),
+                    ));
+                }
+                goal.frame.raise_clearance(&mut links, clearance);
+            }
+            let job = OpInput {
+                op: OpId(op.id().to_owned()),
+                tool: ToolId(tool.into()),
+                chart: &chart,
+                region: None,
+                pattern: &pattern,
+                policy: &goal.frame.policy(),
+                projection: Projection::ToolAxis,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Trim,
+                allowance: goal.settings.allowance_mm,
+                depth: goal.floor_z,
+                feeds: MoveFeeds {
+                    cut: feed,
+                    lead: feed,
                     plunge,
-                    feed,
-                    input.machine.max_feed_mm_min,
-                    8.0,
-                ),
-                link: feed,
-                retract: feed,
-                rapid: None,
-            },
-            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
-            parameters: Default::default(),
-        };
-        // Read last, so a bad setting is reported before a missing speed.
-        // The spindle speed is stamped at publication.
-        let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
-            match op
-                .overrides()
-                .get(SPINDLE_RPM.key())
-                .filter(|value| !value.is_null())
-            {
-                Some(value) => SPINDLE_RPM.decode(Some(value)),
-                None => SPINDLE_RPM.decode(SPINDLE_RPM.get(op.calculated())),
+                    ramp: super::ramp_feed::entry_ramp_feed(
+                        cut,
+                        None,
+                        plunge,
+                        feed,
+                        input.machine.max_feed_mm_min,
+                        8.0,
+                    ),
+                    link: feed,
+                    retract: feed,
+                    rapid: None,
+                },
+                clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
+                parameters: Default::default(),
+            };
+            // Read last, so a bad setting is reported before a missing speed.
+            // The spindle speed is stamped at publication.
+            let rpm = match op.stamp_spindle_speed(std::sync::Arc::new(|op| {
+                match op
+                    .overrides()
+                    .get(SPINDLE_RPM.key())
+                    .filter(|value| !value.is_null())
+                {
+                    Some(value) => SPINDLE_RPM.decode(Some(value)),
+                    None => SPINDLE_RPM.decode(SPINDLE_RPM.get(op.calculated())),
+                }
+                .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
+            })) {
+                Some(rpm) => rpm,
+                None => size(&SPINDLE_RPM, f64::NAN)?,
+            };
+            let result = chain(&job.with_selection(&goal.selection).as_input(), links);
+            let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
+            if pattern.empty.load(Ordering::Relaxed) {
+                return Err(NextPlanError::NoRest {
+                    operation: op.id().to_owned(),
+                    readouts,
+                });
             }
-            .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
-        })) {
-            Some(rpm) => rpm,
-            None => size(&SPINDLE_RPM, f64::NAN)?,
-        };
-        let result = chain(&job.with_selection(&selection).as_input(), links);
-        let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
-        if pattern.empty.load(Ordering::Relaxed) {
-            return Err(NextPlanError::NoRest {
-                operation: op.id().to_owned(),
-                readouts,
+            let mut planned = result?;
+            let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                readouts: json!({}),
+                notes: Vec::new(),
             });
-        }
-        let mut planned = result?;
-        let execution = planned.execution.get_or_insert_with(|| OperationExecution {
-            readouts: json!({}),
-            notes: Vec::new(),
-        });
-        execution.readouts["restNotes"] = readouts["restNotes"].clone();
-        planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+            execution.readouts["restNotes"] = readouts["restNotes"].clone();
+            planned.spindle_rpm = Some(rpm);
+            Ok(planned)
+        })
     }
 }
 

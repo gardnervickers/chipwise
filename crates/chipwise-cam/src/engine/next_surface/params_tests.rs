@@ -452,3 +452,202 @@ fn scallop_routes_independent_arcs_locally_and_keeps_authored_order() {
         .unwrap();
     }
 }
+
+#[test]
+fn surface_intent_rows_follow_the_selected_rectangle_and_search_floor() {
+    use crate::intent::{SurfaceFinish, Target as Objective};
+    use chipwise_camcore::{
+        pattern::{Pass, PatternCtx},
+        select::{BoundaryGeometry, Target, ToolContainment},
+    };
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{FaceId, Point2, plane2d::Region2, tolerance::ToleranceBudget};
+    use std::cell::RefCell;
+
+    // At 1 mm spacing the four horizontal rows leave 0.5 mm at each edge.
+    // At 90° an exact 3 mm width needs three rows. A 3.5 mm width needs
+    // four, with 0.25 mm on the left and right.
+    for (width, height, angle, floor, across) in [
+        (8., 4., 0_f64, -2., &[2.5, 3.5, 4.5, 5.5][..]),
+        (3., 7., 90., -4., &[3.5, 2.5, 1.5][..]),
+        (3.5, 7., 90., -4., &[4.25, 3.25, 2.25, 1.25][..]),
+    ] {
+        let mut operation = baseline("Parallel");
+        operation["overrides"] = json!({
+            "containment":{"minX":1., "maxX":1.+width, "minY":2., "maxY":2.+height},
+            "pass_angle_deg":angle, "stock_to_leave_mm":0.25, "floor_z_mm":floor
+        });
+        let geometry = json!({"target_faces":[0], "selected_floor_z": -5.});
+        let guides = RefCell::new(Vec::new());
+        let plan = plan_with_stub(
+            &FinishingPlanner,
+            &geometry,
+            Some(&json!({"id":"ball","diameter": TOOL_DIAMETER})),
+            &operation,
+            &|op, _| {
+                assert_eq!(op.allowance, 0.25);
+                let boundary = &op.selection().containment[0];
+                assert_eq!(boundary.tool, ToolContainment::Center);
+                let BoundaryGeometry::Chart(contour) = &boundary.geometry else {
+                    panic!()
+                };
+                let region = Region2::from_contours(vec![contour.clone()], 1e-6).unwrap();
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: Some(&region),
+                    stock: None,
+                    cutter: &Cutter::new(
+                        CutterShape::Ball {
+                            diameter: TOOL_DIAMETER,
+                        },
+                        8.,
+                    )
+                    .unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                assert!(op.pattern.authorized_removal(&ctx)?.is_empty());
+                for pass in op.pattern.generate(&ctx)? {
+                    let Pass::Chart { info, path, .. } = pass else {
+                        panic!()
+                    };
+                    guides.borrow_mut().push((
+                        info.depth,
+                        path.segments[0].from(),
+                        path.segments.last().unwrap().to(),
+                    ));
+                }
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        let Objective::Surface(goal) = &plan.intent().unwrap().target else {
+            panic!()
+        };
+        let SurfaceFinish::Parallel { selection, rows } = &goal.finish else {
+            panic!()
+        };
+        assert_eq!(selection.target, Target::Faces(vec![FaceId(0)]));
+        assert_eq!(goal.floor_z, floor);
+        assert_eq!(goal.normal_offset_mm, 0.25);
+        assert_eq!(rows.angle_rad, angle.to_radians());
+        assert_eq!(rows.stepover_mm, 1.);
+        let vertical = angle != 0.;
+        let guides = guides.into_inner();
+        assert_eq!(guides.len(), across.len());
+        for (i, (depth, start, end)) in guides.iter().enumerate() {
+            let point = |high| {
+                if vertical {
+                    Point2::new(across[i], if high { 9. } else { 2. })
+                } else {
+                    Point2::new(if high { 9. } else { 1. }, across[i])
+                }
+            };
+            assert_eq!(*depth, goal.floor_z);
+            assert!(start.distance(point(i % 2 != 0)) < 1e-8);
+            assert!(end.distance(point(i % 2 == 0)) < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn surface_intent_split_preserves_only_selected_bands_even_when_no_path_remains() {
+    use crate::intent::{SurfaceFinish, Target as Objective};
+    use chipwise_camcore::select::Target;
+    use chipwise_geom::FaceId;
+    use std::cell::RefCell;
+
+    for (low, high) in [(0_f64, 25_f64), (30., 60.), (65., 80.)] {
+        let mut operation = baseline("Parallel");
+        operation["kind"] = json!("steep_shallow_finish");
+        operation["overrides"] = json!({
+            "slope_from_deg":low,"slope_to_deg":high,
+            (super::CROSSOVER_SLOPE.key()):45., (super::SLOPE_OVERLAP.key()):10.,
+            "height":{"bottom":-3.5,"top":0.}
+        });
+        let seen = RefCell::new(Vec::new());
+        let plan = plan_with_stub(
+            &FinishingPlanner,
+            &json!({"target_faces":[0]}),
+            Some(&json!({"id":"ball","diameter": TOOL_DIAMETER})),
+            &operation,
+            &|op, _| {
+                seen.borrow_mut().push(op.selection().clone());
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        let Objective::Surface(goal) = &plan.intent().unwrap().target else {
+            panic!()
+        };
+        let SurfaceFinish::SteepShallow {
+            bands,
+            steep,
+            shallow,
+        } = &goal.finish
+        else {
+            panic!()
+        };
+        let expected: Vec<_> = [bands.steep(), bands.shallow()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        assert_eq!(seen.into_inner(), expected);
+        assert_eq!(steep.is_some(), high >= 40.);
+        assert_eq!(shallow.is_some(), low <= 50.);
+        assert_eq!(bands.steep().is_some(), steep.is_some());
+        assert_eq!(bands.shallow().is_some(), shallow.is_some());
+        for (selection, min, max) in [
+            (bands.steep(), low.max(40.), high),
+            (bands.shallow(), low, high.min(50.)),
+        ] {
+            if let Some(selection) = selection {
+                assert_eq!(selection.height, Some((-3.5, 0.)));
+                assert_eq!(selection.target, Target::Faces(vec![FaceId(0)]));
+                let (from, to) = selection.slope.unwrap();
+                assert!((from.to_degrees() - min).abs() < 1e-8);
+                assert!((to.to_degrees() - max).abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn surface_intent_scallop_binds_the_corner_radius_and_clips_the_height() {
+    use crate::intent::{SurfaceFinish, Target};
+    for (radius, cusp) in [(1., 0.125), (2., 0.0625)] {
+        let mut operation = baseline("Scallop");
+        operation["overrides"] = json!({"height":{"bottom":-7.}, "floor_z_mm":-2.});
+        let plan = plan_with_stub(
+            &FinishingPlanner,
+            &Value::Null,
+            Some(&json!({"id":"bull", "type":"bull_mill", "diameter":6., "corner_radius":radius})),
+            &operation,
+            &|op, _| {
+                assert_eq!(op.selection().height, Some((-2., f64::MAX)));
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        let intent = plan.intent().unwrap();
+        let Target::Surface(goal) = &intent.target else {
+            panic!()
+        };
+        let SurfaceFinish::Scallop {
+            cusp_mm, selection, ..
+        } = &goal.finish
+        else {
+            panic!()
+        };
+        assert_eq!(*cusp_mm, cusp);
+        assert_eq!(selection.height, Some((goal.floor_z, f64::MAX)));
+        let value = serde_json::to_value(intent).unwrap();
+        assert_eq!(
+            intent,
+            &serde_json::from_value::<crate::intent::MachiningIntent>(value).unwrap()
+        );
+    }
+}

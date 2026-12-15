@@ -13,6 +13,7 @@ import { selectionFaces, syncSnaps } from './picking.ts';
 import { loadShop, refreshShop } from './shop.ts';
 import { syncView } from './view.ts';
 import { dial } from './angle.ts';
+import { markTargetEdit, noteTargetRevision, recordTarget } from './machiningTarget.ts';
 import type { Job } from '../types.ts';
 import type { Preview } from './state.ts';
 
@@ -174,16 +175,24 @@ document.addEventListener('visibilitychange', () => {
 });
 
 export function onEvent(event: any) {
-  if (event.type === 'open') { refreshSoon(0); return; }
+  if (event.type === 'open' || event.type === 'disconnect') {
+    if (S.progress?.targets?.size) { S.progress.targets.clear(); redraw(); }
+    if (event.type === 'open') refreshSoon(0);
+    return;
+  }
+  if (event.type === 'target') { recordTarget(event); return; }
   if (event.type === 'phase') {
-    if (event.rev < (S.job?.rev ?? 0)) return;
+    if (event.rev < Math.max(S.job?.rev ?? 0, S.phase?.rev ?? 0)) return;
     S.phase = event;
     track(event);
+    if (event.phase === 'planning' && event.pct >= 100) noteTargetRevision(event.rev, 'ready');
     if (event.rev > (S.job?.rev ?? 0)) refreshSoon();
     redraw();
   }
   // The plan is published: fetch it now, and say it is loading meanwhile.
   if (event.type === 'rev' && event.state === 'ready') { S.ready = Math.max(S.ready ?? 0, event.rev); redraw(); refreshSoon(0); }
+  if (event.type === 'rev' && event.phase !== 'verifying' &&
+      (event.state === 'planning' || event.state === 'ready' || event.state === 'error')) noteTargetRevision(event.rev, event.state);
   // The part, its setups and the toolpaths to come are published once the
   // features are found, long before the toolpaths are made.
   if (event.type === 'phase' && event.pct >= 100) refreshSoon();
@@ -374,7 +383,7 @@ export function showJob(job: Job, same: boolean, known: any = null) {
   const shift = from ? job.rev - from.rev - (carry ? 0 : 1) : 0;
   for (const sim of S.sims.values()) sim.rev += shift;
   Object.assign(S, {jobId:job.jobId, job:null, phase:null, published:null, ready:0, gen:null, progress:null,
-    planKey:null, planDone:null, controller:null, issues:null, offline:null, post:{}});
+    targetRevision:null, targetEditRev:job.rev, planKey:null, planDone:null, controller:null, issues:null, offline:null, post:{}});
   if (!same) S.cut = known;
   if (carry) {
     const key = `${job.jobId}:${job.rev}`;
@@ -453,6 +462,7 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
   // Discard and reattachment can retire an edit before its reply comes in.
   const edits = S.edits, token = Symbol();
   edits.set(token, p);
+  markTargetEdit();
   redraw();
   // An edit made while a preview is open is the preview's. It goes to the
   // preview once it is made, to the job once the preview is applied, and
@@ -468,6 +478,7 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
       let result;
       for (let attempt = 0; ; attempt++) {
         if (attached !== session) return;
+        if (job === S.jobId) { markTargetEdit(); redraw(); }
         try { result = await run(job); break; } catch (error: any) {
           if (error.status !== 425 || attempt >= 3) throw error;
           if (!await planSettled(job, session)) throw error;

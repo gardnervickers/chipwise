@@ -7,7 +7,7 @@ use chipwise_camcore::{
 use chipwise_geom::Unit2;
 
 /// Travel direction relative to the next row, viewed from the spindle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CuttingDirection {
     /// Travel with the next row on the right, for a clockwise spindle.
     Climb,

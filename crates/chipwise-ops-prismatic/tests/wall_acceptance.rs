@@ -353,7 +353,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
                 },
             },
             top: wall.top,
-            floor: wall.floor,
+            cut_z: wall.floor + 0.04,
         })
         .collect();
     let pattern = WallFinish::new(
@@ -362,7 +362,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
             stepdown_mm: 0.80,
             radial_allowance_mm: 0.0,
             max_radial_stock_mm: 0.62,
-            floor_clearance_mm: 0.04,
+            final_offset_mm: 0.0,
             flute_length_mm: 4.0,
             full_depth: !matches!(kind, Coupon::SteppedShoulder),
             spring_pass: false,

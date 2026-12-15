@@ -20,7 +20,7 @@ const MAX_TRACKS: usize = 512;
 const CHIP_STATION_SPACING_MM: f64 = 5.0;
 
 /// Geometry at one end of a straight slot.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotEnd {
     /// A semicircle centred at the supplied endpoint.
@@ -34,7 +34,7 @@ pub enum SlotEnd {
 }
 
 /// A straight slot in planar chart millimetres.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     /// First cap centre, end wall or open mouth.
     pub a: Point2,

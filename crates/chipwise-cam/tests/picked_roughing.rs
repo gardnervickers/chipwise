@@ -982,6 +982,8 @@ fn stay_inside_limits_automatic_roughing_without_a_floor_pick() {
 
 #[test]
 fn stay_off_protects_a_picked_face_while_other_stock_is_roughed() {
+    use chipwise_cam::intent::{MachiningIntent, RoughingExclusion, Target};
+
     let coupon = Coupon::open_with(
         POCKET,
         Job {
@@ -999,6 +1001,24 @@ fn stay_off_protects_a_picked_face_while_other_stock_is_roughed() {
     let planned = coupon.plan(vec![rough]);
     let result = outcome(&planned, PICKED);
     assert_eq!(result["status"], "planned", "{result}");
+    let intent = planned
+        .operation_outcomes
+        .iter()
+        .filter_map(|outcome| outcome.intent())
+        .find(|goal| goal.operation == PICKED)
+        .expect("resolved roughing objective");
+    let bytes = serde_json::to_vec(intent).unwrap();
+    let restored: MachiningIntent = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(&restored, intent);
+    let Target::Roughing(target) = &restored.target else {
+        panic!("expected a roughing target");
+    };
+    let selection = target
+        .keep_outs
+        .iter()
+        .find(|shape| matches!(shape.exclusion, RoughingExclusion::SelectedFaces(_)))
+        .expect("the pocket floor stays protected even above its own height");
+    assert!(selection.at(100.0).unwrap().is_some());
     assert!(cut_ends(&planned, PICKED).iter().all(|point| point.x.abs() >= 10. || point.y.abs() >= 7.));
 }
 

@@ -327,3 +327,50 @@ fn floor_calculated_tool_notes() {
         )],
     );
 }
+
+#[test]
+fn a_detected_flat_distinguishes_incoming_skin_from_remaining_stock() {
+    let mut op = floor_operation();
+    op["calculated"]["floor_skin_mm"] = json!(0.35);
+    op["overrides"] =
+        json!({"bottom_allowance_mm":0.125, "radial_allowance_mm":0.05, "stepdown_mm":0.25});
+    let tool = json!({"id": "test-tool", "type": "end_mill", "diameter": 1.});
+    let planned = plan_with_stub(
+        &Planner,
+        &json!({"floor_z":-0.001,"resolved_chains":[{"edges":["edge-5","edge-9"],"closed":false,"reversed":true}]}),
+        Some(&tool),
+        &op,
+        &|_, links| {
+            assert_eq!(links.stock.finish.unwrap().skin_mm, 0.25);
+            Ok(PlannedOperation::default())
+        },
+    )
+    .unwrap();
+    let Some(crate::intent::Target::Floor(goal)) = planned.intent().map(|intent| &intent.target)
+    else {
+        panic!("expected a detected floor")
+    };
+    assert_eq!(goal.sources.resolved_chains[0].edges, ["edge-5", "edge-9"]);
+    assert!(goal.sources.resolved_chains[0].reversed);
+    assert_eq!(goal.detect_z, Some(-0.001));
+    assert_eq!(goal.incoming_skin_mm, 0.25);
+    assert_eq!(goal.wall_allowance_mm, 0.05);
+    assert_eq!(goal.floor_allowance_mm, 0.125);
+    let [plane] = &*goal.planes else {
+        panic!("one selected level")
+    };
+    assert_eq!(plane.nominal_floor_z, 0.);
+    assert_eq!(plane.cut_z, 0.125);
+
+    for empty in [
+        json!({"target_faces": [], "floor_z": 0.}),
+        json!({"regions": [], "floor_z": 0.}),
+    ] {
+        assert!(
+            plan_with_stub(&Planner, &empty, Some(&tool), &op, &|_, _| panic!(
+                "empty picks cannot request the whole flat"
+            ))
+            .is_err()
+        );
+    }
+}

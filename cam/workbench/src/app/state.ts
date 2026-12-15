@@ -47,6 +47,8 @@ export interface State {
   firstPlan: boolean;
   gen: any;
   published: number | null;
+  targetRevision: {rev: number, state: 'planning' | 'ready' | 'error'} | null;
+  targetEditRev: number;
   shownCut: any;
   cut: any;
   planDone: string | null;
@@ -94,7 +96,7 @@ export function jobState(jobId: string | null) {
     phase:null, offline:null, post:{}, firstPlan:true,
     // The plan known (`cut`), the one the clock last started again from
     // (`shownCut`), and the plan loaded whole, simulations and all (`planDone`).
-    gen:null, published:null, shownCut:null, cut:null, planDone:null, planned:new Map(),
+    gen:null, published:null, targetRevision:null, targetEditRev:-1, shownCut:null, cut:null, planDone:null, planned:new Map(),
     anchor:null, mark:null, focus:null, sel:null,
     edits:new Map<symbol, Preview | null>(), pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
     live:null, rung:null, made:new Map(), grown:null, items:null,

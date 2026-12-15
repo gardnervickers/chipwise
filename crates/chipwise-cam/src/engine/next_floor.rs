@@ -7,11 +7,15 @@ use chipwise_camcore::{
     },
     select::Target,
 };
-use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
+use chipwise_ops_prismatic::floor::{
+    FloorDirection, FloorFinish, FloorOptions, FloorPattern, FloorResolution,
+};
 use chipwise_toolpath::{OpId, ToolId};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::finish_selection::flat_target_faces;
+use crate::intent::FloorIntent;
 use crate::operation_settings::PlanarPattern;
 
 use super::PlanOperation;
@@ -117,8 +121,15 @@ impl NextPlanner for Planner {
             },
         };
         let resolved = input.frame.clone().map_err(error)?;
-        let chart = resolved.chart();
         let faces = flat_target_faces(input.geometry).map_err(error)?;
+        // Detection by height is only a fallback for operations without picks.
+        // An explicitly empty selection cannot expand to the whole flat.
+        let has_selection = input.geometry.get("regions").is_some()
+            || input.geometry.get("target_faces").is_some()
+            || input.geometry.get("faces").is_some();
+        if faces.is_empty() && has_selection {
+            return Err(error("Select at least one horizontal floor face.".into()));
+        }
         let detect_z = if faces.is_empty() {
             Some(
                 input.geometry["floor_z"]
@@ -154,16 +165,6 @@ impl NextPlanner for Planner {
                 CUT_OVER_HOLES.key()
             )));
         }
-        let pattern = FloorFinish::new(FloorOptions {
-            stepover_mm: step,
-            wall_allowance_mm: wall,
-            floor_allowance_mm: floor,
-            pattern,
-            boundary_cleanup,
-            direction,
-            detect_z,
-            cut_over_holes_mm,
-        });
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
         let max_depth = number(&STEPDOWN, nominal_skin)?;
         let cap = crate::cutting::FLAT_FINISH_MAX_STEPDOWN_MM;
@@ -176,80 +177,129 @@ impl NextPlanner for Planner {
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin)
             .min(max_depth);
-        let pattern = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value)))
-        {
-            None | Some(Some("auto")) => pattern,
-            Some(Some("ramp")) => pattern.with_ramp_entry(skin),
+        let ramp = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
+            None | Some(Some("auto")) => false,
+            Some(Some("ramp")) => true,
             Some(_) => {
                 return Err(error(
                     "Choose automatic or ramp for the floor entry.".into(),
                 ));
             }
         };
-        let mut links = pattern.link_options(max_depth, skin);
-        if let Some(z) = super::heights::clearance(op).map_err(error)? {
-            resolved.raise_clearance(&mut links, z);
-        }
-        links.runtime.timing_log = timing_log;
-        // A floor pass has no lead unless one is set. A set lead comes
-        // before the pass's own entry; where it does not fit, as at a row
-        // that ends against a wall, the pass enters as it would without one
-        // and the planning record says so. Stock may stand up to the
-        // stepdown limit over the floor, so the lead is tried again on a
-        // vertical arc that starts above it and comes down onto the floor.
+        let clearance = super::heights::clearance(op).map_err(error)?;
         let leads = Leads::of(op, 0.0).map_err(error)?;
-        let lead_record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
-            links.leads.cutting = true;
-            leads.offer(&mut links, |lead| {
-                Some(lead.radius.max(lead.line_length).max(max_depth))
-            })
-        });
-        let one_way = matches!(traversal, PlanarPattern::OneWay);
-        let job = OpInput {
-            op: OpId(op.id().to_owned()),
-            tool: ToolId(tool_id.into()),
-            chart: &chart,
-            region: None,
-            pattern: &pattern,
-            policy: &resolved.policy(),
-            projection: Projection::CheckOnlyAnalytic,
-            fit_located_arcs: false,
-            collision_response: CollisionResponse::Fail,
-            allowance: 0.0,
-            depth: detect_z.unwrap_or(0.0),
-            feeds,
-            clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
-            parameters: Default::default(),
-        };
-        let selected = job.with_selection(&selection);
-        let safe = super::finish_excess::safe_limits(
-            links
-                .stock
-                .finish
-                .expect("floor finishing checks its stock"),
-            tool["diameter"].as_f64().unwrap_or(0.0),
-            super::finish_excess::Engagement::Floor,
-        );
-        let (mut planned, warning) = super::finish_excess::plan(
-            links,
-            safe,
-            input.resolved_setup,
-            |links| chain(&selected.as_input(), links),
-            |error| floor_link_error(error, input.resolved_setup, one_way),
+        let diameter = tool["diameter"].as_f64().unwrap_or(0.0);
+        // Bind triangles to the chain's mesh, including any surface hints
+        // present for other operations in this job.
+        let env = input.planning_geometry().map_err(error)?;
+        let floors = FloorResolution::resolve(
+            &env.part,
+            resolved.frame,
+            env.tolerance.total(),
+            &selection.target,
+            detect_z,
+            floor,
+            &OpId(op.id().into()),
+            input.cancellation(),
         )?;
-        planned.spindle_rpm = Some(rpm);
-        planned
-            .record
-            .leads
-            .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
-        if planned.path.is_some() {
-            planned.execution = Some(OperationExecution {
-                readouts: json!({"floorFinish": {"faces": faces}}),
-                notes: Vec::new(),
+        let objective = FloorIntent {
+            sources: crate::intent::PlanarSources::deserialize(input.geometry)
+                .map_err(|err| error(format!("Invalid planar source chains: {err}")))?,
+            frame: resolved,
+            selection,
+            detect_z,
+            planes: floors.planes(),
+            incoming_skin_mm: skin,
+            wall_allowance_mm: wall,
+            floor_allowance_mm: floor,
+            boundary_cleanup,
+            direction,
+            cut_over_holes_mm,
+        };
+        input.plan_intent(tool_id, objective, chain, |goal| {
+            let chart = goal.frame.chart();
+            let mut pattern = FloorFinish::new(FloorOptions {
+                stepover_mm: step,
+                wall_allowance_mm: goal.wall_allowance_mm,
+                floor_allowance_mm: goal.floor_allowance_mm,
+                pattern,
+                boundary_cleanup: goal.boundary_cleanup,
+                direction: goal.direction,
+                detect_z: goal.detect_z,
+                cut_over_holes_mm: goal.cut_over_holes_mm,
+            })
+            .with_planes(&floors, &goal.planes);
+            if ramp {
+                pattern = pattern.with_ramp_entry(goal.incoming_skin_mm);
+            }
+            let mut links = pattern.link_options(max_depth, goal.incoming_skin_mm);
+            if let Some(z) = clearance {
+                goal.frame.raise_clearance(&mut links, z);
+            }
+            links.runtime.timing_log = timing_log;
+            // A floor pass has no lead unless one is set. A set lead comes
+            // before the pass's own entry; where it does not fit, as at a row
+            // that ends against a wall, the pass enters as it would without one
+            // and the planning record says so. Stock may stand up to the
+            // stepdown limit over the floor, so the lead is tried again on a
+            // vertical arc that starts above it and comes down onto the floor.
+            let lead_record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
+                links.leads.cutting = true;
+                leads.offer(&mut links, |lead| {
+                    Some(lead.radius.max(lead.line_length).max(max_depth))
+                })
             });
-        }
-        super::finish_excess::warn(&mut planned, warning);
-        Ok(planned)
+            let one_way = matches!(traversal, PlanarPattern::OneWay);
+            let job = OpInput {
+                op: OpId(op.id().to_owned()),
+                tool: ToolId(tool_id.into()),
+                chart: &chart,
+                region: None,
+                pattern: &pattern,
+                policy: &goal.frame.policy(),
+                projection: Projection::CheckOnlyAnalytic,
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.0,
+                depth: goal.detect_z.unwrap_or(0.0),
+                feeds,
+                clearance_margin: links.clearance.safe_distance + links.clearance.retract_distance,
+                parameters: Default::default(),
+            };
+            let selected = job.with_selection(&goal.selection);
+            let safe = super::finish_excess::safe_limits(
+                links
+                    .stock
+                    .finish
+                    .expect("floor finishing checks its stock"),
+                diameter,
+                super::finish_excess::Engagement::Floor,
+            );
+            let (mut planned, warning) = super::finish_excess::plan(
+                links,
+                safe,
+                input.resolved_setup,
+                |links| chain(&selected.as_input(), links),
+                |error| floor_link_error(error, input.resolved_setup, one_way),
+            )?;
+            planned.spindle_rpm = Some(rpm);
+            planned
+                .record
+                .leads
+                .extend(lead_record.iter().flat_map(LeadRecord::outcomes));
+            if planned.path.is_some() {
+                let faces = match &goal.selection.target {
+                    Target::WholePart => &[][..],
+                    Target::Faces(faces) => faces.as_slice(),
+                };
+                planned.execution = Some(OperationExecution {
+                    readouts: json!({"floorFinish": {"faces": faces}}),
+                    notes: Vec::new(),
+                });
+            }
+            super::finish_excess::warn(&mut planned, warning);
+            Ok(planned)
+        })
     }
 }
 

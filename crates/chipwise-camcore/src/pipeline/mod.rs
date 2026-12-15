@@ -164,7 +164,9 @@ fn resolve_and_link_inner(
     options: &PlanOptions,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<(Linked<Toolpath>, ResolvedOperation), PlanError> {
-    let resolved = resolve::resolve_inner(job, env, options, stats.as_deref_mut())?;
+    let scheduling = linker.scheduling_constraints();
+    let resolved =
+        resolve::resolve_passes(job, env, options, false, scheduling, stats.as_deref_mut())?;
     let shortcuts = resolution_shortcuts(job, options);
     let path = finish_plan(job, env, resolved.tolerance, stats, |env| {
         // Resolution swept every cutting move it returns, smoothed, fitted

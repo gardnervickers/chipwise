@@ -27,8 +27,8 @@ pub struct WallBand {
     pub boundary: Boundary,
     /// Top of the selected wall in setup Z.
     pub top: f64,
-    /// Finished floor or lower wall edge in setup Z.
-    pub floor: f64,
+    /// Deepest tool-tip Z in the chart, already including floor clearance.
+    pub cut_z: f64,
     /// Radial offset retained on every pass for an uncertain wall guide.
     pub mesh_reserve_mm: f64,
 }
@@ -38,13 +38,12 @@ pub struct WallBand {
 pub struct WallOptions {
     /// Maximum axial increment when full-depth finishing is unavailable.
     pub stepdown_mm: f64,
-    /// Initial radial stock above the band reserve. Final and spring passes
-    /// remove this increment and keep only the reserve.
+    /// Radial stock to remove above the finish offset and the band reserve.
     pub radial_allowance_mm: f64,
     /// Maximum standing wall stock and programmed radial increment.
     pub max_radial_stock_mm: f64,
-    /// Height retained above the finished floor. Zero includes the corner of the floor.
-    pub floor_clearance_mm: f64,
+    /// Intended radial stock left by final and spring passes, before mesh reserve.
+    pub final_offset_mm: f64,
     /// Usable cutting length along the tool axis.
     pub flute_length_mm: f64,
     /// Use the whole wall depth in one level if the flute length allows it.
@@ -69,7 +68,7 @@ pub struct WallOptions {
 /// Planned passes for one wall band, before fixture trim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WallBandReport {
-    /// Radial offset programmed on final and spring passes.
+    /// Additional mesh protection programmed on final and spring passes.
     pub mesh_reserve_mm: f64,
     /// Distinct setup Z levels, deepest last.
     pub axial_depths_mm: Vec<f64>,
@@ -197,13 +196,13 @@ impl WallFinish {
         }
     }
 
-    fn contour(&self, guide: Boundary, band: &WallBand, floor: f64) -> Contour {
+    fn contour(&self, guide: Boundary, band: &WallBand) -> Contour {
         Contour {
             boundaries: vec![guide],
             top: band.top,
-            floor,
+            floor: band.cut_z,
             stepdown: self.options.stepdown_mm,
-            radial_stock: band.mesh_reserve_mm,
+            radial_stock: self.options.final_offset_mm + band.mesh_reserve_mm,
             direction: self.options.direction,
             finishing: None,
             spring_pass: false,
@@ -245,7 +244,7 @@ impl WallFinish {
                 options.radial_allowance_mm,
                 options.floor_skin_mm,
                 options.overlap_mm,
-                options.floor_clearance_mm,
+                options.final_offset_mm,
             ]
             .into_iter()
             .chain(self.bands.iter().map(|band| band.mesh_reserve_mm))
@@ -280,7 +279,7 @@ impl WallFinish {
         for (band_index, band) in self.bands.iter().enumerate() {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let boundary = &band.boundary;
-            let floor = band.floor + options.floor_clearance_mm;
+            let floor = band.cut_z;
             let height = band.top - floor;
             if !height.is_finite() || height <= 0.0 || boundary.side == Side::On {
                 return Err(invalid(
@@ -353,7 +352,7 @@ impl WallFinish {
             } else {
                 boundary.clone()
             };
-            let profile = self.contour(guide, band, floor);
+            let profile = self.contour(guide, band);
             let prepared = match profile.prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
             {
                 Ok(prepared) => prepared.passes,
@@ -436,6 +435,7 @@ impl Pattern for WallFinish {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         _env: &PlanEnv<'_>,
+        _scheduling: Option<chipwise_camcore::pattern::SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         Some(check_axis(ctx, job).and_then(|()| self.plan_bands(ctx)))
     }
@@ -539,7 +539,7 @@ mod tests {
             stepdown_mm: 1.1,
             radial_allowance_mm: 0.6,
             max_radial_stock_mm: 0.35,
-            floor_clearance_mm: 0.05,
+            final_offset_mm: 0.,
             flute_length_mm: 3.0,
             full_depth: false,
             spring_pass: true,
@@ -555,7 +555,7 @@ mod tests {
                 mesh_reserve_mm: 0.0,
                 boundary,
                 top: 0.0,
-                floor: -2.15,
+                cut_z: -2.10,
             }],
             options,
         )
@@ -573,7 +573,7 @@ mod tests {
             stock: None,
             cutter: &cutter,
             tolerance: &ToleranceBudget::finishing(),
-            depth: -2.15,
+            depth: -2.10,
             cancellation: &Default::default(),
         })
     }
@@ -664,11 +664,12 @@ mod tests {
         let mut pattern = wall(circle(7.125), |options| {
             options.full_depth = true;
             options.start = Some(center + Point2::new(3., 4.));
+            options.final_offset_mm = 0.125;
         });
         pattern.bands.push(WallBand {
             boundary: circle(4.25),
             top: -2.15,
-            floor: -4.3,
+            cut_z: -4.25,
             mesh_reserve_mm: 0.042,
         });
         let passes = plan(&pattern).unwrap();
@@ -695,7 +696,10 @@ mod tests {
                     };
                     assert!(c.distance(center) < 1e-8);
                     for p in [from, to] {
-                        assert!((p.distance(center) + 1. + stock + reserve - radius).abs() < 1e-8);
+                        assert!(
+                            (p.distance(center) + 1. + stock + 0.125 + reserve - radius).abs()
+                                < 1e-8
+                        );
                     }
                     sweep += segment.sweep();
                 }
@@ -705,18 +709,17 @@ mod tests {
     }
 
     #[test]
-    fn full_depth_requires_usable_flute_and_fits_floor_clearance() {
+    fn full_depth_requires_usable_flute_and_stops_at_resolved_tip_height() {
         for (flute, expected) in [(3.0, 1), (1.0, 3)] {
             let wall = wall(open_boundary(), |options| {
                 options.full_depth = true;
                 options.flute_length_mm = flute;
-                options.floor_clearance_mm = 0.0;
                 options.radial_allowance_mm = 0.0;
                 options.spring_pass = false;
             });
             let passes = plan(&wall).unwrap();
             assert_eq!(passes.len(), expected);
-            assert_eq!(passes.last().unwrap().info().depth, -2.15);
+            assert_eq!(passes.last().unwrap().info().depth, -2.10);
         }
     }
 
@@ -857,7 +860,7 @@ mod tests {
             mesh_reserve_mm: 0.0,
             boundary: open_boundary(),
             top: 0.0,
-            floor: -2.15,
+            cut_z: -2.10,
         });
         assert_eq!(plan(&pattern).unwrap().len(), 6);
         let report = pattern.report().unwrap();
@@ -886,7 +889,7 @@ mod tests {
                     stock: None,
                     cutter: &cutter,
                     tolerance: &ToleranceBudget::finishing(),
-                    depth: -2.15,
+                    depth: -2.10,
                     cancellation: &Default::default(),
                 })
                 .unwrap_err();

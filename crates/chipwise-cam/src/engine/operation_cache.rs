@@ -480,7 +480,7 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
-        draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+        observers: Option<super::Observers<'_>>,
     ) -> (Published, OperationPlanning) {
         let started = Instant::now();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -491,12 +491,12 @@ impl OperationCache {
                 inputs,
                 stock,
                 coolant,
-                draft,
+                observers,
             )
         }))
         .unwrap_or_else(|payload| {
-            if payload.is::<crate::DraftPanic>() {
-                std::panic::resume_unwind(payload.downcast::<crate::DraftPanic>().unwrap().0);
+            if payload.is::<crate::ObserverPanic>() {
+                std::panic::resume_unwind(payload.downcast::<crate::ObserverPanic>().unwrap().0);
             }
             let message = payload
                 .downcast_ref::<&str>()
@@ -526,7 +526,7 @@ impl OperationCache {
         inputs: JobInputs<'_>,
         stock: &mut JobStock,
         coolant: Unavailable<'_>,
-        draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+        observers: Option<super::Observers<'_>>,
     ) -> (Published, OperationPlanning) {
         let mut setup = inputs.setup.clone();
         // The published job stores the same offset with an explicit source
@@ -718,7 +718,12 @@ impl OperationCache {
                 let key = keyed(key, &Shape::Everything)?;
                 Some((
                     store,
-                    digest((key, stock.cutting_key()?, stock.history_key()?))?,
+                    digest((
+                        chipwise_camcore::pipeline::CAMCORE_FINGERPRINT_VERSION,
+                        key,
+                        stock.cutting_key()?,
+                        stock.history_key()?,
+                    ))?,
                 ))
             });
         // A stored entry skipped the checks a fresh plan passes in `run`: it
@@ -726,6 +731,20 @@ impl OperationCache {
         // The cache keeps it unstarted; its publication is kept, not redone.
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
+            // Built-in paths and their objectives are one cache entry. A
+            // missing or misbound objective is a miss, never an empty target.
+            if matches!(registration.reuse, super::ProviderReuse::Builtin) {
+                let intent = planned.intent()?;
+                let path = planned.path.as_ref()?;
+                if intent.operation != operation.id
+                    || intent.setup != operation.setup
+                    || intent.kind != operation.kind
+                    || intent.tool != path.tool.0
+                    || !intent.target.accepts(operation.kind)
+                {
+                    return None;
+                }
+            }
             let cached = CachedOperation::new(planned, &inputs, plan_operation).ok()?;
             if !restorable(&cached.planned) {
                 return None;
@@ -757,7 +776,8 @@ impl OperationCache {
             // A replacement provider can search several alternatives even
             // for a kind whose built-in planner submits just one operation.
             // Verification reruns and lead probes use unobserved run().
-            let draft = draft.filter(|_| {
+            let mut observers = observers.unwrap_or_default();
+            observers.draft = observers.draft.filter(|_| {
                 matches!(registration.reuse, super::ProviderReuse::Builtin)
                     && super::spec::spec(operation.kind.as_str())
                         .is_some_and(|spec| spec.direct_submission)
@@ -774,7 +794,7 @@ impl OperationCache {
                 inputs,
                 stock,
                 &reads,
-                draft,
+                observers,
             );
             // Refusals and paths with an unaccounted rate still describe
             // the requested values. Keep their exact setting dependencies

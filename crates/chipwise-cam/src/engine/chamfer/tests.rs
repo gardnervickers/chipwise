@@ -1067,3 +1067,93 @@ fn pinned_tip_offset_is_never_replaced(step: &[u8]) {
     // a cut at the tip.
     assert_ne!(plan(40.0), Some(tip));
 }
+
+#[test]
+fn chamfer_intent_separates_modeled_legs_from_a_sharp_width_and_leaves_stock_on_both() {
+    use chipwise_camcore::pattern::{Pass, PatternCtx};
+    use chipwise_cutter::{Cutter, CutterShape};
+
+    // A 90-degree cone moves one millimetre radially for each mm axially.
+    // With a sharp tip pinned 0.125 below the wall, the cutter center lies
+    // 0.125 to the right of each guide, regardless of bevel width.
+    let cuts = std::cell::RefCell::new(Vec::new());
+    let geometry = json!({"regions":[
+        {"top_z":0., "modeled":true, "width":0.5, "angle":45.,
+            "chamfer_paths":[{"edge_id":"seat","start":[0.,1.],"end":[9.,1.],"faces":[1,2]}]},
+        {"top_z":-1., "chamfer_paths":[{"edge_id":"rim","start":[0.,5.],"end":[9.,5.],"faces":[3,4]}]}
+    ]});
+    let tool = json!({"id":"mill","type":"chamfer_mill","angle":90.,"diameter":4.});
+    let operation = json!({
+        "overrides":{"width_mm":0.25, "tip_offset_mm":0.125, "stock_to_leave_mm":0.0625},
+        "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
+    });
+    let planned = crate::engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &geometry,
+        Some(&tool),
+        &operation,
+        &|op, _| {
+            let ctx = PatternCtx {
+                op: &op.op,
+                chart: op.chart,
+                region: None,
+                stock: None,
+                cutter: &Cutter::new(
+                    CutterShape::Chamfer {
+                        diameter: 4.,
+                        tip_diameter: 0.,
+                        half_angle: std::f64::consts::FRAC_PI_4,
+                    },
+                    4.,
+                )
+                .unwrap(),
+                tolerance: &ToleranceBudget::finishing(),
+                depth: op.depth,
+                cancellation: &Default::default(),
+            };
+            let mut trial = Vec::new();
+            for pass in op.pattern.generate(&ctx)? {
+                let Pass::Chart { info, path, .. } = pass else {
+                    panic!("expected chart pass")
+                };
+                trial.push((
+                    info.depth,
+                    path.segments[0].from(),
+                    path.segments.last().unwrap().to(),
+                ));
+            }
+            cuts.borrow_mut().push(trial);
+            Ok(Default::default())
+        },
+    )
+    .unwrap();
+    let crate::intent::Target::Chamfer(target) = &planned.intent().unwrap().target else {
+        panic!("expected chamfer")
+    };
+    assert_eq!(target.edges.len(), 2);
+    assert_eq!(target.edges[0].id, "seat");
+    assert_eq!(target.edges[0].faces, [FaceId(1), FaceId(2)]);
+    let modeled = target.edges[0].modeled.unwrap();
+    assert_eq!(modeled.width, 0.5);
+    assert!((modeled.depth - 0.5).abs() < 1e-9);
+    assert_eq!(target.edges[1].id, "rim");
+    assert!(target.edges[1].modeled.is_none());
+    assert_eq!(target.sharp_width_mm, 0.25);
+    assert_eq!(target.radial_allowance_mm, 0.0625);
+    assert_eq!(target.mesh_reserve_mm, 0.);
+    assert_eq!(target.tip_offset_mm, Some(0.125));
+    let mut cuts = cuts.into_inner();
+    let preview = cuts.pop().expect("complete route trial");
+    assert_eq!(cuts.as_slice(), std::slice::from_ref(&preview));
+    let mut cuts = preview;
+    cuts.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    assert_eq!(cuts.len(), 2);
+    for ((z, a, b), (y, expected_z)) in cuts.iter().zip([(0.875, -0.5625), (4.875, -1.3125)]) {
+        assert!((z - expected_z).abs() < 1e-8);
+        assert!((a.y - y).abs() < 1e-8 && (b.y - y).abs() < 1e-8);
+    }
+    // A sharp open edge needs room at both ends for the cutter footprint.
+    assert!(cuts[1].1.x > 0. && cuts[1].2.x < 9.);
+    assert_eq!(target.edges[1].curve.from(), Point2::new(0., 5.));
+    assert_eq!(target.edges[1].curve.to(), Point2::new(9., 5.));
+}

@@ -11,6 +11,7 @@ use chipwise_toolpath::{OpId, ToolId};
 
 use super::spec::params::{FEED, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use crate::intent::{RotaryFrame, WrappedStroke, WrappedStrokeSource, WrappedTraceIntent};
 
 /// Depth below the bar's surface when none is given, in millimetres.
 const DEFAULT_DEPTH_MM: f64 = 0.2;
@@ -91,23 +92,12 @@ impl NextPlanner for Planner {
         if given.is_some_and(|depth| !(depth.is_finite() && depth >= 0.0)) {
             return Err(invalid("The engraving depth must not be negative".into()));
         }
-        let trace = |path: Polyline2, final_level: f64| Trace {
-            path: TracePath::Continuous(path),
-            start_level: 0.0,
-            final_level,
-            stepdown,
-            cut_feed_mm_min: feed,
-            // Each level plunges in at the bar's surface, part of the pass,
-            // rather than spiralling down through air from clearance.
-            plunge_entry_mm_min: Some(plunge),
-            ramp_angle_rad: None,
-        };
         // Authored chart points are cut to a depth below the bar's surface.
         // A picked edge below the part's outside is traced where it lies, as
         // the floor of an engraving cut into the model would be, and a given
         // depth goes that much deeper. An edge on the part's outside is
         // engraved the given depth into it, or the default depth.
-        let traces: Vec<Trace> = if let Some(points) = geometry.get("points") {
+        let strokes: Vec<WrappedStroke> = if let Some(points) = geometry.get("points") {
             let points: Vec<[f64; 2]> = serde_json::from_value(points.clone())
                 .map_err(|error| invalid(format!("Wrapped engraving points: {error}")))?;
             let path = Polyline2::new(points.into_iter().map(Point2::from_array).collect())
@@ -116,11 +106,26 @@ impl NextPlanner for Planner {
             if depth <= 0.0 {
                 return Err(invalid("The engraving depth must be positive".into()));
             }
-            vec![trace(path, -depth)]
+            vec![WrappedStroke {
+                source: WrappedStrokeSource::Chart,
+                guide: path,
+                datum_radius_mm: radius,
+                cut_level_mm: -depth,
+            }]
         } else {
-            let paths: Vec<Vec<Point3>> = if let Some(paths) = geometry.get("part_chains") {
-                serde_json::from_value(paths.clone())
-                    .map_err(|error| invalid(format!("Wrapped engraving chains: {error}")))?
+            let paths: Vec<(WrappedStrokeSource, Vec<Point3>)> = if let Some(paths) =
+                geometry.get("part_chains")
+            {
+                let sources = super::rotary_finish::resolved_chains(geometry).map_err(invalid)?;
+                let paths: Vec<Vec<Point3>> = serde_json::from_value(paths.clone())
+                    .map_err(|error| invalid(format!("Wrapped engraving chains: {error}")))?;
+                paths
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, points)| {
+                        (WrappedStrokeSource::Chain(sources.get(i).cloned()), points)
+                    })
+                    .collect()
             } else {
                 let edges = geometry["edges"]
                     .as_array()
@@ -142,14 +147,17 @@ impl NextPlanner for Planner {
                         if !tail.is_empty() || points.len() < 2 {
                             return Err(invalid("A picked edge has an invalid polyline".into()));
                         }
-                        Ok(points.iter().copied().map(Point3::from_array).collect())
+                        Ok((
+                            WrappedStrokeSource::Edge(id),
+                            points.iter().copied().map(Point3::from_array).collect(),
+                        ))
                     })
                     .collect::<Result<_, _>>()?
             };
             if paths.is_empty() {
                 return Err(invalid("Pick the edges on the bar to engrave along".into()));
             }
-            paths.into_iter().enumerate().map(|(index, points)| {
+            paths.into_iter().enumerate().map(|(index, (source, points))| {
                     let at = points
                         .iter()
                         .map(|&point| frame.cylindrical(point).1)
@@ -189,48 +197,79 @@ impl NextPlanner for Planner {
                     } else {
                         given.unwrap_or(0.0)
                     };
-                    if level >= 0.0 {
+                    if !level.is_finite() || level >= 0.0 {
                         return Err(invalid(format!(
                             "Engraving path {index} is on the bar's surface; give a depth to engrave it"
                         )));
                     }
-                    Ok(trace(path, level))
+                    Ok(WrappedStroke {
+                        source,
+                        guide: path,
+                        datum_radius_mm: at,
+                        cut_level_mm: level,
+                    })
                 })
                 .collect::<Result<_, _>>()?
         };
-        let depth = traces
-            .iter()
-            .map(|trace| -trace.final_level)
-            .fold(0.0, f64::max);
-        let pattern = Engraving(traces);
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id().to_owned()),
-                tool: ToolId(tool.into()),
-                chart: frame.chart(),
-                region: None,
-                pattern: &pattern,
-                policy: &SolverAxes,
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: -depth,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
+        let intent = WrappedTraceIntent {
+            frame: RotaryFrame::resolved(&frame, seam),
+            strokes,
+        };
+        input.plan_intent(tool, intent, chain, |target| {
+            let frame = target
+                .frame
+                .wrap()
+                .map_err(|err| invalid(err.to_string()))?;
+            let depth = target
+                .strokes
+                .iter()
+                .map(|stroke| stroke.cut_level_mm)
+                .fold(0.0, f64::min);
+            let pattern = Engraving(
+                target
+                    .strokes
+                    .iter()
+                    .map(|stroke| Trace {
+                        path: TracePath::Continuous(stroke.guide.clone()),
+                        start_level: 0.0,
+                        final_level: stroke.cut_level_mm,
+                        stepdown,
+                        cut_feed_mm_min: feed,
+                        // Each level plunges from the previous level inside the engraving.
+                        plunge_entry_mm_min: Some(plunge),
+                        ramp_angle_rad: None,
+                    })
+                    .collect(),
+            );
+            let mut planned = chain(
+                &OpInput {
+                    op: OpId(operation.id().to_owned()),
+                    tool: ToolId(tool.into()),
+                    chart: frame.chart(),
+                    region: None,
+                    pattern: &pattern,
+                    policy: &SolverAxes,
+                    projection: Default::default(),
+                    fit_located_arcs: false,
+                    collision_response: CollisionResponse::Fail,
+                    allowance: 0.0,
+                    depth,
+                    feeds: MoveFeeds {
+                        cut: feed,
+                        lead: feed,
+                        plunge,
+                        ramp: plunge,
+                        link: feed,
+                        retract: feed,
+                        rapid: None,
+                    },
+                    clearance_margin: 2.0,
+                    parameters: Default::default(),
                 },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
-            },
-            link_options(),
-        )?;
-        planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+                link_options(),
+            )?;
+            planned.spindle_rpm = Some(rpm);
+            Ok(planned)
+        })
     }
 }

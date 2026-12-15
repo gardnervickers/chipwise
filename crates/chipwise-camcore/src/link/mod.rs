@@ -1024,6 +1024,10 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
+    fn scheduling_constraints(&self) -> Option<crate::pattern::SchedulingConstraints> {
+        crate::pattern::SchedulingConstraints::cutting_steps(self.options.cutting_step_reach())
+    }
+
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,

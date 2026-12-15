@@ -1262,6 +1262,7 @@ impl Pattern for RotaryLevels {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        _scheduling: Option<chipwise_camcore::pattern::SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         Some(self.poses(ctx, job, env))
     }

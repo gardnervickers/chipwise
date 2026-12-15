@@ -15,6 +15,7 @@ import { cutDepthComparison, depthLine } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
 import { S, version } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
+import { inspectTarget } from '../app/machiningTarget.ts';
 import { previousTimes } from '../app/feedback.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen } from '../app/inspect.ts';
@@ -24,6 +25,7 @@ import { needsLine, scopeSummary } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometryWorkflow, light } from './GeometryWorkflow.tsx';
+import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { IconButton, Input, cx } from './kit.tsx';
@@ -310,6 +312,7 @@ export function OpPane({op: raw}: {op: any}) {
   const timed = keptRow(raw);
   const time = timed.playbackTime ?? timed.time;
   const offLabel = op.enabled === false ? 'Switch on' : 'Switch off';
+  const machiningTarget = inspectTarget(raw);
   return <>
     <div class="phead">
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
@@ -333,6 +336,9 @@ export function OpPane({op: raw}: {op: any}) {
     <div class="pbody">
       {body}
       <Status op={op} kind={kind} />
+      {/* Edits can retire and replace a target while the pointer is still
+          over a picker. Keep all changing readouts below the controls. */}
+      <MachiningTargetView key={JSON.stringify([S.jobId, raw.id])} inspection={machiningTarget} />
       {(readouts.length > 0 || notes.length > 0) && <div class="sec"><details><summary>Cutting data</summary><div class="stack" style={{marginTop:'8px'}}>
         {readouts.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         {notes.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}

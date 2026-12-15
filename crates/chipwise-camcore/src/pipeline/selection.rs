@@ -8,7 +8,7 @@ use crate::{
     axis::AxisPolicy,
     chart::Chart,
     link::{PreparedAudit, PreparedStream},
-    pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
+    pattern::{Pass, Pattern, PatternCtx, PreparedJudge, SchedulingConstraints},
     select::{AvoidGeometry, BoundaryGeometry, Selection},
 };
 
@@ -151,8 +151,9 @@ impl Pattern for SelectedPattern<'_> {
         ctx: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        scheduling: Option<SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
-        self.pattern.generate_scene_poses(ctx, job, env)
+        self.pattern.generate_scene_poses(ctx, job, env, scheduling)
     }
 
     fn requires_containment_overlap(&self) -> bool {

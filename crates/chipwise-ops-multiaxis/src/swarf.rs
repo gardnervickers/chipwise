@@ -17,7 +17,7 @@ use chipwise_toolpath::{OpId, Toolpath};
 use serde::Serialize;
 
 /// Source of the swarf wall.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SwarfInput {
     /// Derive rulings from the selected faces. A whole-part target requests every face.
     Faces {
@@ -35,7 +35,7 @@ pub enum SwarfInput {
 }
 
 /// Travel direction for a clockwise spindle viewed from the spindle end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SwarfDirection {
     /// Keep retained material on the right.
     #[default]
@@ -45,7 +45,7 @@ pub enum SwarfDirection {
 }
 
 /// Tuning controls for swarf. Set radial stock-to-leave through [OpInput::allowance].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SwarfOptions {
     /// Maximum distance between a straight ruling and the selected mesh, in mm.
     pub near_ruled_tolerance_mm: f64,
@@ -277,6 +277,7 @@ impl Pattern for Swarf {
         _: &PatternCtx<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
+        _scheduling: Option<chipwise_camcore::pattern::SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         let result = self.generate_in_scene(job, env);
         let mut slot = self

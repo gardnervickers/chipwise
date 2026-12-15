@@ -8,6 +8,10 @@ Import supplies geometry and selectable features. A new job has no machine selec
 
 Each tool has one named [Default recipe](../crates/chipwise-cam/src/cutting/recipe.rs). An operation stores a copy when the cutter is selected. The saved cut can be understood without the current shop library. Explicit operation settings take precedence. A new tool selection refreshes the copy. Editing the catalog or changing material leaves existing values alone. Derived quantities still follow their definitions, including pitch-synchronized tapping feed. The workbench [Calculate action](../cam/API.md#tool-recipes) is a separate read on one revision. Applying its values creates ordinary operation edits.
 
+## Machining intent
+
+[Resolve the machining objective](machining-intent.md) before generating passes. A selected feature can cover only part of a surface. Incoming stock, desired finish and physical access are different constraints. A strategy can change its approach or subdivision while preserving that objective.
+
 ## Reuse after editing a cut
 
 Plan dependencies include the settings read by the strategy, stock queries and geometric decisions made in the chain. A planner can identify feed and spindle fields that it only writes to the result. During generation, [setting reads](../crates/chipwise-cam/src/engine/setting_reads.rs) for those fields and their decision predicates go into a second record. When the output can be rewritten and all predicates still hold, an edit can reuse the geometry. On refusal or incomplete coverage of the output fields, the cache folds those reads into the ordinary key and retains the exact result. This avoids repeating generation to discover dependencies. A canceled attempt cannot publish a result.
@@ -104,6 +108,22 @@ applies to rows. Waterline's flat-area stepover controls the rows across
 detected flats, while axial spacing controls the levels on the walls.
 
 ## Stock during linking
+
+The linker can tell a pattern which transfers are possible under the job's
+settings. [SchedulingConstraints](../crates/chipwise-camcore/src/pattern.rs)
+carries the effective cutting step limit into scene generation. The standard
+linker takes the shorter of the cutting step and stay-down limits. A required
+full retract makes the limit zero. An absent constraint means the pattern
+has no policy information. A proposed connection still needs clearance and
+stock checks when the tool reaches it.
+
+For example, [flat finishing](../crates/chipwise-ops-prismatic/src/floor.rs)
+can connect adjacent zigzag rows whose endpoints shift along a sloping wall.
+The limit applies to the length of the proposed step. Row spacing determines
+which rows are neighbors. Where several pieces of one row can continue
+into a single stroke on the next row, the pattern prefers the shortest
+connection that fits the region and the known limit. A separate region
+on the same scanline does not change that decision.
 
 A scheduled pass can enter space opened by earlier cuts. Only moves the
 linker has accepted can remove material for a later check. An approach

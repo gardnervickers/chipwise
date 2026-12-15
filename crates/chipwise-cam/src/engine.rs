@@ -42,8 +42,9 @@ pub use frame::OperationFrame;
 mod holes;
 pub mod leads;
 mod modeled_wall;
-pub(crate) use holes::{breakthroughs, hole_notes};
+pub(crate) use holes::{breakthroughs, drilling_depth, hole_notes};
 pub(crate) mod indexed;
+mod intent;
 mod next_floor;
 mod next_slot;
 mod next_surface;
@@ -118,6 +119,7 @@ pub struct AuthoredHeights {
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
+    resolution: intent::Resolution<'a>,
     /// Shared job settings, read through [Self::job]. Planning must use the
     /// resolved operation and setup below for local inputs, and the chain
     /// for incoming stock.
@@ -239,6 +241,19 @@ impl<'a> NextPlanInput<'a> {
         self.chain_geometry.mesh(self.part)
     }
 
+    /// Geometry and tolerances of this job's actual planning scene. Some
+    /// jobs require a surface-aware mesh in addition to the import mesh.
+    pub(super) fn planning_geometry(&self) -> Result<&ProgramGeometry, String> {
+        self.chain_geometry
+            .environment(self.part, self.job, self.chain.inputs.library)
+            .map(|(geometry, _)| geometry)
+    }
+
+    /// Cooperative cancellation for resolution work done before generation.
+    pub fn cancellation(&self) -> &chipwise_camcore::pipeline::CancellationToken {
+        self.chain.inputs.cancellation
+    }
+
     /// Whether earlier operations in the chain have already removed stock.
     pub fn has_prior_cuts(&self) -> bool {
         self.chain.stock.is_some()
@@ -248,12 +263,9 @@ impl<'a> NextPlanInput<'a> {
     /// axis, for a planner that links its own motion.
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
         use spec::heights::{HeightSurface, Slot};
-        let resolved = spec::heights::resolve_for(
-            self.operation.kind(),
-            self.operation.overrides(),
-            self.operation_setup,
-        )?
-        .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
+        let resolved = self
+            .resolved_heights()?
+            .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
         Ok(
             resolved.map_or_else(AuthoredHeights::default, |resolved| AuthoredHeights {
                 retract: resolved.at(Slot::Retract),
@@ -273,9 +285,7 @@ impl<'a> NextPlanInput<'a> {
             .frame
             .apply_point(PointIn::new(Point3::ZERO))
             .into_inner();
-        let (env, _) =
-            self.chain_geometry
-                .environment(self.part, self.job, self.chain.inputs.library)?;
+        let env = self.planning_geometry()?;
         let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let scene = chain::clearance_scene(&env.part, &fixtures, 0.0).map_err(|e| e.to_string())?;
@@ -462,6 +472,8 @@ impl std::error::Error for NextPlanError {}
 /// A validated operation produced by the app chain.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PlannedOperation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) intent: Option<std::sync::Arc<crate::intent::MachiningIntent>>,
     pub(crate) path: Option<Toolpath>,
     pub(crate) allowance: f64,
     #[serde(skip)]
@@ -1141,7 +1153,21 @@ pub(crate) fn run(
     stock: &JobStock,
     reads: &stock_reads::Reads,
 ) -> Result<PlannedOperation, NextPlanError> {
-    run_observed(planner, operation, geometry, inputs, stock, reads, None)
+    run_observed(
+        planner,
+        operation,
+        geometry,
+        inputs,
+        stock,
+        reads,
+        Observers::default(),
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Observers<'a> {
+    pub draft: Option<&'a chipwise_camcore::link::DraftObserver<'a>>,
+    pub intent: Option<&'a crate::intent::IntentObserver>,
 }
 
 fn run_observed(
@@ -1151,7 +1177,7 @@ fn run_observed(
     inputs: JobInputs<'_>,
     stock: &JobStock,
     reads: &stock_reads::Reads,
-    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+    observers: Observers<'_>,
 ) -> Result<PlannedOperation, NextPlanError> {
     let invalid = |message| input_error(operation, message);
     let mut floor = f64::INFINITY;
@@ -1162,7 +1188,7 @@ fn run_observed(
             geometry,
             inputs,
             (stock, reads),
-            draft,
+            observers,
             floor,
         )?;
         let Some(path) = &planned.path else {
@@ -1190,7 +1216,7 @@ fn run_in_scene(
     geometry: &Value,
     inputs: JobInputs<'_>,
     (stock, reads): (&JobStock, &stock_reads::Reads),
-    draft: Option<&chipwise_camcore::link::DraftObserver<'_>>,
+    observers: Observers<'_>,
     support_floor: f64,
 ) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
@@ -1286,24 +1312,6 @@ fn run_in_scene(
         part: part.bbox,
         stock: &job.stock,
     });
-    // Hole cycles read their heights in the hole adapter.
-    let milling_heights =
-        spec::heights::resolve_for(operation.kind(), operation.overrides(), operation_setup)
-            .map_err(|message| input_error(operation, message))?
-            .filter(|_| {
-                strategy
-                    .is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
-            })
-            .map(|resolved| {
-                if resolved.surface == spec::heights::HeightSurface::Cylinder {
-                    return Ok(heights::MillingHeights::turning(resolved));
-                }
-                frame
-                    .as_ref()
-                    .map(|frame| heights::MillingHeights::new(resolved, *frame))
-                    .map_err(|message| input_error(operation, message.clone()))
-            })
-            .transpose()?;
     let resolved_targets = operation
         .targets()
         .filter(|targets| targets.has_geometry_references())
@@ -1315,6 +1323,7 @@ fn run_in_scene(
         .transpose()?;
     let operation = operation.with_resolved_targets(resolved_targets.as_ref());
     let input = NextPlanInput {
+        resolution: intent::Resolution::observed(observers.intent),
         job,
         operation,
         geometry,
@@ -1333,6 +1342,24 @@ fn run_in_scene(
         chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
+    let milling_heights = input
+        .resolved_heights()
+        .map_err(|message| input_error(operation, message))?
+        .cloned()
+        .filter(|_| {
+            strategy.is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
+        })
+        .map(|resolved| {
+            if resolved.surface == spec::heights::HeightSurface::Cylinder {
+                return Ok(heights::MillingHeights::turning(resolved));
+            }
+            input
+                .frame
+                .as_ref()
+                .map(|frame| heights::MillingHeights::new(resolved, *frame))
+                .map_err(|message| input_error(operation, message.clone()))
+        })
+        .transpose()?;
     let planned = planner.plan(input, &|op, mut link_options| {
         // A set "Stay down within" replaces the planner's own distance; unset,
         // the links are what they were.
@@ -1436,7 +1463,7 @@ fn run_in_scene(
         };
         // Only the direct submission. Trimming, carrying and collision
         // previews can explore alternatives that will never be selected.
-        let first = attempt(op, link_options.clone(), draft);
+        let first = attempt(op, link_options.clone(), observers.draft);
         let refusal = match &first {
             Err(NextPlanError::Pipeline { source, .. })
                 if source.kind == PlanErrorKind::CollisionUnresolved

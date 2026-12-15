@@ -12,15 +12,10 @@ use chipwise_toolpath::{CycleKind, HoleCycle, MoveKind};
 use super::{BoreOrbits, CutMode, Hole, HoleKind, Holes, ThreadMillForm, invalid};
 
 impl Holes {
-    pub(super) fn validate(&self, job: &OpInput<'_>, env: &PlanEnv<'_>) -> Result<(), PlanError> {
-        let cut_radius = env.assembly.cutter().profile().max_radius();
+    pub(super) fn validate(&self, job: &OpInput<'_>) -> Result<(), PlanError> {
         let location = self.holes.first().map(|hole| hole.mouth);
         if !positive(self.tool_diameter_mm)
-            || (self.tool_diameter_mm - cut_radius * 2.0).abs() > env.tolerance.total()
             || !positive(self.retract_mm)
-            || !positive(job.feeds.cut)
-            || !positive(job.feeds.ramp)
-            || !nonnegative(job.clearance_margin)
             || !nonnegative(self.breakthrough_mm)
             || !nonnegative(self.axial_stock_mm)
             || !nonnegative(self.radial_stock_mm)
@@ -129,12 +124,6 @@ impl Holes {
         }
     }
 
-    /// Axial length of the tap's chamfered lead, which cuts partial threads.
-    /// Defaults to one pitch, a bottoming tap.
-    pub(super) fn tap_lead(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
-        self.tap_lead_mm.map_or_else(|| self.pitch(job, hole), Ok)
-    }
-
     fn requires_tool_pitch(&self, hole: &Hole) -> bool {
         self.kind == HoleKind::Tapping && hole.thread.is_some()
             || self
@@ -142,7 +131,7 @@ impl Holes {
                 .is_some_and(|mill| mill.form == ThreadMillForm::MultiForm)
     }
 
-    fn spot_diameter(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
+    pub(super) fn spot_diameter(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
         let maximum = (hole.diameter_mm - 2.0 * self.radial_stock_mm).min(self.tool_diameter_mm);
         let diameter = self.spot_diameter_mm.unwrap_or(maximum);
         if !positive(diameter) || diameter > maximum {
@@ -160,18 +149,10 @@ impl Holes {
         job: &OpInput<'_>,
         hole: &Hole,
         point_angle: Option<f64>,
+        tap_lead_mm: f64,
+        cut_diameter_mm: f64,
     ) -> Result<f64, PlanError> {
-        let point_height = |diameter| {
-            if let Some(angle) = point_angle {
-                if angle == PI {
-                    0.0
-                } else {
-                    diameter / (2.0 * (angle / 2.0).tan())
-                }
-            } else {
-                0.0
-            }
-        };
+        let point_height = |diameter| super::point_height(diameter, point_angle);
         let depth = if let Some(explicit) = hole.tip_depth_mm {
             explicit
         } else {
@@ -184,7 +165,7 @@ impl Holes {
                             "Spotting needs a pointed tool.",
                         ));
                     }
-                    point_height(self.spot_diameter(job, hole)?)
+                    point_height(cut_diameter_mm)
                 }
                 HoleKind::Drilling => {
                     let extra = if hole.through {
@@ -194,14 +175,11 @@ impl Holes {
                     };
                     hole.depth_mm + point_height(self.tool_diameter_mm) + extra
                 }
-                HoleKind::Tapping if hole.thread.is_none() => {
-                    hole.depth_mm - self.tap_lead(job, hole)?
-                }
+                HoleKind::Tapping if hole.thread.is_none() => hole.depth_mm - tap_lead_mm,
                 // The tap's chamfered lead cuts only partial threads. Drive
                 // the tip one lead past the full-form length.
                 HoleKind::Tapping => {
-                    hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm)
-                        + self.tap_lead(job, hole)?
+                    hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm) + tap_lead_mm
                 }
                 HoleKind::ThreadMill => hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm),
                 _ => hole.depth_mm,
@@ -215,7 +193,7 @@ impl Holes {
             ));
         }
         let full_form = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
-            depth - self.tap_lead(job, hole)?
+            depth - tap_lead_mm
         } else {
             depth
         };
@@ -232,15 +210,40 @@ impl Holes {
         }
         Ok(depth)
     }
+}
+
+impl super::PreparedHoles {
+    pub(super) fn validate_use(
+        &self,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Result<(), PlanError> {
+        let cutter = env.assembly.cutter();
+        if self.shape != *cutter.shape()
+            || (self.target.tool_diameter_mm - 2.0 * cutter.profile().max_radius()).abs()
+                > env.tolerance.total()
+            || !positive(job.feeds.cut)
+            || !positive(job.feeds.ramp)
+            || !nonnegative(job.clearance_margin)
+        {
+            return Err(invalid(
+                job,
+                self.target.sites.first().map(|site| site.hole.mouth),
+                "Check hole feeds, cutter dimensions, allowances and cycle parameters.",
+            ));
+        }
+        Ok(())
+    }
 
     pub(super) fn mode(
         &self,
         job: &OpInput<'_>,
-        hole: &Hole,
+        site: &super::ResolvedHole,
         env: &PlanEnv<'_>,
-    ) -> Result<(CutMode, f64), PlanError> {
-        let tool = self.tool_diameter_mm;
-        let diameter = hole.diameter_mm - 2.0 * self.radial_stock_mm;
+    ) -> Result<CutMode, PlanError> {
+        let hole = &site.hole;
+        let tool = self.target.tool_diameter_mm;
+        let diameter = site.allowed_diameter_mm;
         let tol = env.tolerance.total();
         let diameter_match = (diameter - tool).abs() <= tol;
         let invalid_diameter = || {
@@ -250,8 +253,8 @@ impl Holes {
                 "The cutter and requested hole diameter are incompatible.",
             )
         };
-        if self.kind == HoleKind::ThreadMill {
-            let (Some(thread), Some(settings)) = (hole.thread, self.thread_mill) else {
+        if self.target.kind == HoleKind::ThreadMill {
+            let (Some(thread), Some(settings)) = (hole.thread, self.target.thread_mill) else {
                 return Err(invalid(
                     job,
                     Some(hole.mouth),
@@ -259,38 +262,36 @@ impl Holes {
                 ));
             };
             let pilot_orbit = (hole.diameter_mm - tool) / 2.0;
-            let finish_orbit = (thread.major_diameter_mm - tool) / 2.0 - self.radial_stock_mm;
+            let finish_orbit = (site.cut_diameter_mm - tool) / 2.0;
             if pilot_orbit <= 0.0 || finish_orbit <= 0.0 || finish_orbit + 1e-8 < pilot_orbit {
                 return Err(invalid_diameter());
             }
-            let pitch = self.pitch(job, hole)?;
-            return Ok((
-                CutMode::ThreadMill {
-                    pilot_orbit,
-                    finish_orbit,
-                    feed: chipwise_camcore::feeds::ThreadFeed {
-                        major_diameter_mm: thread.major_diameter_mm,
-                        cutter_diameter_mm: tool,
-                        pitch_mm: pitch,
-                        internal: true,
-                    },
-                    settings,
+            let pitch = site.pitch_mm.ok_or_else(invalid_diameter)?;
+            return Ok(CutMode::ThreadMill {
+                pilot_orbit,
+                finish_orbit,
+                feed: chipwise_camcore::feeds::ThreadFeed {
+                    major_diameter_mm: thread.major_diameter_mm,
+                    cutter_diameter_mm: tool,
+                    pitch_mm: pitch,
+                    internal: true,
                 },
-                finish_orbit + tool / 2.0,
-            ));
+                settings,
+            });
         }
         if !positive(diameter)
-            || (!matches!(self.kind, HoleKind::SpotDrill | HoleKind::Tapping)
+            || (!matches!(self.target.kind, HoleKind::SpotDrill | HoleKind::Tapping)
                 && tool > diameter + tol)
-            || (self.kind == HoleKind::Reaming && !diameter_match)
-            || (self.kind == HoleKind::Tapping
+            || (self.target.kind == HoleKind::Reaming && !diameter_match)
+            || (self.target.kind == HoleKind::Tapping
                 && hole.thread.is_some_and(|thread| {
-                    (thread.major_diameter_mm - tool).abs() > 1e-6 || self.radial_stock_mm > 0.0
+                    (thread.major_diameter_mm - tool).abs() > 1e-6
+                        || self.target.radial_stock_mm > 0.0
                 }))
         {
             return Err(invalid_diameter());
         }
-        if self.kind == HoleKind::Bore {
+        if self.target.kind == HoleKind::Bore {
             if diameter - tool <= tol {
                 return Err(invalid(
                     job,
@@ -334,12 +335,12 @@ impl Holes {
                     "The bore finish allowance must be smaller than the tool-center orbit radius.",
                 )
             })?;
-            return Ok((CutMode::Interpolate { orbits, pitch }, diameter / 2.0));
+            return Ok(CutMode::Interpolate { orbits, pitch });
         }
-        if self.kind == HoleKind::Counterbore && !diameter_match {
+        if self.target.kind == HoleKind::Counterbore && !diameter_match {
             return Err(invalid_diameter());
         }
-        let kind = match self.kind {
+        let kind = match self.target.kind {
             HoleKind::Tapping => CycleKind::RigidTap,
             HoleKind::Reaming if self.bore_stop => CycleKind::BoreStop,
             HoleKind::Reaming => {
@@ -359,31 +360,22 @@ impl Holes {
             _ if self.dwell_s.is_some() => CycleKind::Dwell,
             _ => CycleKind::Drill,
         };
-        let pitch = (kind == CycleKind::RigidTap)
-            .then(|| self.pitch(job, hole))
-            .transpose()?;
+        let pitch = site.pitch_mm;
         let reentry =
             (kind == CycleKind::Peck).then(|| (0.5 * self.peck_mm.unwrap_or_default()).min(0.254));
         let feed = cycle_feed(kind, pitch, job.feeds.for_kind(MoveKind::Cut))
             .map_err(|error| invalid(job, Some(hole.mouth), error.to_string()))?;
-        Ok((
-            CutMode::Cycle(HoleCycle {
-                kind,
-                feed,
-                dwell_s: self.dwell_s,
-                peck: self.peck_mm,
-                reentry,
-                lift: self.chip_break_mm,
-                shift: None,
-                shift_angle: None,
-                pitch,
-            }),
-            if self.kind == HoleKind::SpotDrill {
-                self.spot_diameter(job, hole)? / 2.0
-            } else {
-                tool / 2.0
-            },
-        ))
+        Ok(CutMode::Cycle(HoleCycle {
+            kind,
+            feed,
+            dwell_s: self.dwell_s,
+            peck: self.peck_mm,
+            reentry,
+            lift: self.chip_break_mm,
+            shift: None,
+            shift_angle: None,
+            pitch,
+        }))
     }
 }
 

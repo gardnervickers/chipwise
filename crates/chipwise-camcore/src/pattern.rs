@@ -247,6 +247,27 @@ pub struct PreparedRefusal {
     pub error: PlanError,
 }
 
+/// Read-only geometry scheduling input from the final link policy.
+/// A possible step still requires the linker's normal admission checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SchedulingConstraints {
+    cutting_step_reach_mm: f64,
+}
+
+impl SchedulingConstraints {
+    /// A finite nonnegative reach for cutting steps. Zero disables them.
+    pub fn cutting_steps(reach_mm: f64) -> Option<Self> {
+        (reach_mm.is_finite() && reach_mm >= 0.).then_some(Self {
+            cutting_step_reach_mm: reach_mm,
+        })
+    }
+
+    /// Maximum cutting step length in millimetres.
+    pub fn cutting_step_reach_mm(self) -> f64 {
+        self.cutting_step_reach_mm
+    }
+}
+
 /// A reusable operation pattern. Results have stable IDs and traversal order.
 pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
@@ -291,11 +312,14 @@ pub trait Pattern: Send + Sync {
     /// passes can supply surface witnesses for the resolver's face filters.
     /// The resolver still applies containment, avoid, machine, and clearance
     /// checks. Ordinary patterns use the chart-based generation methods.
+    /// The final link policy may supply scheduling constraints. Geometry-only
+    /// resolution supplies none.
     fn generate_scene_poses(
         &self,
         _ctx: &PatternCtx<'_>,
         _job: &OpInput<'_>,
         _env: &PlanEnv<'_>,
+        _scheduling: Option<SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         None
     }
@@ -389,6 +413,28 @@ pub struct ParallelLines {
     pub extend: f64,
 }
 
+// A quarter turn expressed in the chart's radian constants is exactly
+// axis-aligned. A residual cosine can make the projected width exceed a
+// whole number of steps and add a row. Use the same direction for width,
+// metric, clipping and endpoints. Never round a nearby angle or width.
+fn row_tangent(angle: f64) -> Vec2 {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    let turn = angle % TAU;
+    if turn == 0.0 {
+        Vec2::X
+    } else if turn.abs() == PI {
+        -Vec2::X
+    } else if turn.abs() == FRAC_PI_2 {
+        Vec2::Y * turn.signum()
+    } else if turn.abs() == 3.0 * FRAC_PI_2 {
+        Vec2::Y * -turn.signum()
+    } else {
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
+        Vec2::new(cos, sin)
+    }
+}
+
 impl Pattern for ParallelLines {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/parallel-lines");
@@ -438,8 +484,7 @@ impl Pattern for ParallelLines {
         }
         let origin = bounds.center();
         let half = bounds.extent() / 2.0;
-        let (sin, cos) = self.angle.sin_cos();
-        let tangent = Vec2::new(cos, sin);
+        let tangent = row_tangent(self.angle);
         let across = tangent.perp();
         let metric = ctx.chart.metric(origin, ctx.depth).map_err(|error| {
             PlanError::new(

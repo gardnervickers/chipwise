@@ -29,6 +29,8 @@
 
 mod helix;
 mod parameters;
+mod target;
+pub use target::{PreparedHoles, ResolvedHole, ResolvedHoles, point_height};
 mod stock;
 
 use chipwise_camcore::{
@@ -43,7 +45,6 @@ use chipwise_camcore::{
     select::{AvoidGeometry, Selection},
 };
 use chipwise_contact::ToolPose;
-use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point2, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath};
 use serde::{Deserialize, Serialize};
@@ -78,7 +79,7 @@ fn machine_cycle_hit(
 }
 
 /// Detected hole dimensions measured from the mouth along the inward axis.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
     /// Centre of the hole opening in part-frame millimetres.
     pub mouth: Point3,
@@ -99,7 +100,7 @@ pub struct Hole {
 }
 
 /// Internal thread dimensions measured from the hole mouth.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     /// Major diameter of the thread in millimetres.
     pub major_diameter_mm: f64,
@@ -110,7 +111,7 @@ pub struct Thread {
 }
 
 /// Internal thread milling parameters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadMill {
     /// Number of successive radial cuts up to the thread's major diameter.
     pub radial_passes: usize,
@@ -125,7 +126,7 @@ pub struct ThreadMill {
 }
 
 /// Axial distribution of a thread mill's cutting teeth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadMillForm {
     /// One cutting profile follows the entire axial length of the thread.
     SinglePoint,
@@ -138,7 +139,7 @@ pub enum ThreadMillForm {
 pub const MAX_REAM_STOCK_MM: f64 = 0.25;
 
 /// The intended hole operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoleKind {
     /// Machine a location for a later drill without opening the entire hole.
     SpotDrill,
@@ -322,56 +323,6 @@ impl BoreOrbits {
 }
 
 impl Holes {
-    /// A drilling operation's deepest tip travel below the hole mouths and
-    /// the depth its full diameter reaches there, in millimetres.
-    pub fn drill_depths(&self, job: &OpInput<'_>) -> Option<(f64, f64)> {
-        if self.kind != HoleKind::Drilling {
-            return None;
-        }
-        let point = self.point_angle_rad.map_or(0.0, |angle| {
-            if angle >= std::f64::consts::PI {
-                0.0
-            } else {
-                self.tool_diameter_mm / (2.0 * chipwise_trig::tan(angle / 2.0))
-            }
-        });
-        let tip = self
-            .holes
-            .iter()
-            .map(|hole| self.tip_depth(job, hole, self.point_angle_rad))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?
-            .into_iter()
-            .reduce(f64::max)?;
-        Some((tip, (tip - point).max(0.0)))
-    }
-
-    /// Through holes a drilling cycle leaves short: each hole whose drill
-    /// stops with its full diameter more than `tolerance_mm` above the exit,
-    /// with the depth below the mouth that full diameter reaches. A depth
-    /// limited to keep the tip off a fixture leaves this ring of stock.
-    pub fn short_through_holes(&self, job: &OpInput<'_>, tolerance_mm: f64) -> Vec<(Hole, f64)> {
-        if self.kind != HoleKind::Drilling {
-            return Vec::new();
-        }
-        let point = self.point_angle_rad.map_or(0.0, |angle| {
-            if angle >= std::f64::consts::PI {
-                0.0
-            } else {
-                self.tool_diameter_mm / (2.0 * chipwise_trig::tan(angle / 2.0))
-            }
-        });
-        self.holes
-            .iter()
-            .filter(|hole| hole.through)
-            .filter_map(|hole| {
-                let tip = self.tip_depth(job, hole, self.point_angle_rad).ok()?;
-                let full = (tip - point).max(0.0);
-                (full < hole.depth_mm - tolerance_mm).then_some((*hole, full))
-            })
-            .collect()
-    }
-
     /// Plan hole cycles and helical cuts using the caller's shared scene.
     ///
     /// The caller supplies an axis-aligned plane chart. It resolves selection
@@ -383,9 +334,13 @@ impl Holes {
         env: &mut PlanEnv<'_>,
         linker: &StandardLinker<'_>,
     ) -> Result<HolePlan, PlanError> {
-        self.plan_impl(job, env, linker, None)
+        env.cancellation.check(&job.op, Stage::Pattern)?;
+        self.resolve(job, env.assembly.cutter().shape())?
+            .plan_impl(job, env, linker, None)
     }
+}
 
+impl PreparedHoles {
     /// Inspect a complete cycle even when one or more plunges meet a fixture.
     /// The caller must block posting if there is any returned contact.
     pub fn preview(
@@ -411,10 +366,10 @@ impl Holes {
             notes: Vec::new(),
             omitted: Vec::new(),
         };
-        let Some(first) = self.holes.first() else {
+        let Some(first) = self.target.sites.first().map(|site| &site.hole) else {
             return Ok(result);
         };
-        self.validate(job, env)?;
+        self.validate_use(job, env)?;
         let Some(StandardChart::Plane(frame)) = job.chart.standard() else {
             return Err(PlanError::new(
                 &job.op,
@@ -428,7 +383,7 @@ impl Holes {
             .chart
             .lift(Point2::ZERO, 0.0)
             .map_err(|error| invalid(job, None, error.to_string()))?;
-        if zero.normal.angle_to(&self.axis) > 1e-9 {
+        if zero.normal.angle_to(&self.target.axis) > 1e-9 {
             return Err(invalid(
                 job,
                 None,
@@ -437,8 +392,8 @@ impl Holes {
         }
         // Both cycle strokes and interpolated holes use this axis. Check
         // it against the caller before the interpolation fixes its policy.
-        job.check_explicit_axis(first.mouth, self.axis)?;
-        let projected = env.admissible.project(self.axis);
+        job.check_explicit_axis(first.mouth, self.target.axis)?;
+        let projected = env.admissible.project(self.target.axis);
         let reach = env.assembly.reach();
         let angular_mm = 2.0 * reach * (projected.error_rad / 2.0).sin();
         let orientation_budget = env.tolerance.share(ToleranceStage::Orientation);
@@ -453,22 +408,15 @@ impl Holes {
                 "The machine cannot reach the selected hole axis.",
             ));
         }
-        let point_angle = self
-            .point_angle_rad
-            .or(match env.assembly.cutter().shape() {
-                CutterShape::Drill { point_angle, .. } => Some(*point_angle),
-                CutterShape::Chamfer { half_angle, .. } => Some(2.0 * half_angle),
-                _ => None,
-            });
         let tol = env.tolerance.total();
-        let axis = self.axis.get();
+        let axis = self.target.axis.get();
         let mut orientation_mm = angular_mm;
         let mut cuts = Vec::new();
-        for hole in &self.holes {
+        for site in &self.target.sites {
+            let hole = &site.hole;
             env.cancellation.check(&job.op, Stage::Pattern)?;
-            self.validate_hole(job, hole)?;
             let axis_error = (hole.axis.get() - axis).length() * hole.depth_mm + angular_mm;
-            if hole.axis.angle_to(&self.axis) > 1e-4 || axis_error > orientation_budget {
+            if hole.axis.angle_to(&self.target.axis) > 1e-4 || axis_error > orientation_budget {
                 result
                     .notes
                     .push(HoleNote::AxisMismatch { mouth: hole.mouth });
@@ -479,10 +427,13 @@ impl Holes {
                 .to_chart(hole.mouth)
                 .map_err(|error| invalid(job, Some(hole.mouth), error.to_string()))?;
             let mouth_level = (hole.mouth - zero.point).dot(axis);
-            let (mode, radius) = self.mode(job, hole, env)?;
-            let tip_depth = self.tip_depth(job, hole, point_angle)?;
-            let drill_angle = point_angle
-                .filter(|_| matches!(self.kind, HoleKind::SpotDrill | HoleKind::Drilling));
+            let mode = self.mode(job, site, env)?;
+            let radius = site.cut_diameter_mm / 2.;
+            let tip_depth = site.tip_travel_mm;
+            let drill_angle = self
+                .target
+                .point_angle_rad
+                .filter(|_| matches!(self.target.kind, HoleKind::SpotDrill | HoleKind::Drilling));
             let edge_tolerance = tol.min(radius / 8.0);
             let levels = match env.stock {
                 Some(stock) => {
@@ -505,20 +456,12 @@ impl Holes {
                     .push(HoleNote::AlreadyCleared { mouth: hole.mouth });
                 continue;
             }
-            let pilot = match self.kind {
-                HoleKind::Tapping => hole
-                    .thread
-                    .map_or(self.tap_pilot_diameter_mm, |_| Some(hole.diameter_mm)),
-                HoleKind::ThreadMill => Some(hole.diameter_mm),
-                HoleKind::Reaming => Some(hole.diameter_mm - 2.0 * MAX_REAM_STOCK_MM),
-                _ => None,
-            };
-            if let Some(pilot) = pilot {
+            if let Some(pilot) = site.pilot_diameter_mm {
                 let stock = env.stock.ok_or_else(|| {
                     invalid(
                         job,
                         Some(hole.mouth),
-                        if self.kind == HoleKind::Reaming {
+                        if self.target.kind == HoleKind::Reaming {
                             "Reaming needs incoming stock to verify the pilot."
                         } else {
                             "Threading needs incoming stock to verify the pilot."
@@ -553,15 +496,15 @@ impl Holes {
                     .is_some_and(|level| level > tip_level + tol)
                 {
                     let depth = mouth_level - tip_level;
-                    let message = match self.kind {
+                    let message = match self.target.kind {
                         HoleKind::Reaming => format!(
                             "Drill a pilot within {:.2} mm of the reamed diameter, {depth:.2} mm deep, before reaming.",
                             2.0 * MAX_REAM_STOCK_MM,
                         ),
                         HoleKind::Tapping if hole.thread.is_some() => format!(
                             "The tap needs a {pilot:.2} mm pilot {depth:.2} mm deep at full diameter: {:.2} mm of full thread and a {:.2} mm lead.",
-                            depth - self.tap_lead(job, hole)?,
-                            self.tap_lead(job, hole)?,
+                            depth - site.tap_lead_mm,
+                            site.tap_lead_mm,
                         ),
                         HoleKind::ThreadMill => {
                             return Err(PlanError::new(
@@ -587,7 +530,7 @@ impl Holes {
                     "The hole has no stock surface.",
                 ));
             };
-            if self.kind != HoleKind::ThreadMill
+            if self.target.kind != HoleKind::ThreadMill
                 && surface - tip_level > env.assembly.cutter().flute_length() + tol
             {
                 let required = surface - tip_level;
@@ -687,7 +630,7 @@ impl Holes {
             let milling = OpInput {
                 pattern: &interpolated,
                 region: None,
-                policy: &Fixed(self.axis),
+                policy: &Fixed(self.target.axis),
                 projection: Projection::CheckOnly,
                 ..job.clone()
             };
@@ -727,15 +670,20 @@ impl Holes {
             // The cycle linker certifies the fixed scene. Check the machine
             // here, on the same strokes and transfer lines, then link.
             let machine = env.pose_obstacles.take();
-            let checked = machine_cycle_hit(machine, self.axis, &targets, finish_at)
+            let checked = machine_cycle_hit(machine, self.target.axis, &targets, finish_at)
                 .map_or(Ok(()), |hit| {
                     Err(PlanError::machine(&job.op, Stage::Linking, hit))
                 })
                 .and_then(|()| match blocked {
-                    Some(contacts) => {
-                        linker.preview_cycles(self.axis, &targets, finish_at, job, env, contacts)
-                    }
-                    None => linker.link_cycles(self.axis, &targets, finish_at, job, env),
+                    Some(contacts) => linker.preview_cycles(
+                        self.target.axis,
+                        &targets,
+                        finish_at,
+                        job,
+                        env,
+                        contacts,
+                    ),
+                    None => linker.link_cycles(self.target.axis, &targets, finish_at, job, env),
                 });
             env.pose_obstacles = machine;
             Toolpath {
@@ -784,7 +732,7 @@ impl Holes {
         origin: Point3,
         cuts: &[Cut],
     ) -> Result<f64, PlanError> {
-        let axis = self.axis.get();
+        let axis = self.target.axis.get();
         let r_max = cuts
             .iter()
             .map(|cut| cut.r_level)
@@ -802,7 +750,7 @@ impl Holes {
         env.cancellation.check(&job.op, Stage::Pattern)?;
         let stock_height = env
             .stock
-            .map(|stock| crate::stock_extent(stock, origin, self.axis))
+            .map(|stock| crate::stock_extent(stock, origin, self.target.axis))
             .transpose()
             .map_err(|err| stock_error(job, cuts[0].mouth, err))?
             .flatten()
@@ -817,7 +765,7 @@ impl Holes {
                 mesh.vertices().iter().map(height).reduce(f64::max)?
             } else {
                 chipwise_stockview::StockBlank::Box(source.bounds()?)
-                    .support_from(origin, self.axis)
+                    .support_from(origin, self.target.axis)
             };
             Some(high + obstacle.required_clearance)
         });

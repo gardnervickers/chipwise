@@ -112,7 +112,7 @@ pub(super) fn propose(
         bases.first()?.level.top,
         floor,
         bases.last()?.level.depth,
-        recipe.params.stepdown,
+        recipe.goal.params.stepdown,
         bases.len(),
         tolerance,
     )?;
@@ -122,7 +122,7 @@ pub(super) fn propose(
         .par_iter()
         .enumerate()
         .map(|(slab, &level)| {
-            let section = family.section(ctx, level, &recipe.params).ok()?;
+            let section = family.section(ctx, level, &recipe.goal.params).ok()?;
             let cut = Scheduled {
                 level,
                 section,
@@ -175,7 +175,7 @@ pub(super) fn propose(
     let mut deep = levels.remove(next);
     deep.level.top = levels[crossing].level.top;
     // Section the whole descent, including material above the higher shelf.
-    deep.section = family.section(ctx, deep.level, &recipe.params).ok()?;
+    deep.section = family.section(ctx, deep.level, &recipe.goal.params).ok()?;
     if !open(&deep) || !prismatic(&deep) {
         return None;
     }
@@ -213,7 +213,8 @@ pub(super) fn return_plan(
         let (Some(from), Some(to)) = (lift(a), lift(b)) else {
             return false;
         };
-        !ctx.cancellation.is_cancelled() && clear.clear_above(stock, recipe.frame.axis, from, to)
+        !ctx.cancellation.is_cancelled()
+            && clear.clear_above(stock, recipe.goal.frame.axis, from, to)
     };
     let mut plan = planner.plan_revisit(level, &in_air)?;
     if !plan.entries.is_empty() {

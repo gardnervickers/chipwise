@@ -140,6 +140,14 @@ impl Dome {
         bytes(&plan)
     }
 
+    fn intent<'a>(&self, plan: &'a Planned) -> &'a crate::intent::MachiningIntent {
+        plan.operation_outcomes
+            .iter()
+            .find(|op| op["id"] == self.finish)
+            .and_then(|op| op.intent())
+            .expect("the published dome retains its contact objective")
+    }
+
     fn path<'a>(&self, plan: &'a Planned) -> &'a Toolpath {
         plan.programs
             .iter()
@@ -237,6 +245,18 @@ fn surface_finish_rates_are_written_into_the_plan_they_leave_unchanged() {
     ]);
     let (warm, replanned) = dome.replans(&job);
     assert!(!replanned);
+    assert_eq!(dome.intent(&warm), dome.intent(&cold));
+    let crate::intent::Target::Surface(goal) = &dome.intent(&warm).target else {
+        panic!()
+    };
+    let crate::intent::SurfaceFinish::Parallel { selection, rows } = &goal.finish else {
+        panic!()
+    };
+    assert_eq!(
+        selection.target,
+        chipwise_camcore::select::Target::Faces(vec![chipwise_geom::FaceId(6)])
+    );
+    assert_eq!(rows.stepover_mm, 3.);
     assert_eq!(dome.motion(&warm), motion);
     assert_eq!(dome.rates(&warm, MoveKind::Cut), [feed * 0.9]);
     assert_eq!(dome.rates(&warm, MoveKind::Ramp), [plunge * 0.9]);

@@ -41,12 +41,26 @@ fn an_explicit_bottom_can_extend_a_through_slot_past_the_exit() {
         let planned = plan(job);
         let result = &planned.operation_outcomes[0];
         assert_eq!(result["status"], "planned", "{result:?}");
-        registry
+        let Some(crate::intent::Target::Slots(goal)) = result.intent().map(|intent| &intent.target)
+        else {
+            panic!("expected a through-slot objective")
+        };
+        let [region] = goal.slots.as_slice() else {
+            panic!("one pilot slot")
+        };
+        assert!(region.through);
+        assert_eq!(region.slot.top, 0.);
+        assert_eq!(region.slot.ends, [super::SlotEnd::Round; 2]);
+        assert_eq!(region.nominal_floor_z, -10.);
+        let tip = registry
             .plan_operation(&planned, PILOT)
             .unwrap()
             .bounds()
             .min
-            .z
+            .z;
+        // Local Z zero is ten mm above the part-space exit.
+        assert!((10. + goal.cut_z(region) - tip).abs() < 1e-6);
+        tip
     };
     assert!(floor(&job).abs() < 1e-6);
     job.operations[0]

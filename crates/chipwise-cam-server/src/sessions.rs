@@ -1271,6 +1271,12 @@ impl App {
                 }
             })));
             let observer = Arc::downgrade(job);
+            engine.set_intent_observer(Some(Arc::new(move |intent| {
+                if let Some(job) = observer.upgrade() {
+                    job.plan_target(rev, intent);
+                }
+            })));
+            let observer = Arc::downgrade(job);
             engine.set_built(Some(Box::new(move |built| {
                 if let Some(job) = observer.upgrade() {
                     job.plan_built(rev, built);
@@ -1279,6 +1285,7 @@ impl App {
             engine.set_cancellation((*cancellation).clone());
             let plan = engine.plan_with_stock_checks(part, input, self.registry());
             engine.set_progress(None);
+            engine.set_intent_observer(None);
             engine.set_built(None);
             engine.set_cancellation(CancellationToken::default());
             drop(engine);
@@ -2562,6 +2569,11 @@ impl Session {
     }
 
     pub fn event(&self, state: &mut JobState, event: Value) {
+        if event["type"] == "rev" {
+            // A reconnect must read the retained objective from the new
+            // snapshot, including when this attempt ended without a path.
+            state.events.retain(|prior| prior["type"] != "target");
+        }
         if self.event_log.is_some() && event["type"] == "rev" {
             self.record(
                 state.rev,
@@ -2602,6 +2614,33 @@ impl Session {
                 "done":progress.done, "total":progress.total, "pass":progress.pass}),
         );
         true
+    }
+
+    fn plan_target(&self, rev: u64, intent: &chipwise_cam::intent::MachiningIntent) {
+        let Some(target) = presentation::machining_target(intent) else {
+            return;
+        };
+        let Ok(mut state) = self.lock() else { return };
+        if !state.accepts_revision(rev) || !state.working {
+            return;
+        }
+        // Only the current operation's phase survives plan_progress. Keep
+        // its most recent proposal alongside it for late subscribers.
+        let Some(pass) = state
+            .events
+            .iter()
+            .rev()
+            .find(|event| event["phase"] == "planning" && event["op"].is_string())
+            .filter(|event| event["rev"] == rev && event["op"] == intent.operation)
+            .and_then(|event| event["pass"].as_u64())
+        else {
+            return;
+        };
+        state.events.retain(|event| event["type"] != "target");
+        self.event(
+            &mut state,
+            json!({"type":"target", "rev":rev, "pass":pass, "op":intent.operation, "target":target}),
+        );
     }
 
     fn plan_built(&self, rev: u64, built: PlanBuilt) {
@@ -2916,6 +2955,25 @@ mod tests {
             .filter(|event| event["phase"] == "planning" && event["op"].is_string())
             .collect();
         assert!(progress.len() > 1, "each planned operation is reported");
+        let first = events
+            .iter()
+            .position(|event| event["type"] == "target")
+            .expect("resolved target");
+        let proposal = &events[first];
+        let started = events[..first]
+            .iter()
+            .rev()
+            .find(|event| event["phase"] == "planning" && event["op"].is_string())
+            .expect("progress before resolution");
+        for key in ["rev", "op", "pass"] {
+            assert_eq!(proposal[key], started[key], "{key}");
+        }
+        assert_eq!(proposal["target"]["operation"], proposal["op"]);
+        assert!(
+            events[first + 1..]
+                .iter()
+                .any(|event| event["type"] == "built" && event["op"] == proposal["op"])
+        );
         assert!(
             events
                 .iter()
@@ -2940,6 +2998,20 @@ mod tests {
             assert_eq!(shown["planning"], false);
             assert_eq!(shown["verification"]["current"], false);
             assert_eq!(shown["readiness"]["state"], "checking");
+            let row = shown["setups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|setup| setup["ops"].as_array().unwrap())
+                .find(|row| row["id"] == proposal["op"])
+                .unwrap();
+            let latest = events
+                .iter()
+                .rev()
+                .find(|event| event["type"] == "target" && event["op"] == row["id"])
+                .unwrap();
+            assert_eq!(row["readouts"]["machiningTarget"], latest["target"]);
+            assert!(state.events.iter().all(|event| event["type"] != "target"));
             assert!(
                 state
                     .events
@@ -3637,6 +3709,96 @@ mod tests {
         let part = chipwise_cam::analyse_step(bytes).unwrap();
         let draft = crate::authored::draft(name, &part, flip);
         app.reopen(draft, Some(bytes.to_vec())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn target_follows_the_current_plan_and_only_the_active_attempt_is_replayed() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = chipwise_cam::analyse_step(bytes).unwrap();
+        let draft = crate::authored::draft("cube.step", &part, false);
+        let job = Arc::new(Session::new("target".into(), 1, draft, None));
+        app.analyze(&job, 1, "cube", bytes).unwrap();
+        app.plan(&job, 1, false).unwrap();
+        let mut state = job.lock().unwrap();
+        let goal = state
+            .current_plan()
+            .unwrap()
+            .operation_outcomes
+            .iter()
+            .find_map(|outcome| outcome.intent())
+            .unwrap()
+            .clone();
+        let target = |snapshot: &Value| {
+            snapshot["setups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|setup| setup["ops"].as_array().unwrap())
+                .find(|row| row["id"] == goal.operation)
+                .unwrap()["readouts"]["machiningTarget"]
+                .clone()
+        };
+        let retained = target(&state.snapshot(&job.id));
+        assert_eq!(retained["operation"], goal.operation);
+        state.verifying = true;
+        drop(state);
+        app.publish_verification(&job, 1, Err("No check".into()));
+        let mut state = job.lock().unwrap();
+        assert_eq!(target(&state.snapshot(&job.id)), retained);
+        let draft = state.draft.clone();
+        job.begin_revision(&mut state, draft, 2);
+        assert!(
+            target(&state.snapshot(&job.id)).is_null(),
+            "old row is stale"
+        );
+        drop(state);
+
+        let targets = || {
+            job.subscribe()
+                .unwrap()
+                .0
+                .into_iter()
+                .filter(|event| event["type"] == "target")
+                .collect::<Vec<_>>()
+        };
+        let progress = |pass| PlanProgress {
+            pass,
+            operation: &goal.operation,
+            done: 0,
+            total: 1,
+        };
+        job.plan_target(2, &goal);
+        assert!(targets().is_empty(), "no progress yet");
+        for pass in 0..2 {
+            assert!(job.plan_progress(2, progress(pass), false));
+            job.plan_target(1, &goal);
+            job.plan_target(
+                2,
+                &chipwise_cam::intent::MachiningIntent {
+                    operation: "elsewhere".into(),
+                    ..goal.clone()
+                },
+            );
+            assert!(
+                targets().is_empty(),
+                "prior pass, revision or wrong operation"
+            );
+            job.plan_target(2, &goal);
+            job.plan_target(2, &goal);
+            assert_eq!(
+                targets(),
+                [json!({
+                    "rev":2, "pass":pass, "op":goal.operation, "type":"target", "target":retained,
+                })]
+            );
+        }
+        let failed = job
+            .fail_plan(2, "Plan failed", "planner_error", true)
+            .unwrap();
+        assert!(target(&failed).is_null());
+        job.plan_target(2, &goal);
+        assert!(targets().is_empty(), "a terminal attempt cannot revive");
     }
 
     #[tokio::test]

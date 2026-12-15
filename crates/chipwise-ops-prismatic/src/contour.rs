@@ -36,7 +36,8 @@ use metric::MetricFrame;
 pub(crate) const MAX_PASSES: usize = 100_000;
 
 /// Direction of offset from the supplied boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Side {
     /// Toward the area enclosed by a loop, or left of an authored open chain.
     Inside,
@@ -57,7 +58,7 @@ impl Side {
 }
 
 /// Ordered chart geometry. Periodic coordinates must already be unwrapped.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Boundary {
     /// Connected lines and arcs, with closure when the path encloses a region.
     pub contour: Contour2,
@@ -66,7 +67,8 @@ pub struct Boundary {
 }
 
 /// Cutter travel for a right-hand spindle rotation viewed from the spindle.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Direction {
     /// Keep retained material on the right. On-center paths follow the authored direction.
     #[default]
@@ -95,7 +97,8 @@ pub enum Ordering {
 }
 
 /// Cutter-centre computation and requested controller compensation.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Compensation {
     /// The computed path includes the tool radius and requested stock allowance.
     #[default]
@@ -114,7 +117,7 @@ pub struct Finishing {
 }
 
 /// Holding tab settings. Lengths in physical millimetres along the tool path.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tabs {
     /// Count or physical spacing, or explicit centers on the source boundary
     /// as chart positions. Arc-length centers refer to the offset contour.

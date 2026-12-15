@@ -28,7 +28,7 @@ use chipwise_stockview::{PlaneFrame, StockView};
 use chipwise_toolpath::{Feed, MoveKind, PoseSample};
 
 /// One-way cut direction with a clockwise spindle and increasing row offset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CutDirection {
     /// Travel against the chart tangent with the uncut strip on the right.
     Climb,
