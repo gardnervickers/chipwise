@@ -851,7 +851,11 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::SWARF,
         naming: naming::SWARF,
         finishing: FinishClass::LimitedSelection,
-        template: Some(TemplateSpec::new(&["lower_guide", "upper_guide"])),
+        template: Some(TemplateSpec::new(&[
+            "lower_guide",
+            "upper_guide",
+            "swarf_synchronization",
+        ])),
         frame_basis: super::frame::FrameBasis::ResolvedRotation,
         ..StrategySpec::new(
             ui_kinds!(
@@ -979,9 +983,11 @@ static SPECS: &[StrategySpec] = &[
                     &PATTERN,
                     &PASS_ANGLE,
                     &BOUNDARY_CLEANUP,
+                    &FLOOR_OPENINGS,
                     &CUT_OVER_HOLES,
                     &FLOOR_ENTRY,
                     &CUT_DIRECTION,
+                    &BOUNDARY,
                     &CONTAINMENT,
                     // Heights' Top and Bottom set this band: floors outside it are left.
                     &HEIGHT,
@@ -1029,6 +1035,7 @@ static SPECS: &[StrategySpec] = &[
                     &LEAVE_FLOORS,
                     &SPRING_PASSES,
                     &CUT_DIRECTION,
+                    &CONTOUR_BOTH_WAYS,
                     &TABS,
                     &RA,
                     &BREAKTHROUGH,

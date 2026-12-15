@@ -235,7 +235,7 @@ pub(crate) fn derive_region(
     for (index, boundary) in select.containment.iter().enumerate() {
         env.cancellation.check(&job.op, Stage::Pattern)?;
         let name = format!("containment boundary {}", index + 1);
-        let delta = boundary.offset + boundary.tool.delta(radius);
+        let delta = boundary.tool.center_limit_offset(radius, boundary.offset);
         if !delta.is_finite() {
             return Err(invalid(format!("Supply a finite offset for {name}.")));
         }
@@ -274,7 +274,7 @@ pub(crate) fn derive_region(
                 construction
                     .footprint(
                         &shadow.source,
-                        boundary.offset,
+                        -boundary.offset,
                         boundary.tool == ToolContainment::Outside,
                     )
                     .map_err(|detail| geometry(&name, detail))?,
@@ -308,7 +308,7 @@ pub(crate) fn derive_region(
                 });
                 exclusions.push(shape);
             }
-            ToolContainment::Center | ToolContainment::Inside => {
+            ToolContainment::Center | ToolContainment::Inside | ToolContainment::Overhang => {
                 result.area.push(Rule {
                     region: shadow.sample.unwrap_or_else(|| shape.clone()),
                     excluded: false,
@@ -376,16 +376,23 @@ pub(crate) fn derive_region(
         }
         let shape = match &zone.geometry {
             AvoidGeometry::Boundary { contour, tool } => {
+                let delta = match tool {
+                    ToolContainment::Inside => zone.clearance - radius,
+                    ToolContainment::Outside => zone.clearance + radius,
+                    ToolContainment::On | ToolContainment::Center => zone.clearance,
+                    ToolContainment::Overhang => {
+                        return Err(invalid(format!(
+                            "Overhang is not a keep-out rule for {name}."
+                        )));
+                    }
+                };
                 let shadow = construction
-                    .contours(
-                        std::slice::from_ref(contour),
-                        zone.clearance + tool.delta(radius),
-                    )
+                    .contours(std::slice::from_ref(contour), delta)
                     .map_err(|detail| geometry(&name, detail))?;
                 if *tool == ToolContainment::Outside {
                     result.footprints.push(
                         construction
-                            .footprint(&shadow.source, zone.clearance, true)
+                            .footprint(&shadow.source, -zone.clearance, true)
                             .map_err(|detail| geometry(&name, detail))?,
                     );
                 }
@@ -410,7 +417,9 @@ pub(crate) fn derive_region(
                     .map(|shadow| shadow.pattern)
                     .map_err(|detail| geometry(&name, detail))?
             }
-            AvoidGeometry::ProtectedFaces(_) | AvoidGeometry::ProtectedFlat { .. } => continue,
+            AvoidGeometry::ProtectedFaces(_)
+            | AvoidGeometry::ProtectedFlat { .. }
+            | AvoidGeometry::RetainedFlat { .. } => continue,
             AvoidGeometry::Volume(mesh) => construction
                 .shadow(mesh_triangles(mesh), zone.clearance + radius)
                 .map(|shadow| shadow.pattern)
@@ -663,7 +672,7 @@ impl Construction<'_> {
     fn footprint(
         &mut self,
         source: &Region2,
-        offset: f64,
+        shift: f64,
         outside: bool,
     ) -> Result<FootprintRule, Plane2dError> {
         if self.chart.standard().is_none() || !self.chart.uniform_metric() {
@@ -687,7 +696,7 @@ impl Construction<'_> {
             physical,
             chart_bounds,
             scale,
-            shift: if outside { -offset } else { offset },
+            shift,
             outside,
         })
     }
@@ -1125,7 +1134,8 @@ mod tests {
         for chart in [&upright as &dyn Chart, &tilted, &cylinder] {
             for (tool, expected_radius) in [
                 (ToolContainment::Center, 4.25),
-                (ToolContainment::Inside, 3.25),
+                (ToolContainment::Inside, 2.75),
+                (ToolContainment::Overhang, 5.25),
                 (ToolContainment::Outside, 5.25),
                 (ToolContainment::On, 4.25),
             ] {
@@ -1154,9 +1164,47 @@ mod tests {
                 }
                 assert_eq!(
                     derived.contains(chart, Point2::ZERO, 1e-9, false),
-                    matches!(tool, ToolContainment::Center | ToolContainment::Inside),
+                    matches!(
+                        tool,
+                        ToolContainment::Center
+                            | ToolContainment::Inside
+                            | ToolContainment::Overhang
+                    ),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn signed_containment_moves_outer_and_inner_limits_in_opposite_directions() {
+        let chart = plane(0.0);
+        let circle = |radius| {
+            Region2::circle(Point2::ZERO, radius).unwrap().components()[0]
+                .outer
+                .clone()
+        };
+        let loops = BoundaryGeometry::ChartLoops(vec![circle(12.0), circle(5.0)]);
+        for (offset, tool, outer, inner) in [
+            (0.2, ToolContainment::Inside, 10.8, 6.2),
+            (-0.2, ToolContainment::Inside, 11.2, 5.8),
+            (0.2, ToolContainment::Center, 12.2, 4.8),
+            (-0.2, ToolContainment::Center, 11.8, 5.2),
+            (0.2, ToolContainment::Overhang, 13.2, 3.8),
+            (-0.2, ToolContainment::Overhang, 12.8, 4.2),
+        ] {
+            let selection = Selection {
+                containment: vec![Boundary {
+                    geometry: loops.clone(),
+                    tool,
+                    offset,
+                }],
+                ..Selection::default()
+            };
+            let derived = derive(&chart, &selection, None, 0.0, true).unwrap();
+            let contains = |x| derived.contains(&chart, Point2::new(x, 0.0), 0.0, false);
+            assert!(contains(8.0));
+            assert!(contains(outer - 0.01) && !contains(outer + 0.01));
+            assert!(!contains(inner - 0.01) && contains(inner + 0.01));
         }
     }
 

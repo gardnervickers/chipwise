@@ -67,6 +67,8 @@ setting boreEntryZ
 setting boreFinishAllowance
 setting bore_entry_z_mm
 setting bore_finish_allowance_mm
+setting bothWays
+setting both_ways
 setting bottom_allowance_mm
 setting boundary
 setting boundaryCleanup
@@ -180,6 +182,8 @@ setting nearRuledTolerance
 setting near_ruled_tolerance_mm
 setting offsetPasses
 setting offset_passes
+setting openingMode
+setting opening_mode
 setting outsideOnly
 setting outside_only
 setting passAngle

@@ -69,6 +69,12 @@ fn rough(engine: &Engine, job: Job, points: &[[f64; 3]]) -> (bool, Vec<bool>) {
         panic!("one operation")
     };
     assert_eq!(outcome["status"], "planned", "{outcome:?}");
+    let setup = &plan.planned().plan["setups"][0];
+    // Replay points and machining boundaries use the same coordinates here.
+    let origin: [f64; 3] = serde_json::from_value(setup["origin_model"].clone()).unwrap();
+    let rotation: [[f64; 3]; 3] = serde_json::from_value(setup["rotation"].clone()).unwrap();
+    assert_eq!(origin, [0.; 3]);
+    assert_eq!(rotation, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
     let fresh = outcome
         .planning
         .is_some_and(|planning| planning.source == OperationPlanningSource::Planned);
@@ -134,12 +140,26 @@ fn reachable_holes_are_cleared_unless_reserved() {
 /// their allowances.
 #[test]
 fn holes_within_a_boundary_reach_their_floors() {
-    let boundary = json!({
-        "source": {"kind": "rectangle", "minX": -24., "maxX": 24., "minY": -17., "maxY": 17.},
-        "mode": "center",
-    });
+    let boundary = |x: f64| {
+        json!({
+            "source": {"kind": "rectangle", "minX": -x, "maxX": x, "minY": -17., "maxY": 17.},
+            "mode": "center",
+        })
+    };
     let engine = Engine::new(EngineOptions::default());
     let points: Vec<_> = CUT.into_iter().chain(KEPT).collect();
-    let (_, cut) = rough(&engine, job(&[("boundary", boundary)]), &points);
+    // The 22 mm half-width, 0.3 mm wall leave and 3 mm cutter radius
+    // require the centre to reach X25.3 or farther beside the plate.
+    let (_, cut) = rough(&engine, job(&[("boundary", boundary(29.))]), &points);
     assert_eq!(cut, [[true; 5], [false; 5]].concat());
+
+    // Tightening only the X limit still reaches both hole floors.
+    // It keeps the cutter from clearing beside the outer wall at X23.
+    let (_, cut) = rough(&engine, job(&[("boundary", boundary(24.))]), &points);
+    assert_eq!(
+        cut,
+        [
+            true, true, true, true, false, false, false, false, false, false
+        ]
+    );
 }

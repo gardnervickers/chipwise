@@ -104,13 +104,20 @@ export function hasChainSource(targets) {
 // stock sides of an open area chain. Use the same numeric start vertex and
 // edge ordering as the resolver, independent of pick order. An area loop has
 // no travel direction or seam, so it draws as plain edges.
-export function chainPreview(edges, chain, showLeft = false, directed = true) {
+export function chainPreview(edges, chain, showLeft = false, directed = true, showCutterSide = false) {
   const labels = [];
   const lookup = new Map(edges.map(edge => [edge.id,edge]));
   const lines = chain.edges.map(id => lookup.get(id)?.points).filter(Boolean);
   let path;
   try { path = chainPath(edges,chain.edges); } catch { return {lines, labels}; }
   if (path.closed && !directed) return {lines, labels};
+  for (const id of chain.waypoints ?? []) {
+    const points = lookup.get(id)?.points;
+    if (points?.length > 1) {
+      const middle = Math.floor((points.length - 1) / 2);
+      labels.push({at:points[middle].map((value, i) => (value + points[middle + 1][i]) / 2), text:'Waypoint'});
+    }
+  }
   const ends = new Map();
   for (const id of path.edges) for (const v of lookup.get(id).vertices) ends.set(v,(ends.get(v) ?? 0)+1);
   const tips = [...ends].filter(([,count]) => path.closed || count === 1).map(([v]) => v);
@@ -156,6 +163,14 @@ export function chainPreview(edges, chain, showLeft = false, directed = true) {
     lines.push([tip,at]);
     labels.push({at,text:'Stock side'});
   }
+  if (showCutterSide && !path.closed && chain.side && chain.side !== 'on' && planarLength > 1e-9) {
+    const distance = (chain.side === 'inside' !== Boolean(chain.flipSide) ? 1 : -1) * Math.max(2, 2 * size);
+    const at = [tip[0]-distance*delta[1]/planarLength,tip[1]+distance*delta[0]/planarLength,tip[2]];
+    lines.push([tip, at]);
+    labels.push({at,text:'Cutter side'});
+  } else if (showCutterSide && chain.flipSide) {
+    labels.push({at:tip,text:'Cutter side flipped'});
+  }
   return {lines, labels};
 }
 
@@ -178,6 +193,7 @@ export function chainSources(job, receiver, kinds) {
 export function overrideChains(targets, chains) {
   const next = {...targets, chains};
   delete next.chainSource;
+  delete next.chainUses;
   if (!chains.length) delete next.chains;
   if (!chains.some(c => !c.closed)) delete next.openClosure;
   return next;

@@ -1,7 +1,7 @@
-// Stock contours: closed loops picked on the part that stand in for a
-// toolpath's stock outline. A click takes the loop at the cursor and adds
+// Closed loops bound the stock or restrict hole centers. A click takes the loop at the cursor and adds
 // it at once. Face sets and edge chains a toolpath cuts are picked in the
 // Geometry tab's list (geometry.ts).
+import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
 import { api } from '../api.ts';
 import { chainPath, rimAt } from '../../contracts/chains.js';
 import { S } from './state.ts';
@@ -57,8 +57,7 @@ export function loopName(setup: string | null, chain: any) {
   return `Loop ${num(box.maxX - box.minX, 1)} × ${num(box.maxY - box.minY, 1)} mm${level}`;
 }
 
-// A click while picking stock contours: the loop the cursor named, or the
-// one at the edge and face clicked, joins the toolpath's stock contours.
+// Add the highlighted loop to the active boundary.
 export function chainPick(op: any, edge: any, face: any, chosen: any = null) {
   const picker = S.chain;
   if (!picker || picker.saving) return;
@@ -69,8 +68,8 @@ export function chainPick(op: any, edge: any, face: any, chosen: any = null) {
     return;
   }
   const targets = targetsOf(op);
-  const stockChains = targets.stockChains ?? [];
-  if (stockChains.some((c: any) => c.edges.length === path.edges.length && c.edges.every((id: string) => path.edges.includes(id)))) {
+  const loops = limitLoops(targets, picker.role);
+  if (loops.some((c: any) => c.edges.length === path.edges.length && c.edges.every((id: string) => path.edges.includes(id)))) {
     picker.message = 'This loop is already picked.';
     update();
     return;
@@ -78,7 +77,8 @@ export function chainPick(op: any, edge: any, face: any, chosen: any = null) {
   picker.saving = true;
   picker.message = '';
   update();
-  void previewEdit('Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:{...targets, stockChains:[...stockChains, path]}}}])).then(() => {
+  const next = withLimitLoops(targets, picker.role, [...loops, path]);
+  void previewEdit(picker.role === 'holeCenters' ? 'Add hole boundary' : 'Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:next}}])).then(() => {
     if (S.chain !== picker) return;
     picker.saving = false;
     update();

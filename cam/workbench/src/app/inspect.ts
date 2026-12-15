@@ -37,22 +37,37 @@ export function targetSpec(op: any) {
 export function opGroups(op: any) {
   const {fields, yields, lists} = targetSpec(op);
   const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource}};
+  // A new row can arrive before the planner has supplied its settings.
+  // Established rows stay editable during ordinary replans.
+  const previous = S.planned.get(op.id);
+  const initialSettings = op.status === 'planning' && (!previous || previous.status === 'disabled');
   for (const f of fields) {
     // The plan can omit an inherited choice. Resolve it on the inspector copy
     // before testing visibility, using only a default offered by this strategy.
-    if (f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
+    if (!initialSettings && f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
         f.choices?.some((choice: any) => choice.value === f.default)) {
       values[f.key] = {value:f.default, source:'default'};
     }
     // A depth linked to a pick reads as the pick until a typed number replaces it.
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
+    const state = stateOf(values[f.key]);
+    if (initialSettings && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {
+      values[f.key] = {...state, awaitingInitialValue:true};
+    }
   }
   const chains = chainsFor(op);
   const context = {kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
   const visible = shownFields(fields, values, {context}).filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};
+}
+
+export function toolpathFieldWarnings(fields: any[], values: Record<string, any>) {
+  return fields.flatMap((field) => {
+    const state = stateOf(values[field.key]);
+    return state.valid !== false && state.warning ? [{field, text:state.warning}] : [];
+  });
 }
 
 // Whether the toolpath must still be told what to cut.

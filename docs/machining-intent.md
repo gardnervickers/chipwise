@@ -4,6 +4,50 @@
 
 An operation binds a selection to a setup, a tool and the stock left by its predecessors. Resolve that binding once for a planning attempt. Give the same typed objective to the generator, the host inspecting the attempt and the resulting plan. An operator can ask for a rough surface, a partial wall or work from both ends of a hole. Completing the CAD model is never an implicit goal.
 
+## Multiple objectives in one operation
+
+An operation owns the setup, tool, strategy and shared settings. Its geometry can
+describe several machining objectives. A flat finish can bring a gallery to size
+while leaving 1.4 mm on a deeper sump for a later cut. Both floors still use the
+same stepover. A wall finish can stop short of the sump floor while taking the
+gallery walls to their usual clearance.
+
+Store only explicit group overrides. Resolve each field against the current
+operation settings every time the objective is bound. For a flat finish, add the local axial
+adjustment to the shared allowance. For example, +1.1 mm on a 0.3 mm
+allowance leaves 1.4 mm. Changing the allowance to 0.2 mm leaves 1.3 mm.
+A wall's local clearance above the floor is a fixed limit. An explicit zero
+continues to apply until reset.
+The group belongs to the selected geometry. Its position in a list, displayed
+depth and generated name can all change when the setup changes.
+
+Apply a group setting only when the resolver can identify its geometry
+unambiguously and the strategy can honor it independently. Preserve that
+identity through grouping and ordering. The shared planner still owns the
+sequence of cuts, the stock they encounter, and the transitions between them.
+There is one operation to edit, verify and post. Local overrides do not imply
+that all connecting motion stays identical after an edit.
+
+## Selection lifetime
+
+Save the construction the operator chose. Explicit face sets keep their
+members. **Add faces from** copies those members once. Face Contours keeps
+the faces and the choice of inner or outer loops, so the resolver can rebuild
+the wires. Filtering holes by diameter keeps the rule, its seeds and its
+exclusions. Matching a cylinder is useful here because the drill needs its
+axis and span. Following an edge should never require recognizing a boss.
+
+A chain reference follows edits to the source route. Cutter placement,
+travel reversal relative to that route, extensions and open-end closure
+belong to the receiving operation. Making a local copy freezes the current
+chains and ends that relationship. A deleted source or an ambiguous local
+setting needs repair. Neither can authorize an automatic whole-part cut.
+
+An editor preview is bound to one job revision. Read the resolved members
+and omissions from that revision, keep authored targets in the document,
+and discard stale previews. A method change can park incompatible picks.
+Plan again only after the operator repairs or clears them.
+
 ## Who decides what
 
 1. **The author** selects geometry, process, direction and limits. Preserve source identity, connected components, open ends and intentional offsets. A missing reference and an explicitly empty selection are distinct from whole-part scope.

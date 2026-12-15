@@ -18,6 +18,7 @@ struct AvoidMesh<'a> {
     mesh: Cow<'a, TriMesh>,
     clearance: f64,
     solid: bool,
+    retained_flat: bool,
     protected_faces: &'a [FaceId],
 }
 
@@ -56,10 +57,12 @@ impl<'a> AvoidMeshes<'a> {
                     format!("Avoid zone '{}': {message}", avoid.name),
                 )
             };
+            let retained_flat = matches!(avoid.geometry, AvoidGeometry::RetainedFlat { .. });
             let (mesh, solid) = match &avoid.geometry {
                 AvoidGeometry::Faces(faces)
                 | AvoidGeometry::ProtectedFaces(faces)
-                | AvoidGeometry::ProtectedFlat { faces, .. } => {
+                | AvoidGeometry::ProtectedFlat { faces, .. }
+                | AvoidGeometry::RetainedFlat { faces, .. } => {
                     if faces.is_empty()
                         || faces
                             .iter()
@@ -70,17 +73,26 @@ impl<'a> AvoidMeshes<'a> {
                     let mut mesh = restrict_faces(part, faces)
                         .materialize(part)
                         .map_err(|_| error("could not build the selected face mesh."))?;
-                    if !matches!(avoid.geometry, AvoidGeometry::Faces(_)) {
+                    if matches!(
+                        avoid.geometry,
+                        AvoidGeometry::ProtectedFaces(_) | AvoidGeometry::ProtectedFlat { .. }
+                    ) {
                         mesh = inset_border(&mesh, tolerance_mm)
                             .map_err(|_| error("could not build the selected face mesh."))?;
                     }
                     let mut solid = false;
                     if let AvoidGeometry::ProtectedFlat {
                         axis, allowance_mm, ..
+                    }
+                    | AvoidGeometry::RetainedFlat {
+                        axis, allowance_mm, ..
                     } = &avoid.geometry
                     {
                         if !allowance_mm.is_finite() || *allowance_mm < 0.0 {
                             return Err(error("supply a finite, nonnegative floor allowance."));
+                        }
+                        if retained_flat && *allowance_mm == 0.0 {
+                            return Err(error("supply a positive retained floor allowance."));
                         }
                         if *allowance_mm > 0.0 {
                             mesh = raised_flat(&mesh, axis.get() * *allowance_mm)
@@ -108,6 +120,7 @@ impl<'a> AvoidMeshes<'a> {
                 mesh,
                 clearance: avoid.clearance,
                 solid,
+                retained_flat,
                 protected_faces: match &avoid.geometry {
                     AvoidGeometry::ProtectedFaces(faces)
                     | AvoidGeometry::ProtectedFlat { faces, .. } => faces,
@@ -134,7 +147,7 @@ impl<'a> AvoidMeshes<'a> {
             };
             // A raised flat has an interior but keeps the cutting-surface
             // rule of the owned face. Fixture volumes cover the whole assembly.
-            let fixture = mesh.solid && mesh.protected_faces.is_empty();
+            let fixture = mesh.solid && mesh.protected_faces.is_empty() && !mesh.retained_flat;
             let result = if fixture {
                 scene.add_source(
                     mesh.name,
@@ -144,15 +157,19 @@ impl<'a> AvoidMeshes<'a> {
                     0.0,
                 )
             } else {
-                // A cut-only query uses a part's allowance as its distance
-                // threshold. Keep a positive threshold even for a zero-clearance
-                // face so a cutting surface cannot touch it.
+                // Only a retained floor permits tangent machining contact
+                // at zero clearance. Other avoided faces remain strictly
+                // forbidden to cutting surfaces.
                 scene.add_source(
                     mesh.name,
                     ObstacleKind::Part,
                     source,
                     0.0,
-                    mesh.clearance.max(1e-9),
+                    if mesh.retained_flat {
+                        mesh.clearance
+                    } else {
+                        mesh.clearance.max(1e-9)
+                    },
                 )
             };
             result.map_err(|error| {
@@ -168,6 +185,8 @@ impl<'a> AvoidMeshes<'a> {
                 name: mesh.name,
                 scene,
                 fixture,
+                retained_flat: mesh.retained_flat,
+                tangent_contact: mesh.retained_flat && mesh.clearance == 0.0,
                 protected_faces: mesh.protected_faces,
             });
         }
@@ -330,7 +349,22 @@ struct AvoidScene<'a> {
     name: &'a str,
     scene: ClearanceScene<'a>,
     fixture: bool,
+    retained_flat: bool,
+    tangent_contact: bool,
     protected_faces: &'a [FaceId],
+}
+
+impl AvoidScene<'_> {
+    fn gouge_options(&self, options: SweepOptions) -> SweepOptions {
+        // The ordinary gouge rule preserves the contact tolerance while
+        // accepting a tangent cut. A positive travel reserve still requires
+        // its full certified separation.
+        if self.tangent_contact && options.required_margin == 0.0 {
+            options
+        } else {
+            avoid_gouge_options(options)
+        }
+    }
 }
 
 pub(crate) struct AvoidScenes<'a>(Vec<AvoidScene<'a>>);
@@ -342,6 +376,7 @@ pub(crate) struct AvoidHit<'a> {
     pub(crate) name: &'a str,
     pub(crate) at: Point3,
     pub(crate) trim_pass: bool,
+    pub(crate) retained_flat: bool,
 }
 
 impl AvoidHit<'_> {
@@ -366,6 +401,10 @@ impl AvoidHit<'_> {
 }
 
 impl<'a> AvoidScenes<'a> {
+    pub(crate) fn only_retained_flats(&self) -> bool {
+        self.0.iter().all(|zone| zone.tangent_contact)
+    }
+
     pub(crate) fn protects_contact(&self, face: FaceId) -> bool {
         self.0
             .iter()
@@ -392,11 +431,17 @@ impl<'a> AvoidScenes<'a> {
             } else {
                 gouge(&zone.scene, assembly, pose, options.tolerance)?.lower_bound
             };
-            if lower < options.required_margin {
+            let floor_tolerance = if zone.tangent_contact && options.required_margin == 0.0 {
+                options.tolerance
+            } else {
+                0.0
+            };
+            if lower < options.required_margin - floor_tolerance {
                 return Ok(Some(AvoidHit {
                     name: zone.name,
                     at: pose.tip,
                     trim_pass: !zone.protected_faces.is_empty(),
+                    retained_flat: zone.retained_flat,
                 }));
             }
         }
@@ -416,10 +461,8 @@ impl<'a> AvoidScenes<'a> {
                 stats::sweep_evaluations(report.evaluations);
                 blocked(report.status)
             } else {
-                // The gouge certificate adds its permitted penetration.
-                // Debit it here so the avoid-face query has zero penetration.
                 let report =
-                    swept_gouge(&zone.scene, assembly, motion, avoid_gouge_options(options))?;
+                    swept_gouge(&zone.scene, assembly, motion, zone.gouge_options(options))?;
                 stats::sweep_evaluations(report.evaluations);
                 blocked(report.status)
             };
@@ -428,6 +471,7 @@ impl<'a> AvoidScenes<'a> {
                     name: zone.name,
                     at: motion.pose(fraction).tip,
                     trim_pass: !zone.protected_faces.is_empty(),
+                    retained_flat: zone.retained_flat,
                 }));
             }
         }
@@ -455,7 +499,7 @@ impl<'a> AvoidScenes<'a> {
                     .map(|report| report.map(|report| (blocked(report.status), report.evaluations)))
                     .collect()
             } else {
-                swept_gouge_batch(&zone.scene, assembly, &curves, avoid_gouge_options(options))
+                swept_gouge_batch(&zone.scene, assembly, &curves, zone.gouge_options(options))
                     .into_iter()
                     .map(|report| report.map(|report| (blocked(report.status), report.evaluations)))
                     .collect()
@@ -470,6 +514,7 @@ impl<'a> AvoidScenes<'a> {
                         name: zone.name,
                         at: curve.pose(s).tip,
                         trim_pass: !zone.protected_faces.is_empty(),
+                        retained_flat: zone.retained_flat,
                     })
                 });
             }

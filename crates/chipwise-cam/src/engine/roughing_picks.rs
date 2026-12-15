@@ -3,11 +3,12 @@
 use chipwise_camcore::{
     pattern::PatternCtx,
     pipeline::{PlanError, PlanErrorKind, Stage},
+    select::ToolContainment,
 };
 use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-    RoughingParams,
+    RoughingParams, air_margin,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,16 +34,17 @@ pub fn keep_out_triangles(
         .collect())
 }
 
-/// The operation's geometry with its picked machining boundary moved by the
-/// tool containment and boundary offset, for a tool of `diameter` that
-/// leaves `wall_allowance` on walls. `None` when there is no boundary or it
-/// stays where it was picked: the whole tool inside it, with no offset.
+/// Apply the resolved chain boundary to the active roughing targets and
+/// return the exact center limit separately from the material they can reach.
 pub fn contained_geometry(
     input: &NextPlanInput<'_>,
     diameter: f64,
-    wall_allowance: f64,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<(Value, Region2)>, String> {
     use super::spec::adaptive::{BOUNDARY_CONTAINMENT, BOUNDARY_OFFSET};
+    let boundary = &input.geometry["machining_boundary"];
+    if boundary.is_null() {
+        return Ok(None);
+    }
     let setting = |key: &str| {
         input
             .geometry
@@ -51,24 +53,12 @@ pub fn contained_geometry(
             .or_else(|| input.operation.overrides().get(key))
             .filter(|value| !value.is_null())
     };
-    // The boundary limits the tool's footprint. It moves out by a radius
-    // for the centre to reach where it was picked, and by a diameter for
-    // the whole tool to pass it. A tool outside a boundary picked on the
-    // part's own outline runs beside that wall, a wall allowance off it,
-    // and Adaptive Wavefront needs its minimum clearing width to run at
-    // all: outside, the boundary gives that much more.
-    let reach = match setting(BOUNDARY_CONTAINMENT) {
-        None => 0.0,
-        Some(mode) => match mode.as_str() {
-            Some("inside") => 0.0,
-            Some("center") => 0.5 * diameter,
-            Some("outside") => {
-                diameter
-                    + wall_allowance.max(0.0)
-                    + super::spec::adaptive::min_clearing_width(0.5 * diameter)
-            }
-            _ => return Err("Boundary containment is inside, center or outside.".into()),
-        },
+    let mode = match setting(BOUNDARY_CONTAINMENT).map(|mode| mode.as_str()) {
+        None | Some(Some("inside")) => ToolContainment::Inside,
+        Some(Some("center")) => ToolContainment::Center,
+        Some(Some("overhang" | "outside")) => ToolContainment::Overhang,
+        Some(Some("exterior_only")) => ToolContainment::Outside,
+        _ => return Err("Choose a machining boundary containment mode.".into()),
     };
     let offset = match setting(BOUNDARY_OFFSET) {
         None => 0.0,
@@ -77,21 +67,14 @@ pub fn contained_geometry(
             .filter(|offset| offset.is_finite())
             .ok_or("The boundary offset must be a number of millimetres.")?,
     };
-    let boundary = &input.geometry["machining_boundary"];
-    let moved = reach + offset;
-    if boundary.is_null() || moved == 0.0 {
-        return Ok(None);
-    }
     let options = OffsetOptions {
         tolerance_mm: 0.005,
     };
     let invalid = |error| format!("Moving the machining boundary: {error}");
     let area: Region2 = serde_json::from_value(boundary["area"].clone())
         .map_err(|error| format!("Invalid machining boundary: {error}"))?;
-    let area = area.offset(moved, options).map_err(invalid)?.region;
-    if area.components().is_empty() {
-        return Err("The boundary offset leaves no area inside the machining boundary.".into());
-    }
+    let (area, centers) =
+        roughing_boundary_regions(&area, mode, offset, diameter, input.operation_setup)?;
     let limited = |within: &Value| -> Result<Region2, String> {
         if within.is_null() {
             return Ok(area.clone());
@@ -109,7 +92,54 @@ pub fn contained_geometry(
         return Err("The selected chains have no area in common with the roughing targets.".into());
     }
     geometry["roughing_region"] = serde_json::json!(region);
-    Ok(Some(geometry))
+    Ok(Some((geometry, centers)))
+}
+
+/// Resolve a planar machining boundary for a fixed-axis cutter. Adaptive
+/// Wavefront needs both its legal center domain and the stock within reach.
+pub fn roughing_boundary_regions(
+    outline: &Region2,
+    mode: ToolContainment,
+    offset: f64,
+    diameter: f64,
+    setup: &Value,
+) -> Result<(Region2, Region2), String> {
+    if mode == ToolContainment::On {
+        return Err("Adaptive Wavefront requires an area to clear.".into());
+    }
+    let radius = 0.5 * diameter;
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let invalid = |error| format!("Building the roughing boundary: {error}");
+    let limit = outline
+        .offset(mode.center_limit_offset(radius, offset), options)
+        .map_err(invalid)?
+        .region;
+    let centers = if mode == ToolContainment::Outside {
+        let stock: crate::Bounds = serde_json::from_value(setup["stock"].clone())
+            .map_err(|_| "Exterior-only roughing requires setup stock bounds.")?;
+        let margin = Point2::splat(air_margin(radius, 0.1));
+        let min = Point2::new(stock.min[0], stock.min[1]) - margin;
+        let max = Point2::new(stock.max[0], stock.max[1]) + margin;
+        Region2::rectangle(min, max)
+            .and_then(|domain| domain.boolean(&limit, BooleanOp::Difference, options))
+            .map_err(invalid)?
+            .region
+    } else {
+        limit
+    };
+    let material = if mode == ToolContainment::Inside && centers.components().is_empty() {
+        // A cutter too large for a valid area leaves its stock outside
+        // tool reach. The empty center domain still prevents any cut.
+        outline.offset(-offset, options).map_err(invalid)?.region
+    } else {
+        centers.offset(radius, options).map_err(invalid)?.region
+    };
+    if material.components().is_empty() {
+        return Err("The machining boundary leaves no area to clear.".into());
+    }
+    Ok((material, centers))
 }
 
 /// The triangles, in the part frame, of the setup's vise jaws, and the
@@ -140,6 +170,7 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
             !targets.faces.is_empty()
                 || !targets.edges.is_empty()
                 || !targets.chains.is_empty()
+                || targets.face_contours.is_some()
                 || targets.chain_source.is_some()
                 || !targets.features.is_empty()
                 || targets.filter.is_some()
@@ -394,6 +425,46 @@ mod tests {
     use super::*;
     use chipwise_ops_prismatic::facing::CutDirection;
     use serde_json::json;
+
+    #[test]
+    fn roughing_boundary_separates_center_limits_from_reachable_stock() {
+        let outer = Region2::rectangle(Point2::splat(-12.0), Point2::splat(12.0)).unwrap();
+        let hole = Region2::circle(Point2::ZERO, 6.0).unwrap();
+        let outline = Region2::from_contours(
+            vec![
+                outer.components()[0].outer.clone(),
+                hole.components()[0].outer.clone(),
+            ],
+            0.005,
+        )
+        .unwrap();
+        let setup = json!({"stock":{"min":[-20.,-20.,-1.],"max":[20.,20.,1.]}});
+        for (mode, outer, inner) in [
+            (ToolContainment::Inside, 8.8, None),
+            (ToolContainment::Center, 12.2, Some(5.8)),
+            (ToolContainment::Overhang, 15.2, Some(2.8)),
+        ] {
+            let (material, centers) =
+                roughing_boundary_regions(&outline, mode, 0.2, 6., &setup).unwrap();
+            let contains = |region: &Region2, x, y| region.signed_clearance(Point2::new(x, y)) > 0.;
+            assert!(contains(&centers, outer - 0.02, 8.));
+            assert!(!contains(&centers, outer + 0.02, 8.));
+            assert!(contains(&material, outer + 1., 8.));
+            if let Some(inner) = inner {
+                assert!(!contains(&centers, inner - 0.02, 0.));
+                assert!(contains(&centers, inner + 0.02, 0.));
+            } else {
+                // The Inside offset closes the narrow bridge at the axis.
+                assert!(!contains(&centers, 8.8, 0.));
+            }
+            assert!(!contains(&centers, 0., 0.));
+        }
+        let (_, exterior) =
+            roughing_boundary_regions(&outline, ToolContainment::Outside, 0.2, 6., &setup).unwrap();
+        assert!(exterior.signed_clearance(Point2::new(16., 8.)) > 0.);
+        assert!(exterior.signed_clearance(Point2::new(8., 8.)) < 0.);
+        assert!(exterior.signed_clearance(Point2::ZERO) > 0.);
+    }
 
     #[test]
     fn stepped_picks_retire_access_at_each_stop_and_keep_the_authored_limit() {

@@ -394,6 +394,16 @@ fn a_tilted_flat_leaves_height_without_extending_the_wall_sideways() {
         trace(1., 0.99, flat(), 0.06),
         Err(PlanErrorKind::MotionRemoved)
     );
+    let retained = || AvoidGeometry::RetainedFlat {
+        faces: vec![FaceId(1)],
+        axis,
+        allowance_mm: 0.4,
+    };
+    assert_eq!(trace(1., 0.95, retained(), 0.0), Ok(1));
+    assert_eq!(
+        trace(1., 0.90, retained(), 0.0),
+        Err(PlanErrorKind::CollisionUnresolved)
+    );
 }
 
 #[test]

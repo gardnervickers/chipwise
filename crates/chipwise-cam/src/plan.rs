@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+pub(crate) mod axial;
 mod operation_geometry;
 mod picked_holes;
 mod prongs;
@@ -1346,6 +1347,16 @@ fn hole_geometry<'a>(
     thread: Option<&Thread>,
     explicit_pilot: bool,
 ) -> Result<Result<(&'a str, Hole, Vec<PlanWarning>), String>, String> {
+    hole_approach(feature, cx, thread, explicit_pilot, true)
+}
+
+fn hole_approach<'a>(
+    feature: &Value,
+    cx: &Context<'a>,
+    thread: Option<&Thread>,
+    explicit_pilot: bool,
+    check_mouth: bool,
+) -> Result<Result<(&'a str, Hole, Vec<PlanWarning>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
     let axis0 = unit(v3(&record["axis"])?)?;
@@ -1383,7 +1394,7 @@ fn hole_geometry<'a>(
         };
         let steps = if reversed { vec![] } else { steps_of(record)? };
         let widest = steps.iter().map(|s| s.0).fold(diameter, f64::max);
-        if let Some(mesh) = cx.triangles {
+        if check_mouth && let Some(mesh) = cx.triangles {
             let frame = &cx.frames[setup];
             let at = frame.point(mouth);
             if blocked_mouth(frame.triangles(mesh), at, widest / 2., cx.deflection) {

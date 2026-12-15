@@ -24,6 +24,8 @@ impl HoleIntent {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleReference {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_site: Option<crate::AxialSite>,
     pub feature: Option<String>,
     pub faces: Vec<FaceId>,
     pub mouth_z: f64,

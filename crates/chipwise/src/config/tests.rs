@@ -20,6 +20,47 @@ fn example_part() -> Part {
 }
 
 #[test]
+fn removing_a_surface_assignment_can_keep_others_in_saved_order() {
+    let mut draft = Draft::new("example.step", "test-part");
+    let mut op = Operation::new(OpKind::FlatFinish);
+    op.id = "finish".into();
+    op.group_overrides = serde_json::from_value(json!([
+        {"selector":{"faces":[10]},"params":{"additionalAxialStock":0.0}},
+        {"selector":{"faces":[10,20]},"params":{"additionalAxialStock":0.3}},
+        {"selector":{"faces":[30]},"params":{"additionalAxialStock":0.2}},
+    ]))
+    .unwrap();
+    draft.engine.operations.push(op);
+
+    let changed = json!([{"selector":{"faces":[10]},"params":{"additionalAxialStock":0.1}}]);
+    assert!(
+        draft
+            .replace_group_overrides("finish", &changed, None)
+            .is_err()
+    );
+    let reordered = json!([
+        {"selector":{"faces":[10,20]},"params":{"additionalAxialStock":0.3}},
+        {"selector":{"faces":[10]},"params":{"additionalAxialStock":0.0}},
+    ]);
+    assert!(
+        draft
+            .replace_group_overrides("finish", &reordered, None)
+            .is_err()
+    );
+    assert_eq!(draft.engine.operations[0].group_overrides.len(), 3);
+
+    // A browser may serialize a saved zero as an integer.
+    let remaining = json!([{"selector":{"faces":[10]},"params":{"additionalAxialStock":0}}]);
+    draft
+        .replace_group_overrides("finish", &remaining, None)
+        .unwrap();
+    assert_eq!(
+        json!(&draft.engine.operations[0].group_overrides),
+        remaining
+    );
+}
+
+#[test]
 fn saved_feature_scopes_survive_prepare_and_clear_without_reappearing() {
     let part = example_part();
     for (kind, filter) in [
@@ -928,7 +969,7 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
     ];
     for kind in finish_kinds {
         for source in &sources {
-            for mode in ["inside", "center", "on", "outside"] {
+            for mode in ["inside", "center", "on", "exterior_only", "overhang"] {
                 draft
                     .edit_op(None, kind, &json!({"params":{"containment":legacy}}))
                     .unwrap();

@@ -23,6 +23,8 @@ export interface FieldCtx {
   // Fields of a setup or its workholding: job-wide ones say so.
   setupScoped?: boolean;
   readOnly?: boolean;
+  // Operation warnings are shown together below the active tab's controls.
+  warningsBelow?: boolean;
   // Numbers are sent as they are typed, once the typing pauses.
   live?: boolean;
   onEdit: (field: any, value: any, reset?: boolean) => void;
@@ -68,7 +70,7 @@ function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
   return <>
     {off && <div class="msg">{off}. Choose a supported option.</div>}
     {readout && <div class="field-readout" id={`f-${ctx.scope}-${field.key}-result`}>{readout}</div>}
-    {state.valid !== false && state.warning && <div class="msg">{state.warning}</div>}
+    {!ctx.warningsBelow && state.valid !== false && state.warning && <div class="msg">{state.warning}</div>}
     {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}{state.suggested != null &&
       <> <button class="link" onClick={() => ctx.onEdit(field, Number(state.suggested))}>Use {num(state.suggested, 3)}</button></>}</div>}
   </>;
@@ -92,11 +94,17 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const widget = widgetOf(field);
   const title = field.help ? undefined : field.hint ?? field.label;
   const help = field.help && <FieldHelp id={id + '-help'} help={field.help} />;
-  const description = [help && id + '-help', readoutOf(state) && id + '-result'].filter(Boolean).join(' ') || undefined;
+  const description = [help && id + '-help', readoutOf(state) && id + '-result',
+    ctx.warningsBelow && state.valid !== false && state.warning && id + '-warning'].filter(Boolean).join(' ') || undefined;
   const label = <><label for={id} title={title}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>{help}</>;
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
   const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
+  if (state.awaitingInitialValue) {
+    return <div class={cls}>{label}<div class="ctl">
+      <input id={id} class="input" aria-describedby={description} placeholder="Updating…" disabled />
+    </div></div>;
+  }
   const reset = (override || bad) && editable && <ResetButton field={field} state={state} unit={unit} onEdit={(...args) => {
     setRejected(null);
     if (override) ctx.onEdit(...args);
@@ -188,23 +196,25 @@ export const anyShown = (fields: any[], values: Record<string, any>, ctx: {conte
 // did (↺ hands it back). A typed share such as "50%" becomes mm/min: a share
 // of the row the server names in shareOf, or else of the row's own
 // automatic value.
-export function FeedTable({fields, values, scope, onEdit, readOnly = false, live = false}: {fields: any[], values: Record<string, any>, scope: string,
-  onEdit: FieldCtx['onEdit'], readOnly?: boolean, live?: boolean}) {
+export function FeedTable({fields, values, scope, onEdit, readOnly = false, live = false, warningsBelow = false}: {fields: any[], values: Record<string, any>, scope: string,
+  onEdit: FieldCtx['onEdit'], readOnly?: boolean, live?: boolean, warningsBelow?: boolean}) {
   if (!fields.length) return null;
   const share = (field: any, raw: string) => readFeed(field, raw, values);
   return <div class="ftable" role="group" aria-label="Feeds">
     {fields.map((field) => {
       const state = stateOf(values[field.key]);
       const set = state.source === 'override';
-      const editable = field.editable !== false && !readOnly;
+      const editable = field.editable !== false && !readOnly && !state.awaitingInitialValue;
       const id = `f-${scope}-${field.key}`;
-      const description = field.help ? id + '-help' : undefined;
+      const description = [field.help && id + '-help',
+        warningsBelow && state.valid !== false && state.warning && id + '-warning'].filter(Boolean).join(' ') || undefined;
       const unit = field.unit || state.unit || '';
       const shown = num(state.value, 1);
       return <div key={field.key} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
         <label for={id} title={description ? undefined : field.hint ?? field.label}>{field.label}</label>
-        {description && <FieldHelp id={description} help={field.help} />}
-        <Input id={id} class="num" aria-describedby={description} value={shown} inputMode="decimal" placeholder={num(state.calc, 1)} disabled={!editable}
+        {field.help && <FieldHelp id={id + '-help'} help={field.help} />}
+        <Input id={id} class="num" aria-describedby={description} value={shown} inputMode="decimal"
+          placeholder={state.awaitingInitialValue ? 'Updating…' : num(state.calc, 1)} disabled={!editable}
           live={live ? (t: string) => settled(t, share(field, t)) : undefined}
           onRestore={() => onEdit(field, set ? state.value : {source:'calc'}, !set)}
           onCommit={(t) => { if (live || t !== shown) onEdit(field, share(field, t)); }} />

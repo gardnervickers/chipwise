@@ -83,6 +83,8 @@ export function applyHold(): {why: string, op?: string} | null {
 // follows its inputs in that same edit; a draft lacking inputs is neither
 // switched on nor copied.
 function shapeWrite(jobId: string, opId: string, body: any, action: 'edit' | 'duplicate') {
+  // A feature allowance is a standalone patch to a resolved feature group.
+  if (Object.hasOwn(body, 'groupOverrides')) return body;
   const p = S.preview;
   const d = p?.jobId === jobId ? madeHere({id:opId}) : null;
   const op = S.doc?.ops.get(opId);

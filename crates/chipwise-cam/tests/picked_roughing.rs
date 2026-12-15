@@ -456,9 +456,15 @@ fn an_unreachable_picked_floor_preserves_the_reachable_upper_passes() {
     let (deepest, _) = extent(&cut_ends(&planned, PICKED), |point| point.z);
     assert!(deepest > 6.0 + allowance(&planned, PICKED, "bottom_allowance_mm") + 0.01);
     assert!(
-        planned.job.operations.iter()
-            .find(|op| op.id == PICKED).unwrap().readouts["operationNotes"][0]
-            .as_str().is_some_and(|note| note.contains("Picked roughing floor") && note.contains("omitted"))
+        planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == PICKED)
+            .unwrap()
+            .readouts["operationNotes"][0]
+            .as_str()
+            .is_some_and(|note| note.contains("Picked roughing floor") && note.contains("omitted"))
     );
 }
 
@@ -879,8 +885,7 @@ fn deep_pocket_lobes_beside_a_boss_get_a_rest_tool_with_helix_room() {
 }
 
 /// A loop picked as a machining boundary limits whole-part roughing by the
-/// tool containment: the whole tool inside it, its centre on it, or the
-/// whole tool past it; the boundary offset then moves it. The loop here is
+/// tool containment and signed offset. The loop here is
 /// the outline of the pocket coupon's 40 x 30 plate, in stock 20 mm wider
 /// on every side.
 #[test]
@@ -953,12 +958,12 @@ fn machining_boundary_follows_the_tool_containment_and_offset() {
         moved > 29. && moved <= 30.05,
         "center, 10 mm out: centres reach X{moved:.2}"
     );
-    // Outside the boundary the whole tool passes it, with its allowance
-    // off the wall and the 3 mm minimum clearing width to run in.
-    let outside = reach(json!({"boundary_containment":"outside","boundary_offset_mm":3.0}));
+    // Overhang admits a radius beyond the shifted outline. The center
+    // reach is independent of the allowance and minimum clearing width.
+    let outside = reach(json!({"boundary_containment":"overhang","boundary_offset_mm":6.0}));
     assert!(
-        outside > 29.3 && outside <= 20. + 3. + 4. + 0.3 + 3.05,
-        "outside, 3 mm out: centres reach X{outside:.2}"
+        outside > 29. && outside <= 30.05,
+        "overhang, 6 mm out: centres reach X{outside:.2}"
     );
 }
 
@@ -970,14 +975,23 @@ fn stay_inside_limits_automatic_roughing_without_a_floor_pick() {
     let origin = setup["origin_model"][0].as_f64().unwrap();
     let origin_y = setup["origin_model"][1].as_f64().unwrap();
     let mut rough = picked("top", json!({}), Some("em4"));
-    rough.overrides.insert("containment".into(), json!({
-        "minX": -2.0 - origin, "maxX": 8.0 - origin,
-        "minY": -6.0 - origin_y, "maxY": 6.0 - origin_y,
-    }));
+    rough.overrides.insert(
+        "containment".into(),
+        json!({
+            "minX": -2.0 - origin, "maxX": 8.0 - origin,
+            "minY": -6.0 - origin_y, "maxY": 6.0 - origin_y,
+        }),
+    );
     let planned = coupon.plan(vec![rough]);
     let result = outcome(&planned, PICKED);
     assert_eq!(result["status"], "planned", "{result}");
-    assert_centres_inside(&cut_ends(&planned, PICKED), [-2., 8.], [-6., 6.], 0., "Stay inside");
+    assert_centres_inside(
+        &cut_ends(&planned, PICKED),
+        [-2., 8.],
+        [-6., 6.],
+        0.,
+        "Stay inside",
+    );
 }
 
 #[test]
@@ -990,14 +1004,18 @@ fn stay_off_protects_a_picked_face_while_other_stock_is_roughed() {
             workholding: Some(chipwise_cam::Workholding::None),
             stock: serde_json::from_value(json!({
                 "kind":"relative","xMin":10.,"xMax":10.,"yMin":10.,"yMax":10.,"zMin":1.,"zMax":1.
-            })).unwrap(),
+            }))
+            .unwrap(),
             ..Job::default()
         },
     );
     let mut rough = picked("top", json!({}), Some("em8"));
-    rough.overrides.insert("avoid".into(), json!([{
-        "name":"Pocket floor", "faces":[format!("face-{POCKET_FLOOR_FACE}")], "clearance":0.5
-    }]));
+    rough.overrides.insert(
+        "avoid".into(),
+        json!([{
+            "name":"Pocket floor", "faces":[format!("face-{POCKET_FLOOR_FACE}")], "clearance":0.5
+        }]),
+    );
     let planned = coupon.plan(vec![rough]);
     let result = outcome(&planned, PICKED);
     assert_eq!(result["status"], "planned", "{result}");
@@ -1019,7 +1037,11 @@ fn stay_off_protects_a_picked_face_while_other_stock_is_roughed() {
         .find(|shape| matches!(shape.exclusion, RoughingExclusion::SelectedFaces(_)))
         .expect("the pocket floor stays protected even above its own height");
     assert!(selection.at(100.0).unwrap().is_some());
-    assert!(cut_ends(&planned, PICKED).iter().all(|point| point.x.abs() >= 10. || point.y.abs() >= 7.));
+    assert!(
+        cut_ends(&planned, PICKED)
+            .iter()
+            .all(|point| point.x.abs() >= 10. || point.y.abs() >= 7.)
+    );
 }
 
 /// A loop picked on a pocket's rim, with no floor picked, bounds roughing

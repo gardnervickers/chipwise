@@ -538,6 +538,122 @@ fn contour_arcs_and_intent_survive_planning_in_three_part_orientations() {
 }
 
 #[test]
+fn retained_floor_keeps_certified_arcs_and_refuses_a_lower_sweep() {
+    let block = cuboid(Point3::new(-5.0, -5.0, -2.0), Point3::new(5.0, 5.0, 0.0));
+    let floor = FaceId(1);
+    let mut tags = block.face_of().to_vec();
+    tags[2..4].fill(floor);
+    let mut faces = block.faces().to_vec();
+    faces.push(FaceInfo {
+        id: floor,
+        hint: SurfaceHint::Freeform,
+    });
+    let part = TriMesh::new(
+        block.vertices().to_vec(),
+        block.triangles().to_vec(),
+        tags,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let assembly = flat();
+    let chart = upright();
+    let policy = Fixed(Unit3::Z);
+    let run = |depth, avoid: Vec<Avoid>, response| {
+        let pattern = Profiles(vec![
+            contour_path(
+                vec![
+                    arc(Point2::ZERO, Point2::X * 2.0, Point2::X * -2.0, true),
+                    arc(Point2::ZERO, Point2::X * -2.0, Point2::X * 2.0, true),
+                ],
+                true,
+                depth,
+            ),
+            contour_path(
+                vec![Seg2::Line {
+                    from: Point2::new(-3.0, 0.0),
+                    to: Point2::new(3.0, 0.0),
+                }],
+                false,
+                depth,
+            ),
+        ]);
+        let input = OpInput {
+            collision_response: response,
+            ..job(&chart, &pattern, &policy, Projection::CheckOnly)
+        };
+        let selection = Selection {
+            target: chipwise_camcore::select::Target::Faces(vec![floor]),
+            avoid,
+            ..Selection::default()
+        };
+        let selected = input.with_selection(&selection);
+        resolve(&selected.as_input(), &env(&part, &bvh, &scene, &assembly))
+    };
+    let retained = || {
+        vec![Avoid {
+            name: "retained floor".into(),
+            geometry: AvoidGeometry::RetainedFlat {
+                faces: vec![floor],
+                axis: Unit3::Z,
+                allowance_mm: 0.4,
+            },
+            clearance: 0.0,
+        }]
+    };
+    let baseline = run(0.4, vec![], CollisionResponse::Fail).unwrap();
+    let with_stock = run(0.4, retained(), CollisionResponse::Fail).unwrap();
+    let [pass, straight] = with_stock.passes.as_slice() else {
+        panic!("expected circle and straight pass");
+    };
+    assert!(
+        pass.curves
+            .iter()
+            .all(|curve| matches!(curve, Curve3::Arc { .. }))
+    );
+    assert_eq!(pass.curves, baseline.passes[0].curves);
+    assert!(pass.curves.len() <= 4, "{:?}", pass.curves);
+    assert_eq!(straight.curves, baseline.passes[1].curves);
+    assert_eq!(straight.samples, baseline.passes[1].samples);
+    assert!(
+        straight
+            .curves
+            .iter()
+            .all(|curve| matches!(curve, Curve3::Line { .. }))
+    );
+    assert_close(
+        straight
+            .samples
+            .windows(2)
+            .map(|pair| pair[0].tip.distance(pair[1].tip))
+            .sum(),
+        6.0,
+        1e-9,
+    );
+    for response in [CollisionResponse::Fail, CollisionResponse::Trim] {
+        let error = run(0.35, retained(), response).unwrap_err();
+        assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+        assert!(error.message.contains("retained floor"));
+    }
+    // Endpoints outside the retained solid cannot hide an interior gouge.
+    let trace = TraceCurve::new(
+        Polyline2::new(vec![Point2::new(-7.0, 0.0), Point2::new(7.0, 0.0)]).unwrap(),
+        0.35,
+    );
+    let input = job(&chart, &trace, &policy, Projection::CheckOnly);
+    let selection = Selection {
+        avoid: retained(),
+        ..Default::default()
+    };
+    let selected = input.with_selection(&selection);
+    let error = resolve(&selected.as_input(), &env(&part, &bvh, &scene, &assembly)).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(error.message.contains("retained floor"));
+}
+
+#[test]
 fn tabs_preserve_plateau_material_and_exact_linear_and_helical_ramps() {
     let chart = upright();
     let segments = vec![

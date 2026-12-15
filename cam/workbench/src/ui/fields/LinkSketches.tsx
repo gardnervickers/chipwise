@@ -148,11 +148,11 @@ export const linkSketches = {
   limitOffset: () => sketch(<>
     {part('M41 26H147V91H41Z')}{line('M25 10H163V107H25Z',gold,1.5,'5 3')}
     {line('M57 42H131V75H57Z',blue,1.5,'5 3')}
-    {note(222,30,'+ Outward',gold)}{note(222,70,'− Inward',blue)}
+    {note(222,30,'Grow outline',gold)}{note(222,70,'Shrink outline',blue)}
   </>),
   cutterLimit: () => sketch(<>
     {stock('M16 55H270V104H16Z')}
     {tool(58,77,22)}{tool(143,55,22)}{tool(228,33,22)}
-    {note(58,42,'Inside')}{note(143,23,'Centre')}{note(228,83,'Outside')}
+    {note(58,42,'Inside')}{note(143,23,'Center')}{note(228,83,'Overhang')}
   </>),
 };

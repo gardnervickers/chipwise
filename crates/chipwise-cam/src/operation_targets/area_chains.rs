@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use super::{DirectedCurve, Operation, SurfaceTargets, geometry_without_chains, spec::Resolution};
+use crate::spec::adaptive::{BOUNDARY_CONTAINMENT, BOUNDARY_OFFSET};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +58,11 @@ pub(super) fn geometry(
     let mut geometry = geometry_without_chains(&original, templates, surface)?;
     // A complete floor pick retains its native wall/open-mouth classification.
     // A second geometric fence would turn the stock opening into a wall.
-    let same_floor = !open && !floors.is_empty() && {
+    let authored_boundary_rule = resolution == Resolution::Roughing
+        && [BOUNDARY_CONTAINMENT, BOUNDARY_OFFSET]
+            .iter()
+            .any(|key| op.overrides.get(*key).is_some_and(|value| !value.is_null()));
+    let same_floor = !authored_boundary_rule && !open && !floors.is_empty() && {
         let selected: BTreeSet<_> = geometry["target_faces"]
             .as_array()
             .into_iter()
@@ -261,11 +266,8 @@ fn restrict(
             "roughing_region": within(&geometry["roughing_region"])?,
         });
         let region = intersect(&geometry["roughing_region"])?;
-        if region.components().is_empty() {
-            return Err(
-                "The selected chains have no area in common with the roughing targets.".into(),
-            );
-        }
+        // The cutter and offset can make this provisional overlap larger or
+        // smaller. The planner checks the effective boundary after sizing it.
         // An explicit machining boundary also limits an open floor's approach.
         geometry["chain_bounded_roughing"] = json!(true);
         geometry["roughing_region"] = json!(region);

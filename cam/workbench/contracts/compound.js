@@ -11,7 +11,7 @@ import { num } from '../src/lib/format.ts';
 // A boundary is a limit on top of the toolpath's own picks, stock and
 // placement, so its empty choice is no limit, never a scope.
 const SOURCES = [['none','None'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
-const CUTTER = [['center','Centre stays inside'],['inside','Cutter stays inside'],['on','Centre follows the line'],['outside','Cutter stays outside']];
+const CUTTER = [['inside','Tool inside boundary'],['center','Tool center on boundary'],['overhang','Tool outside boundary (overhang)'],['exterior_only','Exterior only'],['on','Trace the boundary']];
 const RECT = [['minX','Min X'],['maxX','Max X'],['minY','Min Y'],['maxY','Max Y']];
 
 const number = (raw) => raw == null || String(raw).trim() === '' ? NaN : Number(String(raw).replace(',', '.'));
@@ -34,7 +34,10 @@ const boundary = {
   parts(state, ctx) {
     const saved = state.value;
     const source = saved?.source ?? {};
-    return {mode:source.kind ?? 'none', cutter:saved?.mode ?? 'center', offset:saved?.offset ?? 0,
+    const cutter = saved?.mode === 'outside'
+      ? (ctx.kind?.schema?.targets?.stockContours ? 'overhang' : 'exterior_only')
+      : saved?.mode ?? 'center';
+    return {mode:source.kind ?? 'none', cutter, offset:saved?.offset ?? 0,
       ...(source.kind === 'rectangle' ? source : fromBounds(ctx.bounds))};
   },
   read(changed, state, ctx) {
@@ -58,7 +61,7 @@ const boundary = {
     return same(value, saved) ? {same:true} : {value};
   },
   // As a pick list: the loop round one picked region keeps the cutter inside.
-  title:'Stay inside',
+  title:'Machining boundary',
   has(state, feature, geo) {
     const edges = state?.value?.source?.edges;
     const loop = geo?.outline(feature);

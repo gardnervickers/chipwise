@@ -875,6 +875,13 @@ pub struct Operation {
     pub orientation: Option<crate::Orientation>,
     #[serde(default)]
     pub overrides: Map<String, Value>,
+    /// Settings scoped to complete recognized face groups of this operation.
+    #[serde(
+        default,
+        rename = "groupOverrides",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub group_overrides: Vec<crate::feature_groups::GroupOverride>,
     /// Copy of the tool's starting cut. Individual overrides take precedence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<crate::cutting::CutRecipe>,
@@ -933,6 +940,7 @@ impl Operation {
             planned_order: None,
             orientation: None,
             overrides: Map::new(),
+            group_overrides: Vec::new(),
             recipe: None,
             legacy_engine: (),
             targets: None,

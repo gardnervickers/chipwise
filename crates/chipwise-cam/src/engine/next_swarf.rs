@@ -76,6 +76,11 @@ impl NextPlanner for Planner {
             || geometry.get("upper_guide").is_some()
             || target == Target::WholePart
         {
+            if geometry.get("lower_guide").is_none() || geometry.get("upper_guide").is_none() {
+                return Err(error(
+                    "Select a lower guide and an upper guide for the swarf wall.".into(),
+                ));
+            }
             let guide = |key: &str| {
                 serde_json::from_value::<Vec<[f64; 3]>>(geometry[key].clone())
                     .map(|points| points.into_iter().map(Point3::from_array).collect())
@@ -83,9 +88,18 @@ impl NextPlanner for Planner {
                         error(format!("Swarf {key} must contain part-frame points: {err}"))
                     })
             };
-            SwarfInput::Guides {
-                lower: guide("lower_guide")?,
-                upper: guide("upper_guide")?,
+            let lower = guide("lower_guide")?;
+            let upper = guide("upper_guide")?;
+            if let Some(value) = geometry.get("swarf_synchronization") {
+                let synchronization = serde_json::from_value(value.clone())
+                    .map_err(|err| error(format!("Swarf guide synchronization: {err}")))?;
+                SwarfInput::PairedGuides {
+                    lower,
+                    upper,
+                    synchronization,
+                }
+            } else {
+                SwarfInput::Guides { lower, upper }
             }
         } else {
             SwarfInput::Faces { toward_spindle: z }
@@ -219,7 +233,7 @@ impl NextPlanner for Planner {
                 readouts: json!({
                     "swarfDeviation": report,
                     "swarfMaxTiltDeg": tilt,
-                    "swarfFlankFaces": faces
+                    "swarfFlankFaces": (faces > 0).then_some(faces)
                 }),
                 notes: vec![format!(
                     "Predicted swarf deviation is {overcut:.4} mm overcut and {undercut:.4} mm undercut."

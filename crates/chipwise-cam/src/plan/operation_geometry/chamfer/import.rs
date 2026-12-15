@@ -176,7 +176,10 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) -> Vec<Option<Imp
         if let Some(native) = id {
             display_ids[native].push(vertices.len());
         }
-        entities.push(id.and_then(|index| part.edge_source(index)).map(ImportedEntity::from));
+        entities.push(
+            id.and_then(|index| part.edge_source(index))
+                .map(ImportedEntity::from),
+        );
         vertices.push(id.map(|i| part.edges[i].vertices));
         face_ids.push(id.map(|i| incidence[i].as_slice()).unwrap_or_default());
         chamfers.push(id.and_then(|i| geometry(part, i, &incidence[i])));
@@ -204,29 +207,35 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) -> Vec<Option<Imp
     }
     // Retain the native trim grouping, including inner wires. Reconstructing a
     // face from selectable edges alone could silently drop an unresolved island.
-    let face_wires: Vec<_> = part
+    let (face_wires, outer_wire_counts): (Vec<_>, Vec<_>) = part
         .faces
         .iter()
         .enumerate()
-        .map(|(id, face)| {
+        .map(|(id, face)| -> Option<_> {
             let outer = match face.loops.len() {
                 0 => return None,
                 1 => 0,
                 _ => part.outer_loop(id)?,
             };
-            let mut wires = Vec::new();
-            for i in std::iter::once(outer).chain((0..face.loops.len()).filter(|&i| i != outer)) {
-                let cylindrical = matches!(face.surface, Surface::Cylinder { .. });
+            let cylindrical = matches!(face.surface, Surface::Cylinder { .. });
+            let mut wires = display_wires(&face.loops[outer].edges, &display_ids, cylindrical)?;
+            let outer_count = wires.len();
+            for i in (0..face.loops.len()).filter(|&i| i != outer) {
                 wires.extend(display_wires(
                     &face.loops[i].edges,
                     &display_ids,
                     cylindrical,
                 )?);
             }
-            Some(wires)
+            Some((wires, outer_count))
         })
-        .collect();
+        .map(|entry| match entry {
+            Some((wires, count)) => (Some(wires), Some(count)),
+            None => (None, None),
+        })
+        .unzip();
     mesh["face_wires"] = json!(face_wires);
+    mesh["face_outer_wire_counts"] = json!(outer_wire_counts);
     // A split toroidal fillet can have disjoint trims on the same surface.
     // Retain the torus geometry for grouping such trims in the picker.
     mesh["face_tori"] = json!(

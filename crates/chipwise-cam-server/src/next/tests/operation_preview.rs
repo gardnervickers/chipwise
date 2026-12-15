@@ -166,6 +166,218 @@ fn facing(snapshot: &Value) -> String {
 }
 
 #[tokio::test]
+async fn geometry_group_overrides_stage_apply_and_reload_on_one_operation() {
+    const STEPS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/open-steps.step");
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = crate::api::router_for(server.clone());
+    let (job, initial) = create_job(&app, "open-steps.step", STEPS).await;
+    let part = server
+        .find(id(&job))
+        .unwrap()
+        .lock()
+        .unwrap()
+        .part
+        .clone()
+        .unwrap();
+    let flat_faces: Vec<_> = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| {
+            face["kind"] == "plane"
+                && face["centroid"][2]
+                    .as_f64()
+                    .is_some_and(|z| [9.7, 6.25].iter().any(|shelf| (z - shelf).abs() < 1e-8))
+                && face["direction"][2].as_f64().is_some_and(|z| z > 0.999)
+        })
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    assert_eq!(flat_faces.len(), 2, "{flat_faces:?}");
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"rev":initial["rev"],"kind":"flatFinish","setup":"top",
+            "toolId":"em6","targets":{"faces":flat_faces},"params":{"leaveFloors":0.2}}),
+        StatusCode::OK,
+    )
+    .await;
+    let operation = added["op"]["id"].as_str().unwrap();
+    let base_rev = added["rev"].as_u64().unwrap();
+    let original = planned(&app, &job, base_rev).await;
+    let base = op(&original, operation);
+    let groups = base["geometryGroups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{base}");
+    for face in &flat_faces {
+        assert!(
+            groups
+                .iter()
+                .any(|group| group["selector"]["faces"] == json!([face])),
+            "{groups:?}"
+        );
+    }
+    let selected = &groups[0]["selector"];
+    let sibling = &groups[1]["selector"];
+    let pins = json!([{"selector":selected,"params":{"additionalAxialStock":0.2}}]);
+    let (preview, _) = open(&app, &job, base_rev).await;
+    let route = format!("{preview}/ops/{operation}");
+    for (revision, patch, status) in [
+        (
+            None,
+            json!({"groupOverrides":pins}),
+            StatusCode::PRECONDITION_REQUIRED,
+        ),
+        (
+            Some(base_rev - 1),
+            json!({"groupOverrides":pins}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":pins,"targets":{"faces":sibling["faces"]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":[{"selector":{"faces":[1234567]},"params":{"additionalAxialStock":0.0}}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":[pins[0], pins[0]]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":[pins[0],{"selector":sibling,"params":{"feed":55}}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":[{"selector":selected,"params":{"additionalAxialStock":-0.21}}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            Some(base_rev),
+            json!({"groupOverrides":[{"selector":selected,"params":{"additionalAxialStock":null}}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        send(&app, "PATCH", &route, revision, patch, status).await;
+    }
+    let edited = send(
+        &app,
+        "PATCH",
+        &route,
+        Some(base_rev),
+        json!({"groupOverrides":pins}),
+        StatusCode::OK,
+    )
+    .await;
+    let preview_rev = edited["rev"].as_u64().unwrap();
+    let previewed = planned(&app, &preview, preview_rev).await;
+    let edited = op(&previewed, operation);
+    assert_eq!(edited["groupOverrides"], pins);
+    assert_eq!(edited["params"]["leaveFloors"]["value"], 0.2);
+    assert_eq!(
+        edited["geometryGroups"][0]["inherited"]["additionalAxialStock"],
+        0.2
+    );
+    assert_eq!(
+        edited["geometryGroups"][0]["params"]["additionalAxialStock"],
+        0.4
+    );
+    assert_eq!(
+        edited["geometryGroups"][1]["params"]["additionalAxialStock"],
+        0.2
+    );
+
+    let applied = apply(
+        &app,
+        &job,
+        Some(base_rev),
+        &preview,
+        preview_rev,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(applied["rev"], base_rev + 1);
+    let applied = planned(&app, &job, base_rev + 1).await;
+    assert_eq!(op(&applied, operation)["groupOverrides"], pins);
+    assert_eq!(ops(&applied).count(), ops(&original).count());
+    for (action, revision, expected) in [
+        ("undo", base_rev + 1, json!([])),
+        ("redo", base_rev + 2, pins.clone()),
+    ] {
+        call(
+            &app,
+            "POST",
+            &format!("/api/{action}"),
+            json!({"jobId":id(&job),"rev":revision}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            op(&planned(&app, &job, revision + 1).await, operation)["groupOverrides"],
+            expected
+        );
+    }
+
+    let saved = call(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let (reopened, loaded) = upload(&app, "open-steps.step", STEPS, Some(&saved)).await;
+    assert_eq!(op(&loaded, operation)["groupOverrides"], pins);
+    assert_eq!(
+        op(&loaded, operation)["geometryGroups"][0]["params"]["additionalAxialStock"],
+        0.4
+    );
+    let route = format!("{reopened}/ops/{operation}");
+    let parent = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":loaded["rev"],"params":{"leaveFloors":0.35}}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(parent["op"]["groupOverrides"], pins);
+    assert_eq!(
+        parent["op"]["geometryGroups"][0]["params"]["additionalAxialStock"],
+        0.55
+    );
+    assert_eq!(
+        parent["op"]["geometryGroups"][1]["params"]["additionalAxialStock"],
+        0.35
+    );
+    let retargeted = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":parent["rev"],"targets":{"faces":sibling["faces"]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let retargeted = planned(&app, &reopened, retargeted["rev"].as_u64().unwrap()).await;
+    assert_eq!(op(&retargeted, operation)["groupOverrides"], pins);
+    assert_eq!(op(&retargeted, operation)["status"], "refused");
+    let cleared = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":retargeted["rev"],"groupOverrides":[]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cleared["op"]["groupOverrides"], json!([]));
+}
+
+#[tokio::test]
 async fn a_preview_applies_as_one_revision_and_one_undo_and_is_never_saved() {
     let workspace = tempfile::tempdir().unwrap();
     let (server, app, _) = server(Some(workspace.path()));

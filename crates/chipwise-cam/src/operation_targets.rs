@@ -21,7 +21,9 @@ mod area_chains;
 mod chart_chains;
 mod directed_curve;
 use directed_curve::DirectedCurve;
+mod face_contours;
 mod feature_chains;
+pub use face_contours::{FaceContourLoops, FaceContours};
 mod guide_chains;
 pub use area_chains::OpenClosure;
 mod edge_faces;
@@ -45,16 +47,7 @@ impl Operation {
             self.targets = Some(targets);
             self.geometry = None;
             self.geometry_frame = None;
-        } else if !requires_feature_selection(self.kind)
-            && targets.faces.is_empty()
-            && targets.edges.is_empty()
-            && !targets.has_geometry_references()
-            && targets.chains.is_empty()
-            && targets.stock_chains.is_empty()
-            && targets.chain_source.is_none()
-            && targets.features.is_empty()
-            && targets.filter.is_none()
-        {
+        } else if !requires_feature_selection(self.kind) && targets.is_empty() {
             // Taking every pick off a suggested operation returns it to the
             // geometry the plan suggested.
             self.overrides.remove(WORKBENCH_TARGETS);
@@ -264,6 +257,38 @@ pub(crate) fn geometry(
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
+    if let Some(targets) = operation.targets.as_ref()
+        && let Some(recipe) = &targets.face_contours
+    {
+        if !spec::targets::face_contours(operation.kind) {
+            return Err(format!("{} does not accept Face Contours.", operation.kind));
+        }
+        if !targets.chains.is_empty()
+            || targets.chain_source.is_some()
+            || !targets.chain_uses.is_empty()
+            || targets.swarf.is_some()
+            || targets.open_closure.is_some()
+            || !targets.faces.is_empty()
+            || !targets.edges.is_empty()
+            || targets.has_geometry_references()
+            || !targets.features.is_empty()
+            || targets.filter.is_some()
+            || targets.axial.is_some()
+        {
+            return Err("Choose Face Contours or other geometry for this toolpath.".into());
+        }
+        let chains = recipe.resolve(surface.part)?;
+        let mut scoped = operation.clone();
+        let targets = scoped.targets.as_mut().expect("selected operation");
+        targets.face_contours = None;
+        targets.chains = chains;
+        return geometry(&scoped, templates, surface);
+    }
+    if let Some(targets) = operation.targets.as_ref()
+        && targets.axial.is_some()
+    {
+        return crate::plan::axial::geometry(operation, targets, surface.part, surface.setup);
+    }
     let resolved_operation;
     let operation = if let Some(targets) = operation.targets.as_ref()
         && targets.has_geometry_references()
@@ -363,6 +388,26 @@ pub(crate) fn geometry(
     Ok(result)
 }
 
+pub(crate) fn axial_boundary(
+    part: &crate::Part,
+    setup: &Value,
+    chains: &[GeometryChain],
+) -> Result<chipwise_geom::Region2, String> {
+    if chains
+        .iter()
+        .any(|chain| !chain.closed || chain.has_extensions() || chain.has_placement())
+    {
+        return Err(
+            "Drill containment requires closed loops without offsets or extensions.".into(),
+        );
+    }
+    area_chains::region(
+        &SurfaceTargets::new(part, setup),
+        chains,
+        OpenClosure::default(),
+    )
+}
+
 /// Resolve the operator's dimensions before feeds, cutter fit and the
 /// helical path are calculated. Never silently change the pilot in the part.
 fn thread_dimensions(operation: &Operation, group: &mut Value) -> Result<(), String> {
@@ -431,6 +476,9 @@ fn resolve_geometry(
     let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
+    if targets.swarf.is_some() && (kind != OpKind::SwarfFinish || targets.chains.is_empty()) {
+        return Err("Guide synchronization belongs to a Swarf guide pair.".into());
+    }
     if requires_feature_selection(kind)
         && let Some(filter) = &targets.filter
         && (!targets.faces.is_empty()
@@ -443,6 +491,9 @@ fn resolve_geometry(
         return Err(
             "Choose the complete set for this toolpath or pick individual geometry.".into(),
         );
+    }
+    if !targets.chain_uses.is_empty() {
+        return Err("Local chain settings require a resolved source.".into());
     }
     if targets.chain_source.is_some() {
         return Err("Operation chain reference has not been resolved.".into());
@@ -1464,6 +1515,8 @@ pub(crate) fn retarget(
         targets: Some(selection),
         ..Operation::new(operation.kind)
     };
+    scoped.orientation = operation.orientation;
+    scoped.method.clone_from(&operation.method);
     let mut templates = template["regions"]
         .as_array()
         .cloned()

@@ -75,13 +75,27 @@ pub enum Direction {
     Climb,
     /// Keep retained material on the left. On-center paths reverse the authored direction.
     Conventional,
+    /// Alternate the travel direction on successive passes of each open boundary.
+    BothWays {
+        /// Whether the first pass uses climb milling before alternating.
+        climb_first: bool,
+    },
 }
 
 impl Direction {
+    fn climb_at(self, pass: usize) -> bool {
+        match self {
+            Self::Climb => true,
+            Self::Conventional => false,
+            Self::BothWays { climb_first } => climb_first == pass.is_multiple_of(2),
+        }
+    }
+
     pub(crate) fn clear_side(self) -> LeadSide {
         match self {
             Self::Climb => LeadSide::Left,
             Self::Conventional => LeadSide::Right,
+            Self::BothWays { .. } => LeadSide::Auto,
         }
     }
 }
@@ -364,7 +378,8 @@ impl Contour {
                     });
                 }
                 for ring in rings {
-                    let reverse = boundary.reverse(ring, self.direction, orientation);
+                    let climb = self.direction.climb_at(level);
+                    let reverse = boundary.reverse(ring, climb, orientation);
                     let ring = if reverse {
                         ring.reversed()
                     } else {
@@ -427,9 +442,10 @@ impl Contour {
                             if self.compensation == Compensation::Wear
                                 && (step.finishing || self.finishing.is_none())
                             {
-                                info.wear = Some(match self.direction {
-                                    Direction::Climb => CompensationSide::Left,
-                                    Direction::Conventional => CompensationSide::Right,
+                                info.wear = Some(if climb {
+                                    CompensationSide::Left
+                                } else {
+                                    CompensationSide::Right
                                 });
                             }
                             frame
@@ -479,6 +495,17 @@ impl Contour {
                 ctx,
                 PlanErrorKind::RegionEmpty,
                 "Select at least one profile boundary.",
+            ));
+        }
+        if matches!(self.direction, Direction::BothWays { .. })
+            && (self.compensation == Compensation::Wear
+                || self
+                    .boundaries
+                    .iter()
+                    .any(|boundary| boundary.contour.is_closed()))
+        {
+            return Err(invalid(
+                "Both ways requires open contours and computer compensation.".into(),
             ));
         }
         if self.compensation == Compensation::Wear
@@ -815,8 +842,7 @@ impl Boundary {
         Ok(Offset { source, rings })
     }
 
-    fn reverse(&self, ring: &Contour2, direction: Direction, positive_chart: bool) -> bool {
-        let climb = direction == Direction::Climb;
+    fn reverse(&self, ring: &Contour2, climb: bool, positive_chart: bool) -> bool {
         if self.side == Side::On {
             return !climb;
         }

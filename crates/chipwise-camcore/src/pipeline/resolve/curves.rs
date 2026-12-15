@@ -217,7 +217,8 @@ impl PassResolver<'_, '_, '_> {
         }
         // A planar clearance level certifies whole joined curves at once.
         // Check only the candidates it cannot prove in the exact scene.
-        let level = (!self.has_filters && self.avoids.is_none())
+        let independent_avoid_check = self.avoids.is_some_and(|avoid| avoid.only_retained_flats());
+        let level = ((!self.has_filters && self.avoids.is_none()) || independent_avoid_check)
             .then(|| {
                 self.planar_clearance
                     .for_path(self.context.env, &piece.samples)
@@ -226,7 +227,7 @@ impl PassResolver<'_, '_, '_> {
         let certified: Vec<bool> = candidates
             .iter()
             .map(|&(_, curve, axis)| {
-                level.as_ref().is_some_and(|level| {
+                let planar = level.as_ref().is_some_and(|level| {
                     curve
                         .validate(super::super::validation_options(self.context.env).continuity)
                         .is_ok()
@@ -237,9 +238,25 @@ impl PassResolver<'_, '_, '_> {
                         } else {
                             level.orbit_clear(curve)
                         }
-                })
+                });
+                if !planar || !independent_avoid_check {
+                    return Ok(planar);
+                }
+                let motion = FixedAxisCurve::new(curve, axis);
+                if self.has_filters
+                    && self
+                        .selection_chord(&motion, piece.info.depth, true)
+                        .is_some()
+                {
+                    return Ok(false);
+                }
+                // The planar level certifies the fixed scene only. Extending
+                // it to a joined curve must still check the exact sweep of
+                // that curve against the separate retained-stock obstacles.
+                self.avoid_sweep(&motion, Stage::Clearance)
+                    .map(|hit| hit.is_none())
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let unproven: Vec<_> = candidates
             .iter()
             .zip(&certified)

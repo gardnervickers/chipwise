@@ -1,4 +1,7 @@
-use std::{collections::HashSet, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
@@ -23,12 +26,73 @@ const MAX_AXIAL_SWEEP_SPLITS: u8 = 4;
 const MIN_SPLIT_LENGTH_MM: f64 = 1.0;
 const ENGAGEMENT_BATCH_SIZE: usize = 64;
 
+/// Axial finish stock caps indexed by operation-local source pass.
+pub(super) struct PassLimits {
+    by_pass: HashMap<u32, Option<f64>>,
+    minimum: Option<f64>,
+}
+
+impl PassLimits {
+    pub(super) fn new(
+        passes: &[ResolvedPass],
+        finish: Option<FinishStockLimits>,
+        job: &OpInput<'_>,
+    ) -> Result<Self, PlanError> {
+        let mut limits = Self {
+            by_pass: HashMap::new(),
+            minimum: None,
+        };
+        if !passes
+            .iter()
+            .any(|pass| pass.info.finish_axial_limit_mm.is_some())
+        {
+            return Ok(limits);
+        }
+        for pass in passes {
+            let axial = pass.info.finish_axial_limit_mm;
+            if axial.is_some_and(|axial| finish.is_none() || !axial.is_finite() || axial < 0.0)
+                || limits
+                    .by_pass
+                    .insert(pass.info.id, axial)
+                    .is_some_and(|previous| previous != axial)
+            {
+                return Err(PlanError::new(
+                    &job.op,
+                    Stage::Linking,
+                    pass.samples.first().map(|sample| sample.tip),
+                    PlanErrorKind::InvalidInput,
+                    "A pass axial limit requires operation finish-stock limits and must be finite, nonnegative and consistent across splits.",
+                ));
+            }
+            if let Some(axial) = axial {
+                limits.minimum = Some(limits.minimum.map_or(axial, |minimum| minimum.min(axial)));
+            }
+        }
+        Ok(limits)
+    }
+
+    fn limits(&self, base: FinishStockLimits, pass: Option<u32>) -> FinishStockLimits {
+        // Unattributed cutting links may only use a bound that works for
+        // every part of the operation.
+        let limit = pass
+            .and_then(|pass| self.by_pass.get(&pass))
+            .copied()
+            .unwrap_or(self.minimum);
+        limit.map_or(base, |axial| FinishStockLimits {
+            max_depth_mm: base.max_depth_mm.min(axial),
+            skin_mm: base.skin_mm.min(axial),
+            ..base
+        })
+    }
+}
+
 pub(super) struct Check<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock: &'a dyn StockView,
     scoped: Option<&'a LocalStockClearance<'a>>,
-    links: Mutex<HashSet<LineKey>>,
+    links: Mutex<HashSet<(LineKey, u64, u64)>>,
+    pass_limits: &'a PassLimits,
     limits: FinishStockLimits,
     wall: bool,
 }
@@ -40,6 +104,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         stock: Option<&'a dyn StockView>,
         scoped: Option<&'a LocalStockClearance<'a>>,
         limits: FinishStockLimits,
+        pass_limits: &'a PassLimits,
         wall: bool,
         witness: Option<Point3>,
     ) -> Result<Self, PlanError> {
@@ -58,12 +123,22 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             stock,
             scoped,
             links: Mutex::default(),
+            pass_limits,
             limits,
             wall,
         })
     }
 
+    pub(super) fn limits_for(&self, pass: u32) -> FinishStockLimits {
+        self.pass_limits.limits(self.limits, Some(pass))
+    }
+
+    pub(super) fn same_pass_limits(&self, from: u32, to: u32) -> bool {
+        self.limits_for(from) == self.limits_for(to)
+    }
+
     pub(super) fn pass(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
+        let limits = self.limits_for(pass.info.id);
         pass.samples
             .par_windows(2)
             .enumerate()
@@ -81,7 +156,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                         "Incoming-stock finishing limits require a fixed tool axis on each cutting move.",
                     ));
                 }
-                self.curve(resolved_curve(pass, index, pair), pair[0].axis).err()
+                self.curve(resolved_curve(pass, index, pair), pair[0].axis, limits).err()
             })
             .map_or(Ok(()), Err)
     }
@@ -92,16 +167,17 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 for motion in moves {
                     if motion.kind.is_cutting() && motion.kind != MoveKind::Cut {
                         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                        let limits = self.pass_limits.limits(self.limits, motion.tag.pass);
                         if let Curve3::Line { from, to } = motion.curve
                             && self
                                 .links
                                 .lock()
                                 .unwrap_or_else(|error| error.into_inner())
-                                .contains(&directed_line_key(from, to, *axis))
+                                .contains(&Self::link_key(from, to, *axis, limits))
                         {
                             continue;
                         }
-                        self.curve(motion.curve, *axis)?;
+                        self.curve(motion.curve, *axis, limits)?;
                     }
                 }
             }
@@ -119,25 +195,49 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
 
     /// Optional links can yield to another route on excess material. Preserve
     /// the witness for required entries so the caller can explain a refusal.
-    pub(super) fn link_clear(&self, curve: Curve3, axis: Unit3) -> Result<bool, PlanError> {
-        match self.check_link(curve, axis) {
+    pub(super) fn link_clear(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        pass: u32,
+    ) -> Result<bool, PlanError> {
+        match self.check_link(curve, axis, pass) {
             Ok(()) => Ok(true),
             Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
             Err(error) => Err(error),
         }
     }
 
-    pub(super) fn check_link(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
+    fn link_key(
+        from: Point3,
+        to: Point3,
+        axis: Unit3,
+        limits: FinishStockLimits,
+    ) -> (LineKey, u64, u64) {
+        (
+            directed_line_key(from, to, axis),
+            limits.max_depth_mm.to_bits(),
+            limits.skin_mm.to_bits(),
+        )
+    }
+
+    pub(super) fn check_link(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        pass: u32,
+    ) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let limits = self.limits_for(pass);
         let key = match curve {
-            Curve3::Line { from, to } => Some(directed_line_key(from, to, axis)),
+            Curve3::Line { from, to } => Some(Self::link_key(from, to, axis, limits)),
             _ => None,
         };
         let links = || self.links.lock().unwrap_or_else(|error| error.into_inner());
         if key.is_some_and(|key| links().contains(&key)) {
             return Ok(());
         }
-        self.curve(curve, axis)?;
+        self.curve(curve, axis, limits)?;
         if let Some(key) = key {
             links().insert(key);
         }
@@ -234,7 +334,12 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         Ok(true)
     }
 
-    fn curve(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
+    fn curve(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        limits: FinishStockLimits,
+    ) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let tool = self.env.assembly.cutter();
         let cutter = tool.profile();
@@ -248,20 +353,20 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         // Wall stock within one radial finishing bite is checked as flank
         // engagement. Keep at least the central half-radius under the depth
         // limit even when the requested stepover is wider.
-        let width = self.limits.max_width_mm + tolerance;
+        let width = limits.max_width_mm + tolerance;
         let wall_band = if self.wall {
             width
         } else {
             width.min(floor_radius / 2.0)
         };
         let sweep_radius = floor_radius - wall_band;
-        let skin = self.limits.skin_mm + tolerance;
-        let mut configured_depth = self.limits.max_depth_mm;
+        let skin = limits.skin_mm + tolerance;
+        let mut configured_depth = limits.max_depth_mm;
         if let Curve3::Line { from, to } = curve
             && Unit3::new(to - from)
                 .is_some_and(|direction| direction.get().dot(axis.get()) < -1.0 + 1e-12)
         {
-            configured_depth = self.limits.skin_mm;
+            configured_depth = limits.skin_mm;
         }
         let depth = configured_depth + tolerance;
         let finish_depth = FinishStockEvidence {
@@ -273,7 +378,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         };
         let finish_width = FinishStockEvidence {
             dimension: FinishStockLimit::Width,
-            configured_limit_mm: self.limits.max_width_mm,
+            configured_limit_mm: limits.max_width_mm,
             checked_limit_mm: width,
             observed_mm: None,
             stock_above_tip_mm: None,
@@ -369,7 +474,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         // The cylindrical flank uses the stepover limit. On a bull-nose
         // corner, allow contact around the floor fillet and check for slotting
         // across the leading flank of that smaller ring.
-        let step = (self.limits.max_width_mm / 2.0).clamp(0.05, 0.50);
+        let step = (limits.max_width_mm / 2.0).clamp(0.05, 0.50);
         let density = EngagementDensity {
             axial_step_mm: 0.10,
             ..EngagementDensity::default()

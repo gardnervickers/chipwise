@@ -4,41 +4,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, coplanarWith, draftParts, extendDraft, featureChains,
-  heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
-  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, splitCommands, splitFaces, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+import { CHANGED, addChoices, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
+  flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
+  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
 
 test('display rounding never turns a partial face into a full turn or an empty selection', () => {
   assert.equal(sectorAngle(179.999999), '180°');
   assert.equal(sectorAngle(359.98), '>359.9°');
   assert.equal(sectorAngle(.02), '<0.1°');
-});
-
-test('deselected faces move once, preserving set boundaries and the saved order', () => {
-  const targets = {faces:[1, 'face-2', 3, '4', 5, 6], faceSetSizes:[1,4,1]};
-  const draft = startDraft(itemsOf(targets), 'faces', 1);
-  const split = splitFaces(targets, {...draft, faces:['face-5','03']});
-  assert.deepEqual(split, {kept:{faces:[1,3,5,6], faceSetSizes:[1,2,1]}, moved:{faces:['face-2','4']}});
-  assert.deepEqual(splitCommands('op', split), [
-    {action:'duplicate', target:'op'},
-    {action:'edit', targetFrom:0, body:{targets:split.moved}},
-    {action:'edit', target:'op', body:{targets:split.kept}},
-  ]);
-  assert.deepEqual(splitFaces(targets, {...draft, faces:[]}),
-    {kept:{faces:[1,6], faceSetSizes:[1,1]}, moved:{faces:['face-2',3,'4',5]}});
-  assert.equal(targets.faces.length, 6);
-});
-
-test('a split needs two nonempty, disjoint face selections and no other geometry source', () => {
-  const targets = {faces:['face-9',10,11]};
-  const original = startDraft(itemsOf(targets), 'faces', 0);
-  const draft = {...original, faces:[10,11]};
-  assert.deepEqual(splitFaces(targets, draft), {kept:{faces:[10,11]}, moved:{faces:['face-9']}});
-  for (const faces of [[], [9,10,11], [9,14], [9,'face-9']]) assert.equal(splitFaces(targets, {...original, faces}), null);
-  for (const other of [{chainSource:'x'}, {features:['a']}, {filter:'allTopFaces'}, {faces:[1,2,3]}, {stockChains:[{}]}])
-    assert.equal(splitFaces({...targets,...other}, draft), null);
-  assert.equal(splitFaces(targets, draft, {faces:new Set(['10','11'])}), null);
-  assert.equal(splitFaces(targets, {...draft, index:null}), null);
 });
 
 // What a guide toolpath and an area toolpath take, as the host serves them.
@@ -54,6 +27,53 @@ const loop4 = {edges:['edge-0', 'edge-1', 'edge-2', 'edge-3'], closed:true, reve
 const others = {features:['pocket:1.2'], edges:['edge-40'], stockChains:[{edges:['edge-90'], closed:true, reversed:false}], filter:{kind:'x'}};
 
 const multiset = (ids) => ids.map(String).sort();
+
+test('Face Contours saves the selected faces and filter as one recipe', () => {
+  const targets = {faces:[3], features:['pocket:3'], chains:[loop4], filter:'allPockets'};
+  const items = itemsOf(targets, null);
+  const draft = pickFaces(startDraft(items, 'faceContours'), ['face-3', 'face-9'], new Set());
+  assert.equal(commitLabel(draft, targets), 'Replace geometry');
+  assert.equal(ready(draft, capsOf({chainKinds:['closed']})), false);
+  assert.equal(ready(draft, capsOf({chainKinds:['closed'], faceContours:true})), true);
+  const saved = applyDraft(targets, items, {...draft, loops:'inner'}).targets;
+  assert.deepEqual(saved, {faceContours:{faces:[3, 9], loops:'inner'}});
+  const withStock = applyDraft({...targets, stockChains:[loop4]}, items, draft).targets;
+  assert.deepEqual(withStock.stockChains, [loop4]);
+  assert.deepEqual(targets.faces, [3]);
+
+  const resolved = itemsOf(saved, [loop4]);
+  assert.deepEqual(rowsOf(resolved, {faces:new Set(['face-3'])}), [
+    {kind:'faceContours', index:0, faces:[3, 9], loops:'inner', missing:1},
+  ]);
+  const repair = startDraft(resolved, 'faceContours', 0, {faces:new Set(['face-3'])});
+  assert.deepEqual(repair.faces, [3]);
+  assert.equal(repair.loops, 'inner');
+  assert.deepEqual(sceneOf(resolved, {draft:repair, hideSaved:false}).saved.chains, []);
+  assert.deepEqual(applyDraft(saved, resolved, repair).targets, {faceContours:{faces:[3], loops:'inner'}});
+  assert.deepEqual(removeRow(saved, resolved, rowsOf(resolved)[0]).targets, {});
+});
+
+test('the Face Contours preview uses the physical outer trim and its actual apertures', () => {
+  const face = {wires:[['rim-a'], ['rim-b'], ['aperture']], outerWireCount:2};
+  assert.deepEqual(faceContourEdges(face, 'all'), ['rim-a', 'rim-b', 'aperture']);
+  assert.deepEqual(faceContourEdges(face, 'outer'), ['rim-a', 'rim-b']);
+  assert.deepEqual(faceContourEdges(face, 'inner'), ['aperture']);
+  assert.equal(faceContourEdges({wires:face.wires}, 'outer'), null);
+  assert.deepEqual(faceContourEdges({wires:[['rim']], outerWireCount:1}, 'inner'), []);
+});
+
+test('flipping a contour only changes the cutter side and preserves pinned edits', () => {
+  const first = {...open3, waypoints:['edge-4'], side:'inside', offset:0.5, startExtension:2, endExtension:5};
+  const items = itemsOf({chains:[first, loop4]}, null);
+  let draft = startDraft(items, 'chain', 0);
+  draft = pickChain(draft, {...open3, waypoints:['edge-4', 'edge-5']});
+  draft = flipDraftSide(draft);
+  assert.equal(placementWords(draft.chain).effectiveSide, 'outside');
+  assert.deepEqual(undoPick(draft).chain, {...first, flipSide:true});
+  assert.deepEqual(redoPick(undoPick(draft)).chain, draft.chain);
+  assert.deepEqual(reverseRow({chains:[first, loop4]}, items, 0, flipChainSide).targets.chains,
+    [{...first, flipSide:true}, loop4]);
+});
 
 test('the list reads the host face sets, however its faces are spelled', () => {
   const targets = {faces:[3, 'face-7', '9', 12], faceSetSizes:[2, 1, 1]};
@@ -301,12 +321,16 @@ test('applying a chain keeps the other chains and every other target', () => {
 });
 
 test('chains from another toolpath or from feature picks are kept when one is added', () => {
-  // Linked: the draft makes a local copy of every linked chain plus the new one.
+  // Membership edits need an explicit local copy.
   const linked = {chainSource:'op-2', features:['pocket:1.2']};
   const li = itemsOf(linked, [open3, loop4]);
   assert.equal(li.origin, 'linked');
   const added = {edges:['edge-30'], closed:true, reversed:false};
-  const out = applyDraft(linked, li, pickChain(startDraft(li, 'chain'), added));
+  assert.match(applyDraft(linked, li, pickChain(startDraft(li, 'chain'), added)).error, /local copy/);
+  assert.deepEqual(removeRow(linked, li, {kind:'chain', index:0}).targets, linked);
+  const local = copyChains(linked, li);
+  const localItems = itemsOf(local, null);
+  const out = applyDraft(local, localItems, pickChain(startDraft(localItems, 'chain'), added));
   assert.deepEqual(out.targets, {features:['pocket:1.2'], chains:[open3, loop4, added]});
   // From a pocket pick: its loops are the pick's, not items, yet adding a
   // chain keeps them, since own chains replace what the picks would give.
@@ -636,4 +660,39 @@ test('across closing and opening, undo and redo each bring back that shape’s o
   assert.deepEqual(undoPick(again).chain, {...open3, endExtension:2, side:'on', offset:0.5});
   // Auto close after an undo is a new pick: it branches.
   assert.deepEqual(closeDraft(back, loop).redo, []);
+});
+
+test('receiver settings follow edge identity through reorder, reversal and reset', () => {
+  const linked = {chainSource:'op-2', stockChains:others.stockChains};
+  const original = itemsOf(linked, [open3, loop4]);
+  const first = reverseRow(linked, original, 0).targets;
+  assert.equal(first.chainSource, 'op-2');
+  assert.equal(first.chains, undefined);
+  assert.equal(first.chainUses[0].reversed, true);
+  const swapped = itemsOf(first, [loop4, reversedChain(open3)]);
+  assert.deepEqual(reverseRow(first, swapped, 1).targets, linked);
+  const edited = {...startDraft(original, 'chain', 1), chain:{...loop4, side:'outside', offset:.25}};
+  const setting = applyDraft(linked, original, edited).targets;
+  assert.equal(setting.chainUses[0].offset, .25);
+  assert.deepEqual(setting.chainUses[0].edges, loop4.edges);
+  assert.deepEqual(linkChains(setting, 'op-3'), {...linked, chainSource:'op-3'});
+  assert.match(applyDraft(setting, original, {...edited, chain:open3}).error, /source toolpath/);
+});
+
+test('reuse picks only authored face membership and leaves independent edits', async () => {
+  const {faceSources} = await import('../src/lib/reuseFaces.ts');
+  const setup = {ops:[
+    {id:'a', name:'First', targetsAuthored:true, targets:{faces:[7,8,9],faceSetSizes:[2,1]}},
+    {id:'b', name:'Coverage', targetsAuthored:false, targets:{faces:[12]}},
+    {id:'c', name:'Receiver', targetsAuthored:true, targets:{faces:[14]}}
+  ]};
+  const group = {selector:{faces:[23,27]},params:{extra:3}};
+  const sets = faceSources([setup,{ops:[
+    {id:'d',name:'Second', targetsAuthored:true, targets:{faceContours:{faces:['face-8','face-7']}}, groupOverrides:[group]}
+  ]}], 'c');
+  assert.deepEqual(sets.map(s => s.faces), [[7,8],[9],[23,27]]);
+  const draft = pickFaces(startDraft(itemsOf({}, []),'faces'), sets[2].faces, new Set());
+  group.selector.faces.pop();
+  assert.deepEqual(applyDraft({}, itemsOf({}, []),draft), {targets:{faces:[23,27]}});
+  assert.equal(undoPick(draft).faces.length, 0);
 });

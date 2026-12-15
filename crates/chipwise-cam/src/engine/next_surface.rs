@@ -1941,6 +1941,8 @@ mod tests {
             ("center", ToolContainment::Center),
             ("on", ToolContainment::On),
             ("outside", ToolContainment::Outside),
+            ("exterior_only", ToolContainment::Outside),
+            ("overhang", ToolContainment::Overhang),
         ] {
             for offset in [-0.4, 0.5] {
                 for source in [

@@ -143,6 +143,11 @@ pub(super) fn apply_batch(
         if !BATCH_ACTIONS.contains(&action) {
             return Err(ApiError::invalid(format!("unknown command {action:?}")));
         }
+        if command["body"].get("groupOverrides").is_some() {
+            return Err(ApiError::invalid(
+                "Edit geometry group overrides on the current operation outside the batch.",
+            ));
+        }
         let target = if let Some(index) = command.get("targetFrom") {
             if action != "edit" || command.get("target").is_some() {
                 return Err(ApiError::invalid(

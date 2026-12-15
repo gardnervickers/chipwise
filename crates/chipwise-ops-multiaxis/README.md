@@ -17,6 +17,11 @@ points from the tip toward the spindle. Distances are in millimetres.
   length. It samples both guides, retains polyline corners, and checks
   each ruling against the target surface. Closed guide pairs must each
   repeat their start point.
+- `SwarfInput::PairedGuides` keeps the authored sense of each polyline.
+  Directed synchronization pairs normalized arc lengths. Manual
+  synchronization interpolates between physical anchor pairs, including an
+  explicit seam pair on a closed rail. Both use the same contact and motion
+  checks.
 - Operation selection also supplies containment and avoid zones. Camcore
   checks the cutter motion against these constraints and the complete
   part, fixtures and other configured obstacles.

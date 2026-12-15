@@ -34,8 +34,12 @@ pub(super) fn geometry(
     if kind == targets::SLOT
         && let [first, second] = picks.chains.as_slice()
     {
-        let rims = [first, second]
-            .map(|chain| surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform)));
+        let rims = [first, second].map(|chain| {
+            surface
+                .part
+                .resolve_curve(chain)
+                .map(|curve| curve.in_frame(&transform))
+        });
         if let [Ok(near), Ok(far)] = &rims
             && !near.closed
             && !far.closed
@@ -49,7 +53,10 @@ pub(super) fn geometry(
     // takes one: its first and last straight runs are the opposing walls.
     if kind == targets::SLOT
         && let [chain] = picks.chains.as_slice()
-        && let Ok(rim) = surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform))
+        && let Ok(rim) = surface
+            .part
+            .resolve_curve(chain)
+            .map(|curve| curve.in_frame(&transform))
         && !rim.closed
         && let Some([near, far]) = slot::opposing_runs(&rim)
         && let Some(floor) = wall_floor(surface, [chain, chain], &transform)
@@ -94,8 +101,13 @@ pub(super) fn geometry(
                     .and_then(|b| b["floor_z"].as_f64())
                     .unwrap_or(z);
                 let profile = profile::bulges(surface.part, chain, &guide.points, &transform)?;
-                let profile = placement::offset(chain, profile)?;
+                let mut placement = chain.clone();
+                if chain.flip_side {
+                    placement.side = chain.side.map(crate::ChainSide::opposite);
+                }
+                let profile = placement::offset(&placement, profile)?;
                 let mut region = json!({"guide_profile":profile, "closed":guide.closed,
+                    "guide_edges":chain.edges, "flip_side":chain.flip_side,
                     "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor});
                 // The chain's own side outranks the operation's and the wall's.
                 if let Some(side) = chain.side {
@@ -344,7 +356,12 @@ fn wall_floor(
             let (start, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
             for index in indices.iter().skip(start * 3).take(count * 3) {
                 let at = index.as_u64()? as usize * 3;
-                let point = std::array::from_fn(|i| positions.get(at + i).and_then(Value::as_f64).unwrap_or(f64::NAN));
+                let point = std::array::from_fn(|i| {
+                    positions
+                        .get(at + i)
+                        .and_then(Value::as_f64)
+                        .unwrap_or(f64::NAN)
+                });
                 lowest = lowest.min(transform(point)[2]);
             }
         }

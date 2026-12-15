@@ -7,7 +7,9 @@ import { addChoices, type Caps, type Draft, type ItemKind } from './geometryEdit
 
 export interface GeometrySpec {
   editor: string, label: string,
+  axialSelection?: boolean,
   completeCylinders?: boolean,
+  guideRoles?: string[],
   scope?: {id: string, label: string, filter?: string},
   featureMode?: string,
 }
@@ -15,15 +17,16 @@ export interface GeometrySpec {
 // The items each editor adds to its list, in its order; what the kind's
 // caps do not take is left out. Holes are picked in the features box only;
 // edges to break add chains and, where declared, the faces beside them.
-interface Flow {items: ItemKind[], planarRims?: boolean, seats?: boolean}
+interface Flow {items: ItemKind[], planarRims?: boolean, seats?: boolean, contourSide?: boolean}
 const FLOWS = {
-  area:{items:['chain', 'faces'], planarRims:true},
-  contour:{items:['chain', 'faces'], planarRims:true},
-  trace:{items:['chain', 'faces']},
-  surface:{items:['faces', 'chain']},
-  rotary:{items:['chain', 'faces']},
+  area:{items:['chain', 'faces', 'faceContours'], planarRims:true},
+  contour:{items:['chain', 'faces', 'faceContours'], planarRims:true, contourSide:true},
+  trace:{items:['chain', 'faces', 'faceContours']},
+  surface:{items:['faces', 'chain', 'faceContours']},
+  rotary:{items:['chain', 'faces', 'faceContours']},
+  swarf:{items:['faces', 'chain']},
   holes:{items:[]},
-  chamfer:{items:['chain', 'faces'], planarRims:true, seats:true},
+  chamfer:{items:['chain', 'faces', 'faceContours'], planarRims:true, seats:true},
 } satisfies Record<string, Flow>;
 export type EditorName = keyof typeof FLOWS;
 export const flowOf = (editor: EditorName | null): Flow | null => editor ? FLOWS[editor] : null;
@@ -48,6 +51,7 @@ export function addsOf(editor: EditorName | null, caps: Caps): ItemKind[] {
 // A planner-generated contour or feature pick never implies an edge pick.
 export function itemChosen(kind: ItemKind, targets: any, draft: Draft | null) {
   if (draft) return draft.kind === kind;
+  if (kind === 'faceContours') return Boolean(targets?.faceContours);
   return kind === 'faces' ? Boolean(targets?.faces?.length)
     : Boolean(targets?.chains?.length || typeof targets?.chainSource === 'string');
 }

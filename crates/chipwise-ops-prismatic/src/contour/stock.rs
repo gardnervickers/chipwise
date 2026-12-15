@@ -287,7 +287,11 @@ impl Contour {
     /// plan of everything standing above the floor. A grid can miss a peak
     /// narrower than its pitch, a quarter of the cutter's diameter at most;
     /// the first level then takes that much more than a step there.
-    fn stock_top(&self, ctx: &PatternCtx<'_>, frame: &PlaneFrame) -> Result<Option<f64>, PlanError> {
+    fn stock_top(
+        &self,
+        ctx: &PatternCtx<'_>,
+        frame: &PlaneFrame,
+    ) -> Result<Option<f64>, PlanError> {
         let Some(stock) = ctx.stock else {
             return Ok(None);
         };
@@ -484,7 +488,7 @@ impl Contour {
                         .offset(MetricFrame::IDENTITY, distance, options, tol, fitting_share)
                         .map_err(geometry_error)?;
                     for ring in offset.rings {
-                        let ring = if boundary.reverse(&ring, self.direction, true) {
+                        let ring = if boundary.reverse(&ring, self.direction.climb_at(0), true) {
                             ring.reversed()
                         } else {
                             ring
@@ -774,7 +778,7 @@ fn anchored_tabs(
     )?;
     let mut anchors = Vec::new();
     for ring in offset.rings {
-        let ring = if boundary.reverse(&ring, profile.direction, true) {
+        let ring = if boundary.reverse(&ring, profile.direction.climb_at(0), true) {
             ring.reversed()
         } else {
             ring

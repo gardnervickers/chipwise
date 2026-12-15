@@ -22,11 +22,52 @@ use chipwise_geom::{
     Curve3, Point2, Point3, PointIn, Rigid, Unit3, Vec3,
     plane2d::{Contour2, Seg2, TabPlacement, TabShape},
 };
-use chipwise_ops_prismatic::contour::{Lead, Side, Tabs};
+use chipwise_ops_prismatic::contour::{Direction, Lead, Side, Tabs};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use coupons::{boss, compound_mount, groove, inside_pocket, lead_plate, tab_coupon};
 use oracle::{Run, cuts, plan, plan_timed, verify};
+
+#[test]
+fn open_contour_alternates_linked_cuts_without_crossing_its_guide() {
+    let (case, mut contour) = lead_plate();
+    // The stock cap sits entirely above the target and admits a cut on
+    // either side of the X-axis guide. Both guide ends are clear of stock.
+    contour.floor = 0.03;
+    contour.stepdown = 0.091;
+    contour.direction = Direction::BothWays { climb_first: true };
+    let radius = case.tools[0].simulator().unwrap().diameter / 2.;
+    for (side, y, first) in [(Side::Inside, radius, 1.), (Side::Outside, -radius, -1.)] {
+        contour.boundaries[0].side = side;
+        let path = plan(
+            &case,
+            &contour,
+            &Run::xyz(),
+            &Fixed(Unit3::Z),
+            &oracle::plane(),
+        )
+        .unwrap();
+        let mut strokes = Vec::new();
+        for movement in cuts(&path) {
+            let a = movement.curve.start();
+            let b = movement.curve.end();
+            if (b.z - a.z).abs() > 1e-8 || (b.x - a.x).abs() < 1.0 {
+                continue;
+            }
+            assert!((a.y - y).abs() < 1e-8 && (b.y - y).abs() < 1e-8);
+            strokes.push((a.z, (b.x - a.x).signum()));
+        }
+        assert_eq!(strokes.len(), 3, "{strokes:?}");
+        for ((actual_z, direction), (z, expected_direction)) in
+            strokes
+                .into_iter()
+                .zip([(0.21, first), (0.12, -first), (0.03, first)])
+        {
+            assert!((actual_z - z).abs() < 1e-8);
+            assert_eq!(direction, expected_direction);
+        }
+    }
+}
 
 #[test]
 fn exterior_mixed_wall_and_even_stepdowns() {

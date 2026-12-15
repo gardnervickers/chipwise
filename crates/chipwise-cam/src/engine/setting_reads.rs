@@ -392,6 +392,11 @@ impl<'a> PlanOperation<'a> {
         Self::new(operation, &UNRECORDED)
     }
 
+    /// Group overrides are keyed as part of the operation's local inputs.
+    pub fn group_overrides(self) -> &'a [crate::feature_groups::GroupOverride] {
+        &self.operation.group_overrides
+    }
+
     pub fn id(self) -> &'a str {
         &self.operation.id
     }

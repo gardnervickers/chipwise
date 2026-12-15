@@ -360,6 +360,11 @@ pub(crate) fn is_holes(kind: OpKind) -> bool {
     kind == HOLES
 }
 
+/// Toolpath kinds that accept an authored axial drill selection.
+pub const fn axial_selection(kind: OpKind) -> bool {
+    matches!(kind, OpKind::Holes | OpKind::Drilling)
+}
+
 /// The cycle a chosen hole method holds the shared hole planner to: a
 /// helical bore, or a drill (never a mill) for Drill and Peck drill.
 pub const DRILL_METHOD: &str = "drill";
@@ -387,6 +392,29 @@ pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
         OpKind::WrappedPocket | OpKind::RotaryRough | OpKind::RotaryFinish => &["closed"],
         _ => &["open", "closed"],
     }
+}
+
+/// Operations that can use closed chains as their complete geometry pick.
+pub fn face_contours(kind: OpKind) -> bool {
+    kind != OpKind::SwarfFinish
+        && chain_kinds(kind).contains(&"closed")
+        && (matches!(
+            kind,
+            OpKind::OutsideProfile
+                | OpKind::WallFinish
+                | OpKind::Trace
+                | OpKind::EdgeChamfer
+                | OpKind::Slot
+                | OpKind::WrappedPocket
+                | OpKind::WrappedTrace
+        ) || matches!(
+            kind.spec().targets.resolution,
+            Resolution::Facing
+                | Resolution::Roughing
+                | Resolution::Rest
+                | Resolution::Flat
+                | Resolution::Surface
+        ))
 }
 
 /// Methods that consume independent tangent extensions on open guide chains.

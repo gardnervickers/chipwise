@@ -102,6 +102,10 @@ pub struct PassInfo {
     /// A step within the pattern's finishing region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_link: Option<FinishLink>,
+    /// Further limit axial finish stock for this pass and its leads (mm).
+    /// The shared linker also enforces the operation's finish limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_axial_limit_mm: Option<f64>,
     /// An optional approach across the pattern's interior at this start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_runway: Option<EntryRunway>,
@@ -125,6 +129,7 @@ impl PassInfo {
             closed_cavity_depth_mm: None,
             loop_seam: None,
             finish_link: None,
+            finish_axial_limit_mm: None,
             entry_runway: None,
             wear: None,
             section: None,

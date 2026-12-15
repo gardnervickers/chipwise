@@ -51,6 +51,7 @@ export function select(id: string | null) {
   // goes when another is opened.
   if (S.geoReview?.op !== id) S.geoReview = null;
   if (S.geo?.op !== id) S.geo = null;
+  if (S.geoGroup?.op !== id) S.geoGroup = null;
   S.geoHover = S.geoAim = null;
   pauseChain();
   if (S.valuePick?.op !== id) S.valuePick = null;

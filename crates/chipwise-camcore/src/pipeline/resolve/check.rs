@@ -203,11 +203,15 @@ impl PassResolver<'_, '_, '_> {
             .samples
             .first()
             .map_or(Unit3::Z, |sample| sample.axis);
-        let planar_guide = if fixed_path && check_only && !FILTER && !AVOID {
-            self.planar_clearance.for_path(env, &located.samples)
-        } else {
-            None
-        };
+        // Retained floors are checked independently for every original pose
+        // and curve. They do not invalidate a fixed-scene planar certificate.
+        let only_retained_flats = self.avoids.is_some_and(|avoid| avoid.only_retained_flats());
+        let planar_guide =
+            if fixed_path && check_only && ((!FILTER && !AVOID) || only_retained_flats) {
+                self.planar_clearance.for_path(env, &located.samples)
+            } else {
+                None
+            };
         let mut open_probes_clear = self.checker.open_probe_checker(path_axis);
         let mut unresolved_policy = None;
         let mut clearance_anchor: Option<PoseMargins> = None;
@@ -489,6 +493,9 @@ impl PassResolver<'_, '_, '_> {
             } else {
                 None
             };
+            if let Some(hit) = avoid.filter(|hit| hit.retained_flat) {
+                return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
+            }
             if avoid.is_some_and(|hit| hit.trim_pass) {
                 pieces.split(SplitReason::Avoid);
                 continue;
@@ -745,7 +752,9 @@ impl PassResolver<'_, '_, '_> {
                         pieces.split(SplitReason::SweepCollision);
                     }
                 } else if let Some(hit) = avoid {
-                    if !hit.trim_pass && !crate::pipeline::collision::trims(job) {
+                    if hit.retained_flat
+                        || !hit.trim_pass && !crate::pipeline::collision::trims(job)
+                    {
                         return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
                     }
                     pieces.split(SplitReason::Avoid);

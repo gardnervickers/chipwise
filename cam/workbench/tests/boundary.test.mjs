@@ -21,10 +21,19 @@ test('a silhouette limit is set, edited and reset to none', () => {
   assert.deepEqual(set, {value:{source:{kind:'silhouette'}, mode:'center', offset:0}});
   const saved = {value:set.value};
   assert.equal(control.parts(saved, ctx).mode, 'silhouette');
-  assert.deepEqual(control.read({cutter:'outside', offset:'2,5'}, saved, ctx), {value:{source:{kind:'silhouette'}, mode:'outside', offset:2.5}});
+  assert.deepEqual(control.read({cutter:'overhang', offset:'2,5'}, saved, ctx), {value:{source:{kind:'silhouette'}, mode:'overhang', offset:2.5}});
   assert.deepEqual(control.read({mode:'none'}, saved, ctx), {reset:true});
   assert.deepEqual(control.read({__op:'clear'}, saved, ctx), {reset:true});
   assert.deepEqual(control.read({__op:'clear'}, unset, ctx), {same:true});
+});
+
+test('overhang and exterior-only are separate choices and saved outside keeps its meaning', () => {
+  const saved = {value:{source:{kind:'silhouette'}, mode:'outside', offset:0}};
+  const adaptive = {...ctx, kind:{schema:{targets:{stockContours:true}}}};
+  assert.equal(control.parts(saved, ctx).cutter, 'exterior_only');
+  assert.equal(control.parts(saved, adaptive).cutter, 'overhang');
+  assert.equal(control.read({offset:'-0.2'}, saved, adaptive).value.mode, 'overhang');
+  assert.equal(control.read({offset:'-0.2'}, saved, ctx).value.mode, 'exterior_only');
 });
 
 test('a rectangle starts from the part box and refuses an inverted edit', () => {

@@ -31,6 +31,8 @@
 .geo-item .warn { color: var(--amber-ink); font-size: 12px; white-space: nowrap; }
 .geo-item .tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .geo-item .tools .x:hover:not(:disabled) { color: var(--bad); background: var(--bad-bg); }
+.geo-item .axial-readout { display: grid; white-space: normal; }
+.geo-item .axial-readout .detail { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
 
 /* The item being picked: orange edge and wash, what is being done in the
    accent, its count the heaviest line, its shape a tag beside it. */
@@ -56,3 +58,20 @@
    shortcuts can come and go or wrap below without moving the target. */
 .draft-actions { display: flex; flex-wrap: wrap-reverse; gap: 6px; align-items: center; }
 .draft-actions .acts { flex-wrap: nowrap; margin-left: auto; }
+.guide-stations { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+
+.feature-allowance { min-width: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg-0); }
+.feature-allowance.selected, .feature-allowance:hover { border-color: var(--line-2); }
+.feature-allowance.selected .allowance-head { color: var(--accent); background: var(--accent-bg); }
+.allowance-section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.allowance-head { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; width: 100%; min-width: 0; column-gap: 8px;
+  align-items: center; padding: 5px 8px; text-align: left; border-radius: var(--r); }
+.allowance-head .allowance-detail { grid-column: 1; font-size: 11.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.allowance-status { color: var(--text-2); font-size: 11.5px; }
+.allowance-head > .allowance-status { grid-column: 2; grid-row: 1 / 3; }
+.allowance-head > svg { grid-column: 3; grid-row: 1 / 3; width: 14px; height: 14px; fill: none; stroke: currentColor; }
+.allowance-head > .allowance-clear { grid-column: 2 / 4; grid-row: 1 / 3; }
+.allowance-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(68px, .7fr) auto; align-items: center; gap: 5px;
+  padding: 5px 8px; border-top: 1px solid var(--line); }
+.allowance-error { grid-column: 1 / -1; color: var(--amber-ink); font-size: 12px; }
+.allowance-total { grid-column: 1 / -1; color: var(--text-2); font-size: 11.5px; }

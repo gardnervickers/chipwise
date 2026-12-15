@@ -44,6 +44,9 @@ pub struct WallBandIntent {
     pub nominal_floor_z: f64,
     /// Floor after the depth limit but before floor clearance.
     pub selected_floor_z: f64,
+    /// Effective clearance for this wall, including an authored group override.
+    #[serde(default)]
+    pub floor_clearance_mm: f64,
     /// Deepest tip height, including the floor clearance.
     pub cut_z: f64,
     /// Additional radial protection for uncertain geometry.

@@ -6,6 +6,74 @@ use serde_json::json;
 
 const BLOCK: &str = include_str!("../../../../cam/fixtures/coupons/tall-block.step");
 
+#[test]
+fn face_contours_remap_sources_atomically_and_keep_the_loop_filter() {
+    let old = analyse_step(BLOCK.as_bytes()).unwrap();
+    let raised = BLOCK
+        .replace(",30.));", ",37.));")
+        .replace("(30.,0.)", "(37.,0.)");
+    let new = analyse_step(raised.as_bytes()).unwrap();
+    let top = |part: &Part| {
+        faces(part)
+            .into_iter()
+            .find(|(_, f)| f.direction == Some([0., 0., 1.]))
+            .unwrap()
+            .0
+    };
+    let recipe = crate::FaceContours {
+        faces: vec![top(&old)],
+        loops: crate::FaceContourLoops::Outer,
+    };
+    let targets = OperationTargets {
+        face_contours: Some(recipe.clone()),
+        ..Default::default()
+    };
+    let mut suggested = Operation::new(OpKind::Trace);
+    suggested.set_targets(targets.clone());
+    let mut job = Job {
+        operations: vec![
+            Operation {
+                targets: Some(targets),
+                ..Operation::new(OpKind::Trace)
+            },
+            suggested,
+        ],
+        ..Job::default()
+    };
+    job.step.sha256.clone_from(&old.sha256);
+    let before = serde_json::to_value(&job).unwrap();
+    let mut matched = matches(&old, &new);
+    let mapped = matched.faces.remove(&top(&old)).unwrap();
+    let detached = renumber(&mut job, &matched);
+    assert_eq!(detached.len(), 2, "{detached:?}");
+    assert!(
+        detached
+            .iter()
+            .all(|item| item.picks[0].contains("Face Contours"))
+    );
+    assert_eq!(serde_json::to_value(&job).unwrap(), before);
+    matched.faces.insert(top(&old), mapped);
+    assert!(renumber(&mut job, &matched).is_empty());
+    let wanted = crate::FaceContours {
+        faces: vec![top(&new)],
+        ..recipe
+    };
+    let authored = job.operations[0].targets.as_ref().unwrap();
+    let override_ =
+        &job.operations[1].overrides[crate::operation_targets::WORKBENCH_TARGETS]["selection"];
+    assert_eq!(authored.face_contours.as_ref(), Some(&wanted));
+    assert!(authored.chains.is_empty());
+    assert_eq!(override_["faceContours"], json!(wanted));
+    assert!(override_.get("chains").is_none());
+    let setup = json!({"origin_model":[0,0,0], "rotation":[[1,0,0],[0,1,0],[0,0,1]]});
+    let surface = crate::operation_targets::SurfaceTargets::new(&new, &setup);
+    let geometry = crate::operation_targets::geometry(&job.operations[0], &[], &surface).unwrap();
+    let contour: GeometryChain =
+        serde_json::from_value(geometry["resolved_chains"][0].clone()).unwrap();
+    let points = new.resolve_chain(&contour).unwrap();
+    assert!(points.iter().all(|point| (point[2] - 37.).abs() < 1e-9));
+}
+
 fn vertical(part: &Part) -> usize {
     part.mesh["edges"]
         .as_array()

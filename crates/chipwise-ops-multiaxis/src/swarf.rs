@@ -32,6 +32,40 @@ pub enum SwarfInput {
         /// Guide at the spindle end of the rulings, in millimetres.
         upper: Vec<Point3>,
     },
+    /// Pair guides in their authored directions, with optional physical station anchors.
+    PairedGuides {
+        /// Guide at the tip end of the rulings, in millimetres.
+        lower: Vec<Point3>,
+        /// Guide at the spindle end of the rulings, in millimetres.
+        upper: Vec<Point3>,
+        /// How stations on the two guides correspond.
+        synchronization: SwarfSynchronization,
+    },
+}
+
+/// Station correspondence for an independently directed guide pair.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SwarfSynchronization {
+    /// Pair equal fractions measured from the two authored starts.
+    #[default]
+    Directed,
+    /// Match the given physical pairs in forward order. An open pair also
+    /// matches its endpoints. For closed rails the first pair is the seam.
+    Manual {
+        /// Ordered pairs of part-frame points, in millimetres.
+        pairs: Vec<SwarfStationPair>,
+    },
+}
+
+/// A physical station on each directed rail.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwarfStationPair {
+    /// Point on the tip-end guide.
+    pub lower: Point3,
+    /// Point on the spindle-end guide.
+    pub upper: Point3,
 }
 
 /// Travel direction for a clockwise spindle viewed from the spindle end.

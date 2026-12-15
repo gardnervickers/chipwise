@@ -84,10 +84,15 @@ impl Dimensions {
             .ok_or("Hole geometry needs a mouth level.")?;
         let spot = matches!(kind, HoleKind::SpotDrill);
         let drill = matches!(kind, HoleKind::Drilling);
+        let point_bottom = group["point_bottom_z"].as_f64();
+        if point_bottom.is_some() && !drill {
+            return Err("Hole points require a drilling cycle and drill tool.".into());
+        }
         let feature_through = group["bottom"] == "through" || group["through"] == true;
         let diameter = group["major"]
             .as_f64()
             .or_else(|| group["diameter"].as_f64())
+            .or_else(|| point_bottom.map(|_| tool_diameter))
             .ok_or("Hole geometry needs a diameter.")?;
         let floor = group["bottom_z"]
             .as_f64()
@@ -97,7 +102,10 @@ impl Dimensions {
         } else {
             top - floor.ok_or("Hole geometry needs a bottom level.")?
         };
-        let selected_floor = match heights.and_then(|h| h.get(Slot::Bottom)) {
+        let selected_floor = match heights
+            .filter(|_| point_bottom.is_none())
+            .and_then(|h| h.get(Slot::Bottom))
+        {
             Some(Level::At(z)) => Some(z),
             Some(Level::Hole { anchor, offset }) => {
                 let base = match anchor {
@@ -145,7 +153,7 @@ impl Dimensions {
             && selected_floor
                 .zip(floor)
                 .is_none_or(|(selected, exit)| selected <= exit);
-        let explicit_tip = explicit_number(operation, &params::DEPTH_Z)?;
+        let explicit_tip = point_bottom.or(explicit_number(operation, &params::DEPTH_Z)?);
         let chamfer = matches!(
             heights.and_then(|h| h.get(Slot::Bottom)),
             Some(Level::Chamfer { .. })
@@ -329,7 +337,11 @@ impl Dimensions {
         Ok(Self {
             top,
             backing_allowance,
-            modeled_floor: floor,
+            modeled_floor: if point_bottom.is_some() {
+                None
+            } else {
+                group["axial_site"]["segmentBottomZ"].as_f64().or(floor)
+            },
             bottom: selected_floor.or(floor),
             stop,
             depth,

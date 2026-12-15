@@ -8,7 +8,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{
     Chart, FaceId, Part, Point3, PointIn, RemovalCylinder, Rigid,
-    plane2d::{Contour2, Region2},
+    plane2d::{Contour2, Region2, Seg2},
 };
 use chipwise_ops_prismatic::{
     contour::{Boundary, Direction, Side},
@@ -77,6 +77,10 @@ enum WallSide {
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
+    fn supports_group_overrides(&self) -> bool {
+        true
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -154,9 +158,16 @@ impl NextPlanner for Planner {
             })?;
 
         let setup = input.resolved_setup;
+        let grouped = !operation.group_overrides().is_empty();
         input.plan_intent(tool_id, intent, chain, |target: &WallIntent| {
             let chart = target.frame.chart();
-            let bands = reachable_bands(target, operation.id(), 2.0 * cutter_radius, tolerance)?;
+            let (bands, floor_skins) = reachable_bands(
+                target,
+                operation.id(),
+                2.0 * cutter_radius,
+                tolerance,
+                floor_stock,
+            )?;
             let depth = target
                 .bands
                 .iter()
@@ -179,13 +190,41 @@ impl NextPlanner for Planner {
                 // with a larger cutter cannot reach it beside the wall.
                 floor_skin_mm: (floor_stock - target.floor_clearance_mm).max(0.0),
             };
-            let pattern = WallFinish::new(bands.clone(), options).with_modeled_bores(bores.clone());
+            let pattern_with_limits = |axial: Option<&[f64]>| {
+                let pattern =
+                    WallFinish::new(bands.clone(), options).with_modeled_bores(bores.clone());
+                if let Some(axial) = axial {
+                    pattern.with_floor_skin_by_band(axial.to_vec())
+                } else {
+                    pattern
+                }
+            };
+            let nominal_limits = grouped.then_some(floor_skins.as_slice());
+            let pattern = pattern_with_limits(nominal_limits);
             let mut links = pattern.link_options();
             // The user's lead comes first; the pattern's tangent line stays as
             // the fallback for a slot too narrow to turn an arc in.
             // Where floor stock stands under the lead, the same lead with a
             // vertical arc starts above it and cuts down to depth off the wall.
-            let rise = options.lead_radius_mm.max(2.0 * options.floor_skin_mm);
+            let lead_skin = nominal_limits
+                .and_then(|limits| limits.iter().copied().reduce(f64::max))
+                .unwrap_or(options.floor_skin_mm);
+            if grouped && let Some(stock) = &mut links.stock.finish {
+                stock.max_depth_mm = lead_skin;
+                stock.skin_mm = lead_skin;
+            }
+            let rise = options.lead_radius_mm.max(2.0 * lead_skin);
+            if grouped {
+                check_group_clearance(
+                    target,
+                    operation.id(),
+                    cutter_radius,
+                    leads,
+                    rise,
+                    tolerance,
+                )?;
+            }
+
             for styles in [&mut links.leads.inbound, &mut links.leads.outbound] {
                 let line = styles[1];
                 *styles = vec![
@@ -221,46 +260,59 @@ impl NextPlanner for Planner {
                 clearance_margin,
                 parameters: Default::default(),
             };
-            let retry_pattern = WallFinish::new(bands, options)
-                .with_modeled_bores(bores)
-                .with_radial_step_limit(max_radial * 0.5);
+            let retry_pattern =
+                pattern_with_limits(nominal_limits).with_radial_step_limit(max_radial * 0.5);
+            let broad_patterns = nominal_limits.map(|limits| {
+                let retry_floor = super::finish_excess::safe_axial_floor(2.0 * cutter_radius);
+                let axial: Vec<_> = limits.iter().map(|limit| limit.max(retry_floor)).collect();
+                (
+                    pattern_with_limits(Some(&axial)),
+                    pattern_with_limits(Some(&axial)).with_radial_step_limit(max_radial * 0.5),
+                )
+            });
             let safe = super::finish_excess::safe_limits(
                 links.stock.finish.expect("wall finishing checks its stock"),
                 2.0 * cutter_radius,
                 super::finish_excess::Engagement::Side,
             );
-            let mut used_pattern = &pattern;
             let plan = super::finish_excess::plan(
                 links,
                 safe,
                 setup,
-                |links| match chain(&job, links.clone()) {
-                    Err(NextPlanError::Pipeline { source, .. })
-                        if source.kind.is_finish_stock_refusal() =>
-                    {
-                        // An inside turn can move the cutter centre in two
-                        // directions at once. Retry with smaller radial
-                        // increments and certify each against the accepted
-                        // cutting prefix.
-                        let mut links = links;
-                        links.stock.linking = StockLinking::Rolling;
-                        chain(
-                            &OpInput {
-                                pattern: &retry_pattern,
-                                ..job.clone()
-                            },
-                            links,
-                        )
-                        .map(|planned| (planned, true))
+                |links, retry| {
+                    let (direct, reduced) = match (retry, &broad_patterns) {
+                        (true, Some((direct, reduced))) => (direct, reduced),
+                        _ => (&pattern, &retry_pattern),
+                    };
+                    let job = OpInput {
+                        pattern: direct,
+                        ..job.clone()
+                    };
+                    match chain(&job, links.clone()) {
+                        Err(NextPlanError::Pipeline { source, .. })
+                            if source.kind.is_finish_stock_refusal() =>
+                        {
+                            // An inside turn can move the cutter centre in two
+                            // directions at once. Retry with smaller radial
+                            // increments and certify each against the accepted
+                            // cutting prefix.
+                            let mut links = links;
+                            links.stock.linking = StockLinking::Rolling;
+                            chain(
+                                &OpInput {
+                                    pattern: reduced,
+                                    ..job.clone()
+                                },
+                                links,
+                            )
+                            .map(|planned| (planned, reduced))
+                        }
+                        result => result.map(|planned| (planned, direct)),
                     }
-                    result => result.map(|planned| (planned, false)),
                 },
                 |failure| link_error(failure, setup),
             );
-            let ((mut planned, retried), warning) = plan?;
-            if retried {
-                used_pattern = &retry_pattern;
-            }
+            let ((mut planned, used_pattern), warning) = plan?;
             planned.spindle_rpm = Some(rpm);
             planned.record.leads = lead_record.outcomes();
             if planned.path.is_some() {
@@ -306,9 +358,14 @@ fn resolve(
     let mut bands = Vec::new();
     let mut bores = Vec::new();
     let floor_clearance = allowance(&LEAVE_FLOORS, DEFAULT_FLOOR_CLEARANCE_MM)?;
-    let regions = input.geometry["regions"]
-        .as_array()
-        .map_or_else(|| std::slice::from_ref(input.geometry), Vec::as_slice);
+    let authored = crate::feature_groups::resolve(
+        operation.kind(),
+        input.geometry,
+        operation.group_overrides(),
+    )
+    .map_err(error)?;
+    let mut applied = BTreeSet::new();
+    let regions = crate::feature_groups::regions(input.geometry);
     for region in regions {
         let resolved: Vec<ResolvedBand> = region.get("wall_bands")
                 .ok_or_else(|| error("Select a complete pocket wall, island wall, or stepped shoulder with a resolved wall band.".into()))
@@ -321,6 +378,17 @@ fn resolve(
             );
         }
         for band in resolved {
+            let band_faces = band
+                .faces
+                .iter()
+                .map(|&id| u32::try_from(id).map(FaceId))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| error(format!("Invalid wall face selection. {err}")))?;
+            let mut selector = band_faces.clone();
+            selector.sort_unstable();
+            selector.dedup();
+            let band_allowance = authored.get(&selector).and_then(|a| a.wall_floor_clearance);
+            let clearance = band_allowance.unwrap_or(floor_clearance);
             let witness = band.profile.first().map(|&[x, y, _]| {
                 frame
                     .apply_point(PointIn::new(Point3::new(x, y, band.floor_z)))
@@ -343,7 +411,10 @@ fn resolve(
             }
             let contour = Contour2::from_bulges(&band.profile, band.closed, tolerance)
                 .map_err(|err| error(format!("Invalid wall profile. {err}")))?;
-            let cut_z = floor + floor_clearance;
+            let cut_z = floor + clearance;
+            if band_allowance.is_some() {
+                applied.insert(selector);
+            }
             if !cut_z.is_finite() || cut_z >= band.top_z {
                 return Err(wall_error(
                     operation.id(),
@@ -388,12 +459,8 @@ fn resolve(
                         WallSide::Outside => Side::Outside,
                     },
                 },
-                faces: band
-                    .faces
-                    .iter()
-                    .map(|&id| u32::try_from(id).map(FaceId))
-                    .collect::<Result<_, _>>()
-                    .map_err(|err| error(format!("Invalid wall face selection. {err}")))?,
+                faces: band_faces,
+                floor_clearance_mm: clearance,
                 top_z: band.top_z,
                 nominal_floor_z: band.floor_z,
                 selected_floor_z: floor,
@@ -401,6 +468,11 @@ fn resolve(
                 island_pocket,
             });
         }
+    }
+    if applied.len() != authored.len() {
+        return Err(error(
+            "A wall finish group lies outside the operation's depth limits.".into(),
+        ));
     }
     if bands.is_empty() {
         return Err(error(
@@ -444,6 +516,97 @@ fn resolve(
     ))
 }
 
+/// The grouped order can cut a neighboring wall closer to its floor than
+/// requested when two guides share the same axial interval. Certify separation
+/// for the cutter and its leads anywhere that difference can matter. Travel
+/// between those runs is checked separately by the common stock linker.
+fn check_group_clearance(
+    target: &WallIntent,
+    operation: &str,
+    radius: f64,
+    leads: Leads,
+    fallback_lead_rise: f64,
+    tolerance: f64,
+) -> Result<(), NextPlanError> {
+    let lead_reach = [leads.lead_in, leads.lead_out]
+        .into_iter()
+        .flatten()
+        .map(|lead| {
+            2.0 * lead.radius + lead.line_length + lead.vertical_radius.max(fallback_lead_rise)
+        })
+        .fold(Leads::default_radius(radius) + fallback_lead_rise, f64::max);
+    for moving in &target.bands {
+        for retained in &target.bands {
+            if moving.floor_clearance_mm == retained.floor_clearance_mm
+                || moving.cut_z >= retained.cut_z - tolerance
+                || moving.top_z <= retained.selected_floor_z
+                || retained.floor_clearance_mm <= tolerance
+            {
+                continue;
+            }
+            let a = &moving.boundary.contour;
+            let b = &retained.boundary.contour;
+            let reach = 2.0 * (radius + target.incoming_radial_stock_mm)
+                + moving.mesh_reserve_mm
+                + retained.mesh_reserve_mm
+                + lead_reach
+                + tolerance
+                + a.approximation().total_error_mm()
+                + b.approximation().total_error_mm();
+            if a.bounds().expanded(reach).intersects(&b.bounds())
+                && !a.segments().iter().all(|&a| {
+                    b.segments().iter().all(|&b| {
+                        let mut remaining = 256;
+                        separated_guides((a, 0.0, 1.0), (b, 0.0, 1.0), reach, &mut remaining)
+                    })
+                })
+            {
+                return Err(wall_error(
+                    operation,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    format!(
+                        "The wall at Z{:.3} mm cannot reach Z{:.3} mm without risking the floor clearance of nearby wall faces {:?}. Use matching clearances, shorter leads, or a smaller cutter.",
+                        moving.nominal_floor_z,
+                        moving.cut_z,
+                        retained.faces.iter().map(|face| face.0).collect::<Vec<_>>(),
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A midpoint is at most half the sub-arc length from any point of its
+/// sub-arc. Subdivision gives a separation proof without sampling gaps.
+fn separated_guides(
+    (a, a0, a1): (Seg2, f64, f64),
+    (b, b0, b1): (Seg2, f64, f64),
+    reach: f64,
+    remaining: &mut usize,
+) -> bool {
+    let am = 0.5 * (a0 + a1);
+    let bm = 0.5 * (b0 + b1);
+    let d = a.point_at(am).distance(b.point_at(bm));
+    let ra = 0.5 * (a1 - a0) * a.length();
+    let rb = 0.5 * (b1 - b0) * b.length();
+    if d > reach + ra + rb {
+        return true;
+    }
+    if d <= reach || *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    if ra >= rb {
+        separated_guides((a, a0, am), (b, b0, b1), reach, remaining)
+            && separated_guides((a, am, a1), (b, b0, b1), reach, remaining)
+    } else {
+        separated_guides((a, a0, a1), (b, b0, bm), reach, remaining)
+            && separated_guides((a, a0, a1), (b, bm, b1), reach, remaining)
+    }
+}
+
 fn wall_error(
     operation: &str,
     witness: Option<Point3>,
@@ -469,8 +632,10 @@ fn reachable_bands(
     operation: &str,
     diameter: f64,
     tolerance: f64,
-) -> Result<Vec<WallBand>, NextPlanError> {
+    floor_stock: f64,
+) -> Result<(Vec<WallBand>, Vec<f64>), NextPlanError> {
     let mut bands = Vec::new();
+    let mut floor_skins = Vec::new();
     for band in &target.bands {
         let guide = &band.boundary.contour;
         let contours = if let Some(pocket) = &band.island_pocket {
@@ -503,6 +668,10 @@ fn reachable_bands(
         } else {
             vec![guide.clone()]
         };
+        floor_skins.extend(std::iter::repeat_n(
+            (floor_stock - band.floor_clearance_mm).max(0.0),
+            contours.len(),
+        ));
         bands.extend(contours.into_iter().map(|contour| WallBand {
             boundary: Boundary {
                 contour,
@@ -513,7 +682,7 @@ fn reachable_bands(
             mesh_reserve_mm: band.mesh_reserve_mm,
         }));
     }
-    Ok(bands)
+    Ok((bands, floor_skins))
 }
 
 fn readouts(
@@ -585,7 +754,11 @@ fn readouts(
             "requestedZ": requested, "wallFloorZ": wall_floor,
             "cutZ": limit.cut_z,
         });
-        notes.push(floor_limit_note(requested, wall_floor, floor_clearance));
+        notes.push(floor_limit_note(
+            requested,
+            wall_floor,
+            limit.floor_clearance_mm,
+        ));
     }
     let mut readouts = json!({"wallFinish": wall_finish});
     if !notes.is_empty() {

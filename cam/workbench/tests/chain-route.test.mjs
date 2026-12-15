@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, chainPreview } from '../contracts/chains.js';
-import { closingChoices, planEdgePick } from '../src/lib/chainRoute.ts';
+import { closingChoices, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
 
 // Edges between numbered vertices at the given points, optionally bent
 // through intermediate points.
@@ -217,6 +217,54 @@ test('removing an edge opens a loop where it was, keeping the travel direction',
   const backward = planEdgePick(edges, {...loop, reversed:true}, [], 'edge-1');
   assert.deepEqual(ends(edges, backward.chain), {Start:[10,0,0], End:[10,10,0]});
   assert.deepEqual(backward.chain.edges, forward.chain.edges);
+});
+
+test('contour waypoints keep a partial run and decide where cutting back stops', () => {
+  const edges = coupon(Object.fromEntries(Array.from({length:9}, (_, n) => [n, [5*n, 0, 0]])),
+    Array.from({length:8}, (_, n) => [n, n, n + 1]));
+  const pick = (chain, n) => planEdgePick(edges, chain, [], `edge-${n}`, true);
+  let chain = pick(null, 3).chain;
+  chain = pick(chain, 7).chain;
+  chain = pick(chain, 0).chain;
+  assert.deepEqual(chain.waypoints, ['edge-3', 'edge-7', 'edge-0']);
+  assert.equal(chain.edges.length, 8);
+  const pinned = pick(chain, 5);
+  assert.equal(pinned.pin, 'add');
+  assert.equal(pick(pinned.chain, 5).pin, 'remove');
+  const cutBack = pick(pinned.chain, 7);
+  assert.deepEqual(cutBack.path, ['edge-6', 'edge-7']);
+  assert.deepEqual(cutBack.chain.edges, chain.edges.slice(0, 6));
+  assert.deepEqual(cutBack.chain.waypoints, ['edge-3', 'edge-0', 'edge-5']);
+  assert.deepEqual(pick(chain, 7).chain.edges, chain.edges.slice(0, 4));
+  assert.deepEqual(pick(chain, 0).chain.edges, chain.edges.slice(3));
+});
+
+test('a closed contour takes the shortest planar rim that contains its waypoints', () => {
+  const edges = coupon({0:[0,0,4], 1:[8,0,4], 2:[4,3,4], 3:[4,-8,4], 4:[4,1,3]},
+    [[0,0,1], [1,1,2], [2,2,0], [3,1,3], [4,3,0], [5,1,4], [6,4,0]]);
+  const ids = (...ns) => ns.map(n => `edge-${n}`);
+  const short = ids(0,1,2), long = ids(0,3,4), offPlane = ids(0,5,6);
+  const faces = [{shape:'plane', normal:[0,0,1], wires:[long, short]},
+    {shape:'plane', normal:[0,1,0], wires:[offPlane]}];
+  const initial = {...chainPath(edges, short), waypoints:ids(0)};
+  const pick = (chain, n, reserved = []) => planContourLoopPick(edges, chain, reserved, `edge-${n}`, faces, [0,0,1]);
+  const longer = pick(initial, 3);
+  assert.deepEqual(longer.chain.edges, long);
+  assert.deepEqual(longer.chain.waypoints, ids(0,3));
+  assert.equal(pick(longer.chain, 1), null);
+  assert.deepEqual(pick(longer.chain, 3).chain, initial);
+  assert.equal(pick(initial, 3, ids(4)), null);
+  assert.equal(pick(initial, 5), null);
+});
+
+test('the cutter-side mark flips while the open chain endpoints stay put', () => {
+  const edges = run([]);
+  const chain = {...open(edges, ['edge-0']), side:'inside', startExtension:2, endExtension:4};
+  const named = chain => Object.fromEntries(chainPreview(edges, chain, false, true, true).labels.map(l => [l.text,l.at]));
+  const front = named(chain), back = named({...chain, flipSide:true});
+  assert.deepEqual(front.Start, back.Start);
+  assert.deepEqual(front.End, back.End);
+  assert.ok(front['Cutter side'][1] > 0 && back['Cutter side'][1] < 0);
 });
 
 test('every hover on a grid takes a Manhattan-shortest route that keeps one chain', () => {

@@ -37,6 +37,7 @@ use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
     OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy, authoring,
     cutting,
+    feature_groups::{self, GroupOverride},
     spec::{self, OpKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -459,6 +460,17 @@ impl Draft {
                 apply_op_edit(op, edit, settings)?;
                 carry_refused_options(op, edit);
             }
+            // A hidden generated operation remains in the engine job to suppress
+            // its template. It must no longer supply geometry to a live consumer.
+            if let Some(source) = op
+                .chain_source()
+                .filter(|id| self.is_deleted(id))
+                .map(str::to_owned)
+            {
+                op.unresolved_targets
+                    .get_or_insert_with(Default::default)
+                    .chain_source = Some(source);
+            }
             resolve_linked_picks(op, &job.setups, part)?;
             chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
         }
@@ -509,6 +521,8 @@ impl Draft {
                     op.geometry = before.geometry.clone();
                     op.geometry_frame = before.geometry_frame.clone();
                     op.overrides = before.overrides.clone();
+                    op.group_overrides.clone_from(&before.group_overrides);
+                    op.unresolved_targets.clone_from(&before.unresolved_targets);
                     if self.is_deleted(&op.id) {
                         op.enabled = before.enabled;
                     }
@@ -696,6 +710,24 @@ impl Draft {
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
+        if let Some(groups) = body.get("groupOverrides") {
+            if action != "edit" {
+                return Err("Set geometry group overrides on an existing operation.".into());
+            }
+            if body.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .any(|key| key != "groupOverrides" && key != "rev")
+            }) {
+                return Err(
+                    "Edit geometry group overrides separately from other operation settings."
+                        .into(),
+                );
+            }
+            let id = op_id.ok_or("missing operation ID")?;
+            self.replace_group_overrides(id, groups, prior)?;
+            return Ok(json!({"opId":id}));
+        }
         let result = match action {
             "settings" => {
                 if body.get("origin").is_some() || body.get("wcs").is_some() {
@@ -819,22 +851,8 @@ impl Draft {
             }
             "delete" => {
                 let id = op_id.ok_or("missing operation ID")?;
-                if let Some(dependent) = self.engine.operations.iter().find(|op| {
-                    if self.is_deleted(&op.id) {
-                        return false;
-                    }
-                    let edited = self.ops.get(&op.id).and_then(|e| e.targets.as_ref());
-                    let source = match edited {
-                        Some(raw) => raw["chainSource"].as_str(),
-                        None => op.chain_source(),
-                    };
-                    source == Some(id)
-                }) {
-                    return Err(format!(
-                        "Operation {} uses these chains. Detach or change its chain source before deleting {id}.",
-                        dependent.id
-                    ));
-                }
+                // Consumers retain the missing source ID for repair. The resolver
+                // refuses the affected selections, including indirect dependents.
                 let index = self.operation_index(id)?;
                 if is_authored(&self.engine.operations[index]) {
                     self.engine.operations.remove(index);
@@ -967,6 +985,72 @@ impl Draft {
             _ => return Err(format!("unknown edit action {action}")),
         };
         Ok(result)
+    }
+
+    fn replace_group_overrides(
+        &mut self,
+        id: &str,
+        raw: &Value,
+        prior: Option<&Planned>,
+    ) -> Result<(), String> {
+        let index = self.operation_index(id)?;
+        let op = &self.engine.operations[index];
+        let mut overrides: Vec<GroupOverride> = serde_json::from_value(raw.clone())
+            .map_err(|error| format!("Invalid geometry group overrides: {error}"))?;
+        for group in &mut overrides {
+            group.selector.faces.sort_unstable();
+        }
+        // Clearing obsolete entries is always possible, even when the
+        // operation can no longer resolve the complete set of groups.
+        let mut saved_rows = op.group_overrides.iter();
+        let removal_only = overrides.iter().map(|pin| pin.params.len()).sum::<usize>()
+            < op.group_overrides.iter().map(|pin| pin.params.len()).sum()
+            && overrides.iter().all(|pin| {
+                !pin.params.is_empty()
+                    && saved_rows.any(|saved| {
+                        let mut faces = saved.selector.faces.clone();
+                        faces.sort_unstable();
+                        faces == pin.selector.faces
+                            && pin.params.iter().all(|(key, value)| {
+                                saved.params.get(key).is_some_and(|old| {
+                                    old == value
+                                        || old
+                                            .as_f64()
+                                            .zip(value.as_f64())
+                                            .is_some_and(|(old, value)| old == value)
+                                })
+                            })
+                    })
+            })
+            && overrides
+                .iter()
+                .map(|pin| &pin.selector.faces)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == overrides.len();
+        if !overrides.is_empty() && !removal_only {
+            let plan = prior.ok_or("Wait for the current plan before editing geometry groups.")?;
+            if plan.job.step.sha256 != self.engine.step.sha256
+                || plan.job.step.product != self.engine.step.product
+                || plan.job.bodies.part != self.engine.bodies.part
+            {
+                return Err("The plan's geometry groups belong to a different part.".into());
+            }
+            let geometry = catalog::rows(&plan.plan["setups"])
+                .find(|setup| setup["id"] == op.setup)
+                .and_then(|setup| {
+                    catalog::rows(&setup["operations"]).find(|geometry| geometry["id"] == id)
+                })
+                .ok_or("This operation has no resolved geometry groups in the current plan.")?;
+            let base = op
+                .overrides
+                .get(fields::LEAVE_FLOORS.native)
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            feature_groups::validate_at_axial_stock(op.kind, geometry, &overrides, base)?;
+        }
+        self.engine.operations[index].group_overrides = overrides;
+        Ok(())
     }
 
     /// Adds a setup with a part face toward the tool. Returns the setup's
@@ -2090,13 +2174,17 @@ pub fn has_targets(targets: &Value) -> bool {
 }
 
 pub fn has_explicit_targets(targets: &Value) -> bool {
-    targets["chainSource"].is_string()
+    targets["axial"].is_object()
+        || targets["swarf"].is_object()
+        || targets["faceContours"].is_object()
+        || targets["chainSource"].is_string()
         || [
             "faces",
             "edges",
             "features",
             "chains",
             "stockChains",
+            "chainUses",
             "face_references",
             "edge_references",
         ]

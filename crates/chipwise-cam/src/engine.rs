@@ -663,6 +663,11 @@ pub trait NextPlanner: Send + Sync {
         Unclaimed(ProviderEvidence::Unobserved)
     }
 
+    /// Whether this provider resolves and applies feature-group settings.
+    fn supports_group_overrides(&self) -> bool {
+        false
+    }
+
     /// The implementing type, for tests that match planners.
     #[cfg(test)]
     fn planner_type(&self) -> &'static str {
@@ -1180,6 +1185,26 @@ fn run_observed(
     observers: Observers<'_>,
 ) -> Result<PlannedOperation, NextPlanError> {
     let invalid = |message| input_error(operation, message);
+    if !operation.group_overrides().is_empty() {
+        if !planner.supports_group_overrides() {
+            return Err(invalid(
+                "This planner does not support finish group settings.".to_owned(),
+            ));
+        }
+        let referenced_product = inputs.job.step.product.or_else(|| {
+            inputs.part.analysis["default_product"]
+                .as_u64()
+                .map(|product| product as usize)
+        });
+        if inputs.job.step.sha256 != inputs.part.sha256
+            || referenced_product
+                .is_some_and(|product| product != crate::bodies::product(inputs.part))
+        {
+            return Err(invalid(
+                "Finish group settings require the job's referenced STEP part.".to_owned(),
+            ));
+        }
+    }
     let mut floor = f64::INFINITY;
     loop {
         let planned = run_in_scene(
@@ -2172,4 +2197,8 @@ impl Blocked {
             Self::PullAway => vec![Lift { max: diameter }, Trim],
         }
     }
+}
+
+pub(crate) const fn wall_floor_clearance_mm() -> f64 {
+    next_wall::DEFAULT_FLOOR_CLEARANCE_MM
 }

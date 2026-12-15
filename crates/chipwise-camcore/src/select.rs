@@ -143,7 +143,8 @@ pub struct Boundary {
     pub geometry: BoundaryGeometry,
     /// Relationship of the tool to the boundary.
     pub tool: ToolContainment,
-    /// Additional signed outward offset, in millimetres at the pass level.
+    /// Additional offset at the pass level in millimetres. Positive values
+    /// tighten `Inside` and expand the outline in the other modes.
     #[serde(default)]
     pub offset: f64,
 }
@@ -175,7 +176,10 @@ pub enum ToolContainment {
     Center,
     /// Keep the projected cutter footprint inside the filled contour.
     Inside,
-    /// Keep the projected cutter footprint outside the filled contour.
+    /// Permit the center to run up to a cutter radius beyond the filled area.
+    Overhang,
+    /// Keep the projected cutter footprint in the complement of the area.
+    #[serde(rename = "exterior_only", alias = "outside")]
     Outside,
     /// Follow the boundary with the center.
     On,
@@ -213,6 +217,16 @@ pub enum AvoidGeometry {
         /// Height of stock left on those faces in mm.
         allowance_mm: f64,
     },
+    /// Modeled material retained by the current floor finish. Cutting
+    /// surfaces may finish tangentially to the retained stock.
+    RetainedFlat {
+        /// Floors owned by the current operation.
+        faces: Vec<FaceId>,
+        /// Positive height direction in part space.
+        axis: Unit3,
+        /// Height of retained stock, strictly positive.
+        allowance_mm: f64,
+    },
     /// Keep the entire tool assembly clear of this closed part-frame solid.
     Volume(TriMesh),
     /// Exclude the area of an offset chart-space loop from cutting passes.
@@ -225,11 +239,13 @@ pub enum AvoidGeometry {
 }
 
 impl ToolContainment {
-    fn delta(self, radius: f64) -> f64 {
+    /// Signed expansion of the filled area to obtain a center limit for a
+    /// normal cutter. For `Outside`, the expanded area is excluded.
+    pub fn center_limit_offset(self, radius: f64, additional: f64) -> f64 {
         match self {
-            Self::Inside => -radius,
-            Self::Outside => radius,
-            Self::Center | Self::On => 0.0,
+            Self::Inside => -radius - additional,
+            Self::Overhang | Self::Outside => radius + additional,
+            Self::Center | Self::On => additional,
         }
     }
 }

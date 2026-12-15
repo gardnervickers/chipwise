@@ -943,6 +943,18 @@ async fn mutate(
 ) -> Result<Json<Value>, ApiError> {
     let started = Instant::now();
     let expected_rev = expected(&headers, &mut edit.body)?;
+    let edits_geometry_groups = edit.body.get("groupOverrides").is_some();
+    if edits_geometry_groups && edit.action != "edit" {
+        return Err(ApiError::invalid(
+            "Set geometry group overrides on an existing operation.",
+        ));
+    }
+    if edits_geometry_groups && expected_rev.is_none() {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "Name the job revision with If-Match or rev before editing geometry groups.",
+        ));
+    }
     let job = app.find_job(&id).await?;
     // The client follows the plan through events and can edit again meanwhile.
     let respond_async = headers
@@ -981,7 +993,11 @@ async fn mutate(
                 .as_ref()
                 .map(|preview| preview.lock())
                 .transpose()?;
-            let mut label = edit.label.to_owned();
+            let mut label = if edits_geometry_groups {
+                "Edit geometry group".to_owned()
+            } else {
+                edit.label.to_owned()
+            };
             let (mut settled, mut focus) = (None, edit.target.clone());
             let part = state.read_part()?;
             // A geometry pick is checked against the features of the last plan
@@ -993,7 +1009,7 @@ async fn mutate(
                 "batch" => workbench::batch_needs_plan(&edit.body),
                 _ => false,
             };
-            let prior = if picks {
+            let prior = if picks && !edits_geometry_groups {
                 state.pick_plan(&part)
             } else {
                 state.current_plan()

@@ -871,10 +871,12 @@ pub(super) fn drop_beside_stock(
 pub(super) fn drop_through_skin(
     checks: &Checks<'_, '_, '_>,
     target: ToolPose,
+    pass: u32,
 ) -> Result<Option<Access>, PlanError> {
-    let Some(limits) = checks.options.stock.finish else {
+    let Some(stock) = checks.finish_stock else {
         return Ok(None);
     };
+    let limits = stock.limits_for(pass);
     if checks.options.transfers.drop_beside_stock_rim <= 0.0
         || checks.options.stock.finish_wall
         || limits.skin_mm <= 0.0
@@ -889,10 +891,7 @@ pub(super) fn drop_through_skin(
     let Some(drop) = Motion::line(start.tip, target.tip, target.axis, MoveKind::Plunge) else {
         return Ok(None);
     };
-    if checks.station_air(start, 0.0)?
-        && let Some(stock) = checks.finish_stock
-        && stock.link_clear(drop.curve, drop.axis)?
-    {
+    if checks.station_air(start, 0.0)? && stock.link_clear(drop.curve, drop.axis, pass)? {
         return Ok(Some(Access {
             start,
             moves: vec![drop],
@@ -969,6 +968,9 @@ pub(super) fn candidates(
     index: usize,
     lead: Option<Lead>,
 ) -> Result<Vec<Access>, PlanError> {
+    let limits = checks
+        .finish_stock
+        .map(|stock| stock.limits_for(pass.info.id));
     let samples = &pass.samples;
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
@@ -986,7 +988,7 @@ pub(super) fn candidates(
         // an entry: the caller still sweeps the descent and its access
         // against stock and scene.
         let mut heights = Vec::with_capacity(6);
-        if let Some(limits) = checks.options.stock.finish {
+        if let Some(limits) = limits {
             let top = stock_top.max(4.0 * CURVE_EPS);
             let tolerance = checks.env.tolerance;
             heights.extend([
@@ -1231,7 +1233,7 @@ pub(super) fn candidates(
                     // An adjacent wall can put the blank's support plane
                     // far above the finishing layer. It cannot justify a
                     // run-in hundreds of millimetres before the stroke.
-                    if checks.options.stock.finish.is_some_and(|limits| {
+                    if limits.is_some_and(|limits| {
                         rise > limits.max_depth_mm + checks.env.tolerance.total()
                     }) {
                         continue;
@@ -1249,7 +1251,7 @@ pub(super) fn candidates(
             }
         }
         EntryStyle::RampThroughSkin { ramp_angle } => {
-            if let Some(limits) = checks.options.stock.finish
+            if let Some(limits) = limits
                 && !pass.info.prepared_entry
                 && pass.info.wear.is_none()
                 && pass.samples.iter().all(|p| p.kind == MoveKind::Cut)

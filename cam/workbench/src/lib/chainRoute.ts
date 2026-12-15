@@ -9,10 +9,10 @@
 import { chainPath } from '../../contracts/chains.js';
 
 export type ChainEdge = {id: string, vertices?: readonly number[], points?: readonly (readonly number[])[]};
-export type Chain = {edges: string[], closed: boolean, reversed: boolean};
+export type Chain = {edges: string[], closed: boolean, reversed: boolean, waypoints?: string[]};
 // `path` holds only the edges the pick adds, from the chain's end outward,
 // or the one it removes.
-export type EdgePick = {path: string[], chain: Chain | null, remove: boolean};
+export type EdgePick = {path: string[], chain: Chain | null, remove: boolean, pin?: 'add' | 'remove'};
 export type Closure = {chain: Chain, rim: boolean};
 type Face = {shape?: string, normal?: number[] | null, wires?: string[][]};
 
@@ -40,13 +40,12 @@ export function closingChoices(edges: readonly ChainEdge[], current: Chain, rese
   for (const {shape, normal, wires} of faces) {
     if (shape !== 'plane' || !normal || !wires) continue;
     // A lower lip is just as level as an upper one.
-    const parallel = (sign: number) => Math.hypot(normal[0]-sign*axis[0], normal[1]-sign*axis[1], normal[2]-sign*axis[2]) <= 1e-6;
-    if (!parallel(1) && !parallel(-1)) continue;
+    if (!axisNormal(normal, axis)) continue;
     for (const wire of wires) {
       if (!current.edges.every(id => wire.includes(id)) || wire.some(id => reserved.includes(id) || !drawn(graph.links.get(id)))) continue;
       let chain: Chain;
       try { chain = canonical(graph, wire, before); } catch { continue; }
-      if (chain.closed) rims.set(chain.edges.join(), {chain, rim:true});
+      if (chain.closed) rims.set(chain.edges.join(), {chain:withWaypoints(chain, current.waypoints), rim:true});
     }
   }
   const choices = [...rims.values()].sort((a, b) => a.chain.edges.join().localeCompare(b.chain.edges.join()));
@@ -54,26 +53,86 @@ export function closingChoices(edges: readonly ChainEdge[], current: Chain, rese
   return choices;
 }
 
+// A closed contour can move to another planar trimming wire through all
+// its waypoints. Restrict candidates to the connected neighborhood of the
+// current loop, so an edit cannot jump to a different feature.
+export function planContourLoopPick(edges: readonly ChainEdge[], current: Chain, reserved: readonly string[],
+  target: string, faces: Iterable<Face>, axis: readonly number[]): EdgePick | null {
+  const graph = graphOf(edges);
+  const pins = current.waypoints ?? [];
+  const remove = pins.includes(target);
+  const nextPins = remove ? pins.filter(id => id !== target) : [...pins, target];
+  const previous = new Set(current.edges);
+  const blocked = new Set(reserved);
+  if (current.edges.some(id => !drawn(graph.links.get(id)))) return null;
+  let order: Chain;
+  try { order = chainPath(current.edges.map(id => edgeRecord(graph.links.get(id)!)), current.edges); } catch { return null; }
+  const travelBefore = travel(graph, {...order, reversed:current.reversed});
+  const candidates = [current.edges];
+  for (const {shape, normal, wires} of faces) {
+    if (shape === 'plane' && normal && axisNormal(normal, axis) && wires) candidates.push(...wires);
+  }
+  let best: {chain: Chain, cost: number, hops: number, route: string[]} | null = null;
+  for (const wire of candidates) {
+    if (!nextPins.every(id => wire.includes(id)) || !wire.some(id => previous.has(id))
+      || wire.some(id => blocked.has(id) || !drawn(graph.links.get(id)))) continue;
+    const sharedTravel = travelBefore.filter(step => wire.includes(step.id));
+    let chain: Chain;
+    try { chain = canonical(graph, wire, sharedTravel); } catch { continue; }
+    if (!chain.closed) continue;
+    const candidate = {chain, cost:wire.reduce((mm, id) => mm + graph.links.get(id)!.length, 0),
+      hops:wire.length, route:chain.edges};
+    if (!best || ahead(graph, candidate, best)) best = candidate;
+  }
+  if (!best) return null;
+  const path = best.chain.edges.filter(id => !previous.has(id));
+  return {path:path.length ? path : [target], chain:{...best.chain, waypoints:nextPins}, remove:false,
+    pin:remove ? 'remove' : 'add'};
+}
+
+function axisNormal(normal: readonly number[], axis: readonly number[]) {
+  const parallel = (sign: number) => Math.hypot(normal[0]-sign*axis[0], normal[1]-sign*axis[1], normal[2]-sign*axis[2]) <= EPS;
+  return parallel(1) || parallel(-1);
+}
+
 // `target` null asks for Auto close. Null when the pick cannot apply.
-export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null, reserved: readonly string[], target: string | null): EdgePick | null {
+export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null, reserved: readonly string[], target: string | null,
+  pinPicks = false): EdgePick | null {
   const graph = graphOf(edges);
   const ids = current?.edges ?? [];
   if (!ids.length) {
     const link = target == null ? undefined : graph.links.get(target);
     if (!drawn(link) || reserved.includes(link.id)) return null;
-    return {path:[link.id], chain:canonical(graph, [link.id], null), remove:false};
+    const chain = canonical(graph, [link.id], null);
+    return {path:[link.id], chain:withWaypoints(chain, pinPicks ? [link.id] : undefined), remove:false};
   }
   // Taking the last edge away needs nothing known about it.
   if (ids.length === 1 && target === ids[0]) return {path:[target], chain:null, remove:true};
   let order: Chain;
   try { order = chainPath(ids.map(id => graph.links.get(id) && edgeRecord(graph.links.get(id)!)).filter(Boolean), ids); } catch { return null; }
   const trip = travel(graph, {...order, reversed:current!.reversed});
+  const waypoints = current?.waypoints ?? [];
   // Removal needs only topology, so an undrawable edge can always leave.
   if (target != null && ids.includes(target)) {
     const at = trip.findIndex(step => step.id === target);
-    if (!order.closed && at !== 0 && at !== trip.length - 1) return null;
-    const rest = order.closed ? [...trip.slice(at + 1), ...trip.slice(0, at)] : trip.filter(step => step.id !== target);
-    return {path:[target], chain:canonical(graph, rest.map(step => step.id), rest), remove:true};
+    if (!order.closed && at !== 0 && at !== trip.length - 1) {
+      if (!pinPicks) return null;
+      const on = waypoints.includes(target);
+      const pins = on ? waypoints.filter(id => id !== target) : [...waypoints, target];
+      return {path:[target], chain:{...current!, waypoints:pins}, remove:false, pin:on ? 'remove' : 'add'};
+    }
+    let rest: Step[];
+    if (order.closed) rest = [...trip.slice(at + 1), ...trip.slice(0, at)];
+    else {
+      // A clicked end releases its waypoint. Stop cutting back at the next pin.
+      const fromEnd = at === 0 ? trip : trip.slice().reverse();
+      const nextPin = pinPicks ? fromEnd.slice(1).findIndex(step => waypoints.includes(step.id)) : -1;
+      const kept = fromEnd.slice(nextPin > 0 ? nextPin + 1 : 1);
+      rest = at === 0 ? kept : kept.reverse();
+    }
+    const remaining = rest.map(step => step.id);
+    const kept = new Set(remaining);
+    return {path:ids.filter(id => !kept.has(id)), chain:withWaypoints(canonical(graph, remaining, rest), waypoints.filter(id => kept.has(id))), remove:true};
   }
   // A chain that cannot be drawn whole does not grow or close.
   if (order.closed || !ids.every(id => drawn(graph.links.get(id)))) return null;
@@ -88,7 +147,12 @@ export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null,
   }
   if (!route?.length) return null;
   const next = [...ids, ...route];
-  try { return {path:route, chain:canonical(graph, next, trip), remove:false}; } catch { return null; }
+  const pins = pinPicks && target !== null ? [...waypoints, target] : waypoints;
+  try { return {path:route, chain:withWaypoints(canonical(graph, next, trip), pins), remove:false}; } catch { return null; }
+}
+
+function withWaypoints(chain: Chain, waypoints?: string[]): Chain {
+  return waypoints?.length ? {...chain, waypoints} : chain;
 }
 
 // The cheapest route from either end that runs through the picked edge and

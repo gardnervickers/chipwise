@@ -103,8 +103,8 @@ function Boundary({c}: {c: CompoundCtx}) {
     <PartSelect c={c} control={control} part="mode" label="Limit" list={sources} />
     {p.mode === 'rectangle' && RECT.map(([k, l]) => <Part key={k} c={c} control={control} part={k} label={l} />)}
     {p.mode !== 'none' && <>
-      <PartSelect c={c} control={control} part="cutter" label="At the boundary" list={cutter} />
-      <Part c={c} control={control} part="offset" label="Offset, + outward" />
+      <PartSelect c={c} control={control} part="cutter" label="Tool containment" list={cutter} />
+      <Part c={c} control={control} part="offset" label="Additional offset" />
     </>}
     <Error c={c} />
   </div>;

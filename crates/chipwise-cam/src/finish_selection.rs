@@ -64,62 +64,103 @@ pub(crate) fn assign_flat_faces(
                 && spec::native_targets(operation.kind).owns_flat_faces
                 && geometry.get("refusal").is_none()
         })
-        .filter_map(|(operation, geometry)| {
-            let targets = flat_target_faces(geometry).ok()?;
-            let mut selected: Vec<_> = regions(geometry).iter().flat_map(levels).collect();
-            // A legacy floor can select the nearest level by setup Z instead
-            // of storing face picks.
-            if targets.is_empty()
-                && selected.is_empty()
-                && operation.orientation.is_none()
-                && let Some(z) = geometry["floor_z"].as_f64()
-            {
-                let relative_z =
-                    |level: &Value| level["z"].as_f64().map_or(f64::INFINITY, |v| (v - z).abs());
-                let levels = || templates.iter().flat_map(levels);
-                let min = levels().map(relative_z).fold(f64::INFINITY, f64::min);
-                if min <= tolerance {
-                    selected.extend(levels().filter(|level| relative_z(level) == min));
+        .flat_map(|(operation, geometry)| {
+            let resolve = || {
+                let targets = flat_target_faces(geometry).ok()?;
+                let mut selected: Vec<_> = regions(geometry).iter().flat_map(levels).collect();
+                // A legacy floor can select the nearest level by setup Z instead
+                // of storing face picks.
+                if targets.is_empty()
+                    && selected.is_empty()
+                    && operation.orientation.is_none()
+                    && let Some(z) = geometry["floor_z"].as_f64()
+                {
+                    let relative_z = |level: &Value| {
+                        level["z"].as_f64().map_or(f64::INFINITY, |v| (v - z).abs())
+                    };
+                    let levels = || templates.iter().flat_map(levels);
+                    let min = levels().map(relative_z).fold(f64::INFINITY, f64::min);
+                    if min <= tolerance {
+                        selected.extend(levels().filter(|level| relative_z(level) == min));
+                    }
                 }
-            }
-            let height = operation
-                .overrides
-                .get("height")
-                .filter(|value| !value.is_null())
-                .map(|value| height_range(operation.kind.as_str(), value))
-                .transpose()
-                .ok()?;
-            let allowance = operation
-                .overrides
-                .get("bottom_allowance_mm")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            if allowance < 0.0 {
-                return None;
-            }
-            if !targets.is_empty() && height.is_none() {
-                return Some((operation.orientation, allowance, targets));
-            }
-            if selected.is_empty() && !targets.is_empty() {
-                selected.extend(templates.iter().flat_map(levels));
-                if selected.is_empty() {
-                    return Some((operation.orientation, allowance, targets));
+                let height = operation
+                    .overrides
+                    .get("height")
+                    .filter(|value| !value.is_null())
+                    .map(|value| height_range(operation.kind.as_str(), value))
+                    .transpose()
+                    .ok()?;
+                let allowance = operation
+                    .overrides
+                    .get("bottom_allowance_mm")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                if allowance < 0.0 {
+                    return None;
                 }
-            }
-            let faces: BTreeSet<_> = selected
-                .iter()
-                .filter(|level| {
-                    height.is_none_or(|(lo, hi)| {
-                        level["z"]
-                            .as_f64()
-                            .is_some_and(|z| (lo..=hi).contains(&(z + allowance)))
+                if !operation.group_overrides.is_empty() {
+                    let overrides = crate::feature_groups::resolve(
+                        operation.kind,
+                        geometry,
+                        &operation.group_overrides,
+                    )
+                    .ok()?;
+                    let mut by_face = BTreeMap::new();
+                    for (faces, values) in overrides {
+                        let leave = values.floor_total(allowance).ok()?.unwrap_or(allowance);
+                        by_face.extend(faces.into_iter().map(|face| (face, leave)));
+                    }
+                    let mut by_allowance = BTreeMap::<_, BTreeSet<_>>::new();
+                    for level in selected {
+                        let z = level["z"].as_f64()?;
+                        for face in Vec::<FaceId>::deserialize(&level["faces"]).ok()? {
+                            if !targets.is_empty() && !targets.contains(&face) {
+                                continue;
+                            }
+                            let leave = by_face.get(&face).copied().unwrap_or(allowance);
+                            if height.is_none_or(|(lo, hi)| (lo..=hi).contains(&(z + leave))) {
+                                by_allowance
+                                    .entry(leave.to_bits())
+                                    .or_default()
+                                    .insert(face);
+                            }
+                        }
+                    }
+                    return Some(
+                        by_allowance
+                            .into_iter()
+                            .map(|(leave, faces)| {
+                                (operation.orientation, f64::from_bits(leave), faces)
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                if !targets.is_empty() && height.is_none() {
+                    return Some(vec![(operation.orientation, allowance, targets)]);
+                }
+                if selected.is_empty() && !targets.is_empty() {
+                    selected.extend(templates.iter().flat_map(levels));
+                    if selected.is_empty() {
+                        return Some(vec![(operation.orientation, allowance, targets)]);
+                    }
+                }
+                let faces: BTreeSet<_> = selected
+                    .iter()
+                    .filter(|level| {
+                        height.is_none_or(|(lo, hi)| {
+                            level["z"]
+                                .as_f64()
+                                .is_some_and(|z| (lo..=hi).contains(&(z + allowance)))
+                        })
                     })
-                })
-                .flat_map(|level| level["faces"].as_array().into_iter().flatten())
-                .filter_map(|value| value.as_u64()?.try_into().ok().map(FaceId))
-                .filter(|face| targets.is_empty() || targets.contains(face))
-                .collect();
-            (!faces.is_empty()).then_some((operation.orientation, allowance, faces))
+                    .flat_map(|level| level["faces"].as_array().into_iter().flatten())
+                    .filter_map(|value| value.as_u64()?.try_into().ok().map(FaceId))
+                    .filter(|face| targets.is_empty() || targets.contains(face))
+                    .collect();
+                (!faces.is_empty()).then_some(vec![(operation.orientation, allowance, faces)])
+            };
+            resolve().into_iter().flatten()
         })
         .collect();
     for (operation, geometry) in entries {
@@ -165,7 +206,9 @@ fn supports_setting(kind: &str, key: &str) -> bool {
     };
     match FinishClass::for_native_kind(kind) {
         FinishClass::Surface => true,
-        FinishClass::Rest | FinishClass::LimitedSelection => key != "boundary",
+        FinishClass::Rest | FinishClass::LimitedSelection => {
+            key != "boundary" || kind == crate::engine::spec::targets::FLAT_FINISH
+        }
         FinishClass::None => {
             kind == crate::engine::spec::targets::ROUGHING
                 && matches!(key, "containment" | "boundary" | "avoid")
@@ -435,6 +478,9 @@ impl AvoidSpec {
             return Err("Each avoid zone needs a name and a nonnegative clearance.".into());
         }
         match &zone.geometry {
+            AvoidGeometry::RetainedFlat { .. } => {
+                return Err("Retained floor stock comes from the floor finish allowance.".into());
+            }
             AvoidGeometry::Faces(faces)
             | AvoidGeometry::ProtectedFaces(faces)
             | AvoidGeometry::ProtectedFlat { faces, .. } => {
@@ -535,6 +581,41 @@ mod tests {
             );
             assert_eq!(geometry["target_faces"], json!([1, 2, 3, 4]));
         }
+    }
+
+    #[test]
+    fn flat_group_allowance_is_preserved_by_later_surface_finishing() {
+        let mut floor = Operation::new(spec::targets::FLAT_FINISH);
+        floor
+            .overrides
+            .insert("bottom_allowance_mm".into(), json!(0.1));
+        floor.group_overrides = serde_json::from_value(json!([
+            {"selector":{"faces":[9]}, "params":{"additionalAxialStock":0.2}}
+        ]))
+        .unwrap();
+        let mut geometry = json!({"flat_levels":[{"z":-1., "faces":[3,9]}]});
+        crate::feature_groups::bind_floor_patches(&mut geometry, &[]).unwrap();
+        let mut entries = [
+            (floor, geometry),
+            (Operation::new(spec::targets::PARALLEL_FINISH), json!({})),
+        ];
+        assign_flat_faces(&mut entries, &[], 0.025);
+        assert_eq!(
+            entries[1].1["flat_finish_protection"][0],
+            json!({"faces":[3], "allowance_mm":0.1})
+        );
+        assert_eq!(
+            entries[1].1["flat_finish_protection"][1]["faces"],
+            json!([9])
+        );
+        assert!(
+            (entries[1].1["flat_finish_protection"][1]["allowance_mm"]
+                .as_f64()
+                .unwrap()
+                - 0.3)
+                .abs()
+                < 1e-12
+        );
     }
 
     #[test]

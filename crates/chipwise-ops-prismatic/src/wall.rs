@@ -113,6 +113,7 @@ pub struct CornerFillet {
 pub struct WallFinish {
     bands: Vec<WallBand>,
     modeled_bores: Vec<RemovalCylinder>,
+    floor_skins: Option<Vec<f64>>,
     options: WallOptions,
     radial_step_limit_mm: Option<f64>,
     report: OnceLock<WallReport>,
@@ -124,6 +125,7 @@ impl WallFinish {
         Self {
             bands,
             modeled_bores: Vec::new(),
+            floor_skins: None,
             options,
             radial_step_limit_mm: None,
             report: OnceLock::new(),
@@ -134,6 +136,13 @@ impl WallFinish {
     /// may touch their walls despite chords in the part's clearance mesh.
     pub fn with_modeled_bores(mut self, bores: Vec<RemovalCylinder>) -> Self {
         self.modeled_bores = bores;
+        self
+    }
+
+    /// Supply a floor stock cap for each input band in band order.
+    /// The shared linker applies each cap within the operation's finish limits.
+    pub fn with_floor_skin_by_band(mut self, floor_skins: Vec<f64>) -> Self {
+        self.floor_skins = Some(floor_skins);
         self
     }
 
@@ -227,6 +236,14 @@ impl WallFinish {
         if self.bands.is_empty() {
             return Err(invalid(
                 "Select a pocket wall, island wall, or shoulder to finish.",
+            ));
+        }
+        if self.floor_skins.as_ref().is_some_and(|skins| {
+            skins.len() != self.bands.len()
+                || skins.iter().any(|skin| !skin.is_finite() || *skin < 0.0)
+        }) {
+            return Err(invalid(
+                "Supply a finite, nonnegative floor skin for every wall band.",
             ));
         }
         if ![
@@ -399,6 +416,8 @@ impl WallFinish {
             for mut pass in prepared {
                 if let Pass::Chart { info, .. } = &mut pass {
                     info.id = passes.len() as u32;
+                    info.finish_axial_limit_mm =
+                        self.floor_skins.as_ref().map(|skins| skins[band_index]);
                 }
                 passes.push(pass);
             }
@@ -647,6 +666,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn grouped_wall_skin_tracks_each_prepared_band() {
+        let mut pattern = wall(open_boundary(), |options| {
+            options.full_depth = true;
+            options.spring_pass = true;
+        });
+        let mut other = pattern.bands[0].clone();
+        other.cut_z = -1.4;
+        pattern.bands.push(other);
+        let pattern = pattern.with_floor_skin_by_band(vec![0.0, 0.21]);
+        let passes = plan(&pattern).unwrap();
+        assert_eq!(passes.len(), 6);
+        for (pass, (depth, skin)) in passes.iter().zip(
+            [(-2.10, 0.), (-1.4, 0.21)]
+                .into_iter()
+                .flat_map(|settings| [settings; 3]),
+        ) {
+            assert_eq!(pass.info().depth, depth);
+            assert_eq!(pass.info().finish_axial_limit_mm, Some(skin));
+        }
+        let invalid = pattern.with_floor_skin_by_band(vec![0.0]);
+        assert_eq!(
+            plan(&invalid).unwrap_err().kind,
+            PlanErrorKind::InvalidInput
+        );
     }
 
     #[test]

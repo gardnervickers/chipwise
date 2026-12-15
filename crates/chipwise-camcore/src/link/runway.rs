@@ -266,10 +266,14 @@ pub(super) fn rising_exits(
 
 /// Verify the entire proposed ramp. A connection can have free access
 /// and still be unsuitable for the requested finishing engagement.
-pub(super) fn check_limits(checks: &Checks<'_, '_, '_>, moves: &[Motion]) -> Result<(), PlanError> {
+pub(super) fn check_limits(
+    checks: &Checks<'_, '_, '_>,
+    moves: &[Motion],
+    pass: u32,
+) -> Result<(), PlanError> {
     if let Some(finish) = checks.finish_stock {
         for motion in moves {
-            finish.check_link(motion.curve, motion.axis)?;
+            finish.check_link(motion.curve, motion.axis, pass)?;
         }
     }
     Ok(())
@@ -278,8 +282,9 @@ pub(super) fn check_limits(checks: &Checks<'_, '_, '_>, moves: &[Motion]) -> Res
 pub(super) fn within_limits(
     checks: &Checks<'_, '_, '_>,
     moves: &[Motion],
+    pass: u32,
 ) -> Result<bool, PlanError> {
-    match check_limits(checks, moves) {
+    match check_limits(checks, moves, pass) {
         Ok(()) => Ok(true),
         Err(error) if error.kind.is_finish_stock_refusal() => Ok(false),
         Err(error) => Err(error),

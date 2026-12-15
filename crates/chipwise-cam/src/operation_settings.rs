@@ -129,9 +129,20 @@ pub struct OperationTargets {
     /// Independent, directed B-rep chains, each resolved in the operation frame.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chains: Vec<crate::GeometryChain>,
+    /// Recompute closed chains from the selected STEP faces and loop filter.
+    #[serde(rename = "faceContours", skip_serializing_if = "Option::is_none")]
+    pub face_contours: Option<crate::FaceContours>,
+    /// Swarf correspondence for the ordered lower and upper chains.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swarf: Option<chipwise_ops_multiaxis::swarf::SwarfSynchronization>,
     /// Re-evaluate this operation's chain set from another operation on the same STEP part.
     #[serde(rename = "chainSource", skip_serializing_if = "Option::is_none")]
     pub chain_source: Option<String>,
+    /// Receiver settings keyed by the complete source edge set. Direction is
+    /// relative to the picked route, so renumbering the STEP vertices cannot
+    /// flip a use twice. A changed route requires explicit repair.
+    #[serde(rename = "chainUses", skip_serializing_if = "Vec::is_empty")]
+    pub chain_uses: Vec<crate::ChainUse>,
     #[serde(rename = "openClosure", skip_serializing_if = "Option::is_none")]
     pub open_closure: Option<crate::OpenClosure>,
     /// Stock contours: closed loops that stand in for the setup stock outline.
@@ -141,9 +152,45 @@ pub struct OperationTargets {
     pub stock_chains: Vec<crate::GeometryChain>,
     pub features: Vec<String>,
     pub filter: Option<TargetFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axial: Option<crate::AxialSelection>,
 }
 
 impl OperationTargets {
+    // Exhaustive so new selections cannot silently disappear when parked or reset.
+    pub(crate) fn is_empty(&self) -> bool {
+        let Self {
+            faces,
+            edges,
+            face_references,
+            edge_references,
+            chains,
+            face_contours,
+            swarf,
+            chain_source,
+            chain_uses,
+            open_closure,
+            stock_chains,
+            features,
+            filter,
+            axial,
+        } = self;
+        faces.is_empty()
+            && edges.is_empty()
+            && face_references.is_empty()
+            && edge_references.is_empty()
+            && chains.is_empty()
+            && face_contours.is_none()
+            && swarf.is_none()
+            && chain_source.is_none()
+            && chain_uses.is_empty()
+            && open_closure.is_none()
+            && stock_chains.is_empty()
+            && features.is_empty()
+            && filter.is_none()
+            && axial.is_none()
+    }
+
     pub(crate) fn has_geometry_references(&self) -> bool {
         !self.face_references.is_empty() || !self.edge_references.is_empty()
     }

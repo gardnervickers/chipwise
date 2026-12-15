@@ -681,9 +681,19 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
             entry.stock_chains.extend(unresolved.stock_chains);
             if unresolved.chain_source.is_some() {
                 entry.chain_source = unresolved.chain_source;
+                entry.chain_uses = unresolved.chain_uses;
             }
             if unresolved.open_closure.is_some() {
                 entry.open_closure = unresolved.open_closure;
+            }
+            if unresolved.face_contours.is_some() {
+                entry.face_contours = unresolved.face_contours;
+            }
+            if unresolved.swarf.is_some() {
+                entry.swarf = unresolved.swarf;
+            }
+            if unresolved.axial.is_some() {
+                entry.axial = unresolved.axial;
             }
             entry.features.extend(unresolved.features);
             if entry.filter.is_none() {
@@ -721,6 +731,22 @@ fn split_targets(
     (if features { &mut kept } else { &mut moved }).features = targets.features;
     (if filters { &mut kept } else { &mut moved }).filter = targets.filter;
     let kind = kind.parse::<spec::OpKind>().ok();
+    if kind.is_some_and(spec::targets::axial_selection) {
+        kept.axial = targets.axial;
+    } else {
+        moved.axial = targets.axial;
+    }
+    let contour_target = if kind.is_some_and(spec::targets::face_contours) {
+        &mut kept
+    } else {
+        &mut moved
+    };
+    contour_target.face_contours = targets.face_contours;
+    if kind == Some(spec::OpKind::SwarfFinish) {
+        kept.swarf = targets.swarf;
+    } else {
+        moved.swarf = targets.swarf;
+    }
     let shapes = kind.map_or(&[][..], spec::targets::chain_kinds);
     let closure_supported =
         kind.is_some_and(|kind| !spec::targets::chain_closures(kind).is_empty());
@@ -756,16 +782,10 @@ fn split_targets(
             &mut kept
         };
         receiver.chain_source = Some(source);
+        receiver.chain_uses = targets.chain_uses;
         receiver.open_closure = targets.open_closure;
     }
-    let empty = moved.chain_source.is_none()
-        && moved.chains.is_empty()
-        && moved.stock_chains.is_empty()
-        && moved.faces.is_empty()
-        && moved.edges.is_empty()
-        && !moved.has_geometry_references()
-        && moved.features.is_empty()
-        && moved.filter.is_none();
+    let empty = moved.is_empty();
     (kept, (!empty).then_some(moved))
 }
 

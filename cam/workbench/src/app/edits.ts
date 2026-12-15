@@ -1,5 +1,6 @@
 // Edits from the settings pane: a field's new value, and the actions on a
 // toolpath or setup (switch off, duplicate, change kind, tool direction...).
+import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
 import { api, toolpathsOnly } from '../api.ts';
 import { setupSettingsBody } from '../../contracts/setup.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
@@ -159,21 +160,19 @@ export function opAction(op: any, name: string, data: any = {}) {
     update();
     return;
   }
-  if (name === 'live-field' && data.key === '__stock') {
-    // The Stock contours box picks closed loops.
+  if (name === 'live-field' && (data.key === '__stock' || data.key === '__holes')) {
+    const role = data.key === '__holes' ? 'holeCenters' : 'stockOutline';
     if (S.chain?.op === op.id) return;
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = null;
-    S.chain = {op:op.id, message:''};
+    S.chain = {op:op.id, role, message:''};
     update();
     return;
   }
-  if (name === 'stock-remove') {
-    const stockChains = [...(targetsOf(op).stockChains ?? [])];
-    stockChains.splice(Number(data.index), 1);
-    const next = {...targetsOf(op), stockChains};
-    if (!stockChains.length) delete next.stockChains;
-    setTargets(op, next);
+  if (name === 'loop-remove') {
+    const t = targetsOf(op);
+    const loops = limitLoops(t, data.role).filter((_, i) => i !== Number(data.index));
+    setTargets(op, withLimitLoops(t, data.role, loops));
     return;
   }
   if (name === 'live-field') {

@@ -439,6 +439,11 @@ fn limit_centres(
     radius: f64,
     options: OffsetOptions,
 ) -> Result<(Region2, Region2), Plane2dError> {
+    if limit.components().is_empty() {
+        // Keep the requested material so Adaptive can locate and report
+        // the stock no legal cutter center can reach.
+        return Ok((Region2::default(), stock.clone()));
+    }
     let reach = limit.offset(radius, options)?.region;
     Ok((
         domain

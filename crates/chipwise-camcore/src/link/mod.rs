@@ -688,6 +688,7 @@ impl<'a> StandardLinker<'a> {
             total.cache_misses += batch.cache_misses;
             total.outside_scope += batch.outside_scope;
         };
+        let pass_limits = finish_stock::PassLimits::new(passes, self.options.stock.finish, job)?;
         let mut cursor = 0;
         let mut recovery = recovery::Recovery::default();
         while cursor < schedule.len() {
@@ -717,6 +718,7 @@ impl<'a> StandardLinker<'a> {
                             successor.or(self.stock),
                             scoped,
                             limits,
+                            &pass_limits,
                             self.options.stock.finish_wall,
                             witness,
                         )

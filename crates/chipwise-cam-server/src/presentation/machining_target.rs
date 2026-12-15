@@ -160,7 +160,13 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                 mm("Wall stock", goal.wall_allowance_mm),
             ];
             if goal.cut_over_holes_mm > 0. {
-                facts.push(mm("Cross holes up to", goal.cut_over_holes_mm));
+                facts.push(mm("Cross openings up to", goal.cut_over_holes_mm));
+            }
+            if !goal.opening_floor_faces.is_empty() {
+                facts.push(fact(
+                    "Additional floor faces",
+                    goal.opening_floor_faces.len(),
+                ));
             }
             Readout::new(count(goal.planes.len(), "floor level"), facts).sites(
                 goal.planes.iter().map(|plane| {
@@ -242,7 +248,7 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
         Target::Swarf(goal) => {
             let source = match &goal.source {
                 SwarfInput::Faces { .. } => "Ruled faces",
-                SwarfInput::Guides { .. } => "Paired guides",
+                SwarfInput::Guides { .. } | SwarfInput::PairedGuides { .. } => "Paired guides",
             };
             let mut facts = vec![
                 mm("Radial offset", goal.radial_offset_mm),
@@ -415,6 +421,8 @@ fn direction(sense: ContourDirection) -> &'static str {
     match sense {
         ContourDirection::Climb => "Climb",
         ContourDirection::Conventional => "Conventional",
+        ContourDirection::BothWays { climb_first: true } => "Both ways, climb first",
+        ContourDirection::BothWays { climb_first: false } => "Both ways, conventional first",
     }
 }
 

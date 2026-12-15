@@ -13,7 +13,7 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::OpId;
 
-use super::{SwarfInput, SwarfOptions, invalid};
+use super::{SwarfInput, SwarfOptions, SwarfStationPair, SwarfSynchronization, invalid};
 
 pub(super) const MAX_SAMPLES: usize = 100_000;
 
@@ -64,7 +64,7 @@ pub(super) fn walls(
         ));
     }
     match input {
-        SwarfInput::Guides { lower, upper } => {
+        SwarfInput::Guides { lower, upper } | SwarfInput::PairedGuides { lower, upper, .. } => {
             let mesh = if matches!(job.selection().target, Target::Faces(_)) {
                 Some(submesh(
                     env.part,
@@ -74,8 +74,28 @@ pub(super) fn walls(
             } else {
                 None
             };
-            let rails = Rails::new(lower.clone(), upper.clone(), &job.op, None)?;
-            let pairs = rails.sample(&job.op, None, options.max_segment_mm)?;
+            let synchronization = match input {
+                SwarfInput::PairedGuides {
+                    synchronization, ..
+                } => Some(synchronization),
+                _ => None,
+            };
+            let rails = Rails::with_direction(
+                lower.clone(),
+                upper.clone(),
+                &job.op,
+                None,
+                synchronization.is_none(),
+            )?;
+            let pairs = match synchronization {
+                Some(SwarfSynchronization::Manual { pairs }) => rails.sample_manual(
+                    pairs,
+                    &job.op,
+                    options.max_segment_mm,
+                    env.tolerance.share(ToleranceStage::Tessellation),
+                )?,
+                _ => rails.sample(&job.op, None, options.max_segment_mm)?,
+            };
             let bvh = mesh.as_ref().map(Bvh::new);
             let rulings = fit(
                 &pairs,
@@ -194,8 +214,7 @@ fn face_wall(
             )?
         }
         SurfaceHint::Freeform => {
-            let rails = mesh_rails(vertices, &edges, toward)
-                .ok_or_else(|| make_error("cannot identify a lower and upper trim from this spindle direction; supply paired guides"))?;
+            let rails = mesh_rails(vertices, &edges, toward).map_err(make_error)?;
             let [lower, upper] = rails;
             let rails = Rails::new(lower, upper, &job.op, Some(face))?;
             let mut pairs = rails.sample(&job.op, Some(face), options.max_segment_mm)?;
@@ -492,8 +511,12 @@ fn open_round_seam(edges: impl Iterator<Item = [f64; 2]>) -> Option<f64> {
     (gap > 1e-10).then_some(seam)
 }
 
-fn mesh_rails(vertices: &[Point3], edges: &[[u32; 2]], toward: Unit3) -> Option<[Vec<Point3>; 2]> {
-    let origin = *vertices.first()?;
+fn mesh_rails(
+    vertices: &[Point3],
+    edges: &[[u32; 2]],
+    toward: Unit3,
+) -> Result<[Vec<Point3>; 2], &'static str> {
+    let origin = *vertices.first().ok_or("the selected face has no trim")?;
     let axial = |p: Point3| (p - origin).dot(toward.get());
     let (mut min, mut max) = (0.0_f64, 0.0_f64);
     for &p in vertices {
@@ -502,7 +525,7 @@ fn mesh_rails(vertices: &[Point3], edges: &[[u32; 2]], toward: Unit3) -> Option<
     }
     let span = max - min;
     if !span.is_finite() || span <= 0.0 {
-        return None;
+        return Err("cannot identify the trims from this spindle direction; supply paired guides");
     }
     let rail = |upper| {
         let selected = edges
@@ -520,12 +543,17 @@ fn mesh_rails(vertices: &[Point3], edges: &[[u32; 2]], toward: Unit3) -> Option<
                     }
             })
             .collect();
-        longest_chain(vertices, selected)
+        unique_chain(vertices, selected)
     };
-    Some([rail(false)?, rail(true)?])
+    Ok([
+        rail(false)
+            .ok_or("cannot identify one lower trim; supply a lower guide and an upper guide")?,
+        rail(true)
+            .ok_or("cannot identify one upper trim; supply a lower guide and an upper guide")?,
+    ])
 }
 
-fn longest_chain(vertices: &[Point3], edges: BTreeSet<[u32; 2]>) -> Option<Vec<Point3>> {
+fn unique_chain(vertices: &[Point3], edges: BTreeSet<[u32; 2]>) -> Option<Vec<Point3>> {
     use std::collections::BTreeMap;
     let mut neighbors: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for &[a, b] in &edges {
@@ -535,32 +563,21 @@ fn longest_chain(vertices: &[Point3], edges: BTreeSet<[u32; 2]>) -> Option<Vec<P
     if neighbors.values().any(|others| others.len() > 2) {
         return None;
     }
-    let mut remaining = edges;
-    let mut best = None;
-    let mut best_length = 0.0;
-    for start in neighbors
+    let mut i = neighbors
         .iter()
-        .filter_map(|(&i, n)| (n.len() == 1).then_some(i))
-        .chain(neighbors.keys().copied())
+        .find_map(|(&i, n)| (n.len() == 1).then_some(i))
+        .or_else(|| neighbors.keys().next().copied())?;
+    let mut points = vec![vertices[i as usize]];
+    let mut remaining = edges;
+    while let Some(next) = neighbors[&i]
+        .iter()
+        .copied()
+        .find(|&next| remaining.remove(&[i.min(next), i.max(next)]))
     {
-        let mut i = start;
-        let mut points = vec![vertices[i as usize]];
-        let mut length = 0.0;
-        while let Some(next) = neighbors[&i]
-            .iter()
-            .copied()
-            .find(|&next| remaining.remove(&[i.min(next), i.max(next)]))
-        {
-            length += vertices[i as usize].distance(vertices[next as usize]);
-            i = next;
-            points.push(vertices[i as usize]);
-        }
-        if length > best_length {
-            best_length = length;
-            best = Some(points);
-        }
+        i = next;
+        points.push(vertices[i as usize]);
     }
-    best
+    remaining.is_empty().then_some(points)
 }
 
 struct Rails {
@@ -571,9 +588,19 @@ struct Rails {
 impl Rails {
     fn new(
         lower: Vec<Point3>,
+        upper: Vec<Point3>,
+        op: &OpId,
+        face: Option<FaceId>,
+    ) -> Result<Self, PlanError> {
+        Self::with_direction(lower, upper, op, face, true)
+    }
+
+    fn with_direction(
+        lower: Vec<Point3>,
         mut upper: Vec<Point3>,
         op: &OpId,
         face: Option<FaceId>,
+        align: bool,
     ) -> Result<Self, PlanError> {
         let error = |message| face_error(op, face, lower.first().copied(), message);
         if lower.len() < 2 || upper.len() < 2 || lower.iter().chain(&upper).any(|p| !p.is_finite())
@@ -592,7 +619,7 @@ impl Rails {
                 "upper and lower boundaries must both be open or both closed",
             ));
         }
-        if a == b && upper.len() > 2 {
+        if align && a == b && upper.len() > 2 {
             upper.pop();
             let n = upper.len();
             if let Some((start, _)) = upper
@@ -606,7 +633,7 @@ impl Rails {
                 }
                 upper.push(upper[0]);
             }
-        } else if a.distance(*d) + b.distance(*c) < a.distance(*c) + b.distance(*d) {
+        } else if align && a.distance(*d) + b.distance(*c) < a.distance(*c) + b.distance(*d) {
             upper.reverse();
         }
         let location = lower.first().copied();
@@ -670,15 +697,155 @@ impl Rails {
                 self.upper.point_at(s * self.upper.length()),
             ]
         };
-        let mut samples = vec![pair(0.0)];
+        self.sample_stations(&stations, pair, op, face)
+    }
+
+    fn sample_manual(
+        &self,
+        pairs: &[SwarfStationPair],
+        op: &OpId,
+        max_segment: f64,
+        tolerance: f64,
+    ) -> Result<Vec<[Point3; 2]>, PlanError> {
+        let error = |message| face_error(op, None, Some(self.lower.point_at(0.0)), message);
+        if pairs.is_empty() || pairs.len() >= MAX_SAMPLES {
+            return Err(error(
+                "manual synchronization needs at least one station pair within the sample budget",
+            ));
+        }
+        let rails = [&self.lower, &self.upper];
+        let lengths = rails.map(|rail| rail.length());
+        let closed = self.lower.points().first() == self.lower.points().last();
+        let station = |i, rail: &Polyline3, point, label| {
+            anchor_station(rail, point, closed, tolerance).ok_or_else(|| {
+                face_error(
+                    op,
+                    None,
+                    Some(point),
+                    &format!("manual pair {i} needs a unique point on the {label} guide"),
+                )
+            })
+        };
+        let mut anchors = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, pair)| {
+                Ok([
+                    station(i + 1, rails[0], pair.lower, "lower")?,
+                    station(i + 1, rails[1], pair.upper, "upper")?,
+                ])
+            })
+            .collect::<Result<Vec<_>, PlanError>>()?;
+        let origin = if closed { anchors[0] } else { [0.0; 2] };
+        if closed {
+            for anchor in &mut anchors {
+                for j in 0..2 {
+                    anchor[j] = (anchor[j] - origin[j]).rem_euclid(lengths[j]);
+                }
+            }
+        } else if anchors[0] != [0.0; 2] {
+            anchors.insert(0, [0.0; 2]);
+        }
+        if anchors.last() != Some(&lengths) {
+            anchors.push(lengths);
+        }
+        let rounding = lengths.map(|length| 32.0 * f64::EPSILON * length);
+        if anchors
+            .windows(2)
+            .any(|pair| (0..2).any(|j| pair[1][j] - pair[0][j] <= rounding[j]))
+        {
+            return Err(error(
+                "manual station pairs must advance on both guides in their chosen directions",
+            ));
+        }
+        let position = |i, station| {
+            if closed && station == lengths[i] {
+                return origin[i];
+            }
+            let s = origin[i] + station;
+            if closed && s >= lengths[i] {
+                s - lengths[i]
+            } else {
+                s
+            }
+        };
+        let mut stations = vec![0.0];
+        for interval in anchors.windows(2) {
+            let [a, b] = [interval[0], interval[1]];
+            let step = [(b[0] - a[0]), (b[1] - a[1])];
+            let n = (step[0].max(step[1]) / max_segment).ceil().max(1.0);
+            if n + stations.len() as f64 > MAX_SAMPLES as f64 {
+                return Err(error(
+                    "the maximum segment length requires too many samples",
+                ));
+            }
+            stations.extend((1..n as usize).map(|i| a[0] + step[0] * i as f64 / n));
+            stations.push(b[0]);
+        }
+        // A vertex changes the linear geometry of its rail. Transport upper
+        // breakpoints into the lower parameter using the inverse of the pairing.
+        for j in 0..2 {
+            for i in 0..rails[j].points().len() {
+                let raw = rails[j].param_of_vertex(i).expect("in-range vertex");
+                let s = if closed {
+                    (raw - origin[j]).rem_euclid(lengths[j])
+                } else {
+                    raw
+                };
+                stations.push(remap_station(s, j, 0, &anchors));
+            }
+        }
+        // A corner transported through the inverse mapping can land a few
+        // ulps from a mandatory anchor. Preserve the anchor's exact station.
+        for s in &mut stations {
+            let i = anchors
+                .partition_point(|a| a[0] < *s)
+                .clamp(1, anchors.len() - 1);
+            if let Some(a) = anchors[i - 1..=i]
+                .iter()
+                .find(|a| (a[0] - *s).abs() <= rounding[0])
+            {
+                *s = a[0];
+            }
+        }
+        stations.sort_by(f64::total_cmp);
+        stations.dedup_by(|a, b| (*a - *b).abs() <= rounding[0]);
+        if stations.len() > MAX_SAMPLES {
+            return Err(error("the two guides have too many segments"));
+        }
+        let pair = |s| {
+            let s = [s, remap_station(s, 0, 1, &anchors)];
+            std::array::from_fn(|i| rails[i].point_at(position(i, s[i])))
+        };
+        self.sample_stations(&stations, pair, op, None)
+    }
+
+    fn sample_stations(
+        &self,
+        stations: &[f64],
+        pair: impl Fn(f64) -> [Point3; 2],
+        op: &OpId,
+        face: Option<FaceId>,
+    ) -> Result<Vec<[Point3; 2]>, PlanError> {
+        let mut samples = vec![pair(stations[0])];
         for interval in stations.windows(2) {
             let mut pending = vec![(interval[0], interval[1], 0)];
             while let Some((a, b, depth)) = pending.pop() {
                 let next = pair(b);
                 if let Some(&previous) = samples.last()
-                    && aligned(previous, next)
+                    && (previous == next || aligned(previous, next))
                 {
-                    samples.push(next);
+                    if samples.last() != Some(&next) {
+                        if samples.len() == MAX_SAMPLES {
+                            return Err(face_error(
+                                op,
+                                face,
+                                Some(next[0].midpoint(next[1])),
+                                "the two guides have too many segments",
+                            ));
+                        }
+                        samples.push(next);
+                    }
                 } else {
                     let s = a.midpoint(b);
                     if depth == 8 || samples.len() + pending.len() >= MAX_SAMPLES {
@@ -696,6 +863,47 @@ impl Rails {
         }
         Ok(samples)
     }
+}
+
+fn remap_station(s: f64, from: usize, to: usize, anchors: &[[f64; 2]]) -> f64 {
+    let i = anchors
+        .partition_point(|a| a[from] < s)
+        .clamp(1, anchors.len() - 1);
+    let [a, b] = [anchors[i - 1], anchors[i]];
+    if s == b[from] {
+        b[to]
+    } else {
+        a[to] + (b[to] - a[to]) * ((s - a[from]) / (b[from] - a[from]))
+    }
+}
+
+fn anchor_station(rail: &Polyline3, point: Point3, closed: bool, tolerance: f64) -> Option<f64> {
+    if !point.is_finite() {
+        return None;
+    }
+    let (s, _, distance) = rail.closest_point(point);
+    if distance > tolerance {
+        return None;
+    }
+    // Nearby candidates along one continuous rail interval are one witness.
+    // A distant parameter in the same spatial neighborhood is a second branch.
+    for (i, span) in rail.points().windows(2).enumerate() {
+        let [a, b] = [span[0], span[1]];
+        let d = b - a;
+        let t = ((point - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
+        if point.distance(a.lerp(b, t)) > tolerance {
+            continue;
+        }
+        let candidate = rail.param_of_vertex(i).ok()? + d.length() * t;
+        let mut gap = (s - candidate).abs();
+        if closed {
+            gap = gap.min((rail.length() - gap).abs());
+        }
+        if gap > 2.0 * tolerance {
+            return None;
+        }
+    }
+    Some(s)
 }
 
 fn aligned([lo0, hi0]: [Point3; 2], [lo1, hi1]: [Point3; 2]) -> bool {
@@ -913,5 +1121,93 @@ mod tests {
         let error = rails.sample(&op, None, 2.0).unwrap_err();
         assert!(error.message.contains("crossed or folded"));
         assert!(error.location.is_some());
+    }
+
+    #[test]
+    fn physical_manual_stations_survive_closed_polyline_seam_changes() {
+        let op = OpId("seam".into());
+        let square = [
+            Point3::ZERO,
+            Point3::X * 4.,
+            (Point3::X + Point3::Y) * 4.,
+            Point3::Y * 4.,
+        ];
+        let guides = |shift: usize, height| {
+            (0..=4)
+                .map(|i| square[(i + shift) % 4] + Point3::Z * height)
+                .collect()
+        };
+        let seam = SwarfStationPair {
+            lower: Point3::X * 2.,
+            upper: Point3::X * 2. + Point3::Z,
+        };
+        let corner = SwarfStationPair {
+            lower: square[2],
+            upper: square[2] + Point3::Z,
+        };
+        let sample = |lo, hi| {
+            Rails::with_direction(guides(lo, 0.), guides(hi, 1.), &op, None, false)
+                .unwrap()
+                .sample_manual(&[seam, corner], &op, 0.5, 1e-6)
+                .unwrap()
+        };
+        let starting = sample(0, 0);
+        assert_eq!(starting, sample(1, 3));
+        assert_eq!(starting.first(), Some(&[seam.lower, seam.upper]));
+        assert_eq!(starting.first(), starting.last());
+        assert!(starting.contains(&[corner.lower, corner.upper]));
+    }
+
+    #[test]
+    fn crossed_manual_pairs_and_ambiguous_anchors_are_refused() {
+        let op = OpId("pairs".into());
+        let rails = Rails::with_direction(
+            vec![Point3::ZERO, Point3::X * 40.],
+            vec![Point3::Z, Point3::Z + Point3::X * 60.],
+            &op,
+            None,
+            false,
+        )
+        .unwrap();
+        let first = SwarfStationPair {
+            lower: Point3::X * 10.,
+            upper: Point3::Z + Point3::X * 30.,
+        };
+        let normalized = rails.sample(&op, None, 0.5).unwrap();
+        assert!(normalized.contains(&[first.lower, Point3::Z + Point3::X * 15.]));
+        let manual = rails.sample_manual(&[first], &op, 0.5, 1e-6).unwrap();
+        assert!(manual.contains(&[first.lower, first.upper]));
+        let crossed = SwarfStationPair {
+            lower: Point3::X * 25.,
+            upper: Point3::Z + Point3::X * 15.,
+        };
+        let err = rails
+            .sample_manual(&[first, crossed], &op, 0.5, 1e-6)
+            .unwrap_err();
+        assert!(err.message.contains("advance on both"));
+        let retraced =
+            Polyline3::new(vec![Point3::ZERO, Point3::X, Point3::ZERO, Point3::Y]).unwrap();
+        assert_eq!(
+            anchor_station(&retraced, Point3::X * 0.5, false, 1e-6),
+            None
+        );
+    }
+
+    #[test]
+    fn derived_rails_name_the_ambiguous_side() {
+        let vertices = [
+            Point3::ZERO,
+            Point3::X,
+            Point3::Z,
+            Point3::Z + Point3::X,
+            Point3::Z + Point3::X * 2.,
+            Point3::Z + Point3::X * 3.,
+        ];
+        let edges = [[0, 1], [2, 3], [4, 5]];
+        assert!(
+            mesh_rails(&vertices, &edges, Unit3::Z)
+                .unwrap_err()
+                .contains("upper trim")
+        );
     }
 }

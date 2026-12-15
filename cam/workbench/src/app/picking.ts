@@ -4,6 +4,7 @@
 // one away. With nothing open, clicks build the selection for a
 // toolpath the operator chooses. Picking a zero, an axis, a value off
 // the part or a height works the same way, each while its box is on.
+import { limitLoops } from '../lib/loopTargets.ts';
 import { pickedTargets, scopeSummary } from '../../contracts/construct.js';
 import { api } from '../api.ts';
 import { inspectionHere, inspectionPoint, setSection } from './stockInspection.ts';
@@ -22,8 +23,9 @@ import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
-import { activeChain, chainPick, loopName } from './chains.ts';
-import { geometryAim, geometryClick, geometryLive, partScene, reverseSavedChain, savedFaces, undoGeometryPick } from './geometry.ts';
+import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
+import { geometryAim, geometryClick, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
+import { groupKey } from '../lib/geometryGroups.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { orient, withPending } from './edits.ts';
@@ -69,6 +71,7 @@ export function pickMode(op: any) {
 // toolpath has picked on it, whether or not a box takes clicks.
 export function syncPicking() {
   const op = openOp();
+  if (S.valuePick?.pick === 'polylineStation' && S.valuePick.rev !== S.job?.rev) S.valuePick = null;
   const box = pickBox(op);
   if (box && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
   const shown = Boolean(box || op && S.geometryTab === op.id);
@@ -84,6 +87,9 @@ export function syncPicking() {
 // clicks until a box is switched on or Add starts an item.
 export function onPickStep(op: any) {
   S.geometryTab = op?.id ?? null;
+  if (!op) S.geoHover = null;
+  if (S.valuePick?.pick === 'axialPoint' && S.valuePick.op !== op?.id) cancelAxialPointPick(S.valuePick.op, false);
+  if (S.valuePick?.pick === 'polylineStation' && S.valuePick.op !== op?.id) S.valuePick = null;
   // Leaving the Geometry tab ends any picking; a draft waits for the tab.
   if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
   syncPicking();
@@ -103,8 +109,8 @@ export function pickChip(): PickChip | null {
   const field = box !== 'cut' && box !== 'stock' && S.manifest!.fields(op.kind).find((f: any) => f.key === box);
   const setup = S.doc.opSetup.get(op.id);
   // Faces are counted as face sets in the list, not here.
-  const count = box === 'stock' ? t.stockChains?.length ?? 0 : field ? 0 : featurePicks(op).length;
-  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : 'Picking features';
+  const count = box === 'stock' ? limitLoops(t, picker.role).length : field ? 0 : featurePicks(op).length;
+  const what = box === 'stock' ? (picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours') : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : 'Picking features';
   const scope = box === 'cut' && scopeSummary(S.manifest, op, t);
   return {what, state:picker?.message || scope || (count ? `${count} picked` : 'Nothing picked')};
 }
@@ -151,6 +157,14 @@ export function aimAtCursor(detail: any): any {
     ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), hit?.point.toArray()) : null;
   const all = ladder.rungs(hit?.face, edge, opening);
   if (!all.length) return {hit};
+  if (pickBox(op) === 'cut' && axialPicking(op)) {
+    const wall = all.find((r: any) => r.rung === 'oneFace' && ['cylinder', 'cone'].includes(r.feature.shape));
+    const owner = wall && all.find((r: any) => r.feature.opening && takes(op, r.feature)
+      && r.feature.faces.some((id: any) => faceKey(id) === faceKey(hit.face)));
+    if (owner) return {hit, ...wall};
+    if (opening && takes(op, opening)) return {hit, feature:opening, rung:'feature'};
+    return {hit};
+  }
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
   // Faces starts at the face. Tab can take a tangent or same-surface group.
   if (op && !S.live && pickMode(op) === 'faces') {
@@ -333,10 +347,10 @@ export function selectionFaces() {
 
 // The open toolpath's picks on the part (geometry.ts partScene), with what
 // the pointer is over: faces lit faintly, edges as lines.
-export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = []) {
+export function showPicks(hoverFaces: any[] = [], hoverLines: any[] = [], groupFaces?: number[]) {
   const op = viewport.picking && openOp();
   if (!op) { viewport.setHighlight(selectionFaces(), hoverFaces); viewport.setLines(hoverLines); return; }
-  const scene = partScene(op);
+  const scene = partScene(op, groupFaces);
   viewport.setHighlight(scene.saved, [...scene.hover, ...hoverFaces], scene.draft);
   viewport.setLines([...scene.savedLines, ...hoverLines], scene.labels, scene.draftLines, scene.proposed);
 }
@@ -418,7 +432,7 @@ export function hover(detail: any) {
   if (S.valuePick && S.valuePick.op === openOp()?.id) {
     S.hover = null;
     const at = valueAt(S.valuePick.pick, detail);
-    viewport.setLines(at?.edge ? [at.edge.points] : []);
+    viewport.setLines(at?.edge ? [at.edge.points] : at?.line ? [at.line] : []);
     viewport.setHighlight(selectionFaces(), !at?.edge && at?.face ? at.face.faces : []);
     lensText(detail, at?.why ?? at?.text ?? null, at?.why ? 'why' : 'text');
     viewport.canvas.style.cursor = 'crosshair';
@@ -446,11 +460,28 @@ export function hover(detail: any) {
     return;
   }
   const idle = openOp();
-  if (idle && !pickBox(idle)) {
-    // Nothing to pick into: no tags, nothing lit.
+  if (idle && !pickBox(idle) && surfaceAssignmentDraft(idle)) {
+    const face = pointSurfaceAssignmentFace(idle, detail);
     hideLens();
-    if (S.hover || S.geoAim) { S.hover = S.geoAim = null; showPicks(); lightChips([]); }
-    viewport.canvas.style.cursor = 'grab';
+    const key = `surface-assignment:${idle.id}:${face}`;
+    if (S.hover?.key !== key) {
+      S.hover = {key};
+      showPicks(face != null ? [`face-${face}`] : []);
+    }
+    viewport.canvas.style.cursor = face != null ? 'crosshair' : 'grab';
+    return;
+  }
+  if (idle && !pickBox(idle)) {
+    const group = S.geometryTab === idle.id && geometryGroups(idle).length ? pointGeometryGroup(idle, detail) : null;
+    lensText(detail, group?.label ?? null);
+    const key = group ? `group:${S.job?.rev}:${groupKey(group.selector)}` : null;
+    if (key !== (S.hover?.key ?? null) || S.geoAim) {
+      S.hover = key ? {key} : null;
+      S.geoAim = null;
+      showPicks([], [], group?.selector.faces);
+      lightChips([]);
+    }
+    viewport.canvas.style.cursor = group ? 'pointer' : 'grab';
     return;
   }
   if (idle && pickBox(idle) === 'geometry') { geometryAim(idle, detail); return; }
@@ -491,10 +522,18 @@ export function click(detail: any) {
   }
   if (S.orientPick) { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
-  // With a toolpath open, the part takes clicks only while one of its
-  // selection boxes is switched on.
+  // When no pick box is armed, a click can inspect a feature's allowances.
   const open = openOp();
-  if (open && !pickBox(open) && !S.live?.slot) return;
+  if (open && !pickBox(open) && !S.live?.slot) {
+    if (surfaceAssignmentDraft(open)) {
+      const face = pointSurfaceAssignmentFace(open, detail);
+      if (face != null) toggleSurfaceAssignmentFace(open, face);
+      return;
+    }
+    const group = S.geometryTab === open.id && geometryGroups(open).length ? pointGeometryGroup(open, detail) : null;
+    if (group) selectGeometryGroup(open, group.selector);
+    return;
+  }
   if (viewport.markAt(detail.x, detail.y)) return;
   const op = openOp();
   if (op && pickBox(op) === 'geometry') { geometryClick(op, detail); return; }
@@ -544,6 +583,15 @@ export function click(detail: any) {
 // one plan, not one per click.
 function togglePick(op: any, feature: any, single = false) {
   const before = targetsOf(op);
+  if (axialPicking(op)) {
+    const address = S.manifest!.feature(feature.kind).address;
+    const key = address === 'faces' ? faceKey : String;
+    const id = address === 'faces' ? feature.faces[0] : feature.id;
+    const picked = before[address]?.some((entry: any) => key(entry) === key(id));
+    const next = picked ? withoutEntries(before, [[address, id]]) : withNewFaces(before, withTarget(S.manifest, before, feature));
+    setTargets(op, {...next, axial:before.axial ?? {mode:'faces'}});
+    return;
+  }
   // A click on what the box holds takes that pick off, however it was picked.
   const picked = pickAt(featurePicks(op), feature);
   if (picked) { setTargets(op, withoutEntries(before, picked.entries)); return; }
@@ -553,6 +601,12 @@ function togglePick(op: any, feature: any, single = false) {
   let next = withTarget(S.manifest, before, feature);
   for (const other of otherPicks(op, feature, single)) next = withTarget(S.manifest, next, other);
   setTargets(op, withNewFaces(before, next));
+}
+
+function axialPicking(op: any) {
+  const spec = S.manifest!.kind(op.kind)?.schema?.targets?.geometry;
+  const mode = targetsOf(op).axial?.mode;
+  return spec?.axialSelection && (!mode || mode === 'faces' || mode === 'sameDiameter');
 }
 
 // The operator can turn on Same diameter before or after picking. Use the
@@ -646,6 +700,9 @@ export function removeLastPick() {
   if (op && pickBox(op) === 'geometry') return undoGeometryPick(op);
   if (!op || pickBox(op) !== 'cut') return false;
   // Face sets are the list's own: the features box takes back features.
+  const before = targetsOf(op);
+  const face = axialPicking(op) ? before.faces?.at(-1) : null;
+  if (face != null) { setTargets(op, withoutEntries(before, [['faces', face]])); return true; }
   const last = featurePicks(op).at(-1);
   if (!last) return false;
   setTargets(op, withoutEntries(targetsOf(op), last.entries));
@@ -779,6 +836,16 @@ function faceAt(hit: any) {
 // Fusion's selections do: the value, the words the lens shows, and what to
 // light. A pick that can't give one says why.
 function valueAt(pick: string, detail: any): any {
+  if (pick === 'polylineStation') {
+    const active = S.valuePick;
+    if (S.geometryTab !== active?.op || S.job?.rev !== active.rev) return null;
+    const at = pointOnEdge(active.line, detail);
+    const rect = viewport.canvas.getBoundingClientRect();
+    const projected = at && viewport.project(at.point);
+    if (!projected || Math.hypot(projected.x - detail.x + rect.left, projected.y - detail.y + rect.top) > 12) return null;
+    return {line:active.line, value:at.at, text:`${num(100 * at.at, 2)}% along`};
+  }
+  if (pick === 'axialPoint') return axialPointAt(detail);
   if (pick === 'edgeAngle' || pick === 'startPoint') {
     const edge = edgeAtCursor(detail);
     if (!edge) return null;
@@ -827,7 +894,58 @@ function valueAt(pick: string, detail: any): any {
   return {face, value:slope, text:`${num(slope, 1)}°`};
 }
 
-function pickValue({op:opId, key, pick}: any, detail: any) {
+export function startAxialPointPick(op: any, target: 'start' | 'bottom', receive: (point: [number, number, number]) => void) {
+  if (S.geometryTab !== op.id || S.job?.planning) return;
+  pauseChain();
+  S.cutLive = S.live = S.orientPick = null;
+  S.valuePick = {op:op.id, pick:'axialPoint', target, receive};
+  update();
+}
+
+export function cancelAxialPointPick(opId: string, redraw = true) {
+  if (S.valuePick?.op !== opId || S.valuePick.pick !== 'axialPoint') return;
+  S.valuePick = null;
+  hideLens();
+  if (redraw) update();
+}
+
+function axialPointAt(detail: any) {
+  const op = openOp();
+  if (!op || S.geometryTab !== op.id || S.job?.planning) return null;
+  const setupId = S.doc.opSetup.get(op.id);
+  const setup = S.job?.setups.find((record) => record.id === setupId);
+  const frame = op.orientation ? op.readouts?.selectionFrame : setup?.frame;
+  if (!setup?.frame || !frame?.rotation) return {why:'Waiting for the operation frame'};
+  const hit = viewport.pick(detail.x, detail.y);
+  const point: number[] | undefined = hit?.point.toArray();
+  const ladder = detail.alt ? null : ladderOf(setupId);
+  const opening = ladder?.openings.length ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), point) : null;
+  const snaps = detail.alt ? [] : partSnapsNear(partSnaps(setupId), hit?.face ?? null);
+  const rect = viewport.canvas.getBoundingClientRect();
+  const cursor = {x:detail.x - rect.left, y:detail.y - rect.top};
+  const index = snaps.length ? nearestSnap(snaps, viewport.projectAll(snaps.map((snap: any) => snap.point)), cursor) : null;
+  const snap = index != null ? snaps[index] : null;
+  const start = opening?.opening.center ?? snap?.point ?? point;
+  if (!start) return null;
+  const value = toWork(frame, toModel(setup.frame, start));
+  const text = value.map((coordinate, i) => `${'XYZ'[i]} ${num(coordinate, 3)}`).join(' · ');
+  return {value, face:opening ?? faceAt(hit), text};
+}
+
+export function startPolylineStationPick(op: any, key: string, points: number[][], receive: (fraction: number) => void) {
+  if (S.geometryTab !== op.id || S.job?.planning) return;
+  const setup = S.job?.setups.find((record) => record.id === S.doc.opSetup.get(op.id));
+  if (!setup?.frame) return;
+  const active = S.valuePick?.op === op.id && S.valuePick?.key === key;
+  pauseChain();
+  S.cutLive = S.live = S.orientPick = S.heightGhost = null;
+  S.valuePick = active ? null : {op:op.id, pick:'polylineStation', key, rev:S.job?.rev,
+    line:points.map((point) => toWork(setup.frame, point)), receive};
+  if (active) showPicks();
+  update();
+}
+
+function pickValue({op:opId, key, pick, receive}: any, detail: any) {
   const at = valueAt(pick, detail);
   if (!at) return;
   if (at.why) { toast(at.why, true); return; }
@@ -835,6 +953,7 @@ function pickValue({op:opId, key, pick}: any, detail: any) {
   viewport.setLines();
   viewport.setHighlight(selectionFaces());
   hideLens();
+  if (pick === 'axialPoint' || pick === 'polylineStation') { receive(at.value); update(); return; }
   const op = S.doc.ops.get(opId);
   const field = op && S.manifest!.fields(op.kind).find((f: any) => f.key === key);
   void previewEdit(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));

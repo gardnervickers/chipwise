@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { axialFeatureRows, axialPoint, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
+import { explicitTargets } from '../contracts/construct.js';
+
+test('axial rows preserve identity and host order through equal dimensions', () => {
+  const features = [
+    {id:'a', dia:6, faces:['face-1'], depth:12, opening:{center:[5, 10, -4]}},
+    {id:'b', dia:6, faces:['face-2'], depth:12, opening:{center:[-5, 10, -4]}},
+    {id:'seat', dia:10, faces:['face-3'], depth:4, opening:{center:[5, 10, 0]}},
+  ];
+  const rows = axialFeatureRows(['b', 'seat', 'a'], features);
+  assert.deepEqual(rows.map((row) => row.faces), [['face-2'], ['face-3'], ['face-1']]);
+  assert.deepEqual(rows.map((row) => row.location), ['X -5 · Y 10 · Z -4', 'X 5 · Y 10 · Z 0', 'X 5 · Y 10 · Z -4']);
+  assert.deepEqual(rows.map((row) => row.diameter), ['Ø6 mm', 'Ø10 mm', 'Ø6 mm']);
+});
+
+test('an unavailable feature is distinct from a feature list still loading', () => {
+  assert.equal(axialFeatureRows(['seed'], undefined)[0].missing, false);
+  assert.equal(axialFeatureRows(['seed'], [])[0].missing, true);
+  assert.deepEqual(axialFeatureRows([], []), []);
+});
+
+test('diameter range accepts inclusive equal bounds and rejects incomplete edits', () => {
+  assert.deepEqual(diameterRange('6', '6'), {min:6, max:6});
+  assert.deepEqual(diameterRange('0', '6,25'), {min:0, max:6.25});
+  for (const bounds of [['', '6'], ['6', ''], ['4', '3'], ['-1', '6'], ['0', '0'], ['4', 'Infinity']]) {
+    assert.equal(diameterRange(...bounds), null);
+  }
+});
+
+test('range edits do not promote matched holes to authored seeds', () => {
+  const seed = {features:['pilot'], face_references:[{id:'wall'}]};
+  assert.deepEqual(withAxialSettings(seed, {mode:'sameDiameter', sameTop:true}), {...seed, axial:{mode:'sameDiameter', sameTop:true}});
+  const range = withAxialSettings(seed, {mode:'diameterRange', range:{min:6, max:6}, sameTop:true, order:'x'});
+  assert.deepEqual(range, {axial:{mode:'diameterRange', range:{min:6, max:6}, order:'x'}});
+  assert.equal(explicitTargets(range), true);
+  assert.equal(explicitTargets(withAxialSettings({}, {mode:'sameDiameter'})), false);
+});
+
+test('point edits retain identity and require a physically lower explicit tip bottom', () => {
+  assert.deepEqual(axialPoint('point-a', ['0', '1.5', '-4', '-16']), {id:'point-a', position:[0, 1.5, -4], bottomZ:-16});
+  assert.equal(axialPoint('point-a', ['0', '1.5', '-4', '-4']), null);
+  assert.equal(axialPoint('point-a', ['0', '1.5', '-4', '']), null);
+  assert.equal(explicitTargets({axial:{mode:'points', points:[]}}), false);
+  assert.equal(explicitTargets({axial:{mode:'points', points:[axialPoint('point-a', ['0', '1.5', '-4', '-16'])]}}), true);
+});
+
+test('editing an axial query preserves its imported containment loops', () => {
+  const containment = [{edges:['edge-1', 'edge-2', 'edge-3'], closed:true}];
+  const axial = {mode:'sameDiameter', containment, order:'selection'};
+  assert.deepEqual(withAxialSettings({axial}, {...axial, reverse:true}).axial, {...axial, reverse:true});
+});
+
+import { limitLoops, withLimitLoops } from '../src/lib/loopTargets.ts';
+
+test('the same loop editor changes only the chosen limit, leaving matching live', () => {
+  const rim = {edges:['edge-4'],closed:true};
+  const base = {axial:{mode:'sameDiameter',sameTop:true},faces:[3]};
+  const bounded = withLimitLoops(base, 'holeCenters', [rim]);
+  assert.deepEqual(limitLoops(bounded,'holeCenters'), [rim]);
+  assert.deepEqual(limitLoops(bounded,'stockOutline'), []);
+  assert.deepEqual(withLimitLoops(bounded,'holeCenters',[]), base);
+  const points = withAxialSettings(bounded,{...bounded.axial,mode:'points'});
+  assert.equal(points.axial.containment, undefined);
+  assert.throws(() => withLimitLoops(points,'holeCenters',[rim]), /hole face/);
+  const stock = withLimitLoops({chains:[rim]},'stockOutline',[rim]);
+  assert.deepEqual(withLimitLoops(stock,'stockOutline',[]),{chains:[rim]});
+});

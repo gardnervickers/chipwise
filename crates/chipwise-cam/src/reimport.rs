@@ -99,6 +99,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod continuity;
 mod matching;
+mod swarf_rails;
 pub use matching::matches;
 #[cfg(test)]
 use matching::pair;
@@ -213,6 +214,9 @@ impl Renumber<'_> {
         for edge in &mut chain.edges {
             self.edge_name(edge);
         }
+        for waypoint in &mut chain.waypoints {
+            self.edge_name(waypoint);
+        }
         if self.lost.len() != start {
             return;
         }
@@ -238,17 +242,65 @@ impl Renumber<'_> {
         chain.reversed ^= flip.unwrap_or_default();
     }
 
-    fn targets(&mut self, targets: &mut crate::OperationTargets) {
+    fn swarf_chain(&mut self, chain: &mut crate::GeometryChain) {
+        if let Some(replacement) = swarf_rails::remap_split(chain, self.matches) {
+            *chain = replacement;
+        } else {
+            self.chain(chain);
+        }
+    }
+
+    fn axial(&mut self, axial: &mut crate::AxialSelection) {
+        for (n, chain) in axial.containment.iter_mut().enumerate() {
+            self.context(&format!("Drill containment {}", n + 1), |r| r.chain(chain));
+        }
+        for site in &mut axial.exclude {
+            if axial.mode == crate::AxialMode::Points {
+                continue;
+            }
+            self.context("Excluded drill site", |r| {
+                let Some((feature, stage)) = site.rsplit_once('/') else {
+                    r.lost.push(site.clone());
+                    return;
+                };
+                let mut feature = feature.to_owned();
+                r.feature(&mut feature);
+                if let Some(mut face) = stage.strip_prefix("face-").and_then(|id| id.parse().ok()) {
+                    r.face(&mut face);
+                    *site = format!("{feature}/face-{face}");
+                } else {
+                    *site = format!("{feature}/{stage}");
+                }
+            });
+        }
+    }
+
+    fn targets(&mut self, targets: &mut crate::OperationTargets, swarf: bool) {
         for face in &mut targets.faces {
             let mut index = *face as usize;
             self.face(&mut index);
             *face = index as u64;
+        }
+        if let Some(contours) = &mut targets.face_contours {
+            self.context("Face Contours", |r| {
+                for face in &mut contours.faces {
+                    r.face(face);
+                }
+            });
+        }
+        for local in &mut targets.chain_uses {
+            for edge in &mut local.edges {
+                self.edge_name(edge);
+            }
         }
         for edge in &mut targets.edges {
             self.edge_name(edge);
         }
         for feature in &mut targets.features {
             self.feature(feature);
+        }
+        if let Some(axial) = targets.axial.as_mut() {
+            self.axial(axial);
         }
         for reference in &mut targets.face_references {
             self.face_reference(reference);
@@ -261,7 +313,15 @@ impl Renumber<'_> {
             ("Stock contour", &mut targets.stock_chains),
         ] {
             for (n, chain) in chains.iter_mut().enumerate() {
-                self.context(&format!("{label} {}", n + 1), |r| r.chain(chain));
+                if swarf && label == "Chain" {
+                    let role = ["Lower guide", "Upper guide"]
+                        .get(n)
+                        .copied()
+                        .unwrap_or("Guide");
+                    self.context(role, |r| r.swarf_chain(chain));
+                } else {
+                    self.context(&format!("{label} {}", n + 1), |r| r.chain(chain));
+                }
             }
         }
     }
@@ -312,15 +372,29 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
         }
     }
     for operation in &mut candidate.operations {
+        let swarf = operation.kind == crate::spec::OpKind::SwarfFinish;
         if let Some(targets) = operation.targets.as_mut() {
-            renumber.targets(targets);
+            renumber.targets(targets, swarf);
         }
         if let Some(targets) = operation.unresolved_targets.as_mut() {
-            renumber.context("Previous method", |r| r.targets(targets));
+            let swarf = swarf || targets.swarf.is_some();
+            renumber.context("Previous method", |r| r.targets(targets, swarf));
         }
         renumber
             .lost
             .extend(renumber_settings(&mut operation.overrides, matches));
+        for group in &mut operation.group_overrides {
+            renumber.context("Finish group", |r| {
+                for face in &mut group.selector.faces {
+                    let mut slot = face.0 as usize;
+                    r.face(&mut slot);
+                    match u32::try_from(slot) {
+                        Ok(id) => face.0 = id,
+                        Err(_) => r.lost.push(format!("face-{}", face.0)),
+                    }
+                }
+            });
+        }
         if let Some(Orientation::ToolAxis {
             from: Some(pick), ..
         }) = operation.orientation.as_mut()
@@ -389,6 +463,19 @@ pub fn renumber_settings(
 /// Renumber a client value that names picks, as `face-3`, `edge-7` or an
 /// AxisPick object, anywhere inside it.
 pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
+    renumber_value_inner(value, matches, false)
+}
+
+/// Keep the Workbench target record in step with its typed operation picks.
+pub fn renumber_target_value(
+    value: &mut Value,
+    matches: &Matches,
+    kind: crate::spec::OpKind,
+) -> Vec<String> {
+    renumber_value_inner(value, matches, kind == crate::spec::OpKind::SwarfFinish)
+}
+
+fn renumber_value_inner(value: &mut Value, matches: &Matches, swarf: bool) -> Vec<String> {
     let mut renumber = Renumber {
         matches,
         lost: Vec::new(),
@@ -406,8 +493,28 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
         *value = serde_json::to_value(typed).expect("serializable geometry reference");
     }
 
-    fn walk(key: &str, value: &mut Value, renumber: &mut Renumber) {
+    fn walk(key: &str, value: &mut Value, renumber: &mut Renumber, swarf: bool) {
         match key {
+            "axial" if value.is_object() => {
+                // Keep omitted defaults omitted in the client document.
+                let Ok(mut axial) = serde_json::from_value::<crate::AxialSelection>(value.clone())
+                else {
+                    renumber.lost.push("invalid hole selection".into());
+                    return;
+                };
+                renumber.axial(&mut axial);
+                if value.get("exclude").is_some() {
+                    value["exclude"] = serde_json::json!(axial.exclude);
+                }
+                if value.get("containment").is_some() {
+                    value["containment"] = serde_json::json!(axial.containment);
+                }
+                return;
+            }
+            "faceContours" if value.is_object() => {
+                renumber.context("Face Contours", |r| walk("", value, r, false));
+                return;
+            }
             "face_references" if !value.is_array() => {
                 return reference(value, renumber, |r, v| r.face_reference(v));
             }
@@ -421,15 +528,32 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
                     "Stock contour"
                 };
                 for (n, item) in value.as_array_mut().unwrap().iter_mut().enumerate() {
-                    renumber.context(&format!("{label} {}", n + 1), |r| {
+                    let swarf = swarf && key == "chains";
+                    let label = if swarf {
+                        ["Lower guide", "Upper guide"]
+                            .get(n)
+                            .copied()
+                            .unwrap_or("Guide")
+                            .to_owned()
+                    } else {
+                        format!("{label} {}", n + 1)
+                    };
+                    renumber.context(&label, |r| {
                         let Ok(mut chain) =
                             serde_json::from_value::<crate::GeometryChain>(item.clone())
                         else {
                             r.lost.push("invalid chain".into());
                             return;
                         };
-                        r.chain(&mut chain);
+                        if swarf {
+                            r.swarf_chain(&mut chain);
+                        } else {
+                            r.chain(&mut chain);
+                        }
                         item["edges"] = serde_json::json!(chain.edges);
+                        if item.get("waypoints").is_some() {
+                            item["waypoints"] = serde_json::json!(chain.waypoints);
+                        }
                         if chain.reversed || item.get("reversed").is_some() {
                             item["reversed"] = Value::Bool(chain.reversed);
                         }
@@ -464,7 +588,9 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
         match value {
             Value::String(name) if key == "features" => renumber.feature(name),
             Value::String(name) if matches!(key, "pick" | "from") => renumber.named(name),
-            Value::Array(items) => items.iter_mut().for_each(|item| walk(key, item, renumber)),
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|item| walk(key, item, renumber, swarf)),
             Value::Object(fields) => {
                 // A station is measured along the edge's native samples.
                 // Reversing their order must preserve the selected point.
@@ -480,9 +606,9 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
                 }
                 for (key, item) in fields {
                     if key == "rotaryAxis" {
-                        renumber.context("Rotary axis", |r| walk(key, item, r));
+                        renumber.context("Rotary axis", |r| walk(key, item, r, swarf));
                     } else {
-                        walk(key, item, renumber);
+                        walk(key, item, renumber, swarf);
                     }
                 }
             }
@@ -490,7 +616,7 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
         }
     }
     let mut candidate = value.clone();
-    walk("", &mut candidate, &mut renumber);
+    walk("", &mut candidate, &mut renumber, swarf);
     if renumber.lost.is_empty() {
         *value = candidate;
     }
@@ -587,14 +713,24 @@ mod tests {
         setup.origin.pick = Some(AxisPick::Face(wall));
         let mut job = Job {
             setups: vec![setup],
-            operations: vec![crate::Operation {
-                id: "hole-wall".into(),
-                targets: Some(crate::OperationTargets {
-                    faces: vec![wall as u64],
-                    ..Default::default()
-                }),
-                ..crate::Operation::new(crate::spec::OpKind::Holes)
-            }],
+            operations: vec![
+                crate::Operation {
+                    id: "hole-wall".into(),
+                    targets: Some(crate::OperationTargets {
+                        faces: vec![wall as u64],
+                        ..Default::default()
+                    }),
+                    ..crate::Operation::new(crate::spec::OpKind::Holes)
+                },
+                crate::Operation {
+                    id: "wall-finish".into(),
+                    group_overrides: serde_json::from_value(serde_json::json!([
+                        {"selector":{"faces":[wall]},"params":{"leaveFloors":0.15}}
+                    ]))
+                    .unwrap(),
+                    ..crate::Operation::new(crate::spec::OpKind::WallFinish)
+                },
+            ],
             ..Job::default()
         };
         let detached = renumber(&mut job, &found);
@@ -604,6 +740,19 @@ mod tests {
             job.operations[0].targets.as_ref().unwrap().faces,
             [moved_wall as u64]
         );
+        assert_eq!(
+            job.operations[1].group_overrides[0].selector.faces,
+            [chipwise_geom::FaceId(moved_wall as u32)]
+        );
+        let mut unreconciled = Job::default();
+        let mut wall_operation = job.operations[1].clone();
+        wall_operation.group_overrides[0].selector.faces = vec![chipwise_geom::FaceId(9999)];
+        unreconciled.operations.push(wall_operation);
+        let pins = unreconciled.operations[0].group_overrides.clone();
+        let detached = renumber(&mut unreconciled, &found);
+        assert_eq!(detached[0].picks, ["Finish group · face-9999"]);
+        assert_eq!(unreconciled.operations[0].group_overrides, pins);
+        assert!(unreconciled.step.sha256.is_empty());
         let centre = tool_axis::pick_point(&new, AxisPick::Face(moved_wall)).unwrap();
         assert!((centre[0] - 6.).abs() < 1e-9 && centre[1].abs() < 1e-9);
         // A pick the new model has no match for keeps its number and is reported.
@@ -685,6 +834,24 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_exclusion_never_silently_adds_another_drill_site() {
+        let part = analyse_step(BLIND_HOLE).unwrap();
+        let found = matches(&part, &part);
+        let mut value =
+            serde_json::json!({"axial":{"mode":"sameDiameter","exclude":["gone/face-9999"]}});
+        let original = value.clone();
+        let lost = renumber_value(&mut value, &found);
+        assert!(lost.iter().any(|s| s.contains("Excluded drill site")));
+        assert_eq!(value, original);
+        let mut point = serde_json::json!({"axial":{"mode":"points","points":[
+            {"id":"face-9999","position":[1,2,3],"bottomZ":-4}
+        ]}});
+        let initial = point.clone();
+        assert!(renumber_value(&mut point, &found).is_empty());
+        assert_eq!(point, initial);
+    }
+
+    #[test]
     fn equal_candidates_on_either_side_do_not_win_by_order() {
         let one = BTreeMap::from([(1, 0.)]);
         let two = BTreeMap::from([(3, 0.), (2, 0.)]);
@@ -714,10 +881,11 @@ mod tests {
             edges: vec!["2".into()],
             ..Default::default()
         };
-        let chain = old
+        let mut chain = old
             .geometry_chain(&[format!("edge-{edge}")], false)
             .unwrap();
         assert!(chain.closed);
+        chain.waypoints.clone_from(&chain.edges);
         targets.chains.push(chain.clone());
         targets.stock_chains.push(chain);
         let mut raw = serde_json::to_value(&targets).unwrap();
@@ -728,6 +896,10 @@ mod tests {
         );
         let next_edge = new.edge_reference(found.edges[&edge]).unwrap();
         assert_eq!(raw["edge_references"][0], serde_json::json!(next_edge));
+        assert_eq!(
+            raw["chains"][0]["waypoints"],
+            serde_json::json!([format!("edge-{}", found.edges[&edge])])
+        );
         let mut job = Job {
             operations: vec![crate::Operation {
                 targets: Some(targets),
@@ -748,6 +920,7 @@ mod tests {
         assert_eq!(updated.edges, ["7"]);
         for chain in [&updated.chains[0], &updated.stock_chains[0]] {
             assert_eq!(chain.edges, [format!("edge-{}", found.edges[&edge])]);
+            assert_eq!(chain.waypoints, chain.edges);
         }
     }
 

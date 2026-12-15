@@ -1,23 +1,23 @@
 // Each toolpath's Geometry tab is the workflow its kind declares
 // (schema.targets.geometry), on the drilled coupon. A contour offers faces and edges
-// directly under its heading. A hole kind uses its features box only, with
-// Same diameter shown only while it picks.
+// directly under its heading. Drill keeps seed references and an authored
+// diameter query, and can pick a point in the operation frame.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
-import { expectOk, jobWhen } from './preview.mjs';
+import { applyPreview, expectOk, jobWhen, previewStarted } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
-test('a guide and a hole kind each show their own selection', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+test('a guide and a hole kind each show their own selection', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const { chromium } = require('playwright');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
     args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
   try {
     const page = await browser.newPage({viewport:{width:1512, height:982}});
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(30000);
     page.on('pageerror', (error) => console.error(error));
     const jobs = new URL('/api/jobs', url).href;
     const buffer = await readFile(new URL('../../../fixtures/coupons/holes.step', import.meta.url));
@@ -81,43 +81,65 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     const holes = await spec('drill');
     assert.ok(holes?.label && holes.featureMode === 'holes', 'the drill kind picks holes in its features box');
     await open(/Holes op/);
-    const row = pane.getByRole('group', {name:holes.label, exact:true});
-    await row.waitFor();
-    assert.equal(await pane.getByRole('alert').count(), 0);
-    assert.equal(await pane.getByRole('button', {name:/^(Faces|Edges)$/}).count(), 0, 'no chain or face set builder');
-    assert.equal(await pane.locator('.geo').count(), 0, 'no empty item list');
-    assert.equal(await pane.getByText('Same diameter').count(), 0, 'its option waits until it picks');
-    // A saved toolpath with no picks reads as running on its scope, if the kind has one.
-    const scope = await page.evaluate(() => {
-      const {S} = window.__workbench;
-      const t = S.manifest.kind('drill').schema.targets;
-      return t.minCount > 0 ? null : t.geometry.scope?.label ?? null;
-    });
-    assert.deepEqual(await pressed(row), scope ? [scope] : []);
-    await row.getByRole('button', {name:'Select', exact:true}).click();
-    await pane.locator('.pick.live').waitFor();
-    assert.deepEqual(await pressed(row), ['Select'], 'picking reads as chosen, never the scope with it');
-    await pane.getByText('Same diameter').waitFor();
-    const same = pane.getByRole('checkbox', {name:'Same diameter'});
-    await same.check();
-    assert.ok(await same.isChecked());
+    assert.equal(holes.axialSelection, true, 'Drill advertises the native selection contract');
+    const mode = pane.getByLabel('Selection Mode');
+    await mode.waitFor();
+    assert.equal(await pane.locator('.geo .draft').count(), 0, 'opening Geometry does not start a pick');
+    assert.equal(await pane.getByRole('button', {name:/^(Faces|Edges)$/}).count(), 0);
+
     await open(/Separate holes/);
-    await row.getByRole('button', {name:'Select', exact:true}).click();
-    await same.waitFor();
-    assert.equal(await same.isChecked(), false, 'a new operation starts with one hole per click');
-    // The option works before and after a pick. Removing the last selected
-    // feature must leave the checkbox at the same position under the pointer.
-    const remove = pane.getByRole('button', {name:/^Stop cutting /});
-    await remove.waitFor();
-    const position = await same.boundingBox();
-    await remove.click();
-    await remove.waitFor({state:'detached'});
-    assert.deepEqual(await same.boundingBox(), position, 'changing the selection must not move the picking controls');
-    if (scope) {
-      await row.getByRole('button', {name:scope, exact:true}).click();
-      await pane.locator('.pick.live').waitFor({state:'detached'});
-      assert.deepEqual(await pressed(row), [scope]);
-    }
+    await mode.selectOption('faces');
+    const same = pane.getByRole('checkbox', {name:'Select Same Diameter'});
+    await same.check();
+    const preview = await previewStarted(page);
+    const operation = (snapshot) => snapshot.setups.flatMap((setup) => setup.ops).find((op) => op.name === 'Separate holes');
+    let snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.mode === 'sameDiameter');
+    assert.deepEqual(operation(snapshot).targets.features, ['holes:6'], 'expansion preserves exactly the authored seed');
+    await pane.getByRole('checkbox', {name:'Only Same Z Top Height'}).check();
+    snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.sameTop === true);
+    assert.equal(Boolean(operation(snapshot).targets.axial.sameDepth), false);
+
+    await mode.selectOption('diameterRange');
+    await pane.getByLabel('Minimum diameter (mm)').fill('6');
+    await pane.getByLabel('Maximum diameter (mm)').fill('6');
+    await pane.getByRole('button', {name:'Apply diameter range'}).click();
+    snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.mode === 'diameterRange');
+    assert.deepEqual(operation(snapshot).targets.axial.range, {min:6, max:6});
+    assert.deepEqual(operation(snapshot).targets.features ?? [], []);
+    await page.waitForFunction(({rev, op}) => {
+      const {S} = window.__workbench;
+      return S.job?.rev === rev && !S.job.planning && !S.pending.has(op);
+    }, {rev:snapshot.rev, op:operation(snapshot).id});
+
+    await mode.selectOption('points');
+    const start = pane.getByRole('button', {name:'Pick start point'});
+    await start.click();
+    await pane.getByRole('button', {name:'Pick start point', pressed:true}).waitFor();
+    const screenPoint = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const rect = viewport.canvas.getBoundingClientRect();
+      for (const row of S.features.get(viewport.active) ?? []) {
+        const point = row.opening?.center ?? row.centroid;
+        if (!point) continue;
+        const projected = viewport.project(point);
+        const x = rect.left + projected.x, y = rect.top + projected.y;
+        if (!projected.behind && document.elementFromPoint(x, y) === viewport.canvas && viewport.pick(x, y)) return {x, y};
+      }
+      return null;
+    });
+    assert.ok(screenPoint, 'the drilled coupon has a visible pick point');
+    await page.mouse.click(screenPoint.x, screenPoint.y);
+    await page.waitForFunction(() => document.querySelector('input[name="Start Z"]')?.value !== '');
+    const coordinates = await Promise.all(['X', 'Y', 'Start Z'].map((axis) => pane.getByLabel(`${axis} (mm)`, {exact:true}).inputValue()));
+    assert.ok(coordinates.every((value) => value !== '' && Number.isFinite(Number(value))));
+    const bottom = Number(coordinates[2]) - 1;
+    await pane.getByLabel('Tip bottom Z (mm)').fill(String(bottom));
+    await pane.getByRole('button', {name:'Add point', exact:true}).click();
+    snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.points?.length === 1);
+    assert.deepEqual(operation(snapshot).targets.axial.points[0].position, coordinates.map(Number));
+    assert.equal(operation(snapshot).targets.axial.points[0].bottomZ, bottom);
+    const saved = await applyPreview(page, url, preview);
+    assert.deepEqual(operation(saved).targets.axial.points, operation(snapshot).targets.axial.points);
   } finally {
     await browser.close();
   }

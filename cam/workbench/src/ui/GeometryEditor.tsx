@@ -10,16 +10,16 @@ import '../styles/geometry.css';
 import type { ComponentChildren } from 'preact';
 import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
-import { applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
-  heldFaces, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
-  sectorAngle, splitFaces, undoPick, withClosure, type SeatCompletion,
-  type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type ItemKind, type Items, type Known, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
+import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
+  flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
+  sectorAngle, undoPick, withClosure, type SeatCompletion,
+  type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
 
 // What pointing at a row or a choice shows on the part: a saved item, or
 // the route Auto close would take.
-export interface GeometryHover {faces?: FaceId[], chain?: Chain, closing?: boolean}
+export interface GeometryHover {faces?: FaceId[], chain?: Chain, faceContours?: boolean, closing?: boolean}
 
 export interface GeometryEditorProps {
   targets: any, items: Items, caps: Caps, editor: Editor, known?: Known, resetLabel: string,
@@ -27,16 +27,17 @@ export interface GeometryEditorProps {
   adds: ItemKind[], onAdd?: (kind: ItemKind) => void,
   // Toolpaths whose chains this one can use (contracts/chains.js chainSources).
   sources?: {id: string, label: string}[],
+  faceSources?: import('../lib/reuseFaces.ts').FaceSource[],
   // The routes Auto close can take for an open draft.
   closures?: Closure[],
   // The additional faces Select coplanar would take in a single pick.
   coplanar?: FaceId[],
   seats?: SeatCompletion,
   saving?: boolean, picking?: boolean, onResume?: () => void,
+  chainRoles?: readonly string[],
   onEditor: (next: Editor) => void,
   // A change to the targets; `applied` is the draft it saves, if any.
   onTargets: (edit: TargetEdit & {applied?: Draft}) => void,
-  onSplit?: (draft: Draft) => void,
   onHover: (hover: GeometryHover | null) => void,
   // Other picks of this toolpath (features), listed with the rest.
   children?: ComponentChildren,
@@ -54,12 +55,12 @@ export function GeometryEditor(p: GeometryEditorProps) {
   const setDraft = (next: Draft | null) => p.onEditor({...editor, draft:next});
   const edit = (row: Row) => { p.onHover(null); setDraft(startDraft(items, row.kind, row.index, known)); };
   const editing = (row: Row) => draft?.kind === row.kind && draft.index === row.index;
-  const choices = p.onAdd ? p.adds : [];
-  const chains = p.adds.includes('chain') && caps.chains.length > 0;
+  const choices = p.onAdd && !items.faceContours ? p.adds.filter(kind => !items.link || kind === 'faces') : [];
+  const chains = !items.faceContours && p.adds.includes('chain') && caps.chains.length > 0;
   const openSaved = rows.some((r) => r.kind === 'chain' && !r.chain!.closed);
   const copy = Boolean(items.link && items.chains.length);
   const fromFeature = items.origin === 'own' && hasChainSource(targets);
-  const reset = Boolean(items.link) || items.origin !== 'feature' && items.chains.length > 1;
+  const reset = Boolean(items.link) || !items.faceContours && !p.chainRoles && items.origin !== 'feature' && items.chains.length > 1;
   const save = (next: any) => p.onTargets({targets:next});
   if (!rows.length && !draft && !choices.length && !items.link && !p.children) return null;
   return <section class="geo">
@@ -72,15 +73,16 @@ export function GeometryEditor(p: GeometryEditorProps) {
       {rows.map((row) => editing(row)
         ? <DraftRow key={`${row.kind}${row.index}`} {...p} draft={draft!} row={row} />
         : <SavedRow key={`${row.kind}${row.index}`} row={row} joined={joined} caps={caps} busy={busy}
-          onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => { const e = reverseRow(targets, items, row.index); if (e) p.onTargets(e); }}
-          onRemove={() => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
+          role={row.kind === 'chain' ? p.chainRoles?.[row.index] : undefined}
+          onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => { const e = reverseRow(targets, items, row.index, caps.contourSide ? flipChainSide : undefined); if (e) p.onTargets(e); }}
+          onRemove={(p.chainRoles || items.link) && row.kind === 'chain' ? undefined : () => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
       {p.children}
     </ul>}
     {!draft && p.seats && <CompleteSeats {...p} seats={p.seats} />}
     {draft && !rows.some(editing) && <DraftRow {...p} draft={draft} row={null} />}
     {!draft && choices.length > 0 && <div class="acts">{choices.map((kind) =>
       <button key={kind} type="button" class="btn small" disabled={busy} onClick={() => p.onAdd!(kind)}>
-        {kind === 'faces' ? 'Add faces' : 'Add chain'}
+        {kind === 'faceContours' ? 'Face Contours' : kind === 'faces' ? 'Add faces' : 'Add chain'}
       </button>)}</div>}
     {(chains && sources.length > 0 || items.link) && <div class="fld">
       <label for={`${head}-from`}>Chains from</label>
@@ -92,6 +94,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
       </select>
     </div>}
     {(copy || fromFeature || reset) && <div class="acts">
+      {items.link && targets?.chainUses?.length > 0 && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(linkChains(targets, items.link!))}>Reset local chain settings</button>}
       {copy && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(copyChains(targets, items))}>Make local copy</button>}
       {fromFeature && chains && <button type="button" class="btn small quiet" disabled={busy} onClick={() => save(featureChains(targets))}>Use feature geometry</button>}
       {reset && <button type="button" class="btn small quiet" disabled={busy} onClick={() => p.onTargets({targets:null})}>{p.resetLabel}</button>}
@@ -139,26 +142,27 @@ function CompleteSeats({seats, items, editor, known, saving, onEditor, onHover}:
 // what is set on it on a second line, so nothing that matters is cut off.
 // While another item is picked it stays readable and lights on the part
 // when pointed at or focused; only opening it waits.
-function SavedRow({row, joined, caps, busy, onHover, onEdit, onReverse, onRemove}: {row: Row, joined: boolean, caps: Caps, busy: boolean,
-  onHover: (h: GeometryHover | null) => void, onEdit: () => void, onReverse: () => void, onRemove: () => void}) {
-  const show = () => onHover(row.kind === 'faces' ? {faces:row.faces} : {chain:row.chain});
+function SavedRow({row, joined, caps, busy, role, onHover, onEdit, onReverse, onRemove}: {row: Row, joined: boolean, caps: Caps, busy: boolean,
+  role?: string, onHover: (h: GeometryHover | null) => void, onEdit: () => void, onReverse: () => void, onRemove?: () => void}) {
+  const show = () => onHover(row.kind === 'chain' ? {chain:row.chain} : {faces:row.faces, faceContours:row.kind === 'faceContours'});
   const hide = () => onHover(null);
   const lit = {onFocus:show, onBlur:hide};
-  const what = row.kind === 'faces' ? 'face' : 'edge';
-  const label = rowLabel(row, caps, joined);
+  const what = row.kind === 'chain' ? 'edge' : 'face';
+  const label = role ?? rowLabel(row, caps, joined);
   const {main, detail} = rowParts(row, caps, joined);
   return <li class={cx('geo-item', row.kind, row.chain?.closed && 'closed')} onPointerEnter={show} onPointerLeave={hide}>
     <span class="sw" aria-hidden="true" />
     <button type="button" class="what" aria-label={`Edit ${label}`} title={`Edit ${label}`}
       aria-disabled={busy || undefined} onClick={() => { if (!busy) onEdit(); }} {...lit}>
-      <span class="main">{main}</span>{detail.length > 0 && <span class="detail">{detail.join(' · ')}</span>}
+      <span class="main">{role ?? main}</span>{(role || detail.length > 0) && <span class="detail">{[...(role ? [main] : []), ...detail].join(' · ')}</span>}
       <span class="ico small"><Icon name="edit" /></span>
     </button>
     {row.missing > 0 && <span class="warn">{row.missing === 1 ? `1 ${what}` : `${row.missing} ${what}s`} missing</span>}
     {row.kind === 'chain' && misplaced(caps, row.chain!) && <span class="warn">Side not available</span>}
     <span class="tools">
-      {row.kind === 'chain' && directed(caps, row.chain!) && !row.missing && <IconButton icon="flip" small label={`Reverse ${label}`} disabled={busy} onClick={onReverse} {...lit} />}
-      <IconButton icon="close" small class="x" label={`Remove ${label}`} disabled={busy} onClick={onRemove} {...lit} />
+      {row.kind === 'chain' && directed(caps, row.chain!) && !row.missing && (!caps.contourSide || caps.placement && row.chain!.side !== 'on') &&
+        <IconButton icon="flip" small label={caps.contourSide ? `Flip cutter side for ${label}` : `Reverse ${label}`} disabled={busy} onClick={onReverse} {...lit} />}
+      {onRemove && <IconButton icon="close" small class="x" label={`Remove ${label}`} disabled={busy} onClick={onRemove} {...lit} />}
     </span>
   </li>;
 }
@@ -173,11 +177,11 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
   const {title, count, picked, shape} = draftParts(draft, p.row?.missing);
-  const moved: FaceId[] | undefined = p.onSplit && splitFaces(targets, draft, p.known)?.moved.faces;
+  const role = draft.kind === 'chain' ? p.chainRoles?.[draft.index ?? items.chains.length] : undefined;
   const refused = chain && !takesChain(caps, chain) ? chain.closed ? 'Open chains only' : 'Closed chains only' : '';
   const stray = Boolean(chain && misplaced(caps, chain));
   const message = draft.message || refused || (stray ? 'This toolpath takes no side or offset.' : '')
-    || (p.row?.missing ? `${p.row.missing} missing ${draft.kind === 'faces' ? 'face' : 'edge'}${p.row.missing === 1 ? '' : 's'} will be dropped` : '');
+    || (p.row?.missing ? `${p.row.missing} missing ${draft.kind === 'chain' ? 'edge' : 'face'}${p.row.missing === 1 ? '' : 's'} will be dropped` : '');
   // A STEP seam can make one click cover half a wall. Offer both scopes
   // at the commit point. Neither changes the saved selection on hover.
   const partial = p.seats && extentOf(p.seats);
@@ -201,7 +205,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       <div class="geo-row">
         <span class="sw" aria-hidden="true" />
         <div class="what">
-          <div class="title"><span id={`${id}-t`}>{title}</span>{p.picking && <span class="live-hint">Picking</span>}</div>
+          <div class="title"><span id={`${id}-t`}>{role ?? title}</span>{p.picking && <span class="live-hint">Picking</span>}</div>
           <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{shape && <span class="tally-shape">{shape}</span>}</div>
         </div>
         <span class="hist">
@@ -210,15 +214,32 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         </span>
       </div>
       {partial && <div class="tally-count">{partial.detail}</div>}
+      {draft.kind === 'faceContours' && <div class="fld">
+        <label for={`${id}-loops`}>Loops</label>
+        <select id={`${id}-loops`} class="input" value={draft.loops ?? 'all'}
+          onChange={(e) => set({...draft, loops:e.currentTarget.value as LoopFilter, message:undefined})}>
+          {Object.entries(loopLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>}
+      {draft.kind !== 'chain' && Boolean(p.faceSources?.length) && <div class="fld">
+        <label for={id+'-faces'}>Add faces from</label>
+        <select id={id+'-faces'} class="input" value="" disabled={saving} onChange={e => {
+          const faces = p.faceSources?.[Number(e.currentTarget.value)]?.faces;
+          if (!e.currentTarget.value || !faces) return;
+          e.currentTarget.value = '';
+          const fresh = faces.filter(f => !draft.faces.some(d => faceKey(d) === faceKey(f)));
+          if (!fresh.length) return;
+          set(pickFaces(draft, fresh, heldFaces(items, draft)), 'Faces already in another set');
+        }}>
+          <option value="">Choose face set</option>
+          {p.faceSources?.map((source, i) => <option key={i} value={i}>{source.label}</option>)}
+        </select>
+      </div>}
       <div class="draft-actions">
         {coplanar.length > 0 && <button type="button" class="btn small"
           onPointerEnter={() => p.onHover({faces:coplanar})} onPointerLeave={() => p.onHover(null)}
           onFocus={() => p.onHover({faces:coplanar})} onBlur={() => p.onHover(null)}
           onClick={() => { p.onHover(null); set(pickFaces(draft, coplanar, heldFaces(items, draft))); }}>Select coplanar (+{coplanar.length})</button>}
-        {moved && <button type="button" class="btn small" disabled={saving}
-          title="Move the deselected faces to a new toolpath with the same settings, immediately after this one"
-          onPointerEnter={() => p.onHover({faces:moved})} onPointerLeave={() => p.onHover(null)}
-          onClick={() => { p.onHover(null); p.onSplit!(draft); }}>Split off {moved.length} {moved.length === 1 ? 'face' : 'faces'}</button>}
         <div class="acts">
           <button type="button" class="btn small quiet" onClick={cancel}>Cancel</button>
           {partial && p.seats ? <>
@@ -226,11 +247,17 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
             <button type="button" class="btn small" onClick={() => apply(true)}
               onPointerEnter={() => p.onHover({faces:p.seats!.extra})} onPointerLeave={() => p.onHover(null)}
               onFocus={() => p.onHover({faces:p.seats!.extra})} onBlur={() => p.onHover(null)}>Use full 360°</button>
-          </> : <button type="button" class="btn small primary" disabled={!ready(draft, caps) || saving} onClick={() => apply()}>{commitLabel(draft)}</button>}
+          </> : <button type="button" class="btn small primary" disabled={!ready(draft, caps) || saving} onClick={() => apply()}>{commitLabel(draft, targets)}</button>}
         </div>
       </div>
       {chain && <div class="geo-opts">
-        {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>Reverse</button>}
+        {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>
+          {caps.contourSide ? 'Reverse chain' : 'Reverse'}
+        </button>}
+        {caps.contourSide && caps.placement && chain.side !== 'on' &&
+          <button type="button" class="btn small" onClick={() => set(flipDraftSide(draft))}>
+            Flip cutter side
+          </button>}
         {!chain.closed && caps.chains.includes('closed') && (closures.length ? closures.map(({chain:route, rim}, i) =>
           <button type="button" class="btn small" key={route.edges.join()}
             onClick={() => { preview(null); set(closeDraft(draft, route)); }}
@@ -247,8 +274,8 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         {caps.placement && words && <div class="fields">
           <div class="fld"><span class="flabel" id={`${id}-side`}>Side</span>
             <div class="seg" role="group" aria-labelledby={`${id}-side`}>{words.sides.map(([value, label]) =>
-              <button type="button" key={value} aria-pressed={chain.side === value}
-                onClick={() => set(placeDraft(draft, chain.side === value ? null : value))}>{label}</button>)}</div></div>
+              <button type="button" key={value} aria-pressed={words.effectiveSide === value}
+                onClick={() => set(placeDraft(draft, words.effectiveSide === value ? null : value))}>{label}</button>)}</div></div>
           {(chain.side != null || chain.offset != null) && <div class="fld">
             <label for={`${id}-offset`}>{words.offsetLabel}{words.plus && <small class="plus">{words.plus}</small>}</label>
             <NumberBox id={`${id}-offset`} unit="mm" value={String(chain.offset ?? 0)} disabled={chain.side == null}

@@ -406,6 +406,9 @@ impl<'a> Library<'a> {
                 .as_f64()
                 .is_some_and(|pilot| (pilot - diameter(target)).abs() < 1e-6);
         let drill = |tool: &Value| {
+            if target["point_bottom_z"].is_number() {
+                return true;
+            }
             let gap = diameter(target) - diameter(tool);
             if model == CutModel::Drilling
                 && let Some(pilot) = wanted[setting::PILOT_DIAMETER.native].as_f64()
@@ -539,7 +542,12 @@ impl<'a> Library<'a> {
             kind,
             operation.method.as_deref(),
             wanted.get("hole_method"),
-        )?;
+        )?
+        .or_else(|| {
+            target["axial_site"]
+                .is_object()
+                .then_some(crate::spec::targets::DRILL_METHOD)
+        });
         let drill_only = hole_method == Some(crate::spec::targets::DRILL_METHOD);
         let bore_only = hole_method == Some("bore");
         let types = CuttingSpec::for_operation(kind).selectable_types(hole_method);
@@ -1993,6 +2001,7 @@ impl CutContext<'_> {
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
             settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(false));
+            settings.resolve("opening_mode", wanted, &Value::Null, json!("keep"));
             settings.resolve(
                 "cut_over_holes_mm",
                 wanted,

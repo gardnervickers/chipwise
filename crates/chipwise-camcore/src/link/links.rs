@@ -202,6 +202,24 @@ impl Connection {
         self.spans
             .extend(motions.into_iter().map(|m| motion_span(m, checks.job, tag)));
     }
+
+    /// A near-stock retract may feed out of the preceding cut. Its stock
+    /// limit belongs to that cut even when the next approach uses a different limit.
+    fn add_withdrawal(
+        &mut self,
+        motions: impl IntoIterator<Item = Motion>,
+        checks: &Checks<'_, '_, '_>,
+        previous: Endpoint,
+        tag: &MoveTag,
+    ) {
+        let departure_tag = super::tag(previous.pass);
+        let tag = checks
+            .finish_stock
+            .zip(tag.pass)
+            .filter(|(stock, next)| !stock.same_pass_limits(previous.pass, *next))
+            .map_or(tag, |_| &departure_tag);
+        self.add(motions, checks, tag);
+    }
 }
 
 pub(super) enum Outcome<T = ()> {
@@ -1000,7 +1018,8 @@ impl State {
                             checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                     {
                         if matches!(style, EntryStyle::RampThroughSkin { .. })
-                            && let Err(error) = runway::check_limits(checks, &access.moves)
+                            && let Err(error) =
+                                runway::check_limits(checks, &access.moves, pass.info.id)
                         {
                             if !error.kind.is_finish_stock_refusal() {
                                 return Err(error);
@@ -1074,7 +1093,7 @@ impl State {
         if !cutting_lead
             && lead.motion.is_none()
             && !pass.info.prepared_entry
-            && let Some(access) = entry::drop_through_skin(checks, target)?
+            && let Some(access) = entry::drop_through_skin(checks, target, pass.info.id)?
             && checks
                 .entry_fit(at(&pass.samples[0]), &access.moves)?
                 .is_some()
@@ -1242,10 +1261,14 @@ impl State {
                 && (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
         });
         let curved = pass.info.finish_link.is_some_and(|link| link.via.is_some());
+        let same_limits = checks
+            .finish_stock
+            .is_none_or(|stock| stock.same_pass_limits(previous.pass, pass.info.id));
         // Both straight and curved cutting steps use the same authored
         // distance limits. A longer connection remains eligible as air travel.
         let cutting_step_reach = checks.options.cutting_step_reach();
         if previous.cut_here
+            && same_limits
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
             && d > CURVE_EPS
@@ -1262,7 +1285,9 @@ impl State {
                 curve,
                 kind: MoveKind::Lead,
             };
-            if stock.link_clear(curve, from.axis)? && checks.checked(motion, true, 0.0)? {
+            if stock.link_clear(curve, from.axis, pass.info.id)?
+                && checks.checked(motion, true, 0.0)?
+            {
                 let mut connection = Connection::new(LinkKind::StayDown);
                 connection.add([motion], checks, tag);
                 return Ok(Some(connection));
@@ -1273,6 +1298,7 @@ impl State {
         // may meet stock, and the rest of the tool and the part are checked
         // as on any move.
         if previous.cut_here
+            && same_limits
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
             && d > CURVE_EPS
@@ -1286,7 +1312,7 @@ impl State {
             let within_limits = match checks.finish_stock {
                 Some(stock) => {
                     (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
-                        && stock.link_clear(motion.curve, motion.axis)?
+                        && stock.link_clear(motion.curve, motion.axis, pass.info.id)?
                 }
                 None => true,
             };
@@ -1396,7 +1422,7 @@ impl State {
                     && let Some(lift) =
                         checks.release(from, a, previous.cut_here, MoveKind::Link)?
                 {
-                    connection.add(lift, checks, tag);
+                    connection.add_withdrawal(lift, checks, previous, tag);
                     connection.add([shift, down], checks, tag);
                     return Ok(Some(connection));
                 }
@@ -1552,8 +1578,9 @@ impl State {
                     failed_after_withdrawal |= on_ladder;
                     continue;
                 }
-                connection.add(rise, checks, &super::tag(previous.pass));
-                connection.add(axial, checks, tag);
+                let departure_tag = super::tag(previous.pass);
+                connection.add(rise, checks, &departure_tag);
+                connection.add_withdrawal(axial, checks, previous, tag);
                 if changes_axis {
                     connection.spans.push(Span::Reposition {
                         from: canonical(from_top),
@@ -1658,7 +1685,7 @@ impl State {
             return Ok(None);
         };
         let mut connection = Connection::new(LinkKind::StayDown);
-        connection.add(withdrawal, checks, tag);
+        connection.add_withdrawal(withdrawal, checks, previous, tag);
         connection.add(shift, checks, tag);
         connection.add(
             entry::through_air(checks, access.moves.iter().copied())?,
@@ -1737,7 +1764,7 @@ impl State {
             return Ok(None);
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);
-        connection.add(withdrawal, checks, tag);
+        connection.add_withdrawal(withdrawal, checks, previous, tag);
         let mut shift_tag = tag.clone();
         let shift = match shift {
             Some(motion)
@@ -1811,7 +1838,7 @@ impl State {
             stats::link_candidate();
             let lifted = rise.last().expect("a rising exit").end();
             if checks.path(&rise, true, 0.0)?
-                && runway::within_limits(checks, &rise)?
+                && runway::within_limits(checks, &rise, previous.pass)?
                 && let Some((top, axial)) = self.withdraw(checks, surface, lifted, true)?
             {
                 return Ok(Some(Withdrawal { top, rise, axial }));

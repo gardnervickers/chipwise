@@ -43,7 +43,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     const before = await targets();
 
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Profile/}).click();
+    await page.getByRole('button', {name:/Profile/}).click({timeout:20000});
     const tab = page.getByRole('tab', {name:/Geometry/});
     await tab.click();
     const start = () => page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
@@ -118,6 +118,11 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await shows('1 edge', 'Open');
     await take(far);
     await shows('3 edges', 'Open');
+    const left = draft.getByRole('button', {name:'Left', exact:true});
+    const right = draft.getByRole('button', {name:'Right', exact:true});
+    await left.click();
+    await draft.getByRole('button', {name:'Flip cutter side'}).click();
+    assert.equal(await right.getAttribute('aria-pressed'), 'true');
     await draft.getByRole('button', {name:'Center', exact:true}).click();
     const offset = draft.getByLabel(/Centerline offset/);
     const startExt = draft.getByLabel('Start extension'), endExt = draft.getByLabel('End extension');

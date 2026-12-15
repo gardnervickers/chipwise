@@ -2,6 +2,7 @@
 
 mod approach;
 mod geometry;
+mod openings;
 mod ordering;
 
 use approach::{RAMP_ANGLE, interior_runway};
@@ -27,9 +28,9 @@ use chipwise_camcore::{
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
-    Point2, TriMesh, Vec2,
+    FaceId, Point2, TriMesh, Vec2,
     plane2d::{BooleanOp, Containment, OffsetOptions, Plane2dError, Region2, Seg2},
-    tolerance::ToleranceStage,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 
 /// Tool travel for a clockwise spindle.
@@ -39,6 +40,25 @@ pub enum FloorDirection {
     Climb,
     /// Put the remaining material on the left.
     Conventional,
+}
+
+/// How to treat fully enclosed openings in the selected floor outline.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FloorOpeningMode {
+    /// Preserve openings in the floor outline.
+    #[default]
+    Keep,
+    /// Generate passes across qualifying mouths at the selected floor height.
+    Over,
+    /// Also request modeled floors inside the qualifying mouths.
+    OverAndInto,
+}
+
+fn outline_options(tolerance: &ToleranceBudget) -> OffsetOptions {
+    OffsetOptions {
+        tolerance_mm: (tolerance.share(ToleranceStage::Tessellation) / 64.0).clamp(1.0e-7, 0.01),
+    }
 }
 
 /// A selected flat in the operation chart. A single level may have
@@ -51,6 +71,22 @@ pub struct FloorPlane {
     pub nominal_floor_z: f64,
     /// Requested tip height including floor stock.
     pub cut_z: f64,
+    /// Axial leave when this plane differs from the inherited value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_allowance_mm: Option<f64>,
+    /// A local cap width replaces the operation policy for this floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_width_mm: Option<f64>,
+}
+
+/// An exact set of selected faces sharing one machining objective.
+pub struct FloorGroupAllowance {
+    /// Complete face membership in the selected feature.
+    pub faces: BTreeSet<FaceId>,
+    /// Override the operation's axial leave for this feature.
+    pub floor_allowance_mm: Option<f64>,
+    /// Cap openings in this feature up to this width. Zero preserves them.
+    pub opening_width_mm: Option<f64>,
 }
 
 /// Transient association of selected levels with their exact source triangles.
@@ -66,6 +102,7 @@ pub struct FloorResolution<'a> {
     geometry: geometry::Floors<'a>,
     levels: Vec<geometry::Level>,
     planes: Arc<[FloorPlane]>,
+    grouped: bool,
 }
 
 impl<'a> FloorResolution<'a> {
@@ -94,6 +131,8 @@ impl<'a> FloorResolution<'a> {
                     .collect(),
                 nominal_floor_z: level.z,
                 cut_z: level.z + allowance,
+                floor_allowance_mm: None,
+                opening_width_mm: None,
             })
             .collect();
         Ok(Self {
@@ -106,12 +145,154 @@ impl<'a> FloorResolution<'a> {
             geometry,
             levels,
             planes,
+            grouped: false,
         })
     }
 
     /// Planes in descending chart Z, before the inclusive height filter.
     pub fn planes(&self) -> Arc<[FloorPlane]> {
         Arc::clone(&self.planes)
+    }
+
+    /// Find complete modeled floor faces below the selected mouths. The
+    /// caller incorporates these into its resolved target before planning.
+    pub fn opening_floor_faces(
+        &self,
+        max_width_mm: f64,
+        height: Option<(f64, f64)>,
+        tolerance: &ToleranceBudget,
+        op: &OpId,
+        cancellation: &CancellationToken,
+    ) -> Result<BTreeSet<FaceId>, PlanError> {
+        openings::floor_faces(
+            self,
+            max_width_mm,
+            height,
+            outline_options(tolerance),
+            op,
+            cancellation,
+        )
+    }
+
+    /// Associate each recognized group with its own source triangles on one
+    /// resolved level. Any other triangles retain the operation's settings.
+    /// The host must protect retained axial stock with the resolved planes'
+    /// face selections in the planning scene used by passes and links.
+    pub fn with_groups(
+        mut self,
+        groups: &[FloorGroupAllowance],
+        op: &OpId,
+    ) -> Result<Self, PlanError> {
+        if groups.is_empty() {
+            return Ok(self);
+        }
+        let invalid = |message: &str| {
+            PlanError::new(
+                op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                message,
+            )
+        };
+        if self.detect_z.is_some() || !matches!(self.target, Target::Faces(_)) {
+            return Err(invalid(
+                "Floor group settings require selected face groups.",
+            ));
+        }
+        let mut by_face = BTreeMap::new();
+        for (group_index, group) in groups.iter().enumerate() {
+            let allowance = group.floor_allowance_mm.unwrap_or(self.allowance);
+            if group.faces.is_empty()
+                || !allowance.is_finite()
+                || allowance < 0.0
+                || group
+                    .opening_width_mm
+                    .is_some_and(|width| !width.is_finite() || width < 0.0)
+            {
+                return Err(invalid(
+                    "Floor groups require faces and finite nonnegative allowances.",
+                ));
+            }
+            let mut touching = self
+                .planes
+                .iter()
+                .filter(|plane| !group.faces.is_disjoint(&plane.faces));
+            if !touching
+                .next()
+                .is_some_and(|plane| group.faces.is_subset(&plane.faces))
+                || touching.next().is_some()
+            {
+                return Err(invalid(
+                    "A floor group does not resolve to one complete selected plane.",
+                ));
+            }
+            for &face in &group.faces {
+                if by_face
+                    .insert(face, (group_index, allowance, group.opening_width_mm))
+                    .is_some()
+                {
+                    return Err(invalid("A selected floor face belongs to multiple groups."));
+                }
+            }
+        }
+        if by_face
+            .values()
+            .all(|&(_, allowance, width)| allowance == self.allowance && width.is_none())
+        {
+            return Ok(self);
+        }
+        let mut levels = Vec::new();
+        let mut planes = Vec::new();
+        for level in self.levels {
+            // Equal axial objectives share a footprint and avoid artificial
+            // edges between touching faces. Explicit caps stay within their
+            // assignment's own selected geometry.
+            let mut partitions = BTreeMap::<_, _>::new();
+            for index in level.triangles {
+                let (allowance, changed_group, width) = by_face
+                    .get(&self.mesh.face_of()[index])
+                    .filter(|&&(_, allowance, width)| {
+                        allowance != self.allowance || width.is_some()
+                    })
+                    .map_or(
+                        (self.allowance, None, None),
+                        |&(group, allowance, width)| (allowance, width.map(|_| group), width),
+                    );
+                let bits = |number: f64| if number == 0.0 { 0 } else { number.to_bits() };
+                partitions
+                    .entry((bits(allowance), changed_group, width.map(bits)))
+                    .or_insert_with(Vec::new)
+                    .push(index);
+            }
+            for ((bits, _, width), triangles) in partitions {
+                let allowance = f64::from_bits(bits);
+                let cut_z = level.z + allowance;
+                if !cut_z.is_finite() {
+                    return Err(invalid(
+                        "The floor group allowance exceeds the supported height.",
+                    ));
+                }
+                planes.push(FloorPlane {
+                    faces: triangles
+                        .iter()
+                        .map(|&index| self.mesh.face_of()[index])
+                        .collect(),
+                    nominal_floor_z: level.z,
+                    cut_z,
+                    floor_allowance_mm: (allowance != self.allowance).then_some(allowance),
+                    opening_width_mm: width.map(f64::from_bits),
+                });
+                levels.push(geometry::Level {
+                    z: level.z,
+                    triangles,
+                });
+            }
+        }
+        self.levels = levels;
+        self.planes = planes.into();
+        self.grouped = true;
+        Ok(self)
     }
 }
 
@@ -332,10 +513,7 @@ impl<'a> FloorFinish<'a> {
                 "Floor finishing cuts horizontal faces. Clear the slope filter and select the floors to finish.",
             ));
         }
-        let geom_options = OffsetOptions {
-            tolerance_mm: (ctx.tolerance.share(ToleranceStage::Tessellation) / 64.0)
-                .clamp(1.0e-7, 0.01),
-        };
+        let geom_options = outline_options(ctx.tolerance);
         let local;
         let (source, planes) = if let Some((source, planes)) = self.resolved {
             if !std::ptr::eq(source.mesh, env.part)
@@ -383,6 +561,7 @@ impl<'a> FloorFinish<'a> {
         } else {
             ctx.cutter.profile().max_radius() + options.wall_allowance_mm
         };
+        check_group_separation(ctx, source, planes, options, geom_options)?;
         for (level, plane) in source.levels.iter().zip(planes) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let depth = plane.cut_z;
@@ -399,7 +578,7 @@ impl<'a> FloorFinish<'a> {
                 depth,
                 corner,
                 options.wall_allowance_mm,
-                options.cut_over_holes_mm,
+                plane.opening_width_mm.unwrap_or(options.cut_over_holes_mm),
                 run_out,
                 geom_options,
             )?;
@@ -411,6 +590,7 @@ impl<'a> FloorFinish<'a> {
                     ),
                 ));
             }
+            let initial_count = passes.len() + cleanup.len();
             for (mut region, mut run_out) in areas {
                 if let Some(explicit) = job.region {
                     region = combine(
@@ -504,6 +684,20 @@ impl<'a> FloorFinish<'a> {
                         }
                     }
                 }
+            }
+            if plane.floor_allowance_mm.is_some() && passes.len() + cleanup.len() == initial_count {
+                let faces = plane
+                    .faces
+                    .iter()
+                    .map(|face| face.0.to_string())
+                    .collect::<Vec<_>>();
+                return Err(empty(
+                    ctx,
+                    format!(
+                        "The selected floor group on faces {} has no cutting pass within the operation's containment and exclusions.",
+                        faces.join(", ")
+                    ),
+                ));
             }
         }
         for mut pass in cleanup {
@@ -1378,7 +1572,7 @@ fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
 
 impl Pattern for FloorFinish<'_> {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/11");
+        h.write_str("chipwise/floor-finish/15");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1387,6 +1581,12 @@ impl Pattern for FloorFinish<'_> {
         h.write_f64(options.stepover_mm);
         h.write_f64(options.wall_allowance_mm);
         h.write_f64(options.floor_allowance_mm);
+        if let Some((source, planes)) = self.resolved
+            && source.grouped
+        {
+            h.write_str("feature-group-allowances");
+            h.write_value(&planes);
+        }
         h.write_value(&options.detect_z);
         h.write_value(&options.boundary_cleanup);
         if options.cut_over_holes_mm != 0.0 {
@@ -1561,6 +1761,47 @@ fn planar_at(ctx: &PatternCtx<'_>, subject: &str, error: Plane2dError) -> PlanEr
     )
 }
 
+fn check_group_separation(
+    ctx: &PatternCtx<'_>,
+    source: &FloorResolution<'_>,
+    planes: &[FloorPlane],
+    options: FloorOptions,
+    geometric: OffsetOptions,
+) -> Result<(), PlanError> {
+    if !source.grouped {
+        return Ok(());
+    }
+    let radius = ctx.cutter.profile().max_radius();
+    let reach = 3.0 * radius + options.wall_allowance_mm + 8.0 * geometric.tolerance_mm;
+    let bound_for = |index: usize| source.geometry.bounds(&source.levels[index]);
+    for (index, plane) in planes.iter().enumerate() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        for (offset, other) in planes[index + 1..].iter().enumerate() {
+            // Members of the same resolved level use exactly the same Z.
+            if plane.nominal_floor_z != other.nominal_floor_z {
+                break;
+            }
+            if plane.cut_z == other.cut_z {
+                continue;
+            }
+            // Allow for closing small openings, open-edge run-out, the
+            // cutting edge and construction tolerance. A continuous flat
+            // cannot acquire a new free edge merely by partitioning picks.
+            if !reach.is_finite()
+                || bound_for(index)
+                    .expanded(reach)
+                    .intersects(&bound_for(index + offset + 1))
+            {
+                return Err(invalid(
+                    ctx,
+                    "Selected floor groups are too close for independent allowances with this cutter.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use chipwise_camcore::chart::PlaneChart;
@@ -1569,6 +1810,145 @@ mod tests {
     use chipwise_toolpath::OpId;
 
     use super::*;
+
+    #[test]
+    fn grouped_floors_keep_each_planes_cut_height_and_refuse_touching_splits() {
+        use chipwise_geom::{FaceInfo, SurfaceHint};
+
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let op = OpId("grouped-floor-coupon".into());
+        let tool = Cutter::new(CutterShape::Flat { diameter: 4.0 }, 8.0).unwrap();
+        let ctx = PatternCtx {
+            op: &op,
+            chart: &chart,
+            region: None,
+            cutter: &tool,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let options = FloorOptions {
+            stepover_mm: 1.0,
+            wall_allowance_mm: 0.0,
+            floor_allowance_mm: 0.1,
+            pattern: FloorPattern::Offset { inside_out: false },
+            boundary_cleanup: false,
+            direction: FloorDirection::Climb,
+            detect_z: None,
+            cut_over_holes_mm: 0.0,
+        };
+        let group = FloorGroupAllowance {
+            faces: [FaceId(1)].into(),
+            floor_allowance_mm: Some(0.4),
+            opening_width_mm: None,
+        };
+        for (gap, second_z, acceptable) in [(18., 0., true), (0., 0., false), (0., -2., true)] {
+            let (mut vertices, mut triangles, mut face_of) = (Vec::new(), Vec::new(), Vec::new());
+            for (id, x, z) in [(0u32, 0., 0.), (1, 4. + gap, second_z)] {
+                let start = vertices.len() as u32;
+                vertices.extend([
+                    Point3::new(x, 0., z),
+                    Point3::new(x + 4., 0., z),
+                    Point3::new(x + 4., 4., z),
+                    Point3::new(x, 4., z),
+                ]);
+                triangles.extend([[start, start + 1, start + 2], [start, start + 2, start + 3]]);
+                face_of.extend([FaceId(id); 2]);
+            }
+            let mesh = TriMesh::new(
+                vertices,
+                triangles,
+                face_of,
+                (0..2)
+                    .map(|id| FaceInfo {
+                        id: FaceId(id),
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .collect(),
+                Default::default(),
+            )
+            .unwrap();
+            let target = Target::Faces(vec![FaceId(0), FaceId(1)]);
+            let make = || {
+                FloorResolution::resolve(
+                    &mesh,
+                    frame,
+                    ctx.tolerance.total(),
+                    &target,
+                    None,
+                    options.floor_allowance_mm,
+                    &op,
+                    ctx.cancellation,
+                )
+                .unwrap()
+            };
+            let baseline = make().planes();
+            let equal = make()
+                .with_groups(
+                    &[FloorGroupAllowance {
+                        faces: group.faces.clone(),
+                        floor_allowance_mm: Some(options.floor_allowance_mm),
+                        opening_width_mm: None,
+                    }],
+                    &op,
+                )
+                .unwrap();
+            assert_eq!(equal.planes(), baseline);
+            if gap > 0.0 && second_z == 0.0 {
+                let changed = make()
+                    .with_groups(
+                        &[
+                            FloorGroupAllowance {
+                                faces: [FaceId(0)].into(),
+                                floor_allowance_mm: group.floor_allowance_mm,
+                                opening_width_mm: None,
+                            },
+                            FloorGroupAllowance {
+                                faces: [FaceId(1)].into(),
+                                floor_allowance_mm: group.floor_allowance_mm,
+                                opening_width_mm: None,
+                            },
+                        ],
+                        &op,
+                    )
+                    .unwrap();
+                let planes = changed.planes();
+                assert_eq!(planes.len(), 1);
+                assert_eq!(planes[0].faces, [FaceId(0), FaceId(1)].into());
+                assert_eq!(planes[0].cut_z, 0.4);
+            }
+
+            assert!(
+                make()
+                    .with_groups(
+                        &[FloorGroupAllowance {
+                            faces: [FaceId(2)].into(),
+                            floor_allowance_mm: Some(0.4),
+                            opening_width_mm: None,
+                        }],
+                        &op
+                    )
+                    .is_err()
+            );
+            let resolved = make()
+                .with_groups(std::slice::from_ref(&group), &op)
+                .unwrap();
+            let planes = resolved.planes();
+            assert_eq!(planes.len(), 2);
+            for plane in planes.iter() {
+                let overridden = plane.faces.contains(&FaceId(1));
+                assert_eq!(plane.faces, [FaceId(u32::from(overridden))].into());
+                assert_eq!(plane.cut_z, if overridden { second_z + 0.4 } else { 0.1 });
+            }
+            assert_eq!(
+                check_group_separation(&ctx, &resolved, &planes, options, OffsetOptions::default())
+                    .is_ok(),
+                acceptable,
+            );
+        }
+    }
 
     #[test]
     fn a_bend_around_an_island_must_fit_the_entire_strip() {

@@ -223,6 +223,11 @@ impl NextPlanner for Planner {
                 heights,
             )
             .map_err(invalid)?;
+            let selection_site = group
+                .get("axial_site")
+                .map(|site| serde_json::from_value::<crate::AxialSite>(site.clone()))
+                .transpose()
+                .map_err(|error| invalid(format!("Invalid axial site: {error}")))?;
             let tool_fits = if kind == HoleKind::Bore {
                 dimensions.diameter - 2.0 * radial_stock - tool_diameter
                     > input.job().finish_tolerance_mm()
@@ -361,6 +366,7 @@ impl NextPlanner for Planner {
                     permission: bore_volume,
                     backing_allowance: dimensions.backing_allowance,
                     reference: HoleReference {
+                        selection_site: selection_site.clone(),
                         feature: feature_id.map(str::to_owned),
                         faces,
                         mouth_z: dimensions.top,
@@ -499,7 +505,11 @@ impl NextPlanner for Planner {
                 ..Default::default()
             },
             schedule: chipwise_camcore::link::ScheduleOptions {
-                ordering: OrderingMode::AsGiven,
+                ordering: if geometry.get("axialSites").is_some() {
+                    OrderingMode::AsPrepared
+                } else {
+                    OrderingMode::AsGiven
+                },
                 ..Default::default()
             },
             stock: chipwise_camcore::link::StockOptions {
@@ -1301,6 +1311,7 @@ fn selection(operation: PlanOperation<'_>) -> Result<Selection, String> {
         .unwrap_or_default();
     if matches!(select.target, Target::WholePart)
         && let Some(targets) = &operation.targets()
+        && targets.axial.is_none()
         && !targets.faces.is_empty()
     {
         let faces = targets

@@ -8,7 +8,7 @@ import { Manifest } from '../contracts/manifest.js';
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden', activeElement:null};
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts');
-const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, targetsOf, untarget } = await import('../src/app/picking.ts');
+const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
 const { applyDraft, closeDraft, heldFaces, pickFaces, startDraft } = await import('../src/lib/geometryEdit.ts');
@@ -476,6 +476,41 @@ test('a bore centre works with Same diameter, while Faces keeps the bottom pick'
   } finally {
     S.cutLive = null;
   }
+});
+
+test('an axial point pick captures the opening centre, with Alt taking the point on the part', () => {
+  const op = open();
+  S.features.set('top', [features[0], {id:'bore-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:['wall-a'],
+    opening:{center:[5, 5, 3], radius:1, axis:[0, 0, -1]}}]);
+  view.under = 'face-1';
+  const points = [];
+  startAxialPointPick(op, 'start', (point) => points.push(point));
+  hover(pointer(5.5, 5));
+  assert.deepEqual(view.lit[1], ['wall-a']);
+  click(pointer(5.5, 5));
+  assert.deepEqual(points, [[5, 5, 3]]);
+  assert.equal(S.valuePick, null);
+  startAxialPointPick(op, 'bottom', (point) => points.push(point));
+  click({...pointer(5.5, 5), alt:true});
+  assert.deepEqual(points, [[5, 5, 3], [5.5, 5, 0]]);
+  assert.deepEqual(op.targets, {}, 'picking fills the point draft without publishing an incomplete selection');
+});
+
+test('axial Hole Faces picks the actual cylindrical segment on a stepped hole', () => {
+  const op = open();
+  const target = S.manifest.kind(op.kind).schema.targets;
+  Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:{editor:'holes', featureMode:'holes', axialSelection:true}});
+  const wall = {...face('face-7', [1, 0, 0], 'curved'), shape:'cylinder'};
+  S.features.set('top', [wall, {id:'bore-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:['face-7', 'face-8'],
+    opening:{center:[5, 5, 3], radius:1, axis:[0, 0, -1]}}]);
+  S.cutLive = {op:op.id};
+  view.under = 'face-7';
+  const pending = {targets:{}, sent:false};
+  S.pending.set(op.id, pending);
+  click(pointer(6, 5));
+  assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}, faces:['face-7']});
+  click(pointer(6, 5));
+  assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}}, 'a second click removes only the selected wall');
 });
 
 test('Same diameter after a pick expands the live selection across depths, never across axes or operations', () => {

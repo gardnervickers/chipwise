@@ -80,15 +80,12 @@ impl Traversal {
 
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
-/// reach it and `"outside"` lets the whole tool pass it, with the wall
-/// allowance and [`min_clearing_width`] of room to run beside a wall the
-/// boundary was picked on. Read from the operation's resolved geometry, or
-/// else from its settings.
+/// reach it and `"overhang"` lets the center pass it by one radius.
+/// `"exterior_only"` selects the complement within the stock domain.
 pub const BOUNDARY_CONTAINMENT: &str = "boundary_containment";
 
-/// Millimetres the machining boundary is moved outward (inward when
-/// negative) after the tool containment is applied. Read from the
-/// operation's resolved geometry, or else from its settings.
+/// Additional millimetres applied to the boundary. Positive moves inward
+/// for Inside and expands the outline for the other modes.
 pub const BOUNDARY_OFFSET: &str = "boundary_offset_mm";
 
 /// The largest tool diameter Adaptive Wavefront clears a pocket `span`

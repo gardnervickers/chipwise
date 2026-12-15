@@ -31,8 +31,11 @@ pub struct RoughingIntent {
     pub picks: Option<PickedLevels>,
     /// Overall footprint. Unbounded by this constraint for whole-stock clearing.
     pub region: Option<Region2>,
-    /// Independent limit on the position of the cutter centre.
+    /// Combined limit on the position of the cutter centre.
     pub centre_limit: Option<Region2>,
+    /// Include stock standing above the level's plane within its limits.
+    /// The legacy setup rectangle uses only the scheduled plane.
+    pub include_slab_stock: bool,
     pub vise: Option<RoughingVise>,
     /// Height of the rotary line in this setup.
     pub axis_height: Option<f64>,

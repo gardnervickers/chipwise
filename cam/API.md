@@ -249,7 +249,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `PUT /fixtures` | Entire `{vise?,items:[...]}` payload. | `job` |
 | `POST /ops` | `{kind,setup,after?,toolId?,targets?,params?,orientation?}` | `op,job` |
 | `PATCH /ops/bulk-feeds` | `{scope,field,value}` for one revisioned bulk edit. | `bulkEdit:{applied,skipped},job` |
-| `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}`. Reset accepts an array of fields or `"all"`. | `op,job` |
+| `PATCH /ops/{opId}` | `{params?,reset?,enabled?,name?,toolId?,targets?,orientation?}` or a separate `{groupOverrides}` edit. Reset accepts an array of fields or `"all"`. | `op,job` |
 | `POST /ops/{opId}/axis-preview` | `{face,flip?}` or `{orientation}`, with optional `If-Match` or `rev`. | `rev,orientation,axis,nearestAxis,previousAngles,angles,errorDeg,inTravel,codes` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
@@ -275,7 +275,34 @@ Keep the original face or edge references when saving an operation. The engine d
 
 Axial operations accept a closed hole rim or an open circular arc from an interrupted rim. An open arc must identify a single reachable cylindrical segment through its STEP circle, axis, radius, level and incident wall. Disconnected arcs occupy separate chains and resolve to one hole location when they belong to the same segment. A recognized hole retains its qualified entry plane and depth. For a stepped bore, `top_z` records the entry plane, `bore_top_z` records the pilot mouth and `bottom_z` records its end. Spotting uses the qualified spot plane and spot depth. An explicitly selected counterbore enlargement uses its own diameter and depth.
 
-An open roughing boundary can specify `targets.openClosure` from the operation's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. On an open chain inside is left and outside is right along its direction. The offset moves the guide before the cutter keeps its side: on a side, positive moves it toward the cutter; on the chain, positive moves it outside a closed loop whatever its winding, or left along an open chain. An offset that collapses, splits or cuts off an end of the guide is refused, as is a side or offset on a stock contour, another method, or a tool axis set on the operation. A linked receiver takes the donor's curves without their side or offset. A linked operation can select `targets.chainSource` using the donor's operation ID. Geometry validity and compatibility are evaluated in the receiver's setup.
+An open roughing boundary can specify `targets.openClosure` from the operation's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. On an open chain inside is left and outside is right along its direction. The offset moves the guide before the cutter keeps its side: on a side, positive moves it toward the cutter; on the chain, positive moves it outside a closed loop whatever its winding, or left along an open chain. An offset that collapses, splits or cuts off an end of the guide is refused, as is a side or offset on a stock contour, another method, or a tool axis set on the operation. Use `targets.chainSource` to reference another operation's directed curves. The receiver resolves them in its setup without the donor's side, offset or extensions.
+
+For example, this receiver reverses one route and sets its own extension.
+
+```json
+{"targets":{"chainSource":"op-2","chainUses":[{"edges":["edge-4","edge-8"],"reversed":true,"startExtension":1.5}]}}
+```
+
+Each use matches exactly one complete edge set, independent of list position.
+Changing membership under a use requires repair. Remove `chainUses` to follow
+the new routes without local settings. To detach, replace the link and its
+uses with explicit `chains`. Deleting the donor leaves unresolved links.
+Within explicit chains, `waypoints` records the picked route through edges.
+`flipSide` changes cutter placement independently of travel.
+
+Where the kind supports Face Contours, `{"targets":{"faceContours":{"faces":[39],"loops":"inner"}}}`
+derives chains from face trims. Choose `all`, `outer` or `inner`. Stock contours
+remain a separate limit.
+
+For Drill, use `targets.axial.mode` to choose `faces`, `sameDiameter`,
+`diameterRange` or `points`. For example, `{"targets":{"axial":{"mode":"diameterRange","range":{"min":4,"max":6},"order":"shortestDistance"}}}`
+keeps the inclusive range. The `sameTop` and `sameDepth` switches refine seed
+matching. Set `topReference` and `bottomReference` independently to `segment`
+or `hole`. An optional `axial.containment` array of closed chains limits
+modeled holes by their centers. Nested loops can exclude sites. Point entries carry an `id`, a three-coordinate `position` and a
+signed `bottomZ` in the operation frame. Read `resolvedTargets.axialSites` and
+`resolvedTargets.axialOmissions` for the result. Preserve the authored rule
+on save so the next resolution can evaluate it again.
 
 A face picked for Face stock sets the facing level. Passes cover that face and run out over the stock around it, standing off any part material above the level. Only the stock connected to the picked face is faced.
 
@@ -307,15 +334,55 @@ An empty array means whole-part contact selection. Otherwise its face IDs restri
 cutting contact. Automatic `targets.faces` may list recognized faces even when
 `planFaces` is empty. Patch `{"targets":null}` to restore automatic targeting.
 
+### Geometry groups
+
+Flat's Surface Manager can assign Machine settings to faces already selected
+by the operation. A selector contains the part's numeric STEP face IDs and
+may span multiple selected floors. If several rows contain a face, the last
+row supplies its settings once. Wall finishing accepts complete wall bands
+and uses `leaveFloors` as the clearance above the wall's selected bottom.
+The cutter, pattern and stepover belong to the operation.
+
+Read `geometryGroups` on the planned operation for suggested and saved
+groups. Each group includes its `selector`, display `label`, `editableKeys`,
+operation values in `inherited`, local settings in `overrides`, and effective
+values in `params`. A saved row has a zero-based `order`. `shadowedFaces` counts
+faces assigned by later rows. Effective values describe where the row wins.
+
+Use a separate operation patch with `If-Match` or `rev` to replace
+`groupOverrides`. This assignment adds 0.2 mm to Passes `leaveFloors` on
+face 39. A Passes value of 0.3 mm gives a total axial stock of 0.5 mm.
+
+```json
+{"groupOverrides":[{"selector":{"faces":[39]},"params":{"additionalAxialStock":0.2}}]}
+```
+
+An adjustment may be negative if its total stays finite and nonnegative.
+An explicit `cutOverHoles` value gives the maximum enclosed opening width
+for a cap on that row. Zero keeps the opening. The cap defines pass geometry.
+The operation opening policy supplies the default when the row has no cap
+setting.
+
+Preserve the order and authored settings of other rows. Send only local
+settings in the patch. Remove a field to inherit its operation value and
+remove the row when it has no fields. Send `{"groupOverrides":[]}` to clear
+the assignments. A later base or target edit preserves the authored rows.
+If any selected face becomes unavailable, the saved assignment remains
+available for removal. A removal-only patch may retain unchanged settings
+in their saved order.
+
+### Picking geometry
+
 Face records in `GET /features?setup=<id>` include `adjacent:[{face,angleDeg}]`.
 The angle is the largest difference between outward surface normals sampled at
 nine edge parameters on each shared manifold edge, in degrees. A tangent pick takes the connected component reached
 through neighbors at or below the chosen angle. Missing measurements stop the
 chain. Edge records include their tessellated `points` in the requested setup.
 
-### Finishing boundaries and limits
+### Machining boundaries and finishing limits
 
-Parallel, waterline and scallop accept one `params.boundary` object. For example:
+Flat, parallel, waterline, scallop and Adaptive Wavefront accept one
+`params.boundary` object.
 
 ```json
 {"params":{"boundary":{"source":{"kind":"edgeLoop","edges":["edge-8","edge-12"]},"mode":"inside","offset":1.5}}}
@@ -324,17 +391,35 @@ Parallel, waterline and scallop accept one `params.boundary` object. For example
 Pick the edges of one closed loop in any order. The server resolves the saved
 STEP IDs to the part-frame display polyline and projects it into the cutting plane,
 including after indexing. Other sources are `{"kind":"silhouette"}` (the
-projected target triangles, or the whole part mesh on automatic targeting) and
+projected target triangles for finishing, or the whole part mesh for Adaptive
+Wavefront and automatic finishing) and
 `{"kind":"rectangle","minX":0,"maxX":40,"minY":5,"maxY":30}` (operation XY).
-A positive offset expands the source loop in millimetres, including in outside
-mode, where this enlarges the excluded area. Zero is the default.
+`offset` is signed in millimetres and defaults to zero. Positive tightens
+`inside` and expands the outline in the other modes. Each mode acts on the
+filled region, including any inner loops. Expanding the region moves its
+outer edges out and its inner edges into the holes.
 
 | Mode | Guarantee on cutting passes, within planner tolerance |
 | --- | --- |
-| `inside` (Cutter inside) | The nominal cutter footprint stays inside the offset loop. Physical cutting contact is confined to that footprint. |
-| `center` (Centre inside) | The projected tool centre stays inside. The cutter can overhang the loop, so contact can occur beyond it. |
-| `on` (Follow line) | The finishing pass traces the offset line with the projected centre. Contact can occur on either side. |
-| `outside` (Cutter outside) | The nominal cutter footprint stays outside the offset loop. Physical cutting contact stays on that side. |
+| `inside` (Tool inside boundary) | The cutter footprint stays inside the shifted region. |
+| `center` (Tool center on boundary) | The projected tool center stays inside the shifted region. The cutter may overhang. |
+| `overhang` (Tool outside boundary) | The center may pass the shifted outline by one cutter radius. The interior remains eligible. |
+| `exterior_only` (Exterior only) | The cutter footprint stays in the complement of the shifted region. |
+| `on` (Trace the boundary) | The finishing pass traces the shifted outline with the projected center. |
+
+For a 6 mm cutter normal to the plane and a +0.2 mm offset, the straight-edge
+center limits measured outward from the source edge are −3.2 mm for `inside`,
++0.2 mm for `center` and +3.2 mm for `overhang`.
+
+Adaptive Wavefront requires an area and accepts every mode except `on`.
+For a boundary picked as target chains, `params.boundaryContainment` and
+`params.boundaryOffset` apply these same semantics. Adaptive and finishing
+retain the original interpretations of saved `outside` values. Adaptive
+reads it as `overhang`, and finishing reads it as `exterior_only`. Use the
+explicit mode names when authoring an operation. Adaptive's limit uses the
+cutter radius independently of wall allowance and minimum clearing width.
+The signed offset convention applies to saved operations, including any
+nonzero `inside` offsets.
 
 The footprint covers the cutter at its resolved pose. Holder and shank clearance
 are separate checks. With stock allowance, the engine's contact witness is a
@@ -352,7 +437,7 @@ and reports an `invalid_selection` refusal with a reset action in the inspector.
 
 - `height:{"bottom":-8,"top":-1}` selects an inclusive interval along operation Z. Either end can be omitted. The resolver tests contact height on contact-resolved motion and tip height on tip-only motion. `floorZ` remains the strategy's depth setting.
 - `slopeMin` and `slopeMax` are in degrees from horizontal in the operation frame. The planner uses the contact normal. Workbench shading estimates slope from mesh triangles.
-- `avoid:[{"name":"Step wall","faces":["face-17"],"clearance":2}]` keeps cutting surfaces clear of the named part faces. Clearance is in millimetres and defaults to zero, which still excludes touching. The native `geometry` form accepts `{"faces":[17]}`, `{"volume":<closed part-frame TriMesh>}` for whole-assembly clearance, or `{"boundary":{"contour":<closed operation-XY Contour2>,"tool":"outside"}}` for a chart-space exclusion on cutting passes. All zones and applicable job fixtures apply together.
+- `avoid:[{"name":"Step wall","faces":["face-17"],"clearance":2}]` keeps cutting surfaces clear of the named part faces. Clearance is in millimetres and defaults to zero, which still excludes touching. The native `geometry` form accepts `{"faces":[17]}`, `{"volume":<closed part-frame TriMesh>}` for whole-assembly clearance, or `{"boundary":{"contour":<closed operation-XY Contour2>,"tool":"exterior_only"}}` for a chart-space exclusion on cutting passes. All zones and applicable job fixtures apply together.
 - Generated finishing operations report `readouts.trimmed` with counts for `boundary`, `avoid`, `faces`, `height` and `slope`. These count resolver rejections of sampled poses or connecting chords. The `boundary` count includes chart-region exclusions from avoid zones. The `avoid` count is for 3D avoid checks, which can also refuse the entire operation. A zero is possible when pass generation already clipped the input. Counts depend on sampling and do not measure removed area or toolpath length.
 
 Set `orientation` on a fixed-axis operation in a rotary setup with
@@ -392,9 +477,18 @@ Add a `swarf` operation with `POST /ops` and put the STEP wall face IDs in
 and `leaveWalls` for radial stock to leave. Optional controls include
 `floorOffset` and `maxSegment` in mm, `maxFanning` in degrees per mm,
 `maxTilt` in degrees, `nearRuledTolerance` in mm, and `cutDirection`.
-Set `maxTilt` to zero to retain the two-point placement. The setup supplies
-the spindle-side orientation for the rulings. Use
+Set `maxTilt` to zero to retain the two-point placement. For face-driven cuts,
+the setup supplies the spindle-side orientation for the rulings. Use
 `containment` to restrict the cutter center to the setup XY bounds.
+
+For a paired-guide cut, supply `targets.chains` in lower, upper order. Both
+chains must be open or both closed. Each `reversed` flag sets its own sense.
+The default pairs equal fractions of directed arc length. Set `targets.swarf`
+to `{"mode":"manual","pairs":[{"lower":[10,0,0],"upper":[30,0,20]}]}` to
+anchor part-space XYZ points in millimetres. Open pairs implicitly match the
+two ends. For closed guides the first pair sets the seam. The other pairs
+must advance along both guides, and each point must resolve to a unique rail
+station. Every paired ruling still has to pass flank contact and motion checks.
 
 After planning, `readouts.swarfDeviation` contains the two-point and refined
 predicted overcut and undercut for each pass, with witness points in STEP
@@ -403,7 +497,9 @@ posting. The report measures deviation from the requested radial allowance.
 
 A native job can instead supply an authored `geometry` object with
 `lower_guide` and `upper_guide` polylines. Use XYZ triples in part coordinates
-in millimetres. For named STEP faces, an authored operation with `targets`
+in millimetres. `geometry.swarf_synchronization` accepts the same settings as
+`targets.swarf`, including `{"mode":"directed"}` for authored directions.
+Omitting this field on raw polylines uses automatic alignment. For named STEP faces, an authored operation with `targets`
 can add names to `overrides.face_names`. Use the camcore avoid-zone
 representation in `overrides.avoid`.
 

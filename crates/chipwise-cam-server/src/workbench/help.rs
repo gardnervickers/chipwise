@@ -328,6 +328,8 @@ const COMMON: &[(&Setting, Card)] = &[
             "Keep the tool away from the marked region. Extra clearance widens the protected area around it.",
         ),
     ),
+    (&BOUNDARY_CONTAINMENT, BOUNDARY_TOOL_HELP),
+    (&BOUNDARY_OFFSET, BOUNDARY_OFFSET_HELP),
     (
         &OUTSIDE_ONLY,
         Card(
@@ -824,6 +826,16 @@ const HEIGHT_HELP: &[(&str, Card)] = &[
         ),
     ),
 ];
+const BOUNDARY_TOOL_HELP: Card = Card(
+    "Tool containment",
+    "cutterLimit",
+    "Inside holds the cutter back by its radius. Center limits the cutter center to the line. Outside lets the tool overhang the line while still machining the interior. Exterior only machines on the other side.",
+);
+const BOUNDARY_OFFSET_HELP: Card = Card(
+    "Additional offset",
+    "limitOffset",
+    "A positive offset moves the outline inward for Tool inside boundary and outward for the other modes. A negative offset reverses that direction.",
+);
 const BOUNDARY_HELP: &[(&str, Card)] = &[
     (
         "mode",
@@ -833,22 +845,8 @@ const BOUNDARY_HELP: &[(&str, Card)] = &[
             "Limit machining to an outline or rectangle within the selected work. Removing the limit keeps the operation’s geometry selection.",
         ),
     ),
-    (
-        "cutter",
-        Card(
-            "At the boundary",
-            "cutterLimit",
-            "A centre limit lets the cutting edge cross the line. Keeping the whole cutter inside holds its centre back by a radius. The other side of the line is outside.",
-        ),
-    ),
-    (
-        "offset",
-        Card(
-            "Boundary offset",
-            "limitOffset",
-            "Move the boundary before applying the cutter rule. A positive value grows the region. A negative value shrinks it.",
-        ),
-    ),
+    ("cutter", BOUNDARY_TOOL_HELP),
+    ("offset", BOUNDARY_OFFSET_HELP),
 ];
 
 pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Value) {

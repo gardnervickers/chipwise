@@ -68,7 +68,8 @@ fn containment_offsets_the_center_path_on_planes_and_across_the_cylinder_seam() 
         };
         for (tool, expected) in [
             (ToolContainment::Center, 2.25),
-            (ToolContainment::Inside, 1.75),
+            (ToolContainment::Inside, 1.25),
+            (ToolContainment::Overhang, 2.75),
             (ToolContainment::Outside, 2.75),
             (ToolContainment::On, 2.25),
         ] {

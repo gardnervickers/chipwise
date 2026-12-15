@@ -71,8 +71,10 @@ pub(super) fn geometry(
     if !targets.edges.is_empty() {
         return Err("Use a connected chain for each selected rotary or swarf edge run.".into());
     }
-    if matches!(kind, OpKind::WrappedPocket | OpKind::RotaryFinish | OpKind::RotaryRough)
-        && chains.iter().any(|chain| !chain.closed)
+    if matches!(
+        kind,
+        OpKind::WrappedPocket | OpKind::RotaryFinish | OpKind::RotaryRough
+    ) && chains.iter().any(|chain| !chain.closed)
     {
         return Err("A rotary machining area needs closed boundary chains.".into());
     }
@@ -125,6 +127,12 @@ pub(super) fn geometry(
     }
     match kind {
         OpKind::SwarfFinish => {
+            // A lower guide is a valid saved edit while the upper guide is
+            // being authored. The planner still requires a complete pair.
+            if let [lower] = paths.as_slice() {
+                geometry["lower_guide"] = json!(lower);
+                return Ok(Some(geometry));
+            }
             let [lower, upper] = paths.as_slice() else {
                 return Err("Select a lower chain and an upper chain for the swarf wall.".into());
             };
@@ -135,6 +143,7 @@ pub(super) fn geometry(
             }
             geometry["lower_guide"] = json!(lower);
             geometry["upper_guide"] = json!(upper);
+            geometry["swarf_synchronization"] = json!(targets.swarf.clone().unwrap_or_default());
         }
         OpKind::RotaryFinish | OpKind::RotaryRough if faces.is_empty() => {
             return Err(
@@ -215,6 +224,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rails["target_faces"], json!([face]));
+        assert_eq!(rails["swarf_synchronization"], json!({"mode":"directed"}));
         assert_eq!(rails["lower_guide"], picked["part_chains"][0]);
         let trace = resolve(
             OpKind::WrappedTrace,
@@ -226,6 +236,31 @@ mod tests {
         .unwrap();
         assert_eq!(trace["part_chains"][1], rails["upper_guide"]);
         assert_ne!(trace["part_chains"][1], picked["part_chains"][1]);
+        let partial = resolve(
+            OpKind::SwarfFinish,
+            OperationTargets {
+                chains: vec![rims[0].clone()],
+                faces: vec![face],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(partial["lower_guide"], rails["lower_guide"]);
+        assert!(partial["upper_guide"].is_null());
+        let manual = json!({"mode":"manual","pairs":[{
+            "lower":rails["lower_guide"][0], "upper":rails["upper_guide"][0],
+        }]});
+        let paired = resolve(
+            OpKind::SwarfFinish,
+            OperationTargets {
+                chains: rims.clone(),
+                faces: vec![face],
+                swarf: Some(serde_json::from_value(manual.clone()).unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(paired["swarf_synchronization"], manual);
         for kind in [OpKind::RotaryFinish, OpKind::RotaryRough] {
             assert!(
                 resolve(

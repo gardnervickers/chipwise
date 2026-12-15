@@ -38,6 +38,32 @@ async fn operation_kinds_match_the_workbench_fixture() {
 }
 
 #[tokio::test]
+async fn flat_opening_controls_live_with_geometry() {
+    let manifest = get("/api/manifest").await;
+    let flat = manifest["toolpathKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "flatFinish")
+        .unwrap();
+    let fields = flat["schema"]["fields"].as_array().unwrap();
+    let field = |key: &str| fields.iter().find(|field| field["key"] == key).unwrap();
+    let mode = field("openingMode");
+    assert_eq!(mode["family"], "geometry");
+    assert_eq!(mode["step"], "geometry");
+    assert_eq!(mode["editable"], true);
+    assert_eq!(mode["default"], "keep");
+    let width = field("cutOverHoles");
+    assert_eq!(width["family"], "geometry");
+    assert_eq!(width["step"], "geometry");
+    assert_eq!(width["editable"], true);
+    assert_eq!(
+        width["visibleWhen"],
+        json!({"key":"openingMode","in":["over","overAndInto"]})
+    );
+}
+
+#[tokio::test]
 async fn barrel_catalog_edits_derive_taper_diameter() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;

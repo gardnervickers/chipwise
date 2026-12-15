@@ -795,3 +795,165 @@ fn support_clearance_is_specific_to_the_operation_and_the_drill_point() {
         }
     }
 }
+
+fn axial_coupon() -> Coupon {
+    let mut coupon = Coupon::open(HOLES);
+    coupon
+        .suggested
+        .setups
+        .iter_mut()
+        .find(|setup| setup.id == "top")
+        .unwrap()
+        .origin
+        .xy = chipwise_cam::OriginXY::Center;
+    coupon
+}
+
+#[test]
+fn axial_same_diameter_seed_order_and_matching_reach_the_cycle() {
+    let coupon = axial_coupon();
+    let anchor = coupon.part.analysis["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["record"]["location"] == json!([-13., -8., 10.]) && f["family"] == "holes")
+        .expect("the lower-left through hole");
+    let seed = anchor["id"].as_str().unwrap();
+    let drill = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(
+            serde_json::from_value(json!({
+                "features": [seed],
+                "axial": {"mode":"sameDiameter", "sameDepth":true, "order":"y", "reverse":true}
+            }))
+            .unwrap(),
+        ),
+        overrides: [("tool".into(), json!("drill5"))].into_iter().collect(),
+        ..Operation::new(OpKind::Drilling)
+    };
+    let job = coupon.job(vec![drill]);
+    let planned = coupon.plan_with(&mut Planner::default(), job.clone());
+    let sites = &coupon::geometry(&planned, TAP)["axialSites"];
+    assert_eq!(sites.as_array().unwrap().len(), 2, "{sites}");
+    assert_eq!(sites[0]["center"], json!([-13., 8.]));
+    assert_eq!(sites[1]["center"], json!([-13., -8.]));
+    assert_eq!(sites[0]["seedIds"], json!([seed]));
+    let cycle_sites = |planned: &chipwise_cam::Planned| {
+        planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .filter(|path| path.op.0 == TAP)
+            .flat_map(|path| &path.spans)
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::Cycle { holes, .. } => Some(holes),
+                _ => None,
+            })
+            .flatten()
+            .map(|hole| (hole.top.x, hole.top.y, hole.top.z - hole.depth))
+            .collect::<Vec<_>>()
+    };
+    let motions = cycle_sites(&planned);
+    assert_eq!(motions.len(), 2, "{}", outcome(&planned, TAP));
+    assert_eq!((motions[0].0, motions[0].1), (-13., 8.));
+    assert_eq!((motions[1].0, motions[1].1), (-13., -8.));
+    let reopened_job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+    let fresh = axial_coupon().plan_with(&mut Planner::default(), reopened_job);
+    assert_eq!(coupon::geometry(&fresh, TAP)["axialSites"], *sites);
+    assert_eq!(cycle_sites(&fresh), motions);
+}
+
+#[test]
+fn axial_point_explicit_tip_height_reaches_cycle_motion() {
+    let coupon = axial_coupon();
+    let drill = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(serde_json::from_value(json!({
+            "axial": {"mode":"points", "points":[{"id":"p1","position":[-13.,-8.,0.],"bottomZ":-6.25}]}
+        })).unwrap()),
+        overrides: [("tool".into(), json!("drill4.2"))].into_iter().collect(),
+        ..Operation::new(OpKind::Drilling)
+    };
+    let planned = coupon.plan(vec![drill]);
+    let sites = &coupon::geometry(&planned, TAP)["axialSites"];
+    assert_eq!(sites[0]["id"], "p1");
+    assert_eq!(sites[0]["bottomZ"], -6.25);
+    let holes: Vec<_> = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .filter(|path| path.op.0 == TAP)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::Cycle { holes, .. } => Some(holes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(holes.len(), 1, "{}", outcome(&planned, TAP));
+    assert_eq!([holes[0].top.x, holes[0].top.y], [-13., -8.]);
+    let origin = planned.plan["setups"][0]["origin_model"][2]
+        .as_f64()
+        .unwrap();
+    assert!((holes[0].top.z - holes[0].depth - (origin - 6.25)).abs() < 1e-9);
+}
+
+#[test]
+fn axial_containment_recomputes_diameter_range_with_a_nested_exclusion() {
+    let coupon = axial_coupon();
+    let mut loops = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| coupon.part.face_chains(face["id"].as_u64()? as usize).ok())
+        .find(|loops| loops.len() == 5)
+        .expect("plate top with outer loop and four holes");
+    let circle_index = loops
+        .iter()
+        .position(|chain| {
+            coupon
+                .part
+                .resolve_chain(chain)
+                .unwrap()
+                .iter()
+                .all(|[x, y, _]| (x + 13.).hypot(y + 8.) < 3.)
+        })
+        .expect("lower-left opening loop");
+    let circle = loops.remove(circle_index);
+    let outline = loops
+        .into_iter()
+        .find(|chain| {
+            let points = coupon.part.resolve_chain(chain).unwrap();
+            points.iter().any(|[x, _, _]| *x == -20.) && points.iter().any(|[x, _, _]| *x == 20.)
+        })
+        .expect("plate outline loop");
+    let drill = Operation {
+        id: TAP.into(),
+        setup: "top".into(),
+        targets: Some(
+            serde_json::from_value(json!({
+                "axial": {
+                    "mode":"diameterRange", "range":{"min":5.,"max":5.},
+                    "containment":[outline,circle], "checkOcclusions":false, "order":"x"
+                }
+            }))
+            .unwrap(),
+        ),
+        ..Operation::new(OpKind::Drilling)
+    };
+    let planned = coupon.outline(vec![drill]);
+    let selected = coupon::geometry(&planned, TAP);
+    assert_eq!(
+        selected["axialSites"].as_array().unwrap().len(),
+        2,
+        "{selected}"
+    );
+    assert_eq!(selected["axialSites"][0]["center"], json!([-13., 8.]));
+    assert_eq!(selected["axialSites"][1]["center"], json!([13., 0.]));
+    assert_eq!(
+        selected["axialOmissions"][0]["reason"],
+        "outsideContainment"
+    );
+}

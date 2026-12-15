@@ -9,17 +9,18 @@ import { featureScope, scopeOf, selectionReset } from '../../contracts/construct
 import { hasPlan } from '../../contracts/status.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
-import { closingChoices, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { CHANGED, asModel, capsOf, coplanarWith, faceKey, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, splitCommands, splitFaces, startDraft, undoPick,
+import { closingChoices, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
 import { opAction, withPending } from './edits.ts';
-import { chooseWhole, openMade } from './construct.ts';
+import { chooseWhole } from './construct.ts';
 import { canvasPoint, facesOf, hideLens, ladderOf, pickAxes, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
 import { editorOf, flowOf, geometrySpec, takesPicks } from '../lib/geometryFlow.ts';
+import { ADDITIONAL_AXIAL_STOCK, changeGroupOverride, groupAtFace, groupKey, type GeometryGroup, type GroupOverride, type GroupSelector } from '../lib/geometryGroups.ts';
 import { update } from './view.ts';
 import type { Job } from '../types.ts';
 
@@ -31,7 +32,9 @@ export const geometrySaving = (op: any) => S.geoSave?.op === op.id;
 
 // An indexed toolpath (its own tool direction) takes no side or offset.
 export function geometryCaps(op: any): Caps {
-  return capsOf(S.manifest!.kind(op.kind)?.schema?.targets, withPending(op).orientation != null);
+  const targets = S.manifest!.kind(op.kind)?.schema?.targets;
+  const caps = capsOf(targets, withPending(op).orientation != null);
+  return {...caps, contourSide:flowOf(editorOf(geometrySpec(targets)))?.contourSide};
 }
 
 // What the Geometry tab selects for this toolpath, as its kind declares it.
@@ -152,6 +155,122 @@ export function geometryListHover(op: any, hover: GeometryHover | null) {
   showPicks();
 }
 
+export function geometryGroups(op: any): GeometryGroup[] {
+  return op.geometryGroups ?? [];
+}
+
+export function selectedGeometryGroup(op: any) {
+  return S.geoGroup && S.geoGroup.op === op.id ? S.geoGroup.key : null;
+}
+
+export function selectGeometryGroup(op: any, selector: GroupSelector | null) {
+  S.geoGroup = selector && {op:op.id, key:groupKey(selector)};
+  S.geoHover = null;
+  showPicks();
+  update();
+}
+
+export function pointGeometryGroup(op: any, detail: {x:number, y:number}) {
+  return groupAtFace(geometryGroups(op), viewport.pick(detail.x, detail.y)?.face);
+}
+
+let surfaceAssignment: {
+  jobId: string, rev: number, op: string, entry?: GroupOverride, faces: number[],
+} | null = null;
+
+export function surfaceAssignmentDraft(op: any) {
+  if (surfaceAssignment && S.job && surfaceAssignment.jobId === S.job.jobId &&
+      surfaceAssignment.rev === S.job.rev && surfaceAssignment.op === op.id &&
+      S.geometryTab === op.id && !S.job.planning) return surfaceAssignment;
+  return null;
+}
+
+export function startSurfaceAssignment(op: any, entry?: GroupOverride) {
+  const job = S.job;
+  if (!job || job.planning) return;
+  const eligible = new Set(geometryGroups(op).flatMap((group) => group.selector.faces));
+  const faces = entry?.selector.faces.filter((id) => eligible.has(id)) ?? [];
+  surfaceAssignment = {jobId:job.jobId, rev:job.rev, op:op.id, entry, faces};
+  S.geoHover = null;
+  showPicks();
+  update();
+}
+
+export function cancelSurfaceAssignment() {
+  surfaceAssignment = null;
+  showPicks();
+  update();
+}
+
+export function pointSurfaceAssignmentFace(op: any, detail: {x:number, y:number}) {
+  const face = viewport.pick(detail.x, detail.y)?.face;
+  if (face == null) return null;
+  const key = faceKey(face);
+  for (const group of geometryGroups(op)) {
+    const id = group.selector.faces.find((id) => faceKey(id) === key);
+    if (id != null) return id;
+  }
+  return null;
+}
+
+export function toggleSurfaceAssignmentFace(op: any, face: number) {
+  const draft = surfaceAssignmentDraft(op);
+  if (!draft) return;
+  draft.faces = draft.faces.includes(face) ? draft.faces.filter((id) => id !== face) : [...draft.faces, face];
+  showPicks();
+  update();
+}
+
+export function saveSurfaceAssignment(op: any, job: Job) {
+  const draft = surfaceAssignmentDraft(op);
+  if (!draft?.faces.length) return;
+  const stored: GroupOverride[] = op.groupOverrides ?? [];
+  const selector = {faces:draft.faces};
+  const key = groupKey(selector);
+  if (stored.some((entry) => entry !== draft.entry && groupKey(entry.selector) === key)) return;
+  const entry = {selector, params:draft.entry?.params ?? {[ADDITIONAL_AXIAL_STOCK]:0}};
+  const rows = draft.entry ? stored.map((saved) => saved === draft.entry ? entry : saved) : [...stored, entry];
+  cancelSurfaceAssignment();
+  selectGeometryGroup(op, selector);
+  writeGeometryGroups(op, rows, 'Edit Machine group', job);
+}
+
+export function editGeometryGroup(op: any, selector: GroupSelector, field: string, value: number | null, label: string, shown: Job) {
+  const stored: GroupOverride[] = op.groupOverrides ?? [];
+  const groupOverrides = changeGroupOverride(stored, selector, field, value);
+  writeGeometryGroups(op, groupOverrides, label, shown);
+}
+
+export function moveSurfaceAssignment(op: any, entry: GroupOverride, direction: -1 | 1, shown: Job) {
+  const rows: GroupOverride[] = [...op.groupOverrides];
+  const index = rows.indexOf(entry);
+  const adjacent = index + direction;
+  if (index < 0 || adjacent < 0 || adjacent >= rows.length) return;
+  [rows[index], rows[adjacent]] = [rows[adjacent], rows[index]];
+  writeGeometryGroups(op, rows, 'Reorder surface assignment', shown);
+}
+
+export function clearGeometryGroup(op: any, entry: GroupOverride, shown: Job) {
+  writeGeometryGroups(op, op.groupOverrides.filter((saved: GroupOverride) => saved !== entry), 'Remove surface assignment', shown);
+}
+
+function writeGeometryGroups(op: any, groupOverrides: GroupOverride[], label: string, shown: Job) {
+  if (S.jobId !== shown.jobId || S.job?.rev !== shown.rev || S.job.planning || S.edits.size || S.preview?.applying) return;
+  // The preview fork preserves revision IDs. Using the revision that was
+  // rendered prevents the list patch from replacing newer assignments.
+  const labels = geometryGroups(op).map(({selector, label}) => ({selector, label}));
+  void previewEdit(label, async (id) => {
+    const result = await api.editOp(id, op.id, {groupOverrides}, shown.rev);
+    const rev = result?.rev;
+    if (rev === shown.rev + 1 && S.job?.jobId === id
+      && (S.job.rev < rev || S.job.rev === rev && S.job.planning)) {
+      // Preserve the previous group labels for this pending revision.
+      S.geoGroupPending = {jobId:id, rev, op:op.id, labels};
+    }
+    return result;
+  });
+}
+
 // ---------- on the part ----------
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -181,18 +300,23 @@ export function seatPicks(op: any) {
 // faces and tool-relative acceptance checks as a single click.
 export function coplanarPicks(op: any): FaceId[] {
   const draft = geometryEditor(op).draft;
-  if (draft?.kind !== 'faces' || !draft.faces.length || !geometryCaps(op).faces) return [];
+  if (!draft || draft.kind === 'chain' || !draft.faces.length) return [];
+  const caps = geometryCaps(op);
+  if (draft.kind === 'faceContours' ? !caps.faceContours : !caps.faces) return [];
   const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
   if (!faces) return [];
+  const accepts = (face: any) => draft.kind === 'faceContours'
+    ? faceContourEdges(face, draft.loops ?? 'all') !== null
+    : !pickProblem(op, face);
   const selected = asModel(draft.faces, faces.keys()).map((id) => faces.get(id))
-    .filter((face) => face?.shape === 'plane' && !pickProblem(op, face));
+    .filter((face) => face?.shape === 'plane' && accepts(face));
   if (!selected.length) return [];
   const matches = coplanarWith(selected);
   const taken = heldFaces(geometryItems(op), draft);
   for (const id of draft.faces) taken.add(faceKey(id));
   const extra: FaceId[] = [];
   for (const [id, face] of faces) {
-    if (!taken.has(faceKey(id)) && matches(face) && !pickProblem(op, face)) extra.push(id);
+    if (!taken.has(faceKey(id)) && matches(face) && accepts(face)) extra.push(id);
   }
   return extra;
 }
@@ -221,15 +345,19 @@ function aimAt(op: any, detail: any): Aim | null {
   if (!draft || !ladder) return null;
   const hit = viewport.pick(detail.x, detail.y);
   const items = geometryItems(op);
-  if (draft.kind === 'faces') {
+  if (draft.kind !== 'chain') {
     const face = hit?.face != null ? ladder.faceOf.get(hit.face) : null;
     if (!face) return null;
     const ids: FaceId[] = face.faces;
     const have = new Set(draft.faces.map(faceKey));
     const on = ids.every((id) => have.has(faceKey(id)));
     const held = heldFaces(items, draft);
-    // The face must be one this toolpath takes, as its tag says elsewhere.
-    const no = on ? null : pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
+    let no: string | null = null;
+    if (!on && draft.kind === 'faceContours') {
+      if (faceContourEdges(face, draft.loops ?? 'all') == null) no = 'Unresolved trimming loops';
+    } else if (!on) {
+      no = pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
+    }
     const sector = face.cylinder ?? face.seat;
     const word = sector ? `${sectorAngle(sector.degrees)} face` : RUNG_WORDS.oneFace;
     return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word, on, no, faces:ids};
@@ -238,10 +366,16 @@ function aimAt(op: any, detail: any): Aim | null {
   const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, 12, (p: any) => viewport.seen(p));
   if (!edge) return null;
   const reserved = [...heldEdges(items, draft)];
-  const plan = planEdgePick(ladder.edges, directedChain(draft.chain), reserved, edge.id);
+  const chain = directedChain(draft.chain);
+  const contour = geometryCaps(op).contourSide;
+  const axis = contour && chain?.closed && !detail.alt ? pickAxes(op)?.work : undefined;
+  const plan = axis && chain ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), axis)
+    : planEdgePick(ladder.edges, chain, reserved, edge.id, contour);
   const no = plan ? null : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
-  const word = !plan ? RUNG_WORDS.oneEdge : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
-  return {key:`e${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}`, title:pickName(edge), word, on:Boolean(plan?.remove), no, plan};
+  const word = !plan ? RUNG_WORDS.oneEdge : plan.pin === 'add' ? 'Pin edge' : plan.pin === 'remove' ? 'Unpin edge'
+    : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
+  return {key:`e${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}`, title:pickName(edge), word,
+    on:Boolean(plan?.remove || plan?.pin === 'remove'), no, plan};
 }
 
 export function geometryAim(op: any, detail: any) {
@@ -262,7 +396,9 @@ export function geometryClick(op: any, detail: any) {
   if (!aim) return;
   let next: Draft;
   if (aim.no) next = {...draft, message:aim.no};
-  else if (draft.kind === 'faces') next = pickFaces(draft, aim.faces!, heldFaces(geometryItems(op), draft)) ?? {...draft, message:'In another face set'};
+  else if (draft.kind !== 'chain') {
+    next = pickFaces(draft, aim.faces!, heldFaces(geometryItems(op), draft)) ?? {...draft, message:'In another face set'};
+  }
   else next = pickChain(draft, aim.plan!.chain);
   setGeometryEditor(op, {...editor, draft:next});
   geometryAim(op, detail);
@@ -278,7 +414,7 @@ export function savedFaces(op: any) {
   return facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), faces:asModel(scene.saved.faces, modelFaces(op)), chains:[]});
 }
 
-export function partScene(op: any) {
+export function partScene(op: any, groupFaces?: number[]) {
   const editor = geometryEditor(op);
   const items = geometryItems(op);
   const scene = sceneOf(items, editor);
@@ -292,28 +428,41 @@ export function partScene(op: any) {
   const drawn = (chain: any) => [...chainPreview(edges, chain, false, false).lines, ...ends(chain)];
   // A chain shown with its start, end and direction.
   const named = (chain: any) => {
-    const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area);
+    const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area, geometryCaps(op).contourSide);
     return {lines:[...lines, ...ends(chain)], labels:joined && !chain.closed ? [] : labels};
   };
   const hover = S.geoHover?.op === op.id ? S.geoHover : null;
   const aim = geometryLive(op) ? S.geoAim : null;
   const draft = scene.draft;
+  const assignment = surfaceAssignmentDraft(op);
   const draftChain = draft?.chain ? named(draft.chain) : null;
   // A row pointed at in the list is shown alone, hidden or not, a chain
   // with its start, end and direction.
   const row = hover && !hover.closing ? hover : null;
   const pointed = row?.chain ? named(row.chain) : null;
+  const group = !draft && !assignment && !S.cutLive && !S.live && !activeChain(op)
+    ? geometryGroups(op).find(({selector}) => groupKey(selector) === selectedGeometryGroup(op)) : null;
   const route = (ids: string[]) => edges.filter((e: any) => ids.includes(e.id)).map((e: any) => e.points);
   const closing = hover?.closing && hover.chain && draft?.chain ? hover.chain.edges.filter((id) => !draft.chain!.edges.includes(id)) : [];
   const model = modelFaces(op);
+  const recipe = editor.draft?.kind === 'faceContours' ? editor.draft : null;
+  const faces = recipe ? ladderOf(S.doc.opSetup.get(op.id))?.faceOf : null;
+  const contourEdges = (ids: FaceId[]) => asModel(ids, model).flatMap((id) => {
+    const face = faces?.get(id);
+    return face ? faceContourEdges(face, recipe?.loops ?? 'all') ?? [] : [];
+  });
+  const rowLines = row?.faceContours ? items.chains.flatMap(drawn) : pointed?.lines ?? [];
+  const contourAim = recipe && aim && !aim.no && !aim.on ? contourEdges(aim.faces ?? []) : [];
+  const coplanarContours = recipe && row?.faces ? contourEdges(row.faces) : [];
   return {
-    saved:row ? asModel(row.faces ?? [], model) : savedFaces(op),
+    saved:assignment ? [] : groupFaces ? asModel(groupFaces, model) : row ? asModel(row.faces ?? [], model)
+      : group ? asModel(group.selector.faces, model) : savedFaces(op),
     hover:aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
-    draft:asModel(draft?.faces ?? [], model),
-    savedLines:row ? pointed?.lines ?? [] : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
+    draft:asModel(assignment?.faces ?? draft?.faces ?? [], model),
+    savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
-    draftLines:draftChain?.lines ?? [],
-    proposed:route([...closing, ...aim?.plan?.path ?? []]),
+    draftLines:recipe ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
+    proposed:route([...closing, ...aim?.plan?.path ?? [], ...contourAim, ...coplanarContours]),
   };
 }
 
@@ -333,33 +482,13 @@ export function geometryTargets(op: any, edit: TargetEdit & {applied?: Draft}) {
   setTargets(op, edit.targets);
 }
 
-// The arrow on a saved open chain, clicked: the chain runs the other way.
+// The saved contour's arrow switches cutter side. Other directed chains reverse their route.
 export function reverseSavedChain(op: any, index: number) {
   if (geometryEditor(op).draft || geometrySaving(op)) return;
-  const edit = reverseRow(targetsOf(op), geometryItems(op), index);
+  const caps = geometryCaps(op);
+  if (caps.contourSide && !caps.placement) return;
+  const edit = reverseRow(targetsOf(op), geometryItems(op), index, caps.contourSide ? flipChainSide : undefined);
   if (edit) geometryTargets(op, edit);
-}
-
-// Duplicate and retarget both operations inside one preview revision.
-// Recheck the partition when the write reaches the front of the queue.
-export function splitGeometry(op: any, draft: Draft) {
-  if (geometrySaving(op) || geometryEditor(op).draft !== draft) return;
-  const save = {op:op.id};
-  S.geoSave = save;
-  update();
-  void openMade('Split faces', (id) => {
-    const current = S.doc?.ops.get(op.id);
-    const split = current && splitFaces(current.targets, draft, geometryKnown(current));
-    if (!split) throw new Error(CHANGED);
-    return api.commands(id, splitCommands(op.id, split));
-  }).then((result) => {
-    if (S.geoSave !== save) return;
-    S.geoSave = null;
-    const editor = geometryEditor(op);
-    if (result && editor.draft === draft) S.geo = {op:op.id, editor:{...editor, draft:null}};
-    showPicks();
-    update();
-  });
 }
 
 function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
@@ -367,7 +496,7 @@ function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
   S.geoSave = save;
   // Where the item lands, so a plan that refuses it can bring it back.
   const saved = itemsOf(edit.targets, null);
-  const index = draft.index ?? (draft.kind === 'faces' ? saved.faceSets : saved.chains).length - 1;
+  const index = draft.index ?? (draft.kind === 'faceContours' ? 0 : (draft.kind === 'faces' ? saved.faceSets : saved.chains).length - 1);
   let message = '';
   update();
   void previewEdit(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
@@ -402,7 +531,10 @@ export function checkGeometryReview(job: Job) {
   const op = S.doc.ops.get(review.op);
   if (job.rev !== review.rev || !op?.refusal || S.selected !== op.id || geometryEditor(op).draft) return;
   const items = geometryItems(op);
-  if (!(review.kind === 'faces' ? items.faceSets : items.chains)[review.index]) return;
+  const roles = geometryWorkflow(op).spec?.guideRoles;
+  if (review.kind === 'chain' && roles && items.chains.length < roles.length) return;
+  const saved = review.kind === 'faceContours' ? items.faceContours : (review.kind === 'faces' ? items.faceSets : items.chains)[review.index];
+  if (!saved) return;
   const draft = startDraft(items, review.kind, review.index, geometryKnown(op));
   S.geo = {op:op.id, editor:{...geometryEditor(op), draft:{...draft, message:op.refusal.title || op.reason || 'The planner refused this edit.'}}};
 }

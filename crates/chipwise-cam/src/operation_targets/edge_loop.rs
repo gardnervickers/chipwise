@@ -1,5 +1,5 @@
 //! Stitch picked STEP edges by B-rep vertex identity in the part frame.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,16 @@ pub struct GeometryChain {
     pub closed: bool,
     #[serde(default)]
     pub reversed: bool,
+    /// Picks explicitly pinned while editing the connected route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<String>,
+    /// Flip the consuming contour's effective cutter side, including an inherited side.
+    #[serde(
+        rename = "flipSide",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub flip_side: bool,
     #[serde(rename = "startExtension", default, skip_serializing_if = "is_zero")]
     pub start_extension: f64,
     #[serde(rename = "endExtension", default, skip_serializing_if = "is_zero")]
@@ -41,6 +51,14 @@ pub enum ChainSide {
 }
 
 impl ChainSide {
+    pub(super) fn opposite(self) -> Self {
+        match self {
+            Self::Inside => Self::Outside,
+            Self::Outside => Self::Inside,
+            Self::On => Self::On,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Inside => "inside",
@@ -61,7 +79,7 @@ impl GeometryChain {
 
     /// Whether the chain authors its own cutter side or offset.
     pub fn has_placement(&self) -> bool {
-        self.side.is_some() || self.offset != 0.0
+        self.side.is_some() || self.offset != 0.0 || self.flip_side
     }
 
     pub(super) fn validate_placement(&self) -> Result<(), String> {
@@ -188,6 +206,13 @@ impl Part {
     pub(super) fn resolve_curve(&self, chain: &GeometryChain) -> Result<DirectedCurve, String> {
         chain.validate_extensions()?;
         chain.validate_placement()?;
+        if !chain.waypoints.is_empty() {
+            let edges: BTreeSet<_> = chain.edges.iter().collect();
+            let pins: BTreeSet<_> = chain.waypoints.iter().collect();
+            if !pins.is_subset(&edges) || pins.len() != chain.waypoints.len() {
+                return Err("A pinned edge is repeated or missing from the chain. Repair the chain's route.".into());
+            }
+        }
         let walk = self.walk_edges(&chain.edges, CHAIN_HELP)?;
         if walk.closed != chain.closed {
             return Err(
@@ -395,6 +420,7 @@ mod tests {
         assert_eq!(part.resolve_chain(&path).unwrap(), forward);
         let reverse = GeometryChain {
             reversed: true,
+            waypoints: ids(&[0]),
             ..path.clone()
         };
         assert_eq!(
@@ -404,10 +430,21 @@ mod tests {
         assert!(
             part.resolve_chain(&GeometryChain {
                 closed: true,
-                ..path
+                ..path.clone()
             })
             .is_err()
         );
+        for pins in [ids(&[0, 0]), ids(&[2])] {
+            let bad = GeometryChain {
+                waypoints: pins,
+                ..path.clone()
+            };
+            assert!(
+                part.resolve_chain(&bad)
+                    .unwrap_err()
+                    .contains("pinned edge")
+            );
+        }
         let circle = part.geometry_chain(&ids(&[3]), true).unwrap();
         assert!(circle.closed);
         assert_eq!(part.resolve_chain(&circle).unwrap()[1], [2., 0., 0.]);
@@ -436,7 +473,10 @@ mod tests {
         let refuse = |ids: &[&str]| {
             let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
             let error = part.geometry_chain(&ids, false).unwrap_err();
-            assert!(!error.chars().any(|c| c.is_ascii_digit()), "{ids:?}: {error}");
+            assert!(
+                !error.chars().any(|c| c.is_ascii_digit()),
+                "{ids:?}: {error}"
+            );
             assert!(!error.contains("edge-"), "{ids:?}: {error}");
             error
         };
@@ -446,7 +486,10 @@ mod tests {
             .into_iter()
             .map(refuse)
             .collect();
-        assert!(malformed.iter().all(|error| *error == malformed[0]), "{malformed:?}");
+        assert!(
+            malformed.iter().all(|error| *error == malformed[0]),
+            "{malformed:?}"
+        );
         let twice = refuse(&["edge-0", "edge-0"]);
         assert_eq!(refuse(&["edge-1", "edge-0", "edge-1"]), twice);
         // Past the last edge, a single point, and vertices with no polyline.
@@ -505,7 +548,10 @@ mod tests {
         assert_eq!(serde_json::to_value(&chain).unwrap(), plain);
         for bad in [json!({"side":"left"}), json!({"offset":"1"})] {
             let mut value = plain.clone();
-            value.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
             assert!(serde_json::from_value::<GeometryChain>(value).is_err());
         }
         let part = Part {

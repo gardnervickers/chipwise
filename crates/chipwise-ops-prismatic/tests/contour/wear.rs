@@ -112,6 +112,7 @@ fn mixed_coupon_replays_nominal_and_signed_wear_on_each_wall() {
                     Direction::Conventional => {
                         ("G42", CutterCompensation::Right { register: tool })
                     }
+                    Direction::BothWays { .. } => unreachable!("wear test uses one-way passes"),
                 };
                 let transitions = zero
                     .segments

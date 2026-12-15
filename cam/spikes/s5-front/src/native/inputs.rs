@@ -4,7 +4,7 @@ use chipwise_cam::{
         NextPlanInput, OperationFrame, PlanOperation,
         roughing_picks::{
             contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
-            picked_levels, picked_scope, vise_triangles,
+            picked_levels, picked_scope, roughing_boundary_regions, vise_triangles,
         },
     },
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
@@ -140,12 +140,9 @@ pub(super) fn resolve<'a>(
         .tool
         .and_then(|tool| tool["diameter"].as_f64())
         .unwrap_or(0.0);
-    let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
-        .as_f64()
-        .unwrap_or(0.0);
-    let geometry = match contained_geometry(input, diameter, wall_allowance)? {
-        Some(moved) => std::borrow::Cow::Owned(moved),
-        None => std::borrow::Cow::Borrowed(input.geometry),
+    let (geometry, chain_centers) = match contained_geometry(input, diameter)? {
+        Some((moved, centers)) => (std::borrow::Cow::Owned(moved), Some(centers)),
+        None => (std::borrow::Cow::Borrowed(input.geometry), None),
     };
     let region: Option<Region2> = geometry
         .get("roughing_region")
@@ -169,6 +166,7 @@ pub(super) fn resolve<'a>(
                 .map_err(|error| format!("Invalid roughing containment: {error}"))
         })
         .transpose()?;
+    let include_slab_stock = centre_limit.is_none();
     let frame = input.frame.clone()?;
     let part = input.part_mesh()?;
     let boundary = input
@@ -176,10 +174,29 @@ pub(super) fn resolve<'a>(
         .overrides()
         .get("boundary")
         .filter(|value| !value.is_null())
-        .map(|value| roughing_boundary(value, input.part, part, frame, diameter, wall_allowance))
+        .map(|value| roughing_boundary(value, input, part, frame, diameter))
         .transpose()?;
     let has_boundary = boundary.is_some();
-    let region = match (region, boundary) {
+    let (boundary_region, boundary_centers) = boundary.unzip();
+    let centre_limit = [centre_limit, chain_centers, boundary_centers]
+        .into_iter()
+        .flatten()
+        .try_fold(None, |current, next| {
+            let Some(current): Option<Region2> = current else {
+                return Ok(Some(next));
+            };
+            let overlap = current
+                .boolean(&next, BooleanOp::Intersection, BOUNDARY_OPTIONS)
+                .map_err(|error| format!("Combining roughing center limits: {error}"))?
+                .region;
+            if overlap.components().is_empty() {
+                return Err(
+                    "The machining boundaries leave no common area for the cutter.".to_owned(),
+                );
+            }
+            Ok(Some(overlap))
+        })?;
+    let region = match (region, boundary_region) {
         (Some(picked), Some(boundary)) => {
             let clipped = picked
                 .boolean(&boundary, BooleanOp::Intersection, BOUNDARY_OPTIONS)
@@ -455,6 +472,7 @@ pub(super) fn resolve<'a>(
         keep_outs,
         region,
         centre_limit,
+        include_slab_stock,
         rest: input.geometry["generated_rest"] == true,
         fine_stepdown,
     };
@@ -1130,10 +1148,8 @@ impl Recipe<'_> {
                 },
             );
         }
-        if !cut_here && !cut_below && self.goal.centre_limit.is_none() {
-            // Read over the scheduled stock. A tool-centre limit would
-            // already bound the slab, so only unbounded levels need it.
-            let slab = self.slab_stock(
+        if !cut_here && !cut_below && self.goal.include_slab_stock {
+            let mut slab = self.slab_stock(
                 ctx,
                 judge,
                 level,
@@ -1141,7 +1157,20 @@ impl Recipe<'_> {
                 &level.section.protected_polylines,
                 cut_above,
             )?;
-            include_overhang(level, &slab, pitch);
+            if let Some(centers) = self.goal.centre_limit.as_ref().filter(|_| !slab.is_empty()) {
+                let material = match &self.goal.picks {
+                    Some(picks) => picks.region_at(level.depth),
+                    None => self.goal.region.as_ref(),
+                };
+                if let Some(material) = material {
+                    slab = standing(&slab, &polylines(material)?);
+                }
+                include_overhang(level, &slab, pitch);
+                let domain = &mut level.section.centre_domain_polylines;
+                *domain = standing(domain, &polylines(centers)?);
+            } else {
+                include_overhang(level, &slab, pitch);
+            }
         }
         self.keep_collars_clear(ctx, judge, level)
     }
@@ -1330,13 +1359,8 @@ fn silhouette(
     part: &chipwise_geom::TriMesh,
     frame: OperationFrame,
 ) -> Result<Region2, chipwise_geom::Plane2dError> {
-    let options = chipwise_geom::OffsetOptions {
-        tolerance_mm: 0.005,
-    };
-    let triangles: Vec<_> = (0..part.triangles().len() as u32)
-        .filter_map(|index| part.triangle(index))
-        .collect();
-    let shadow = Region2::union_triangles(&project(&triangles, frame), options)?;
+    let options = BOUNDARY_OPTIONS;
+    let shadow = part_shadow(part, frame)?;
     let mut filled = Region2::default();
     for component in shadow.components() {
         let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)?;
@@ -1345,6 +1369,16 @@ fn silhouette(
             .region;
     }
     Ok(filled)
+}
+
+fn part_shadow(
+    part: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let triangles: Vec<_> = (0..part.triangles().len() as u32)
+        .filter_map(|index| part.triangle(index))
+        .collect();
+    Region2::union_triangles(&project(&triangles, frame), BOUNDARY_OPTIONS)
 }
 
 const BOUNDARY_OPTIONS: OffsetOptions = OffsetOptions {
@@ -1541,18 +1575,17 @@ fn protected_projection([a, b, c]: [Point2; 3]) -> [Point2; 3] {
 
 fn roughing_boundary(
     value: &Value,
-    part: &Part,
+    input: &NextPlanInput<'_>,
     mesh: &chipwise_geom::TriMesh,
     frame: OperationFrame,
     diameter: f64,
-    wall_allowance: f64,
-) -> Result<Region2, String> {
+) -> Result<(Region2, Region2), String> {
     let spec: BoundarySpec = serde_json::from_value(value.clone())
         .map_err(|err| format!("Invalid roughing boundary: {err}"))?;
     spec.validate()?;
     let invalid = |err| format!("Building the roughing boundary: {err}");
     let area = match spec.source {
-        BoundarySource::Silhouette {} => silhouette(mesh, frame).map_err(invalid)?,
+        BoundarySource::Silhouette {} => part_shadow(mesh, frame).map_err(invalid)?,
         BoundarySource::Rectangle {
             min_x,
             max_x,
@@ -1562,7 +1595,8 @@ fn roughing_boundary(
             .map_err(invalid)?,
         BoundarySource::EdgeLoop { edges } => {
             let inverse = frame.frame.inverse();
-            let mut vertices = part
+            let mut vertices = input
+                .part
                 .edge_loop(&edges)?
                 .into_iter()
                 .map(|position| {
@@ -1584,32 +1618,14 @@ fn roughing_boundary(
             Region2::from_contours(vec![contour], 1e-6).map_err(invalid)?
         }
     };
-    let reach = match spec.mode {
-        ToolContainment::Inside => 0.0,
-        ToolContainment::Center => diameter * 0.5,
-        ToolContainment::Outside => {
-            diameter
-                + wall_allowance.max(0.0)
-                + chipwise_cam::spec::adaptive::min_clearing_width(diameter * 0.5)
-        }
-        ToolContainment::On => {
-            return Err(
-                "Choose tool inside, center inside, or tool outside the roughing boundary.".into(),
-            );
-        }
-    };
-    let offset = reach + spec.offset;
-    let area = if offset == 0.0 {
-        area
+    // The legacy Adaptive spelling already permitted overhang. New edits
+    // use the same explicit names as finishing.
+    let mode = if value["mode"] == "outside" {
+        ToolContainment::Overhang
     } else {
-        area.offset(offset, BOUNDARY_OPTIONS)
-            .map_err(invalid)?
-            .region
+        spec.mode
     };
-    if area.components().is_empty() {
-        return Err("The offset removes the entire roughing boundary.".into());
-    }
-    Ok(area)
+    roughing_boundary_regions(&area, mode, spec.offset, diameter, input.operation_setup)
 }
 
 /// The parts of a tool that do not cut, as the height above the tip each

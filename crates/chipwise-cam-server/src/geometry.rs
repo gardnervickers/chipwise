@@ -310,6 +310,9 @@ pub(crate) fn features(
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
+        if !plane {
+            row["centroid"] = json!(centroid);
+        }
         if let Some(torus) = part.mesh["face_tori"][index].as_array() {
             row["surfaceKey"] = json!(format!("torus:{torus:?}"));
         }
@@ -323,6 +326,7 @@ pub(crate) fn features(
         // still support single edges through their vertex incidence.
         if let Ok(chains) = part.face_chains(index) {
             row["wires"] = json!(chains.into_iter().map(|c| c.edges).collect::<Vec<_>>());
+            row["outerWireCount"] = json!(part.face_outer_wire_count(index));
         }
         result.push(row);
     }

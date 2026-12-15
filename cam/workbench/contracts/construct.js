@@ -21,7 +21,9 @@ const schemaPart = (manifest, id, key) => manifest.kind(id)?.schema?.[key] ?? ma
 // Picks a person made, as the host counts them (has_explicit_targets).
 export function explicitTargets(targets) {
   const t = targets ?? {};
-  return typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains'].some((key) => Array.isArray(t[key]) && t[key].length > 0);
+  return Boolean(t.faceContours || t.swarf) || typeof t.chainSource === 'string' || ['faces', 'edges', 'features', 'chains'].some((key) => Array.isArray(t[key]) && t[key].length > 0)
+    || t.axial?.mode === 'diameterRange' && Number.isFinite(t.axial.range?.min) && Number.isFinite(t.axial.range?.max)
+    || t.axial?.mode === 'points' && Boolean(t.axial.points?.length);
 }
 
 // A named feature filter can replace its own individual picks in one edit.
@@ -77,9 +79,12 @@ export function pickedTargets(manifest, op, targets) {
 // choice of its kind's scope instead of picks, where it has one.
 export function draftNeeds(manifest, op, whole = false) {
   const scope = scopeOf(manifest, op.kind);
+  const roles = schemaPart(manifest, op.kind, 'targets')?.geometry?.guideRoles;
+  const chains = op.targets?.chains?.length ?? 0;
+  const guideMissing = roles?.length && (chains > 0 || op.targets?.swarf && !op.targets?.chainSource) && chains !== roles.length;
   return {
     tool:takesTool(manifest, op.kind) && !(op.toolSource === 'override' && op.toolId),
-    geometry:scope.picks && !explicitTargets(op.targets) && !(scope.filter ? op.targets?.filter === scope.filter : whole && scope.whole),
+    geometry:Boolean(guideMissing || scope.picks && !explicitTargets(op.targets) && !(scope.filter ? op.targets?.filter === scope.filter : whole && scope.whole)),
   };
 }
 export const incomplete = (needs) => Boolean(needs.tool || needs.geometry);
@@ -93,7 +98,7 @@ export function geometryWords(targets) {
   return [
     [n('features'), 'features'], [sets, 'face sets'], [n('edges'), 'edges'], [n('chains'), 'chains'],
   ].filter(([k]) => k > 0).map(([k, w]) => `${k} ${k === 1 ? w.slice(0, -1) : w}`)
-    .concat(typeof t.chainSource === 'string' ? ['Linked chains'] : []).join(' · ');
+    .concat(t.faceContours ? ['Face Contours'] : [], typeof t.chainSource === 'string' ? ['Linked chains'] : []).join(' · ');
 }
 
 // Whether a draft is planned follows its inputs, in the same edit that
@@ -180,6 +185,8 @@ const places = (t) => [
   ['faces', 'Face set', faceSetsOf(t).length, (k) => k.geometry && k.faces?.length],
   ['edges', 'Edge', t.edges?.length, (k) => k.geometry && k.edges?.length],
   ['chains', 'Chain', t.chains?.length, () => true],
+  ['faceContours', 'Face Contours', t.faceContours ? 1 : 0, (k) => k.geometry && k.faceContours],
+  ['axial', 'Hole selection settings', t.axial ? 1 : 0, () => false],
   ['chainSource', 'Linked chains', typeof t.chainSource === 'string' ? 1 : 0, (k) => k.geometry && k.chainKinds?.length],
   ['stockChains', 'Stock contour', t.stockChains?.length, (k) => k.stockContours],
   ['filter', 'Geometry filter', filters(t), () => false],
@@ -226,7 +233,12 @@ export function changeOffer(manifest, op, choice, features = [], scoped = true) 
   const fit = chains.filter((c) => chainKinds.includes(c.closed ? 'closed' : 'open'));
   for (const c of chains) if (!fit.includes(c)) drop(c.closed ? 'Closed chain' : 'Open chain');
   if (fit.length) targets.chains = fit; else delete targets.chains;
+  if (targets.swarf && (!t.geometry?.guideRoles || fit.length !== t.geometry.guideRoles.length)) {
+    drop('Guide synchronization');
+    delete targets.swarf;
+  }
   for (const [key, name, n, takes] of places(targets)) if (n && !takes(t)) { drop(name, n); delete targets[key]; }
+  if (!targets.chainSource) delete targets.chainUses;
   if (!targets.faces) delete targets.faceSetSizes;
   const dropped = [...left].map(([name, n]) => count(name, n));
   let geometry = null;

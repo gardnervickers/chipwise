@@ -1,0 +1,242 @@
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import { scopeOf } from '../../contracts/construct.js';
+import { opAction } from '../app/edits.ts';
+import { choosePicking, geometryListHover } from '../app/geometry.ts';
+import { cancelAxialPointPick, setTargets, startAxialPointPick, targetsOf, untarget } from '../app/picking.ts';
+import { S, version } from '../app/state.ts';
+import { axialFeatureRows, axialPoint, diameterRange, withAxialSettings,
+  type AxialOrder, type AxialPoint, type AxialReference, type AxialSettings, type AxialSite } from '../lib/axialSelection.ts';
+import { num, plural } from '../lib/format.ts';
+import { readText } from '../lib/values.ts';
+import { faceKey, type FaceId } from '../lib/geometryEdit.ts';
+import { Check, Input, IconButton, NumberBox, Select } from './kit.tsx';
+
+interface Range {min: number; max: number}
+
+function DiameterRange({range, disabled, onApply, onCancel}: {range?: Range; disabled?: boolean; onApply: (value: Range) => void; onCancel?: () => void}) {
+  const label = useId();
+  const [minimum, setMinimum] = useState(String(range?.min ?? ''));
+  const [maximum, setMaximum] = useState(String(range?.max ?? ''));
+  const [error, setError] = useState(false);
+  return <form class="pick" onSubmit={(event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const next = diameterRange(String(data.get('minimum') ?? ''), String(data.get('maximum') ?? ''));
+    setError(!next);
+    if (next && !disabled) onApply(next);
+  }}>
+    <div class="fld"><label for={`${label}-min`}>Minimum diameter (mm)</label>
+      <Input id={`${label}-min`} name="minimum" inputMode="decimal" value={minimum} disabled={disabled}
+        aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} onCommit={setMinimum} /></div>
+    <div class="fld"><label for={`${label}-max`}>Maximum diameter (mm)</label>
+      <Input id={`${label}-max`} name="maximum" inputMode="decimal" value={maximum} disabled={disabled}
+        aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} onCommit={setMaximum} /></div>
+    {error && <p id={`${label}-error`} class="warn" role="alert">Enter a nonnegative minimum and a positive maximum at least as large.</p>}
+    <div class="acts"><button type="submit" class="btn small" disabled={disabled}>Apply diameter range</button>
+      {onCancel && <button type="button" class="btn small quiet" onClick={onCancel}>Cancel</button>}</div>
+  </form>;
+}
+
+interface Row {id: string; label: string; detail: string; faces?: FaceId[]}
+
+function AxialRows({op, rows, label, ordered, disabled, onRemove, removeLabel = 'Remove', onEdit}: {
+  op: any; rows: Row[]; label: string; ordered?: boolean; disabled?: boolean;
+  onRemove?: (id: string) => void; removeLabel?: string; onEdit?: (id: string) => void;
+}) {
+  const List = ordered ? 'ol' : 'ul';
+  return <List class="geo-items" aria-label={label}>
+    {rows.map((row, index) => {
+      const show = row.faces?.length ? () => geometryListHover(op, {faces:row.faces}) : undefined;
+      const hide = () => geometryListHover(op, null);
+      const name = ordered ? `${index + 1}. ${row.label}` : row.label;
+      const text = `${name} ${row.detail}`;
+      const body = <><span class="main">{name}</span>{row.detail && <span class="detail">{row.detail}</span>}</>;
+      return <li class="geo-item faces" key={row.id} onPointerEnter={show} onPointerLeave={hide}>
+        <span class="sw" aria-hidden="true" />
+        {show || onEdit ? <button type="button" class="what" aria-label={onEdit ? `Edit ${text}` : text} disabled={onEdit && disabled}
+          onClick={onEdit ? () => onEdit(row.id) : show} onFocus={show} onBlur={hide}>{body}</button> : <span class="what axial-readout">{body}</span>}
+        {onRemove && <span class="tools"><IconButton icon="close" label={`${removeLabel} ${text}`} small disabled={disabled}
+          onClick={() => { hide(); onRemove(row.id); }} /></span>}
+      </li>;
+    })}
+  </List>;
+}
+
+const pointFields = ['X', 'Y', 'Start Z', 'Tip bottom Z'];
+const position = (coords: number[]) => coords.map((value, i) => `${'XYZ'[i]} ${num(value, 2)}`).join(' · ');
+
+function PointEditor({op, point, disabled, onSave, onCancel}: {op: any; point?: AxialPoint; disabled: boolean; onSave: (p: AxialPoint) => void; onCancel: () => void}) {
+  version.value;
+  const label = useId();
+  const [error, setError] = useState(false);
+  const fields = useRef<(HTMLInputElement | null)[]>([]);
+  useEffect(() => () => cancelAxialPointPick(op.id, false), [op.id]);
+  const activePick = S.valuePick?.op === op.id && S.valuePick.pick === 'axialPoint' ? S.valuePick.target : null;
+  const pick = (target: 'start' | 'bottom') => {
+    if (activePick === target) { cancelAxialPointPick(op.id); return; }
+    startAxialPointPick(op, target, (p) => {
+      if (target === 'start') p.forEach((value, i) => { if (fields.current[i]) fields.current[i]!.value = String(value); });
+      else if (fields.current[3]) fields.current[3]!.value = String(p[2]);
+      setError(false);
+    });
+  };
+  const initial = point ? [...point.position, point.bottomZ].map(String) : ['', '', '', ''];
+  return <form class="pick" aria-label="Hole point in operation coordinates" onSubmit={(event) => {
+    event.preventDefault();
+    if (disabled) return;
+    const data = new FormData(event.currentTarget);
+    const values = pointFields.map((field) => String(data.get(field) ?? ''));
+    const id = point?.id ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16).padStart(8, '0')).join('');
+    const next = axialPoint(id, values);
+    setError(!next);
+    if (next) { cancelAxialPointPick(op.id, false); onSave(next); }
+  }}>
+    <div class="acts">
+      <button type="button" class="btn small" disabled={disabled} aria-pressed={activePick === 'start'} onClick={() => pick('start')}>Pick start point</button>
+      <button type="button" class="btn small" disabled={disabled} aria-pressed={activePick === 'bottom'} onClick={() => pick('bottom')}>Pick tip bottom</button>
+    </div>
+    {pointFields.map((field, i) => <div class="fld" key={field}><label for={`${label}-${i}`}>{field} (mm)</label>
+      <div class="box"><input ref={(input) => { fields.current[i] = input; }} class="input num" id={`${label}-${i}`} name={field} inputMode="decimal" defaultValue={initial[i]}
+        disabled={disabled} aria-invalid={error || undefined} aria-describedby={error ? `${label}-error` : undefined} /></div></div>)}
+    {error && <p id={`${label}-error`} class="warn" role="alert">Enter all four values with Tip bottom Z below Start Z.</p>}
+    <div class="acts"><button type="submit" class="btn small" disabled={disabled}>{point ? 'Save point' : 'Add point'}</button>
+      <button type="button" class="btn small quiet" onClick={onCancel}>Cancel</button></div>
+  </form>;
+}
+
+const ORDERS: {value: AxialOrder; label: string}[] = [
+  {value:'selection', label:'Selection order'}, {value:'shortestDistance', label:'Shortest distance'},
+  {value:'insideOut', label:'Inside out'}, {value:'x', label:'X direction'}, {value:'y', label:'Y direction'},
+];
+const REFERENCES: {value: AxialReference; label: string}[] = [
+  {value:'segment', label:'Selected segment'}, {value:'hole', label:'Whole hole'},
+];
+const MODES = [
+  {value:'faces', label:'Hole Faces'}, {value:'points', label:'Hole Points'}, {value:'diameterRange', label:'Diameter Range'},
+] as const;
+
+export function AxialGeometry({op, children}: {op: any, children?: import('preact').ComponentChildren}) {
+  const scope = scopeOf(S.manifest, op.kind);
+  const targets = targetsOf(op);
+  const settings: AxialSettings = targets.axial ?? {mode:'faces'};
+  const mode = targets.filter === scope.filter && scope.filter ? 'scope' : settings.mode === 'sameDiameter' ? 'faces' : settings.mode;
+  const [choosing, choose] = useState<string | null>(null);
+  const [pointEdit, editPoint] = useState<string | null>(null);
+  const [toleranceError, setToleranceError] = useState(false);
+  const ids = useId();
+  const shownMode = choosing ?? mode;
+  const disabled = Boolean(S.job?.planning || S.preview?.applying || S.pending.has(op.id));
+  const picking = S.cutLive?.op === op.id;
+  const stopPicking = () => { if (picking || S.chain?.op === op.id) opAction(op, 'live-field', {key:'', stop:true}); };
+  const save = (next: Partial<AxialSettings>) => setTargets(op, withAxialSettings(targetsOf(op), {...settings, ...next}));
+  const selectMode = (value: string) => {
+    stopPicking();
+    choose(null);
+    editPoint(null);
+    if (value === 'scope') setTargets(op, {filter:scope.filter});
+    else if (value === 'faces') save({mode:'faces', exclude:[]});
+    else if (value !== mode) choose(value);
+  };
+  const choices = [...MODES.filter(({value}) => value !== 'points' || !op.orientation || shownMode === 'points'),
+    ...(scope.filter ? [{value:'scope', label:scope.label}] : [])];
+  const features = S.features.get(S.doc.opSetup.get(op.id));
+  const authoredFaces = (targets.faces ?? []).map((face: FaceId) => `face-${faceKey(face)}`);
+  const seeds = axialFeatureRows(targets.features ?? [], features).map((row) => ({
+    id:row.id, faces:row.faces, label:row.missing ? 'Missing hole' : row.diameter || 'Hole',
+    detail:[row.location, row.depth].filter(Boolean).join(' · ') || row.id,
+  }));
+  for (const id of authoredFaces) {
+    const face = features?.find((feature) => feature.id === id);
+    const label = face?.shape === 'cone' ? 'Chamfer face' : face?.radius > 0 ? `Ø${num(2 * face.radius, 2)} mm face` : features && !face ? 'Missing face' : 'Hole face';
+    seeds.push({id, faces:face?.faces ?? [], label, detail:face?.centroid ? position(face.centroid) : id});
+  }
+  const same = settings.mode === 'sameDiameter';
+  const range = settings.mode === 'diameterRange' ? settings.range : undefined;
+  const query = same || settings.mode === 'diameterRange';
+  const points = settings.mode === 'points' ? settings.points ?? [] : [];
+  return <section class="sec">
+    <div class="fld"><label for={`${ids}-mode`}>Selection Mode</label>
+      <Select id={`${ids}-mode`} value={shownMode} choices={choices} onPick={selectMode} disabled={disabled} /></div>
+    {shownMode === 'scope' && !S.job?.planning && op.resolvedTargets?.scopeSummary && <p class="note">{op.resolvedTargets.scopeSummary}</p>}
+    {shownMode === 'faces' && <>
+      <div class="geo-sel"><span class="label">{same ? 'Seed holes' : 'Hole Faces'}</span><div class="acts">
+        <button type="button" class="btn small" disabled={disabled} aria-pressed={picking} onClick={() => picking ? stopPicking() : choosePicking(op)}>
+          {picking ? 'Done' : 'Select'}
+        </button></div></div>
+      {seeds.length > 0 && <AxialRows op={op} rows={seeds} label={same ? 'Seed holes' : 'Hole faces'} disabled={disabled}
+        onRemove={(id) => untarget(op, [[authoredFaces.includes(id) ? 'faces' : 'features', id]])} />}
+      <Check checked={same} disabled={disabled}
+        onChange={(on) => save({mode:on ? 'sameDiameter' : 'faces'})}>Select Same Diameter</Check>
+      {same && <>
+        <Check checked={Boolean(settings.sameDepth)} disabled={disabled} onChange={(sameDepth) => save({sameDepth})}>Only Same Hole Depth</Check>
+        <Check checked={Boolean(settings.sameTop)} disabled={disabled} onChange={(sameTop) => save({sameTop})}>Only Same Z Top Height</Check>
+        <div class="fld"><label for={`${ids}-tolerance`}>Match tolerance</label>
+          <NumberBox id={`${ids}-tolerance`} unit="mm" value={String(settings.toleranceMm ?? 0.01)} disabled={disabled} invalid={toleranceError}
+            describedBy={toleranceError ? `${ids}-tolerance-error` : undefined} onCommit={(text) => {
+              const value = readText({type:'number'}, text);
+              const valid = Number.isFinite(value) && value >= 0;
+              setToleranceError(!valid);
+              if (valid) save({toleranceMm:value});
+            }} />
+          {toleranceError && <p id={`${ids}-tolerance-error`} role="alert" class="warn">Enter a nonnegative tolerance.</p>}</div>
+      </>}
+    </>}
+    {shownMode === 'diameterRange' && <DiameterRange key={`${range?.min}:${range?.max}`} range={range} disabled={disabled}
+      onCancel={choosing ? () => choose(null) : undefined}
+      onApply={(next) => { save({mode:'diameterRange', range:next, exclude:range ? settings.exclude : []}); choose(null); }} />}
+    {shownMode === 'points' && <>
+      {points.length > 0 && <AxialRows op={op} label="Hole points" disabled={disabled} rows={points.map((p) => ({
+        id:p.id, label:'Hole point', detail:`${position(p.position)} · Tip bottom Z ${num(p.bottomZ, 2)}`,
+      }))} onEdit={editPoint} onRemove={(id) => { editPoint(null); save({points:points.filter((p) => p.id !== id)}); }} />}
+      {pointEdit != null || !points.length ? <PointEditor key={pointEdit ?? '+'} op={op} point={points.find((p) => p.id === pointEdit)} disabled={disabled || Boolean(op.orientation)}
+        onSave={(point) => {
+          save({mode:'points', points:pointEdit && pointEdit !== '+' ? points.map((p) => p.id === pointEdit ? point : p) : [...points, point]});
+          choose(null); editPoint(null);
+        }} onCancel={() => { choose(null); editPoint(null); }} /> : <div class="acts">
+          <button type="button" class="btn small" disabled={disabled} onClick={() => editPoint('+')}>Add point</button></div>}
+    </>}
+    {!choosing && shownMode !== 'scope' && (seeds.length > 0 || targets.faces?.length > 0 || range || points.length > 0) && <>
+      {shownMode !== 'points' && <>
+        {targets.axial && children}
+        {query && <Check checked={settings.checkOcclusions !== false} disabled={disabled}
+          onChange={(checkOcclusions) => save({checkOcclusions})}>Check for Occlusions</Check>}
+        <Check checked={Boolean(settings.autoMerge)} disabled={disabled} onChange={(autoMerge) => save({autoMerge})}>Auto-Merge Hole Segments</Check>
+        <div class="fld"><label for={`${ids}-top`}>Top height reference</label>
+          <Select id={`${ids}-top`} choices={REFERENCES} value={settings.topReference ?? (settings.autoMerge ? 'hole' : 'segment')}
+            onPick={(topReference) => save({topReference})} disabled={disabled} /></div>
+        <div class="fld"><label for={`${ids}-bottom`}>Bottom height reference</label>
+          <Select id={`${ids}-bottom`} choices={REFERENCES} value={settings.bottomReference ?? 'segment'}
+            onPick={(bottomReference) => save({bottomReference})} disabled={disabled} /></div>
+      </>}
+      <div class="fld"><label for={`${ids}-order`}>Order</label>
+        <Select id={`${ids}-order`} choices={ORDERS} value={settings.order ?? 'selection'}
+          onPick={(order) => save({order})} disabled={disabled} /></div>
+      <Check checked={Boolean(settings.reverse)} disabled={disabled} onChange={(reverse) => save({reverse})}>Reverse Order</Check>
+    </>}
+    {!choosing && <ResolvedSites op={op} query={query} disabled={disabled} exclude={(id) => save({exclude:[...new Set([...(settings.exclude ?? []), id])]})} />}
+    {!choosing && query && Boolean(settings.exclude?.length) && <div class="acts"><button type="button" class="btn small quiet" disabled={disabled}
+      onClick={() => save({exclude:[]})}>Clear {plural(settings.exclude!.length, 'exclusion')}</button></div>}
+  </section>;
+}
+
+function ResolvedSites({op, query, disabled, exclude}: {op: any; query: boolean; disabled: boolean; exclude: (id: string) => void}) {
+  const sites: AxialSite[] | undefined = op.resolvedTargets?.axialSites;
+  const omitted: {id: string; reason: string}[] = op.resolvedTargets?.axialOmissions ?? [];
+  if (S.job?.planning || S.pending.has(op.id) || !sites) return null;
+  const span = (top: number | undefined, bottom: number | undefined) => `${num(top, 2)} to ${num(bottom, 2)}`;
+  const rows = sites.map((site) => {
+    const bounds = site.segmentTopZ != null && site.segmentBottomZ != null && site.holeTopZ != null && site.holeBottomZ != null
+      && (site.segmentTopZ !== site.holeTopZ || site.segmentBottomZ !== site.holeBottomZ);
+    const height = [`Z ${span(site.topZ, site.bottomZ)}`];
+    if (bounds) height.push(`Segment ${span(site.segmentTopZ, site.segmentBottomZ)}`, `Whole hole ${span(site.holeTopZ, site.holeBottomZ)}`);
+    return {id:site.id, faces:site.faces, label:site.diameter == null ? 'Hole point' : `Ø${num(site.diameter, 2)} mm`,
+      detail:[position(site.center), ...height].join(' · ')};
+  });
+  const reasons: Record<string, string> = {missingSeed:'Missing seed', ambiguousSeed:'Ambiguous seed', missingExclusion:'Missing exclusion',
+    inaccessible:'Inaccessible from this setup', occluded:'Occluded', outsideContainment:'Outside containment boundary', excluded:'Excluded'};
+  return <details><summary>{sites.length ? plural(sites.length, 'resolved site') : query && !omitted.length && !op.refusal ? 'No matching holes' : 'No resolved sites'}</summary>
+    {rows.length > 0 && <AxialRows op={op} rows={rows} label="Resolved sites in visit order" ordered disabled={disabled}
+      onRemove={query ? exclude : undefined} removeLabel="Exclude" />}
+    {omitted.length > 0 && <ul>{omitted.map((site) => <li key={`${site.id}:${site.reason}`}>{reasons[site.reason] ?? site.reason} · {site.id}</li>)}</ul>}
+  </details>;
+}

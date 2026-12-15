@@ -13,10 +13,11 @@ import { openTabAt } from './inspect.ts';
 import { closeDrawer, hideShop } from './shop.ts';
 import { update } from './view.ts';
 import { closeDial } from './angle.ts';
-import { cancelGeometry, geometryHistory } from './geometry.ts';
+import { cancelGeometry, cancelSurfaceAssignment, geometryHistory, surfaceAssignmentDraft } from './geometry.ts';
 
 export function deletesToolpath(target: Element | null) {
-  return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
+  const op = openOp();
+  return Boolean(S.doc?.ops.has(S.selected) && !pickBox(op) && !(op && surfaceAssignmentDraft(op)) && !S.sel && !S.panel && target?.closest?.('.left'));
 }
 
 export function onKey(e: KeyboardEvent) {
@@ -56,6 +57,7 @@ export function onKey(e: KeyboardEvent) {
     if (S.cutLive) { S.cutLive = null; update(); return; }
     // The face set or chain being drawn goes; what the toolpath has stays.
     const op = openOp();
+    if (op && surfaceAssignmentDraft(op)) { cancelSurfaceAssignment(); return; }
     if (op && S.geometryTab === op.id && cancelGeometry(op)) return;
     if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) deselect();

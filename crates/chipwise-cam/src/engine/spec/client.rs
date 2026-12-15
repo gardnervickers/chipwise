@@ -123,6 +123,8 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &BOUNDARY,
     &CONTAINMENT,
     &AVOID,
+    &BOUNDARY_CONTAINMENT,
+    &BOUNDARY_OFFSET,
     &RESERVE_HOLES,
     &OUTSIDE_ONLY,
     &TOOL,
@@ -227,6 +229,8 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
+    &FLOOR_OPENINGS,
+    &CUT_OVER_HOLES,
     &STAY_DOWN,
     &FLOOR_ENTRY,
     &RA,
@@ -249,6 +253,7 @@ pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &LEAD_OUT_PERPENDICULAR,
     &LEAD_OUT_VERTICAL,
     &TOOL,
+    &BOUNDARY,
     &CONTAINMENT,
 ];
 pub(super) const PROFILE_FIELDS: &[&Setting] = &[
@@ -259,6 +264,7 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &TANGENT_END_DIFFERENT,
     &TANGENT_END_EXTENSION,
     &CUT_DIRECTION,
+    &CONTOUR_BOTH_WAYS,
     &STEPDOWN,
     &FINISH_PASSES,
     &ROUGHING_STEPDOWN,
@@ -513,7 +519,6 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("cutOverHoles", STANDARD),
     (
         "pattern",
         SettingOverride {

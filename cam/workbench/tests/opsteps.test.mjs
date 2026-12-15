@@ -19,7 +19,7 @@ test('roughing reports the committed order for mixed, fallback and unopposed gro
   assert.equal(roughingOrderLine('compare', {...deep, levelFirst:1}), 'Mixed · depth first in 2 of 3 groups');
 });
 globalThis.location ??= {origin:'http://127.0.0.1/'};
-const {opGroups} = await import('../src/app/inspect.ts');
+const {opGroups, toolpathFieldWarnings} = await import('../src/app/inspect.ts');
 const {S} = await import('../src/app/state.ts');
 
 const route = [
@@ -108,6 +108,50 @@ test('a choice without an applicable default remains unset even if only one opti
   assert.equal(values.side, undefined);
   assert.equal(values.placement, undefined);
   assert.equal(values.shape.value, 'rectangle');
+});
+
+test('a first in-flight toolpath shows authored settings without inventing provisional defaults', () => {
+  const pattern = {key:'pattern', step:'passes', editable:true, core:true, type:'choice', default:'parallel',
+    choices:[{value:'parallel', label:'One-way'}, {value:'zigzag', label:'Alternating'}]};
+  const cleanup = {key:'boundaryCleanup', step:'passes', editable:true, type:'bool', visibleWhen:{key:'pattern', equals:'parallel'}};
+  const allowance = {key:'leaveFloors', step:'passes', editable:true, type:'number'};
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'floor-finish', schema:{fields:[
+    fields[0], pattern, cleanup, allowance,
+  ]}}]});
+  const draft = {id:'first', kind:'floor-finish', status:'planning', toolId:'em6',
+    params:{leaveFloors:{value:0.125, source:'override'}}};
+  const {groups, values} = opGroups(draft);
+  assert.equal(values.toolId.value, 'em6');
+  assert.equal(values.pattern.awaitingInitialValue, true);
+  assert.equal(values.pattern.value, undefined);
+  assert.equal(values.leaveFloors.value, 0.125);
+  assert.deepEqual(groups.find(g => g.step.id === 'passes').more.map(f => f.key), ['leaveFloors']);
+  const normalized = opGroups({...draft, params:{pattern:{value:'zigzag', source:'auto'}, leaveFloors:{value:0, source:'auto'}}});
+  assert.equal(normalized.values.pattern.value, 'zigzag');
+  assert.equal(normalized.values.leaveFloors.value, 0);
+  assert.equal(normalized.values.leaveFloors.awaitingInitialValue, undefined);
+  for (const status of ['refused', 'blocked', 'disabled', 'generated']) {
+    const {values} = opGroups({...draft, status, params:{}});
+    assert.equal(values.pattern.value, 'parallel');
+    assert.equal(values.leaveFloors, undefined);
+  }
+  try {
+    S.planned.set(draft.id, {...draft, status:'disabled'});
+    assert.equal(opGroups(draft).values.pattern.awaitingInitialValue, true);
+    S.planned.set(draft.id, {...draft, status:'generated'});
+    assert.equal(opGroups(draft).values.pattern.value, 'parallel');
+  } finally {
+    S.planned.delete(draft.id);
+  }
+});
+
+test('a calculated warning remains associated with its visible toolpath field', () => {
+  const warning = 'Stock is above the flank limit.';
+  const setting = fields.find(f => f.key === 'stepover');
+  const value = {value:0.9, warning};
+  assert.deepEqual(toolpathFieldWarnings(fields, {stepover:value}), [{field:setting, text:warning}]);
+  assert.deepEqual(toolpathFieldWarnings(fields.filter(f => f !== setting), {stepover:value}), []);
+  assert.deepEqual(toolpathFieldWarnings(fields, {stepover:{...value, valid:false}}), []);
 });
 
 test('a problem belongs to the step that can fix it', () => {

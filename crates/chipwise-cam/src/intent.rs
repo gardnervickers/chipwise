@@ -12,7 +12,9 @@ pub use crate::{
 };
 // Public names for the payloads, including choices that clients need to
 // pattern-match without depending on individual implementation crates.
-pub use chipwise_ops_multiaxis::swarf::{SwarfDirection, SwarfInput, SwarfOptions};
+pub use chipwise_ops_multiaxis::swarf::{
+    SwarfDirection, SwarfInput, SwarfOptions, SwarfStationPair, SwarfSynchronization,
+};
 pub use chipwise_ops_prismatic::{
     chamfer::Edge as ChamferEdge,
     contour::{Boundary, Compensation, Direction as ContourDirection, Side, Tabs},

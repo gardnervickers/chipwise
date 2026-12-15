@@ -13,24 +13,34 @@ export type FaceId = string | number;
 // toward the chosen side, negative toward the chain; centred, positive is
 // outside a closed chain and left of an open one.
 export type Side = 'inside' | 'outside' | 'on';
-export interface Chain {edges: string[], closed: boolean, reversed?: boolean, startExtension?: number, endExtension?: number, side?: Side, offset?: number}
-export type ItemKind = 'faces' | 'chain';
+export interface Chain {edges: string[], closed: boolean, reversed?: boolean, waypoints?: string[], flipSide?: boolean, startExtension?: number, endExtension?: number, side?: Side, offset?: number}
+export type ItemKind = 'faces' | 'chain' | 'faceContours';
+export type LoopFilter = 'all' | 'outer' | 'inner';
+export const loopLabels: Record<LoopFilter, string> = {all:'All loops', outer:'Outer loops', inner:'Inner loops'};
+interface FaceContours {faces: FaceId[], loops: LoopFilter}
+export function faceContourEdges(face: {wires?: string[][], outerWireCount?: number | null}, loops: LoopFilter): string[] | null {
+  const {wires, outerWireCount} = face;
+  if (!wires?.length) return null;
+  if (loops === 'all') return wires.flat();
+  if (!outerWireCount || outerWireCount > wires.length) return null;
+  return (loops === 'outer' ? wires.slice(0, outerWireCount) : wires.slice(outerWireCount)).flat();
+}
 export type ExtensionKey = 'startExtension' | 'endExtension';
 
 // What the host takes for this toolpath, read from its schema targets. The
 // host places chains (side and offset) only in the setup's own frame, so an
 // indexed toolpath (one with its own tool direction) takes no placement.
-export interface Caps {faces: boolean, chains: string[], extensions: boolean, closures: string[], placement: boolean}
+export interface Caps {faces: boolean, chains: string[], extensions: boolean, closures: string[], placement: boolean, contourSide?: boolean, faceContours?: boolean}
 export function capsOf(t: any, indexed = false): Caps {
   return {faces:Boolean(t?.faces?.length), chains:t?.chainKinds ?? [], extensions:Boolean(t?.chainExtensions), closures:t?.chainClosures ?? [],
-    placement:t?.chainPlacement === true && !indexed};
+    placement:t?.chainPlacement === true && !indexed, faceContours:t?.faceContours === true};
 }
 
 export const takesChain = (caps: Caps, chain: Chain) => caps.chains.includes(chain.closed ? 'closed' : 'open');
 // An area loop bounds material; only a followed or open chain has a direction.
 export const directed = (caps: Caps, chain: Chain) => !chain.closed || !caps.closures.length;
 const extended = (chain: Chain) => Boolean(chain.startExtension || chain.endExtension);
-const placed = (chain: Chain) => chain.side != null || chain.offset != null;
+const placed = (chain: Chain) => chain.side != null || chain.offset != null || Boolean(chain.flipSide);
 // A side or offset this toolpath cannot take (one saved before it was
 // indexed, say): it must be cleared before the chain can be applied.
 export const misplaced = (caps: Caps, chain: Chain) => placed(chain) && !caps.placement;
@@ -39,8 +49,8 @@ const SIDES: Side[] = ['inside', 'outside', 'on'];
 // Where the chains in view come from: the toolpath's own list, another
 // toolpath, the automatic choice, or its face and feature picks. The last
 // are drawn by those picks, so they are not items of their own.
-export type Origin = 'own' | 'linked' | 'auto' | 'feature' | null;
-export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null}
+export type Origin = 'own' | 'linked' | 'auto' | 'feature' | 'faceContours' | null;
+export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null, faceContours?: FaceContours}
 
 export interface Known {faces?: Set<string> | null, edges?: Set<string> | null}
 
@@ -62,18 +72,20 @@ export function itemsOf(targets: any, resolved: Chain[] | null | undefined): Ite
   const t = targets ?? {};
   const chains: Chain[] = chainsFor({targets:t, resolvedTargets:{chains:resolved ?? []}});
   const link = t.chainSource ?? null;
+  if (t.faceContours) return {faceSets:faceSetsOf(t), chains, origin:'faceContours', link, faceContours:t.faceContours};
   const origin: Origin = t.chains?.length ? 'own' : !chains.length ? null : link ? 'linked' : hasChainSource(t) ? 'feature' : 'auto';
   return {faceSets:faceSetsOf(t), chains, origin, link};
 }
 
 // The rows of the list, in order, with what each has lost from the model.
-export interface Row {kind: ItemKind, index: number, faces?: FaceId[], chain?: Chain, missing: number}
+export interface Row {kind: ItemKind, index: number, faces?: FaceId[], chain?: Chain, loops?: LoopFilter, missing: number}
 export function rowsOf(items: Items, known: Known = {}): Row[] {
   const present = known.faces && keys(known.faces);
   const lostFaces = (set: FaceId[]) => present ? set.filter((id) => !present.has(faceKey(id))).length : 0;
   return [
     ...items.faceSets.map((faces, index) => ({kind:'faces' as const, index, faces, missing:lostFaces(faces)})),
-    ...(items.origin === 'feature' ? [] : items.chains.map((chain, index) => ({kind:'chain' as const, index, chain, missing:missingEdges(chain, known.edges ?? null)}))),
+    ...(items.faceContours ? [{kind:'faceContours' as const, index:0, ...items.faceContours, missing:lostFaces(items.faceContours.faces)}] : []),
+    ...(items.origin === 'feature' || items.faceContours ? [] : items.chains.map((chain, index) => ({kind:'chain' as const, index, chain, missing:missingEdges(chain, known.edges ?? null)}))),
   ];
 }
 
@@ -85,19 +97,23 @@ const signed = (v: number) => `${v > 0 ? '+' : ''}${v} mm`;
 // direction: the offset's sign is not read without one.
 export function placementWords(chain: Chain) {
   const sides: [Side, string][] = chain.closed ? [['inside', 'Inside'], ['outside', 'Outside'], ['on', 'Center']] : [['inside', 'Left'], ['outside', 'Right'], ['on', 'Center']];
-  const side = sides.find(([value]) => value === chain.side)?.[1] ?? null;
+  const effectiveSide = chain.flipSide && chain.side !== 'on' && chain.side != null
+    ? chain.side === 'inside' ? 'outside' : 'inside' : chain.side;
+  const side = sides.find(([value]) => value === effectiveSide)?.[1] ?? null;
   const plus = chain.side === 'on' ? chain.closed ? 'outside' : 'left' : side?.toLowerCase() ?? null;
-  return {sides, side, offsetLabel:chain.side === 'on' ? 'Centerline offset' : 'Chain offset', plus:plus && `+ ${plus}`};
+  return {sides, side, effectiveSide, offsetLabel:chain.side === 'on' ? 'Centerline offset' : 'Chain offset', plus:plus && `+ ${plus}`};
 }
 
 // What a row says: its shape and count, then what is set on it (direction,
 // extensions, side and offset) as a second line that may wrap.
-export function rowParts(row: Pick<Row, 'kind' | 'faces' | 'chain'>, caps: Caps, joined: boolean): {main: string, detail: string[]} {
+export function rowParts(row: Pick<Row, 'kind' | 'faces' | 'chain' | 'loops'>, caps: Caps, joined: boolean): {main: string, detail: string[]} {
   if (row.kind === 'faces') return {main:plural(row.faces!.length, 'face'), detail:[]};
+  if (row.kind === 'faceContours') return {main:'Face Contours', detail:[loopLabels[row.loops!], plural(row.faces!.length, 'face')]};
   const c = row.chain!;
   const shape = c.closed ? 'Closed chain' : joined ? 'Chain closed by a line' : 'Open chain';
   const {side} = placementWords(c);
   const detail = [c.reversed && directed(caps, c) && 'reversed', !c.closed && extended(c) && 'extended',
+    c.flipSide && 'side flipped',
     side?.toLowerCase(), c.offset != null && `offset ${signed(c.offset)}`].filter(Boolean) as string[];
   return {main:`${shape} · ${plural(c.edges.length, 'edge')}`, detail};
 }
@@ -109,7 +125,7 @@ export function rowLabel(row: Row, caps: Caps, joined: boolean) {
 
 // The kinds Add geometry offers: only what the host takes.
 export function addChoices(caps: Caps): ItemKind[] {
-  return [...(caps.faces ? ['faces' as const] : []), ...(caps.chains.length ? ['chain' as const] : [])];
+  return [...(caps.faces ? ['faces' as const] : []), ...(caps.chains.length ? ['chain' as const] : []), ...(caps.faceContours ? ['faceContours' as const] : [])];
 }
 
 // ---------- reversing ----------
@@ -131,6 +147,14 @@ export function reversedChain(chain: Chain): Chain {
   return next;
 }
 
+export function flipChainSide(chain: Chain): Chain {
+  const next = {...chain};
+  if (chain.side === 'on') return next;
+  if (chain.flipSide) delete next.flipSide;
+  else next.flipSide = true;
+  return next;
+}
+
 // ---------- the draft ----------
 
 // One item being picked: a new one (index null) or a saved one, kept as it
@@ -143,6 +167,7 @@ export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   message?: string,
+  loops?: LoopFilter,
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
@@ -152,6 +177,13 @@ export const idleEditor: Editor = {draft:null, hideSaved:false};
 // only when the draft is applied.
 export function startDraft(items: Items, kind: ItemKind, index: number | null = null, known: Known = {}): Draft {
   const empty: Draft = {kind, index:null, base:null, faces:[], chain:null, steps:[], redo:[]};
+  if (kind === 'faceContours') {
+    const recipe = items.faceContours;
+    if (!recipe) return {...empty, loops:'all'};
+    const present = known.faces && keys(known.faces);
+    const faces = present ? recipe.faces.filter((id) => present.has(faceKey(id))) : [...recipe.faces];
+    return {...empty, index:0, base:JSON.stringify(recipe), faces, loops:recipe.loops};
+  }
   if (index == null) return empty;
   if (kind === 'faces') {
     const set = items.faceSets[index];
@@ -172,9 +204,14 @@ function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolea
   const chain: Chain = {...from} as Chain;
   // A field the path leaves unset does not unset the draft's.
   for (const [key, value] of Object.entries(path)) if (value !== undefined) (chain as any)[key] = value;
+  if (chain.waypoints) {
+    const pins = chain.waypoints.filter(id => chain.edges.includes(id));
+    if (pins.length) chain.waypoints = pins;
+    else delete chain.waypoints;
+  }
   if (chain.closed) { delete chain.startExtension; delete chain.endExtension; }
   const cleared = Boolean(from && from.closed !== chain.closed && placed(from));
-  if (cleared) { delete chain.side; delete chain.offset; }
+  if (cleared) { delete chain.side; delete chain.offset; delete chain.flipSide; }
   return {chain, cleared};
 }
 
@@ -192,6 +229,7 @@ function stepped(draft: Draft, faces: FaceId[], path: Chain | null): Draft {
 
 // What other items hold, so a pick cannot take it twice.
 export function heldFaces(items: Items, draft: Draft | null) {
+  if (draft?.kind === 'faceContours') return new Set<string>();
   return keys(items.faceSets.flatMap((set, i) => draft?.kind === 'faces' && draft.index === i ? [] : set));
 }
 export function heldEdges(items: Items, draft: Draft | null) {
@@ -291,7 +329,9 @@ export function closeDraft(draft: Draft, closing: Chain): Draft | null {
 // closing, the step's own choices come back.
 function restore(draft: Draft, step: Step): Step {
   const now = draft.chain, then = step.chain;
-  const chain = then && now && now.closed === then.closed ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed}, now).chain : then;
+  const chain = then && now && now.closed === then.closed
+    ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed,
+      waypoints:then.waypoints ?? (now.waypoints && [])}, now).chain : then;
   return {faces:step.faces, chain};
 }
 
@@ -317,6 +357,12 @@ export function reverseDraft(draft: Draft): Draft {
   return {...draft, chain:reversedChain(draft.chain), steps:draft.steps.map(turn), redo:draft.redo.map(turn), message:undefined};
 }
 
+export function flipDraftSide(draft: Draft): Draft {
+  if (!draft.chain) return draft;
+  const flip = (s: Step) => ({...s, chain:s.chain && flipChainSide(s.chain)});
+  return {...draft, chain:flipChainSide(draft.chain), steps:draft.steps.map(flip), redo:draft.redo.map(flip), message:undefined};
+}
+
 // A typed extension: a finite, nonnegative length in mm on an open chain.
 // Anything else is refused (null); an empty box clears it.
 export function extendDraft(draft: Draft, key: ExtensionKey, text: string): Draft | null {
@@ -335,6 +381,7 @@ export function placeDraft(draft: Draft, side: Side | null): Draft | null {
   const chain = {...draft.chain};
   if (side) chain.side = side;
   else delete chain.side;
+  delete chain.flipSide;
   return {...draft, chain, message:undefined};
 }
 
@@ -345,6 +392,7 @@ export function clearPlacement(draft: Draft): Draft {
   const chain = {...draft.chain};
   delete chain.side;
   delete chain.offset;
+  delete chain.flipSide;
   return {...draft, chain, message:undefined};
 }
 
@@ -364,8 +412,8 @@ export function offsetDraft(draft: Draft, text: string): Draft | null {
 // edges it has, and whether a chain is open or closed. What is set on it
 // reads in its controls.
 export function draftParts(draft: Draft, missing = 0): {title: string, count: string, picked: number, shape: 'Open' | 'Closed' | null} {
-  const faces = draft.kind === 'faces';
-  const what = faces ? 'face set' : 'chain';
+  const faces = draft.kind !== 'chain';
+  const what = draft.kind === 'faceContours' ? 'Face Contours' : faces ? 'face set' : 'chain';
   const title = draft.index == null ? `New ${what}` : missing ? `Re-pick ${what}` : `Editing ${what}`;
   const picked = faces ? draft.faces.length : draft.chain?.edges.length ?? 0;
   const count = picked ? plural(picked, faces ? 'face' : 'edge') : faces ? 'No faces yet' : 'No edges yet';
@@ -373,11 +421,14 @@ export function draftParts(draft: Draft, missing = 0): {title: string, count: st
 }
 
 // What committing the draft says: adding an item, or changing one.
-export function commitLabel(draft: Draft) {
-  return draft.index != null ? 'Apply changes' : draft.kind === 'faces' ? 'Add face set' : 'Add chain';
+export function commitLabel(draft: Draft, targets?: any) {
+  if (draft.index != null) return 'Apply changes';
+  if (draft.kind === 'faceContours') return hasOtherContourTargets(targets) ? 'Replace geometry' : 'Add Face Contours';
+  return draft.kind === 'faces' ? 'Add face set' : 'Add chain';
 }
 
 export function ready(draft: Draft, caps: Caps) {
+  if (draft.kind === 'faceContours') return Boolean(caps.faceContours && draft.faces.length);
   if (draft.kind === 'faces') return caps.faces && draft.faces.length > 0;
   const c = draft.chain;
   return Boolean(c && takesChain(caps, c)
@@ -393,39 +444,44 @@ export interface TargetEdit {targets: any | null}
 export const CHANGED = 'This item changed while it was being edited.';
 
 const withSets = (t: any, sets: FaceId[][]): TargetEdit => ({targets:withFaceSets(t, sets)});
+const CONFLICTING_CONTOUR_TARGETS = ['faces', 'faceSetSizes', 'edges', 'features', 'face_references', 'edge_references', 'chains', 'chainSource', 'chainUses', 'openClosure', 'filter'];
+const hasOtherContourTargets = (t: any) => CONFLICTING_CONTOUR_TARGETS.some((key) =>
+  Array.isArray(t?.[key]) ? t[key].length > 0 : t?.[key] != null);
 
-// A pure subtraction from a saved face set can instead move those faces
-// to their own toolpath. Keep the saved order and set boundaries. Never
-// copy a second source of geometry or turn an empty side into whole stock.
-export function splitFaces(targets: any, draft: Draft, known: Known = {}) {
-  if (draft.kind !== 'faces' || draft.index == null || !targets?.faces?.length) return null;
-  if (Object.entries(targets).some(([key, value]) => key !== 'faces' && key !== 'faceSetSizes'
-    && value != null && !(Array.isArray(value) && !value.length))) return null;
-  const sets: FaceId[][] = faceSetsOf(targets);
-  const original = sets[draft.index];
-  if (!original || JSON.stringify(original) !== draft.base) return null;
-  const all = keys(targets.faces);
-  if (all.size !== targets.faces.length || known.faces && [...all].some((id) => !known.faces!.has(id))) return null;
-  const keep = keys(draft.faces);
-  const removed = original.filter((id) => !keep.has(faceKey(id)));
-  if (!removed.length || removed.length === all.size || original.length !== removed.length + draft.faces.length || keep.size !== draft.faces.length) return null;
-  sets[draft.index] = original.filter((id) => keep.has(faceKey(id)));
-  return {kept:withFaceSets(targets, sets), moved:withFaceSets({}, [removed])};
-}
+// A receiving toolpath edits its use of the route. Match by the same
+// unordered STEP edge identities as the planner, never by the row index.
+type ChainUse = Omit<Chain, 'closed' | 'waypoints'>;
+const routeKey = (c: ChainUse) => JSON.stringify([...c.edges].sort());
 
-export type FaceSplit = NonNullable<ReturnType<typeof splitFaces>>;
-
-export function splitCommands(id: string, split: FaceSplit) {
-  return [
-    {action:'duplicate', target:id},
-    {action:'edit', targetFrom:0, body:{targets:split.moved}},
-    {action:'edit', target:id, body:{targets:split.kept}},
-  ];
+function changedUse(t: any, before: Chain, after: Chain) {
+  const key = routeKey(before);
+  const uses: ChainUse[] = t.chainUses ?? [];
+  const prior = uses.find(c => routeKey(c) === key);
+  const remaining = uses.filter(c => routeKey(c) !== key);
+  const reversed = Boolean(prior?.reversed) !== (Boolean(before.reversed) !== Boolean(after.reversed));
+  const {edges, side, flipSide, offset, startExtension, endExtension} = after;
+  if (reversed || side || flipSide || offset || startExtension || endExtension) {
+    remaining.push({edges, reversed, side, flipSide, offset, startExtension, endExtension});
+  }
+  const next = {...t};
+  if (remaining.length) next.chainUses = remaining;
+  else delete next.chainUses;
+  return next;
 }
 
 // The draft as one item of the targets, every other item as it is.
 export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit | {error: string} {
   const t = targets ?? {};
+  if (draft.kind === 'faceContours') {
+    const current = items.faceContours ? JSON.stringify(items.faceContours) : null;
+    if (current !== draft.base) return {error:CHANGED};
+    const faces = draft.faces.map((id) => /^\d+$/.test(faceKey(id)) ? Number(faceKey(id)) : NaN);
+    if (!faces.length || faces.some((id) => !Number.isSafeInteger(id) || id < 0)) return {error:'Pick a model face.'};
+    const next = {...t, faceContours:{faces, loops:draft.loops ?? 'all'}};
+    for (const key of CONFLICTING_CONTOUR_TARGETS) delete next[key];
+    return {targets:next};
+  }
+  if (items.faceContours) return {error:'Remove Face Contours before adding other geometry.'};
   if (draft.kind === 'faces') {
     const sets = items.faceSets.map((s) => [...s]);
     if (draft.index != null && JSON.stringify(sets[draft.index]) !== draft.base) return {error:CHANGED};
@@ -437,6 +493,14 @@ export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit
   const chains = [...items.chains];
   if (draft.index != null && JSON.stringify(chains[draft.index]) !== draft.base) return {error:CHANGED};
   if (!draft.chain) return {error:'Pick an edge.'};
+  if (items.link && draft.index == null) return {error:'Make a local copy before adding another chain.'};
+  if (items.link && draft.index != null) {
+    const before = chains[draft.index];
+    if (routeKey(before) === routeKey(draft.chain) && JSON.stringify(before.waypoints ?? []) === JSON.stringify(draft.chain.waypoints ?? [])) {
+      return {targets:changedUse(t, before, draft.chain)};
+    }
+    return {error:'Edit the source toolpath or make a local copy before changing the route.'};
+  }
   if (draft.index == null) chains.push(draft.chain);
   else chains[draft.index] = draft.chain;
   return {targets:overrideChains(t, chains)};
@@ -444,14 +508,22 @@ export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit
 
 export function removeRow(targets: any, items: Items, row: Pick<Row, 'kind' | 'index'>): TargetEdit {
   const t = targets ?? {};
+  if (row.kind === 'faceContours') {
+    const next = {...t};
+    delete next.faceContours;
+    return {targets:next};
+  }
   if (row.kind === 'faces') return withSets(t, items.faceSets.filter((_, i) => i !== row.index));
+  if (items.link) return {targets:t};
   return {targets:overrideChains(t, items.chains.filter((_, i) => i !== row.index))};
 }
 
-export function reverseRow(targets: any, items: Items, index: number): TargetEdit | null {
+export function reverseRow(targets: any, items: Items, index: number, reverse: (chain: Chain) => Chain = reversedChain): TargetEdit | null {
+  if (items.faceContours) return null;
   const chain = items.chains[index];
   if (!chain) return null;
-  const chains = items.chains.map((c, i) => i === index ? reversedChain(c) : c);
+  if (items.link) return {targets:changedUse(targets, chain, reverse(chain))};
+  const chains = items.chains.map((c, i) => i === index ? reverse(c) : c);
   return {targets:overrideChains(targets ?? {}, chains)};
 }
 
@@ -464,6 +536,7 @@ export function withClosure(targets: any, caps: Caps, value: string): any | null
 export function linkChains(targets: any, source: string) {
   const next = {...targets};
   delete next.chains;
+  delete next.chainUses;
   if (source) next.chainSource = source;
   else delete next.chainSource;
   return next;
@@ -478,6 +551,7 @@ export function featureChains(targets: any) {
   const next = {...targets};
   delete next.chains;
   delete next.openClosure;
+  delete next.chainUses;
   delete next.chainSource;
   return next;
 }
@@ -491,7 +565,7 @@ export function sceneOf(items: Items, editor: Editor): Scene {
   const d = editor.draft;
   const saved = editor.hideSaved ? {faces:[], chains:[]} : {
     faces:items.faceSets.flatMap((set, i) => d?.kind === 'faces' && d.index === i ? [] : set),
-    chains:items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
+    chains:d?.kind === 'faceContours' && items.faceContours ? [] : items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
   };
   return {saved, draft:d && {faces:d.faces, chain:d.chain}};
 }

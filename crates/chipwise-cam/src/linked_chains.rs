@@ -5,6 +5,60 @@ use crate::operation_targets::WORKBENCH_TARGETS;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// Machining choices on a referenced curve. The source continues to own
+/// geometry, ordering and waypoint choices. Only this use owns placement.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChainUse {
+    pub edges: Vec<String>,
+    #[serde(default)]
+    pub reversed: bool,
+    #[serde(default)]
+    pub side: Option<crate::ChainSide>,
+    #[serde(default)]
+    pub flip_side: bool,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub start_extension: f64,
+    #[serde(default)]
+    pub end_extension: f64,
+}
+
+fn bind_curves(chains: &mut [GeometryChain], uses: &[ChainUse]) -> Result<(), String> {
+    let mut by_edges = HashMap::new();
+    let key = |edges: &[String]| {
+        let mut ids = edges.to_vec();
+        ids.sort_unstable();
+        ids
+    };
+    for (i, chain) in chains.iter_mut().enumerate() {
+        if !uses.is_empty() {
+            by_edges
+                .entry(key(&chain.edges))
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(i));
+        }
+        chain.side = None;
+        chain.offset = 0.0;
+        chain.flip_side = false;
+        chain.start_extension = 0.0;
+        chain.end_extension = 0.0;
+    }
+    for local in uses {
+        let i = by_edges.remove(&key(&local.edges)).flatten()
+            .ok_or("A reused chain changed or is ambiguous. Reset local chain settings or choose its source again.")?;
+        let chain = &mut chains[i];
+        chain.reversed ^= local.reversed;
+        chain.side = local.side;
+        chain.flip_side = local.flip_side;
+        chain.offset = local.offset;
+        chain.start_extension = local.start_extension;
+        chain.end_extension = local.end_extension;
+    }
+    Ok(())
+}
+
 impl Operation {
     /// Authored source operation, including a generated operation’s workbench selection.
     pub fn chain_source(&self) -> Option<&str> {
@@ -82,25 +136,22 @@ pub(super) fn normalize_operations(
         }
         let saved_targets = op.targets.clone();
         let saved_override = op.overrides.get(WORKBENCH_TARGETS).cloned();
-        let resolve = || -> Result<Vec<GeometryChain>, String> {
+        let resolve = |uses: &[ChainUse]| -> Result<Vec<GeometryChain>, String> {
             let source = root_source(&op.id, &links)?;
             let chains = donors.get(source)
                 .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
                 .ok_or_else(|| format!("Chain source {source} is missing or has no resolved chains. Select another operation."))?;
             let mut chains: Vec<GeometryChain> =
                 serde_json::from_value(chains.clone()).map_err(|e| e.to_string())?;
-            // The donor's cutter side and offset are its own role, not curve identity.
-            for chain in &mut chains {
-                chain.side = None;
-                chain.offset = 0.0;
-            }
+            bind_curves(&mut chains, uses)?;
             Ok(chains)
         };
         let apply = |targets: &mut OperationTargets| -> Result<(), String> {
-            if !targets.chains.is_empty() {
+            if !targets.chains.is_empty() || targets.face_contours.is_some() {
                 return Err("Choose linked chains or explicit chains for this operation.".into());
             }
-            targets.chains = resolve()?;
+            targets.chains = resolve(&targets.chain_uses)?;
+            targets.chain_uses.clear();
             targets.chain_source = None;
             Ok(())
         };
@@ -195,6 +246,52 @@ fn root_source<'a>(id: &'a str, links: &'a HashMap<String, String>) -> Result<&'
 #[cfg(test)]
 mod tests {
     use crate::{ChainSide, Job, OperationTargets, Planner, Setup, spec::OpKind};
+
+    #[test]
+    fn local_settings_follow_identity_and_never_leak_to_other_consumers() {
+        let donor = crate::GeometryChain {
+            edges: vec!["edge-2".into(), "edge-5".into()],
+            waypoints: vec!["edge-5".into()],
+            start_extension: 4.,
+            end_extension: 5.,
+            side: Some(ChainSide::Outside),
+            flip_side: true,
+            offset: 1.,
+            reversed: true,
+            ..Default::default()
+        };
+        let other = crate::GeometryChain {
+            edges: vec!["edge-8".into()],
+            ..Default::default()
+        };
+        let local = super::ChainUse {
+            edges: vec!["edge-5".into(), "edge-2".into()],
+            reversed: true,
+            end_extension: 2.,
+            ..Default::default()
+        };
+        let mut curves = [other.clone(), donor.clone()];
+        super::bind_curves(&mut curves, std::slice::from_ref(&local)).unwrap();
+        assert_eq!(curves[0], other);
+        assert_eq!(
+            curves[1],
+            crate::GeometryChain {
+                edges: donor.edges.clone(),
+                waypoints: donor.waypoints.clone(),
+                end_extension: 2.,
+                ..Default::default()
+            }
+        );
+        assert!(super::bind_curves(&mut [other], std::slice::from_ref(&local)).is_err());
+        assert!(
+            super::bind_curves(
+                &mut [donor.clone(), donor.clone()],
+                std::slice::from_ref(&local)
+            )
+            .is_err()
+        );
+        assert!(super::bind_curves(&mut [donor], &[local.clone(), local]).is_err());
+    }
 
     fn add(job: &mut Job, kind: OpKind, targets: OperationTargets) -> String {
         let setup = job.setups[0].id.clone();

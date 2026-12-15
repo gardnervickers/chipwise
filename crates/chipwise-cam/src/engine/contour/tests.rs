@@ -58,6 +58,143 @@ const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
+fn side_and_travel_apply_independently_to_the_generated_open_contour_pass() {
+    use chipwise_camcore::{
+        chart::PlaneChart,
+        pattern::{Pass, PatternCtx},
+        pipeline::CancellationToken,
+    };
+    use chipwise_geom::{glam::DQuat, tolerance::ToleranceBudget};
+    use chipwise_ops_prismatic::contour::{Compensation, Contour, Direction, Ordering};
+    use chipwise_toolpath::OpId;
+    use chipwise_tools::{Geometry, Tool, ToolKind};
+
+    let assembly = ToolDefinition {
+        definition: Tool {
+            id: "shoulder-cutter".into(),
+            kind: ToolKind::FlatEndmill,
+            geometry: Geometry {
+                diameter: Some(6.),
+                flute_length: Some(10.),
+                shank_diameter: Some(6.),
+                ..Geometry::default()
+            },
+            stickout: Some(15.),
+            ..Tool::default()
+        },
+        holder: None,
+        tool_number: 1,
+    }
+    .assembly()
+    .unwrap();
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    for (flip, direction, starts, y) in [
+        (false, Direction::Climb, [-2.; 3], 3.),
+        (false, Direction::Conventional, [45.; 3], 3.),
+        (true, Direction::Climb, [45.; 3], -3.),
+        (true, Direction::Conventional, [-2.; 3], -3.),
+        (
+            false,
+            Direction::BothWays { climb_first: true },
+            [-2., 45., -2.],
+            3.,
+        ),
+        (
+            true,
+            Direction::BothWays { climb_first: true },
+            [45., -2., 45.],
+            -3.,
+        ),
+        (
+            false,
+            Direction::BothWays { climb_first: false },
+            [45., -2., 45.],
+            3.,
+        ),
+    ] {
+        let geometry = json!({"guide_profile":[[0.,0.,0.],[40.,0.,0.]], "guide_side":"inside",
+            "closed":false,"flip_side":flip,"floor_z":-3.});
+        let boundary = boundaries(&geometry, &Value::Null, 1e-6)
+            .unwrap()
+            .remove(0)
+            .extended(2., 5., 1e-6)
+            .unwrap();
+        let pattern = Contour {
+            boundaries: vec![boundary],
+            top: 0.,
+            floor: -3.,
+            stepdown: 1.,
+            radial_stock: 0.,
+            direction,
+            finishing: None,
+            spring_pass: false,
+            tabs: None,
+            ordering: Ordering::ByLoop,
+            compensation: Compensation::Computer,
+            overlap: 0.,
+        };
+        let ctx = PatternCtx {
+            chart: &chart,
+            op: &OpId("shoulder".into()),
+            region: None,
+            stock: None,
+            cutter: assembly.cutter(),
+            tolerance: &ToleranceBudget::finishing(),
+            depth: -3.,
+            cancellation: &CancellationToken::default(),
+        };
+        let passes = pattern.prepare(&ctx).unwrap().passes;
+        assert_eq!(passes.len(), starts.len());
+        for (pass, (depth, from)) in passes.iter().zip([-1., -2., -3.].into_iter().zip(starts)) {
+            let Pass::Chart { path, info, .. } = pass else {
+                panic!("expected a chart pass");
+            };
+            let start = path.segments.first().unwrap().from();
+            let end = path.segments.last().unwrap().to();
+            let to = if from == -2. { 45. } else { -2. };
+            for (actual, expected) in [
+                (start.x, from),
+                (end.x, to),
+                (start.y, y),
+                (end.y, y),
+                (info.depth, depth),
+            ] {
+                assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
+            }
+        }
+        if matches!(direction, Direction::BothWays { .. }) {
+            let wear = Contour {
+                compensation: Compensation::Wear,
+                ..pattern
+            };
+            assert!(
+                wear.prepare(&ctx)
+                    .err()
+                    .unwrap()
+                    .message
+                    .contains("computer compensation")
+            );
+        }
+    }
+}
+
+#[test]
+fn removing_an_anchor_edge_preserves_the_pick_and_requires_repair() {
+    let pick = json!({"edge":"edge-0", "at":0.75});
+    let guide = json!({"guide_edges":["edge-0", "edge-1"]});
+    super::validate_guide_anchor(&pick, &guide).unwrap();
+    let shortened = json!({"guide_edges":["edge-1"]});
+    assert!(
+        super::validate_guide_anchor(&pick, &shortened)
+            .unwrap_err()
+            .contains("Pick it again")
+    );
+    let ambiguous = json!({"regions":[guide, {"guide_edges":["edge-0","edge-2"]}]});
+    assert!(super::validate_guide_anchor(&pick, &ambiguous).is_err());
+}
+
+#[test]
 fn bulges_and_explicit_start_are_in_the_setup_chart() {
     let geometry = json!({
         "outer":[[0.,0.,0.],[8.,0.,1.],[8.,5.,0.],[0.,5.,1.]]
@@ -1447,6 +1584,13 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
         .1;
     assert_eq!(plain.side, Side::On);
     assert!((plain.contour.signed_area().abs() - shrunk(0.)).abs() < 1e-9);
+    let mut flipped = placed(ChainSide::Outside, 1.5, rim.reversed);
+    flipped.flip_side = true;
+    let (target, boundary) = resolve(OpKind::OutsideProfile, flipped, json!("outside")).unwrap();
+    assert_eq!(boundary.side, Side::Inside);
+    assert!((boundary.contour.signed_area().abs() - shrunk(1.5)).abs() < 1e-6);
+    assert_eq!(boundary.contour.is_ccw(), plain.contour.is_ccw());
+    assert_eq!(target["resolved_chains"][0]["flipSide"], true);
     for (side, offset, reversed, operation_side, area) in [
         (ChainSide::Outside, 1.5, false, "inside", grown(1.5)),
         (ChainSide::Inside, 2., false, "outside", shrunk(2.)),

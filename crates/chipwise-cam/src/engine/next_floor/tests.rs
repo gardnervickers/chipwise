@@ -7,6 +7,41 @@ use chipwise_toolpath::{MoveKind, Span};
 use super::*;
 use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
 
+#[test]
+fn flat_finish_passes_the_authored_machining_boundary_to_the_shared_resolver() {
+    use chipwise_camcore::select::{BoundaryGeometry, ToolContainment};
+
+    let geometry = json!({"target_faces":[0], "flat_levels":[{"faces":[0], "z":0.}]});
+    let tool = json!({"id":"mill", "type":"end_mill", "diameter":2., "flute_length":5.});
+    for (mode, tool_mode) in [
+        ("inside", ToolContainment::Inside),
+        ("center", ToolContainment::Center),
+        ("overhang", ToolContainment::Overhang),
+        ("exterior_only", ToolContainment::Outside),
+    ] {
+        let op = json!({
+            "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.},
+            "overrides":{"stepover_mm":0.75, "boundary":{
+                "source":{"kind":"rectangle","minX":1.,"maxX":5.,"minY":1.,"maxY":5.},
+                "mode":mode, "offset":-0.2
+            }}
+        });
+        let calls = std::cell::Cell::new(0);
+        plan_with_stub(&Planner, &geometry, Some(&tool), &op, &|input, _| {
+            let [boundary] = &input.selection().containment[..] else {
+                panic!("expected one machining boundary");
+            };
+            assert!(matches!(boundary.geometry, BoundaryGeometry::Chart(_)));
+            assert_eq!(boundary.tool, tool_mode);
+            assert_eq!(boundary.offset, -0.2);
+            calls.set(calls.get() + 1);
+            Ok(PlannedOperation::default())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+    }
+}
+
 // Coupons with flat floors: a pocket, a pocket floor broken by a boss, and
 // a pocket on each of two sides. Each pocket's floor and each setup's top
 // face is one flat finish.
@@ -168,7 +203,9 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     .unwrap();
                 let depth = target["flat_levels"][0]["z"].as_f64().unwrap();
                 let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
-                let plan = |stock: &engine::stock::JobStock| {
+                let plan_for = |stock: &engine::stock::JobStock,
+                                operation: &crate::Operation,
+                                target: &Value| {
                     engine::run(
                         registry.planner(operation.kind.as_str()).unwrap(),
                         engine::PlanOperation::unrecorded(operation),
@@ -192,12 +229,16 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                         &engine::stock_reads::Reads::new(),
                     )
                 };
+                let plan = |stock: &engine::stock::JobStock, operation: &crate::Operation| {
+                    plan_for(stock, operation, target)
+                };
                 if sample == "pocket" && operation.name == "Finish top face Z-1" {
                     // The untouched 1 mm top skin is more than a floor finish
                     // takes but within what the cutter can: it plans, and
                     // says where the stock stood.
                     let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
-                    let planned = plan(&blank).expect("the top skin is within the safe limit");
+                    let planned =
+                        plan(&blank, operation).expect("the top skin is within the safe limit");
                     let execution = planned.execution.expect("finishing stock warning");
                     let warning = &execution.readouts[engine::FINISH_STOCK_WARNING];
                     assert_eq!(warning["code"], "finish_stock");
@@ -214,10 +255,198 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                         ) && note.contains("Rough this area first")),
                         "{notes:?}"
                     );
+                    let mut grouped = operation.clone();
+                    let groups = crate::feature_groups::inspect(grouped.kind, target).unwrap();
+                    assert_eq!(groups.len(), 1);
+                    grouped.group_overrides = vec![crate::feature_groups::GroupOverride {
+                        selector: groups[0].selector.clone(),
+                        params: serde_json::Map::from_iter([(
+                            "additionalAxialStock".into(),
+                            json!(0.15),
+                        )]),
+                    }];
+                    let edited = plan(&blank, &grouped).expect("a tangent floor cut leaves stock");
+                    let Some(crate::intent::Target::Floor(goal)) =
+                        edited.intent().map(|intent| &intent.target)
+                    else {
+                        panic!("expected an edited floor objective")
+                    };
+                    assert_eq!(goal.planes[0].cut_z, depth + 0.15);
+                    let path = edited.path.as_ref().expect("checked finishing motion");
+                    assert!(path.cutting_length() > 0.0);
+                    let z = path
+                        .spans
+                        .iter()
+                        .filter_map(|span| match span {
+                            Span::ConstantAxis { moves, .. } => Some(moves),
+                            _ => None,
+                        })
+                        .flatten()
+                        .filter(|m| m.kind == MoveKind::Cut)
+                        .flat_map(|m| [m.curve.start(), m.curve.end()])
+                        .map(|p| {
+                            goal.frame
+                                .frame
+                                .inverse()
+                                .apply_point(PointIn::new(p))
+                                .into_inner()
+                                .z
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    assert!((z - (depth + 0.15)).abs() < 1e-6);
+                    // The STEP pocket's 14 mm wide mouth ends in a real
+                    // floor four millimetres below this selected rim.
+                    let bottom = depth - 4.0;
+                    let cleared =
+                        precleared_stock(stock_bounds, setup, bottom, job.finish_tolerance_mm);
+                    for (mode, width, cap, bridges, cuts_bottom) in [
+                        ("keep", 15.0, None, false, false),
+                        ("keep", 15.0, Some(15.0), true, false),
+                        ("over", 15.0, None, true, false),
+                        ("overAndInto", 15.0, None, true, true),
+                        ("overAndInto", 15.0, Some(15.0), true, false),
+                        ("overAndInto", 15.0, Some(0.0), false, false),
+                        ("overAndInto", 13.0, None, false, false),
+                    ] {
+                        let mut edited = operation.clone();
+                        edited.overrides.insert("opening_mode".into(), json!(mode));
+                        edited
+                            .overrides
+                            .insert("cut_over_holes_mm".into(), json!(width));
+                        if let Some(cap) = cap {
+                            edited.group_overrides = vec![crate::feature_groups::GroupOverride {
+                                selector: groups[0].selector.clone(),
+                                params: serde_json::Map::from_iter([(
+                                    "cutOverHoles".into(),
+                                    json!(cap),
+                                )]),
+                            }];
+                        }
+                        let planned = plan(&cleared, &edited)
+                            .unwrap_or_else(|error| panic!("{mode} {width}: {error}"));
+                        let Some(crate::intent::Target::Floor(goal)) =
+                            planned.intent().map(|intent| &intent.target)
+                        else {
+                            panic!("expected a floor objective");
+                        };
+                        assert_eq!(goal.opening_floor_faces.len(), usize::from(cuts_bottom));
+                        let to_chart = goal.frame.frame.inverse();
+                        let mut crossed = false;
+                        let mut deepest = f64::INFINITY;
+                        for mov in planned
+                            .path
+                            .as_ref()
+                            .unwrap()
+                            .spans
+                            .iter()
+                            .filter_map(|span| match span {
+                                Span::ConstantAxis { moves, .. } => Some(moves),
+                                _ => None,
+                            })
+                            .flatten()
+                            .filter(|m| m.kind == MoveKind::Cut)
+                        {
+                            let length = mov.curve.length();
+                            for i in 0..=10 {
+                                let part = mov.curve.point_at(length * f64::from(i) / 10.0);
+                                let z = to_chart.apply_point(PointIn::new(part)).into_inner().z;
+                                deepest = deepest.min(z);
+                                crossed |= (z - depth).abs() < 1e-6
+                                    && part.x.abs() < 3.0
+                                    && part.y.abs() < 3.0;
+                            }
+                        }
+                        assert_eq!(crossed, bridges, "{mode} {width}");
+                        let expected_depth = if cuts_bottom { bottom } else { depth };
+                        assert!(
+                            (deepest - expected_depth).abs() < 1e-6,
+                            "{mode} {width}: {deepest}"
+                        );
+                        if cuts_bottom {
+                            let Err(error) = plan(&blank, &edited) else {
+                                panic!("the unroughed pocket must fail its stock check");
+                            };
+                            assert_eq!(error.diagnostic(setup)["code"], "finish_stock");
+                        }
+                    }
+                    let lower = setup["operations"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|candidate| {
+                            candidate["kind"] == "flat_finish"
+                                && candidate["flat_levels"][0]["z"]
+                                    .as_f64()
+                                    .is_some_and(|z| (z - bottom).abs() < 1e-6)
+                        })
+                        .expect("modeled lower floor");
+                    let lower_faces = flat_target_faces(lower).unwrap();
+                    let mut combined = target.clone();
+                    combined["target_faces"] = json!(
+                        flat_target_faces(target)
+                            .unwrap()
+                            .union(&lower_faces)
+                            .collect::<Vec<_>>()
+                    );
+                    combined["flat_levels"]
+                        .as_array_mut()
+                        .unwrap()
+                        .extend(lower["flat_levels"].as_array().unwrap().iter().cloned());
+                    let mut grouped = operation.clone();
+                    grouped.group_overrides = serde_json::from_value(json!([{
+                        "selector":{"faces":lower_faces},
+                        "params":{"additionalAxialStock":0.2}
+                    }]))
+                    .unwrap();
+                    for (base, extra) in [(0.0, 0.2), (0.3, 0.2), (0.3, 0.0)] {
+                        grouped
+                            .overrides
+                            .insert("bottom_allowance_mm".into(), json!(base));
+                        if extra == 0.0 {
+                            grouped.group_overrides.clear();
+                        }
+                        let planned = plan_for(&cleared, &grouped, &combined).unwrap();
+                        let Some(crate::intent::Target::Floor(goal)) =
+                            planned.intent().map(|intent| &intent.target)
+                        else {
+                            panic!("expected two floor levels");
+                        };
+                        let to_chart = goal.frame.frame.inverse();
+                        let expected = [depth + base, bottom + base + extra];
+                        let mut length_at_depth = [0.0; 2];
+                        for mov in planned
+                            .path
+                            .as_ref()
+                            .unwrap()
+                            .spans
+                            .iter()
+                            .filter_map(|span| match span {
+                                Span::ConstantAxis { moves, .. } => Some(moves),
+                                _ => None,
+                            })
+                            .flatten()
+                            .filter(|m| m.kind == MoveKind::Cut)
+                        {
+                            let z_at =
+                                |point| to_chart.apply_point(PointIn::new(point)).into_inner().z;
+                            let index = expected
+                                .iter()
+                                .position(|&z| {
+                                    (z_at(mov.curve.start()) - z).abs() < 1e-6
+                                        && (z_at(mov.curve.end()) - z).abs() < 1e-6
+                                })
+                                .expect("feed cut belongs to one requested floor");
+                            length_at_depth[index] += mov.curve.length();
+                        }
+                        assert!(
+                            length_at_depth.iter().all(|&length| length > 10.0),
+                            "{expected:?}: {length_at_depth:?}"
+                        );
+                    }
                     checked_untouched_top = true;
                 }
                 let start = Instant::now();
-                let result = plan(&stock);
+                let result = plan(&stock, operation);
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let report = match result {
                     Ok(planned) => {
@@ -627,4 +856,53 @@ pub(in crate::engine) fn plan_with_stub(
         },
         chain,
     )
+}
+
+#[test]
+fn authored_floor_group_controls_the_typed_target_and_the_shared_pattern() {
+    let mut geometry = json!({"target_faces":[0], "flat_levels":[{"faces":[0], "z":0.}]});
+    crate::feature_groups::bind_floor_patches(&mut geometry, &[]).unwrap();
+    let tool = json!({"id":"mill", "type":"end_mill", "diameter":2., "flute_length":5.});
+    let op = |allowance: Option<f64>| {
+        json!({
+            "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.},
+            "overrides":{"stepover_mm":0.75},
+            "groupOverrides": allowance.map_or_else(|| json!([]), |value: f64| {
+                json!([{"selector":{"faces":[0]},"params":{"additionalAxialStock":value}}])
+            }),
+        })
+    };
+    for (allowance, cut_z) in [(Some(0.2), 0.2), (None, 0.)] {
+        let calls = std::cell::Cell::new(0);
+        let planned = plan_with_stub(
+            &Planner,
+            &geometry,
+            Some(&tool),
+            &op(allowance),
+            &|input, _| {
+                calls.set(calls.get() + 1);
+                assert_eq!(input.op.0, "test-op");
+                assert_eq!(input.tool.0, "mill");
+                assert_eq!(
+                    input.selection().avoid.len(),
+                    usize::from(allowance.is_some())
+                );
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        let Some(crate::intent::Target::Floor(goal)) =
+            planned.intent().map(|intent| &intent.target)
+        else {
+            panic!("expected exact floor target");
+        };
+        assert_eq!(goal.planes.len(), 1);
+        assert_eq!(
+            goal.planes[0].faces,
+            [chipwise_geom::FaceId(0)].into_iter().collect()
+        );
+        assert_eq!(goal.planes[0].cut_z, cut_z);
+        assert_eq!(goal.planes[0].floor_allowance_mm, allowance);
+    }
 }

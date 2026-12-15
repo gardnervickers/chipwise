@@ -905,7 +905,7 @@ impl NextPlanner for Planner {
                 }
                 if open.iter().any(|open| *open) {
                     for boundary in &mut selection.containment {
-                        boundary.offset = cutter_radius;
+                        boundary.offset = -cutter_radius;
                     }
                     if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
                         faces.extend(beyond.into_iter().map(FaceId));

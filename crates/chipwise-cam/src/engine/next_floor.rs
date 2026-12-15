@@ -5,10 +5,11 @@ use chipwise_camcore::{
         CollisionResponse, FinishStockEvidence, FinishStockLimit, OpInput, PlanErrorKind,
         Projection,
     },
-    select::Target,
+    select::{Avoid, AvoidGeometry, Target},
 };
 use chipwise_ops_prismatic::floor::{
-    FloorDirection, FloorFinish, FloorOptions, FloorPattern, FloorResolution,
+    FloorDirection, FloorFinish, FloorGroupAllowance, FloorOpeningMode, FloorOptions, FloorPattern,
+    FloorResolution,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
@@ -20,8 +21,8 @@ use crate::operation_settings::PlanarPattern;
 
 use super::PlanOperation;
 use super::spec::params::{
-    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_SKIN, LEAVE_FLOORS,
-    LEAVE_WALLS, PASS_ANGLE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_OPENINGS, FLOOR_SKIN,
+    LEAVE_FLOORS, LEAVE_WALLS, PASS_ANGLE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -33,6 +34,10 @@ use super::{
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
+    fn supports_group_overrides(&self) -> bool {
+        true
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -158,13 +163,24 @@ impl NextPlanner for Planner {
                 .decode(Some(value))
                 .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
         })?;
-        let cut_over_holes_mm = number(&CUT_OVER_HOLES, crate::cutting::DEFAULT_CUT_OVER_HOLES_MM)?;
-        if cut_over_holes_mm < 0.0 {
-            return Err(error(format!(
-                "{} must be nonnegative.",
-                CUT_OVER_HOLES.key()
-            )));
-        }
+        let opening_mode = match parameter(op, &FLOOR_OPENINGS).map(Value::as_str) {
+            None | Some(Some("keep")) => FloorOpeningMode::Keep,
+            Some(Some("over")) => FloorOpeningMode::Over,
+            Some(Some("overAndInto")) => FloorOpeningMode::OverAndInto,
+            _ => return Err(error("Choose how to machine floor openings.".into())),
+        };
+        let cut_over_holes_mm = if opening_mode == FloorOpeningMode::Keep {
+            0.0
+        } else {
+            let width = number(&CUT_OVER_HOLES, crate::cutting::DEFAULT_CUT_OVER_HOLES_MM)?;
+            if width < 0.0 {
+                return Err(error(format!(
+                    "{} must be nonnegative.",
+                    CUT_OVER_HOLES.key()
+                )));
+            }
+            width
+        };
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
         let max_depth = number(&STEPDOWN, nominal_skin)?;
         let cap = crate::cutting::FLAT_FINISH_MAX_STEPDOWN_MM;
@@ -192,16 +208,94 @@ impl NextPlanner for Planner {
         // Bind triangles to the chain's mesh, including any surface hints
         // present for other operations in this job.
         let env = input.planning_geometry().map_err(error)?;
-        let floors = FloorResolution::resolve(
-            &env.part,
-            resolved.frame,
-            env.tolerance.total(),
-            &selection.target,
-            detect_z,
-            floor,
-            &OpId(op.id().into()),
-            input.cancellation(),
-        )?;
+        let authored =
+            crate::feature_groups::resolve(op.kind(), input.geometry, op.group_overrides())
+                .map_err(error)?;
+        let groups = authored
+            .iter()
+            .map(|(faces, allowances)| {
+                Ok(FloorGroupAllowance {
+                    faces: faces.iter().copied().collect(),
+                    floor_allowance_mm: allowances.floor_total(floor).map_err(error)?,
+                    opening_width_mm: allowances.opening_width_mm,
+                })
+            })
+            .collect::<Result<Vec<_>, NextPlanError>>()?;
+        let op_id = OpId(op.id().into());
+        let resolve_floors = |target: &Target| -> Result<_, NextPlanError> {
+            FloorResolution::resolve(
+                &env.part,
+                resolved.frame,
+                env.tolerance.total(),
+                target,
+                detect_z,
+                floor,
+                &op_id,
+                input.cancellation(),
+            )?
+            .with_groups(&groups, &op_id)
+            .map_err(Into::into)
+        };
+        let floors = resolve_floors(&selection.target)?;
+        let opening_floor_faces = if opening_mode == FloorOpeningMode::OverAndInto {
+            floors.opening_floor_faces(
+                cut_over_holes_mm,
+                selection.height,
+                &env.tolerance,
+                &op_id,
+                input.cancellation(),
+            )?
+        } else {
+            Default::default()
+        };
+        let floors = if opening_floor_faces.is_empty() {
+            floors
+        } else {
+            let Target::Faces(target) = &mut selection.target else {
+                unreachable!("only selected flat faces can supply an opening")
+            };
+            target.extend(opening_floor_faces.iter().copied());
+            target.sort_unstable();
+            resolve_floors(&selection.target)?
+        };
+        if !authored.is_empty() {
+            let planes = floors.planes();
+            for faces in authored.keys() {
+                let plane = planes
+                    .iter()
+                    .find(|plane| faces.iter().all(|face| plane.faces.contains(face)))
+                    .ok_or_else(|| {
+                        error("A saved finish group did not resolve to a selected floor.".into())
+                    })?;
+                if selection
+                    .height
+                    .is_some_and(|(lo, hi)| !(lo..=hi).contains(&plane.cut_z))
+                {
+                    return Err(error(
+                        "A finish group lies outside the operation's tip height limits.".into(),
+                    ));
+                }
+            }
+            if planes
+                .iter()
+                .any(|plane| plane.floor_allowance_mm.is_some())
+            {
+                for plane in planes.iter() {
+                    let allowance = plane.floor_allowance_mm.unwrap_or(floor);
+                    if allowance > 0.0 {
+                        selection.avoid.push(Avoid {
+                            name: "Stock retained on a finish group".into(),
+                            geometry: AvoidGeometry::RetainedFlat {
+                                faces: plane.faces.iter().copied().collect(),
+                                axis: resolved.axis,
+                                allowance_mm: allowance,
+                            },
+                            clearance: 0.0,
+                        });
+                    }
+                }
+            }
+        }
         let objective = FloorIntent {
             sources: crate::intent::PlanarSources::deserialize(input.geometry)
                 .map_err(|err| error(format!("Invalid planar source chains: {err}")))?,
@@ -215,6 +309,8 @@ impl NextPlanner for Planner {
             boundary_cleanup,
             direction,
             cut_over_holes_mm,
+            opening_mode,
+            opening_floor_faces: opening_floor_faces.into_iter().collect(),
         };
         input.plan_intent(tool_id, objective, chain, |goal| {
             let chart = goal.frame.chart();
@@ -279,7 +375,7 @@ impl NextPlanner for Planner {
                 links,
                 safe,
                 input.resolved_setup,
-                |links| chain(&selected.as_input(), links),
+                |links, _| chain(&selected.as_input(), links),
                 |error| floor_link_error(error, input.resolved_setup, one_way),
             )?;
             planned.spindle_rpm = Some(rpm);

@@ -108,6 +108,16 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let direction = match params::CONTOUR_BOTH_WAYS.get(&settings) {
+            None => direction,
+            Some(value) => match params::CONTOUR_BOTH_WAYS.decode(Some(value)) {
+                Some(true) => Direction::BothWays {
+                    climb_first: direction == Direction::Climb,
+                },
+                Some(false) => direction,
+                None => return Err(invalid("Both ways must be on or off.".into())),
+            },
+        };
         let compensation_override = params::COMPENSATION.get(&settings);
         let compensation = match params::COMPENSATION.decode(compensation_override) {
             None if compensation_override.is_none_or(Value::is_null) => Compensation::Computer,
@@ -128,6 +138,11 @@ impl NextPlanner for Planner {
             .get(&settings)
             .or_else(|| params::PROFILE_ENTRY.get(input.geometry))
             .unwrap_or(&Value::Null);
+        validate_guide_anchor(
+            profile_start_value(&settings, profile_entry),
+            input.geometry,
+        )
+        .map_err(invalid)?;
         let to_chart = frame.frame.inverse();
         let profile_start = profile_start(&settings, profile_entry, input.part, |point| {
             to_chart.apply_point(PointIn::new(point)).into_inner()
@@ -896,11 +911,8 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
         _ => Err("Choose outside, inside, or on for contour side".to_owned()),
     };
     let side = read(side)?;
-    let regions = target["regions"]
-        .as_array()
-        .map_or(std::slice::from_ref(target), Vec::as_slice);
     let mut result = Vec::new();
-    for region in regions {
+    for region in regions(target) {
         if let Some(guide) = region.get("guide_profile") {
             let profile: Vec<[f64; 3]> = serde_json::from_value(guide.clone())
                 .map_err(|err| format!("Profile guide: {err}"))?;
@@ -908,8 +920,16 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
                 .map_err(|err| err.to_string())?;
             // A side authored on the chain outranks the operation's side,
             // which outranks the side inherited from the picked wall.
-            let material_side=read(&region["chain_side"])?.or(side).or_else(||match region["guide_side"].as_str(){Some("inside")=>Some(Side::Inside),Some("outside")=>Some(Side::Outside),_=>None})
-                .ok_or("Choose a cutter side for this profile. On an open chain, inside is left and outside is right along the picked direction.")?;
+            let material_side = read(&region["chain_side"])?.or(side).or_else(|| match region["guide_side"].as_str() {
+                Some("inside") => Some(Side::Inside),
+                Some("outside") => Some(Side::Outside),
+                _ => None,
+            }).ok_or("Choose a cutter side for this profile. On an open chain, inside is left and outside is right along the picked direction.")?;
+            let material_side = match (region["flip_side"] == true, material_side) {
+                (true, Side::Inside) => Side::Outside,
+                (true, Side::Outside) => Side::Inside,
+                (_, side) => side,
+            };
             result.push(Boundary {
                 contour,
                 side: material_side,
@@ -1004,14 +1024,11 @@ fn leads<'a>(
 /// from the part frame to the setup chart, so the start follows the model.
 pub(super) fn profile_start<'a>(
     settings: impl SettingSource<'a>,
-    entry: &Value,
+    entry: &'a Value,
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
 ) -> Result<Option<Point2>, String> {
-    let value = params::START_POINT
-        .get(settings)
-        .or_else(|| params::PROFILE_ENTRY_START.get(entry))
-        .unwrap_or(&Value::Null);
+    let value = profile_start_value(settings, entry);
     if value.is_null() || value == "auto" {
         return Ok(None);
     }
@@ -1027,6 +1044,56 @@ pub(super) fn profile_start<'a>(
     Ok(Some(point))
 }
 
+fn regions(geometry: &Value) -> &[Value] {
+    geometry["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(geometry), Vec::as_slice)
+}
+
+fn profile_start_value<'a>(settings: impl SettingSource<'a>, entry: &'a Value) -> &'a Value {
+    params::START_POINT
+        .get(settings)
+        .or_else(|| params::PROFILE_ENTRY_START.get(entry))
+        .unwrap_or(&Value::Null)
+}
+
+fn anchor_edge(pick: &Value) -> Option<u64> {
+    match &pick["edge"] {
+        Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
+        other => other.as_u64(),
+    }
+}
+
+fn validate_guide_anchor(pick: &Value, geometry: &Value) -> Result<(), String> {
+    let Some(edge) = anchor_edge(pick) else {
+        return Ok(());
+    };
+    let edge = format!("edge-{edge}");
+    let mut guides = regions(geometry)
+        .iter()
+        .filter_map(|region| region["guide_edges"].as_array())
+        .peekable();
+    let on_guide = |ids: &[Value]| ids.iter().any(|id| id == &edge);
+    let matches = if guides.peek().is_some() {
+        Some(guides.filter(|ids| on_guide(ids)).count())
+    } else {
+        geometry["resolved_chains"]
+            .as_array()
+            .filter(|chains| !chains.is_empty())
+            .map(|chains| {
+                chains
+                    .iter()
+                    .filter_map(|chain| chain["edges"].as_array())
+                    .filter(|ids| on_guide(ids))
+                    .count()
+            })
+    };
+    if matches.is_some_and(|count| count != 1) {
+        return Err("The picked anchor's edge is no longer on one contour. Pick it again.".into());
+    }
+    Ok(())
+}
+
 /// The setup XY of a start picked on a part edge: the point `at` of the way
 /// along the edge, from 0 at its first end to 1 at its last.
 fn picked_start(
@@ -1034,11 +1101,7 @@ fn picked_start(
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
 ) -> Result<Point2, String> {
-    let edge = match &pick["edge"] {
-        Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
-        other => other.as_u64(),
-    }
-    .ok_or("The picked start point names no edge")?;
+    let edge = anchor_edge(pick).ok_or("The picked start point names no edge")?;
     let at = pick["at"]
         .as_f64()
         .filter(|at| (0.0..=1.0).contains(at))

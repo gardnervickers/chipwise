@@ -436,7 +436,7 @@ test('adding the last coplanar face keeps the draft commit target in place', {sk
   }
 });
 
-test('split off a deselected floor in one preview step with the pinned cutter and settings', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+test('remove a deselected floor without changing the toolpath settings', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
     const {jobId, op} = await sample(page, {kind:'flatFinish', name:'Seats', toolId:'em6',
@@ -459,23 +459,18 @@ test('split off a deselected floor in one preview step with the pinned cutter an
     const commit = page.getByRole('button', {name:'Apply changes', exact:true});
     const fixed = await commit.boundingBox();
     await page.mouse.click(x,y);
-    const split = page.getByRole('button', {name:'Split off 1 face', exact:true});
-    await split.waitFor();
+    await page.waitForFunction(() => window.__workbench.S.geo?.editor.draft?.faces.length === 2);
     assert.deepEqual(await commit.boundingBox(), fixed);
-    await split.click();
+    await commit.click();
     const preview = await previewStarted(page);
-    const result = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops.length === 2);
-    const [kept, moved] = result.setups[0].ops;
+    const result = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops[0]?.targets?.faces?.length === 2);
+    assert.equal(result.setups[0].ops.length, 1);
+    const [kept] = result.setups[0].ops;
     assert.equal(kept.id, op.id);
     assert.deepEqual(kept.targets.faces, ['face-6','face-28']);
-    assert.deepEqual(moved.targets.faces, ['face-26']);
-    assert.equal(moved.toolId, 'em6');
-    assert.equal(moved.params.stepover.value, 1.75);
-    assert.equal(moved.params.leaveWalls.value, 0.2);
-    assert.deepEqual(await page.evaluate(() => {
-      const {S} = window.__workbench;
-      return [S.selected, S.preview.steps];
-    }), [moved.id, 1]);
+    assert.equal(kept.toolId, 'em6');
+    assert.equal(kept.params.stepover.value, 1.75);
+    assert.equal(kept.params.leaveWalls.value, 0.2);
     await assertBaseUntouched(page, url, preview, original);
     await discardPreview(page, url, preview);
     assert.deepEqual(await documentOf(page, url, jobId), original);
@@ -502,6 +497,51 @@ test('a floor shows the inherited entry without starting an edit', {skip:!url &&
     await tip.waitFor({state:'hidden'});
     assert.equal(await shownPreview(page), null);
     assert.deepEqual(await documentOf(page, url, jobId), before);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a relative floor allowance is edited and cleared within the same shared toolpath', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, start, op} = await sample(page, {kind:'flatFinish', name:'Shared finish', toolId:'em6',
+      targets:{faces:['face-6','face-26','face-28']}}, '../../../samples/bracket.step');
+    const original = await documentOf(page, url, jobId);
+    const groups = op.geometryGroups;
+    assert.ok(groups.length > 1, JSON.stringify(groups));
+    const [first, other] = groups;
+    const snapshotOp = (job) => job.setups[0].ops.find((row) => row.id === op.id);
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Shared finish/}).click();
+    await page.getByRole('tab', {name:/Geometry/}).click();
+    const section = page.getByRole('region', {name:'Surface Manager'});
+    const rows = section.getByRole('button', {name:/Floor.*Inherited/});
+    await rows.first().click();
+    const floor = section.getByRole('textbox', {name:'Additional axial stock', exact:true});
+    assert.equal(Number(await floor.inputValue()), 0);
+    assert.equal(await shownPreview(page), null);
+    await set(floor, 0.2);
+    const preview = await previewStarted(page);
+    const pinned = await jobWhen(page, url, preview.jobId, (job) => snapshotOp(job).groupOverrides.length === 1);
+    assert.equal(pinned.setups[0].ops.length, 1);
+    assert.deepEqual(snapshotOp(pinned).groupOverrides, [{selector:first.selector, params:{additionalAxialStock:0.2}}]);
+    assert.equal(snapshotOp(pinned).geometryGroups.find((group) => group.order === 0).params.additionalAxialStock,
+      first.inherited.additionalAxialStock + 0.2);
+    assert.deepEqual(snapshotOp(pinned).geometryGroups.find((group) => JSON.stringify(group.selector) === JSON.stringify(other.selector)), other);
+    await assertBaseUntouched(page, url, preview, original);
+    // Clearing returns this specific feature to inheritance.
+    await section.getByRole('button', {name:'Clear additional axial stock', exact:true}).click();
+    await jobWhen(page, url, preview.jobId, (job) => snapshotOp(job).groupOverrides.length === 0);
+    await set(floor, 0.2);
+    await jobWhen(page, url, preview.jobId, (job) => snapshotOp(job).groupOverrides.length === 1);
+    await applyPreview(page, url, preview);
+    const saved = await documentOf(page, url, jobId);
+    assert.deepEqual(saved.engine.operations.find((entry) => entry.id === op.id).groupOverrides,
+      [{selector:first.selector, params:{additionalAxialStock:0.2}}]);
+    await page.locator('.topbar').getByRole('button', {name:/^Undo/}).click();
+    await jobWhen(page, url, jobId, (job) => job.rev === start.rev + 2);
+    assert.deepEqual(await documentOf(page, url, jobId), original);
   } finally {
     await browser.close();
   }

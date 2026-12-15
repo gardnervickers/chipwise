@@ -1247,5 +1247,6 @@ fn operation_inputs_key(
         &operation.targets,
         &operation.geometry,
         &operation.geometry_frame,
+        &operation.group_overrides,
     ))
 }

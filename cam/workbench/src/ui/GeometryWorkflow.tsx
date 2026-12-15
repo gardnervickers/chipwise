@@ -5,6 +5,7 @@
 // it has one. The rest are shared pieces: the face-set and chain list
 // (GeometryEditor), the features box, stock contours and the kind's other
 // pick lists. Nothing takes clicks until a choice or a box is clicked.
+import { limitLoops, type LoopRole } from '../lib/loopTargets.ts';
 import type { ComponentChildren } from 'preact';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
@@ -18,8 +19,12 @@ import { draftOf } from '../app/construct.ts';
 import { featureById, featuresBox, geoOf, pickMode, showPicks, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
 import { chooseScope, choosePicking, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setGeometryEditor, splitGeometry } from '../app/geometry.ts';
+  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setGeometryEditor } from '../app/geometry.ts';
+import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryEditor } from './GeometryEditor.tsx';
+import { AxialGeometry } from './AxialGeometry.tsx';
+import { GroupAllowances } from './GeometryGroups.tsx';
+import { SwarfGuides } from './SwarfGeometry.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
@@ -78,18 +83,20 @@ const SelectChoice = ({op, pressed}: {op: any, pressed: boolean}) =>
 function ItemChoices({op, adds}: {op: any, adds: ReturnType<typeof addsOf>}) {
   const {draft} = geometryEditor(op);
   const busy = Boolean(draft || geometrySaving(op));
+  if (op.targets?.faceContours) return null;
   return <>{adds.map((kind) =>
     <button key={kind} type="button" aria-pressed={itemChosen(kind, op.targets, draft)} disabled={busy}
-      onClick={() => choosePicking(op, kind)}>{kind === 'faces' ? 'Faces' : 'Edges'}</button>)}</>;
+      onClick={() => choosePicking(op, kind)}>{kind === 'faceContours' ? 'Face Contours' : kind === 'faces' ? 'Faces' : 'Edges'}</button>)}</>;
 }
 
 // The face sets and chains. Where Select heads the features box, offer
 // the item choices below the list instead.
-function Items({op, adds, addHere = true}: {op: any, adds: ReturnType<typeof addsOf>, addHere?: boolean}) {
-  return <GeometryEditor resetLabel={selectionReset(S.manifest, op.kind).label} targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
-    adds={adds} onAdd={addHere ? (kind) => choosePicking(op, kind) : undefined} sources={geometrySources(op)} closures={closingRoutes(op)} saving={geometrySaving(op)} picking={geometryLive(op)}
+function Items({op, adds, addHere = true, chainRoles}: {op: any, adds: ReturnType<typeof addsOf>, addHere?: boolean, chainRoles?: readonly string[]}) {
+  const draft = geometryEditor(op).draft;
+  const sets = draft && draft.kind !== 'chain' ? faceSources(S.job?.setups ?? [], op.id) : [];
+  return <GeometryEditor faceSources={sets} resetLabel={selectionReset(S.manifest, op.kind).label} targets={op.targets ?? {}} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={geometryKnown(op)}
+    adds={adds} onAdd={addHere ? (kind) => choosePicking(op, kind) : undefined} sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles}
     coplanar={coplanarPicks(op)} seats={seatPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
-    onSplit={draftOf(op) ? undefined : (draft) => splitGeometry(op, draft)}
     onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }
 
@@ -127,16 +134,16 @@ function Features({op, label}: {op: any, label?: string}) {
   </div>;
 }
 
-// The blank's outline, picked as closed loops; with none, the setup's stock.
-function StockContours({op}: {op: any}) {
+function LoopLimit({op, role}: {op: any, role: LoopRole}) {
+  const holes = role === 'holeCenters';
   const geo = geoOf(setupOf(op));
-  const chains = op.targets?.stockChains ?? [];
+  const chains = limitLoops(op.targets ?? {}, role);
   const live = Boolean(activeChain(op));
-  return <div class={cx('pick', live && 'live')} onClick={boxClick(op, '__stock')}>
-    <div class="phd"><span class="label">Stock contours</span>{live && <span class="live-hint">Picking loops</span>}</div>
+  return <div class={cx('pick', live && 'live')} onClick={boxClick(op, holes ? '__holes' : '__stock')}>
+    <div class="phd"><span class="label">{holes ? 'Hole containment' : 'Stock contours'}</span>{live && <span class="live-hint">Picking loops</span>}</div>
     <div class="chips">{chains.length ? chains.map((c: any, i: number) =>
-      <Chip key={i} label={geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`} onRemove={() => opAction(op, 'stock-remove', {index:i})} removeLabel="Remove stock contour" />)
-      : <span class="empty">Setup stock</span>}</div>
+      <Chip key={i} label={geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`} onRemove={() => opAction(op, 'loop-remove', {index:i, role})} removeLabel={holes ? 'Remove hole boundary' : 'Remove stock contour'} />)
+      : <span class="empty">{holes ? 'No boundary' : 'Setup stock'}</span>}</div>
   </div>;
 }
 
@@ -155,7 +162,7 @@ function PickList({op, field}: {op: any, field: any}) {
       {!live && field.help && <FieldHelp id={`pick-${op.id}-${field.key}-help`} help={field.help} />}
     </div>
     <div class="chips">{chips.length ? chips.map((chip) => <Chip key={chip.op} label={chip.label} onRemove={() => chipAction(c, widget, chip.op)} />) : <span class="empty">None</span>}</div>
-    {control.editor && (control === compound.boundary || c.state.value != null) && <details><summary>{control === compound.boundary ? 'Machining boundary' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
+    {control.editor && (control === compound.boundary || c.state.value != null) && <details><summary>{control === compound.boundary ? 'Tool containment' : 'Setup XY limits'}</summary><CompoundControl c={c} widget={widget} /></details>}
   </div>;
 }
 
@@ -163,10 +170,16 @@ function PickList({op, field}: {op: any, field: any}) {
 
 interface EditorProps {op: any, w: Workflow}
 
-// Holes: Select, then clicks take recognized holes (Same diameter takes
-// every hole of that size). It builds no face set or chain; any it holds
-// stay listed so they can be removed.
+// A declared axial editor owns its seed and query settings. Other hole
+// toolpaths still pick recognized features through the shared selector.
 function HoleSelection({op, w}: EditorProps) {
+  const scope = scopeOf(S.manifest, op.kind);
+  if (w.spec?.axialSelection && (!op.targets?.filter || op.targets.filter === scope.filter)) {
+    const targets = op.targets;
+    return <AxialGeometry key={`${S.jobId}:${op.id}:${targets?.axial?.mode ?? targets?.filter ?? ''}`} op={op}>
+      <LoopLimit op={op} role="holeCenters" />
+    </AxialGeometry>;
+  }
   return <div class="sec">
     <Selection op={op} title={w.spec!.label} inProgress={featuresLive(op)} pick={(on) => <SelectChoice op={op} pressed={on} />} />
     <Features op={op} />
@@ -194,7 +207,7 @@ function AreaSelection({op, w}: EditorProps) {
     <div class="sec">
       <Selection op={op} title={w.spec!.label} inProgress={drafting(op)} pick={() => <ItemChoices op={op} adds={adds} />} />
       <Items op={op} adds={adds} addHere={false} />
-      {w.t?.stockContours && <StockContours op={op} />}
+      {w.t?.stockContours && <LoopLimit op={op} role="stockOutline" />}
     </div>
     {featuresBox(op) && <div class="sec"><Features op={op} label="Features" /></div>}
   </>;
@@ -213,6 +226,21 @@ function CurveSelection({op, w}: EditorProps) {
   </>;
 }
 
+function SwarfSelection({op, w}: EditorProps) {
+  const {draft} = geometryEditor(op);
+  const {chains} = geometryItems(op);
+  const roles = w.spec?.guideRoles ?? [];
+  const busy = Boolean(draft || geometrySaving(op));
+  return <div class="sec">
+    <div class="acts">
+      <button type="button" class="btn small" disabled={busy} onClick={() => choosePicking(op, 'faces')}>Add walls</button>
+      {chains.length < roles.length && <button type="button" class="btn small" disabled={busy} onClick={() => choosePicking(op, 'chain')}>Pick {roles[chains.length].toLowerCase()}</button>}
+    </div>
+    <Items op={op} adds={[]} addHere={false} chainRoles={roles} />
+    <SwarfGuides key={op.id} op={op} disabled={busy} />
+  </div>;
+}
+
 // A kind whose editor this workbench lacks says so; what it holds stays
 // listed so it can be removed, and nothing new is offered.
 function Unknown({op, w}: EditorProps) {
@@ -220,12 +248,12 @@ function Unknown({op, w}: EditorProps) {
     {w.takes && <div class="callout" role="alert">{w.spec ? `No ${w.spec.editor} geometry editor` : 'No geometry editor for this toolpath'}</div>}
     <Items op={op} adds={[]} />
     {featuresBox(op) && <Features op={op} label="Features" />}
-    {w.t?.stockContours && <StockContours op={op} />}
+    {w.t?.stockContours && <LoopLimit op={op} role="stockOutline" />}
   </div>;
 }
 
 const EDITORS: Record<EditorName, (p: EditorProps) => any> = {
-  holes:HoleSelection, chamfer:EdgeSelection, area:AreaSelection, surface:AreaSelection, contour:CurveSelection, trace:CurveSelection, rotary:CurveSelection,
+  holes:HoleSelection, chamfer:EdgeSelection, area:AreaSelection, surface:AreaSelection, contour:CurveSelection, trace:CurveSelection, rotary:CurveSelection, swarf:SwarfSelection,
 };
 
 export function GeometryWorkflow({op}: {op: any}) {
@@ -235,6 +263,7 @@ export function GeometryWorkflow({op}: {op: any}) {
   const stops = op.readouts?.limitNotes ?? [];
   return <>
     <Editor op={op} w={w} />
+    <GroupAllowances op={op} />
     {lists.length > 0 && <div class="sec">{lists.map((f: any) => <PickList key={f.key} op={op} field={f} />)}</div>}
     {stops.length > 0 && <div class="sec"><details class="stops"><summary class="warn">{stops.length === 1 ? '1 note' : `${stops.length} notes`} on this path</summary>
       {stops.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}</details></div>}

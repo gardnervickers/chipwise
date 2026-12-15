@@ -18,7 +18,7 @@ import { keptRow, updating } from '../app/plan.ts';
 import { inspectTarget } from '../app/machiningTarget.ts';
 import { previousTimes } from '../app/feedback.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
-import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen } from '../app/inspect.ts';
+import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
@@ -264,7 +264,7 @@ export function OpPane({op: raw}: {op: any}) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
   }
-  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context,
+  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context, warningsBelow:true,
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
   const passes = op.readouts?.contourPasses ?? op.readouts?.borePasses;
@@ -275,6 +275,7 @@ export function OpPane({op: raw}: {op: any}) {
     sharesMount(siblings, op) && 'Shared stickout in this setup'].filter(Boolean).join(' · ');
   const programmed = op.status === 'generated' ? programmedFeeds(passes, op.readouts?.programmedSpindleRpm, cutter?.flutes) : [];
   const group = groups.find(({step}: any) => step.id === open);
+  const fieldWarnings = group ? toolpathFieldWarnings([...group.core, ...group.more], values) : [];
   const tilts = Boolean(S.job!.rotaryAxes?.length && indexes(kind));
   let body: any = null;
   if (group) {
@@ -296,7 +297,7 @@ export function OpPane({op: raw}: {op: any}) {
       {feeds.length > 0 && <div class="sec">
         {chosenTool(op) &&
           <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
-        <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live />
+        <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live warningsBelow />
         {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
           {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
@@ -330,11 +331,17 @@ export function OpPane({op: raw}: {op: any}) {
       const line = stepLine(g, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''});
       // A draft's tabs mark the inputs it still needs, as inputs, not faults.
       const need = draft && (needs.tool && core.some(isTool) || needs.geometry && step.targets);
-      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : problem === step.id ? 'warn' : dot && 'changed')} title={line}
+      const warned = problem === step.id || toolpathFieldWarnings([...core, ...more], values).length > 0;
+      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : warned ? 'warn' : dot && 'changed')} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     <div class="pbody">
       {body}
+      {fieldWarnings.length > 0 && <div class="sec">
+        {fieldWarnings.map(({field, text}) => <div key={field.key} class="callout" id={`f-${op.id}-${field.key}-warning`}>
+          <strong>{field.label}</strong><div>{text}</div>
+        </div>)}
+      </div>}
       <Status op={op} kind={kind} />
       {/* Edits can retire and replace a target while the pointer is still
           over a picker. Keep all changing readouts below the controls. */}

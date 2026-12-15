@@ -51,7 +51,7 @@ export async function jobWhen(page, url, id, check = () => true, tries = 750) {
 // `toolId`). Each engine operation also carries what its last plan worked
 // out (calculated feeds, loads, readouts, status, tools used), which moves
 // with any edit; only its authored fields are kept.
-const AUTHORED = ['id', 'setup', 'kind', 'command', 'method', 'name', 'enabled', 'order', 'orientation', 'overrides', 'targets', 'unresolved_targets'];
+const AUTHORED = ['id', 'setup', 'kind', 'command', 'method', 'name', 'enabled', 'order', 'orientation', 'overrides', 'targets', 'unresolved_targets', 'groupOverrides'];
 export async function documentOf(page, url, id) {
   const saved = await (await expectOk(await page.request.get(api(url, `/${id}/file`)))).json();
   const operations = saved.engine.operations.map((op) => Object.fromEntries(AUTHORED.filter((key) => key in op).map((key) => [key, op[key]])));

@@ -15,7 +15,7 @@ use chipwise_cam::spec::{
 use serde_json::{Value, json};
 
 /// The selection field for a native kind, as `schema.targets.geometry`.
-pub fn field(kind: OpKind) -> Value {
+pub fn field(kind: OpKind, client: &str) -> Value {
     use OpKind::*;
     let (editor, label, scope) = match kind {
         // The whole setup model with no face limit. Which cavities roughing
@@ -81,12 +81,18 @@ pub fn field(kind: OpKind) -> Value {
             "Edges",
             Some(("recognized-edges", "Recognized edges")),
         ),
-        SwarfFinish => ("surface", "Walls", None),
+        SwarfFinish => ("swarf", "Walls", None),
         WrappedPocket => ("rotary", "Pocket floor", None),
         // The faces wrapping the rotary off its axis, when the bar has any.
         RotaryRough | RotaryFinish => ("rotary", "Faces", Some(("turned-faces", "Turned faces"))),
     };
     let mut field = json!({"editor":editor, "label":label});
+    if kind == SwarfFinish {
+        field["guideRoles"] = json!(["Lower guide", "Upper guide"]);
+    }
+    if chipwise_cam::axial_selection(kind) && client != "bore" {
+        field["axialSelection"] = json!(true);
+    }
     if kind == WallFinish {
         field["completeCylinders"] = json!(true);
     }
@@ -153,7 +159,7 @@ mod tests {
     #[test]
     fn every_choice_declares_an_editor_label_and_honest_scope() {
         let editors = [
-            "area", "contour", "trace", "holes", "chamfer", "surface", "rotary",
+            "area", "contour", "trace", "holes", "chamfer", "surface", "rotary", "swarf",
         ];
         let modes = ["holes", "pockets", "edges", "faces"];
         let mut labels = BTreeMap::new();
@@ -255,11 +261,16 @@ mod tests {
         let drill = geometry("drill");
         assert_eq!(
             drill,
-            json!({"editor":"holes", "label":"Holes", "featureMode":"holes",
+            json!({"editor":"holes", "label":"Holes", "featureMode":"holes", "axialSelection":true,
                 "scope":{"id":"recognized-holes", "label":"All holes", "filter":"allHoles"}})
         );
-        for id in ["peck", "bore", "drilling", "reaming"] {
+        for id in ["peck", "drilling"] {
             assert_eq!(geometry(id), drill, "{id}");
+        }
+        let mut basic = drill;
+        basic.as_object_mut().unwrap().remove("axialSelection");
+        for id in ["bore", "reaming"] {
+            assert_eq!(geometry(id), basic, "{id}");
         }
         // The served bore is the holes preset; the native bore kind is not served.
         assert!(
@@ -293,7 +304,11 @@ mod tests {
         );
         assert_eq!(geometry("wrapped_trace"), geometry("trace"));
         assert_eq!(geometry("chamfer")["featureMode"], "edges");
-        assert_eq!(geometry("swarf")["editor"], "surface");
+        assert_eq!(geometry("swarf")["editor"], "swarf");
+        assert_eq!(
+            geometry("swarf")["guideRoles"],
+            json!(["Lower guide", "Upper guide"])
+        );
         assert!(geometry("swarf").get("scope").is_none());
         assert!(geometry("wrapped_pocket").get("scope").is_none());
         // A positive minimum the bar's own suggestion still satisfies.

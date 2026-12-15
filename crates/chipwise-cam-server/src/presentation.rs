@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chipwise_cam::{
-    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned,
+    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, feature_groups,
     spec::{self, ChipLoadUnit, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
@@ -1016,9 +1016,18 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         }
     });
     let resolved_targets = (!geometry.is_null()
-        && (targets.get("filter").is_some() || geometry.get("resolved_chains").is_some()))
+        && (targets.get("filter").is_some()
+            || geometry.get("resolved_chains").is_some()
+            || geometry["axialSites"].is_array()
+            || geometry["axialOmissions"].is_array()))
     .then(|| {
         let mut resolved = geometry_targets(geometry);
+        // A query's current result must never become its next set of seeds.
+        for key in ["axialSites", "axialOmissions"] {
+            if geometry[key].is_array() {
+                resolved[key] = geometry[key].clone();
+            }
+        }
         if let Some(scope) = op.kind.spec().targets.feature_scope()
             && targets["filter"] == scope.as_str()
             && !working
@@ -1402,6 +1411,11 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         }
     }
     readouts["chipLoadUnit"] = json!(chip_load_unit.as_str());
+    let geometry_groups = if !working && op.enabled {
+        operation_geometry_groups(op, geometry, &params)
+    } else {
+        Vec::new()
+    };
     for (key, param) in &mut params {
         let scale = match unit(key) {
             "mm/min"
@@ -1424,6 +1438,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     let edited = !op.enabled
         || op.orientation.is_some()
         || !op.overrides.is_empty()
+        || !op.group_overrides.is_empty()
         || edit.is_some_and(|edit| {
             edit.name.is_some()
                 || edit.kind.is_some()
@@ -1531,6 +1546,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "toolTypes":op.selectable_tool_types(), "recipe":op.recipe, "time":Value::Null,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "geometryGroups":geometry_groups, "groupOverrides":op.group_overrides,
         "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
@@ -1641,6 +1657,92 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         view["orientation"] = json!(orientation);
     }
     (view, left_out_notes)
+}
+
+fn operation_geometry_groups(
+    op: &Operation,
+    geometry: &Value,
+    params: &Map<String, Value>,
+) -> Vec<Value> {
+    use feature_groups::{ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES};
+    let Ok(groups) = feature_groups::inspect_assignments(op.kind, geometry, &op.group_overrides)
+    else {
+        return Vec::new();
+    };
+    let read = |key: &str| {
+        params
+            .get(key)
+            .and_then(|param| param.get("value"))
+            .or_else(|| op.overrides.get(native_param(op.kind.as_str(), key)?))
+    };
+    let base_axial_stock = read("leaveFloors").and_then(Value::as_f64).unwrap_or(0.0);
+    let inherited_opening_width = match read("openingMode").and_then(Value::as_str) {
+        Some("over" | "overAndInto") => {
+            read(CUT_OVER_HOLES).and_then(Value::as_f64).unwrap_or(50.0)
+        }
+        _ => 0.0,
+    };
+    groups
+        .into_iter()
+        .map(|group| {
+            let saved = op.group_overrides.iter().rposition(|entry| {
+                let mut faces = entry.selector.faces.clone();
+                faces.sort_unstable();
+                faces == group.selector.faces
+            });
+            let overrides =
+                saved.map_or_else(Map::new, |row| op.group_overrides[row].params.clone());
+            let inherited: Map<_, _> = group
+                .keys
+                .iter()
+                .filter_map(|&key| {
+                    let value = match key {
+                        ADDITIONAL_AXIAL_STOCK => base_axial_stock,
+                        CUT_OVER_HOLES => inherited_opening_width,
+                        _ => read(key)
+                            .and_then(Value::as_f64)
+                            .or_else(|| feature_groups::default_value(op.kind, key))?,
+                    };
+                    Some((key.into(), json!(value)))
+                })
+                .collect();
+            let mut effective = inherited.clone();
+            effective.extend(overrides.clone());
+            if let Some(additional) = overrides
+                .get(ADDITIONAL_AXIAL_STOCK)
+                .and_then(Value::as_f64)
+            {
+                effective.insert(
+                    ADDITIONAL_AXIAL_STOCK.into(),
+                    json!(base_axial_stock + additional),
+                );
+            }
+            let shadowed = saved.map_or(0, |row| {
+                group
+                    .selector
+                    .faces
+                    .iter()
+                    .filter(|face| {
+                        op.group_overrides[row + 1..]
+                            .iter()
+                            .any(|entry| entry.selector.faces.contains(face))
+                    })
+                    .count()
+            });
+            let labels: Map<_, _> = group
+                .keys
+                .iter()
+                .filter_map(|&key| match key {
+                    ADDITIONAL_AXIAL_STOCK => Some((key.into(), json!("Additional axial stock"))),
+                    CUT_OVER_HOLES => Some((key.into(), json!("Cap opening width"))),
+                    _ => None,
+                })
+                .collect();
+            json!({"selector":group.selector, "label":group.label, "editableKeys":group.keys,
+                "params":effective, "inherited":inherited, "overrides":overrides, "labels":labels,
+                "order":saved, "shadowedFaces":shadowed})
+        })
+        .collect()
 }
 
 fn calculated_params(
@@ -2065,26 +2167,14 @@ fn saved_targets(op: &Operation) -> Option<Value> {
     let mut value = geometry_targets(&json!({
         "faces":targets.faces, "edge_ids":targets.edges, "features":targets.features
     }));
-    if let Some(source) = &targets.chain_source {
-        value["chainSource"] = json!(source);
-    }
-    if !targets.chains.is_empty() {
-        value["chains"] = json!(targets.chains);
-    }
-    if !targets.stock_chains.is_empty() {
-        value["stockChains"] = json!(targets.stock_chains);
-    }
-    if !targets.face_references.is_empty() {
-        value["face_references"] = json!(targets.face_references);
-    }
-    if !targets.edge_references.is_empty() {
-        value["edge_references"] = json!(targets.edge_references);
-    }
-    if let Some(closure) = &targets.open_closure {
-        value["openClosure"] = json!(closure);
-    }
-    if let Some(filter) = &targets.filter {
-        value["filter"] = json!(filter);
+    // Only these three collections change spelling for the workbench.
+    // Keep the authored recipes even when no geometry could be resolved.
+    if let Value::Object(mut authored) = json!(targets) {
+        for key in ["faces", "edges", "features"] {
+            authored.remove(key);
+        }
+        authored.retain(|_, field| !field.is_null());
+        value.as_object_mut().unwrap().extend(authored);
     }
     has_targets(&value).then_some(value)
 }
@@ -2196,6 +2286,12 @@ fn geometry_targets(geometry: &Value) -> Value {
     let mut targets = json!({});
     if let Some(chains) = geometry["resolved_chains"].as_array() {
         targets["chains"] = json!(chains);
+        if let (Some(lower), Some(upper)) = (
+            geometry["lower_guide"].as_array(),
+            geometry["upper_guide"].as_array(),
+        ) {
+            targets["swarfRails"] = json!([lower, upper]);
+        }
     }
     if !features.is_empty() {
         targets["features"] = json!(features);
@@ -2423,9 +2519,17 @@ pub fn changed(before: &Value, after: &Value) -> Value {
             no_tool.push(id);
         }
         if old.get(id).is_none_or(|previous| {
-            ["params", "readouts", "status", "time", "toolId", "zMin"]
-                .iter()
-                .any(|key| previous[*key] != op[*key])
+            [
+                "params",
+                "groupOverrides",
+                "readouts",
+                "status",
+                "time",
+                "toolId",
+                "zMin",
+            ]
+            .iter()
+            .any(|key| previous[*key] != op[*key])
         }) {
             recalculated += 1;
         }
@@ -2439,6 +2543,34 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn geometry_group_projection_keeps_wall_clearance_per_band() {
+        let mut op = Operation::new(OpKind::WallFinish);
+        let geometry = json!({"wall_bands":[
+            {"faces":[10, 12],"side":"inside","floor_z":-5.0,"top_z":-1.0},
+            {"faces":[15],"side":"outside","floor_z":-7.0,"top_z":-4.0},
+        ]});
+        op.group_overrides = serde_json::from_value(json!([
+            {"selector":{"faces":[12, 10]},"params":{"leaveFloors":0.0}}
+        ]))
+        .unwrap();
+        feature_groups::validate(op.kind, &geometry, &op.group_overrides).unwrap();
+        let defaults = operation_geometry_groups(&op, &geometry, &Map::new());
+        assert_eq!(defaults.len(), 2);
+        assert_eq!(defaults[0]["inherited"]["leaveFloors"], 0.05);
+        assert_eq!(defaults[0]["params"]["leaveFloors"], 0.0);
+        assert_eq!(defaults[1]["params"]["leaveFloors"], 0.05);
+        let parent = Map::from_iter([("leaveFloors".into(), json!({"value":0.375}))]);
+        let inherited = operation_geometry_groups(&op, &geometry, &parent);
+        assert_eq!(inherited[0]["selector"]["faces"], json!([10, 12]));
+        assert_eq!(inherited[0]["inherited"]["leaveFloors"], 0.375);
+        assert_eq!(inherited[0]["overrides"]["leaveFloors"], 0.0);
+        assert_eq!(inherited[0]["params"]["leaveFloors"], 0.0);
+        assert_eq!(inherited[1]["selector"]["faces"], json!([15]));
+        assert_eq!(inherited[1]["overrides"], json!({}));
+        assert_eq!(inherited[1]["params"]["leaveFloors"], 0.375);
+    }
 
     #[test]
     fn scoped_features_count_cuts_and_report_seat_dimensions() {

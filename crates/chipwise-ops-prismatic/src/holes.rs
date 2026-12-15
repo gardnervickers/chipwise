@@ -612,7 +612,13 @@ impl PreparedHoles {
         if cuts.is_empty() {
             return Ok(result);
         }
-        let cuts = ordered(cuts);
+        let cuts = if linker.options().schedule.ordering
+            == chipwise_camcore::link::OrderingMode::AsPrepared
+        {
+            cuts
+        } else {
+            ordered(cuts)
+        };
         let interpolated = Interpolated::new(job, env, &cuts)?;
         let mut interpolated_path = if interpolated.is_empty() {
             None

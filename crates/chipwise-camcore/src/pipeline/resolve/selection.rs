@@ -148,15 +148,21 @@ impl PassResolver<'_, '_, '_> {
         }))
     }
 
-    /// Whether a selection region, height band or avoid zone judges
-    /// samples at this depth.
+    /// Whether selection clipping needs additional samples at this depth.
+    /// Retained flats have no recoverable partial pass. The original
+    /// analytic curves are checked against them in full.
     pub(super) fn selects_at(&self, depth: f64) -> bool {
         let job = self.context.job;
         self.regions
             .get(&level_key(depth))
             .is_some_and(|region| region.is_active(true))
             || job.selection().height.is_some()
-            || !job.selection().avoid.is_empty()
+            || job.selection().avoid.iter().any(|zone| {
+                !matches!(
+                    zone.geometry,
+                    crate::select::AvoidGeometry::RetainedFlat { .. }
+                )
+            })
     }
 
     /// Whether check-only stations between a pass's vertices are there only

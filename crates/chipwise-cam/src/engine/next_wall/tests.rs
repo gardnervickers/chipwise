@@ -550,6 +550,51 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
           "cut_direction":"conventional", "spring_passes":1., "stepover_mm":0.1, "stepdown_mm":5.},
         "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
     });
+    let mut grouped = operation.clone();
+    grouped["groupOverrides"] =
+        json!([{"selector":{"faces":[13]}, "params":{"leaveFloors":0.375}}]);
+    let planned_grouped = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &geometry,
+        Some(&tool),
+        &grouped,
+        &|op, _| {
+            let ctx = PatternCtx {
+                op: &op.op,
+                chart: op.chart,
+                region: None,
+                stock: None,
+                cutter: &Cutter::new(CutterShape::Flat { diameter: 2. }, 5.).unwrap(),
+                tolerance: &ToleranceBudget::finishing(),
+                depth: op.depth,
+                cancellation: &Default::default(),
+            };
+            let passes = op.pattern.generate(&ctx)?;
+            assert_eq!(passes.len(), 6);
+            assert!(passes[..3].iter().all(|pass| pass.info().depth == -2.875));
+            assert!(passes[3..].iter().all(|pass| pass.info().depth == -1.625));
+            Ok(PlannedOperation::default())
+        },
+    )
+    .unwrap();
+    let bands = &wall_target(&planned_grouped).bands;
+    assert_eq!(bands[0].floor_clearance_mm, 0.125);
+    assert_eq!(bands[1].floor_clearance_mm, 0.375);
+    let mut nearby = geometry.clone();
+    nearby["wall_bands"][1]["profile"] = json!([[3., 2., 0.], [6., 2., 0.]]);
+    let result = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &nearby,
+        Some(&tool),
+        &grouped,
+        &|_, _| panic!("a nearby wall's retained floor must be protected"),
+    );
+    let Err(NextPlanError::Pipeline { source, .. }) = result else {
+        panic!("conflicting nearby clearances must refuse");
+    };
+    assert_eq!(source.kind, PlanErrorKind::InvalidInput);
+    assert!(source.message.contains("nearby wall faces [13]"));
+
     let cuts = std::cell::RefCell::new(Vec::new());
     let planned = engine::next_floor::tests::plan_with_stub(
         &Planner,
@@ -689,7 +734,7 @@ fn wall_intent_retains_a_closed_island_when_only_two_runs_fit() {
 
     // Each long edge is usable between x=2.25 and x=7.75. The short
     // edges have just 1 mm of room for a 2 mm cutter.
-    let runs = reachable_bands(&restored, "island", 2., 0.01).unwrap();
+    let (runs, _) = reachable_bands(&restored, "island", 2., 0.01, 0.0).unwrap();
     assert_eq!(runs.len(), 2);
     for run in &runs {
         let contour = &run.boundary.contour;

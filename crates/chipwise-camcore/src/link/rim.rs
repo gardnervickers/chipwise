@@ -113,7 +113,7 @@ pub(super) fn approach<T>(
             || !checks.exterior_transfer(&[column])?
             || !checks.station_air(column.start(), options.stock.margin)?
             || checks.entry_fit(plunge.end(), &[ramp, *plunge])? != Some(true)
-            || !runway::within_limits(checks, &[ramp, *plunge])?
+            || !runway::within_limits(checks, &[ramp, *plunge], pass.info.id)?
         {
             return Ok(None);
         }

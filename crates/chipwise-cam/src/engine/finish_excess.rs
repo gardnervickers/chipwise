@@ -13,7 +13,9 @@ use super::{NextPlanError, OperationExecution, PlannedOperation};
 /// Axial stock over the programmed tip a finishing cutter may meet, as a
 /// fraction of its diameter. Past it the cut is a roughing cut at finishing
 /// feeds, and the toolpath is refused.
-const MAX_AXIAL_FRACTION: f64 = 0.25;
+pub(super) fn safe_axial_floor(diameter_mm: f64) -> f64 {
+    0.25 * diameter_mm
+}
 
 /// How wide a cut a finish may take through stock it was not meant to meet.
 #[derive(Clone, Copy)]
@@ -36,7 +38,7 @@ pub(super) fn safe_limits(
         // A little over the diameter, so a full-width cut passes.
         Engagement::Floor => 1.01 * diameter_mm,
     };
-    let depth = limits.max_depth_mm.max(MAX_AXIAL_FRACTION * diameter_mm);
+    let depth = limits.max_depth_mm.max(safe_axial_floor(diameter_mm));
     FinishStockLimits {
         max_depth_mm: depth,
         // The skin also bounds a straight drop onto the cut, which then
@@ -53,10 +55,10 @@ pub(super) fn plan<T>(
     links: LinkOptions,
     safe: FinishStockLimits,
     setup: &Value,
-    plan: impl Fn(LinkOptions) -> Result<T, NextPlanError>,
+    plan: impl Fn(LinkOptions, bool) -> Result<T, NextPlanError>,
     describe: impl Fn(NextPlanError) -> NextPlanError,
 ) -> Result<(T, Option<Warning>), NextPlanError> {
-    let refusal = match plan(links.clone()) {
+    let refusal = match plan(links.clone(), false) {
         Err(error)
             if matches!(&error, NextPlanError::Pipeline { source, .. }
             if source.kind.is_finish_stock_refusal()) =>
@@ -69,7 +71,7 @@ pub(super) fn plan<T>(
     links.stock.finish = Some(safe);
     // The first witness can be harmless under the broader limits. Only
     // the retry knows which stock, if any, still prevents the cut.
-    let planned = plan(links).map_err(&describe)?;
+    let planned = plan(links, true).map_err(&describe)?;
     let refusal = describe(refusal);
     let mut finding = refusal.finding();
     finding.severity = Severity::Warning;
@@ -206,7 +208,7 @@ mod tests {
             options.clone(),
             safe,
             &Value::Null,
-            |options| {
+            |options, _| {
                 let limits = options.stock.finish.unwrap();
                 let (kind, measured) = if limits.max_depth_mm == requested.max_depth_mm {
                     (PlanErrorKind::ExcessFinishStock, Some(0.5))
@@ -232,7 +234,7 @@ mod tests {
             options.clone(),
             safe,
             &Value::Null,
-            |options| {
+            |options, _| {
                 let limits = options.stock.finish.unwrap();
                 let observed = if limits.max_depth_mm == requested.max_depth_mm {
                     0.5
@@ -258,7 +260,7 @@ mod tests {
             options,
             safe,
             &Value::Null,
-            |options| {
+            |options, _| {
                 let limits = options.stock.finish.unwrap();
                 if limits.max_depth_mm == requested.max_depth_mm {
                     Err(failure(limits, PlanErrorKind::FinishStockUnresolved, None))

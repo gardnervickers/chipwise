@@ -355,8 +355,7 @@ fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
 
 // A trace can take its chains from another operation. It follows that
 // operation's picks through edits and through a saved job, cannot form a
-// cycle or name a missing source, and holds its source in the job until it
-// is detached.
+// cycle or name a missing source. Deletion leaves a repairable reference.
 #[test]
 fn linked_chains_follow_their_source_and_survive_save_and_restore() {
     use chipwise_cam::authoring::{CommandId, kind_for};
@@ -410,10 +409,51 @@ fn linked_chains_follow_their_source_and_survive_save_and_restore() {
         .unwrap();
     selected(&bench, 1);
 
+    // Local machining choices survive a round trip without changing the donor.
+    let local = json!({"edges":[edges[1]],"reversed":true});
+    bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{
+                "chainSource":source, "chainUses":[local]
+            }}),
+        )
+        .unwrap();
     let saved = serde_json::to_value(&bench.draft).unwrap();
     bench.draft = read_draft(saved).unwrap();
     bench.outline_again();
     selected(&bench, 1);
+
+    let snapshot = bench.snapshot();
+    let linked = op(&snapshot, &receiver);
+    assert_eq!(linked["targets"]["chainUses"][0]["edges"], local["edges"]);
+    assert_eq!(linked["resolvedTargets"]["chains"][0]["reversed"], true);
+    assert_eq!(
+        op(&snapshot, &source)["targets"]["chains"][0]["reversed"],
+        false
+    );
+
+    // A replacement in the same list position is a different curve.
+    bench
+        .edit(
+            "edit",
+            Some(&source),
+            json!({"targets":{"chains":chain(2)}}),
+        )
+        .unwrap();
+    let snapshot = bench.snapshot();
+    let stale = op(&snapshot, &receiver);
+    assert!(stale["resolvedTargets"]["chains"].is_null(), "{stale}");
+    assert_eq!(stale["targets"]["chainUses"][0]["edges"], local["edges"]);
+    bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{"chainSource":source}}),
+        )
+        .unwrap();
+    selected(&bench, 2);
 
     let cycle = bench
         .edit(
@@ -431,13 +471,11 @@ fn linked_chains_follow_their_source_and_survive_save_and_restore() {
         )
         .unwrap_err();
     assert!(missing.contains("missing-op"), "{missing}");
-    // The API names the operation; the draft reports its ID.
-    let held = bench.edit("delete", Some(&source), json!({})).unwrap_err();
-    assert!(
-        held.contains(&receiver) && held.contains("Detach"),
-        "{held}"
-    );
-    selected(&bench, 1);
+    bench.edit("delete", Some(&source), json!({})).unwrap();
+    let missing = bench.snapshot();
+    let broken = op(&missing, &receiver);
+    assert_eq!(broken["targets"]["chainSource"], source.as_str());
+    assert!(broken["resolvedTargets"]["chains"].is_null(), "{broken}");
 
     bench
         .edit(
@@ -446,7 +484,6 @@ fn linked_chains_follow_their_source_and_survive_save_and_restore() {
             json!({"targets":{"chains":chain(1)}}),
         )
         .unwrap();
-    bench.edit("delete", Some(&source), json!({})).unwrap();
     let snapshot = bench.snapshot();
     assert!(ops(&snapshot).all(|op| op["id"] != source.as_str()));
     assert_eq!(op(&snapshot, &receiver)["targets"]["chains"], chain(1));

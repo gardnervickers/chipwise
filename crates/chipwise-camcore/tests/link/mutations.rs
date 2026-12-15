@@ -438,6 +438,58 @@ fn finish_stock_unresolved_wall_sweep_has_no_excess_measurement() {
     assert_eq!(finding.at.unwrap().xyz, error.location.unwrap().to_array());
 }
 
+#[test]
+fn finishing_enforces_both_operation_and_pass_axial_limits() {
+    let pass = |id, y, skin| {
+        let mut piece = row(id, Point3::new(-2., y, 0.), Point3::new(2., y, 0.));
+        let Pass::Poses { info, .. } = &mut piece else {
+            unreachable!()
+        };
+        info.finish_axial_limit_mm = Some(skin);
+        piece
+    };
+    let coupon_with_skin = |skin| {
+        Coupon::new(
+            Aabb3 {
+                min: Point3::new(-0.8, -0.8, -0.4),
+                max: Point3::new(0.8, 0.8, 0.36),
+            },
+            vec![pass(0, -0.5, 0.42), pass(1, 0.5, skin)],
+        )
+    };
+    let strict_band = coupon_with_skin(0.04);
+    let loose_passes = coupon_with_skin(0.42);
+    let stock = AnalyticStock::new(strict_band.blank, 0.02).unwrap();
+    for (wall, width) in [(true, 0.06), (false, 0.6)] {
+        let mut options = finish_options(0.8);
+        options.stock.finish_wall = wall;
+        let global = options.stock.finish.as_mut().unwrap();
+        global.max_width_mm = width;
+        global.skin_mm = 0.5;
+        let error = strict_band
+            .try_plan(&stock, options.clone(), None)
+            .unwrap_err();
+        assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock);
+        assert!(error.location.unwrap().y > 0.0, "{error}");
+        assert!(loose_passes.try_plan(&stock, options.clone(), None).is_ok());
+
+        let global = options.stock.finish.as_mut().unwrap();
+        global.max_depth_mm = 0.18;
+        global.skin_mm = 0.18;
+        let error = loose_passes.try_plan(&stock, options, None).unwrap_err();
+        assert_eq!(error.kind, PlanErrorKind::ExcessFinishStock);
+        assert!(error.location.unwrap().y < 0.0, "{error}");
+    }
+
+    assert_eq!(
+        loose_passes
+            .try_plan(&stock, LinkOptions::default(), None)
+            .unwrap_err()
+            .kind,
+        PlanErrorKind::InvalidInput
+    );
+}
+
 fn finish_options(max_depth_mm: f64) -> LinkOptions {
     LinkOptions {
         stock: crate::link::StockOptions {

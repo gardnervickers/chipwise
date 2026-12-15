@@ -1,6 +1,10 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
 pub mod authoring;
+mod axial_selection;
+pub use axial_selection::{
+    AxialMode, AxialOrder, AxialPoint, AxialSelection, AxialSite, AxialSpan, DiameterRange,
+};
 pub mod bodies;
 mod catalogs;
 pub mod chain;
@@ -8,10 +12,12 @@ mod chamfer_surface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
+pub use engine::spec::targets::axial_selection;
 mod feature_coverage;
 mod linked_chains;
 use crate::spec::OpKind;
 use linked_chains::normalize_operations;
+pub mod feature_groups;
 pub mod finish_selection;
 pub mod fixtures;
 pub mod freeform;
@@ -24,10 +30,11 @@ mod operation_metadata;
 pub use operation_targets::OpenClosure;
 mod operation_settings;
 mod operation_targets;
+pub use linked_chains::ChainUse;
 pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
-pub use operation_targets::{ChainSide, GeometryChain};
+pub use operation_targets::{ChainSide, FaceContourLoops, FaceContours, GeometryChain};
 mod part_model;
 pub use part_model::PartModel;
 mod machine_fit;
@@ -254,6 +261,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
     let product = loaded.binding.part;
     let others = bodies::other_products(&file, &loaded, &mesh, limit_mm)?;
     analysis["product"] = json!(product);
+    analysis["default_product"] = json!(bodies::default_product(&file));
     analysis["geometry_identity"] = json!(&identity);
     let model = PartModel::new(loaded.bytes, &sha256, bbox, &mut analysis, &mesh, identity)?;
     let mut part = Part {
@@ -1308,6 +1316,14 @@ fn plan_job(
     job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
+    if job.step.sha256.is_empty()
+        && job
+            .operations
+            .iter()
+            .any(|op| !op.group_overrides.is_empty())
+    {
+        return Err("Finish group settings require the job's referenced STEP checksum.".into());
+    }
     #[cfg(feature = "test-programs")]
     let setup_suggestions = matches!(scope, PlanScope::SetupSuggestions);
     #[cfg(not(feature = "test-programs"))]
@@ -3506,6 +3522,21 @@ fn normalize_geometry(
                 op.order = Some(index as u32);
             }
         }
+        if entries
+            .iter()
+            .any(|(operation, _)| operation.kind == spec::OpKind::FlatFinish)
+            && let Ok(incidence) = part.edge_faces()
+        {
+            for (operation, geometry) in entries.iter_mut().filter(|(operation, geometry)| {
+                operation.kind == spec::OpKind::FlatFinish && geometry.get("refusal").is_none()
+            }) {
+                if let Err(message) = feature_groups::bind_floor_patches(geometry, &incidence)
+                    && !operation.group_overrides.is_empty()
+                {
+                    geometry["refusal"] = json!(message);
+                }
+            }
+        }
         finish_selection::assign_flat_faces(&mut entries, &templates, job.finish_tolerance_mm);
         let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
@@ -3930,14 +3961,9 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
     if let Some(parked) = operation.unresolved_targets.as_ref() {
         let chains = !parked.chains.is_empty()
             || !parked.stock_chains.is_empty()
+            || parked.face_contours.is_some()
             || parked.chain_source.is_some();
-        if chains
-            || !parked.faces.is_empty()
-            || !parked.edges.is_empty()
-            || parked.has_geometry_references()
-            || !parked.features.is_empty()
-            || parked.filter.is_some()
-        {
+        if !parked.is_empty() {
             let what = if chains {
                 "chain selection"
             } else {

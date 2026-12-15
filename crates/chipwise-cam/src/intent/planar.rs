@@ -5,7 +5,7 @@
 use crate::{GeometryChain, engine::OperationFrame};
 use chipwise_camcore::select::Selection;
 use chipwise_geom::{FaceId, Point3};
-pub use chipwise_ops_prismatic::floor::FloorPlane;
+pub use chipwise_ops_prismatic::floor::{FloorOpeningMode, FloorPlane};
 use chipwise_ops_prismatic::{facing::CutDirection, floor::FloorDirection, slot::Slot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -68,6 +68,13 @@ pub struct FloorIntent {
     pub wall_allowance_mm: f64,
     /// Maximum opening width to cross at the programmed depth.
     pub cut_over_holes_mm: f64,
+    /// The operation's policy for qualifying enclosed openings.
+    #[serde(default)]
+    pub opening_mode: FloorOpeningMode,
+    /// Real bottom faces added by the opening policy. The authored picks
+    /// remain separate in the operation input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening_floor_faces: Vec<FaceId>,
     /// Request boundary coverage in addition to interior strokes.
     pub boundary_cleanup: bool,
     /// Direction relative to retained material.
