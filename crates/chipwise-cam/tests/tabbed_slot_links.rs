@@ -48,7 +48,7 @@ fn s7_profile() -> (Planned, String) {
     };
     let coupon = Coupon::open_with(PROFILE, job);
     let facing = coupon.suggestion("top", "facing");
-    let profile = coupon.suggestion("top", "outside_profile");
+    let profile = coupon.outline_contour("top");
     let mut job = coupon.job(vec![suggested(&facing), suggested(&profile)]);
     job.setups[0].fixture = Some(serde_json::from_value(json!("clamp")).unwrap());
     let op = job
@@ -182,7 +182,7 @@ fn a_tabbed_profile_under_clamps_keeps_only_what_relies_on_no_trim() {
 #[test]
 fn leads_left_out_say_where_and_that_stock_was_in_the_way() {
     let coupon = Coupon::open(PROFILE);
-    let profile = coupon.suggestion("top", "outside_profile");
+    let profile = coupon.outline_contour("top");
     let mut job = coupon.job(vec![suggested(&profile)]);
     let op = job
         .operations

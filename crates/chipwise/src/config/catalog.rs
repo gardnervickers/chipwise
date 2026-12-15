@@ -412,6 +412,9 @@ fn schema_visibility(predicate: spec::VisibleWhen) -> Value {
         VisibleWhen::All(predicates) => {
             json!({"all":predicates.iter().copied().map(schema_visibility).collect::<Vec<_>>()})
         }
+        VisibleWhen::AuthoredOr(predicate) => {
+            json!({"authoredOr":schema_visibility(*predicate)})
+        }
     }
 }
 

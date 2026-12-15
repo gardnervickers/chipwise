@@ -54,8 +54,7 @@ pub(crate) fn notes<'a>(
                 && matches!(
                     op["kind"].as_str(),
                     Some(
-                        "wall_finish"
-                            | "flat_finish"
+                        "flat_finish"
                             | "outside_profile"
                             | "parallel_finish"
                             | "scallop_finish"

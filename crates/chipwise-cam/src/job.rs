@@ -574,7 +574,9 @@ impl<'a> Library<'a> {
                 CutModel::Roughing => Some(CutKind::Roughing),
                 CutModel::Slot => Some(CutKind::Slot),
                 CutModel::FlatFinish if finish(tool) => Some(CutKind::Flat),
-                CutModel::WallFinish => Some(CutKind::Contour),
+                CutModel::OutsideProfile if crate::engine::contour::has_walls(target) => {
+                    Some(CutKind::Contour)
+                }
                 CutModel::OutsideProfile if finish(tool) => Some(CutKind::Contour),
                 CutModel::Surface(default) => Some(finish_kind(default)),
                 CutModel::RestFinish => Some(finish_kind(CutKind::Parallel)),
@@ -754,7 +756,7 @@ impl<'a> Library<'a> {
                         .or_else(|| self.preferred(shapes, reaches))
                     }
                     CutModel::FlatFinish => self.floor_finisher(target, shapes),
-                    CutModel::WallFinish => {
+                    CutModel::OutsideProfile if crate::engine::contour::has_walls(target) => {
                         let floor = wanted[setting::FLOOR_Z.native]
                             .as_f64()
                             .or_else(|| target["floor_z"].as_f64());
@@ -1489,9 +1491,6 @@ impl CutContext<'_> {
                     bore_calculation_target(regions)
                 }
                 CutModel::FlatFinish => floor_calculation_target(regions),
-                CutModel::WallFinish => {
-                    profile_calculation_target(regions, |region| region["floor_z"].as_f64())
-                }
                 CutModel::OutsideProfile => profile_calculation_target(regions, |region| {
                     region["selected_floor_z"]
                         .as_f64()
@@ -1738,7 +1737,9 @@ impl CutContext<'_> {
         let full_depth_finish = plastic_finish
             && wanted.get(setting::STEPDOWN.native).is_none()
             && !wall_stock_preparation;
-        let outside_profile = model == CutModel::OutsideProfile;
+        let wall_bands =
+            model == CutModel::OutsideProfile && crate::engine::contour::has_walls(target);
+        let outside_profile = model == CutModel::OutsideProfile && !wall_bands;
         // A generated exterior profile normally stops at its part target.
         // Tabs replace that continuous web with local bridges at stock bottom.
         let tabbed_stock_profile = outside_profile
@@ -1796,7 +1797,7 @@ impl CutContext<'_> {
             !interior_profile && fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
-        if model == CutModel::WallFinish {
+        if wall_bands {
             let walls = self.preferences.finish_allowance.values().0;
             cut["engagement_woc_mm"] = json!(walls.max(0.01));
             // A full-depth preference can fall back to stepped finishing when
@@ -1808,12 +1809,17 @@ impl CutContext<'_> {
                     && wanted[setting::STEPDOWN.native].is_null()
                     && floor.is_some_and(|floor| top - floor <= reach)
             );
-            settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
+            settings.resolve(
+                setting::STARTING_STOCK.native,
+                wanted,
+                &json!(walls),
+                Value::Null,
+            );
             settings.resolve(
                 "bottom_allowance_mm",
                 wanted,
                 &Value::Null,
-                json!(crate::engine::next_wall::DEFAULT_FLOOR_CLEARANCE_MM),
+                json!(crate::engine::contour::bands::DEFAULT_FLOOR_CLEARANCE_MM),
             );
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
@@ -2082,7 +2088,8 @@ impl CutContext<'_> {
                 walls = walls.min(self.finish_tolerance_mm / 4.0);
                 let wall_top = target["wall_top_z"].as_f64().unwrap_or(stock_top);
                 let wall_skin = floors.min(
-                    crate::engine::next_wall::DEFAULT_FLOOR_CLEARANCE_MM + self.finish_tolerance_mm
+                    crate::engine::contour::bands::DEFAULT_FLOOR_CLEARANCE_MM
+                        + self.finish_tolerance_mm
                         - tessellation,
                 );
                 floors = if cut["floor_z_mm"].as_f64().is_some_and(|depth| {
@@ -2952,10 +2959,11 @@ mod bore_tools {
         let library = cutting::default_library();
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
-        let tool = |geometry: Value| {
+        let tool = |mut geometry: Value| {
+            geometry["wall_bands"] = json!([{"faces":[1]}]);
             let (selected, _, _) = library
                 .select(
-                    &Operation::new(OpKind::WallFinish),
+                    &Operation::new(OpKind::OutsideProfile),
                     &geometry,
                     &json!({}),
                     [-20., 0.],

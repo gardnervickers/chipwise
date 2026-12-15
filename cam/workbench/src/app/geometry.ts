@@ -184,7 +184,7 @@ export function geometryGroups(op: any): GeometryGroup[] {
   return S.job?.planning ? [] : op.geometryGroups ?? [];
 }
 
-function surfaceGroupRole(op: any) {
+export function surfaceGroupRole(op: any) {
   return geometrySpec(S.manifest?.kind(op.kind)?.schema?.targets)?.roles.find((role) => role.id === 'surfaceGroups');
 }
 

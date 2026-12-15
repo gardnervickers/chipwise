@@ -268,7 +268,7 @@ def motion_metrics(name, op, motions):
                          and all(part["covered"] == part["total"] for part in coverage.values())
                          and all(abs(pocket_distance(*p[:2])) < 2 for p in cutting)),
                 "rim_coverage": coverage, "minimum_z": z_min}
-    if kind == "contour":
+    if kind == "contour" and "contour" in name:
         final_xy = [p[:2] for p in points if abs(p[2] + 1) < 0.05]
         if not final_xy:
             return {"pass": False, "reason": "No feed at requested profile depth", "minimum_z": z_min}
@@ -317,8 +317,8 @@ def motion_metrics(name, op, motions):
     radius = {"em4": 2, "em6": 3}[op["toolId"]]
     boundary = max((signed_distance(*p[:2]) for p in deep), default=math.inf) + radius
     permitted_bottom = floor + 0.15 if kind == "adaptive" else floor
-    qualifies_chamfer_wall = name.startswith("pocket-chamfer") and kind == "wallFinish"
-    depth_tolerance = 0.085 if kind == "wallFinish" and not qualifies_chamfer_wall else TOLERANCE
+    qualifies_chamfer_wall = name.startswith("pocket-chamfer") and kind == "contour"
+    depth_tolerance = 0.085 if kind == "contour" and not qualifies_chamfer_wall else TOLERANCE
     result = {"pass": abs(z_min - permitted_bottom) <= depth_tolerance and boundary <= 0.05,
               "minimum_z": z_min, "expected_minimum_z": permitted_bottom,
               "max_deep_radial_overcut_mm": max(boundary, 0), "deep_points": len(deep)}
@@ -433,7 +433,7 @@ def pocket_recipe(pocket_select, wall_select=None, *, finish_for_chamfer=False):
     return [
         operation("adaptive", pocket_select, "em6", leaveWalls=0.2, leaveFloors=0.15),
         operation("flatFinish", pocket_select, "em6", **finish),
-        operation("wallFinish", wall_select or faces(*range(13, 21)), "em6", **finish),
+        operation("contour", wall_select or faces(*range(13, 21)), "em6", **finish),
     ]
 
 
@@ -441,7 +441,7 @@ def recess_recipe(floor_select, wall_select, rougher="em6"):
     return [
         operation("adaptive", floor_select, rougher, leaveWalls=0.2, leaveFloors=0.15),
         operation("flatFinish", floor_select, "em6"),
-        operation("wallFinish", wall_select, "em6"),
+        operation("contour", wall_select, "em6"),
     ]
 
 
@@ -476,7 +476,7 @@ feature_cases = {
     "slot-alternate": [
         operation("adaptive", faces(27), "em4", leaveWalls=0.2, leaveFloors=0.15),
         operation("flatFinish", faces(27), "em4"),
-        operation("wallFinish", faces(*range(21, 25)), "em6"),
+        operation("contour", faces(*range(21, 25)), "em6"),
     ],
 }
 

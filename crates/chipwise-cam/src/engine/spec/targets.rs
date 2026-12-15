@@ -112,8 +112,6 @@ pub struct TargetSpec {
     pub filters: &'static [TargetPreset],
     /// Match explicit face picks against a template's target faces first.
     pub picks_target_faces: bool,
-    /// Other native template kinds reachable by picks on the contour loop.
-    pub contour_edge_targets: &'static [OpKind],
     /// Other finishing operations avoid the flat faces assigned to this strategy.
     pub owns_flat_faces: bool,
     #[serde(skip)]
@@ -170,7 +168,6 @@ pub(super) const NONE: TargetSpec = TargetSpec {
     min_count: 0,
     filters: &[],
     picks_target_faces: false,
-    contour_edge_targets: &[],
     owns_flat_faces: false,
     resolution: Resolution::Template,
     template_kind: None,
@@ -266,11 +263,10 @@ pub(super) const FLAT: TargetSpec = TargetSpec {
 };
 
 pub(super) const CONTOUR: TargetSpec = TargetSpec {
-    faces: &[FaceTarget::OuterContourWall],
-    edges: &[EdgeTarget::ClosedLoop],
+    faces: &[FaceTarget::OuterContourWall, FaceTarget::Wall],
+    edges: EDGE_CHAINS,
     filters: &[TargetPreset::AllOuterTopEdges],
     picks_target_faces: true,
-    contour_edge_targets: &[WALL_FINISH],
     ..NONE
 };
 
@@ -323,12 +319,6 @@ pub(super) const SLOT_TARGETS: TargetSpec = TargetSpec {
     ..NONE
 };
 
-pub(super) const WALL: TargetSpec = TargetSpec {
-    faces: &[FaceTarget::Wall],
-    picks_target_faces: true,
-    ..NONE
-};
-
 pub(super) const CHAMFER: TargetSpec = TargetSpec {
     feature_kinds: &[FeatureKind::Hole, FeatureKind::Chamfer],
     hole_kinds: &[HoleKind::Any],
@@ -343,7 +333,6 @@ pub(super) const CHAMFER: TargetSpec = TargetSpec {
 pub const FACING: OpKind = OpKind::Facing;
 pub const ROUGHING: OpKind = OpKind::Roughing;
 pub const FLAT_FINISH: OpKind = OpKind::FlatFinish;
-pub const WALL_FINISH: OpKind = OpKind::WallFinish;
 pub const SLOT: OpKind = OpKind::Slot;
 pub(crate) const DRILLING_KIND: OpKind = OpKind::Drilling;
 pub(crate) const REAMING_KIND: OpKind = OpKind::Reaming;
@@ -353,10 +342,6 @@ pub const OUTSIDE_PROFILE: OpKind = OpKind::OutsideProfile;
 
 pub(crate) fn is_roughing(kind: OpKind) -> bool {
     kind == ROUGHING
-}
-
-pub(crate) fn is_wall_finish(kind: OpKind) -> bool {
-    kind == WALL_FINISH
 }
 
 pub(crate) fn is_holes(kind: OpKind) -> bool {

@@ -234,7 +234,7 @@ pub(crate) fn shape_set<'a>(get: impl Fn(&'static str) -> Option<&'a Value>) -> 
 }
 
 /// The lead-in a toolpath takes while its lead settings are unchanged, for
-/// the kinds that lead in by default: an outside profile and a wall finish.
+/// 2D Contour, including profiles constrained to model walls.
 /// An unset radius stays cutter-sized once other lead settings change; a
 /// profile under wear compensation takes its straight lead only while none
 /// is set. `tool` is the toolpath's cutter from the tool library.
@@ -247,7 +247,6 @@ pub fn default_lead(operation: &Operation, tool: &Value) -> Option<DefaultLead> 
             .filter(|value| !value.is_null())
     };
     match operation.kind {
-        targets::WALL_FINISH => {}
         targets::OUTSIDE_PROFILE => {
             if COMPENSATION.decode(get(COMPENSATION.key())) == Some("wear") && !shape_set(get) {
                 return Some(DefaultLead::WearLine);
@@ -450,7 +449,6 @@ mod tests {
         let tool = json!({"diameter": 6.0});
         let arc = Some(DefaultLead::Arc(1.5));
         for (operation, expected) in [
-            (op("wall_finish", json!({})), arc),
             (op("outside_profile", json!({})), arc),
             (
                 op("outside_profile", json!({"compensation": "wear"})),

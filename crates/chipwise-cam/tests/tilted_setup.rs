@@ -302,13 +302,14 @@ fn a_profile_starts_at_the_stock_that_is_there() {
     let mut job = outline.job.clone();
     let mut profile = None;
     for op in &mut job.operations {
-        op.enabled = ["facing", "outside_profile"].contains(&op.kind.as_str());
+        let is_outline = op.kind == OpKind::OutsideProfile && op.name == "Mill outside profile";
+        op.enabled = op.kind == OpKind::Facing || is_outline;
         if op.kind == OpKind::Facing {
             // 14 mm stands over the plate, which roughing would take first
             // and cannot on a tilted axis yet (#202).
             op.overrides.insert("tool".into(), serde_json::json!("em8"));
         }
-        if op.kind == OpKind::OutsideProfile {
+        if is_outline {
             profile = Some(op.id.clone());
         }
     }

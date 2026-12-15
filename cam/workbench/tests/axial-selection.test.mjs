@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axialCapabilities, axialFeatureRows, axialPoint, axialQueryMode, axialSettings, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
+import { axialCapabilities, axialFeatureRows, axialPoint, axialQueryMode, axialRimAtWallEnd, axialSettings, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
 import { explicitTargets } from '../contracts/construct.js';
+
+test('a circular arc midway along a hole wall is not a rim seed', () => {
+  const ring = (z) => [[2, 0, z], [0, 2, z], [-2, 0, z], [0, -2, z]];
+  const wall = [...ring(-20), ...ring(0), ...ring(-6)];
+  assert.equal(axialRimAtWallEnd(ring(-6), wall, [0, 0, 1]), false);
+  assert.equal(axialRimAtWallEnd(ring(0), wall, [0, 0, 1]), true);
+  assert.equal(axialRimAtWallEnd(ring(-20), wall, [0, 0, 1]), true);
+});
+
+test('rim eligibility uses the indexed tool axis and rejects a non-level edge', () => {
+  const rim = [[5, 2, 0], [5, 0, 2], [5, -2, 0]];
+  const wall = [...rim, ...rim.map(([, y, z]) => [-8, y, z])];
+  assert.equal(axialRimAtWallEnd(rim, wall, [1, 0, 0]), true);
+  assert.equal(axialRimAtWallEnd(rim, wall, [0, 0, 1]), false);
+  assert.equal(axialRimAtWallEnd(rim, [], [1, 0, 0]), false);
+});
 
 test('axial rows preserve identity and host order through equal dimensions', () => {
   const features = [

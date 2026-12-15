@@ -13,7 +13,6 @@ pub mod floor;
 pub mod holes;
 pub mod slot;
 pub mod trace;
-pub mod wall;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{StockBlank, StockError, StockView};

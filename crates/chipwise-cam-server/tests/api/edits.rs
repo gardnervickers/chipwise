@@ -425,17 +425,6 @@ async fn rest_kinds_keep_their_settings_and_pencil_reports_an_invalid_face() {
         .find(|kind| kind["id"] == "flatFinish")
         .unwrap();
     assert_ne!(flat["available"], false, "flatFinish has a strategy");
-    let wall = kinds
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|kind| kind["id"] == "wallFinish")
-        .unwrap();
-    assert_ne!(wall["available"], false, "wallFinish has a strategy");
-    let fields = wall["editableParams"].as_array().unwrap();
-    for key in ["cutDirection", "leaveWalls", "leaveFloors", "springPasses"] {
-        assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
-    }
     let slot = kinds
         .as_array()
         .unwrap()
@@ -459,14 +448,22 @@ async fn rest_kinds_keep_their_settings_and_pencil_reports_an_invalid_face() {
             "{key}: {fields:?}"
         );
     }
-    let profile = kinds
+    let contour = kinds
         .as_array()
         .unwrap()
         .iter()
         .find(|kind| kind["id"] == "contour")
         .unwrap();
-    let fields = profile["editableParams"].as_array().unwrap();
+    assert_ne!(contour["available"], false, "contour has a strategy");
+    let fields = contour["editableParams"].as_array().unwrap();
     for key in [
+        "cutDirection",
+        "leaveWalls",
+        "leaveFloors",
+        "startingStock",
+        "finishPasses",
+        "finishStepover",
+        "springPasses",
         "leadInRadius",
         "leadInSweep",
         "leadInLine",

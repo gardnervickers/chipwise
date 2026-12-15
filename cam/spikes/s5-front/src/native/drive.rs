@@ -704,7 +704,7 @@ pub(super) fn level<J: ?Sized>(
     floor_lead: impl Fn(&J, Point, Point) -> bool,
     clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
     read_footprint: impl Fn(&J) -> Option<Region2>,
-    passes: Vec<Vec<Point>>,
+    passes: Vec<impl Into<crate::section::LevelPass>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
     tail: &mut Option<PathPoint>,
@@ -731,6 +731,7 @@ pub(super) fn level<J: ?Sized>(
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
     let mut accepted = 0;
+    let passes: Vec<_> = passes.into_iter().map(Into::into).collect();
     let mut skipped: Vec<usize> = Vec::new();
     let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
     // Refused pieces of passes that were otherwise cut.
@@ -821,9 +822,10 @@ pub(super) fn level<J: ?Sized>(
                 skipped_orbits.push(entry.orbit);
             }
         }
-        let Some(cut) = passes.get(index) else {
+        let Some(pass) = passes.get(index) else {
             break;
         };
+        let cut = &pass.points;
         if cut.len() < 2 || cut.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(format!("Invalid level {} removing chord", level.level));
         }
@@ -831,11 +833,11 @@ pub(super) fn level<J: ?Sized>(
         if !skipped.is_empty() || !skipped_orbits.is_empty() || !lost.is_empty() {
             let earlier: Vec<&[Point]> = (0..index)
                 .filter(|n| !skipped.contains(n))
-                .map(|n| passes[n].as_slice())
+                .map(|n| passes[n].plain.as_deref().unwrap_or(&passes[n].points))
                 .collect();
             let missed: Vec<&[Point]> = skipped
                 .iter()
-                .map(|&n| passes[n].as_slice())
+                .map(|&n| passes[n].points.as_slice())
                 .chain(skipped_orbits.iter().map(Vec::as_slice))
                 .chain(lost.iter().map(Vec::as_slice))
                 .collect();
@@ -855,6 +857,7 @@ pub(super) fn level<J: ?Sized>(
         // then the rest with that point left out. Only what stays refused
         // is reported.
         let mut pieces = std::collections::VecDeque::from([cut.clone()]);
+        let mut plain = pass.plain.as_ref();
         let mut splits = 0;
         let mut whole = true;
         let mut cut_any = false;
@@ -984,6 +987,16 @@ pub(super) fn level<J: ?Sized>(
                 cut_any = true;
                 continue;
             }
+            // A corner revisit uses earlier chords of the same pass as
+            // clearance and engagement evidence. Splitting may lose them.
+            // Retry the original pass intact before any partial recovery.
+            if refused_at.is_some()
+                && let Some(base) = plain.take()
+            {
+                lost.push(piece);
+                pieces.push_front(base.clone());
+                continue;
+            }
             if admitted == Some(false) {
                 withheld += 1;
             }
@@ -1028,7 +1041,10 @@ pub(super) fn level<J: ?Sized>(
     if entries.next().is_some() {
         return Err("Level entry order does not match its passes".into());
     }
-    let mut missed: Vec<Vec<Point>> = skipped.into_iter().map(|n| passes[n].clone()).collect();
+    let mut missed: Vec<Vec<Point>> = skipped
+        .into_iter()
+        .map(|n| passes[n].points.clone())
+        .collect();
     missed.extend(skipped_orbits);
     missed.extend(lost);
     Ok(Driven {
@@ -1137,6 +1153,44 @@ mod tests {
             ),
             choices: None,
         }
+    }
+
+    #[test]
+    fn refused_corner_pass_retries_without_revisits_before_splitting() {
+        let base = vec![[0., 0.], [2., 0.], [3., 1.], [3., 3.]];
+        let mut proposal = base.clone();
+        proposal.splice(3..3, [[3., 1.5], [2., 0.], [2.8, 0.5], [3., 1.]]);
+        let mut offers = Vec::new();
+        let result = super::level(
+            &level(),
+            &mut (),
+            || false,
+            |_, _, _| true,
+            |_, _| None,
+            |_, _| None,
+            |_, _, _| false,
+            |_, _, _, [_, top]| top,
+            |_| Some(Region2::default()),
+            vec![crate::section::LevelPass {
+                points: proposal.clone(),
+                plain: Some(base.clone()),
+            }],
+            vec![],
+            vec![],
+            &mut None,
+            heights(),
+            0,
+            &mut |_, _, path, _| {
+                let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
+                offers.push(path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>());
+                if offers.len() == 1 { Err(cut) } else { Ok(()) }
+            },
+        )
+        .unwrap();
+        assert_eq!(offers, [proposal[1..].to_vec(), base[1..].to_vec()]);
+        assert_eq!(result.passes, 1);
+        // The real remaining stock determines what the retry left.
+        assert_eq!(result.missed, [proposal]);
     }
 
     #[test]

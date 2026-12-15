@@ -676,7 +676,7 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
     };
     if second_side {
         // The second side grips the walls the outside profile cuts.
-        sequence.push(suggested(&coupon.suggestion("top", "outside_profile")));
+        sequence.push(suggested(&coupon.outline_contour("top")));
         sequence.push(suggested(&coupon.suggestion("bottom", "facing")));
     }
     let planned = coupon.plan(sequence);
@@ -807,7 +807,7 @@ fn deep_pocket_is_roughed_below_the_vise_jaws() {
     };
     let whole = find("roughing", "Rough stock");
     let floor = find("flat_finish", "Finish floor");
-    let wall = find("wall_finish", "Finish pocket wall");
+    let wall = find("outside_profile", "Finish pocket wall");
     let planned = coupon.plan(vec![
         suggested(&coupon.suggestion("top", "facing")),
         suggested(&whole),

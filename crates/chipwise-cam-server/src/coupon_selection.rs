@@ -313,17 +313,28 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
 
 // A wall with no band rim at one height is refused by what is missing and how
 // to pick it instead, never by its native face number, for one wall and for
-// several (#534). The only digit shown is the count of picked walls.
+// several (#534). The only number outside the operation name is the wall count.
 #[test]
 fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
-    let mut bench = Bench::open("cube.step", CUBE);
-    let walls: Vec<Value> = bench
-        .features("top")
-        .into_iter()
-        .filter(|row| row["kind"] == geometry::FACE && row["looks"] == "upright")
-        .map(|row| row["id"].clone())
+    let mut bench = Bench::open("holes.step", HOLES);
+    let features = bench.features("top");
+    let walls: Vec<_> = features
+        .iter()
+        .filter(|row| {
+            row["kind"] == "hole" && row["holeKinds"].as_array().is_some_and(Vec::is_empty)
+        })
+        .map(|hole| {
+            features
+                .iter()
+                .find(|row| {
+                    row["shape"] == "cylinder"
+                        && hole["faces"].as_array().unwrap().contains(&row["id"])
+                })
+                .expect("plain bore wall")["id"]
+                .clone()
+        })
         .collect();
-    assert_eq!(walls.len(), 4, "{walls:?}");
+    assert_eq!(walls.len(), 3, "{walls:?}");
     let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE.as_str())
         .unwrap()
         .client_kinds[0]
@@ -359,7 +370,11 @@ fn unresolved_wall_refusal_counts_walls_without_native_numbers() {
             "{shown}"
         );
         assert!(shown.contains("Pick "), "{shown}");
-        let numbers: String = shown.chars().filter(char::is_ascii_digit).collect();
+        let numbers: String = shown
+            .replace("2D Contour", "")
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
         assert_eq!(numbers, digits, "{shown}");
         assert!(!refused.contains("face-"), "{refused}");
         assert_eq!(op(&bench.snapshot(), &id)["targets"], before);

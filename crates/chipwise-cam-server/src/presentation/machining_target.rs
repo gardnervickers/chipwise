@@ -5,8 +5,8 @@
 use chipwise::strategy::select::{Selection, Target as Scope};
 use chipwise_cam::intent::{
     Bands, ChamferIntent, ContourDirection, HoleIntent, HoleKind, HoleStop, MachiningIntent,
-    RestSource, RotaryBandIntent, RoughingIntent, SlotEnd, SurfaceFinish, SurfaceIntent,
-    SwarfInput, Target, Traversal, WallIntent,
+    ProfileIntent, RestSource, RotaryBandIntent, RoughingIntent, SlotEnd, SurfaceFinish,
+    SurfaceIntent, SwarfInput, Target, Traversal, WallIntent,
 };
 use chipwise_geom::PointIn;
 use serde::Serialize;
@@ -117,7 +117,6 @@ impl Readout {
 pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
     let view = match &intent.target {
         Target::Holes(group) => holes(group),
-        Target::Walls(group) => walls(group),
         Target::Roughing(goal) => roughing(goal),
         Target::Rest(goal) => {
             let mut facts = vec![
@@ -212,31 +211,7 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                 |i| format!("Slot {}", i + 1),
             )
         }
-        Target::Profile(goal) => {
-            let mut facts = vec![
-                mm("Floor Z", goal.nominal_floor_z),
-                mm("Cut Z", goal.cut_z),
-                mm("Wall stock", goal.wall_allowance_mm),
-                mm("Floor stock", goal.floor_allowance_mm),
-            ];
-            if goal.breakthrough_mm > 0. {
-                facts.extend([
-                    mm("Stock bottom Z", goal.stock_bottom_z),
-                    mm("Breakthrough", goal.breakthrough_mm),
-                ]);
-            }
-            if let Some(tabs) = &goal.tabs {
-                facts.extend([mm("Tab width", tabs.width), mm("Tab height", tabs.height)]);
-            }
-            Readout::new(
-                format!(
-                    "{} · {}",
-                    count(goal.boundaries.len(), "profile"),
-                    direction(goal.direction)
-                ),
-                facts,
-            )
-        }
+        Target::Profile(goal) => goal.walls.as_ref().map_or_else(|| profile(goal), walls),
         Target::Chamfer(goal) => chamfer(goal),
         Target::Trace(goal) => Readout::new(count(goal.strokes.len(), "trace"), vec![]).sites(
             goal.strokes
@@ -424,6 +399,32 @@ fn direction(sense: ContourDirection) -> &'static str {
         ContourDirection::BothWays { climb_first: true } => "Both ways, climb first",
         ContourDirection::BothWays { climb_first: false } => "Both ways, conventional first",
     }
+}
+
+fn profile(goal: &ProfileIntent) -> Readout {
+    let mut facts = vec![
+        mm("Floor Z", goal.nominal_floor_z),
+        mm("Cut Z", goal.cut_z),
+        mm("Wall stock", goal.wall_allowance_mm),
+        mm("Floor stock", goal.floor_allowance_mm),
+    ];
+    if goal.breakthrough_mm > 0. {
+        facts.extend([
+            mm("Stock bottom Z", goal.stock_bottom_z),
+            mm("Breakthrough", goal.breakthrough_mm),
+        ]);
+    }
+    if let Some(tabs) = &goal.tabs {
+        facts.extend([mm("Tab width", tabs.width), mm("Tab height", tabs.height)]);
+    }
+    Readout::new(
+        format!(
+            "{} · {}",
+            count(goal.boundaries.len(), "profile"),
+            direction(goal.direction)
+        ),
+        facts,
+    )
 }
 
 fn walls(group: &WallIntent) -> Readout {

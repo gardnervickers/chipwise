@@ -334,7 +334,7 @@
    {
     "id": "80ef3838-5e1a-5a2b-8e0a-290f19a04a84",
     "setup": "top",
-    "kind": "wall_finish",
+    "kind": "outside_profile",
     "name": "Finish stepped shoulder Z0",
     "enabled": true,
     "order": 10,
@@ -350,7 +350,7 @@
    {
     "id": "ab4fe1d5-7fd3-5874-9948-a2297e1efa7f",
     "setup": "top",
-    "kind": "wall_finish",
+    "kind": "outside_profile",
     "name": "Finish stepped shoulder Z0",
     "enabled": true,
     "order": 11,

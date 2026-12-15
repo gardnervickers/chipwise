@@ -265,10 +265,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "No strategy available yet"
         }
         _ => {
-            if matches!(
-                kind,
-                "parallel" | "waterline" | "contour" | "facing" | "wallFinish"
-            ) {
+            if matches!(kind, "parallel" | "waterline" | "contour" | "facing") {
                 actions.push(field("Review selection…", "targets"));
             }
             "No toolpath generated"
@@ -567,7 +564,7 @@ mod tests {
             "finishStockCheckedLimitMm":0.21,"finishStockObservedMm":5.0,
             "at":{"frame":"setup","xyz":[1.,2.,3.]}
         }});
-        let info = refusal(&outcome, "wall_finish", &labels);
+        let info = refusal(&outcome, "contour", &labels);
         assert_eq!(info["title"], "Could not verify stock for finishing");
         assert_eq!(info["finishStockLimit"], "width");
         assert_eq!(info["finishStockLimitMm"], 0.2);

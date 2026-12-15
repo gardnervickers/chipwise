@@ -1,12 +1,6 @@
-//! Maps the workbench's Contour operation (stored as `outside_profile`) onto
-//! the chart-space profiler. The existing resolved STEP targets supply bulged
-//! boundary loops in setup coordinates.
-//!
-//! The strategy supports full-depth radial finishing and one optional spring
-//! pass. A separate finish stepdown and repeated spring passes are refused. An
-//! authored start applies to a single resolved loop. Containment needs the
-//! shared Selection API.
-
+//! 2D Contour resolves every pick into directed guides. Wall geometry adds
+//! local axial limits, model clearance and incoming-stock proofs. A through
+//! profile can instead carry bridges and a blank-relative breakthrough.
 use chipwise_camcore::{
     link::{EntryStyle, LeadLog, LeadShape, LeadStyle},
     pattern::Pattern,
@@ -31,93 +25,120 @@ use super::{
 };
 use crate::intent::ProfileIntent;
 
+pub(crate) mod bands;
 mod stock_links;
+
+/// An operation may carry multiple independently bounded wall runs.
+pub(crate) fn has_walls(geometry: &Value) -> bool {
+    let runs = regions(geometry);
+    !runs.is_empty()
+        && runs.iter().all(|run| {
+            run["wall_bands"]
+                .as_array()
+                .is_some_and(|bands| !bands.is_empty())
+        })
+}
+
+enum Schedule {
+    Levels(ProfileProcess),
+    Bands(bands::BandLimits),
+}
+
+struct PassSettings {
+    direction: Direction,
+    radial_stock: f64,
+    spring_pass: bool,
+}
+
+fn pass_settings(input: &NextPlanInput<'_>) -> Result<PassSettings, String> {
+    let operation = input.operation;
+    let settings = operation.overrides();
+    let direction_override = params::CUT_DIRECTION.get(&settings);
+    let direction = match params::CUT_DIRECTION
+        .decode(direction_override)
+        .or_else(|| {
+            params::CUT_DIRECTION.decode(params::CUT_DIRECTION.get_resolved(&operation.params()))
+        })
+        .or_else(|| params::CUT_DIRECTION.decode(params::CUT_DIRECTION.get(operation.calculated())))
+        .or(input.job().prefs().cut_direction.as_deref())
+    {
+        None if direction_override.is_none_or(Value::is_null) => Direction::Climb,
+        Some("climb") => Direction::Climb,
+        Some("conventional") => Direction::Conventional,
+        _ => {
+            return Err("Choose climb or conventional for cut direction".into());
+        }
+    };
+    let direction = match params::CONTOUR_BOTH_WAYS.get(&settings) {
+        None => direction,
+        Some(value) => match params::CONTOUR_BOTH_WAYS.decode(Some(value)) {
+            Some(true) => Direction::BothWays {
+                climb_first: direction == Direction::Climb,
+            },
+            Some(false) => direction,
+            None => return Err("Both ways must be on or off.".into()),
+        },
+    };
+    let radial_stock = optional_number(
+        &params::LEAVE_WALLS,
+        params::LEAVE_WALLS
+            .get(&settings)
+            .or_else(|| params::LEAVE.get(&settings))
+            .or_else(|| params::LEAVE_WALLS.get_resolved(&operation.params()))
+            .or_else(|| params::LEAVE_WALLS.get(operation.calculated()))
+            .filter(|v| !v.is_null()),
+        "radial stock to leave",
+        0.,
+    )?;
+
+    let spring_pass = match count(
+        &params::SPRING_PASSES,
+        params::SPRING_PASSES
+            .get(&settings)
+            .or_else(|| params::SPRING_PASSES.get_client(&settings))
+            .or_else(|| params::SPRING_PASSES.get_resolved(&operation.params()))
+            .or_else(|| params::SPRING_PASSES.get(operation.calculated()))
+            .filter(|v| !v.is_null()),
+        "spring passes",
+    )? {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err("The contour strategy supports one spring pass".into());
+        }
+    };
+    Ok(PassSettings {
+        direction,
+        radial_stock,
+        spring_pass,
+    })
+}
 
 pub(super) struct Planner;
 
 impl NextPlanner for Planner {
+    fn supports_group_overrides(&self) -> bool {
+        true
+    }
     fn plan(
         &self,
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
+        let operation = input.operation;
+        let settings = operation.overrides();
+        let bounded = has_walls(input.geometry);
+
         let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
             .map_err(|error| configure_error(&input, None, format!("Setup origin: {error}")))?;
-        let invalid = |message| configure_error(&input, Some(origin), message);
-        let frame = input.frame.clone().map_err(invalid)?;
-        let operation = input.operation;
-        let tab_error = |message| NextPlanError::HoldingTabs {
-            operation: operation.id().to_owned(),
-            message,
-        };
-        let calculated = operation.calculated();
-        let tool = input.require_tool_id("Select an end mill for this contour")?;
-        let settings = operation.overrides();
-        let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
-            .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
-        let top = stock.max[2];
-        let nominal_floor_z = number(
-            &params::FLOOR_Z,
-            params::FLOOR_Z.get_resolved(&operation.params()),
-            params::FLOOR_Z.label(),
-        )
-        .map_err(invalid)?;
-        let breakthrough = optional_number(
-            &params::BREAKTHROUGH,
-            params::BREAKTHROUGH.get(&settings),
-            "breakthrough",
-            0.,
-        )
-        .map_err(invalid)?;
-        let authored = params::FLOOR_Z
-            .decode(params::FLOOR_Z.get(&settings))
-            .is_some();
-        if breakthrough > 0. && authored {
-            return Err(invalid(
-                "Choose either Breakthrough or an explicit bottom height".into(),
-            ));
-        }
-        let allowance = optional_number(
-            &params::LEAVE_FLOORS,
-            params::LEAVE_FLOORS.get(&settings),
-            "floor stock to leave",
-            0.,
-        )
-        .map_err(invalid)?;
-        let floor = crate::job_policy::contour_floor(
-            nominal_floor_z,
-            stock.min[2],
-            breakthrough,
-            allowance,
-        );
-        let direction_override = params::CUT_DIRECTION.get(&settings);
-        let direction = match params::CUT_DIRECTION
-            .decode(direction_override)
-            .or_else(|| {
-                params::CUT_DIRECTION
-                    .decode(params::CUT_DIRECTION.get_resolved(&operation.params()))
-            })
-            .or(input.job().prefs().cut_direction.as_deref())
-        {
-            None if direction_override.is_none_or(Value::is_null) => Direction::Climb,
-            Some("climb") => Direction::Climb,
-            Some("conventional") => Direction::Conventional,
-            _ => {
-                return Err(invalid(
-                    "Choose climb or conventional for cut direction".into(),
-                ));
+        let invalid = |message| {
+            if bounded {
+                super::input_error(operation, message)
+            } else {
+                configure_error(&input, Some(origin), message)
             }
         };
-        let direction = match params::CONTOUR_BOTH_WAYS.get(&settings) {
-            None => direction,
-            Some(value) => match params::CONTOUR_BOTH_WAYS.decode(Some(value)) {
-                Some(true) => Direction::BothWays {
-                    climb_first: direction == Direction::Climb,
-                },
-                Some(false) => direction,
-                None => return Err(invalid("Both ways must be on or off.".into())),
-            },
-        };
+        let calculated = operation.calculated();
         let compensation_override = params::COMPENSATION.get(&settings);
         let compensation = match params::COMPENSATION.decode(compensation_override) {
             None if compensation_override.is_none_or(Value::is_null) => Compensation::Computer,
@@ -134,144 +155,225 @@ impl NextPlanner for Planner {
             ));
         }
 
+        let finishing = finishing(&settings, calculated).map_err(invalid)?;
+        let prepared = bounded
+            .then(|| bands::prepare(&input, compensation, finishing))
+            .transpose()?;
+        let tool = input.require_tool_id("Select an end mill for this contour")?;
+        let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
+            .ok_or_else(|| configure_error(&input, None, "Missing setup stock bounds".into()))?;
+        let sources = crate::intent::CurveSources::resolve(input.geometry, operation.targets())
+            .map_err(|message| configure_error(&input, None, message))?;
         let profile_entry = params::PROFILE_ENTRY
             .get(&settings)
             .or_else(|| params::PROFILE_ENTRY.get(input.geometry))
             .unwrap_or(&Value::Null);
+
         validate_guide_anchor(
             profile_start_value(&settings, profile_entry),
             input.geometry,
         )
         .map_err(invalid)?;
+        let frame = input.frame.clone().map_err(invalid)?;
         let to_chart = frame.frame.inverse();
         let profile_start = profile_start(&settings, profile_entry, input.part, |point| {
             to_chart.apply_point(PointIn::new(point)).into_inner()
         })
         .map_err(invalid)?;
-        let radial_stock = optional_number(
-            &params::LEAVE_WALLS,
-            params::LEAVE_WALLS
+        let (intent, schedule) = if let Some((walls, limits)) = prepared {
+            let deepest = walls
+                .bands
+                .iter()
+                .min_by(|a, b| a.cut_z.total_cmp(&b.cut_z))
+                .expect("resolved wall contour");
+            let intent = ProfileIntent {
+                frame,
+                sources,
+                boundaries: walls
+                    .bands
+                    .iter()
+                    .map(|band| band.boundary.clone())
+                    .collect(),
+                stock_top_z: stock.max[2],
+                stock_bottom_z: stock.min[2],
+                nominal_floor_z: deepest.selected_floor_z,
+                breakthrough_mm: 0.,
+                floor_allowance_mm: deepest.floor_clearance_mm,
+                cut_z: deepest.cut_z,
+                wall_allowance_mm: walls.final_offset_mm,
+                tabs: None,
+                start_extension_mm: 0.,
+                end_extension_mm: 0.,
+                start_near: profile_start,
+                direction: walls.direction,
+                compensation,
+                spring_pass: walls.spring_pass,
+                overlap_mm: limits.overlap(),
+                walls: Some(walls),
+            };
+            (intent, Schedule::Bands(limits))
+        } else {
+            crate::feature_groups::resolve_wall_overrides(
+                input.geometry,
+                operation.group_overrides(),
+            )
+            .map_err(invalid)?;
+            if params::STARTING_STOCK
                 .get(&settings)
-                .or_else(|| params::LEAVE.get(&settings))
-                .or_else(|| params::LEAVE_WALLS.get_resolved(&operation.params())),
-            "radial stock to leave",
-            0.,
-        )
-        .map_err(invalid)?;
-        let finishing = finishing(&settings, calculated).map_err(invalid)?;
-        let spring_pass = match count(
-            &params::SPRING_PASSES,
-            params::SPRING_PASSES
-                .get(&settings)
-                .or_else(|| params::SPRING_PASSES.get_client(&settings))
-                .or_else(|| params::SPRING_PASSES.get_resolved(&operation.params())),
-            "spring passes",
-        )
-        .map_err(invalid)?
-        {
-            0 => false,
-            1 => true,
-            _ => {
+                .is_some_and(|v| !v.is_null())
+            {
+                return Err(invalid("Starting radial stock requires a contour with a known wall side and depth. Clear it to profile an independent guide.".into()));
+            }
+            let tab_error = |message| NextPlanError::HoldingTabs {
+                operation: operation.id().to_owned(),
+                message,
+            };
+            let top = stock.max[2];
+            let nominal_floor_z = number(
+                &params::FLOOR_Z,
+                params::FLOOR_Z.get_resolved(&operation.params()),
+                params::FLOOR_Z.label(),
+            )
+            .map_err(invalid)?;
+            let breakthrough = optional_number(
+                &params::BREAKTHROUGH,
+                params::BREAKTHROUGH.get(&settings),
+                "breakthrough",
+                0.,
+            )
+            .map_err(invalid)?;
+            let authored = params::FLOOR_Z
+                .decode(params::FLOOR_Z.get(&settings))
+                .is_some();
+            if breakthrough > 0. && authored {
                 return Err(invalid(
-                    "The contour strategy supports one spring pass".into(),
+                    "Choose either Breakthrough or an explicit bottom height".into(),
                 ));
             }
+            let allowance = optional_number(
+                &params::LEAVE_FLOORS,
+                params::LEAVE_FLOORS.get(&settings),
+                "floor stock to leave",
+                0.,
+            )
+            .map_err(invalid)?;
+            let floor = crate::job_policy::contour_floor(
+                nominal_floor_z,
+                stock.min[2],
+                breakthrough,
+                allowance,
+            );
+            let PassSettings {
+                direction,
+                radial_stock,
+                spring_pass,
+            } = pass_settings(&input).map_err(invalid)?;
+            let tolerance = input.job().finish_tolerance_mm();
+            let boundaries = boundaries(
+                input.geometry,
+                params::SIDE
+                    .get(&settings)
+                    .or_else(|| params::SIDE.get_resolved(&operation.params()))
+                    .unwrap_or(&Value::Null),
+                tolerance,
+            )
+            .map_err(invalid)?;
+            if boundaries.is_empty() {
+                return Err(invalid(
+                    "The selected target has no resolved contour boundary".into(),
+                ));
+            }
+            if !floor.is_finite() {
+                return Err(invalid("Contour depth must be finite".into()));
+            }
+            if breakthrough > 0. || floor < stock.min[2] - SAME_MM {
+                let inside = interior(&boundaries, stock);
+                if breakthrough == 0. && !(authored && inside) {
+                    return Err(invalid(
+                        "The contour floor is below the allowed stock breakthrough".into(),
+                    ));
+                }
+                if !inside && crate::fixtures::lowest_side_depth(input.operation_setup).is_some() {
+                    return Err(invalid(
+                        "The vise limits breakthrough on exterior or open contours".into(),
+                    ));
+                }
+                let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
+                    .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
+                if (stock.min[2] - part.min[2]).abs() > SAME_MM {
+                    return Err(invalid(
+                        "Contour breakthrough requires matching model and stock bottoms".into(),
+                    ));
+                }
+            }
+            // An open chain's passes run on past its ends by the tangential
+            // extension, and past its end by a distance of its own when asked.
+            let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+            let tabs =
+                tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
+            if tabs.is_some() {
+                let bottom = stock.min[2];
+                if floor > bottom + 1e-6 {
+                    let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
+                        .is_some_and(|limit| limit > bottom + 1e-6)
+                    {
+                        "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
+                    } else if allowance > 0.0 {
+                        "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
+                    } else {
+                        "Set the floor to the stock bottom or turn off holding tabs."
+                    };
+                    return Err(tab_error(format!(
+                        "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
+                    )));
+                }
+            }
+            let wear = compensation == Compensation::Wear;
+            let diameter = input
+                .tool
+                .and_then(|tool| tool["diameter"].as_f64())
+                .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+            let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
+            let intent = ProfileIntent {
+                frame,
+                boundaries,
+                sources,
+                walls: None,
+                stock_top_z: top,
+                stock_bottom_z: stock.min[2],
+                nominal_floor_z,
+                breakthrough_mm: breakthrough,
+                floor_allowance_mm: allowance,
+                cut_z: floor,
+                wall_allowance_mm: radial_stock,
+                tabs,
+                start_extension_mm: extension,
+                end_extension_mm: end_extension,
+                start_near: profile_start,
+                direction,
+                compensation,
+                spring_pass,
+                overlap_mm: overlap,
+            };
+            let process = ProfileProcess {
+                origin,
+                stock,
+                lead_in,
+                lead_out,
+                finishing,
+            };
+            (intent, Schedule::Levels(process))
         };
-        let tolerance = input.job().finish_tolerance_mm();
-        let boundaries = boundaries(
-            input.geometry,
-            params::SIDE
-                .get(&settings)
-                .or_else(|| params::SIDE.get_resolved(&operation.params()))
-                .unwrap_or(&Value::Null),
-            tolerance,
-        )
-        .map_err(invalid)?;
-        if boundaries.is_empty() {
-            return Err(invalid(
-                "The selected target has no resolved contour boundary".into(),
-            ));
-        }
-        if !floor.is_finite() {
-            return Err(invalid("Contour depth must be finite".into()));
-        }
-        if breakthrough > 0. || floor < stock.min[2] - SAME_MM {
-            let inside = interior(&boundaries, stock);
-            if breakthrough == 0. && !(authored && inside) {
-                return Err(invalid(
-                    "The contour floor is below the allowed stock breakthrough".into(),
-                ));
-            }
-            if !inside && crate::fixtures::lowest_side_depth(input.operation_setup).is_some() {
-                return Err(invalid(
-                    "The vise limits breakthrough on exterior or open contours".into(),
-                ));
-            }
-            let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
-                .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
-            if (stock.min[2] - part.min[2]).abs() > SAME_MM {
-                return Err(invalid(
-                    "Contour breakthrough requires matching model and stock bottoms".into(),
-                ));
-            }
-        }
-        // An open chain's passes run on past its ends by the tangential
-        // extension, and past its end by a distance of its own when asked.
-        let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
-        let tabs = tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
-        if tabs.is_some() {
-            let bottom = stock.min[2];
-            if floor > bottom + 1e-6 {
-                let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
-                    .is_some_and(|limit| limit > bottom + 1e-6)
-                {
-                    "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
-                } else if allowance > 0.0 {
-                    "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
-                } else {
-                    "Set the floor to the stock bottom or turn off holding tabs."
-                };
-                return Err(tab_error(format!(
-                    "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
-                )));
-            }
-        }
-        let wear = compensation == Compensation::Wear;
-        let diameter = input
-            .tool
-            .and_then(|tool| tool["diameter"].as_f64())
-            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
-        let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
-        let intent = ProfileIntent {
-            frame,
-            boundaries,
-            sources: crate::intent::CurveSources::resolve(input.geometry, operation.targets())
-                .map_err(invalid)?,
-            stock_top_z: top,
-            stock_bottom_z: stock.min[2],
-            nominal_floor_z,
-            breakthrough_mm: breakthrough,
-            floor_allowance_mm: allowance,
-            cut_z: floor,
-            wall_allowance_mm: radial_stock,
-            tabs,
-            start_extension_mm: extension,
-            end_extension_mm: end_extension,
-            start_near: profile_start,
-            direction,
-            compensation,
-            spring_pass,
-            overlap_mm: overlap,
-        };
-        let process = ProfileProcess {
-            origin,
-            stock,
-            lead_in,
-            lead_out,
-            finishing,
-        };
-        input.plan_intent(tool, intent, chain, |target| {
-            process.generate(&input, target, tool, chain)
+        input.plan_intent(tool, intent, chain, |target| match schedule {
+            Schedule::Bands(limits) => bands::generate(
+                &input,
+                target,
+                target.walls.as_ref().expect("bounded contour"),
+                tool,
+                chain,
+                limits,
+            ),
+            Schedule::Levels(process) => process.generate(&input, target, tool, chain),
         })
     }
 }

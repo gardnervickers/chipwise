@@ -1788,7 +1788,11 @@ fn only_contour_advertises_a_side_and_offset_on_each_chain() {
     for choice in catalog::operation_kinds() {
         let schema = catalog::operation_schema(&choice);
         let contour = choice["nativeKind"] == OpKind::OutsideProfile.as_str();
-        contours += usize::from(contour);
+        if contour {
+            contours += 1;
+            assert_eq!(choice["id"], "contour");
+            assert_eq!(choice["name"], "2D Contour");
+        }
         let placement = schema["targets"]["geometry"]["roles"]
             .as_array()
             .unwrap()
@@ -1796,7 +1800,7 @@ fn only_contour_advertises_a_side_and_offset_on_each_chain() {
             .any(|role| role["chainPlacement"] == true);
         assert_eq!(placement, contour, "{}", choice["id"]);
     }
-    assert!(contours > 0);
+    assert_eq!(contours, 1);
 }
 
 #[test]
@@ -1947,7 +1951,7 @@ fn a_saved_disabled_row_cannot_enable_itself_during_a_replan() {
         .engine
         .operations
         .iter_mut()
-        .find(|op| op.kind == OpKind::WallFinish)
+        .find(|op| op.kind == OpKind::OutsideProfile && op.name.starts_with("Finish pocket wall"))
         .expect("pocket wall finish");
     let id = wall.id.clone();
     // As the plan saves a suggestion it could not make.

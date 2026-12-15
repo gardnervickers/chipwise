@@ -1,7 +1,9 @@
 use chipwise_cam::spec::OpKind;
 use std::{collections::BTreeSet, time::Duration};
 
-use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry, spec::targets};
+use chipwise_cam::{
+    Operation, Planned, Planner, analyse_step, engine::NextRegistry, spec::targets,
+};
 use chipwise_sim::verdict::RegionKind;
 use serde_json::{Value, json};
 
@@ -130,51 +132,66 @@ async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
     }
 }
 
+fn is_wall_contour(outline: &Planned, operation: &Operation) -> bool {
+    if operation.kind != targets::OUTSIDE_PROFILE {
+        return false;
+    }
+    let setup = crate::geometry::display_setup(outline, Some(&operation.setup)).unwrap();
+    let has_bands = |geometry: &Value| {
+        geometry["wall_bands"]
+            .as_array()
+            .is_some_and(|bands| !bands.is_empty())
+    };
+    setup["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|target| target["id"] == operation.id)
+        .is_some_and(|target| {
+            has_bands(target)
+                || target["regions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(has_bands)
+        })
+}
+
 /// Restoring a saved job preserves a shoulder finish ahead of its slot.
 /// The operator can explicitly move the slot first to clear that wall.
 #[test]
-fn a_restored_job_keeps_the_wall_finish_ahead_of_its_slot_until_reordered() {
-    checks_authored_preparation_order(
-        "slots.step",
-        SLOTS,
-        "Mill 12 mm slot",
-        &[targets::WALL_FINISH.as_str()],
-    );
+fn a_restored_job_keeps_the_wall_contour_ahead_of_its_slot_until_reordered() {
+    checks_authored_preparation_order("slots.step", SLOTS, "Mill 12 mm slot", false);
 }
 
 /// A pilot opens into the pocket floor. Placing it after the finish
 /// leaves stock that the finish must not try to remove.
 #[test]
 fn a_restored_job_keeps_the_pocket_finish_ahead_of_its_pilot_until_reordered() {
-    checks_authored_preparation_order(
-        "pocket-hole.step",
-        POCKET_HOLE,
-        "Machine 1 × Ø6 mm",
-        &[targets::FLAT_FINISH.as_str(), targets::WALL_FINISH.as_str()],
-    );
+    checks_authored_preparation_order("pocket-hole.step", POCKET_HOLE, "Machine 1 × Ø6 mm", true);
 }
 
 fn checks_authored_preparation_order(
     filename: &str,
     step: &[u8],
     prepare: &str,
-    finished: &[&str],
+    include_flat_finish: bool,
 ) {
     let part = analyse_step(step).unwrap();
     let job = crate::authored::draft(filename, &part, false)
         .prepare_for_plan(&part)
         .unwrap();
-    let prepared = Planner::default()
+    let outline = Planner::default()
         .outline(&part, job, NextRegistry::production())
-        .unwrap()
-        .job;
-    let mut job = prepared.clone();
-    let finish = |kind: OpKind| matches!(kind, targets::FLAT_FINISH | targets::WALL_FINISH);
-    let late = |kind: OpKind| !finish(kind) && !matches!(kind, targets::ROUGHING | targets::FACING);
+        .unwrap();
+    let mut job = outline.job.clone();
+    let finish = |op: &Operation| op.kind == targets::FLAT_FINISH || is_wall_contour(&outline, op);
+    let late =
+        |op: &Operation| !finish(op) && !matches!(op.kind, targets::ROUGHING | targets::FACING);
     let mut order: Vec<_> = job
         .operations
         .iter()
-        .map(|op| (late(op.kind), op.order, op.id.clone()))
+        .map(|op| (late(op), op.order, op.id.clone()))
         .collect();
     order.sort();
     for (index, (_, _, id)) in order.into_iter().enumerate() {
@@ -192,12 +209,17 @@ fn checks_authored_preparation_order(
     let recessed: Vec<_> = job
         .operations
         .iter()
-        .filter(|op| finished.contains(&op.kind.as_str()) && !op.name.contains("top face"))
+        .filter(|op| {
+            is_wall_contour(&outline, op)
+                || (include_flat_finish
+                    && op.kind == targets::FLAT_FINISH
+                    && !op.name.contains("top face"))
+        })
         .map(|op| op.id.clone())
         .collect();
-    assert!(!recessed.is_empty(), "{filename}: no {finished:?}");
+    assert!(!recessed.is_empty(), "{filename}: no recessed finish");
 
-    let restored = crate::plan_for_part(&part, filename, prepared).unwrap();
+    let restored = crate::plan_for_part(&part, filename, outline.job).unwrap();
     for id in preparing.iter().chain(&recessed) {
         let outcome = restored
             .operation_outcomes
@@ -314,16 +336,14 @@ fn finishes_after_roughing(
             .unwrap();
         let finishes = outline.job.operations.iter().filter(|op| {
             op.enabled
-                && matches!(
-                    op.kind,
-                    targets::FLAT_FINISH | targets::WALL_FINISH | targets::SLOT
-                )
+                && (matches!(op.kind, targets::FLAT_FINISH | targets::SLOT)
+                    || is_wall_contour(&outline, op))
         });
         // The outline preserves intent before any incoming-stock refusal can
         // switch a finish off. Require the previously recognized finish counts.
         for (kind, minimum) in [
             (targets::FLAT_FINISH, min_floors),
-            (targets::WALL_FINISH, min_walls),
+            (targets::OUTSIDE_PROFILE, min_walls),
             (targets::SLOT, min_slots),
         ] {
             let operations: Vec<_> = finishes

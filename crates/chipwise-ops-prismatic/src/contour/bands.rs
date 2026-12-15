@@ -6,7 +6,7 @@ use chipwise_camcore::{
     chart::StandardChart,
     link::{FinishStockLimits, LeadStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
@@ -14,10 +14,10 @@ use chipwise_geom::{
     tolerance::ToleranceStage,
 };
 
-use crate::{
-    contour::{Boundary, Compensation, Contour, Direction, Level, MAX_PASSES, Ordering, Side},
-    floor::check_axis,
+use super::{
+    Boundary, Compensation, Contour, Direction, Finishing, MAX_PASSES, Ordering, ProfileMode, Side,
 };
+use crate::floor::check_axis;
 
 /// A single continuous wall and its setup-local axial extent.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +48,8 @@ pub struct WallOptions {
     pub flute_length_mm: f64,
     /// Use the whole wall depth in one level if the flute length allows it.
     pub full_depth: bool,
-    /// Repeat the final radial contour at every axial level.
+    /// Repeat the final radial contour at every axial level, or only at
+    /// the floor when separate finishing passes are requested.
     pub spring_pass: bool,
     /// Travel relative to the retained wall.
     pub direction: Direction,
@@ -72,7 +73,7 @@ pub struct WallBandReport {
     pub mesh_reserve_mm: f64,
     /// Distinct setup Z levels, deepest last.
     pub axial_depths_mm: Vec<f64>,
-    /// Radial contours per level, including any spring pass.
+    /// Most contours at any axial level, including finishing and spring passes.
     pub radial_passes_per_level: usize,
     /// Largest increment between adjacent levels, measured from the wall top.
     pub max_stepdown_mm: f64,
@@ -96,7 +97,8 @@ pub struct WallLeftover {
     pub band: usize,
     /// Witness in chart XY and depth at the deepest requested level.
     pub at: Point3,
-    /// The tool-radius fillet at a corner, or `None` for a wholly unreachable band.
+    /// The tool-radius fillet at this corner, when known. Unreachable
+    /// bands fail pattern generation before this report is published.
     pub corner: Option<CornerFillet>,
 }
 
@@ -110,16 +112,18 @@ pub struct CornerFillet {
 }
 
 /// Finish fixed-axis walls using the compensated contour generator.
-pub struct WallFinish {
+pub struct BandedContour {
     bands: Vec<WallBand>,
     modeled_bores: Vec<RemovalCylinder>,
     floor_skins: Option<Vec<f64>>,
     options: WallOptions,
-    radial_step_limit_mm: Option<f64>,
+    finishing: Option<Finishing>,
+    compensation: Compensation,
+    radial_step_limits_mm: Option<Vec<f64>>,
     report: OnceLock<WallReport>,
 }
 
-impl WallFinish {
+impl BandedContour {
     /// Construct a wall operation. The pattern validates settings during planning.
     pub const fn new(bands: Vec<WallBand>, options: WallOptions) -> Self {
         Self {
@@ -127,7 +131,9 @@ impl WallFinish {
             modeled_bores: Vec::new(),
             floor_skins: None,
             options,
-            radial_step_limit_mm: None,
+            finishing: None,
+            compensation: Compensation::Computer,
+            radial_step_limits_mm: None,
             report: OnceLock::new(),
         }
     }
@@ -146,9 +152,29 @@ impl WallFinish {
         self
     }
 
-    /// Limit the spacing of radial passes without changing the stock check.
-    pub const fn with_radial_step_limit(mut self, limit_mm: f64) -> Self {
-        self.radial_step_limit_mm = Some(limit_mm);
+    /// Reserve stock through the stepdowns for additional radial passes
+    /// at the floor, as in [Contour]. Spring follows the final pass.
+    pub const fn with_finishing(mut self, finishing: Option<Finishing>) -> Self {
+        self.finishing = finishing;
+        self
+    }
+
+    /// Request the same nominal offsets with computer or wear compensation.
+    pub const fn with_compensation(mut self, compensation: Compensation) -> Self {
+        self.compensation = compensation;
+        self
+    }
+
+    /// Limit preparation increments without changing the stock check or
+    /// the spacing of explicitly requested finishing passes.
+    pub fn with_radial_step_limit(mut self, limit_mm: f64) -> Self {
+        self.radial_step_limits_mm = Some(vec![limit_mm; self.bands.len()]);
+        self
+    }
+
+    /// Limit only the wall runs that need smaller preparation cuts.
+    pub fn with_radial_step_limits(mut self, limits: Vec<f64>) -> Self {
+        self.radial_step_limits_mm = Some(limits);
         self
     }
 
@@ -166,12 +192,17 @@ impl WallFinish {
         let line = LeadStyle::TangentLine {
             length: self.options.lead_radius_mm,
         };
+        // Wear transitions require a straight section in the cutting plane.
+        let leads = match self.compensation {
+            Compensation::Computer => vec![arc, line],
+            Compensation::Wear => vec![line],
+        };
         LinkOptions {
             leads: chipwise_camcore::link::LeadOptions {
                 // A cutter-width slot has room for tangential travel along its
                 // centerline, but no room to turn a lateral arc at the mouth.
-                inbound: vec![arc, line],
-                outbound: vec![arc, line],
+                inbound: leads.clone(),
+                outbound: leads,
                 side: self.options.direction.clear_side(),
                 require_lateral: true,
                 cutting: true,
@@ -206,18 +237,24 @@ impl WallFinish {
     }
 
     fn contour(&self, guide: Boundary, band: &WallBand) -> Contour {
+        let height = band.top - band.cut_z;
+        let stepdown = if self.options.full_depth && height <= self.options.flute_length_mm {
+            height
+        } else {
+            self.options.stepdown_mm.min(self.options.flute_length_mm)
+        };
         Contour {
             boundaries: vec![guide],
             top: band.top,
             floor: band.cut_z,
-            stepdown: self.options.stepdown_mm,
+            stepdown,
             radial_stock: self.options.final_offset_mm + band.mesh_reserve_mm,
             direction: self.options.direction,
-            finishing: None,
-            spring_pass: false,
+            finishing: self.finishing,
+            spring_pass: self.options.spring_pass,
             tabs: None,
             ordering: Ordering::ByLoop,
-            compensation: Compensation::Computer,
+            compensation: self.compensation,
             overlap: self.options.overlap_mm,
         }
     }
@@ -254,9 +291,12 @@ impl WallFinish {
         ]
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0)
-            || self
-                .radial_step_limit_mm
-                .is_some_and(|value| !value.is_finite() || value <= 0.0)
+            || self.radial_step_limits_mm.as_ref().is_some_and(|limits| {
+                limits.len() != self.bands.len()
+                    || limits
+                        .iter()
+                        .any(|value| !value.is_finite() || *value <= 0.0)
+            })
             || ![
                 options.radial_allowance_mm,
                 options.floor_skin_mm,
@@ -280,16 +320,14 @@ impl WallFinish {
                 "Use a radial stock limit smaller than the cutter radius by at least the planning tolerance.",
             ));
         }
-        let radial_step = self
-            .radial_step_limit_mm
-            .unwrap_or(options.max_radial_stock_mm)
-            .min(options.max_radial_stock_mm);
-        // The allowance describes the incoming surface. A cut at that
-        // offset would trace the rougher's last pass without taking a
-        // radial increment. Divide the stock into positive cuts ending on
-        // the finished wall. A zero allowance still requests one finish.
-        let radial_steps = ((options.radial_allowance_mm / radial_step).ceil() as usize).max(1);
-        let passes_per_level = radial_steps.saturating_add(usize::from(options.spring_pass));
+        if self
+            .finishing
+            .is_some_and(|finish| finish.stepover > options.max_radial_stock_mm)
+        {
+            return Err(invalid(
+                "The finishing stepover exceeds the radial stock limit.",
+            ));
+        }
         let mut passes = Vec::new();
         let mut reports = Vec::with_capacity(self.bands.len());
         let mut leftovers = Vec::new();
@@ -302,47 +340,6 @@ impl WallFinish {
                 return Err(invalid(
                     "Supply a wall with a known clear side and a top above its floor clearance.",
                 ));
-            }
-            let stepdown = if options.full_depth && height <= options.flute_length_mm {
-                height
-            } else {
-                options.stepdown_mm.min(options.flute_length_mm)
-            };
-            let count = (height / stepdown).ceil().max(1.0) as usize;
-            if count.saturating_mul(passes_per_level) > MAX_PASSES - passes.len() {
-                return Err(invalid(
-                    "Wall finishing exceeds the pass limit. Increase stepdown or decrease radial allowance.",
-                ));
-            }
-            let mut steps = Vec::with_capacity(count * passes_per_level);
-            let mut depths = Vec::with_capacity(count);
-            let mut previous = band.top;
-            for index in 1..=count {
-                let depth = if index == count {
-                    floor
-                } else {
-                    band.top - height * (index as f64 / count as f64)
-                };
-                if depth >= previous {
-                    return Err(invalid(
-                        "The wall stepdown is too small for this setup depth.",
-                    ));
-                }
-                previous = depth;
-                depths.push(depth);
-                steps.extend((0..radial_steps).rev().map(|remaining| Level {
-                    depth,
-                    finish_stock: options.radial_allowance_mm
-                        * (remaining as f64 / radial_steps as f64),
-                    finishing: remaining == 0,
-                }));
-                if options.spring_pass {
-                    steps.push(Level {
-                        depth,
-                        finish_stock: 0.0,
-                        finishing: true,
-                    });
-                }
             }
             let seam_tolerance = ctx.tolerance.share(ToleranceStage::Fitting) / 8.0;
             let guide = if boundary.contour.is_closed() {
@@ -370,33 +367,26 @@ impl WallFinish {
                 boundary.clone()
             };
             let profile = self.contour(guide, band);
-            let prepared = match profile.prepare_levels(ctx, &steps, Projection::CheckOnlyAnalytic)
-            {
-                Ok(prepared) => prepared.passes,
-                Err(error)
-                    if matches!(
-                        error.kind,
-                        PlanErrorKind::RegionEmpty | PlanErrorKind::CutterTooLarge
-                    ) =>
-                {
-                    leftovers.push(WallLeftover {
-                        band: band_index,
-                        at: boundary.contour.segments()[0].point_at(0.5).extend(floor),
-                        corner: None,
-                    });
-                    reports.push(WallBandReport {
-                        mesh_reserve_mm: band.mesh_reserve_mm,
-                        axial_depths_mm: Vec::new(),
-                        radial_passes_per_level: 0,
-                        max_stepdown_mm: 0.0,
-                        passes: 0,
-                    });
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            if prepared.len() > MAX_PASSES - passes.len() {
-                return Err(invalid("Wall finishing exceeds the pass limit."));
+            let prepared = profile
+                .prepare_profile(
+                    ctx,
+                    ProfileMode::Band {
+                        allowance: options.radial_allowance_mm,
+                        max_step: self
+                            .radial_step_limits_mm
+                            .as_ref()
+                            .map_or(options.max_radial_stock_mm, |steps| {
+                                steps[band_index].min(options.max_radial_stock_mm)
+                            }),
+                    },
+                    MAX_PASSES - passes.len(),
+                )?
+                .passes;
+            let mut depths = Vec::new();
+            let mut max_radial_passes = 0;
+            for group in prepared.chunk_by(|a, b| a.info().depth == b.info().depth) {
+                depths.push(group[0].info().depth);
+                max_radial_passes = max_radial_passes.max(group.len());
             }
             leftovers.extend(corner_leftovers(
                 boundary,
@@ -408,9 +398,9 @@ impl WallFinish {
             ));
             reports.push(WallBandReport {
                 mesh_reserve_mm: band.mesh_reserve_mm,
+                max_stepdown_mm: height / depths.len() as f64,
                 axial_depths_mm: depths,
-                radial_passes_per_level: prepared.len() / count,
-                max_stepdown_mm: height / count as f64,
+                radial_passes_per_level: max_radial_passes,
                 passes: prepared.len(),
             });
             for mut pass in prepared {
@@ -422,16 +412,6 @@ impl WallFinish {
                 passes.push(pass);
             }
         }
-        if passes.is_empty() {
-            return Err(pattern_error(
-                ctx,
-                leftovers
-                    .first()
-                    .map(|leftover| (leftover.at.truncate(), leftover.at.z)),
-                PlanErrorKind::CutterTooLarge,
-                "No part of the selected wall is reachable with this cutter. Select a smaller cutter.",
-            ));
-        }
         let _ = self.report.set(WallReport {
             bands: reports,
             leftovers,
@@ -440,7 +420,7 @@ impl WallFinish {
     }
 }
 
-impl Pattern for WallFinish {
+impl Pattern for BandedContour {
     fn authorized_removal(&self, _ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
         Ok(RemovalVolumes::from_cylinders(self.modeled_bores.clone()))
     }
@@ -553,7 +533,7 @@ mod tests {
 
     use super::*;
 
-    fn wall(boundary: Boundary, change: impl FnOnce(&mut WallOptions)) -> WallFinish {
+    fn wall(boundary: Boundary, change: impl FnOnce(&mut WallOptions)) -> BandedContour {
         let mut options = WallOptions {
             stepdown_mm: 1.1,
             radial_allowance_mm: 0.6,
@@ -569,7 +549,7 @@ mod tests {
             start: None,
         };
         change(&mut options);
-        WallFinish::new(
+        BandedContour::new(
             vec![WallBand {
                 mesh_reserve_mm: 0.0,
                 boundary,
@@ -580,7 +560,7 @@ mod tests {
         )
     }
 
-    fn plan(wall: &WallFinish) -> Result<Vec<Pass>, PlanError> {
+    fn plan(wall: &BandedContour) -> Result<Vec<Pass>, PlanError> {
         let chart = PlaneChart::new(
             Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap(),
         );
@@ -665,6 +645,126 @@ mod tests {
                     direction == Direction::Climb
                 );
             }
+        }
+    }
+
+    #[test]
+    fn explicit_finish_reserves_the_wall_through_stepdowns_and_wears_only_on_finish() {
+        use chipwise_toolpath::CompensationSide;
+
+        let mut pattern = wall(open_boundary(), |options| {
+            options.radial_allowance_mm = 0.9;
+            options.final_offset_mm = 0.04;
+            options.direction = Direction::Conventional;
+        })
+        .with_floor_skin_by_band(vec![0.1])
+        .with_finishing(Some(Finishing {
+            count: 2,
+            stepover: 0.15,
+        }))
+        .with_compensation(Compensation::Wear);
+        pattern.bands[0].mesh_reserve_mm = 0.01;
+        let links = pattern.link_options();
+        assert_eq!(links.stock.finish.unwrap().max_width_mm, 0.35);
+        for leads in [links.leads.inbound, links.leads.outbound] {
+            assert!(matches!(leads.as_slice(), [LeadStyle::TangentLine { .. }]));
+        }
+        let passes = plan(&pattern).unwrap();
+        // Take 0.6 in two increments at each depth, then two 0.15 mm
+        // passes and one spring pass at full depth. Keep both offsets.
+        let stock = [0.6, 0.3, 0.6, 0.3, 0.15, 0.0, 0.0];
+        assert_eq!(passes.len(), stock.len());
+        for (index, (pass, remaining)) in passes.iter().zip(stock).enumerate() {
+            let Pass::Chart {
+                path,
+                info,
+                projection,
+            } = pass
+            else {
+                panic!("expected a chart pass")
+            };
+            assert_eq!(info.id, index as u32);
+            assert_eq!(info.depth, if index < 2 { -1.05 } else { -2.1 });
+            assert_eq!(info.wear, (index >= 4).then_some(CompensationSide::Right));
+            assert_eq!(info.finish_axial_limit_mm, Some(0.1));
+            assert!(matches!(
+                projection,
+                Some(chipwise_camcore::pipeline::Projection::CheckOnlyAnalytic)
+            ));
+            assert!((path.segments[0].from().y + 1.05 + remaining).abs() < 1e-9);
+        }
+        let report = &pattern.report().unwrap().bands[0];
+        assert_eq!(report.axial_depths_mm, [-1.05, -2.1]);
+        assert_eq!(report.radial_passes_per_level, 5);
+        assert_eq!(report.passes, 7);
+    }
+
+    #[test]
+    fn reducing_preparation_step_preserves_explicit_finish_spacing() {
+        let pattern = wall(open_boundary(), |options| {
+            options.full_depth = true;
+            options.spring_pass = false;
+            options.radial_allowance_mm = 0.75;
+        })
+        .with_radial_step_limit(0.125)
+        .with_finishing(Some(Finishing {
+            count: 2,
+            stepover: 0.25,
+        }));
+        let passes = plan(&pattern).unwrap();
+        assert_eq!(passes.len(), 4);
+        for (pass, stock) in passes.iter().zip([0.625, 0.5, 0.25, 0.0]) {
+            let Pass::Chart { path, .. } = pass else {
+                panic!("expected a chart pass")
+            };
+            assert!((path.segments[0].from().y + 1.0 + stock).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn band_limits_and_common_compensation_rules_reject_invalid_schedules() {
+        for (count, stepover) in [(0, 0.1), (1, 0.36), (1, f64::NAN), (usize::MAX, 0.1)] {
+            let pattern =
+                wall(open_boundary(), |_| {}).with_finishing(Some(Finishing { count, stepover }));
+            assert_eq!(
+                plan(&pattern).unwrap_err().kind,
+                PlanErrorKind::InvalidInput
+            );
+        }
+        let alternating = wall(open_boundary(), |options| {
+            options.direction = Direction::BothWays { climb_first: true };
+        })
+        .with_compensation(Compensation::Wear);
+        assert_eq!(
+            plan(&alternating).unwrap_err().kind,
+            PlanErrorKind::InvalidInput
+        );
+        let tiny = wall(open_boundary(), |_| {}).with_radial_step_limit(f64::MIN_POSITIVE);
+        assert_eq!(plan(&tiny).unwrap_err().kind, PlanErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn radial_retry_only_subdivides_the_selected_run() {
+        for (limits, expected) in [([0.15, 0.35], [4, 2]), ([0.35, 0.15], [2, 4])] {
+            let mut pattern = wall(open_boundary(), |options| {
+                options.full_depth = true;
+                options.spring_pass = false;
+            });
+            let mut other = pattern.bands[0].clone();
+            other.cut_z = -1.4;
+            pattern.bands.push(other);
+            let pattern = pattern.with_radial_step_limits(limits.to_vec());
+            let passes = plan(&pattern).unwrap();
+            assert_eq!(passes.len(), 6);
+            let report = pattern.report().unwrap();
+            for (band, count) in report.bands.iter().zip(expected) {
+                assert_eq!(band.radial_passes_per_level, count);
+            }
+            let invalid = pattern.with_radial_step_limits(vec![0.1]);
+            assert_eq!(
+                plan(&invalid).unwrap_err().kind,
+                PlanErrorKind::InvalidInput
+            );
         }
     }
 
@@ -879,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_unreachable_band_and_refuses_when_none_fit() {
+    fn refuses_an_unreachable_band_even_if_other_bands_fit() {
         let small_round = Contour2::new(
             vec![Seg2::Arc {
                 from: Point2::new(0.8, 0.0),
@@ -908,12 +1008,11 @@ mod tests {
             top: 0.0,
             cut_z: -2.10,
         });
-        assert_eq!(plan(&pattern).unwrap().len(), 6);
-        let report = pattern.report().unwrap();
-        assert_eq!(report.bands[0].passes, 0);
-        assert_eq!(report.leftovers.len(), 1);
-        assert_eq!(report.leftovers[0].band, 0);
-        assert_eq!(report.leftovers[0].corner, None);
+        pattern.bands.reverse();
+        let partial = plan(&pattern).unwrap_err();
+        assert_eq!(partial.kind, PlanErrorKind::CutterTooLarge);
+        assert_eq!(partial.location, error.location);
+        assert!(pattern.report().is_none());
     }
 
     /// Wall bands are offset in a named plane, and the chart is read before
@@ -926,7 +1025,7 @@ mod tests {
 
         let cylinder = CylinderChart::new(Point3::ZERO, Unit3::X, 2.0, 0.0).unwrap();
         let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
-        let on_cylinder = |wall: &WallFinish| {
+        let on_cylinder = |wall: &BandedContour| {
             let error = wall
                 .generate(&PatternCtx {
                     op: &OpId("test-wall".into()),
@@ -941,13 +1040,13 @@ mod tests {
                 .unwrap_err();
             (error.stage, error.kind, error.location)
         };
-        let on_plane = |wall: &WallFinish| {
+        let on_plane = |wall: &BandedContour| {
             let error = plan(wall).unwrap_err();
             (error.stage, error.kind, error.location)
         };
         let valid = wall(open_boundary(), |_| {});
         let no_stepdown = wall(open_boundary(), |options| options.stepdown_mm = 0.0);
-        let no_band = WallFinish::new(Vec::new(), valid.options);
+        let no_band = BandedContour::new(Vec::new(), valid.options);
         let invalid = (Stage::Pattern, PlanErrorKind::InvalidInput, None);
         let unsupported = (Stage::Pattern, PlanErrorKind::UnsupportedChart, None);
         for pattern in [&no_stepdown, &no_band] {

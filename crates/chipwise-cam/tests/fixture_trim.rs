@@ -53,7 +53,8 @@ fn coupon_operation(step: &[u8], kind: &str) -> (Part, Planner, Job, String) {
         .job;
     let mut id = None;
     for operation in &mut job.operations {
-        operation.enabled = operation.kind.as_str() == kind;
+        operation.enabled = operation.kind.as_str() == kind
+            && (kind != "outside_profile" || operation.name == "Mill outside profile");
         if operation.enabled {
             id = Some(operation.id.clone());
             if kind == "outside_profile" {
@@ -708,7 +709,7 @@ fn profile_depth_names_the_deepest_loop_kept_over_a_seated_plate() {
     job.setups[0].fixture_clearance = Some(0.);
     let mut id = None;
     for op in &mut job.operations {
-        op.enabled = op.kind.as_str() == "outside_profile";
+        op.enabled = op.kind.as_str() == "outside_profile" && op.name == "Mill outside profile";
         if op.enabled {
             id = Some(op.id.clone());
             op.overrides.insert("breakthrough_mm".into(), json!(0.1));

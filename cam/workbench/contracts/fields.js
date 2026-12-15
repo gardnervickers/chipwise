@@ -15,10 +15,11 @@ export function stateOf(raw) {
 }
 
 // A spec visibility predicate over sibling values: {key, equals}, {key, in},
-// {key, truthy} or {all:[...]}.
-export function matchesVisibility(predicate, valueFor) {
+// {key, truthy}, {all:[...]} or {authoredOr:predicate}.
+export function matchesVisibility(predicate, valueFor, authored = false) {
   if (!predicate) return true;
-  if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor));
+  if (predicate.authoredOr) return authored || matchesVisibility(predicate.authoredOr, valueFor);
+  if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor, authored));
   const value = valueFor(predicate.key);
   if ('equals' in predicate) return value === predicate.equals;
   if ('in' in predicate) return [predicate.in].flat().includes(value);
@@ -28,5 +29,5 @@ export function matchesVisibility(predicate, valueFor) {
 // The fields whose visibility predicates hold for these values.
 export function shownFields(fields, values, ctx) {
   const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
-  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'));
 }

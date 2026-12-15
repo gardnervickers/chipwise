@@ -141,13 +141,14 @@ pub const SLOPE_OVERLAP: Param<f64> = Param::new(&settings::SLOPE_OVERLAP);
 
 pub const BREAKTHROUGH: Param<f64> = Param::new(&settings::BREAKTHROUGH);
 pub const LEAVE_FLOORS: Param<f64> = Param::new(&settings::LEAVE_FLOORS);
+pub const STARTING_STOCK: Param<f64> = Param::new(&settings::STARTING_STOCK);
 pub const LEAVE_WALLS: Param<f64> = Param::new(&settings::LEAVE_WALLS);
 pub const LEAVE: Param<f64> = Param::new(&settings::LEAVE);
 pub const COMPENSATION: Param<str> = Param::new(&settings::COMPENSATION);
 pub const CONTAINMENT: Param<Value> = Param::new(&settings::CONTAINMENT);
 pub const SIDE: Param<str> = Param::new(&settings::SIDE);
 pub const SPRING_PASSES: Param<f64> = Param::new(&settings::SPRING_PASSES);
-pub const FINISH_PASSES: Param<f64> = Param::new(&settings::CONTOUR_FINISH_PASSES);
+pub const FINISH_PASSES: Param<f64> = Param::new(&settings::FINISH_PASSES);
 pub const FINISH_STEPDOWN_MODE: Param<str> = Param::new(&settings::CONTOUR_FINISH_STEPDOWN_MODE);
 pub const FINISH_STEPOVER: Param<f64> = Param::new(&settings::FINISH_STEPOVER);
 pub const FULL_DEPTH_FINISH: Param<bool> = Param::new(&settings::FULL_DEPTH_FINISH);

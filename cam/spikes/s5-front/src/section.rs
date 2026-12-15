@@ -142,10 +142,25 @@ pub(crate) struct LevelGap {
     pub(crate) depth: f64,
 }
 
+pub(crate) struct LevelPass {
+    pub(crate) points: Vec<Point>,
+    /// Only this version can be split if a cut is refused.
+    pub(crate) plain: Option<Vec<Point>>,
+}
+
+impl From<Vec<Point>> for LevelPass {
+    fn from(points: Vec<Point>) -> Self {
+        Self {
+            points,
+            plain: None,
+        }
+    }
+}
+
 /// One level as the planner proposes it. The judge decides every move.
 pub struct LevelPlan {
     /// The ordered cutting passes, as chart points.
-    pub(crate) passes: Vec<Vec<Point>>,
+    pub(crate) passes: Vec<LevelPass>,
     pub(crate) entries: Vec<HelixEntry>,
     /// For each pass, the floor route the planner proposes to its start.
     pub(crate) proposed: Vec<Option<Vec<Point>>>,

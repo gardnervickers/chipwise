@@ -731,20 +731,20 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         Card(
             "Leave on walls",
             "wallSkin",
-            "Zero lets the floor cutter reach the walls and islands. To leave material for a separate wall finish, set a positive distance per side. A strip of floor this wide can also remain at the foot of each wall.",
+            "Zero lets the floor cutter reach the walls and islands. To leave material for a later contour pass, set a positive distance per side. A strip of floor this wide can also remain at the foot of each wall.",
         ),
     ),
     (
-        &["wallFinish"],
-        &LEAVE_WALLS,
+        &["contour"],
+        &STARTING_STOCK,
         Card(
             "Starting radial allowance",
             "wallSkin",
-            "Stock left per side by the previous cut. The tool removes it in one pass if the radial limit allows, or splits it across smaller cuts. Zero still requests a finish pass.",
+            "Radial material per side left by the previous cut. The contour can remove it across multiple passes within the radial limit.",
         ),
     ),
     (
-        &["wallFinish"],
+        &["contour"],
         &LEAVE_FLOORS,
         Card(
             "Floor clearance",

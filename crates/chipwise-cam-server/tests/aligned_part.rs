@@ -194,8 +194,13 @@ fn flip_coupon_aligned_and_shifted_replay() {
     // pockets cut, which takes most of this part's planning time.
     let mut job = outlined(&part, Job::default());
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == OpKind::OutsideProfile
-            || operation.kind == OpKind::Facing && operation.setup == "top";
+        let outside_cut = operation.kind == OpKind::OutsideProfile
+            && matches!(
+                operation.name.as_str(),
+                "Mill outside profile" | "Rough outside wall stock"
+            );
+        operation.enabled =
+            outside_cut || operation.kind == OpKind::Facing && operation.setup == "top";
     }
     // The default stock stands 1 mm above the 40 x 30 mm top face.
     aligned_and_shifted_replay(FLIP, "flip", &job, 40.0 * 30.0 * 1.0);

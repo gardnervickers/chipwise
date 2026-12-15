@@ -3,8 +3,7 @@
 
 use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
-    Job, OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::NextRegistry,
+    Job, OperationPlanningSource, Planned, Planner, analyse_step, engine::NextRegistry,
 };
 use serde_json::{Value, json};
 
@@ -207,10 +206,8 @@ fn facing_and_finishing_stamp_rates_when_the_link_choices_hold() {
     let mut edited = Vec::new();
     for op in &cold.job.operations {
         if !op.enabled
-            || !matches!(
-                op.kind,
-                OpKind::Facing | OpKind::FlatFinish | OpKind::WallFinish
-            )
+            || !(matches!(op.kind, OpKind::Facing | OpKind::FlatFinish)
+                || (op.kind == OpKind::OutsideProfile && op.name.starts_with("Finish ")))
         {
             continue;
         }

@@ -43,6 +43,9 @@ impl CurveSources {
 /// Nominal guides, before cutter compensation, seam choice or pass scheduling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileIntent {
+    /// Per-guide axial limits and clearance when the selected contours follow model walls.
+    /// The scalar depths below summarize the deepest cut across these bands.
+    pub walls: Option<super::WallIntent>,
     pub frame: OperationFrame,
     pub sources: CurveSources,
     /// Connected runs in source order. Inside is left on an open guide.

@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { S } from '../app/state.ts';
-import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, editorGeometry, geometryEditor, geometryListHover, geometrySaving, moveSurfaceAssignment, reuseSurfaceAssignmentFaces, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft, surfaceGroupActions, surfaceGroupFaces, surfaceMembership } from '../app/geometry.ts';
+import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, editorGeometry, geometryEditor, geometryListHover, geometrySaving, moveSurfaceAssignment, reuseSurfaceAssignmentFaces, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft, surfaceGroupActions, surfaceGroupFaces, surfaceGroupRole, surfaceMembership } from '../app/geometry.ts';
 import { ADDITIONAL_AXIAL_STOCK, ADDITIONAL_CLEARANCE, groupValue, hasDuplicateGroup, matchesGroupRow, surfaceAction, surfaceActions, surfaceKey, type GeometryGroup, type GroupOverride } from '../lib/geometryGroups.ts';
 import { faceKey } from '../lib/geometryEdit.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
@@ -33,7 +33,10 @@ export function GroupAllowances({op}: {op: any}) {
   const fields = S.manifest!.fields(op.kind);
   const assignment = surfaceAssignmentDraft(op);
   const actions = surfaceGroupActions(op);
-  if (!actions.length && !groups.length && !saved.length) return null;
+  const wallBands = surfaceGroupRole(op)?.membership === 'resolvedGroups';
+  const canPick = surfaceGroupFaces(op).length > 0;
+  const canAdd = actions.length > 0 && (!wallBands || canPick || groups.length > 0);
+  if (!canAdd && !groups.length && !saved.length && !assignment) return null;
   const features: any[] = S.features.get(S.doc.opSetup.get(op.id)) ?? [];
   const centers = new Map<string, number[]>();
   for (const f of features) {
@@ -41,7 +44,6 @@ export function GroupAllowances({op}: {op: any}) {
     if (point && f.faces?.length === 1 && f.id === f.faces[0]) centers.set(faceKey(f.id), point);
   }
   const disabled = Boolean(job.planning || S.edits.size || S.preview?.applying || geometryEditor(op).draft || geometrySaving(op) || pickBox(op) || S.live || S.orientPick || S.valuePick);
-  const canPick = surfaceGroupFaces(op).length > 0;
   const duplicate = assignment && hasDuplicateGroup(saved, {selector:{faces:assignment.faces}, role:assignment.role}, assignment.entry);
   const sources = assignment ? faceSources(job.setups, op.id).filter((source) => surfaceMembership(op, source.faces)) : [];
   const row = (group: GeometryGroup, entry?: GroupOverride) =>
@@ -53,7 +55,7 @@ export function GroupAllowances({op}: {op: any}) {
       <span class="label" id={label}>Surface Manager</span>
       {job.planning && <span class="allowance-status" role="status">Planning</span>}
     </div>
-    {!assignment && actions.length > 0 && <div class="acts">
+    {!assignment && canAdd && <div class="acts">
       {actions.map((role) => <button type="button" key={role} class="btn quiet small" disabled={disabled || !canPick}
         onClick={() => startSurfaceAssignment(op, role)}>Add {surfaceActions[role]} group</button>)}
     </div>}
@@ -85,11 +87,13 @@ export function GroupAllowances({op}: {op: any}) {
         const role = surfaceAction(entry);
         return <li key={`unavailable:${surfaceKey(entry)}:${index}`} class="feature-allowance">
         <div class="allowance-head">
-          <span>{surfaceActions[role]} surfaces unavailable</span>
+          <span>{wallBands ? 'Inactive wall group' : `${surfaceActions[role]} surfaces unavailable`}</span>
           <span class="allowance-detail">Faces {entry.selector.faces.join(', ')}</span>
           <IconButton class="allowance-clear" icon="close" label="Remove surface assignment" small disabled={disabled || !!assignment}
             onClick={() => clearGeometryGroup(op, entry, job)} />
         </div>
+        {wallBands && shown.enabled && !job.planning &&
+          <div class="allowance-detail">These faces do not match a wall band in the current contour.</div>}
         {Object.entries(entry.params).map(([key, value]) => {
           const name = fieldLabel(key, fields.find((field: any) => field.key === key));
           const clear = `Clear ${name.toLowerCase()} override`;
@@ -100,7 +104,7 @@ export function GroupAllowances({op}: {op: any}) {
               onClick={() => editGeometryGroup(op, entry, index, key, null, clear, job)} />
           </div>;
         })}
-        {actions.includes(role) && <div class="allowance-field">
+        {actions.includes(role) && (!wallBands || canPick) && <div class="allowance-field">
           <button type="button" class="btn quiet small" disabled={disabled || !!assignment || !canPick}
             onClick={() => startSurfaceAssignment(op, role, entry)}>Edit faces</button>
         </div>}

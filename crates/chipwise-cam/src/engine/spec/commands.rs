@@ -112,6 +112,17 @@ const fn method(
     }
 }
 
+const CONTOUR_SEARCH: &[&str] = &[
+    "profile",
+    "contour",
+    "outside",
+    "cut out",
+    "outline",
+    "wall finish",
+    "finish walls",
+    "side",
+];
+
 static COMMANDS: &[Command] = &[
     Command {
         id: CommandId::FaceStock,
@@ -148,10 +159,9 @@ static COMMANDS: &[Command] = &[
     Command {
         id: CommandId::FinishFaces,
         label: "Finish faces",
-        search: &["finish", "finishing", "surface", "floor", "wall"],
+        search: &["finish", "finishing", "surface", "floor"],
         methods: &[
             method("flat", "Flat finish", "flatFinish", &["flat", "floor"]),
-            method("wall", "Finish walls", "wallFinish", &["wall", "side"]),
             method(
                 "parallel",
                 "Parallel finish",
@@ -199,14 +209,9 @@ static COMMANDS: &[Command] = &[
     },
     Command {
         id: CommandId::Profile,
-        label: "Profile",
-        search: &["profile", "contour", "outside", "cut out"],
-        methods: &[method(
-            "contour",
-            "Contour",
-            "contour",
-            &["contour", "outline"],
-        )],
+        label: "2D Contour",
+        search: CONTOUR_SEARCH,
+        methods: &[method("contour", "2D Contour", "contour", CONTOUR_SEARCH)],
     },
     Command {
         id: CommandId::MillSlot,
@@ -575,6 +580,53 @@ mod tests {
                 assert!(std::ptr::eq(found, method));
             }
         }
+    }
+
+    #[test]
+    fn one_contour_method_owns_profiles_and_wall_finishing() {
+        let (owner, method) = method_for_client("contour").unwrap();
+        let strategy = method.strategy().unwrap();
+        assert_eq!(owner, CommandId::Profile);
+        assert_eq!(strategy.native_kind, OpKind::OutsideProfile);
+        assert_eq!(strategy.client_kinds.len(), 1);
+        assert!(find_method(CommandId::FinishFaces, "wall").is_none());
+        for term in ["wall finish", "profile", "contour"] {
+            assert!(method.search.contains(&term));
+        }
+
+        let mut visible = std::collections::BTreeSet::new();
+        for field in strategy
+            .inspector_common
+            .iter()
+            .chain(strategy.inspector_fields)
+        {
+            assert!(
+                visible.insert(field.client),
+                "duplicate field {}",
+                field.client
+            );
+        }
+        for field in [
+            &settings::STARTING_STOCK,
+            &settings::LEAVE_WALLS,
+            &settings::LEAVE_FLOORS,
+            &settings::FINISH_PASSES,
+            &settings::FINISH_STEPOVER,
+            &settings::SPRING_PASSES,
+            &settings::ROUGHING_STEPOVER,
+            &settings::START_POINT,
+        ] {
+            assert!(visible.contains(field.client), "missing {}", field.client);
+            assert!(field.maps && strategy.settings.iter().any(|s| std::ptr::eq(*s, field)));
+        }
+        let check = |pins: Value| validate_options(owner, method.id, pins.as_object().unwrap());
+        assert!(check(json!({"finishPasses": 0, "leaveWalls": 0.2})).is_ok());
+        assert!(
+            check(json!({"starting_stock_mm": 0.3, "finish_passes": 2, "finish_stepover_mm": 0.1}))
+                .is_ok()
+        );
+        assert!(check(json!({"startingStock": -0.1})).is_err());
+        assert!(check(json!({"finishPasses": 0.5})).is_err());
     }
 
     #[test]

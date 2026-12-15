@@ -716,7 +716,7 @@ mod tests {
                         {"selector":{"faces":[wall]},"params":{"leaveFloors":0.15}}
                     ]))
                     .unwrap(),
-                    ..crate::Operation::new(crate::spec::OpKind::WallFinish)
+                    ..crate::Operation::new(crate::spec::OpKind::OutsideProfile)
                 },
             ],
             ..Job::default()

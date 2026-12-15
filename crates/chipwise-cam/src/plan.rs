@@ -389,6 +389,7 @@ pub(crate) fn indexed_profile(
         floor,
         error,
     )
+    .map(|exterior| exterior.map(|e| e.outline))
 }
 
 fn facing_template(frame: &Frame, part_top: f64, faces: &HashMap<u64, &Value>) -> Option<Value> {
@@ -488,7 +489,7 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
         "indices": mesh["indices"].clone(),
         "face_ranges": mesh["faces"].clone(),
     });
-    Ok(operation_geometry::solids(
+    let (operations, _) = operation_geometry::solids(
         mesh,
         &all,
         &frame,
@@ -500,10 +501,11 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
         &[],
         &[],
         false,
-    )
-    .into_iter()
-    .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)
-    .collect())
+    );
+    Ok(operations
+        .into_iter()
+        .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)
+        .collect())
 }
 
 /// Chamfer and deburr templates for the edges a setup document's chart (an
@@ -2166,7 +2168,7 @@ fn edge_operations(
         let targets: std::collections::BTreeSet<_> =
             outer.iter().map(|segment| segment.2).collect();
         let mut geometry = json!({
-            "kind": strategy_targets::WALL_FINISH, "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
+            "kind": strategy_targets::OUTSIDE_PROFILE, "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
         });
         operation_geometry::attach_exterior_wall_band(
             &mut geometry,
@@ -2742,7 +2744,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
         let second = (Some(*name) == opposite).then_some(second_floor).flatten();
-        let mut opposite_profile = false;
+        let mut outside_finish = None;
         if *name == rough_from || second.is_some() {
             let part = part_in(frame);
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
@@ -2828,7 +2830,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                                 .collect::<Vec<_>>()
                         );
                     }
-                    let mut solid_ops = operation_geometry::solids(
+                    let (mut solid_ops, outline) = operation_geometry::solids(
                         m,
                         triangles.as_deref().expect("qualified mesh"),
                         frame,
@@ -2841,12 +2843,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                         all_features,
                         *name == rough_from,
                     );
-                    if solid_ops
-                        .last()
-                        .is_some_and(|op| op["kind"] == strategy_targets::OUTSIDE_PROFILE)
-                    {
-                        outside_profile = solid_ops.pop();
-                    }
+                    outside_profile = outline;
                     if second.is_some()
                         && options.second_side_grip.is_some()
                         && let Some(profile) = operation_geometry::outer_wall_target(
@@ -2858,8 +2855,8 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                             error,
                         )?
                     {
-                        opposite_profile = true;
-                        outside_profile = Some(profile);
+                        outside_profile = Some(profile.outline);
+                        outside_finish = Some(profile.wall);
                     }
                     let mut surface_finishes = Vec::new();
                     if *name == rough_from {
@@ -2892,7 +2889,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                         .filter_map(Value::as_u64)
                         .collect();
                     solid_ops.retain(|op| {
-                        let shoulder = op["kind"] == strategy_targets::WALL_FINISH
+                        let shoulder = op["kind"] == strategy_targets::OUTSIDE_PROFILE
                             && op["target_key"]
                                 .as_str()
                                 .is_some_and(|key| key.starts_with("shoulder-"));
@@ -2938,7 +2935,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         picked_holes::bind_walls(&mut hole_ops, &hole_features, &faces);
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
-            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
+            op["kind"] == strategy_targets::OUTSIDE_PROFILE
                 || operation_geometry::is_recessed_floor(op)
         }) && !adjacent_bores.is_empty()
         {
@@ -2981,7 +2978,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             if options.finish_outer
                 && !edges
                     .iter()
-                    .any(|op| op["kind"] == strategy_targets::WALL_FINISH)
+                    .any(|op| op["kind"] == strategy_targets::OUTSIDE_PROFILE)
                 && let Some(error) = ops
                     .iter()
                     .find(|op| op["kind"] == strategy_targets::ROUGHING)
@@ -2989,13 +2986,13 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 && let Some(profile) =
                     operation_geometry::outer_wall_target(m, all, frame, &faces, floor, error)?
             {
-                edges.insert(0, profile);
+                edges.insert(0, profile.wall);
             }
             ops.extend(setup_slots);
             ops.extend(
                 edges
                     .into_iter()
-                    .filter(|op| !has_profile || op["kind"] != strategy_targets::WALL_FINISH),
+                    .filter(|op| !has_profile || op["kind"] != strategy_targets::OUTSIDE_PROFILE),
             );
             skipped.retain(|s: &Value| {
                 !chamfered
@@ -3005,6 +3002,10 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         } else {
             ops.extend(setup_slots);
         }
+        // Chamfers follow the outside contour. On the opposite side,
+        // prepare the stock outline before finishing the wall. Only the
+        // outline owns the complete exterior edge selection.
+        let opposite_profile = outside_finish.is_some();
         let mut exterior_contour = None;
         if opposite_profile && let (Some(mesh), Some(profile)) = (mesh, outside_profile.as_mut()) {
             let (_, [_, _, part_top]) =
@@ -3012,22 +3013,13 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             let edge_ids =
                 operation_geometry::exterior_contour_edges(mesh, frame, &faces, profile, part_top);
             profile["contour_edge_ids"] = json!(edge_ids);
+            profile["target_key"] = json!("prepare-outside-wall");
+            profile["boundaries"] = json!("outer");
+            profile["wall_stock_preparation"] = json!(true);
             exterior_contour = Some(json!({ "edges": edge_ids, "faces": profile["target_faces"] }));
         }
-        // Chamfers follow the outside profile, which prepares the outer
-        // wall below the edges they break.
-        if let Some(wall) = outside_profile.as_ref().filter(|op| {
-            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
-                && op["needs_roughing"] == true
-        }) {
-            let mut preparation = wall.clone();
-            preparation["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
-            preparation["target_key"] = json!("prepare-outside-wall");
-            preparation["boundaries"] = json!("outer");
-            preparation["wall_stock_preparation"] = json!(true);
-            ops.push(preparation);
-        }
         ops.extend(outside_profile);
+        ops.extend(outside_finish);
         if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {
             let chamfers =
                 operation_geometry::chamfers(mesh, triangles, frame, &faces, all_features, holes);

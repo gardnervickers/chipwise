@@ -520,9 +520,7 @@ fn chuck_boxes(
     // The view draws the chuck round over the boxes for its body and jaws.
     // The tailstock has the same tapered mesh for checks and display.
     let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
-    let round = |from: f64, to: f64, radius: f64| {
-        json!({"start": end(from), "end": end(to), "radius": radius})
-    };
+    let round = |from: f64, to: f64, radius: f64| json!({"start": end(from), "end": end(to), "radius": radius});
     let outer = chuck.diameter / 2.;
     let mut chuck_body = resolved_box(
         "chuck",
@@ -748,7 +746,9 @@ impl FixtureItem {
         };
         let height = bounds.max[2] - bounds.min[2];
         match seat {
-            Some(Seat::StockTop) => (bounds.min[2], bounds.max[2]) = (stock.max[2], stock.max[2] + height),
+            Some(Seat::StockTop) => {
+                (bounds.min[2], bounds.max[2]) = (stock.max[2], stock.max[2] + height)
+            }
             Some(Seat::StockBottom) => {
                 let top = stock.min[2] - self.stock_bottom_gap.unwrap_or(0.);
                 (bounds.min[2], bounds.max[2]) = (top - height, top);
@@ -1341,7 +1341,7 @@ pub(crate) fn limit_side_depth(
     operation: &mut Value,
 ) -> Option<f64> {
     // Fixed-axis wall and slot paths are clipped against the actual jaw meshes.
-    if matches!(geometry["kind"].as_str(), Some("wall_finish" | "slot")) {
+    if geometry["kind"] == "slot" || crate::engine::contour::has_walls(geometry) {
         return None;
     }
     let minimum = lowest_side_depth(setup)?;
@@ -1522,8 +1522,14 @@ mod tests {
                 "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
                 "stock":stock, "incoming_stock":stock, "gripped_stock":stock});
             // Placed when the stock's top was at 0 and its bottom at -10.
-            resolve_in(&mut setup, &fixtures(0.), Some(SetupFixture::Clamp), part, &Value::Null)
-                .unwrap();
+            resolve_in(
+                &mut setup,
+                &fixtures(0.),
+                Some(SetupFixture::Clamp),
+                part,
+                &Value::Null,
+            )
+            .unwrap();
             let z = |id: &str| {
                 let item = setup["fixtures"]
                     .as_array()
@@ -1532,7 +1538,10 @@ mod tests {
                     .find(|item| item["id"] == id)
                     .unwrap()
                     .clone();
-                [item["min"][2].as_f64().unwrap(), item["max"][2].as_f64().unwrap()]
+                [
+                    item["min"][2].as_f64().unwrap(),
+                    item["max"][2].as_f64().unwrap(),
+                ]
             };
             (z("toe"), z("plate"), z("block"))
         };
@@ -1664,7 +1673,10 @@ mod tests {
                 .iter()
                 .find(|item| item["id"] == id)
                 .unwrap_or_else(|| panic!("{id} in {}", setup["fixtures"]));
-            [item["min"][2].as_f64().unwrap(), item["max"][2].as_f64().unwrap()]
+            [
+                item["min"][2].as_f64().unwrap(),
+                item["max"][2].as_f64().unwrap(),
+            ]
         };
         let grip = setup["vise"]["gripDepth"].as_f64().unwrap();
         assert_eq!(z(&setup, "jaw-0"), [-20., -20. + grip]);

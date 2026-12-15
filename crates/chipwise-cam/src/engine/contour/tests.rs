@@ -1,5 +1,11 @@
 use crate::spec::OpKind;
-use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::Arc,
+    time::Instant,
+};
 
 use chipwise_camcheck::{
     Case, Fixture, Operation, ToolDefinition, benchmark::enforce_plan_budget, gate,
@@ -482,6 +488,24 @@ fn indexed_contour_refuses_wear_before_planning_motion() {
     );
 }
 
+fn outline_and_preparation_ids(plan: &Value) -> BTreeSet<&str> {
+    plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["operations"].as_array().unwrap())
+        .filter(|target| {
+            target["kind"] == OpKind::OutsideProfile
+                && matches!(
+                    target["target_key"].as_str(),
+                    Some("outside" | "prepare-outside-wall")
+                )
+                && target.get("wall_bands").is_none()
+        })
+        .map(|target| target["id"].as_str().unwrap())
+        .collect()
+}
+
 #[test]
 #[ignore = "STEP sample import and full posted contour replay"]
 fn samples_profile_through_the_app() {
@@ -500,9 +524,10 @@ fn samples_profile_through_the_app() {
             .plan_preview_with_registry(&part, job, &empty)
             .unwrap();
         baseline.job.step.filename = format!("{name}.step");
+        let scopes = outline_and_preparation_ids(&baseline.plan);
         let mut total = 0;
         for operation in &mut baseline.job.operations {
-            operation.enabled = operation.kind == OpKind::OutsideProfile;
+            operation.enabled = scopes.contains(operation.id.as_str());
             total += usize::from(operation.enabled);
         }
         assert!(total > 0, "{name} has no resolved exterior profile");
@@ -604,13 +629,14 @@ fn bracket_wear_profiles_through_the_app() {
         ..Job::default()
     };
     let registry = NextRegistry::default();
-    let mut job = planner
+    let baseline = planner
         .plan_preview_with_registry(&part, job, &registry)
-        .unwrap()
-        .job;
+        .unwrap();
+    let scopes = outline_and_preparation_ids(&baseline.plan);
+    let mut job = baseline.job;
     let mut profiles = Vec::new();
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == OpKind::OutsideProfile;
+        operation.enabled = scopes.contains(operation.id.as_str());
         if operation.enabled {
             operation
                 .overrides
@@ -1642,11 +1668,6 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
             "no cutter side",
         ),
         (
-            OpKind::WallFinish,
-            placed(ChainSide::Outside, 1., false),
-            "no cutter side",
-        ),
-        (
             OpKind::Roughing,
             placed(ChainSide::Inside, 0.5, false),
             "no cutter side",
@@ -1697,17 +1718,13 @@ fn tabs_and_wear_change_the_profile_motion() {
         workholding: Some(crate::Workholding::Plate),
         ..Job::default()
     };
-    let mut job = planner
+    let baseline = planner
         .plan_preview_with_registry(&part, job, &registry)
-        .unwrap()
-        .job;
-    let profile = job
-        .operations
-        .iter()
-        .find(|op| op.kind == crate::engine::spec::targets::OUTSIDE_PROFILE && op.setup == "top")
-        .unwrap()
-        .id
-        .clone();
+        .unwrap();
+    let scopes = outline_and_preparation_ids(&baseline.plan);
+    assert_eq!(scopes.len(), 1);
+    let profile = scopes.into_iter().next().unwrap().to_owned();
+    let mut job = baseline.job;
     for operation in &mut job.operations {
         operation.enabled = operation.id == profile;
     }

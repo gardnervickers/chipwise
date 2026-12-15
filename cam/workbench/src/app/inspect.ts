@@ -58,7 +58,9 @@ export function opGroups(op: any) {
     }
   }
   const chains = chainsFor(op);
-  const context = {kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
+  const lastContext = op.status === 'planning' && previous?.kind === op.kind ? previous.inspectorContext : undefined;
+  const context = {...(op.inspectorContext ?? lastContext),
+    kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
   const visible = shownFields(fields, values, {context}).filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};

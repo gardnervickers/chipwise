@@ -43,7 +43,6 @@ op_kinds! {
     Counterbore = "counterbore",
     Slot = "slot",
     Thread = "thread",
-    WallFinish = "wall_finish",
     EdgeChamfer = "edge_chamfer",
     Rest = "rest",
     RestRough = "rest_rough",
@@ -185,7 +184,9 @@ mod tests {
     #[test]
     fn every_kind_has_one_strategy() {
         for &kind in OpKind::ALL {
-            let planning = super::super::specs().iter().filter(|spec| spec.native_kind == kind);
+            let planning = super::super::specs()
+                .iter()
+                .filter(|spec| spec.native_kind == kind);
             assert_eq!(planning.count(), 1, "{kind}");
         }
     }

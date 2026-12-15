@@ -1651,15 +1651,16 @@ fn plan_job(
             },
             |kind| registry.supports(kind),
         );
-        let last_finish = |kind: OpKind| {
+        let last_finish = |bounded: bool| {
             targets.iter().rposition(|target| {
                 target["enabled"] == true
-                    && target["kind"] == kind
+                    && target["kind"] == strategy_targets::OUTSIDE_PROFILE
+                    && engine::contour::has_walls(target) == bounded
                     && target.get("refusal").is_none()
             })
         };
-        let wall_finish = last_finish(strategy_targets::WALL_FINISH);
-        let outside_profile = last_finish(strategy_targets::OUTSIDE_PROFILE);
+        let wall_finish = last_finish(true);
+        let outside_profile = last_finish(false);
         // A later wall finish needs exterior clearance to the full floor
         // unless a profile will remove the lower stock.
         let roughing_full_depth = |at| {
@@ -2394,7 +2395,7 @@ fn plan_job(
                     // lines join the notes on where the plan stopped short
                     // of the settings.
                     operation.readouts[engine::PlanningRecord::READOUT] = json!(planned.record);
-                    let limit_notes = engine::next_wall::LIMIT_NOTES;
+                    let limit_notes = engine::contour::bands::LIMIT_NOTES;
                     let mut lines = operation.readouts[limit_notes]
                         .as_array()
                         .cloned()
@@ -2965,7 +2966,7 @@ fn plan_job(
             .iter()
             .filter(|op| op.enabled)
             .flat_map(|op| {
-                op.readouts[engine::next_wall::LIMIT_NOTES]
+                op.readouts[engine::contour::bands::LIMIT_NOTES]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -3597,7 +3598,7 @@ fn normalize_geometry(
         }
         if matches!(
             operation.kind,
-            strategy_targets::FACING | strategy_targets::WALL_FINISH
+            strategy_targets::FACING | strategy_targets::OUTSIDE_PROFILE
         ) && operation.geometry.is_none()
             && operation.targets.is_none()
             && operation.enabled
@@ -3663,13 +3664,17 @@ fn adjoining_walls<'a>(
         .collect();
     entries
         .iter()
-        .filter(|(wall, _)| requested(wall) && strategy_targets::is_wall_finish(wall.kind))
+        .filter(|(wall, _)| requested(wall) && wall.kind == strategy_targets::OUTSIDE_PROFILE)
         .flat_map(|(wall, geometry)| {
-            geometry["wall_bands"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(move |band| (wall, geometry, band))
+            feature_groups::regions(geometry)
+                .iter()
+                .flat_map(move |region| {
+                    region["wall_bands"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(move |band| (wall, region, band))
+                })
         })
         .filter(move |(_, _, band)| {
             band["floor_z"].as_f64() == Some(floor)
@@ -3689,7 +3694,8 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
         .iter()
         .filter(|(op, target)| {
             requested(op)
-                && (strategy_targets::is_wall_finish(op.kind)
+                && (op.kind == strategy_targets::OUTSIDE_PROFILE
+                    && engine::contour::has_walls(target)
                     || strategy_targets::owns_flat_faces(op.kind) && target["top_face"] != true)
         })
         .filter_map(|(op, _)| op.order)
@@ -3974,6 +3980,15 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
         ])
     } else {
         json!([features, geometry["diameter"], geometry["spec"]])
+    };
+    // A qualified wall and a stock profile can share an entire face set
+    // and the same outer boundary. Bind a generated wall to its own level.
+    let fingerprint = if kind == strategy_targets::OUTSIDE_PROFILE.as_str()
+        && (geometry["wall_bands"].is_array() || geometry.get("refusal").is_some())
+    {
+        json!(["wall", geometry["floor_z"], fingerprint])
+    } else {
+        fingerprint
     };
     let hash = format!("{:x}", Sha256::digest(fingerprint.to_string()));
     format!("{setup}-{kind}-{}", &hash[..16])

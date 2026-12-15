@@ -652,9 +652,9 @@ pub(super) fn solids(
     slots: &[Value],
     features: &[Value],
     primary: bool,
-) -> Vec<Value> {
+) -> (Vec<Value>, Option<Value>) {
     let Some(ranges) = mesh["faces"].as_array() else {
-        return vec![];
+        return (vec![], None);
     };
     let section = Section {
         triangles: frame.triangles(triangles),
@@ -737,10 +737,10 @@ pub(super) fn solids(
         thickness,
         &roughing["surface_error_mm"],
     ));
-    if primary && let Some(outside) = profile(&section, part, floor) {
-        ops.push(outside);
-    }
-    ops
+    // Keep the stock outline separate from the pocket and shoulder contours.
+    // Only the outline is deferred until the other operations have run.
+    let outside = primary.then(|| profile(&section, part, floor)).flatten();
+    (ops, outside)
 }
 
 fn regular_flat(
@@ -890,6 +890,13 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// A stock outline and its finishing pass have independent qualifications.
+/// An indexed profile only needs the outline.
+pub(super) struct Exterior {
+    pub outline: Value,
+    pub wall: Value,
+}
+
 /// Recognize a bottom silhouette enclosed by its vertical outline.
 pub(super) fn outer_wall_target(
     mesh: &Value,
@@ -898,7 +905,7 @@ pub(super) fn outer_wall_target(
     faces: &HashMap<u64, &Value>,
     floor: f64,
     surface_error: f64,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Exterior>, String> {
     let Some(ranges) = mesh["faces"].as_array() else {
         return Ok(None);
     };
@@ -948,23 +955,27 @@ pub(super) fn outer_wall_target(
         frame,
     };
     Ok(boundary(&outer, faces, frame, &frame.rows)?.map(|outline| {
-        let mut geometry = json!({
-            "kind":strategy_targets::WALL_FINISH,
+        let mut outline = json!({
+            "kind":strategy_targets::OUTSIDE_PROFILE,
             "outer":outline,
             "floor_z":r(floor),
             "profile_stock_mm":(surface_error * 1000.).ceil() / 1000.,
             "needs_roughing":true,
             "target_faces":target_faces,
         });
+        let mut wall = outline.clone();
         wall::exterior(
             &section,
-            &mut geometry,
+            &mut wall,
             &outer,
             floor + 0.05,
             r(floor),
             Some(&json!(surface_error)),
         );
-        geometry
+        if let Some(top) = wall.get("top_z") {
+            outline["top_z"] = top.clone();
+        }
+        Exterior { outline, wall }
     }))
 }
 

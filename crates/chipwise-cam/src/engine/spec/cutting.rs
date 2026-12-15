@@ -44,7 +44,6 @@ pub(crate) enum CutModel {
     Smallest(CutKind),
     Slot,
     FlatFinish,
-    WallFinish,
     OutsideProfile,
     Surface(CutKind),
     RestFinish,
@@ -86,7 +85,6 @@ pub(super) const HOLES: CuttingSpec = CuttingSpec::new(CutModel::Holes, &["drill
 pub(super) const COUNTERBORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, END_MILL);
 pub(super) const SLOT: CuttingSpec = CuttingSpec::new(CutModel::Slot, END_MILL);
 pub(super) const THREAD: CuttingSpec = CuttingSpec::new(CutModel::ThreadMill, &["thread_mill"]);
-pub(super) const WALL: CuttingSpec = CuttingSpec::new(CutModel::WallFinish, END_MILL);
 pub(super) const CHAMFER: CuttingSpec =
     CuttingSpec::new(CutModel::Chamfer, &["chamfer_mill", "spot_drill", "drill"]);
 pub(super) const REST: CuttingSpec = CuttingSpec::new(

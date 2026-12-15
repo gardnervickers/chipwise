@@ -222,7 +222,9 @@ pub(super) fn return_plan(
     }
     let mut count = 0;
     for pass in &plan.passes {
-        let &[a, b] = pass.as_slice() else { break };
+        let &[a, b] = pass.points.as_slice() else {
+            break;
+        };
         if !in_air(a, b) {
             break;
         }

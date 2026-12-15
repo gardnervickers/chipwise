@@ -1552,6 +1552,14 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
+    if op.kind == spec::targets::OUTSIDE_PROFILE && geometry.is_object() {
+        let mode = if chipwise_cam::engine::contour_is_wall_bounded(geometry) {
+            "wall"
+        } else {
+            "profile"
+        };
+        view["inspectorContext"] = json!({"contourMode":mode});
+    }
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
     if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
         && geometry.is_object()
@@ -1721,7 +1729,7 @@ fn operation_geometry_groups(
                     json!(base_axial_stock + additional),
                 );
             }
-            let shadowed = saved.map_or(0, |row| {
+            let shadowed = saved.filter(|_| op.kind == spec::targets::FLAT_FINISH).map_or(0, |row| {
                 group
                     .selector
                     .faces
@@ -2611,7 +2619,7 @@ mod tests {
 
     #[test]
     fn geometry_group_projection_keeps_wall_clearance_per_band() {
-        let mut op = Operation::new(OpKind::WallFinish);
+        let mut op = Operation::new(OpKind::OutsideProfile);
         let geometry = json!({"wall_bands":[
             {"faces":[10, 12],"side":"inside","floor_z":-5.0,"top_z":-1.0},
             {"faces":[15],"side":"outside","floor_z":-7.0,"top_z":-4.0},
@@ -2635,6 +2643,19 @@ mod tests {
         assert_eq!(inherited[1]["selector"]["faces"], json!([15]));
         assert_eq!(inherited[1]["overrides"], json!({}));
         assert_eq!(inherited[1]["params"]["leaveFloors"], 0.375);
+
+        // A retargeted row may share a face with an active group without
+        // overriding or shadowing any part of its complete band.
+        op.group_overrides.extend(
+            serde_json::from_value::<Vec<feature_groups::GroupOverride>>(json!([
+                {"selector":{"faces":[10, 31]},"params":{"leaveFloors":0.25}}
+            ]))
+            .unwrap(),
+        );
+        assert_eq!(
+            operation_geometry_groups(&op, &geometry, &parent),
+            inherited
+        );
     }
 
     #[test]
@@ -3791,6 +3812,34 @@ mod tests {
     }
 
     #[test]
+    fn contour_inspector_context_comes_from_resolved_wall_bands() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation::new(OpKind::OutsideProfile);
+        let render = |geometry: &Value| {
+            operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                geometry,
+                &json!({"status":"refused"}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let wall = json!({"wall_bands":[{
+            "faces":[3, 4], "side":"outside", "floor_z":-2.
+        }]});
+        let edge = json!({"guide_profile":[[0., 0., 0.]], "closed":true});
+        assert_eq!(render(&wall)["inspectorContext"]["contourMode"], "wall");
+        assert_eq!(render(&edge)["inspectorContext"]["contourMode"], "profile");
+        assert!(render(&Value::Null).get("inspectorContext").is_none());
+    }
+
+    #[test]
     fn operation_view_rounds_display_fields_without_changing_native_values() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
@@ -3914,12 +3963,6 @@ mod tests {
                 json!({}),
                 None,
                 ("contour", "none", false, true),
-            ),
-            (
-                "outside_profile",
-                json!({}),
-                Some("profile"),
-                ("profile", "none", false, false),
             ),
             (
                 "edge_chamfer",

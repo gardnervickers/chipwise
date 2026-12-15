@@ -70,7 +70,7 @@ fn a_job_plans_on_a_stock_model_written_outside_the_core() {
     let coupon = coupon::Coupon::open(FLIP);
     // Facing reads the blank. The profile after it reads the stock facing left.
     let facing = coupon.suggestion("top", "facing");
-    let profile = coupon.suggestion("top", "outside_profile");
+    let profile = coupon.outline_contour("top");
     let job = coupon.job(vec![
         coupon::suggested(&facing),
         coupon::suggested(&profile),

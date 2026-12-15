@@ -93,7 +93,10 @@ pub(super) fn plan(
                 let path: Path64 = motion.points.iter().copied().map(scaled).collect();
                 cleared.extend(sweep(&path, radius));
                 links.push(pending.take());
-                passes.push(motion.points.clone());
+                passes.push(crate::section::LevelPass {
+                    points: motion.points.clone(),
+                    plain: motion.plain.clone(),
+                });
             }
             chipwise_adaptive::Kind::Helix => {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();

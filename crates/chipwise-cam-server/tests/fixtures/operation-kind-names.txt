@@ -23,7 +23,6 @@ kind swarf
 kind tap
 kind threadMill
 kind trace
-kind wallFinish
 kind waterline
 kind wrapped_pocket
 kind wrapped_trace
@@ -50,7 +49,6 @@ native swarf_finish
 native tap
 native thread
 native trace
-native wall_finish
 native waterline_finish
 native wrapped_pocket
 native wrapped_trace
@@ -116,10 +114,11 @@ setting feed_mm_min
 setting finishPasses
 setting finishSkim
 setting finishSkimFeed
-setting finishStepdown
-setting finishStepdownMode
+setting finishStepover
+setting finish_passes
 setting finish_skim_feed_mm_min
 setting finish_skim_mm
+setting finish_stepover_mm
 setting floorEntry
 setting floorOffset
 setting floorZ
@@ -261,6 +260,8 @@ setting spot_diameter_mm
 setting springPasses
 setting spring_passes
 setting start_point
+setting startingStock
+setting starting_stock_mm
 setting stayDown
 setting stepdown
 setting stepdown_mm

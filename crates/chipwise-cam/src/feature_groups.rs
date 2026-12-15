@@ -13,6 +13,7 @@ pub const ADDITIONAL_CLEARANCE: &str = "additionalClearance";
 pub const CUT_OVER_HOLES: &str = "cutOverHoles";
 pub const WALL_FLOOR_CLEARANCE: &str = "leaveFloors";
 const FLAT_KEYS: &[&str] = &[ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES];
+const WALL_KEYS: &[&str] = &[WALL_FLOOR_CLEARANCE];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +54,7 @@ pub struct FeatureGroup {
 pub fn default_value(kind: OpKind, key: &str) -> Option<f64> {
     match (kind, key) {
         (OpKind::FlatFinish, ADDITIONAL_AXIAL_STOCK | CUT_OVER_HOLES) => Some(0.0),
-        (OpKind::WallFinish, WALL_FLOOR_CLEARANCE) => {
+        (OpKind::OutsideProfile, WALL_FLOOR_CLEARANCE) => {
             Some(crate::engine::wall_floor_clearance_mm())
         }
         _ => None,
@@ -136,7 +137,9 @@ pub(crate) fn bind_floor_patches(
 pub fn inspect(kind: OpKind, geometry: &Value) -> Result<Vec<FeatureGroup>, String> {
     let mut groups = Vec::new();
     let mut used = BTreeSet::new();
-    if geometry.get("refusal").is_some() {
+    if geometry.get("refusal").is_some()
+        || kind == OpKind::OutsideProfile && !crate::engine::contour::has_walls(geometry)
+    {
         return Ok(groups);
     }
     let mut push =
@@ -181,7 +184,7 @@ pub fn inspect(kind: OpKind, geometry: &Value) -> Result<Vec<FeatureGroup>, Stri
                     }
                 }
             }
-            OpKind::WallFinish => {
+            OpKind::OutsideProfile => {
                 for band in region["wall_bands"].as_array().into_iter().flatten() {
                     let Some(ids) = band.get("faces") else {
                         continue;
@@ -197,7 +200,7 @@ pub fn inspect(kind: OpKind, geometry: &Value) -> Result<Vec<FeatureGroup>, Stri
                     push(
                         face_set(ids)?,
                         height_label(&format!("{label} to"), z),
-                        &[WALL_FLOOR_CLEARANCE],
+                        WALL_KEYS,
                     )?;
                 }
             }
@@ -315,15 +318,64 @@ pub fn validate_at_axial_stock(
     Ok(())
 }
 
+/// An edit can carry existing dormant contour rows forward unchanged. New or
+/// changed rows still have to target a complete wall band in the current plan.
+pub fn validate_contour_edit(
+    geometry: &Value,
+    overrides: &[GroupOverride],
+    saved: &[GroupOverride],
+) -> Result<(), String> {
+    resolve_groups(
+        OpKind::OutsideProfile,
+        geometry,
+        overrides,
+        |entry, faces| {
+            saved.iter().any(|original| {
+                if original.role != entry.role || original.params.len() != entry.params.len() {
+                    return false;
+                }
+                let mut original_faces = original.selector.faces.clone();
+                original_faces.sort_unstable();
+                original_faces == faces
+                    && entry.params.iter().all(|(key, value)| {
+                        original
+                            .params
+                            .get(key)
+                            .is_some_and(|previous| previous.as_f64() == value.as_f64())
+                    })
+            })
+        },
+    )
+    .map(|_| ())
+}
+
+/// Retargeting can leave a previously saved row without a complete band. A
+/// well-formed row remains saved but only affects the exact band it names.
+pub(crate) fn resolve_wall_overrides(
+    geometry: &Value,
+    overrides: &[GroupOverride],
+) -> Result<Allowances, String> {
+    resolve_groups(OpKind::OutsideProfile, geometry, overrides, |_, _| true)
+}
+
 pub(crate) fn resolve(
     kind: OpKind,
     geometry: &Value,
     overrides: &[GroupOverride],
 ) -> Result<Allowances, String> {
+    resolve_groups(kind, geometry, overrides, |_, _| false)
+}
+
+fn resolve_groups(
+    kind: OpKind,
+    geometry: &Value,
+    overrides: &[GroupOverride],
+    allow_unmatched_wall: impl Fn(&GroupOverride, &[FaceId]) -> bool,
+) -> Result<Allowances, String> {
     if overrides.is_empty() {
         return Ok(BTreeMap::new());
     }
-    if !matches!(kind, OpKind::FlatFinish | OpKind::WallFinish) {
+    if !matches!(kind, OpKind::FlatFinish | OpKind::OutsideProfile) {
         return Err("This strategy does not support finish group settings.".into());
     }
     let floors = if kind == OpKind::FlatFinish {
@@ -331,8 +383,11 @@ pub(crate) fn resolve(
     } else {
         BTreeMap::new()
     };
-    let groups = if kind == OpKind::WallFinish {
+    let wall_bands = if kind == OpKind::OutsideProfile {
         inspect(kind, geometry)?
+            .into_iter()
+            .map(|group| group.selector.faces)
+            .collect()
     } else {
         Vec::new()
     };
@@ -364,11 +419,7 @@ pub(crate) fn resolve(
             }
             FLAT_KEYS
         } else {
-            let group = groups
-                .iter()
-                .find(|group| group.selector.faces == faces)
-                .ok_or("A saved wall assignment does not match a complete wall band.")?;
-            group.keys.as_slice()
+            WALL_KEYS
         };
         if entry.params.is_empty() {
             return Err("A surface assignment needs at least one setting.".into());
@@ -394,8 +445,10 @@ pub(crate) fn resolve(
         }
         if kind == OpKind::FlatFinish {
             settings.push(allowances);
-        } else {
+        } else if wall_bands.contains(&faces) {
             values.insert(faces, allowances);
+        } else if !allow_unmatched_wall(entry, &faces) {
+            return Err("A saved wall assignment does not match a complete wall band.".into());
         }
     }
     let mut partitions = BTreeMap::<_, Vec<_>>::new();
@@ -526,6 +579,79 @@ pub(crate) fn resolve_surface(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn wall_override(faces: &[u32], clearance: f64) -> GroupOverride {
+        GroupOverride {
+            role: SurfaceRole::Machine,
+            selector: GroupSelector {
+                faces: faces.iter().copied().map(FaceId).collect(),
+            },
+            params: Map::from_iter([(WALL_FLOOR_CLEARANCE.into(), json!(clearance))]),
+        }
+    }
+
+    #[test]
+    fn contour_retargeting_keeps_only_exact_active_wall_bands() {
+        let kind = OpKind::OutsideProfile;
+        let initial = json!({"regions":[
+            {"wall_bands":[{"faces":[2, 4], "side":"inside", "floor_z":-3.}]},
+            {"wall_bands":[{"faces":[8], "side":"outside", "floor_z":-5.}]}
+        ]});
+        let rows = [wall_override(&[4, 2], 0.3), wall_override(&[8], 0.5)];
+        let initial_groups = inspect_assignments(kind, &initial, &rows).unwrap();
+        assert_eq!(initial_groups[0].label, "Pocket walls to Z-3 mm");
+        assert_eq!(initial_groups[0].keys, WALL_KEYS);
+        assert_eq!(initial_groups[1].label, "Outside walls to Z-5 mm");
+        let before = resolve_wall_overrides(&initial, &rows).unwrap();
+        assert_eq!(
+            before[&vec![FaceId(2), FaceId(4)]].wall_floor_clearance,
+            Some(0.3)
+        );
+        assert_eq!(before[&vec![FaceId(8)]].wall_floor_clearance, Some(0.5));
+
+        let partial = json!({"wall_bands":[
+            {"faces":[4, 5], "side":"outside", "floor_z":-3.},
+            {"faces":[8], "side":"outside", "floor_z":-5.}
+        ]});
+        let after = resolve_wall_overrides(&partial, &rows).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[&vec![FaceId(8)]].wall_floor_clearance, Some(0.5));
+        assert!(validate(kind, &partial, &rows).is_err());
+        assert_eq!(resolve_wall_overrides(&initial, &rows).unwrap().len(), 2);
+
+        let chain = json!({"regions":[{"guide_profile":[[0., 0., 0.]], "closed":true}]});
+        assert!(inspect_assignments(kind, &chain, &rows).unwrap().is_empty());
+        assert!(resolve_wall_overrides(&chain, &rows).unwrap().is_empty());
+
+        let mixed = json!({"regions":[initial["regions"][0], chain["regions"][0]]});
+        assert!(inspect_assignments(kind, &mixed, &rows).unwrap().is_empty());
+        assert!(resolve_wall_overrides(&mixed, &rows).unwrap().is_empty());
+    }
+
+    #[test]
+    fn contour_edit_accepts_unchanged_dormant_rows_and_rejects_invalid_assignments() {
+        let geometry = json!({"wall_bands":[{"faces":[5], "side":"inside", "floor_z":-3.}]});
+        let saved = [wall_override(&[4, 2], 0.3)];
+        let carried = wall_override(&[2, 4], 0.3);
+        let current = wall_override(&[5], 0.4);
+        assert!(validate_contour_edit(&geometry, &[carried.clone(), current], &saved).is_ok());
+        assert!(validate_contour_edit(&geometry, std::slice::from_ref(&carried), &[]).is_err());
+        assert!(validate_contour_edit(&geometry, &[wall_override(&[2, 4], 0.2)], &saved).is_err());
+        assert!(validate_contour_edit(&geometry, &[carried.clone(), carried], &saved).is_err());
+
+        let mut wrong_key = saved[0].clone();
+        wrong_key.params.insert("feed".into(), json!(1.));
+        let mut wrong_role = saved[0].clone();
+        wrong_role.role = SurfaceRole::Avoid;
+        for malformed in [
+            wrong_key,
+            wrong_role,
+            wall_override(&[99], -1.),
+            wall_override(&[99, 99], 0.3),
+        ] {
+            assert!(resolve_wall_overrides(&geometry, &[malformed]).is_err());
+        }
+    }
 
     #[test]
     fn coplanar_groups_are_connected_picks_and_independent_of_the_datum() {

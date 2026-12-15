@@ -18,7 +18,7 @@ import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, inde
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
 import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '../lib/geometryFlow.ts';
-import { axialCapabilities, axialRimPick, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
+import { axialCapabilities, axialRimAtWallEnd, axialRimPick, axialRimsShareHole, axialRimWalls, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
@@ -151,7 +151,12 @@ export function aimAtCursor(detail: any): any {
   const axialRim = axial && pickingAxialRims(op);
   const edgesOnly = op && !S.live && (axialRim || pickMode(op) === 'edges' || ['features', 'faces'].every((k) => !S.manifest!.kind(op.kind)?.schema?.targets?.[k]?.length));
   const r = viewport.canvas.getBoundingClientRect();
-  const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p: any) => viewport.seen(p));
+  const preferRim = axialRim ? (edge: any, nearest: any) => {
+    if (edge !== nearest && !axialRimsShareHole(ladder, nearest, edge, axial.conicalFaces)) return false;
+    return axialSeed(op, edge)?.held || !axialRimProblem(op, ladder, edge);
+  } : null;
+  const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face,
+    edgesOnly || activeChain(op) ? 12 : 6, (p: any) => viewport.seen(p), preferRim);
   if (activeChain(op)) {
     // Picking stock contours, the cursor names the whole loop a click would take.
     const rungs = loopOptions(op, edge, hit?.face, detail);
@@ -321,10 +326,7 @@ const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 // Why the open toolpath can't take this feature or face, or null.
 export function pickProblem(op: any, feature: any) {
   if (pickBox(op) === 'cut' && pickingAxialRims(op) && S.manifest!.feature(feature.kind)?.address === 'edges') {
-    const ladder = ladderOf(S.doc.opSetup.get(op.id));
-    const owners = ladder && axialOwners(ladder, feature.faces ?? []);
-    if (!feature.axialRim || !owners?.some((owner) => takes(op, owner))) return 'Pick a circular rim of an eligible hole';
-    return null;
+    return axialRimProblem(op, ladderOf(S.doc.opSetup.get(op.id)), feature);
   }
   const axes = pickAxes(op);
   if (!axes && (feature.normal || feature.axis)) {
@@ -340,6 +342,16 @@ export function pickProblem(op: any, feature: any) {
   if (!accepts(S.manifest, op.kind, candidate) && !canPickNominalHole(op, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
   if (feature.dia != null && !alongAxis(feature, axes?.model)) return 'Not along the tool direction';
   return null;
+}
+
+function axialRimProblem(op: any, ladder: Ladder | null, edge: any) {
+  const refusal = 'Pick a circular rim at the end of an eligible hole wall';
+  if (!ladder || !edge.axialRim) return refusal;
+  const axes = pickAxes(op);
+  if (!axes) return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
+  const eligible = axialRimWalls(ladder, edge, axialRoleOf(op)?.conicalFaces).some(({id, owners}) =>
+    owners.some((owner) => takes(op, owner)) && axialRimAtWallEnd(edge.points, viewport.faceVertices(id), axes.work));
+  return eligible ? null : refusal;
 }
 
 function takes(op: any, feature: any) { return pickProblem(op, feature) == null; }

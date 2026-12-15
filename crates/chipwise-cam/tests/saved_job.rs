@@ -30,7 +30,7 @@ fn rest_tool(job: &Job) -> &str {
 /// plan must shape the same rest cut in the same order. A wall the operator
 /// disabled is no longer requested, so the rest cut is not sized to it.
 #[test]
-fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
+fn a_switched_off_pocket_contour_still_shapes_the_floor_rest_and_order() {
     let part = analyse_step(POCKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
@@ -48,7 +48,9 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
     let wall = initial
         .operations
         .iter()
-        .position(|op| op.kind == OpKind::WallFinish)
+        .position(|op| {
+            op.kind == OpKind::OutsideProfile && op.name.starts_with("Finish pocket wall")
+        })
         .expect("pocket wall finish");
 
     let mut saved = initial.clone();

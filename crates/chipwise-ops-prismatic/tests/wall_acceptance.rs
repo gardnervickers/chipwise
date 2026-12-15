@@ -18,9 +18,9 @@ use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_geom::{Aabb3, Curve3, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_ops_prismatic::{
-    contour::{Boundary, Direction, Side},
-    wall::{WallBand, WallFinish, WallOptions, WallReport},
+use chipwise_ops_prismatic::contour::{
+    Boundary, Direction, Side,
+    bands::{BandedContour, WallBand, WallOptions, WallReport},
 };
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{MachineEvent, MoveKind, Span, SpindleDirection};
@@ -356,7 +356,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
             cut_z: wall.floor + 0.04,
         })
         .collect();
-    let pattern = WallFinish::new(
+    let pattern = BandedContour::new(
         bands,
         WallOptions {
             stepdown_mm: 0.80,

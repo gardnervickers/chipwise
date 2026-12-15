@@ -10,6 +10,7 @@ use super::wavefront;
 pub struct Coupon {
     pub part: Part,
     pub suggested: Job,
+    outline_geometry: Value,
 }
 
 impl Coupon {
@@ -23,11 +24,12 @@ impl Coupon {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
         let job = planner.with_suggested_setups(&part, job).unwrap();
-        let suggested = planner
-            .outline(&part, job, wavefront::registry())
-            .unwrap()
-            .job;
-        Self { part, suggested }
+        let outline = planner.outline(&part, job, wavefront::registry()).unwrap();
+        Self {
+            part,
+            suggested: outline.job,
+            outline_geometry: outline.plan,
+        }
     }
 
     /// The suggested operation of this kind in a setup.
@@ -42,6 +44,31 @@ impl Coupon {
             .unwrap_or_else(|| panic!("{setup} has no {kind}"));
         assert!(found.next().is_none(), "{setup} has several {kind}");
         op.id.clone()
+    }
+
+    /// The suggested part-outline contour, even if the setup has other contours.
+    #[allow(dead_code)]
+    pub fn outline_contour(&self, setup: &str) -> String {
+        let mut profiles = self.outline_geometry["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["id"] == setup)
+            .flat_map(|entry| entry["operations"].as_array().unwrap())
+            .filter(|operation| {
+                matches!(
+                    operation["target_key"].as_str(),
+                    Some("outside" | "prepare-outside-wall")
+                )
+            });
+        let profile = profiles
+            .next()
+            .unwrap_or_else(|| panic!("{setup} has no part-outline contour"));
+        assert!(
+            profiles.next().is_none(),
+            "{setup} has several part-outline contours"
+        );
+        profile["id"].as_str().unwrap().to_owned()
     }
 
     /// A job that runs exactly these operations, in this order. Suggested

@@ -110,6 +110,30 @@ test('a choice without an applicable default remains unset even if only one opti
   assert.equal(values.shape.value, 'rectangle');
 });
 
+test('the contour inspector keeps context during planning and follows resolved retargeting', () => {
+  const modeField = (key, mode) => ({key, step:'passes', editable:true, type:'number',
+    visibleWhen:{authoredOr:{key:'contourMode', equals:mode}}});
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'contour', schema:{fields:[
+    modeField('startingStock', 'wall'), modeField('roughingStepover', 'profile'),
+  ]}}]});
+  const wall = {id:'contour-1', kind:'contour', status:'generated', params:{},
+    inspectorContext:{contourMode:'wall'}};
+  const visible = (op) => opGroups(op).groups.flatMap(({core, more}) =>
+    [...core, ...more].map(({key}) => key));
+  assert.deepEqual(visible(wall), ['startingStock']);
+  S.planned.set(wall.id, wall);
+  try {
+    const planning = {...wall, status:'planning', inspectorContext:undefined};
+    assert.deepEqual(visible(planning), ['startingStock']);
+    const profile = {...wall, status:'refused', inspectorContext:{contourMode:'profile'},
+      params:{startingStock:{source:'override', value:0.15}}};
+    assert.deepEqual(visible(profile), ['startingStock', 'roughingStepover']);
+    assert.deepEqual(visible({...profile, params:{}}), ['roughingStepover']);
+  } finally {
+    S.planned.delete(wall.id);
+  }
+});
+
 test('a first in-flight toolpath shows authored settings without inventing provisional defaults', () => {
   const pattern = {key:'pattern', step:'passes', editable:true, core:true, type:'choice', default:'parallel',
     choices:[{value:'parallel', label:'One-way'}, {value:'zigzag', label:'Alternating'}]};

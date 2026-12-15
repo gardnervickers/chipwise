@@ -55,7 +55,7 @@ pub(super) fn plan<T>(
     links: LinkOptions,
     safe: FinishStockLimits,
     setup: &Value,
-    plan: impl Fn(LinkOptions, bool) -> Result<T, NextPlanError>,
+    mut plan: impl FnMut(LinkOptions, bool) -> Result<T, NextPlanError>,
     describe: impl Fn(NextPlanError) -> NextPlanError,
 ) -> Result<(T, Option<Warning>), NextPlanError> {
     let refusal = match plan(links.clone(), false) {

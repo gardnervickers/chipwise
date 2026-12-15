@@ -6,6 +6,7 @@ import test from 'node:test';
 import { Manifest } from '../contracts/manifest.js';
 import { Ladder, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/features.js';
+import { axialRimsShareHole } from '../src/lib/axialSelection.ts';
 
 const manifest = new Manifest({
   toolpathKinds: [
@@ -114,6 +115,27 @@ test('with a sight test the nearest edge in view wins, on any face', () => {
   assert.equal(ladder.nearestEdge(project, 147, 4, 'face-5', 6, seen)?.id, 'edge-3');
   assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, seen), null);
   assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, () => true)?.id, 'edge-1');
+});
+
+test('a visible rim on the same hole wins over a closer shelf arc without snapping to a neighbor', () => {
+  const edges = [
+    {id:'shelf', kind:'f3', axialRim:true, faces:['face-1'], points:[[0, 0, 0], [10, 0, 0]]},
+    {id:'hidden-rim', kind:'f3', axialRim:true, faces:['face-1'], points:[[0, 1, 0], [10, 1, 0]]},
+    {id:'neighbor-rim', kind:'f3', axialRim:true, faces:['face-2'], points:[[0, 2, 0], [10, 2, 0]]},
+    {id:'rim', kind:'f3', axialRim:true, faces:['face-1'], points:[[0, 4, 0], [10, 4, 0]]},
+  ];
+  const ladder = new Ladder(manifest, [
+    {...face(1), shape:'cylinder'}, {...face(2), shape:'cylinder'},
+    {id:'bore:1', kind:'f1', faces:['face-1'], dia:6},
+    {id:'bore:2', kind:'f1', faces:['face-2'], dia:6},
+    ...edges,
+  ]);
+  const project = ([x, y]) => ({x, y, behind:false});
+  const seen = ([, y]) => y !== 1;
+  const prefer = (edge, nearest) => edge.id !== 'shelf' && axialRimsShareHole(ladder, nearest, edge);
+  assert.equal(ladder.nearestEdge(project, 5, 0, null, 6, seen, prefer)?.id, 'rim');
+  assert.equal(ladder.nearestEdge(project, 5, 0, null, 3, seen, prefer)?.id, 'shelf');
+  assert.equal(ladder.nearestEdge(project, 5, 2, null, 3, seen, prefer)?.id, 'neighbor-rim');
 });
 
 test('a tangent chain runs on through edges in line and stops at a corner', () => {

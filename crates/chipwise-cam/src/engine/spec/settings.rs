@@ -89,13 +89,9 @@ const TANGENT_END_VISIBLE: VisibleWhen = VisibleWhen::All(&[
 // A machining boundary's containment applies once a closed loop is picked.
 const CLOSED_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "closedChain" };
 // Tabs spaced by distance show their spacing; counted ones their count.
-const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
+pub(super) const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
     key: TAB_PLACEMENT.client,
     value: "spacing",
-};
-const FINISH_STEPDOWN_VISIBLE: VisibleWhen = VisibleWhen::Equals {
-    key: FINISH_STEPDOWN_MODE.client,
-    value: "value",
 };
 // The workbench uses the presence of this parameter record even when unchecked.
 const CHIP_CLEARANCE_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
@@ -122,6 +118,7 @@ settings! {
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
     FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative, family = SettingFamily::Heights);
     TOTAL_DEPTH = ("totalDepth", "total_depth_mm", "Total depth", Mm, Positive, None, Essential, family = SettingFamily::Heights);
+    STARTING_STOCK = ("startingStock", "starting_stock_mm", "Starting radial stock", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     LEAVE_WALLS = ("leaveWalls", "radial_allowance_mm", "Leave on walls", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     LEAVE_FLOORS = ("leaveFloors", "bottom_allowance_mm", "Leave on floors", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     RA = ("ra", "surface_finish_ra", "Surface finish Ra", Um, Positive, None, Essential);
@@ -199,6 +196,8 @@ settings! {
     MAX_TILT = ("maxTilt", "max_tilt_deg", "Max tilt", Deg, NonNegative, None, Standard, family = SettingFamily::Swarf);
     NEAR_RULED_TOLERANCE = ("nearRuledTolerance", "near_ruled_tolerance_mm", "Near ruled tolerance", Mm, Positive, None, Standard, family = SettingFamily::Swarf);
 
+    FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Essential);
+    FINISH_STEPOVER = ("finishStepover", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Standard, visible_when = Some(VisibleWhen::Truthy { key: FINISH_PASSES.client }));
     ROUGHING_STEPDOWN = ("roughingStepdown", "roughing_stepdown_mm", "Roughing stepdown limit", Mm, Positive, None, Essential);
     ROUGHING_STEPOVER = ("roughingStepover", "roughing_stepover_mm", "Roughing stepover limit", Mm, Positive, None, Essential);
     ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
@@ -280,8 +279,6 @@ settings! {
     LEAD = ("lead", "lead", "Lead in/out", Mm, Positive, None, Standard, maps = false, family = SettingFamily::Leads);
     DEPTH = ("depth", "depth", "Depth", Mm, Positive, None, Standard, maps = false, family = SettingFamily::Heights);
     PASSES = ("passes", "passes", "Passes", Passes, Whole { allows_zero: false }, None, Standard, maps = false);
-    FINISH_PASSES = ("finishPasses", "finishPasses", "Finish passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, maps = false);
-    FINISH_STEPDOWN = ("finishStepdown", "finishStepdown", "Finish stepdown value", Mm, Positive, None, Standard, maps = false, visible_when = Some(FINISH_STEPDOWN_VISIBLE));
     STEPOVER_PCT = ("stepoverPct", "stepoverPct", "Stepover %", Pct, Percent, None, Standard, maps = false);
     TIP_OFFSET = ("tipOffset", "tipOffset", "Tool tip offset", Mm, Signed, None, Standard, maps = false, family = SettingFamily::Tool);
     SCALLOP_HEIGHT = ("scallopHeight", "scallopHeight", "Scallop height", Mm, Positive, None, Standard, maps = false, server_validates = false);
@@ -294,7 +291,6 @@ settings! {
     COOLANT = ("coolant", "", "Coolant", None, ValueKind::Text, Some(Text("job")), Standard, maps = false, server_validates = false, choices = options!(
         "job" => "Job setting", "auto" => "Auto", "flood" => "Flood (M8)", "mist" => "Mist (M7)", "air" => "Air blast (M7)", "off" => "Off",
     ), family = SettingFamily::Coolant);
-    FINISH_STEPDOWN_MODE = ("finishStepdownMode", "", "Finish stepdown", None, ValueKind::Text, Some(Text("full")), Standard, maps = false, server_validates = false, choices = options!("full" => "Full depth", "value" => "Value"));
     ENTRY = ("entry", "", "Entry", None, ValueKind::Text, Some(Text("helix")), Standard, maps = false, server_validates = false, choices = options!("helix" => "Helix", "ramp" => "Ramp", "plunge" => "Plunge"), family = SettingFamily::Leads);
     REST_FROM = ("restFrom", "", "Rest from", None, ValueKind::Text, None, Standard, maps = false, server_validates = false, family = SettingFamily::Rest);
     THREAD = ("thread", "", "Thread", None, ValueKind::Text, None, Standard, maps = false, server_validates = false, family = SettingFamily::Threads);
@@ -405,9 +401,7 @@ pub(super) const THREAD_PASSES: &[&Setting] = &[
 
 // Adapter fields and legacy spellings outside the catalog and client mappings.
 settings! {
-    CONTOUR_FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, None, Hidden);
     CONTOUR_FINISH_STEPDOWN_MODE = ("finishStepdownMode", "finish_stepdown_mode", "Finish stepdown mode", None, ValueKind::Text, None, Hidden);
-    FINISH_STEPOVER = ("finish_stepover_mm", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Hidden);
     FULL_DEPTH_FINISH = ("full_depth_finish", "full_depth_finish", "Full depth finish", None, ValueKind::Bool("Choose whether to finish at full depth."), None, Hidden);
     ROUGHING_SPINDLE_RPM = ("roughing_spindle_rpm", "roughing_spindle_rpm", "Roughing spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);
     SLOTTING_SPINDLE_RPM = ("slotting_spindle_rpm", "slotting_spindle_rpm", "Slotting spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);

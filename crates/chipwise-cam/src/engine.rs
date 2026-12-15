@@ -49,7 +49,7 @@ mod next_floor;
 mod next_slot;
 mod next_surface;
 mod next_swarf;
-pub(crate) mod next_wall;
+
 pub(crate) mod operation_cache;
 pub(crate) mod resolved_setup;
 pub(crate) mod setting_reads;
@@ -1297,8 +1297,15 @@ fn run_in_scene(
     }
     // A replacement planner for a built-in kind uses that kind's chain.
     let strategy = spec::spec(operation.kind().as_str());
-    let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
-    let trims_locally = strategy.is_some_and(|strategy| strategy.trims_locally);
+    // Wall-constrained contours can leave unreachable runs after a local
+    // clearance check. Blank removal must carry omissions to lower cuts.
+    let bounded = operation.kind() == spec::OpKind::OutsideProfile && contour::has_walls(geometry);
+    let dispatch = if bounded {
+        Chain::Authorized
+    } else {
+        strategy.map_or(Chain::Standard, |strategy| strategy.chain)
+    };
+    let trims_locally = bounded || strategy.is_some_and(|strategy| strategy.trims_locally);
     let carries_trims = strategy.is_some_and(|strategy| strategy.carries_trims);
     // Only surface finishing can relocate contact after a lift. Check-only
     // cuts keep their blocked-path policy; level-dependent cuts carry a trim
@@ -2200,5 +2207,10 @@ impl Blocked {
 }
 
 pub(crate) const fn wall_floor_clearance_mm() -> f64 {
-    next_wall::DEFAULT_FLOOR_CLEARANCE_MM
+    contour::bands::DEFAULT_FLOOR_CLEARANCE_MM
+}
+
+/// Whether this resolved contour gets its depths from modeled wall bands.
+pub fn contour_is_wall_bounded(geometry: &Value) -> bool {
+    contour::has_walls(geometry)
 }

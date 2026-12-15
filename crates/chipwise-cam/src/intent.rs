@@ -104,5 +104,4 @@ targets! {
     Surface(SurfaceIntent) => ParallelFinish | WaterlineFinish | SteepShallowFinish | ScallopFinish,
     Swarf(SwarfIntent) => SwarfFinish,
     Holes(HoleIntent) => Spot | Drilling | Holes | Bore | Counterbore | Reaming | Tap | Thread,
-    Walls(WallIntent) => WallFinish,
 }

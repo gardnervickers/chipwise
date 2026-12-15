@@ -154,17 +154,6 @@ const TABLE: &[(&str, PickerInfo)] = &[
         ),
     ),
     (
-        "wallFinish",
-        info(
-            Stage::FlatFinishing,
-            "wall-pass",
-            "Vertical walls to size with one or a few light side cuts.",
-            "Pocket walls and outside walls",
-            None,
-            "wall side finish contour",
-        ),
-    ),
-    (
         "flatFinish",
         info(
             Stage::FlatFinishing,
@@ -180,10 +169,10 @@ const TABLE: &[(&str, PickerInfo)] = &[
         info(
             Stage::FlatFinishing,
             "outline",
-            "Follow the inside or outside of a boundary, or cut along its center.",
-            "Profiles, bore walls, cut-outs with tabs",
+            "Finish vertical walls or follow the inside, outside or center of a contour.",
+            "Profiles, pocket walls, islands, bores and cut-outs with tabs",
             None,
-            "profile inside outside contour bore wall cut out tabs",
+            "profile inside outside contour bore wall finish walls side pocket island cut out tabs",
         ),
     ),
     (

@@ -225,7 +225,7 @@ export class Ladder {
   // the face beside it as much as the one under the cursor. Without it,
   // only edges of the face under the cursor count, which keeps hidden edges
   // out; with no face under the cursor any edge can be the silhouette.
-  nearestEdge(project, x, y, face, radius, seen = null) {
+  nearestEdge(project, x, y, face, radius, seen = null, prefer = null) {
     const near = [];
     for (const e of this.edges) {
       if (!seen && face && !e.faces?.includes(face)) continue;
@@ -239,14 +239,20 @@ export class Ladder {
       if (best) near.push(best);
     }
     near.sort((a, b) => a.d - b.d);
-    if (!seen) return near[0]?.edge ?? null;
+    if (!seen && !prefer) return near[0]?.edge ?? null;
+    let first = null;
     for (const {edge, i} of near) {
-      const a = edge.points[i-1], b = edge.points[i];
-      const pa = project(a), pb = project(b);
-      const t = segmentParam(x, y, pa, pb);
-      if (seen(a.map((v, k) => v + (b[k] - v)*t))) return edge;
+      if (seen) {
+        const a = edge.points[i-1], b = edge.points[i];
+        const pa = project(a), pb = project(b);
+        const t = segmentParam(x, y, pa, pb);
+        if (!seen(a.map((v, k) => v + (b[k] - v)*t))) continue;
+      }
+      first ??= edge;
+      if (!prefer || prefer(edge, first)) return edge;
     }
-    return null;
+    // Keep the nearest visible refusal when nothing eligible is within reach.
+    return first;
   }
 
   // The edges round a pick's outside: for a closed edge chain, its own

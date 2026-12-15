@@ -401,7 +401,7 @@ impl PickedBand {
     /// The planned operation with the notes on faces left out, if any.
     pub fn annotate(&self, mut planned: PlannedOperation) -> PlannedOperation {
         for note in self.notes() {
-            let limit_notes = super::next_wall::LIMIT_NOTES;
+            let limit_notes = super::contour::bands::LIMIT_NOTES;
             let execution = planned
                 .execution
                 .get_or_insert_with(|| super::OperationExecution {
@@ -1281,7 +1281,7 @@ mod tests {
         let execution = planned.execution.unwrap();
         assert_eq!(execution.notes, band.notes());
         assert_eq!(
-            execution.readouts[super::super::next_wall::LIMIT_NOTES],
+            execution.readouts[super::super::contour::bands::LIMIT_NOTES],
             serde_json::json!(band.notes())
         );
     }

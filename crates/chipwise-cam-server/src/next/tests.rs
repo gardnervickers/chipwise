@@ -224,7 +224,9 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
         .clone();
     let mut contour = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        let selected = op["setup"] == primary && op["kind"] == "outside_profile";
+        let selected = op["setup"] == primary
+            && op["kind"] == "outside_profile"
+            && op["name"] == "Mill outside profile";
         op["enabled"] = json!(selected);
         if selected {
             contour = op["id"].as_str().map(str::to_owned);
@@ -349,7 +351,6 @@ async fn next_kinds_are_listed_and_engine_routes_are_gone() {
             "thread",
             "thread_mill",
             "trace",
-            "wall_finish",
             "waterline_finish",
             chipwise_cam::spec::targets::WRAPPED_POCKET,
             chipwise_cam::spec::targets::WRAPPED_TRACE
@@ -374,7 +375,7 @@ async fn next_kinds_are_listed_and_engine_routes_are_gone() {
 }
 
 #[tokio::test]
-async fn wall_finish_refuses_buried_wall_with_setup_location() {
+async fn contour_refuses_buried_wall_with_setup_location() {
     let step = include_bytes!("../../../../cam/samples/manifold.step");
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
@@ -389,7 +390,7 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
     .await;
     let mut wall_id = None;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        let enabled = op["kind"] == "wall_finish" && op["name"] == "Finish shoulder wall Z-7";
+        let enabled = op["kind"] == "outside_profile" && op["name"] == "Finish shoulder wall Z-7";
         op["enabled"] = json!(enabled);
         if enabled {
             wall_id = op["id"].as_str().map(str::to_owned);

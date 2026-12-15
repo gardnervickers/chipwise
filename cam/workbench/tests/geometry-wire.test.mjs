@@ -519,7 +519,7 @@ test('axial Hole Faces picks the actual cylindrical segment on a stepped hole', 
   assert.deepEqual(targetsOf(op), {axial:{mode:'faces'}, empty:true}, 'a second click leaves an explicit empty selection');
 });
 
-test('axial rim picking keeps a circular edge as its own seed and rejects straight edges', () => {
+test('axial rim picking keeps a circular edge as its own seed and rejects straight edges', (t) => {
   const op = open();
   const target = S.manifest.kind(op.kind).schema.targets;
   Object.assign(target, {faces:['hole'], featureKinds:['bore'], geometry:geometry('holes', 'Holes', {inputs:[]},
@@ -528,11 +528,13 @@ test('axial rim picking keeps a circular edge as its own seed and rejects straig
   const wall = {...face('face-1', [1, 0, 0], 'curved'), shape:'cylinder'};
   const hole = {id:'hole-a', kind:'bore', dia:2, axis:[0, 0, -1], faces:[wall.id]};
   S.features.set('top', [wall, hole, rim, edges[0]]);
+  view.faceVertices = (id) => id === wall.id ? [...rim.points, [4, 5, -8]] : [];
+  t.after(() => { delete view.faceVertices; });
   view.under = wall.id;
   S.pending.set(op.id, {targets:{features:[hole.id], axial:{mode:'sameDiameter', sameTop:true}}, sent:false});
   opAction(op, 'pick-type', {value:'axialRims'});
   hover(pointer(5, 0));
-  assert.equal(lensSig.value.no, 'Pick a circular rim of an eligible hole');
+  assert.equal(lensSig.value.no, 'Pick a circular rim at the end of an eligible hole wall');
   click(pointer(5, 0));
   assert.equal(targetsOf(op).edges, undefined);
   hover(pointer(5, 6));

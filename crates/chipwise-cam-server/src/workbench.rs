@@ -1028,9 +1028,11 @@ mod tests {
             figure("flatFinish", PATTERN.client),
             figure("facing", PATTERN.client)
         );
-        assert_ne!(
-            field("wallFinish", LEAVE_WALLS.client)["help"]["text"],
-            field("adaptive", LEAVE_WALLS.client)["help"]["text"]
+        assert!(
+            field("contour", STARTING_STOCK.client)["help"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("previous cut")
         );
         let between = |kind| &field(kind, HEIGHTS.client)["partHelp"]["retraction"];
         assert_eq!(between("adaptive")["figure"], "lowTransfer");
@@ -1135,6 +1137,24 @@ mod tests {
             field("flatFinish", "passAngle")["visibleWhen"],
             json!({"key":"pattern","in":["parallel","zigzag"]})
         );
+        assert_eq!(
+            field("contour", "startingStock")["visibleWhen"],
+            json!({"authoredOr":{"key":"contourMode","equals":"wall"}})
+        );
+        for key in [
+            "holdingTabs",
+            "breakthrough",
+            "roughingStepdown",
+            "roughingStepover",
+            "roughingFeed",
+            "rampAngle",
+        ] {
+            assert_eq!(
+                field("contour", key)["visibleWhen"],
+                json!({"authoredOr":{"key":"contourMode","equals":"profile"}}),
+                "{key}"
+            );
+        }
         assert_eq!(
             field("flatFinish", "pattern")["choices"]
                 .as_array()
@@ -1470,7 +1490,9 @@ mod tests {
             .filter(|method| method["available"] == true)
             .map(|method| method["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(offered.len(), 24);
+        assert_eq!(offered.len(), 23);
+        assert!(offered.contains("contour"));
+        assert!(!offered.contains("wallFinish"));
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             if !offered.contains(kind["id"].as_str().unwrap()) {
                 assert!(kind.get("picker").is_none(), "{}", kind["id"]);

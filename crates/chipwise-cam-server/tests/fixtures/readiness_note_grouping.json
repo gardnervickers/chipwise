@@ -389,36 +389,6 @@
       ]
     ]
   ],
-  "profile": [
-    [
-      [
-        "profile: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 profile notes",
-        "profile: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 profile notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 profile notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "spot": [
     [
       [
@@ -834,36 +804,6 @@
     [
       [
         "2 thread mill notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "wallFinish": [
-    [
-      [
-        "wallFinish: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 wallFinish notes",
-        "wallFinish: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 wallFinish notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 wallFinish notes",
         "Same reason",
         2
       ]

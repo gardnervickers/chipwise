@@ -357,9 +357,12 @@ pub(crate) fn geometry(
         operation
     };
     let augmented;
-    let templates = if operation.kind == OpKind::WallFinish
+    let templates = if operation.kind == OpKind::OutsideProfile
         && let Some(targets) = operation.targets.as_ref()
-        && (!targets.faces.is_empty() || !targets.chains.is_empty())
+        // A guide only needs a plane. Inferring an extra counterbore
+        // band from the part also needs a setup with a stock frame.
+        && (!targets.faces.is_empty()
+            || !targets.chains.is_empty() && surface.setup.get("stock").is_some())
         && surface.part.mesh.get("face_wires").is_some()
         && let Some(walls) = feature_chains::seat_walls(targets, surface)?
     {
@@ -367,7 +370,7 @@ pub(crate) fn geometry(
         // recursive resolution of the resulting STEP chains on the same bands.
         let mut bands = templates
             .iter()
-            .filter(|t| t["kind"] == OpKind::WallFinish)
+            .filter(|t| t["kind"] == OpKind::OutsideProfile && t["wall_bands"].is_array())
             // The setup may already expose the same shoulder as a pocket.
             .filter(|t| {
                 !walls
@@ -559,7 +562,7 @@ fn resolve_geometry(
         _ => {}
     }
     if !targets.chains.is_empty() {
-        if matches!(kind, OpKind::OutsideProfile | OpKind::WallFinish) {
+        if kind == OpKind::OutsideProfile {
             return guide_chains::geometry(kind, operation, templates, surface);
         }
         if matches!(
@@ -582,39 +585,44 @@ fn resolve_geometry(
         && surface.part.mesh.get("face_wires").is_some()
     {
         let surface_pick = matches!(rules.resolution, Resolution::Rest | Resolution::Surface);
-        let mut expanded = operation.clone();
-        let expanded_targets = expanded.targets.as_mut().expect("selected operation");
         match kind {
-            OpKind::OutsideProfile | OpKind::WallFinish => {
+            OpKind::OutsideProfile => {
                 // A recognized exterior profile carries its original section arcs,
                 // flip preparation, and full-depth limit.
-                if kind == OpKind::OutsideProfile
-                    && let Ok(qualified) = geometry_without_chains(operation, templates, surface)
-                {
+                if let Ok(qualified) = geometry_without_chains(operation, templates, surface) {
                     return Ok(qualified);
                 }
-                expanded_targets.chains =
-                    match feature_chains::guide_chains(targets, surface, templates) {
-                        Ok(chains) => chains,
-                        Err(reason) => {
-                            if kind == OpKind::WallFinish
-                                && operation.orientation.is_none()
-                                && targets.features.is_empty()
-                                && let Some(model) = templates.iter().find(|t| {
-                                    t["kind"] == OpKind::Roughing && t.get("refusal").is_none()
-                                })
-                                && let Some(target) = crate::plan::picked_exterior(
-                                    surface.part,
-                                    surface.setup,
-                                    model,
-                                    &targets.faces,
-                                )
-                            {
-                                return Ok(target);
-                            }
-                            return Err(reason);
+                let chains = match feature_chains::guide_chains(targets, surface, templates) {
+                    Ok(chains) => chains,
+                    Err(reason) => {
+                        if operation.orientation.is_none()
+                            && targets.features.is_empty()
+                            && let Some(model) = templates.iter().find(|t| {
+                                t["kind"] == OpKind::Roughing && t.get("refusal").is_none()
+                            })
+                            && let Some(target) = crate::plan::picked_exterior(
+                                surface.part,
+                                surface.setup,
+                                model,
+                                &targets.faces,
+                            )
+                        {
+                            return Ok(target);
                         }
-                    };
+                        return Err(reason);
+                    }
+                };
+                let mut expanded = operation.clone();
+                expanded
+                    .targets
+                    .as_mut()
+                    .expect("selected operation")
+                    .chains = chains;
+                // The wall templates already include the picked stages in
+                // this frame. Resolve their chains without re-slicing the part.
+                let mut result = resolve_geometry(&expanded, templates, surface)?;
+                result["resolved_chains"] = json!(expanded.targets.unwrap().chains);
+                return Ok(result);
             }
             OpKind::Facing | OpKind::FlatFinish => {
                 return feature_chains::face_contact_geometry(operation, templates, surface);
@@ -625,16 +633,6 @@ fn resolve_geometry(
                 }
             }
             _ => {}
-        }
-        if !expanded_targets.chains.is_empty() {
-            if kind == OpKind::WallFinish {
-                // The wall templates already include the picked stages in
-                // this frame. Resolve their chains without re-slicing the part.
-                let mut result = resolve_geometry(&expanded, templates, surface)?;
-                result["resolved_chains"] = json!(expanded.targets.unwrap().chains);
-                return Ok(result);
-            }
-            return geometry(&expanded, templates, surface);
         }
     }
     geometry_without_chains(operation, templates, surface)
@@ -776,16 +774,21 @@ fn geometry_without_chains(
     let mut matches = Vec::new();
     for candidate in templates {
         let candidate_kind = OpKind::of(&candidate["kind"]);
-        let contour_edges = candidate["contour_edge_ids"]
-            .as_array()
-            .filter(|_| !source_rules.contour_edge_targets.is_empty());
-        let matches_kind = candidate_kind == Some(source_kind)
-            || contour_edges.is_some()
-                && candidate_kind
-                    .is_some_and(|kind| source_rules.contour_edge_targets.contains(&kind));
-        if !matches_kind || candidate.get("refusal").is_some() {
+        if candidate_kind != Some(source_kind) || candidate.get("refusal").is_some() {
             continue;
         }
+        // Auto and complete exterior selections use the setup outline. Wall
+        // faces expand to actual STEP rims below, even when a whole band was
+        // picked. Do not include a second pass for a matching wall template.
+        if source_kind == OpKind::OutsideProfile
+            && candidate["wall_bands"].is_array()
+            && (no_targets || surface.part.mesh.get("face_wires").is_some())
+        {
+            continue;
+        }
+        let contour_edges = candidate["contour_edge_ids"]
+            .as_array()
+            .filter(|_| source_kind == OpKind::OutsideProfile);
         // A template planned at an index of its own is not this
         // operation's to cut when the operation holds its own index.
         if operation.orientation.is_some() && candidate.get("orientation").is_some() {
@@ -1565,6 +1568,80 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_wall_and_profile_on_the_same_faces_keep_distinct_scopes() {
+        let kind = OpKind::OutsideProfile;
+        let profile = json!({"kind":kind, "faces":[1,2], "boundaries":"outer", "floor_z":-5.});
+        let mut wall = profile.clone();
+        wall["wall_bands"] = json!([{"faces":[1,2]}]);
+        let identity = |template| crate::operation_id("top", kind.as_str(), template);
+        let mut second = wall.clone();
+        second["floor_z"] = json!(-2.);
+        assert_ne!(identity(&profile), identity(&wall));
+        assert_ne!(identity(&second), identity(&wall));
+        let mut unresolved = wall.clone();
+        unresolved.as_object_mut().unwrap().remove("wall_bands");
+        unresolved["refusal"] = json!("unresolved wall");
+        assert_eq!(identity(&unresolved), identity(&wall));
+    }
+
+    #[test]
+    fn flipped_outer_rim_belongs_to_the_outline_and_not_the_following_wall() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let bottom = crate::Setup {
+            id: "bottom".into(),
+            axes: crate::SetupAxes::facing("bottom").unwrap(),
+            secondary_roughing: true,
+            ..Default::default()
+        };
+        let plan = crate::plan::plan(
+            &part.analysis,
+            Some(&part.mesh),
+            &crate::plan::Options {
+                setups: vec![crate::Setup::default(), bottom],
+                second_side: true,
+                second_side_grip: Some(3.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let setup = &plan["setups"][1];
+        let templates = setup["operations"].as_array().unwrap();
+        let contours = templates
+            .iter()
+            .filter(|t| t["kind"] == OpKind::OutsideProfile)
+            .collect::<Vec<_>>();
+        assert_eq!(contours.len(), 2);
+        assert_eq!(contours[0]["wall_stock_preparation"], true);
+        assert!(contours[0].get("wall_bands").is_none());
+        assert!(contours[1]["wall_bands"].is_array());
+        let surface = SurfaceTargets::new(&part, setup);
+        let selected = geometry(
+            &Operation {
+                targets: Some(OperationTargets {
+                    filter: Some(TargetFilter::One("allOuterTopEdges".into())),
+                    ..Default::default()
+                }),
+                ..Operation::new(OpKind::OutsideProfile)
+            },
+            templates,
+            &surface,
+        )
+        .unwrap();
+        assert_eq!(selected["selected_edge_ids"].as_array().unwrap().len(), 4);
+        assert_eq!(selected["outer"], contours[0]["outer"]);
+        assert!(selected.get("regions").is_none());
+        let indexed =
+            crate::plan::indexed_profile(&part, setup, selected["floor_z"].as_f64().unwrap())
+                .unwrap()
+                .unwrap();
+        assert_eq!(indexed["outer"], selected["outer"]);
+        assert!(indexed.get("wall_bands").is_none());
+    }
+
+    #[test]
     fn user_added_finish_and_outside_contour_can_target_the_existing_setup_model() {
         let part =
             crate::analyse_step(include_bytes!("../../../cam/fixtures/coupons/dome.step")).unwrap();
@@ -1659,7 +1736,7 @@ mod tests {
                     faces: vec![face],
                     ..Default::default()
                 }),
-                ..Operation::new(OpKind::WallFinish)
+                ..Operation::new(OpKind::OutsideProfile)
             };
             let result = geometry(
                 &op,

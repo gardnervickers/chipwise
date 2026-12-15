@@ -14,12 +14,14 @@ use chipwise_geom::{
 };
 use chipwise_ops_prismatic::{
     chamfer::{Bevel, Chamfer, Edge, Settings},
-    contour::{Boundary, Compensation, Contour, Direction, Lead, Ordering, Side, StockCutting},
+    contour::{
+        Boundary, Compensation, Contour, Direction, Lead, Ordering, Side, StockCutting,
+        bands::{BandedContour, WallBand, WallOptions},
+    },
     facing::{self, CutDirection, Facing, FacingParams},
     floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
     holes::{Hole, HoleKind, Holes},
     trace::{self, Trace, TracePath},
-    wall::{WallBand, WallFinish, WallOptions},
 };
 
 use super::{Observation, Probe, Strategy};
@@ -246,7 +248,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
 fn wall(probe: &Probe<'_>) -> Observation {
     let south_edge =
         Contour2::from_bulges(&[[-2.5, -1.5, 0.0], [2.5, -1.5, 0.0]], false, 1e-8).unwrap();
-    let pattern = WallFinish::new(
+    let pattern = BandedContour::new(
         vec![WallBand {
             mesh_reserve_mm: 0.0,
             boundary: Boundary {

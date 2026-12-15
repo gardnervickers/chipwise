@@ -11,23 +11,26 @@ use chipwise_geom::{
     plane2d::{Contour2, Region2, Seg2},
 };
 use chipwise_ops_prismatic::{
+    contour::bands::{BandedContour, WallBand, WallOptions, WallReport},
     contour::{Boundary, Direction, Side},
-    wall::{WallBand, WallFinish, WallOptions, WallReport},
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::PlanOperation;
-use super::spec::params::{
-    CUT_DIRECTION, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM,
-    SPRING_PASSES, STEPDOWN, STEPOVER, STICKOUT,
+use super::{Compensation, Finishing, params};
+#[cfg(test)]
+use super::{NextPlanner, Planner};
+use crate::engine::PlanOperation;
+use crate::engine::spec::params::{
+    FEED, FLOOR_Z, LEAVE_FLOORS, PLUNGE, Param, SPINDLE_RPM, STARTING_STOCK, STEPDOWN, STEPOVER,
+    STICKOUT,
 };
-use super::{
-    NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    input_error, leads::Leads,
+use crate::engine::{
+    NextPlanError, NextPlanInput, OperationExecution, PlanChain, PlannedOperation, input_error,
+    leads::Leads,
 };
-use crate::intent::{WallBandIntent, WallIntent};
+use crate::intent::{ProfileIntent, WallBandIntent, WallIntent};
 
 pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
 
@@ -51,14 +54,14 @@ impl ResolvedBand {
         guide: &Contour2,
         faces: &Value,
         frame: Rigid<Chart, Part>,
-    ) -> Option<super::modeled_wall::CircularWall<'_>> {
+    ) -> Option<crate::engine::modeled_wall::CircularWall<'_>> {
         if self.draft_mm != 0.0 {
             return None;
         }
-        super::modeled_wall::CircularWall::resolve(guide, faces, &self.faces, frame)
+        crate::engine::modeled_wall::CircularWall::resolve(guide, faces, &self.faces, frame)
     }
 
-    fn reserve(&self, cylinder: Option<&super::modeled_wall::CircularWall<'_>>) -> f64 {
+    fn reserve(&self, cylinder: Option<&crate::engine::modeled_wall::CircularWall<'_>>) -> f64 {
         if cylinder.is_some() {
             0.
         } else {
@@ -74,262 +77,373 @@ enum WallSide {
     Outside,
 }
 
-pub(super) struct Planner;
+/// Per-band proof and linking inputs. Offset and pass generation use Contour.
+pub(super) struct BandLimits {
+    bores: Vec<RemovalCylinder>,
+    grouped: bool,
+    cutter_radius: f64,
+    flute_length: f64,
+    leads: Leads,
+    finishing: Option<Finishing>,
+}
 
-impl NextPlanner for Planner {
-    fn supports_group_overrides(&self) -> bool {
-        true
+impl BandLimits {
+    pub(super) fn overlap(&self) -> f64 {
+        self.leads.overlap
     }
-
-    fn plan(
-        &self,
-        input: NextPlanInput<'_>,
-        chain: &PlanChain<'_>,
-    ) -> Result<PlannedOperation, NextPlanError> {
-        let operation = input.operation;
-        let error = |message: String| input_error(operation, message);
-        let calculated = operation.calculated();
-        let tool = input.require_tool("Select a flat end mill that reaches the wall band.")?;
-        if tool["type"] != "end_mill" {
-            return Err(error("Wall finishing requires a flat end mill.".into()));
+}
+pub(super) fn prepare(
+    input: &NextPlanInput<'_>,
+    compensation: Compensation,
+    finishing: Option<Finishing>,
+) -> Result<(WallIntent, BandLimits), NextPlanError> {
+    let operation = input.operation;
+    let error = |message: String| input_error(operation, message);
+    let calculated = operation.calculated();
+    let tool = input.require_tool("Select a flat end mill that reaches the wall band.")?;
+    if tool["type"] != "end_mill" {
+        return Err(error("Wall finishing requires a flat end mill.".into()));
+    }
+    let _ = tool["id"]
+        .as_str()
+        .ok_or_else(|| error("The wall finishing cutter has no catalog ID.".into()))?;
+    let cutter_radius =
+        positive_number(tool["diameter"].as_f64(), "Cutter diameter").map_err(error)? / 2.0;
+    let flute = positive_number(tool["flute_length"].as_f64(), "Flute length").map_err(error)?;
+    let stickout = positive_number(
+        STICKOUT.decode(STICKOUT.get(calculated).or_else(|| tool.get("stickout"))),
+        "Mounted stickout",
+    )
+    .map_err(error)?;
+    let (intent, bores, grouped) = resolve(input, 2.0 * cutter_radius)?;
+    let default_lead = Leads::default_radius(cutter_radius);
+    let settings = operation.overrides();
+    let mut leads = Leads::of(operation, default_lead).map_err(error)?;
+    if compensation == Compensation::Wear {
+        if !super::shape_set(|key| settings.get(key).filter(|v| !v.is_null())) {
+            let line = Some(LeadShape {
+                radius: 0.,
+                sweep: 0.,
+                line_length: super::WEAR_LEAD_LINE_MM,
+                perpendicular: false,
+                vertical_radius: 0.,
+            });
+            leads.lead_in = line;
+            leads.lead_out = line;
         }
-        let tool_id = tool["id"]
-            .as_str()
-            .ok_or_else(|| error("The wall finishing cutter has no catalog ID.".into()))?;
-        let cutter_radius =
-            positive_number(tool["diameter"].as_f64(), "Cutter diameter").map_err(error)? / 2.0;
-        let flute =
-            positive_number(tool["flute_length"].as_f64(), "Flute length").map_err(error)?;
-        let stickout = positive_number(
-            STICKOUT.decode(STICKOUT.get(calculated).or_else(|| tool.get("stickout"))),
-            "Mounted stickout",
-        )
-        .map_err(error)?;
-        let positive = |param: &Param<f64>| {
-            positive_number(param.decode(parameter(operation, param)), param.key()).map_err(error)
-        };
-        let (intent, bores) = resolve(&input, 2.0 * cutter_radius)?;
-        let wall_stock = input.job().prefs().finish_allowance.values().0;
-        let tolerance = input.job().finish_tolerance_mm();
-        let max_radial = positive(&STEPOVER)?
-            .min(wall_stock.max(0.01))
-            .min((cutter_radius - tolerance) / 2.0);
-        if max_radial <= 0.0 {
+        if [leads.lead_in, leads.lead_out]
+            .iter()
+            .any(|lead| lead.is_none_or(|l| l.line_length <= 0.))
+        {
             return Err(error(
-                "The cutter radius must exceed the planning tolerance to check radial stock."
-                    .into(),
+                "Wear compensation requires a straight segment on both leads.".into(),
             ));
         }
-
-        let stepdown = positive(&STEPDOWN)?;
-        let default_lead = Leads::default_radius(cutter_radius);
-        let leads = Leads::of(operation, default_lead).map_err(error)?;
-        let full_depth = !operation.overrides().contains_key(STEPDOWN.key())
-            && input.job().prefs().full_depth_finish();
-        let floor_stock = input.job().prefs().finish_allowance.values().1;
-        let start = {
-            let to_chart = intent.frame.frame.inverse();
-            super::contour::profile_start(
-                operation.overrides(),
-                &Value::Null,
-                input.part,
-                |point| to_chart.apply_point(PointIn::new(point)).into_inner(),
-            )
-            .map_err(error)?
-        };
-        if leads.lead_in.is_none() || leads.lead_out.is_none() {
-            return Err(error(
+    }
+    if params::TABS
+        .get(&settings)
+        .is_some_and(|v| !v.is_null() && v != false)
+        || super::optional_number(
+            &params::BREAKTHROUGH,
+            params::BREAKTHROUGH.get(&settings),
+            "breakthrough",
+            0.,
+        )
+        .map_err(error)?
+            > 0.
+    {
+        return Err(error("Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.".into()));
+    }
+    let (start, end) = super::tangential_extensions(&settings).map_err(error)?;
+    if start > 0. || end > 0. {
+        return Err(error("Extend an open profile with an explicit cutter side. The selected wall ends at the model boundary.".into()));
+    }
+    if params::SIDE.get(&settings).is_some_and(|v| !v.is_null()) {
+        return Err(error("These faces define the cutting side. Select an edge chain to specify a different side.".into()));
+    }
+    for key in [
+        params::ROUGHING_STEPDOWN.key(),
+        params::ROUGHING_STEPOVER.key(),
+        params::ROUGHING_FEED.key(),
+        params::RAMP_ANGLE.key(),
+    ] {
+        if settings.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(error(format!(
+                "{} applies to blank removal. Select an outline with an explicit cutter side to use it.",
+                key
+            )));
+        }
+    }
+    if leads.lead_in.is_none() || leads.lead_out.is_none() {
+        return Err(error(
                 "Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall."
                     .into(),
             ));
-        }
-        let clearance = super::heights::clearance(operation).map_err(error)?;
-        if clearance.is_some() {
-            input.operation_setup["stock"]["max"][2]
-                .as_f64()
-                .ok_or_else(|| error("The setup stock has no top height.".into()))?;
-        }
-        let (feeds, rpm, timing_log) =
-            super::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
-                let feed = positive(&FEED)?;
-                let plunge = positive(&PLUNGE)?;
-                let rpm = positive(&SPINDLE_RPM)?;
-                Ok((feed, plunge, rpm))
-            })?;
-
-        let setup = input.resolved_setup;
-        let grouped = !operation.group_overrides().is_empty();
-        input.plan_intent(tool_id, intent, chain, |target: &WallIntent| {
-            let chart = target.frame.chart();
-            let (bands, floor_skins) = reachable_bands(
-                target,
-                operation.id(),
-                2.0 * cutter_radius,
-                tolerance,
-                floor_stock,
-            )?;
-            let depth = target
-                .bands
-                .iter()
-                .map(|band| band.selected_floor_z)
-                .reduce(f64::min)
-                .expect("resolved wall bands");
-            let options = WallOptions {
-                stepdown_mm: stepdown,
-                radial_allowance_mm: target.incoming_radial_stock_mm,
-                max_radial_stock_mm: max_radial,
-                final_offset_mm: target.final_offset_mm,
-                flute_length_mm: flute.min(stickout),
-                full_depth,
-                spring_pass: target.spring_pass,
-                direction: target.direction,
-                lead_radius_mm: default_lead,
-                overlap_mm: leads.overlap,
-                start,
-                // Roughing leaves the job's floor allowance, and a floor finish
-                // with a larger cutter cannot reach it beside the wall.
-                floor_skin_mm: (floor_stock - target.floor_clearance_mm).max(0.0),
-            };
-            let pattern_with_limits = |axial: Option<&[f64]>| {
-                let pattern =
-                    WallFinish::new(bands.clone(), options).with_modeled_bores(bores.clone());
-                if let Some(axial) = axial {
-                    pattern.with_floor_skin_by_band(axial.to_vec())
-                } else {
-                    pattern
-                }
-            };
-            let nominal_limits = grouped.then_some(floor_skins.as_slice());
-            let pattern = pattern_with_limits(nominal_limits);
-            let mut links = pattern.link_options();
-            // The user's lead comes first; the pattern's tangent line stays as
-            // the fallback for a slot too narrow to turn an arc in.
-            // Where floor stock stands under the lead, the same lead with a
-            // vertical arc starts above it and cuts down to depth off the wall.
-            let lead_skin = nominal_limits
-                .and_then(|limits| limits.iter().copied().reduce(f64::max))
-                .unwrap_or(options.floor_skin_mm);
-            if grouped && let Some(stock) = &mut links.stock.finish {
-                stock.max_depth_mm = lead_skin;
-                stock.skin_mm = lead_skin;
-            }
-            let rise = options.lead_radius_mm.max(2.0 * lead_skin);
-            if grouped {
-                check_group_clearance(
-                    target,
-                    operation.id(),
-                    cutter_radius,
-                    leads,
-                    rise,
-                    tolerance,
-                )?;
-            }
-
-            for styles in [&mut links.leads.inbound, &mut links.leads.outbound] {
-                let line = styles[1];
-                *styles = vec![
-                    line,
-                    LeadStyle::Shape(LeadShape {
-                        radius: 0.0,
-                        sweep: 0.0,
-                        line_length: options.lead_radius_mm,
-                        perpendicular: false,
-                        vertical_radius: rise,
-                    }),
-                ];
-            }
-            let lead_record = leads.offer(&mut links, |_| Some(rise));
-            if let Some(z) = clearance {
-                target.frame.raise_clearance(&mut links, z);
-            }
-            links.runtime.timing_log = timing_log;
-            let clearance_margin = links.clearance.safe_distance;
-            let job = OpInput {
-                op: OpId(operation.id().to_owned()),
-                tool: ToolId(tool_id.into()),
-                chart: &chart,
-                region: None,
-                pattern: &pattern,
-                policy: &target.frame.policy(),
-                projection: Projection::CheckOnlyAnalytic,
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth,
-                feeds,
-                clearance_margin,
-                parameters: Default::default(),
-            };
-            let retry_pattern =
-                pattern_with_limits(nominal_limits).with_radial_step_limit(max_radial * 0.5);
-            let broad_patterns = nominal_limits.map(|limits| {
-                let retry_floor = super::finish_excess::safe_axial_floor(2.0 * cutter_radius);
-                let axial: Vec<_> = limits.iter().map(|limit| limit.max(retry_floor)).collect();
-                (
-                    pattern_with_limits(Some(&axial)),
-                    pattern_with_limits(Some(&axial)).with_radial_step_limit(max_radial * 0.5),
-                )
-            });
-            let safe = super::finish_excess::safe_limits(
-                links.stock.finish.expect("wall finishing checks its stock"),
-                2.0 * cutter_radius,
-                super::finish_excess::Engagement::Side,
-            );
-            let plan = super::finish_excess::plan(
-                links,
-                safe,
-                setup,
-                |links, retry| {
-                    let (direct, reduced) = match (retry, &broad_patterns) {
-                        (true, Some((direct, reduced))) => (direct, reduced),
-                        _ => (&pattern, &retry_pattern),
-                    };
-                    let job = OpInput {
-                        pattern: direct,
-                        ..job.clone()
-                    };
-                    match chain(&job, links.clone()) {
-                        Err(NextPlanError::Pipeline { source, .. })
-                            if source.kind.is_finish_stock_refusal() =>
-                        {
-                            // An inside turn can move the cutter centre in two
-                            // directions at once. Retry with smaller radial
-                            // increments and certify each against the accepted
-                            // cutting prefix.
-                            let mut links = links;
-                            links.stock.linking = StockLinking::Rolling;
-                            chain(
-                                &OpInput {
-                                    pattern: reduced,
-                                    ..job.clone()
-                                },
-                                links,
-                            )
-                            .map(|planned| (planned, reduced))
-                        }
-                        result => result.map(|planned| (planned, direct)),
-                    }
-                },
-                |failure| link_error(failure, setup),
-            );
-            let ((mut planned, used_pattern), warning) = plan?;
-            planned.spindle_rpm = Some(rpm);
-            planned.record.leads = lead_record.outcomes();
-            if planned.path.is_some() {
-                let report = used_pattern.report().expect("planned wall pattern");
-                let to_setup = crate::plan::setup_transform(setup).map_err(error)?;
-                planned.execution = Some(readouts(target, report, tolerance, max_radial, to_setup));
-            }
-            super::finish_excess::warn(&mut planned, warning);
-            Ok(planned)
-        })
     }
+
+    Ok((
+        intent,
+        BandLimits {
+            bores,
+            grouped,
+            cutter_radius,
+            flute_length: flute.min(stickout),
+            leads,
+            finishing,
+        },
+    ))
+}
+
+pub(super) fn generate(
+    input: &NextPlanInput<'_>,
+    profile: &ProfileIntent,
+    target: &WallIntent,
+    tool_id: &str,
+    chain: &PlanChain<'_>,
+    limits: BandLimits,
+) -> Result<PlannedOperation, NextPlanError> {
+    let BandLimits {
+        bores,
+        grouped,
+        cutter_radius,
+        flute_length,
+        leads,
+        finishing,
+    } = limits;
+    let operation = input.operation;
+    let error = |message: String| input_error(operation, message);
+    let start = profile.start_near;
+    let positive = |param: &Param<f64>| {
+        positive_number(param.decode(parameter(operation, param)), param.key()).map_err(error)
+    };
+    let wall_stock = input.job().prefs().finish_allowance.values().0;
+    let envelope = target
+        .incoming_radial_stock_mm
+        .max(target.final_offset_mm + finishing.map_or(0., |f| f.count as f64 * f.stepover));
+    let tolerance = input.job().finish_tolerance_mm();
+    let max_radial = positive(&STEPOVER)?
+        .min(wall_stock.max(0.01))
+        .min((cutter_radius - tolerance) / 2.0);
+    if max_radial <= 0.0 {
+        return Err(error(
+            "The cutter radius must exceed the planning tolerance to check radial stock.".into(),
+        ));
+    }
+
+    let stepdown = positive(&STEPDOWN)?;
+    let full_depth = !operation.overrides().contains_key(STEPDOWN.key())
+        && input.job().prefs().full_depth_finish();
+    let floor_stock = input.job().prefs().finish_allowance.values().1;
+    let clearance = crate::engine::heights::clearance(operation).map_err(error)?;
+    if clearance.is_some() {
+        input.operation_setup["stock"]["max"][2]
+            .as_f64()
+            .ok_or_else(|| error("The setup stock has no top height.".into()))?;
+    }
+    let (feeds, rpm, timing_log) =
+        crate::engine::ramp_feed::planar(operation, input.machine.max_feed_mm_min, false, || {
+            let feed = positive(&FEED)?;
+            let plunge = positive(&PLUNGE)?;
+            let rpm = positive(&SPINDLE_RPM)?;
+            Ok((feed, plunge, rpm))
+        })?;
+
+    let setup = input.resolved_setup;
+    let chart = target.frame.chart();
+    let (bands, floor_skins) = reachable_bands(
+        target,
+        operation.id(),
+        2.0 * cutter_radius,
+        tolerance,
+        floor_stock,
+        envelope,
+    )?;
+    let depth = target
+        .bands
+        .iter()
+        .map(|band| band.selected_floor_z)
+        .reduce(f64::min)
+        .expect("resolved wall bands");
+    let options = WallOptions {
+        stepdown_mm: stepdown,
+        radial_allowance_mm: (target.incoming_radial_stock_mm - target.final_offset_mm).max(0.),
+        max_radial_stock_mm: max_radial,
+        final_offset_mm: target.final_offset_mm,
+        flute_length_mm: flute_length,
+        full_depth,
+        spring_pass: target.spring_pass,
+        direction: target.direction,
+        lead_radius_mm: Leads::default_radius(cutter_radius),
+        overlap_mm: leads.overlap,
+        start,
+        // Roughing leaves the job's floor allowance, and a floor finish
+        // with a larger cutter cannot reach it beside the wall.
+        floor_skin_mm: (floor_stock - target.floor_clearance_mm).max(0.0),
+    };
+    let pattern_with_limits = |axial: Option<&[f64]>| {
+        let pattern = BandedContour::new(bands.clone(), options)
+            .with_finishing(finishing)
+            .with_compensation(profile.compensation)
+            .with_modeled_bores(bores.clone());
+        if let Some(axial) = axial {
+            pattern.with_floor_skin_by_band(axial.to_vec())
+        } else {
+            pattern
+        }
+    };
+    let nominal_limits = grouped.then_some(floor_skins.as_slice());
+    let pattern = pattern_with_limits(nominal_limits);
+    let mut links = pattern.link_options();
+    // The user's lead comes first; the pattern's tangent line stays as
+    // the fallback for a slot too narrow to turn an arc in.
+    // Where floor stock stands under the lead, the same lead with a
+    // vertical arc starts above it and cuts down to depth off the wall.
+    let lead_skin = nominal_limits
+        .and_then(|limits| limits.iter().copied().reduce(f64::max))
+        .unwrap_or(options.floor_skin_mm);
+    if grouped && let Some(stock) = &mut links.stock.finish {
+        stock.max_depth_mm = lead_skin;
+        stock.skin_mm = lead_skin;
+    }
+    let rise = options.lead_radius_mm.max(2.0 * lead_skin);
+    if grouped {
+        check_group_clearance(
+            target,
+            operation.id(),
+            cutter_radius,
+            leads,
+            rise,
+            tolerance,
+            envelope,
+        )?;
+    }
+
+    for styles in [&mut links.leads.inbound, &mut links.leads.outbound] {
+        if profile.compensation == Compensation::Wear {
+            styles.clear();
+            continue;
+        }
+        let line = LeadStyle::TangentLine {
+            length: options.lead_radius_mm,
+        };
+        *styles = vec![
+            line,
+            LeadStyle::Shape(LeadShape {
+                radius: 0.0,
+                sweep: 0.0,
+                line_length: options.lead_radius_mm,
+                perpendicular: false,
+                vertical_radius: rise,
+            }),
+        ];
+    }
+    let wear = profile.compensation == Compensation::Wear;
+    if wear {
+        links.schedule.allow_reseam = false;
+        links.leads.cutting = false;
+    }
+    let lead_record = leads.offer(&mut links, |_| (!wear).then_some(rise));
+    if let Some(z) = clearance {
+        target.frame.raise_clearance(&mut links, z);
+    }
+    links.runtime.timing_log = timing_log;
+    let clearance_margin = links.clearance.safe_distance;
+    let job = OpInput {
+        op: OpId(operation.id().to_owned()),
+        tool: ToolId(tool_id.into()),
+        chart: &chart,
+        region: None,
+        pattern: &pattern,
+        policy: &target.frame.policy(),
+        projection: Projection::CheckOnlyAnalytic,
+        fit_located_arcs: false,
+        collision_response: CollisionResponse::Fail,
+        allowance: 0.0,
+        depth,
+        feeds,
+        clearance_margin,
+        parameters: Default::default(),
+    };
+    let broad_limits = nominal_limits.map(|limits| {
+        let retry_floor = crate::engine::finish_excess::safe_axial_floor(2.0 * cutter_radius);
+        limits
+            .iter()
+            .map(|limit| limit.max(retry_floor))
+            .collect::<Vec<_>>()
+    });
+    let mut steps = vec![max_radial; bands.len()];
+    let safe = crate::engine::finish_excess::safe_limits(
+        links.stock.finish.expect("wall finishing checks its stock"),
+        2.0 * cutter_radius,
+        crate::engine::finish_excess::Engagement::Side,
+    );
+    let plan = crate::engine::finish_excess::plan(
+        links,
+        safe,
+        setup,
+        |mut links, retry| {
+            let skins = if retry {
+                broad_limits.as_deref()
+            } else {
+                nominal_limits
+            };
+            loop {
+                let candidate = pattern_with_limits(skins).with_radial_step_limits(steps.clone());
+                if steps.iter().any(|step| *step < max_radial) {
+                    links.stock.linking = StockLinking::Rolling;
+                }
+                let outcome = chain(
+                    &OpInput {
+                        pattern: &candidate,
+                        ..job.clone()
+                    },
+                    links.clone(),
+                );
+                if !retry
+                    && let Err(NextPlanError::Pipeline { source, .. }) = &outcome
+                    && source.kind.is_finish_stock_refusal()
+                    && let Some(point) = source.location
+                {
+                    // A witness selects a preparation trial only. Recheck the
+                    // entire operation against its chronological stock.
+                    let at = target
+                        .frame
+                        .frame
+                        .inverse()
+                        .apply_point(PointIn::new(point))
+                        .into_inner();
+                    let candidates = bands
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, band)| {
+                            near_cut(band, at, cutter_radius, options, tolerance).then_some(i)
+                        })
+                        .collect::<Vec<_>>();
+                    if refine_steps(&mut steps, &candidates, max_radial) {
+                        continue;
+                    }
+                }
+                return outcome.map(|planned| (planned, candidate));
+            }
+        },
+        |failure| link_error(failure, setup),
+    );
+    let ((mut planned, used_pattern), warning) = plan?;
+    planned.spindle_rpm = Some(rpm);
+    planned.record.leads = lead_record.outcomes();
+    if planned.path.is_some() {
+        let report = used_pattern.report().expect("planned wall pattern");
+        let to_setup = crate::plan::setup_transform(setup).map_err(error)?;
+        planned.execution = Some(readouts(target, report, tolerance, max_radial, to_setup));
+    }
+    crate::engine::finish_excess::warn(&mut planned, warning);
+    Ok(planned)
 }
 
 fn resolve(
     input: &NextPlanInput<'_>,
     diameter: f64,
-) -> Result<(WallIntent, Vec<RemovalCylinder>), NextPlanError> {
+) -> Result<(WallIntent, Vec<RemovalCylinder>, bool), NextPlanError> {
     let operation = input.operation;
     let error = |message: String| input_error(operation, message);
     let allowance = |param: &Param<f64>, default| {
@@ -353,17 +467,14 @@ fn resolve(
         })
         .transpose()?;
     let wall_stock = input.job().prefs().finish_allowance.values().0;
-    let radial_allowance_mm = allowance(&LEAVE_WALLS, wall_stock)?;
+    let radial_allowance_mm = allowance(&STARTING_STOCK, wall_stock)?;
     let mut faces = BTreeSet::new();
     let mut bands = Vec::new();
     let mut bores = Vec::new();
     let floor_clearance = allowance(&LEAVE_FLOORS, DEFAULT_FLOOR_CLEARANCE_MM)?;
-    let authored = crate::feature_groups::resolve(
-        operation.kind(),
-        input.geometry,
-        operation.group_overrides(),
-    )
-    .map_err(error)?;
+    let authored =
+        crate::feature_groups::resolve_wall_overrides(input.geometry, operation.group_overrides())
+            .map_err(error)?;
     let mut applied = BTreeSet::new();
     let regions = crate::feature_groups::regions(input.geometry);
     for region in regions {
@@ -476,26 +587,16 @@ fn resolve(
             "The wall depth limit leaves no wall band to finish.".into(),
         ));
     }
-    let direction = match CUT_DIRECTION.decode(parameter(operation, &CUT_DIRECTION)) {
-        None | Some("climb") => Direction::Climb,
-        Some("conventional") => Direction::Conventional,
-        _ => {
-            return Err(error(
-                "Choose climb or conventional for wall finishing.".into(),
-            ));
-        }
-    };
-    let spring_passes = parameter(operation, &SPRING_PASSES);
-    let spring_pass = match SPRING_PASSES.decode(spring_passes) {
-        Some(1.0) => true,
-        Some(0.0) => false,
-        None if spring_passes.is_none() => false,
-        _ => {
-            return Err(error(
-                "Wall finishing supports zero or one spring pass.".into(),
-            ));
-        }
-    };
+    let super::PassSettings {
+        direction,
+        radial_stock,
+        spring_pass,
+    } = super::pass_settings(input).map_err(error)?;
+    if matches!(direction, Direction::BothWays { .. })
+        && bands.iter().any(|band| band.boundary.contour.is_closed())
+    {
+        return Err(error("Both ways requires open contours.".into()));
+    }
     Ok((
         WallIntent {
             frame: resolved,
@@ -504,12 +605,12 @@ fn resolve(
             requested_floor_z: depth_override,
             floor_clearance_mm: floor_clearance,
             incoming_radial_stock_mm: radial_allowance_mm,
-            // The wall allowance describes incoming skin. Finish to the guide.
-            final_offset_mm: 0.0,
+            final_offset_mm: radial_stock,
             direction,
             spring_pass,
         },
         bores,
+        !authored.is_empty(),
     ))
 }
 
@@ -524,6 +625,7 @@ fn check_group_clearance(
     leads: Leads,
     fallback_lead_rise: f64,
     tolerance: f64,
+    envelope: f64,
 ) -> Result<(), NextPlanError> {
     let lead_reach = [leads.lead_in, leads.lead_out]
         .into_iter()
@@ -543,7 +645,7 @@ fn check_group_clearance(
             }
             let a = &moving.boundary.contour;
             let b = &retained.boundary.contour;
-            let reach = 2.0 * (radius + target.incoming_radial_stock_mm)
+            let reach = 2.0 * (radius + envelope)
                 + moving.mesh_reserve_mm
                 + retained.mesh_reserve_mm
                 + lead_reach
@@ -624,28 +726,56 @@ fn wall_error(
     }
 }
 
+/// A failed cut may be near more than one guide. Treat all candidates
+/// together so iteration order cannot decide which run takes an extra lap.
+/// Each retry adds at least one refinement. A repeat ends the search and
+/// discards the ineffective refinements before the warning trial.
+fn refine_steps(steps: &mut [f64], candidates: &[usize], limit: f64) -> bool {
+    let fresh = !candidates.is_empty() && candidates.iter().all(|&i| steps[i] == limit);
+    for &i in candidates {
+        steps[i] = if fresh { limit * 0.5 } else { limit };
+    }
+    fresh
+}
+
+fn near_cut(
+    band: &WallBand,
+    at: Point3,
+    radius: f64,
+    options: WallOptions,
+    tolerance: f64,
+) -> bool {
+    if at.z < band.cut_z - tolerance || at.z > band.top + tolerance {
+        return false;
+    }
+    let xy = at.truncate();
+    let offset = band.boundary.contour.closest_point(xy).distance(xy);
+    let nominal = radius + options.final_offset_mm + band.mesh_reserve_mm;
+    // Stock witnesses can be anywhere under the disc or at the tip.
+    offset >= nominal - radius - tolerance
+        && offset <= nominal + radius + options.radial_allowance_mm + tolerance
+}
+
 fn reachable_bands(
     target: &WallIntent,
     operation: &str,
     diameter: f64,
     tolerance: f64,
     floor_stock: f64,
+    envelope: f64,
 ) -> Result<(Vec<WallBand>, Vec<f64>), NextPlanError> {
     let mut bands = Vec::new();
     let mut floor_skins = Vec::new();
     for band in &target.bands {
         let guide = &band.boundary.contour;
         let contours = if let Some(pocket) = &band.island_pocket {
-            let runs = island_runs(
-                guide,
-                pocket,
-                diameter + target.incoming_radial_stock_mm,
-                tolerance,
-            )
-            .map_err(|message| NextPlanError::Input {
-                operation: operation.to_owned(),
-                message,
-            })?;
+            let runs =
+                island_runs(guide, pocket, diameter + envelope, tolerance).map_err(|message| {
+                    NextPlanError::Input {
+                        operation: operation.to_owned(),
+                        message,
+                    }
+                })?;
             if runs.is_empty() {
                 let point = guide.point_at(0.).extend(band.nominal_floor_z);
                 let witness = target
@@ -788,7 +918,7 @@ fn floor_limit_note(requested: f64, wall_floor: f64, floor_clearance: f64) -> St
         format!("Z{wall_floor:.3}")
     };
     format!(
-        "Finish walls stops at the wall's floor at Z{wall_floor:.3} and cuts down to {cut}. The floor depth Z{requested:.3} is below that floor; finishing deeper would cut into it."
+        "2D Contour stops at the wall's floor at Z{wall_floor:.3} and cuts down to {cut}. The floor depth Z{requested:.3} is below that floor; finishing deeper would cut into it."
     )
 }
 
@@ -807,7 +937,7 @@ fn positive_number(value: Option<f64>, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{key} must be positive."))
 }
 
-pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
+pub(crate) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error
@@ -820,7 +950,7 @@ pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanErr
             let [x, y, z] = transform(point.to_array());
             message.push_str(&format!(" Check setup X{x:.2}, Y{y:.2}, Z{z:.2} mm."));
         }
-        message.push_str(super::finish_excess::stock_advice(source, setup));
+        message.push_str(crate::engine::finish_excess::stock_advice(source, setup));
     }
     error
 }

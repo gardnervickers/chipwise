@@ -1,6 +1,7 @@
 import { num } from './format.ts';
 import type { Chain, FaceId } from './geometryEdit.ts';
 import { readText } from './values.ts';
+import { faceKey } from '../../contracts/picks.js';
 
 export interface AxialFeature {
   id: string;
@@ -71,6 +72,52 @@ export function axialSettings(targets: any, scopeFilter?: string): AxialSettings
 
 export const axialSeedMode = (mode: AxialMode) => mode === 'faces' || mode === 'sameDiameter';
 export const axialQueryMode = (mode: AxialMode) => mode === 'sameDiameter' || mode === 'diameterRange' || mode === 'all';
+
+interface RimEdge {
+  axialRim?: boolean;
+  faces?: FaceId[];
+}
+
+interface RimTopology {
+  faceOf: Map<FaceId, {shape?: string}>;
+  owners: Map<FaceId, AxialFeature[]>;
+}
+
+export function axialRimWalls(ladder: RimTopology, edge: RimEdge, cones?: boolean) {
+  if (!edge.axialRim) return [];
+  return (edge.faces ?? []).flatMap((id) => {
+    const shape = ladder.faceOf.get(id)?.shape;
+    if (shape !== 'cylinder' && !(cones && shape === 'cone')) return [];
+    const owners = (ladder.owners.get(id) ?? []).filter((owner) => owner.dia != null &&
+      (shape === 'cone' || owner.faces?.some((member) => faceKey(member) === faceKey(id))));
+    return owners.length ? [{id, owners}] : [];
+  });
+}
+
+// Snap past an ineligible edge only when both edges identify the same
+// hole. A nearby neighbor may be closer in screen space than the real rim.
+export function axialRimsShareHole(ladder: RimTopology, nearest: RimEdge, edge: RimEdge, cones?: boolean) {
+  const ids = (rim: RimEdge) => new Set(axialRimWalls(ladder, rim, cones).flatMap(({owners}) => owners.map(({id}) => id)));
+  const nearestIds = ids(nearest), edgeIds = ids(edge);
+  return nearestIds.size === 1 && edgeIds.size === 1 && [...edgeIds].every((id) => nearestIds.has(id));
+}
+
+// A circular shelf intersection can share a cylindrical hole face while
+// lying midway along its wall. Rim picks must reach an end of the wall in
+// the tool direction, including when that direction differs from setup Z.
+export function axialRimAtWallEnd(points: number[][], wall: number[][], axis: number[]) {
+  if (points.length < 2 || !wall.length) return false;
+  const height = (p: number[]) => p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+  const level = height(points[0]);
+  if (!points.every((p) => Math.abs(height(p) - level) <= 0.001)) return false;
+  let low = Infinity, high = -Infinity;
+  for (const vertex of wall) {
+    const z = height(vertex);
+    low = Math.min(low, z);
+    high = Math.max(high, z);
+  }
+  return high > low && Math.min(Math.abs(level - low), Math.abs(level - high)) <= 0.025;
+}
 
 // Carry settings that still apply to the chosen selection.
 export function withAxialSettings(targets: any, axial: AxialSettings) {

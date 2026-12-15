@@ -271,10 +271,11 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &ROUGHING_STEPDOWN,
     &ROUGHING_STEPOVER,
     &ROUGHING_FEED,
-    &FINISH_STEPDOWN_MODE,
-    &FINISH_STEPDOWN,
+    &FINISH_STEPOVER,
     &SPRING_PASSES,
-    &LEAVE,
+    &STARTING_STOCK,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
     &RA,
     &FLOOR_Z,
     &BREAKTHROUGH,
@@ -302,30 +303,6 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &TAB_SPACING,
     &TAB_SHAPE,
     &TAB_POSITIONS,
-];
-pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
-    &STAY_DOWN,
-    &CUT_DIRECTION,
-    &STEPDOWN,
-    &RA,
-    &LEAVE_WALLS,
-    &LEAVE_FLOORS,
-    &FLOOR_Z,
-    &SPRING_PASSES,
-    &LEAD_IN_RADIUS,
-    &LEAD_IN_SWEEP,
-    &LEAD_IN_LINE,
-    &LEAD_IN_PERPENDICULAR,
-    &LEAD_IN_VERTICAL,
-    &LEAD_OUT_DIFFERENT,
-    &LEAD_OUT_RADIUS,
-    &LEAD_OUT_SWEEP,
-    &LEAD_OUT_LINE,
-    &LEAD_OUT_PERPENDICULAR,
-    &LEAD_OUT_VERTICAL,
-    &LEAD_OVERLAP,
-    &START_POINT,
-    &TOOL,
 ];
 const DRILL_STROKE_FIELDS: &[&Setting] = &[
     &DWELL,
@@ -482,6 +459,19 @@ pub(super) const REST: &[(&str, SettingOverride)] = &[
 
 // The catalog describes the roughing feed label and the baseline contour tiers.
 // Roughing and slotting readouts also change the stepdown label and primary keys.
+const CONTOUR_BLANK: VisibleWhen = VisibleWhen::Equals {
+    key: "contourMode",
+    value: "profile",
+};
+const CONTOUR_WALL_ONLY: VisibleWhen = VisibleWhen::AuthoredOr(&VisibleWhen::Equals {
+    key: "contourMode",
+    value: "wall",
+});
+const CONTOUR_BLANK_FIELD: SettingOverride = SettingOverride {
+    visible_when: Some(VisibleWhen::AuthoredOr(&CONTOUR_BLANK)),
+    ..SettingOverride::EMPTY
+};
+
 pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
     (
         "feed",
@@ -490,22 +480,62 @@ pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
             ..SettingOverride::EMPTY
         },
     ),
-    ("finishPasses", ESSENTIAL),
-    ("roughingStepdown", STANDARD),
-    ("roughingStepover", STANDARD),
+    (
+        "roughingStepdown",
+        SettingOverride {
+            tier: Some(Tier::Standard),
+            ..CONTOUR_BLANK_FIELD
+        },
+    ),
+    (
+        "roughingStepover",
+        SettingOverride {
+            tier: Some(Tier::Standard),
+            ..CONTOUR_BLANK_FIELD
+        },
+    ),
+    ("roughingFeed", CONTOUR_BLANK_FIELD),
+    ("rampAngle", CONTOUR_BLANK_FIELD),
+    ("holdingTabs", CONTOUR_BLANK_FIELD),
+    ("tabCount", CONTOUR_BLANK_FIELD),
+    ("tabWidth", CONTOUR_BLANK_FIELD),
+    ("tabHeight", CONTOUR_BLANK_FIELD),
+    ("tabPlacement", CONTOUR_BLANK_FIELD),
+    ("tabShape", CONTOUR_BLANK_FIELD),
+    ("tabPositions", CONTOUR_BLANK_FIELD),
+    (
+        "tabSpacing",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::AuthoredOr(&VisibleWhen::All(&[
+                CONTOUR_BLANK,
+                TAB_SPACING_VISIBLE,
+            ]))),
+            ..SettingOverride::EMPTY
+        },
+    ),
+    (
+        "startingStock",
+        SettingOverride {
+            visible_when: Some(CONTOUR_WALL_ONLY),
+            ..SettingOverride::EMPTY
+        },
+    ),
     ("cutDirection", STANDARD),
     ("ra", STANDARD),
     ("floorZ", PANEL),
-    ("breakthrough", PANEL),
+    (
+        "breakthrough",
+        SettingOverride {
+            tier: Some(Tier::Panel),
+            ..CONTOUR_BLANK_FIELD
+        },
+    ),
     ("compensation", PANEL),
-];
-
-pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
     (
         "leaveWalls",
         SettingOverride {
-            label: Some("Starting radial allowance"),
-            ..ESSENTIAL
+            label: Some("Radial stock to leave"),
+            ..STANDARD
         },
     ),
     (
@@ -515,7 +545,6 @@ pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("ra", STANDARD),
 ];
 
 pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[

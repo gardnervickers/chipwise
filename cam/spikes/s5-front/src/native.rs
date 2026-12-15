@@ -1578,7 +1578,7 @@ impl LivePattern<'_> {
         judge: &mut dyn PreparedJudge,
         index: usize,
         level: &Level,
-        passes: Vec<Vec<crate::Point>>,
+        passes: Vec<impl Into<crate::section::LevelPass>>,
         entries: Vec<crate::section::HelixEntry>,
         proposed: Vec<Option<Vec<crate::Point>>>,
         heights: drive::Heights<'_>,

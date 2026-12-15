@@ -5,7 +5,7 @@ use chipwise_toolpath::{MoveKind, Span};
 use super::*;
 use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
 
-use super::super::trace::params_tests::assert_param_errors;
+use crate::engine::trace::params_tests::assert_param_errors;
 
 #[test]
 fn only_coaxial_analytic_arcs_qualify_in_the_cutting_frame() {
@@ -65,19 +65,19 @@ fn only_coaxial_analytic_arcs_qualify_in_the_cutting_frame() {
 const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
     (
         "bracket",
-        include_bytes!("../../../../../cam/samples/bracket.step"),
+        include_bytes!("../../../../../../cam/samples/bracket.step"),
         2,
         2,
     ),
     (
         "manifold",
-        include_bytes!("../../../../../cam/samples/manifold.step"),
+        include_bytes!("../../../../../../cam/samples/manifold.step"),
         6,
         6,
     ),
     (
         "mold",
-        include_bytes!("../../../../../cam/samples/mold.step"),
+        include_bytes!("../../../../../../cam/samples/mold.step"),
         // With no combined surface pass, the shoulder belongs to Wall finish.
         1,
         1,
@@ -115,11 +115,12 @@ fn wall_finish_parameter_errors() {
         "side": "inside", "top_z": 0., "floor_z": -2.,
     }]});
     let baseline = json!({
+        "kind": crate::spec::OpKind::OutsideProfile,
         "params": {"feed_mm_min": {"value": 100.}},
         "calculated": {
             "feed_mm_min": 90., "plunge_mm_min": 50., "spindle_rpm": 1000.,
             "stepover_mm": 0.1, "stepdown_mm": 0.5, "bottom_allowance_mm": 0.05,
-            "radial_allowance_mm": 0.1, "spring_passes": 0., "cut_direction": "climb",
+            "starting_stock_mm": 0.1, "spring_passes": 0., "cut_direction": "climb",
         },
     });
     assert_param_errors(
@@ -145,7 +146,7 @@ fn wall_finish_parameter_errors() {
             ),
             (
                 json!({"calculated": {"cut_direction": "unknown"}}),
-                "test-op: Choose climb or conventional for wall finishing.",
+                "test-op: Choose climb or conventional for cut direction",
             ),
             (
                 json!({"overrides": {"start_point": "left"}}),
@@ -168,20 +169,44 @@ fn wall_finish_parameter_errors() {
                 "test-op: Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall.",
             ),
             (
+                json!({"overrides": {"tabs": true}}),
+                "test-op: Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.",
+            ),
+            (
+                json!({"overrides": {"breakthrough_mm": 0.1}}),
+                "test-op: Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.",
+            ),
+            (
+                json!({"overrides": {"side": "outside"}}),
+                "test-op: These faces define the cutting side. Select an edge chain to specify a different side.",
+            ),
+            (
+                json!({"overrides": {"tangential_extension_mm": 1.0}}),
+                "test-op: Extend an open profile with an explicit cutter side. The selected wall ends at the model boundary.",
+            ),
+            (
+                json!({"overrides": {"roughing_stepdown_mm": 1.0}}),
+                "test-op: roughing_stepdown_mm applies to blank removal. Select an outline with an explicit cutter side to use it.",
+            ),
+            (
+                json!({"overrides": {"compensation": "wear", "lead_in_radius_mm": 0.5}}),
+                "test-op: Wear compensation requires a straight segment on both leads.",
+            ),
+            (
                 json!({"calculated": {"spring_passes": "bad"}}),
-                "test-op: Wall finishing supports zero or one spring pass.",
+                "test-op: spring passes must be a finite number",
             ),
             (
                 json!({"calculated": {"spring_passes": -1.}}),
-                "test-op: Wall finishing supports zero or one spring pass.",
+                "test-op: spring passes must be a whole number between 0 and 256",
             ),
             (
                 json!({"calculated": {"spring_passes": 0.5}}),
-                "test-op: Wall finishing supports zero or one spring pass.",
+                "test-op: spring passes must be a whole number between 0 and 256",
             ),
             (
                 json!({"calculated": {"spring_passes": 2.}}),
-                "test-op: Wall finishing supports zero or one spring pass.",
+                "test-op: The contour strategy supports one spring pass",
             ),
             (
                 json!({"calculated": {"stepover_mm": "bad"}}),
@@ -208,12 +233,12 @@ fn wall_finish_parameter_errors() {
                 "test-op: stepdown_mm must be positive.",
             ),
             (
-                json!({"calculated": {"radial_allowance_mm": "bad"}}),
-                "test-op: radial_allowance_mm must be finite and nonnegative.",
+                json!({"calculated": {"starting_stock_mm": "bad"}}),
+                "test-op: starting_stock_mm must be finite and nonnegative.",
             ),
             (
-                json!({"calculated": {"radial_allowance_mm": -1.}}),
-                "test-op: radial_allowance_mm must be finite and nonnegative.",
+                json!({"calculated": {"starting_stock_mm": -1.}}),
+                "test-op: starting_stock_mm must be finite and nonnegative.",
             ),
             (
                 json!({"overrides": {"clearance_z_mm": "bad"}}),
@@ -261,7 +286,7 @@ fn wall_finish_parameter_errors() {
             (
                 json!({"overrides": {
                     "cut_direction": false, "spring_passes": null,
-                    "bottom_allowance_mm": null, "radial_allowance_mm": null,
+                    "bottom_allowance_mm": null, "starting_stock_mm": null,
                     "feed_mm_min": "bad",
                 }}),
                 "test-op: feed_mm_min must be positive.",
@@ -305,6 +330,9 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
             )
             .unwrap();
         let job = &default_job.job;
+        let reopened = crate::Planner::default()
+            .outline(&part, job.clone(), &engine::NextRegistry::default())
+            .unwrap();
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
         let library = effective_tool_library(job).unwrap();
         let machine = job
@@ -316,7 +344,9 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
         let mut generated = 0;
         for setup in default_job.plan["setups"].as_array().unwrap() {
             for target in setup["operations"].as_array().unwrap() {
-                if target["kind"] != crate::spec::targets::WALL_FINISH || target["enabled"] != true
+                if target["kind"] != crate::spec::OpKind::OutsideProfile
+                    || target["wall_bands"].as_array().is_none_or(Vec::is_empty)
+                    || target["enabled"] != true
                 {
                     continue;
                 }
@@ -326,14 +356,19 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     .iter()
                     .find(|op| target["id"] == op.id)
                     .unwrap();
-                let legacy_shoulder = match (sample, operation.name.as_str()) {
-                    ("bracket", "Finish shoulder wall Z-11") => Some("7bb61e3b73327b70"),
-                    ("bracket", "Finish shoulder wall Z-18") => Some("1d3ec655d9dc1d40"),
-                    ("manifold", "Finish shoulder wall Z-7") => Some("ab76a849c9c21218"),
-                    _ => None,
-                };
-                if let Some(suffix) = legacy_shoulder {
-                    assert_eq!(operation.id, format!("top-wall_finish-{suffix}"));
+                if operation.name.starts_with("Finish shoulder wall") {
+                    let matching: Vec<_> = reopened
+                        .job
+                        .operations
+                        .iter()
+                        .filter(|op| {
+                            op.kind == crate::spec::OpKind::OutsideProfile
+                                && op.setup == operation.setup
+                                && op.name == operation.name
+                        })
+                        .map(|op| op.id.as_str())
+                        .collect();
+                    assert_eq!(matching, [operation.id.as_str()], "{sample}");
                 }
                 let floor = target["floor_z"].as_f64().unwrap();
                 let stock = engine::next_floor::tests::precleared_stock(
@@ -516,17 +551,18 @@ fn a_floor_below_the_wall_floor_says_where_finishing_stops() {
     let note = super::floor_limit_note(-24.5, -23.0, 0.05);
     assert_eq!(
         note,
-        "Finish walls stops at the wall's floor at Z-23.000 and cuts down to Z-22.950, 0.050 mm above it to leave the floor clearance. The floor depth Z-24.500 is below that floor; finishing deeper would cut into it."
+        "2D Contour stops at the wall's floor at Z-23.000 and cuts down to Z-22.950, 0.050 mm above it to leave the floor clearance. The floor depth Z-24.500 is below that floor; finishing deeper would cut into it."
     );
     assert!(super::floor_limit_note(-24.5, -23.0, 0.0).contains("cuts down to Z-23.000."));
 }
 
 fn wall_target(planned: &PlannedOperation) -> &WallIntent {
-    let Some(crate::intent::Target::Walls(target)) = planned.intent().map(|intent| &intent.target)
+    let Some(crate::intent::Target::Profile(profile)) =
+        planned.intent().map(|intent| &intent.target)
     else {
-        panic!("expected a resolved wall target");
+        panic!("expected a resolved contour target");
     };
-    target
+    profile.walls.as_ref().expect("resolved wall bands")
 }
 
 #[test]
@@ -534,6 +570,7 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
     use chipwise_camcore::pattern::{Pass, PatternCtx};
     use chipwise_cutter::{Cutter, CutterShape};
     use chipwise_geom::{Point2, tolerance::ToleranceBudget};
+    use chipwise_toolpath::CompensationSide;
 
     // Two short picks on opposing walls. The depth limit shortens just
     // the first. The second reaches its own floor before that limit.
@@ -546,7 +583,8 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
     let tool =
         json!({"id":"mill", "type":"end_mill", "diameter":2., "flute_length":5., "stickout":7.});
     let operation = json!({
-        "overrides":{"floor_z_mm":-3., "bottom_allowance_mm":0.125, "radial_allowance_mm":0.2,
+        "overrides":{"floor_z_mm":-3., "bottom_allowance_mm":0.125,
+          "starting_stock_mm":0.25, "radial_allowance_mm":0.05,
           "cut_direction":"conventional", "spring_passes":1., "stepover_mm":0.1, "stepdown_mm":5.},
         "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
     });
@@ -596,12 +634,26 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
     assert!(source.message.contains("nearby wall faces [13]"));
 
     let cuts = std::cell::RefCell::new(Vec::new());
+    let mut worn = operation.clone();
+    worn["overrides"]["compensation"] = json!("wear");
+    worn["overrides"]["finish_passes"] = json!(1);
+    worn["overrides"]["finish_stepover_mm"] = json!(0.1);
     let planned = engine::next_floor::tests::plan_with_stub(
         &Planner,
         &geometry,
         Some(&tool),
-        &operation,
-        &|op, _| {
+        &worn,
+        &|op, links| {
+            assert!(!links.schedule.allow_reseam);
+            assert!(!links.leads.cutting);
+            for styles in [&links.leads.inbound, &links.leads.outbound] {
+                assert!(matches!(
+                    styles.as_slice(),
+                    [LeadStyle::Shape(lead)] if lead.line_length > 0. && lead.radius == 0. && lead.vertical_radius == 0.
+                ));
+            }
+            assert!(links.stock.finish_wall);
+            assert_eq!(links.stock.finish.unwrap().max_width_mm, 0.1);
             let ctx = PatternCtx {
                 op: &op.op,
                 chart: op.chart,
@@ -621,6 +673,7 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
                     info.depth,
                     path.segments[0].from(),
                     path.segments.last().unwrap().to(),
+                    info.wear,
                 ));
             }
             Ok(PlannedOperation::default())
@@ -630,8 +683,8 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
     let target = wall_target(&planned);
     assert_eq!(target.requested_floor_z, Some(-3.));
     assert_eq!(target.floor_clearance_mm, 0.125);
-    assert_eq!(target.incoming_radial_stock_mm, 0.2);
-    assert_eq!(target.final_offset_mm, 0.);
+    assert_eq!(target.incoming_radial_stock_mm, 0.25);
+    assert_eq!(target.final_offset_mm, 0.05);
     assert_eq!(target.direction, Direction::Conventional);
     assert!(target.spring_pass);
     assert_eq!(target.bands.len(), 2);
@@ -653,11 +706,13 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
         assert_eq!(band.selected_floor_z, selected);
         assert_eq!(band.cut_z, tip);
         assert_eq!(band.mesh_reserve_mm, reserve);
-        // A 1 mm radius on the selected side. Intermediate, finish and
-        // spring passes must start and stop at the picked endpoints.
-        for (j, skin) in [0.1, 0., 0.].into_iter().enumerate() {
-            let (depth, start, end) = cuts[3 * i + j];
+        // A 1 mm radius on the selected side. The 0.25 mm starting stock
+        // leaves 0.20 mm to remove before the 0.05 mm finished surface.
+        // All three passes keep the picked endpoints.
+        for (j, skin) in [0.15, 0.05, 0.05].into_iter().enumerate() {
+            let (depth, start, end, wear) = cuts[3 * i + j];
             assert_eq!(depth, band.cut_z);
+            assert_eq!(wear, (j > 0).then_some(CompensationSide::Right));
             let center = y + sign * (1. + reserve + skin);
             assert!(start.distance(Point2::new(from, center)) < 1e-8);
             assert!(end.distance(Point2::new(to, center)) < 1e-8);
@@ -720,7 +775,7 @@ fn wall_intent_retains_a_closed_island_when_only_two_runs_fit() {
         Some(&json!({"id":"mill","type":"end_mill","diameter":2.,"flute_length":5.,"stickout":7.})),
         &json!({"calculated":{
             "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.,
-            "stepdown_mm":2., "stepover_mm":0.25, "radial_allowance_mm":0.25
+            "stepdown_mm":2., "stepover_mm":0.25, "starting_stock_mm":0.25
         }}),
         &|_, _| Ok(PlannedOperation::default()),
     )
@@ -735,7 +790,15 @@ fn wall_intent_retains_a_closed_island_when_only_two_runs_fit() {
 
     // Each long edge is usable between x=2.25 and x=7.75. The short
     // edges have just 1 mm of room for a 2 mm cutter.
-    let (runs, _) = reachable_bands(&restored, "island", 2., 0.01, 0.0).unwrap();
+    let (runs, _) = reachable_bands(
+        &restored,
+        "island",
+        2.,
+        0.01,
+        0.0,
+        restored.incoming_radial_stock_mm,
+    )
+    .unwrap();
     assert_eq!(runs.len(), 2);
     for run in &runs {
         let contour = &run.boundary.contour;
@@ -746,4 +809,18 @@ fn wall_intent_retains_a_closed_island_when_only_two_runs_fit() {
         assert!(((mid.y - 5.).abs() - 1.).abs() < 1e-8);
     }
     assert_ne!(runs[0].boundary, runs[1].boundary);
+}
+
+#[test]
+fn retry_keeps_useful_preparation_across_an_unrelated_stock_warning() {
+    for overlap in [[1, 2], [2, 1]] {
+        let mut steps = [0.4; 3];
+        assert!(refine_steps(&mut steps, &[0], 0.4));
+        assert!(refine_steps(&mut steps, &[1], 0.4));
+        assert_eq!(steps, [0.2, 0.2, 0.4]);
+        assert!(!refine_steps(&mut steps, &overlap, 0.4));
+        assert_eq!(steps, [0.2, 0.4, 0.4]);
+        assert!(!refine_steps(&mut steps, &[], 0.4));
+        assert_eq!(steps, [0.2, 0.4, 0.4]);
+    }
 }

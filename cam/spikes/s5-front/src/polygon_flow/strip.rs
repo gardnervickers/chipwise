@@ -189,6 +189,7 @@ impl Strip {
             if i > 1 {
                 let clear = previous + clearance;
                 motions.push(Motion {
+                    plain: None,
                     kind: Kind::Link,
                     points: vec![
                         frame.point(previous, end),
@@ -199,6 +200,7 @@ impl Strip {
                 });
             }
             motions.push(Motion {
+                plain: None,
                 kind: Kind::Cut,
                 points: vec![enter, frame.point(x, end)],
             });
@@ -473,24 +475,29 @@ mod tests {
         assert_eq!(bands.len(), 1);
         let lines = [
             Motion {
+                plain: None,
                 kind: Kind::Cut,
                 points: vec![[21., -2.], [26., -2.]],
             },
             Motion {
+                plain: None,
                 kind: Kind::Link,
                 points: vec![[26., -2.], [26., -4.]],
             },
             Motion {
+                plain: None,
                 kind: Kind::Cut,
                 points: vec![[26., -4.], [21., -4.]],
             },
             Motion {
+                plain: None,
                 kind: Kind::Link,
                 points: vec![[21., -4.], [18., 20.]],
             },
             // Both ends are outside the component. Its middle depends
             // on the straight cuts, so the band must already be complete.
             Motion {
+                plain: None,
                 kind: Kind::Cut,
                 points: vec![[18., 20.], [-4., 20.]],
             },
@@ -514,16 +521,19 @@ mod tests {
         // both a direct start and a proposed travel from the orbit.
         for start in [20., 18.] {
             let mut rest = vec![Motion {
+                plain: None,
                 kind: Kind::Helix,
                 points: vec![[20., 10.], [19., 11.], [18., 10.], [19., 9.], [20., 10.]],
             }];
             if start != 20. {
                 rest.push(Motion {
+                    plain: None,
                     kind: Kind::Link,
                     points: vec![[20., 10.], [start, 10.]],
                 });
             }
             rest.push(Motion {
+                plain: None,
                 kind: Kind::Cut,
                 points: vec![[start, 10.], [4., 10.]],
             });

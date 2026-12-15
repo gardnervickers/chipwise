@@ -401,6 +401,27 @@ test('spec visibility predicates read sibling values', async () => {
   assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'off', truthy:true}]}, at), false);
 });
 
+test('geometry-dependent controls stay visible while they carry explicit settings', async () => {
+  const { shownFields } = await import('../contracts/fields.js');
+  const fields = [
+    {key:'startingStock', visibleWhen:{authoredOr:{key:'contourMode', equals:'wall'}}},
+    {key:'breakthrough', visibleWhen:{authoredOr:{key:'contourMode', equals:'profile'}}},
+    {key:'holdingTabs', visibleWhen:{authoredOr:{key:'contourMode', equals:'profile'}}},
+    {key:'ordinary'},
+  ];
+  const visible = (contourMode, values = {}) =>
+    shownFields(fields, values, {context:{contourMode}}).map(({key}) => key);
+  assert.deepEqual(visible('profile'), ['breakthrough', 'holdingTabs', 'ordinary']);
+  assert.deepEqual(visible('wall'), ['startingStock', 'ordinary']);
+  assert.deepEqual(visible('profile', {startingStock:{value:0, source:'override'}}),
+    ['startingStock', 'breakthrough', 'holdingTabs', 'ordinary']);
+  assert.deepEqual(visible('wall', {
+    breakthrough:{value:0, source:'calc'}, holdingTabs:{value:false, source:'override'},
+  }), ['startingStock', 'holdingTabs', 'ordinary']);
+  assert.deepEqual(visible('wall', {holdingTabs:{value:false, source:'default'}}),
+    ['startingStock', 'ordinary']);
+});
+
 test('the published plan can be reused from an earlier edit', () => {
   const reused = job({rev:3, planRevision:1, planning:false, verification:{current:false, pct:0}});
   assert.equal(hasPlan(reused), true);

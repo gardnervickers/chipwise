@@ -52,6 +52,14 @@ fn prepare(profile: &Contour) -> Result<PreparedContour, PlanError> {
 }
 
 fn prepare_on(profile: &Contour, chart: &dyn Chart) -> Result<PreparedContour, PlanError> {
+    with_context(profile, chart, |ctx| profile.prepare(ctx))
+}
+
+fn with_context<T>(
+    profile: &Contour,
+    chart: &dyn Chart,
+    run: impl FnOnce(&PatternCtx<'_>) -> T,
+) -> T {
     let assembly = ToolDefinition {
         definition: Tool {
             id: "flat".into(),
@@ -70,7 +78,7 @@ fn prepare_on(profile: &Contour, chart: &dyn Chart) -> Result<PreparedContour, P
     }
     .assembly()
     .unwrap();
-    profile.prepare(&PatternCtx {
+    run(&PatternCtx {
         chart,
         op: &OpId("profile".into()),
         region: None,
@@ -143,6 +151,40 @@ fn full_and_partial_collapse_have_a_location_or_a_note() {
             .iter()
             .all(|note| note.boundary == 0 && note.chains == 0)
     );
+    let cases = [profile_with_collapse, {
+        // The final 0.35 mm offset fits this circle, but the initial
+        // 0.55 mm offset to reserve the finishing stock does not.
+        let circle = Region2::circle(Point2::new(10.0, 0.0), 0.45).unwrap();
+        let mut contour = profile(vec![Boundary {
+            contour: circle.components()[0].outer.clone(),
+            side: Side::Inside,
+        }]);
+        contour.finishing = Some(Finishing {
+            count: 1,
+            stepover: 0.2,
+        });
+        assert_eq!(prepare(&contour).unwrap().passes.len(), 1);
+        contour
+    }];
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    for contour in cases {
+        let stock = contour.from_stock(StockCutting {
+            finish_stepover: 0.2,
+            rough_stepover: 0.2,
+            rough_stepdown: 0.5,
+            rough_feed: 50.0,
+            slot_stepdown: 0.1,
+            slot_feed: 25.0,
+        });
+        with_context(&contour, &chart, |ctx| {
+            for pattern in [&contour as &dyn Pattern, &stock] {
+                let error = pattern.generate(ctx).unwrap_err();
+                assert_eq!(error.kind, PlanErrorKind::CutterTooLarge);
+                assert_eq!(error.location.unwrap().z, -0.5);
+            }
+        });
+    }
     let error = prepare(&profile(vec![inside])).unwrap_err();
     assert_eq!(error.kind, PlanErrorKind::CutterTooLarge);
     assert_eq!(error.location.unwrap().z, -1.0);

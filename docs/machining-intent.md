@@ -50,6 +50,14 @@ the wires. Filtering holes by diameter keeps the rule, its seeds and its
 exclusions. Matching a cylinder is useful here because the drill needs its
 axis and span. Following an edge should never require recognizing a boss.
 
+2D Contour accepts wall faces, face loops and edge chains. A guide that
+matches a wall can carry its local depth and clear side. An explicit change
+of side, offset or extension can instead define an independent profile.
+Starting radial stock describes material before cutting. Radial stock to
+leave locates the final pass. A local floor clearance applies only to its
+exact wall group. Removing that group parks its clearance until the group
+returns or the operator clears it.
+
 A chain reference follows edits to the source route. Cutter placement,
 travel reversal relative to that route, extensions and open-end closure
 belong to the receiving operation. Making a local copy freezes the current
@@ -76,9 +84,9 @@ All lengths are millimetres. A plane maps local chart coordinates into the part.
 | --- | --- | --- |
 | Spot, drill, ream, helical bore, counterbore, grouped holes | Each mouth and axis, stage diameter and depth, selected stop, point compensation, backing, breakthrough and final offsets. Keep a counterbore seat separate from its pilot | Cycle expansion, helical orbits, pilot and stock checks, approach planes |
 | Tap and thread mill | Pilot, major diameter, pitch, hand, full form and lead travel | Synchronized motion, radial infeed and spring laps |
-| Wall finish | Each open or closed guide, clear side, axial interval, incoming radial skin, finish line, floor clearance, direction and spring request | Radial and axial subdivision, seams, lead trials and actual reachable spans |
+| 2D Contour | Directed guides and cutter side, local wall intervals or profile heights, starting stock, final offset, floor clearance, direction, compensation, spring passes and holding tabs where applicable | Radial and axial subdivision, seams, lead trials and reachable spans |
 | Facing, flat finish and slot | Top, selected plane or slot endpoints, boundaries, end conditions, retained wall and floor stock | Coverage, row ordering, passes, entry and island navigation |
-| Profile, chamfer and trace | Contours, side, edge section or stroke depth, depth reference, stock offsets and bridges | Compensation, pass subdivision, approach and collision trimming |
+| Chamfer and trace | Contours, side, edge section or stroke depth, depth reference and stock offsets | Compensation, pass subdivision, approach and collision trimming |
 | Parallel, waterline, steep and shallow, scallop and swarf | Contact surfaces, containment, slope and depth band, normal or flank offset and quality objective | Contact sampling, step adaptation, guide construction, tilt and joins |
 | Roughing | Depth-dependent removal footprint and stops, protected surfaces, keep-outs, retained stock and access constraints | Wavefront, traversal, successive level stock, reachability and revisits |
 | Rest roughing, rest finishing and pencil | Selected domain, reference cutter or stock basis, residual thresholds and final allowance | Which uncut regions qualify at each stage, contact and engagement |

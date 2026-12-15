@@ -408,7 +408,7 @@ fn the_second_side_profile_reaches_past_where_the_first_side_stopped() {
             ..Job::default()
         },
     );
-    let [top, bottom] = ["top", "bottom"].map(|side| coupon.suggestion(side, "outside_profile"));
+    let [top, bottom] = ["top", "bottom"].map(|side| coupon.outline_contour(side));
     let planned = coupon.plan(vec![
         coupon::suggested(&coupon.suggestion("top", "facing")),
         coupon::suggested(&top),

@@ -28,7 +28,6 @@ pub(super) const FLOOR: Capabilities = library(Strategy::Floor);
 pub(super) const CONTOUR: Capabilities = library(Strategy::Contour);
 pub(super) const SLOT: Capabilities = library(Strategy::Slot);
 pub(super) const HOLES: Capabilities = library(Strategy::Holes);
-pub(super) const WALL: Capabilities = library(Strategy::Wall);
 pub(super) const CHAMFER: Capabilities = library(Strategy::Chamfer);
 pub(super) const REST: Capabilities = library(Strategy::Rest);
 pub(super) const REST_ROUGH: Capabilities = library(Strategy::RestRough);

@@ -786,11 +786,7 @@ fn round_stock_picks_identify_a_usable_alternative_at_either_index() {
             .unwrap()
     };
     for (a, top, wall) in [(0., face(2), face(1)), (90., face(1), face(2))] {
-        for (kind, target) in [
-            (OpKind::Facing, top),
-            (OpKind::WallFinish, wall),
-            (OpKind::OutsideProfile, wall),
-        ] {
+        for (kind, target) in [(OpKind::Facing, top), (OpKind::OutsideProfile, wall)] {
             let mut job = job.clone();
             let mut op = indexed_operation(kind, a);
             op.targets = Some(chipwise_cam::OperationTargets {
@@ -803,7 +799,7 @@ fn round_stock_picks_identify_a_usable_alternative_at_either_index() {
             let change = if kind == OpKind::Facing {
                 "Use Flat finish"
             } else {
-                "Pick its rim with Contour"
+                "Pick its rim with 2D Contour"
             };
             assert!(reason.contains(change), "A{a} {kind:?}: {reason}");
             let lower = reason.to_lowercase();

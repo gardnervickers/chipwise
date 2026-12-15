@@ -1,5 +1,5 @@
 {
-  "caseCount": 50,
+  "caseCount": 47,
   "cases": [
     {"kind":"","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"Parallel_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
@@ -20,7 +20,6 @@
     {"kind":"parallel_finish","supportsKind":true,"restKind":false,"canonicalRestKind":false,"supportedSettings":["boundary","containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5,"target_faces":[1]}},"userGeometryWithoutRoughing":{"Err":"no qualified setup surface is available"}},
     {"kind":"peck","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"pencil","supportsKind":false,"restKind":true,"canonicalRestKind":true,"supportedSettings":["containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
-    {"kind":"profile","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"reaming","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"rest","supportsKind":false,"restKind":true,"canonicalRestKind":true,"supportedSettings":["containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"rest ","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
@@ -45,8 +44,6 @@
     {"kind":"thread_mill","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"trace","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"unknown_kind","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
-    {"kind":"wallFinish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
-    {"kind":"wall_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"waterline","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"waterline_finish","supportsKind":true,"restKind":false,"canonicalRestKind":false,"supportedSettings":["boundary","containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"wrapped_pocket","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"unknown geometry field floor_z"},"userGeometryWithoutRoughing":{"Err":"unknown geometry field floor_z"}},

@@ -333,7 +333,7 @@ impl Contour {
         starts: RampStarts<'_>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
-            self.prepare(ctx).map(|prepared| {
+            self.prepare_complete(ctx).map(|prepared| {
                 (
                     prepared,
                     StockReport {
@@ -355,7 +355,7 @@ impl Contour {
             return finishing_only();
         }
 
-        self.validate(ctx)?;
+        self.levels(ctx, super::ProfileMode::Cut, MAX_PASSES)?;
         let radius = ctx.cutter.profile().max_radius();
         if ![
             radius,
@@ -660,7 +660,7 @@ impl Contour {
             let max_finish_depth = height / (height / finish.stepdown).ceil();
             report.finish_stepdown = report.finish_stepdown.max(max_finish_depth);
             if rings.is_empty() {
-                planned.extend(finish.prepare(ctx)?.passes);
+                planned.extend(finish.prepare_complete(ctx)?.passes);
                 continue;
             }
             // Finishing passes beside roughing rings are entered by a ramp
@@ -677,7 +677,7 @@ impl Contour {
             for index in (0..count).rev() {
                 finish.radial_stock = self.radial_stock + index as f64 * step;
                 finish.spring_pass = self.spring_pass && index == 0;
-                let mut prepared = finish.prepare(ctx)?;
+                let mut prepared = finish.prepare_complete(ctx)?;
                 for pass in &mut prepared.passes {
                     if let Pass::Chart {
                         info,

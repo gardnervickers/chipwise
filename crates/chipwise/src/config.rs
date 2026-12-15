@@ -1053,12 +1053,16 @@ impl Draft {
                     catalog::rows(&setup["operations"]).find(|geometry| geometry["id"] == id)
                 })
                 .ok_or("This operation has no resolved geometry groups in the current plan.")?;
-            let base = op
-                .overrides
-                .get(fields::LEAVE_FLOORS.native)
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            feature_groups::validate_at_axial_stock(op.kind, geometry, &overrides, base)?;
+            if op.kind == OpKind::OutsideProfile {
+                feature_groups::validate_contour_edit(geometry, &overrides, &op.group_overrides)?;
+            } else {
+                let base = op
+                    .overrides
+                    .get(fields::LEAVE_FLOORS.native)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                feature_groups::validate_at_axial_stock(op.kind, geometry, &overrides, base)?;
+            }
         }
         self.engine.operations[index].group_overrides = overrides;
         Ok(())

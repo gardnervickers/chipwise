@@ -91,7 +91,7 @@ pub(crate) fn simulation_evidence(
                         .map(|leftover| {
                             json!({
                                 "kind":"left", "severity":"warning",
-                                "source":"wallFinish",
+                                "source":"contour",
                                 "message":leftover["text"], "wallLeftover":leftover["name"],
                                 "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
                                 "op":outcome["id"], "contact_body":"stock", "what":"",

@@ -348,7 +348,7 @@ pub(super) fn inner_walls(
                         .collect()
                 };
                 let mut shoulder = json!({
-                    "kind":"wall_finish", "target_key":format!("shoulder-{i}-{}",level.z),
+                    "kind":strategy_targets::OUTSIDE_PROFILE, "target_key":format!("shoulder-{i}-{}",level.z),
                     "outer":outline,"holes":[],"boundaries":"outer",
                     "faces":faces,"floor_z":level.z,"thin_wall_mm":thin_wall,
                 });
@@ -418,7 +418,7 @@ pub(super) fn inner_walls(
                 };
                 island_outlines.push(outline.clone());
                 let mut target = json!({
-                    "kind":"wall_finish", "target_key":format!("island-{j}-{}",level.z),
+                    "kind":strategy_targets::OUTSIDE_PROFILE, "target_key":format!("island-{j}-{}",level.z),
                     "outer":outline,"holes":[],"boundaries":"outer","faces":chain_faces(&island),
                     "floor_z":level.z,"thin_wall_mm":thin_wall,
                 });
@@ -436,7 +436,7 @@ pub(super) fn inner_walls(
                 ops.push(target);
             }
             let mut target = json!({
-                "kind":"wall_finish", "target_key":format!("wall-{i}-{}",level.z),
+                "kind":strategy_targets::OUTSIDE_PROFILE, "target_key":format!("wall-{i}-{}",level.z),
                 "outer":outer, "holes":[outline],
                 "boundaries":"holes", "faces":chain_faces(&chain), "floor_z":level.z,
                 "thin_wall_mm":thin_wall,
@@ -642,7 +642,7 @@ pub(crate) fn picked_exterior(
     {
         return None;
     }
-    let mut geometry = json!({"kind":strategy_targets::WALL_FINISH, "floor_z": floor});
+    let mut geometry = json!({"kind":strategy_targets::OUTSIDE_PROFILE, "floor_z": floor});
     set_bands(
         &mut geometry,
         &bands,
@@ -663,6 +663,8 @@ pub(super) fn exterior(
     let chain = oriented(chain, true);
     if let Some(band) = WallBand::from_chain(section, &chain, true, slice_z, floor) {
         set_bands(geometry, &[band], None, mesh_error);
+    } else {
+        unresolved(geometry);
     }
 }
 
@@ -764,7 +766,7 @@ mod tests {
     #[test]
     fn a_riser_met_by_two_loops_is_one_shoulder_finish() {
         let shoulder = |key: &str, faces: &[u64], band: f64, tool: f64| {
-            json!({"kind":"wall_finish", "target_key":key, "faces":faces, "floor_z":0.0,
+            json!({"kind":strategy_targets::OUTSIDE_PROFILE, "target_key":key, "faces":faces, "floor_z":0.0,
                    "top_z":band, "max_tool_diameter":tool, "wall_bands":[{"top_z":band}]})
         };
         let merged = merge_shoulders(vec![

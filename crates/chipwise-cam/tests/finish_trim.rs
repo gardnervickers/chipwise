@@ -21,7 +21,7 @@ const BOSS_WALL_POCKET: &[u8] =
 /// now stops short each side of the gap, comes in and leaves there, and
 /// finishes the rest of the wall.
 #[test]
-fn a_wall_finish_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
+fn a_pocket_contour_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
     let coupon = Coupon::open(BOSS_WALL_POCKET);
     for (tool, radius) in [("em6", 3.0), ("em12", 6.0)] {
         check_pocket_wall(&coupon, tool, radius);
@@ -32,7 +32,7 @@ fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
     let ops = &coupon.suggested.operations;
     let walls = ops
         .iter()
-        .find(|op| op.kind == OpKind::WallFinish && op.name.starts_with("Finish pocket wall"))
+        .find(|op| op.kind == OpKind::OutsideProfile && op.name.starts_with("Finish pocket wall"))
         .expect("the pocket wall is suggested a finish")
         .id
         .clone();
@@ -104,7 +104,7 @@ fn an_island_finish_trims_the_side_nearest_the_wall() {
     let ops = &coupon.suggested.operations;
     let island = ops
         .iter()
-        .find(|op| op.kind == OpKind::WallFinish && op.name.starts_with("Finish island wall"))
+        .find(|op| op.kind == OpKind::OutsideProfile && op.name.starts_with("Finish island wall"))
         .unwrap();
     let planned = coupon.plan(
         ops.iter()

@@ -5,6 +5,7 @@
 
 //! Profile oriented boundaries on a chart using the caller's tool-axis policy.
 
+pub mod bands;
 mod metric;
 mod stock;
 #[cfg(test)]
@@ -33,7 +34,7 @@ pub use chipwise_geom::plane2d::{TabPlacement, TabShape};
 use metric::MetricFrame;
 
 // Bound the allocation before expanding a very small stepdown into passes.
-pub(crate) const MAX_PASSES: usize = 100_000;
+const MAX_PASSES: usize = 100_000;
 
 /// Direction of offset from the supplied boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -260,7 +261,7 @@ pub struct PreparedContour {
 
 impl Pattern for Contour {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        Ok(self.prepare(ctx)?.passes)
+        Ok(self.prepare_complete(ctx)?.passes)
     }
 }
 
@@ -303,19 +304,28 @@ impl Contour {
         }
     }
 
-    /// Generate passes and report skipped or split offsets.
+    /// Inspect passes and skipped or split offsets. Pattern generation
+    /// refuses a collapsed offset, even if other boundaries remain.
     pub fn prepare(&self, ctx: &PatternCtx<'_>) -> Result<PreparedContour, PlanError> {
-        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-        self.prepare_levels(ctx, &self.validate(ctx)?, Projection::CheckOnly)
+        self.prepare_profile(ctx, ProfileMode::Inspect, MAX_PASSES)
     }
 
-    pub(crate) fn prepare_levels(
+    fn prepare_complete(&self, ctx: &PatternCtx<'_>) -> Result<PreparedContour, PlanError> {
+        self.prepare_profile(ctx, ProfileMode::Cut, MAX_PASSES)
+    }
+
+    fn prepare_profile(
         &self,
         ctx: &PatternCtx<'_>,
-        steps: &[Level],
-        pass_projection: Projection,
+        mode: ProfileMode,
+        pass_limit: usize,
     ) -> Result<PreparedContour, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let steps = self.levels(ctx, mode, pass_limit)?;
+        let pass_projection = match mode {
+            ProfileMode::Band { .. } => Projection::CheckOnlyAnalytic,
+            _ => Projection::CheckOnly,
+        };
         let radius = ctx.cutter.profile().max_radius();
         if !positive(radius) {
             return Err(self.error(
@@ -370,6 +380,12 @@ impl Contour {
                     continue;
                 };
                 let rings = &offset.rings;
+                if rings.is_empty() && !matches!(mode, ProfileMode::Inspect) {
+                    return Err(boundary.error(
+                        ctx, step.depth, PlanErrorKind::CutterTooLarge,
+                        "The cutter does not fit a required contour offset. Choose a smaller cutter or less radial stock.".into(),
+                    ));
+                }
                 if rings.len() != 1 {
                     notes.push(OffsetNote {
                         boundary: boundary_index,
@@ -414,7 +430,7 @@ impl Contour {
                     if self.overlap > 0.0
                         && tabs.is_empty()
                         && contour.is_closed()
-                        && (step.finishing || self.finishing.is_none())
+                        && (step.finishing || step.finish_stock == 0.0)
                     {
                         contour = overlapped(&contour, self.overlap, tolerance)
                             .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
@@ -440,7 +456,7 @@ impl Contour {
                         {
                             *projection = Some(pass_projection.clone());
                             if self.compensation == Compensation::Wear
-                                && (step.finishing || self.finishing.is_none())
+                                && (step.finishing || step.finish_stock == 0.0)
                             {
                                 info.wear = Some(if climb {
                                     CompensationSide::Left
@@ -453,7 +469,7 @@ impl Contour {
                                 .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
                         }
                     }
-                    if passes.len() + generated.len() > MAX_PASSES {
+                    if passes.len() + generated.len() > pass_limit {
                         return Err(at(
                             PlanErrorKind::InvalidInput,
                             "Contour exceeds the maximum number of passes.".into(),
@@ -488,7 +504,12 @@ impl Contour {
         Ok(PreparedContour { passes, notes })
     }
 
-    fn validate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Level>, PlanError> {
+    fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        mode: ProfileMode,
+        pass_limit: usize,
+    ) -> Result<Vec<Level>, PlanError> {
         let invalid = |message| self.error(ctx, PlanErrorKind::InvalidInput, message);
         if self.boundaries.is_empty() {
             return Err(self.error(
@@ -591,29 +612,45 @@ impl Contour {
                 ));
             }
         }
-        let count = (height / self.stepdown).ceil().max(1.0);
-        let extra = finishing
-            .count
-            .saturating_add(usize::from(self.spring_pass));
-        if count as usize > MAX_PASSES
-            || (count as usize)
-                .saturating_add(extra)
-                .saturating_mul(self.boundaries.len())
-                > MAX_PASSES
-        {
-            return Err(invalid(
-                "Contour exceeds the maximum number of passes. Increase stepdown or reduce the finishing count.",
-            ));
-        }
-        let count = count as usize;
-        let rough_stock = finishing.stepover * finishing.count as f64;
-        if !(rough_stock + self.radial_stock).is_finite() {
+        let reserve = finishing.stepover * finishing.count as f64;
+        if !(reserve + self.radial_stock).is_finite() {
             return Err(invalid(
                 "Finishing stepover and count produce an unrepresentable radial offset.",
             ));
         }
+
+        // An incoming band measures the stock standing above the final
+        // surface. Divide only the excess over the finishing reserve. The
+        // first pass takes a positive increment when there is excess.
+        let (excess, increments) = match mode {
+            ProfileMode::Band {
+                allowance,
+                max_step,
+            } => {
+                let excess = (allowance - reserve).max(0.0);
+                (excess, ((excess / max_step).ceil() as usize).max(1))
+            }
+            _ => (0.0, 1),
+        };
+        // With no separate finishing sequence a band reaches the finished
+        // wall at every depth, so spring there before moving deeper.
+        let spring_each = self.spring_pass
+            && matches!(mode, ProfileMode::Band { .. })
+            && self.finishing.is_none();
+        let spring_floor = self.spring_pass && !spring_each;
+        let count = (height / self.stepdown).ceil().max(1.0) as usize;
+        let total = count
+            .saturating_mul(increments.saturating_add(usize::from(spring_each)))
+            .saturating_add(finishing.count)
+            .saturating_add(usize::from(spring_floor));
+        if total.saturating_mul(self.boundaries.len()) > pass_limit {
+            return Err(invalid(
+                "Contour exceeds the maximum number of passes. Increase stepdown or reduce the radial pass count.",
+            ));
+        }
+
         let mut previous = self.top;
-        let mut levels = Vec::with_capacity(count + extra);
+        let mut levels = Vec::with_capacity(total);
         for index in 1..=count {
             let depth = if index == count {
                 self.floor
@@ -627,11 +664,14 @@ impl Contour {
                     "Stepdown levels are too close to distinguish at this chart depth.",
                 ));
             }
-            levels.push(Level {
+            levels.extend((0..increments).rev().map(|remaining| Level {
                 depth,
-                finish_stock: rough_stock,
+                finish_stock: reserve + excess * (remaining as f64 / increments as f64),
                 finishing: false,
-            });
+            }));
+            if spring_each {
+                levels.push(Level::spring(depth));
+            }
             previous = depth;
         }
         levels.extend((0..finishing.count).rev().map(|remaining| Level {
@@ -639,12 +679,8 @@ impl Contour {
             finish_stock: finishing.stepover * remaining as f64,
             finishing: true,
         }));
-        if self.spring_pass {
-            levels.push(Level {
-                depth: self.floor,
-                finish_stock: 0.0,
-                finishing: true,
-            });
+        if spring_floor {
+            levels.push(Level::spring(self.floor));
         }
         Ok(levels)
     }
@@ -658,10 +694,31 @@ impl Contour {
     }
 }
 
-pub(crate) struct Level {
-    pub(crate) depth: f64,
-    pub(crate) finish_stock: f64,
-    pub(crate) finishing: bool,
+#[derive(Clone, Copy)]
+enum ProfileMode {
+    Inspect,
+    Cut,
+    /// Known radial stock and maximum preparation increment, in mm.
+    Band {
+        allowance: f64,
+        max_step: f64,
+    },
+}
+
+struct Level {
+    depth: f64,
+    finish_stock: f64,
+    finishing: bool,
+}
+
+impl Level {
+    fn spring(depth: f64) -> Self {
+        Self {
+            depth,
+            finish_stock: 0.0,
+            finishing: true,
+        }
+    }
 }
 
 struct Offset {

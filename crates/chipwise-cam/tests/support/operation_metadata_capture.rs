@@ -106,9 +106,23 @@ fn naming_cases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
         ),
     ];
     let wall = [
-        ("pocket", json!({"target_key":"pocket-1","floor_z":-4})),
-        ("island", json!({"target_key":"island-1","floor_z":-4})),
-        ("shoulder", json!({"target_key":"shoulder-1","floor_z":-8})),
+        (
+            "pocket",
+            json!({"wall_bands":[{}],"target_key":"wall-1","floor_z":-4}),
+        ),
+        (
+            "island",
+            json!({"wall_bands":[{}],"target_key":"island-1","floor_z":-4}),
+        ),
+        (
+            "shoulder",
+            json!({"wall_bands":[{}],"target_key":"shoulder-1","floor_z":-8}),
+        ),
+        (
+            "outer-wall",
+            json!({"wall_bands":[{}],"target_key":"outside","floor_z":-8,"needs_roughing":true}),
+        ),
+        ("picked-wall", json!({"wall_bands":[{}],"floor_z":-4})),
     ];
     let chamfer = [
         ("edges", json!({"top_z":0})),
@@ -155,7 +169,7 @@ fn naming_cases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
             &["flat_finish", "flatFinish", "floor_finish", "finish"],
             &flat,
         ),
-        (&["wall_finish", "wallFinish"], &wall),
+        (&["outside_profile"], &wall),
         (&["edge_chamfer", "chamfer", "deburr"], &chamfer),
         (
             &[

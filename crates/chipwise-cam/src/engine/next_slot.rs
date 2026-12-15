@@ -228,7 +228,7 @@ impl NextPlanner for Planner {
                 },
                 links,
             )
-            .map_err(|failure| super::next_wall::link_error(failure, input.resolved_setup))?;
+            .map_err(|failure| super::contour::bands::link_error(failure, input.resolved_setup))?;
             planned.spindle_rpm = Some(rpm);
             let reports: Vec<_> = pattern.0.iter().filter_map(Slotting::report).collect();
             let leftovers = corner_readouts(

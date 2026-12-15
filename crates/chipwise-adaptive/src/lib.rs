@@ -1,6 +1,7 @@
 //! Guided-front adaptive clearing of one level. See `DESIGN.md`.
 
 mod bitmap;
+mod corner;
 mod field;
 mod guide;
 mod link;
@@ -145,6 +146,9 @@ pub enum Kind {
 
 #[derive(Clone)]
 pub struct Motion {
+    /// If present, the corner revisits in `points` rely on the complete
+    /// motion. Retry this original cut before attempting a partial pass.
+    pub plain: Option<Vec<P>>,
     pub kind: Kind,
     pub points: Vec<P>,
 }
@@ -399,7 +403,6 @@ pub fn plan(input: &Input) -> Output {
         let f = planner.fine(*centre);
         whole.disc_clear(f[0], f[1], reach / c);
     }
-    planner.out.left_area = whole.count() as f64 * c * c;
     let mut motions = std::mem::take(&mut planner.out.motions);
     for motion in &mut motions {
         // Links are reduced where they are made and checked.
@@ -420,8 +423,12 @@ pub fn plan(input: &Input) -> Output {
                 CUT_TOLERANCE
             }
         });
-        planner.square_corners(&mut motion.points);
+        planner.square_corners(&mut motion.points, &mut whole);
     }
+    for motion in motions.iter_mut().filter(|m| m.kind == Kind::Cut) {
+        motion.plain = planner.revisit_corners(&mut motion.points, &mut whole);
+    }
+    planner.out.left_area = whole.count() as f64 * c * c;
     planner.out.motions = motions;
     planner.out
 }
@@ -804,6 +811,7 @@ impl Planner {
             .collect();
         let at = marched.points[end];
         if let Some(Motion {
+            plain: _,
             kind: Kind::Cut,
             points,
         }) = self.out.motions.last_mut()
@@ -884,7 +892,7 @@ impl Planner {
     /// crosses from one to the other on a chord and leaves a crescent in
     /// the corner. Such a chord has both ends at a wall and its middle
     /// further from one: the pass is taken out through the corner there.
-    fn square_corners(&self, points: &mut Vec<P>) {
+    fn square_corners(&self, points: &mut Vec<P>, whole: &mut Bitmap) {
         let clearance = |p: P| self.domain.clearance(self.coarse(p)) * self.cg;
         let mut k = 0;
         while k + 1 < points.len() {
@@ -931,6 +939,8 @@ impl Planner {
             ];
             let moved = chipwise_trig::hypot(corner[0] - middle[0], corner[1] - middle[1]);
             if moved <= CORNER_CHORD && self.clear_at(corner) {
+                let [x, y] = self.fine(corner);
+                whole.disc_clear(x, y, self.r / self.c);
                 points.insert(k, corner);
                 k += 1;
             }
@@ -1224,6 +1234,7 @@ impl Planner {
             .and_then(|m| m.points.last().copied())
         {
             self.out.motions.push(Motion {
+                plain: None,
                 kind: Kind::Lift,
                 points: vec![from, entry[0]],
             });
@@ -1233,6 +1244,7 @@ impl Planner {
             .disc_clear(f[0], f[1], (self.r + orbit) / self.c);
         self.helix_discs.push((centre, self.r + orbit));
         self.out.motions.push(Motion {
+            plain: None,
             kind: Kind::Helix,
             points: entry,
         });
@@ -1246,6 +1258,7 @@ impl Planner {
         points.extend(path);
         points.dedup();
         self.out.motions.push(Motion {
+            plain: None,
             kind: Kind::Cut,
             points,
         });
@@ -1392,6 +1405,7 @@ impl Planner {
         let tail = self.rollout.take()?;
         let end = tail.last().copied();
         if let Some(Motion {
+            plain: _,
             kind: Kind::Cut,
             points,
         }) = self.out.motions.last_mut()
@@ -1475,6 +1489,7 @@ impl Planner {
             Some(tail) if !carry => {
                 pos = tail.last().copied();
                 if let Some(Motion {
+                    plain: _,
                     kind: Kind::Cut,
                     points,
                 }) = self.out.motions.last_mut()
@@ -1528,6 +1543,7 @@ impl Planner {
                 .collect();
             if carried
                 && let Some(Motion {
+                    plain: _,
                     kind: Kind::Cut,
                     points: cut,
                 }) = self.out.motions.last_mut()
@@ -1553,6 +1569,7 @@ impl Planner {
                         self.out.motions.push(link);
                     } else {
                         self.out.motions.push(Motion {
+                            plain: None,
                             kind: Kind::Link,
                             points: travel,
                         });
@@ -1593,6 +1610,7 @@ impl Planner {
                         .truncate(bend + 1);
                 }
                 self.out.motions.push(Motion {
+                    plain: None,
                     kind: Kind::Cut,
                     points,
                 });
@@ -1660,6 +1678,7 @@ impl Planner {
         self.scratch = scratch;
         let Some(route) = route else {
             return Motion {
+                plain: None,
                 kind: Kind::Lift,
                 points: vec![from, to],
             };
@@ -1721,6 +1740,7 @@ impl Planner {
             if touches(&fine) {
                 self.out.lifted_for_contact += 1;
                 return Motion {
+                    plain: None,
                     kind: Kind::Lift,
                     points: vec![from, to],
                 };
@@ -1740,6 +1760,7 @@ impl Planner {
             }) && !touches(&[a, b])
         });
         Motion {
+            plain: None,
             kind: Kind::Link,
             points,
         }
@@ -1934,11 +1955,13 @@ impl Planner {
         let end = *points.last().expect("helix points");
         if let Some(at) = pos {
             self.out.motions.push(Motion {
+                plain: None,
                 kind: Kind::Lift,
                 points: vec![at, points[0]],
             });
         }
         self.out.motions.push(Motion {
+            plain: None,
             kind: Kind::Helix,
             points,
         });
@@ -1973,6 +1996,62 @@ mod tests {
             rollout: None,
             out: Output::default(),
         }
+    }
+
+    #[test]
+    fn revisit_keeps_outside_the_loaded_sector_in_previous_sweeps() {
+        let mut rings = vec![vec![[0., 5.], [30., 5.], [30., 30.], [0., 30.]]];
+        let mut planner = hop_planner(&rings, 0.);
+        planner.r = 3.;
+        planner.w = 0.9;
+        // In mm the domain ends at x=6, y=1.
+        let run = [
+            [4.2, 1.02],
+            [5.32, 1.02],
+            [5.8, 1.23],
+            [5.98, 1.36],
+            [5.98, 2.8],
+        ];
+        let revisit = |planner: &Planner| {
+            let mut points = run.to_vec();
+            let mut left = planner.material.clone();
+            left.fill_even_odd(&[vec![[0., 0.], [160., 0.], [160., 120.], [0., 120.]]]);
+            planner.revisit_corners(&mut points, &mut left)?;
+            Some(points)
+        };
+        let enhanced = revisit(&planner).unwrap();
+        let seen = &enhanced[..5];
+        // Independent samples along the empty return and each new cut.
+        // Even if every unswept point held stock, no contact can occur
+        // outside the allowed clockwise sector on the leading half.
+        let limit = chipwise_trig::acos(1. - planner.w / planner.r);
+        for (j, edge) in enhanced[4..enhanced.len() - 1].windows(2).enumerate() {
+            let [x, y] = sub(edge[1], edge[0]);
+            let direction = chipwise_trig::atan2(y, x);
+            for i in 0..=32 {
+                let f = i as f64 / 32.;
+                for degree in 0..=180 {
+                    let angle = (degree as f64).to_radians();
+                    if j > 0 && angle < limit {
+                        continue;
+                    }
+                    let (s, c) =
+                        chipwise_trig::sin_cos(direction + angle - std::f64::consts::FRAC_PI_2);
+                    let point = [
+                        edge[0][0] + x * f + planner.r * c,
+                        edge[0][1] + y * f + planner.r * s,
+                    ];
+                    assert!(seen.iter().any(|&p| dist(p, point) <= planner.r + 1e-10));
+                }
+            }
+        }
+        planner.w = 0.1;
+        assert!(revisit(&planner).is_none());
+        // A small exclusion cuts across the return, away from its ends.
+        rings.push(vec![[28.2, 6.4], [28.35, 6.4], [28.35, 6.65], [28.2, 6.65]]);
+        planner.w = 0.9;
+        planner.domain = Domain::new(planner.cw, planner.ch, &rings, 1.);
+        assert!(revisit(&planner).is_none());
     }
 
     #[test]

@@ -112,7 +112,6 @@ pub(super) const COUNTERBORE: NamingSpec =
     NamingSpec::Geometry(|geometry| hole_group("Counterbore", geometry));
 pub(super) const SLOT: NamingSpec = NamingSpec::Geometry(slot);
 pub(super) const THREAD: NamingSpec = NamingSpec::Geometry(thread);
-pub(super) const WALL: NamingSpec = NamingSpec::Geometry(wall);
 pub(super) const CHAMFER: NamingSpec = NamingSpec::Geometry(chamfer);
 
 /// Registry and client aliases keep the generic label derived from their spelling.
@@ -146,10 +145,23 @@ fn roughing(geometry: &Value) -> String {
 
 fn profile(geometry: &Value) -> String {
     if geometry["wall_stock_preparation"] == true {
-        "Rough outside wall stock".into()
-    } else {
-        "Mill outside profile".into()
+        return "Rough outside wall stock".into();
     }
+    let key = geometry["target_key"].as_str().unwrap_or("");
+    let label = if key.starts_with("island-") {
+        "Finish island wall"
+    } else if key.starts_with("shoulder-") {
+        "Finish shoulder wall"
+    } else if key.starts_with("wall-") {
+        "Finish pocket wall"
+    } else if geometry["needs_roughing"] == true {
+        "Finish outside wall"
+    } else if super::contour::has_walls(geometry) {
+        "Finish wall"
+    } else {
+        return "Mill outside profile".into();
+    };
+    with_z(label, &geometry["floor_z"])
 }
 
 fn flat(geometry: &Value) -> String {
@@ -163,18 +175,6 @@ fn flat(geometry: &Value) -> String {
         "Finish floor"
     };
     with_z(label, &geometry["flat_levels"][0]["z"])
-}
-
-fn wall(geometry: &Value) -> String {
-    let key = geometry["target_key"].as_str().unwrap_or("");
-    let label = if key.starts_with("island-") {
-        "Finish island wall"
-    } else if key.starts_with("shoulder-") {
-        "Finish shoulder wall"
-    } else {
-        "Finish pocket wall"
-    };
-    with_z(label, &geometry["floor_z"])
 }
 
 fn chamfer(geometry: &Value) -> String {

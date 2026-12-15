@@ -205,7 +205,10 @@ pub(crate) fn prepare(
                 target["target_faces"] = json!([]);
             }
             OpKind::OutsideProfile => {
-                if operation.targets.is_some() || operation.geometry.is_some() {
+                if super::contour::has_walls(target)
+                    || operation.targets.is_some()
+                    || operation.geometry.is_some()
+                {
                     return Err(invalid(
                         "Supply an authored contour in the indexed chart for this selection".into(),
                     ));

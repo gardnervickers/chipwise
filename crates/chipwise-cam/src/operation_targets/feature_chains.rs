@@ -504,6 +504,10 @@ pub(super) fn guide_chains(
         }
     }
     guides.extend(wall_face_chains(&walls, surface, templates, incidence)?);
+    // A floor, its feature, and the adjacent walls can all name the same
+    // physical rim. Keep its first use, regardless of trim orientation.
+    let mut seen = BTreeSet::new();
+    guides.retain(|guide| seen.insert(guide.edges.clone()));
     if guides.is_empty() {
         return Err("The selection has no reachable planar wall edges.".into());
     }
@@ -526,7 +530,7 @@ fn wall_face_chains(
     let mut chains = Vec::new();
     for band in templates
         .iter()
-        .filter(|t| t["kind"] == kinds::WALL_FINISH && t.get("refusal").is_none())
+        .filter(|t| t["kind"] == kinds::OUTSIDE_PROFILE && t.get("refusal").is_none())
         .flat_map(|t| t["wall_bands"].as_array().into_iter().flatten())
     {
         let members: BTreeSet<usize> = band["faces"]
@@ -542,7 +546,7 @@ fn wall_face_chains(
         let floor = band["floor_z"]
             .as_f64()
             .ok_or("Wall band is missing its machining depth.")?;
-        let qualified = json!({"kind":kinds::WALL_FINISH,"wall_bands":[band]});
+        let qualified = json!({"kind":kinds::OUTSIDE_PROFILE,"wall_bands":[band]});
         let mut picked = BTreeSet::new();
         for &face in &members {
             let mut matches = Vec::new();
@@ -610,11 +614,11 @@ fn wall_face_chains(
         };
         if surface.setup["rotary_line"].is_object() {
             return Err(format!(
-                "{picked} no wall band with a rim at one height at this index. Pick {rims} with Contour and set the side and bottom height, or turn {them} toward the tool for Flat finish."
+                "{picked} no wall band with a rim at one height at this index. Pick {rims} with 2D Contour and set the side and bottom height, or turn {them} toward the tool for Flat finish."
             ));
         }
         return Err(format!(
-            "{picked} no wall band with a rim at one height in this setup. Pick {rims} with Contour and set the side and bottom height."
+            "{picked} no wall band with a rim at one height in this setup. Pick {rims} with 2D Contour and set the side and bottom height."
         ));
     }
     Ok(chains)
@@ -868,7 +872,7 @@ pub(super) fn seat_walls(
                         || chipwise_trig::hypot(c[0] - stage.center[0], c[1] - stage.center[1])
                             > MATCH_MM
                 }) {
-                    return Err("Finish walls needs circular counterbore rims at both ends.".into());
+                    return Err("2D Contour needs circular counterbore rims at both ends.".into());
                 }
                 rims.insert(index);
             }
@@ -878,13 +882,13 @@ pub(super) fn seat_walls(
                 && owners.iter().any(|id| members.contains(id))
                 && owners.iter().any(|id| !members.contains(id))
         }) {
-            return Err("This counterbore wall is interrupted. Pick a continuous rim with Contour and set its bottom height.".into());
+            return Err("This counterbore wall is interrupted. Pick a continuous rim with 2D Contour and set its bottom height.".into());
         }
         seats.push((members, stage.bottom, stage.top));
     }
     let walls = plan::picked_counterbore_walls(surface.part, surface.setup, &seats)?;
     if walls.len() != seats.len() {
-        return Err("Finish walls needs a continuous counterbore with a reachable shoulder. Select its rim with Contour and set the bottom height.".into());
+        return Err("2D Contour needs a continuous counterbore with a reachable shoulder. Select its rim with 2D Contour and set the bottom height.".into());
     }
     Ok((!walls.is_empty()).then_some(walls))
 }
@@ -1144,6 +1148,85 @@ mod tests {
     }
 
     #[test]
+    fn contour_resolves_a_pocket_and_its_island_once_from_trims_or_wall_faces() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/boss-pocket.step"
+        ))
+        .unwrap();
+        let proposal = top_templates(&part);
+        let setup = &proposal["setups"][0];
+        let templates = setup["operations"].as_array().unwrap();
+        let surface = SurfaceTargets::new(&part, setup);
+        let resolve = |targets| {
+            super::super::geometry(
+                &Operation {
+                    targets: Some(targets),
+                    ..Operation::new(OpKind::OutsideProfile)
+                },
+                templates,
+                &surface,
+            )
+            .unwrap()
+        };
+        let floor = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["kind"] == "plane" && f["centroid"][2] == 8.0)
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let contours = resolve(OperationTargets {
+            face_contours: Some(crate::FaceContours {
+                faces: vec![floor as usize],
+                loops: crate::FaceContourLoops::All,
+            }),
+            ..Default::default()
+        });
+        let mut faces = vec![];
+        let regions = contours["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 2);
+        for (region, side) in regions.iter().zip(["inside", "outside"]) {
+            let band = &region["wall_bands"][0];
+            assert_eq!(band["side"], side);
+            assert_eq!(band["closed"], true);
+            assert_eq!(band["profile"], region["guide_profile"]);
+            assert_eq!(
+                band["top_z"].as_f64().unwrap() - band["floor_z"].as_f64().unwrap(),
+                4.
+            );
+            faces.extend(
+                band["faces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_u64().unwrap()),
+            );
+        }
+        assert!(regions[1]["island_pocket"].is_array());
+        for include_floor in [false, true] {
+            if include_floor {
+                faces.push(floor);
+            }
+            let picked = resolve(OperationTargets {
+                faces: faces.clone(),
+                ..Default::default()
+            });
+            let mut sides = picked["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|region| region["wall_bands"][0]["side"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            sides.sort_unstable();
+            assert_eq!(sides, ["inside", "outside"]);
+        }
+        let auto = resolve(OperationTargets::default());
+        assert!(auto["outer"].is_array());
+        assert!(auto.get("wall_bands").is_none() && auto.get("regions").is_none());
+    }
+
+    #[test]
     fn explicit_counterbore_wall_stops_at_its_own_shoulder_with_or_without_templates() {
         for (step, diameter, depth) in [
             (
@@ -1181,7 +1264,7 @@ mod tests {
                             chains,
                             ..Default::default()
                         }),
-                        ..Operation::new(OpKind::WallFinish)
+                        ..Operation::new(OpKind::OutsideProfile)
                     },
                     ops,
                     surface,
@@ -1499,14 +1582,15 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from(["edge-0", "edge-1", "edge-3"])
         );
-        let native_wall = json!({"kind":kinds::WALL_FINISH,"wall_bands":[{
+        let native_wall = json!({"kind":kinds::OUTSIDE_PROFILE,"wall_bands":[{
             "floor_z":3,"top_z":6,"closed":true,"side":"outside","faces":[1,2,3],
             (kinds::WALL_PROFILE_FIELD):[[0,0,0],[10,0,0],[10,10,0],[0,10,0]]}]});
         let picks = OperationTargets {
             faces: vec![1, 3],
             ..Default::default()
         };
-        let from_walls = guide_chains(&picks, &surface, &[native_wall]).unwrap();
+        let templates = [native_wall];
+        let from_walls = guide_chains(&picks, &surface, &templates).unwrap();
         assert_eq!(from_walls.len(), 2);
         assert!(
             from_walls
@@ -1521,6 +1605,47 @@ mod tests {
             BTreeSet::from(["edge-1", "edge-3"])
         );
         assert!(guide_chains(&picks, &surface, &[]).is_err());
+
+        let resolve = |chain, templates: &[Value]| {
+            super::super::geometry(
+                &Operation {
+                    targets: Some(OperationTargets {
+                        chains: vec![chain],
+                        ..Default::default()
+                    }),
+                    ..Operation::new(OpKind::OutsideProfile)
+                },
+                templates,
+                &surface,
+            )
+            .unwrap()
+        };
+        let mut guide = part.geometry_chain(&["edge-0".into()], false).unwrap();
+        let open = resolve(guide.clone(), &templates);
+        assert_eq!(open["wall_bands"][0]["faces"], json!([2]));
+        assert_eq!(open["wall_bands"][0]["side"], "outside");
+        assert_eq!(open["wall_bands"][0]["closed"], false);
+        assert_eq!(open["wall_bands"][0]["profile"], open["guide_profile"]);
+        guide.reversed = true;
+        assert_eq!(
+            resolve(guide.clone(), &templates)["wall_bands"][0]["side"],
+            "inside"
+        );
+        guide.side = Some(crate::ChainSide::Inside);
+        guide.offset = 0.25;
+        guide.flip_side = true;
+        let moved = resolve(guide.clone(), &templates);
+        assert_eq!(
+            moved["guide_profile"],
+            json!([[10., 0.25, 0.], [0., 0.25, 0.]])
+        );
+        assert_eq!(moved["chain_side"], "inside");
+        assert_eq!(moved["flip_side"], true);
+        assert!(moved.get("wall_bands").is_none());
+        let free = resolve(guide, &[]);
+        assert_eq!(free["guide_profile"], moved["guide_profile"]);
+        assert!(free["guide_side"].is_null());
+        assert!(free.get("wall_bands").is_none());
     }
     #[test]
     fn chamfer_feature_expands_to_its_qualified_directed_edges_independently() {

@@ -5,8 +5,8 @@ use chipwise_contact::ContactBackend;
 
 use super::{
     NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
-    next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, trace,
-    wrapped_pocket, wrapped_trace,
+    next_slot, next_surface, next_swarf, rest, rotary_finish, rotary_rough, trace, wrapped_pocket,
+    wrapped_trace,
 };
 use crate::chain::PlanInput;
 
@@ -291,6 +291,8 @@ pub enum VisibleWhen {
         key: &'static str,
     },
     All(&'static [Self]),
+    /// Keep a pinned value visible so the user can inspect or clear it.
+    AuthoredOr(&'static Self),
 }
 
 pub struct Setting {
@@ -1001,7 +1003,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("contour" => ClientDisplay::named("Contour"), "profile"),
+        client_kinds: client_aliases!("contour" => ClientDisplay::named("2D Contour")),
         inspector_common: client::PROFILE_COMMON,
         inspector_fields: client::PROFILE_FIELDS,
         overrides: client::OUTSIDE_PROFILE,
@@ -1018,7 +1020,7 @@ static SPECS: &[StrategySpec] = &[
         ])),
         carries_trims: true,
         ..StrategySpec::new(
-            ui_kinds!("Contour", Profile, targets::OUTSIDE_PROFILE.as_str()),
+            ui_kinds!("2D Contour", Profile, targets::OUTSIDE_PROFILE.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1031,7 +1033,10 @@ static SPECS: &[StrategySpec] = &[
                     &ROUGHING_STEPDOWN,
                     &ROUGHING_STEPOVER,
                     &ROUGHING_FEED,
+                    &FINISH_PASSES,
+                    &FINISH_STEPOVER,
                     &FLOOR_Z,
+                    &STARTING_STOCK,
                     &LEAVE_WALLS,
                     &LEAVE_FLOORS,
                     &SPRING_PASSES,
@@ -1269,37 +1274,6 @@ static SPECS: &[StrategySpec] = &[
                 THREAD_PASSES,
                 CLEARANCE_LAST
             ),
-        )
-    },
-    StrategySpec {
-        client_kinds: client_aliases!("wallFinish" => ClientDisplay::named("Finish walls")),
-        inspector_fields: client::WALL_FINISH_FIELDS,
-        overrides: client::WALL_FINISH,
-        targets: targets::WALL,
-        chain: Chain::Authorized,
-        cutting: cutting::WALL,
-        naming: naming::WALL,
-        ..StrategySpec::new(
-            ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH.as_str()),
-            fields!(
-                &[&STAY_DOWN],
-                COMMON_CUT,
-                TOOL_PLUNGE,
-                &[
-                    &STEPDOWN,
-                    &FLOOR_Z,
-                    &LEAVE_WALLS,
-                    &LEAVE_FLOORS,
-                    &CUT_DIRECTION,
-                    &SPRING_PASSES,
-                    &RA,
-                    &START_POINT
-                ],
-                LEADS,
-                CLEARANCE_LAST,
-            ),
-            capabilities::WALL,
-            || Box::new(next_wall::Planner),
         )
     },
     StrategySpec {
@@ -1720,7 +1694,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 28);
+        assert_eq!(registry.planners.len(), OpKind::ALL.len());
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1758,7 +1732,6 @@ mod tests {
             ("thread", type_name::<holes::Planner>()),
             ("thread_mill", type_name::<holes::Planner>()),
             ("trace", type_name::<trace::Planner>()),
-            ("wall_finish", type_name::<next_wall::Planner>()),
             (
                 "waterline_finish",
                 type_name::<next_surface::FinishingPlanner>(),
@@ -1795,7 +1768,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 28);
+        assert_eq!(specs().len(), OpKind::ALL.len());
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

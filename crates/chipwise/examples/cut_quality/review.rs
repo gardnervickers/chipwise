@@ -201,7 +201,7 @@ pub fn finish(
     let pitch = stock.resolution_mm();
     let cell = stock.grid().pitch.into_iter().product::<f64>();
     for (op, operation) in ops.iter().enumerate() {
-        if !matches!(operation.kind, OpKind::FlatFinish | OpKind::WallFinish)
+        if !matches!(operation.kind, OpKind::FlatFinish | OpKind::OutsideProfile)
             || operation.faces.is_empty()
         {
             continue;

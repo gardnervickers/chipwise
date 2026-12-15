@@ -24,7 +24,7 @@ fn reused(planned: &Planned, id: &str) -> bool {
 fn a_plan_keeps_the_stock_before_each_operation_only_when_asked() {
     let coupon = coupon::Coupon::open(FLIP);
     let facing = coupon.suggestion("top", "facing");
-    let profile = coupon.suggestion("top", "outside_profile");
+    let profile = coupon.outline_contour("top");
     let job = coupon.job(vec![
         coupon::suggested(&facing),
         coupon::suggested(&profile),

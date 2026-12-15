@@ -79,10 +79,10 @@ pub(super) fn geometry(
             OpKind::OutsideProfile => {
                 // A profile along a rim needs a depth from the wall or the
                 // authored floor. A lone open edge has no inherent inside.
-                let band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
-                let floor = band
+                let wall = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
+                let floor = wall
                     .as_ref()
-                    .and_then(|b| b["floor_z"].as_f64())
+                    .and_then(|w| w.band["floor_z"].as_f64())
                     .unwrap_or(z);
                 let profile = profile::bulges(surface.part, chain, &guide.points, &transform)?;
                 let mut placement = chain.clone();
@@ -92,28 +92,31 @@ pub(super) fn geometry(
                 let profile = placement::offset(&placement, profile)?;
                 let mut region = json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_edges":chain.edges, "flip_side":chain.flip_side,
-                    "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor});
+                    "guide_side":wall.as_ref().map(|w| &w.band["side"]), "floor_z":floor});
                 // The chain's own side outranks the operation's and the wall's.
                 if let Some(side) = chain.side {
                     region["chain_side"] = json!(side.as_str());
                 }
-                regions.push(region);
-            }
-            OpKind::WallFinish => {
-                let mut band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?
-                    .ok_or("This guide does not follow one qualified wall band. Pick a wall with a resolved side and depth.")?;
-                // Reuse qualified section arcs and their material-side ordering
-                // when the guide covers the entire wall band.
-                if band.get("complete_profile").is_none() {
-                    band[targets::WALL_PROFILE_FIELD] = json!(profile::bulges(
-                        surface.part,
-                        chain,
-                        &guide.points,
-                        &transform
-                    )?);
+                // The section only qualifies the physical wall. A changed
+                // side, moved guide or extension keeps the depth and side
+                // hints, but must be machined as the authored profile.
+                if let Some(wall) = wall
+                    && !chain.has_placement()
+                    && !chain.has_extensions()
+                    && crate::spec::params::SIDE
+                        .get(&operation.overrides)
+                        .is_none_or(Value::is_null)
+                {
+                    let mut band = wall.band;
+                    if !wall.complete_profile {
+                        band[targets::WALL_PROFILE_FIELD] = region["guide_profile"].clone();
+                    }
+                    region["target_faces"] = band["faces"].clone();
+                    region["top_z"] = band["top_z"].clone();
+                    region["wall_bands"] = Value::Array(vec![band]);
+                    region.as_object_mut().unwrap().extend(wall.limits);
                 }
-                band.as_object_mut().unwrap().remove("complete_profile");
-                regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"max_tool_diameter":band["max_tool_diameter"]}));
+                regions.push(region);
             }
             OpKind::Slot => {
                 if let Some(slot) = slot::authored(operation, &guide, surface.setup)? {
@@ -155,6 +158,9 @@ pub(super) fn geometry(
         }
     }
     if kind == targets::OUTSIDE_PROFILE
+        && regions
+            .iter()
+            .any(|region| !region["wall_bands"].is_array())
         && regions
             .windows(2)
             .any(|w| w[0]["floor_z"] != w[1]["floor_z"])
@@ -299,6 +305,15 @@ fn wall_floor(
     lowest.is_finite().then_some(lowest)
 }
 
+#[derive(PartialEq)]
+pub(super) struct MatchedWall {
+    band: Value,
+    // Only a complete open section can supply its original ordered arcs.
+    complete_profile: bool,
+    // A selected island still has to fit inside its parent pocket.
+    limits: serde_json::Map<String, Value>,
+}
+
 pub(super) fn wall_band(
     profile: &[[f64; 3]],
     closed: bool,
@@ -306,7 +321,7 @@ pub(super) fn wall_band(
     ids: &[String],
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<MatchedWall>, String> {
     let Some(owners) = surface.part.mesh["edge_face_ids"].as_array() else {
         return Ok(None);
     };
@@ -317,7 +332,7 @@ pub(super) fn wall_band(
     let mut result = None;
     for template in templates
         .iter()
-        .filter(|t| t.get("refusal").is_none() && t["kind"] == targets::WALL_FINISH)
+        .filter(|t| t.get("refusal").is_none() && t["kind"] == targets::OUTSIDE_PROFILE)
     {
         for band in template["wall_bands"].as_array().into_iter().flatten() {
             let Some(faces) = band["faces"].as_array() else {
@@ -371,7 +386,6 @@ pub(super) fn wall_band(
             };
             let same = tangent.dot(dir) > 0.;
             let mut selected = band.clone();
-            selected[targets::WALL_PROFILE_FIELD] = json!(profile);
             selected["closed"] = json!(closed);
             if !closed {
                 // Imported wall sections consistently keep material on their left.
@@ -390,7 +404,7 @@ pub(super) fn wall_band(
                 })
                 .collect::<Vec<_>>();
             selected["faces"] = json!(selected_faces);
-            selected["max_tool_diameter"] = template["max_tool_diameter"].clone();
+            let mut complete_profile = false;
             if selected_faces.len() == faces.len() && closed == ring.is_closed() && !closed {
                 let first = xy(&profile[0]);
                 let last = xy(profile.last().unwrap());
@@ -404,9 +418,17 @@ pub(super) fn wall_band(
                     } else {
                         json!(ring.reversed().to_bulges())
                     };
-                    selected["complete_profile"] = json!(true);
+                    complete_profile = true;
                 }
             }
+            let selected = MatchedWall {
+                band: selected,
+                complete_profile,
+                limits: ["max_tool_diameter", "island_pocket", "pocket_tool_diameter"]
+                    .into_iter()
+                    .filter_map(|key| Some((key.to_owned(), template.get(key)?.clone())))
+                    .collect(),
+            };
             if result.as_ref().is_some_and(|v| v != &selected) {
                 return Err(
                     "This edge matches multiple wall bands. Select the wall explicitly.".into(),

@@ -32,7 +32,6 @@ fn library(kind: OpKind) -> Option<Strategy> {
         | OpKind::Counterbore
         | OpKind::Thread
         | OpKind::Bore => Strategy::Holes,
-        OpKind::WallFinish => Strategy::Wall,
         OpKind::EdgeChamfer => Strategy::Chamfer,
         OpKind::Rest => Strategy::Rest,
         OpKind::RestRough => Strategy::RestRough,
@@ -98,7 +97,6 @@ fn app_cells(kind: OpKind) -> &'static [Cell] {
         | OpKind::Thread
         | OpKind::Bore
         | OpKind::Slot
-        | OpKind::WallFinish
         | OpKind::EdgeChamfer
         | OpKind::Trace => PLANAR_FIXED,
     }

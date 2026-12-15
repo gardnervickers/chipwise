@@ -180,6 +180,7 @@ const STOCK_OUTLINE: GeometryRole = GeometryRole {
 
 const CONTOUR: GeometryRole = GeometryRole {
     label: "Contours",
+    face_completion: Some(FaceCompletion::Cylinder),
     inputs: &[Chain, Faces, FaceContours],
     ordered: true,
     planar_rims: true,
@@ -188,14 +189,6 @@ const CONTOUR: GeometryRole = GeometryRole {
     chain_extensions: true,
     chain_placement: true,
     ..EMPTY
-};
-
-const WALL: GeometryRole = GeometryRole {
-    label: "Walls",
-    face_completion: Some(FaceCompletion::Cylinder),
-    chain_extensions: false,
-    chain_placement: false,
-    ..CONTOUR
 };
 
 const CHAMFER: GeometryRole = GeometryRole {
@@ -393,8 +386,7 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
             "Setup floors",
         ),
         Slot => scoped(&[SLOTS], "recognized-slots", "All slots"),
-        OutsideProfile => scoped(&[CONTOUR], "part-outline", "Part outline"),
-        WallFinish => scoped(&[WALL, WALL_GROUPS], "recognized-walls", "Recognized walls"),
+        OutsideProfile => scoped(&[CONTOUR, WALL_GROUPS], "part-outline", "Part outline"),
         Trace => declared(&[TRACE]),
         WrappedTrace => declared(&[WRAPPED_TRACE]),
         Drilling | Reaming | Holes | Bore => {
@@ -432,4 +424,19 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
 /// The surface assignments this operation accepts, if it supports them.
 pub fn surface_groups(kind: OpKind) -> Option<&'static GeometryRole> {
     geometry_declaration(kind).role(GeometryRoleId::SurfaceGroups)
+}
+
+#[test]
+fn wall_selection_preserves_contour_chains_and_the_automatic_outline() {
+    let kind = OpKind::OutsideProfile;
+    let geometry = geometry_declaration(kind);
+    assert_eq!(geometry.scope.unwrap().id, "part-outline");
+    let role = geometry.main_chain().unwrap();
+    assert!(role.inputs.contains(&Faces) && role.inputs.contains(&FaceContours));
+    assert_eq!(role.face_completion, Some(FaceCompletion::Cylinder));
+    assert_eq!(role.chain_kinds, OPEN_CLOSED);
+    assert!(role.chain_extensions && role.chain_placement);
+    let groups = surface_groups(kind).unwrap();
+    assert_eq!(groups.membership, Some(SurfaceMembership::ResolvedGroups));
+    assert_eq!(groups.adjustment, Some(SurfaceAdjustment::LeaveFloors));
 }

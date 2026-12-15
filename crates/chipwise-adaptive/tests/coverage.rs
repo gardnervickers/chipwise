@@ -144,3 +144,61 @@ fn a_block_in_air_is_swept_wherever_the_march_removed_material() {
         assert!(load <= 1.25, "{case}: load {load}");
     }
 }
+
+/// The diagonal of a 90 degree R3 corner with 0.30 leave cannot be cut
+/// closer than sqrt(2)*0.30 by a radius 3 tool. Measure progress toward
+/// that bound from the actual swept path in two different pockets.
+#[test]
+fn corner_revisits_reduce_reachable_stock_without_crossing_either_wall() {
+    let r = 3.;
+    let leave = 0.30;
+    for (w, h, degrees, sign) in [(16., 22., 0.0_f64, 1.), (14., 13., 27., -1.)] {
+        let angle = degrees.to_radians();
+        let input = Input {
+            radius: r,
+            width_of_cut: 0.9,
+            domain: vec![turned_rect(
+                [0., 0.],
+                w - 2. * (r + leave),
+                h - 2. * (r + leave),
+                angle,
+            )],
+            material: vec![turned_rect([0., 0.], w - 2. * leave, h - 2. * leave, angle)],
+            cell: None,
+            min_clearing_width: Some(2.25),
+            link_clearance: Some(0.3625),
+            trochoid_width: Some(3.75),
+        };
+        let plan = plan(&input);
+        let (s, c) = angle.sin_cos();
+        // Rotate again so row zero is the outward corner bisector and
+        // the nominal fillet centre is the origin.
+        let local = |[x, y]: P| {
+            let (u, v) = (sign * (x * c + y * s), y * c - x * s);
+            assert!(u.abs() <= w / 2. - r - leave && v.abs() <= h / 2. - r - leave);
+            let (u, v) = (u - w / 2. + r, v - h / 2. + r);
+            [(u + v) / 2_f64.sqrt(), (v - u) / 2_f64.sqrt()]
+        };
+        let remaining = |revisited: bool| {
+            let mut stock = f64::INFINITY;
+            for motion in plan.motions.iter().filter(|m| m.kind == Kind::Cut) {
+                let points = if revisited {
+                    &motion.points
+                } else {
+                    motion.plain.as_ref().unwrap_or(&motion.points)
+                };
+                for pair in points.windows(2) {
+                    if let Some((_, high)) = swept_row(local(pair[0]), local(pair[1]), r, 0.) {
+                        stock = stock.min(r - high);
+                    }
+                }
+            }
+            stock
+        };
+        let (before, after) = (remaining(false), remaining(true));
+        assert!(
+            after >= leave * 2_f64.sqrt() && after + 0.02 < before,
+            "{degrees}° {before} -> {after}"
+        );
+    }
+}
