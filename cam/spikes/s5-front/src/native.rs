@@ -570,6 +570,7 @@ impl LivePattern<'_> {
             feed: self.heights.feed,
             retraction: self.heights.retraction,
             outside_only: self.recipe.goal.outside_only,
+            ramp_angle: self.recipe.goal.ramp_angle,
             rates: self.rates(),
             choices: Some(&self.choices),
         };

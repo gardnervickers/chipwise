@@ -407,7 +407,6 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
         SwarfFinish => const { &[&CLEARANCE] },
         Spot => const { &[&PECK, &CHIP_BREAK] },
         Slot | Bore | Holes | Drilling | Counterbore => const { &[&STEPOVER] },
-        Roughing => const { &[&RAMP_ANGLE] },
         _ => const { &[] },
     }
 }

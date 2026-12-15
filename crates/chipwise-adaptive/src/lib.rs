@@ -379,7 +379,7 @@ pub fn plan(input: &Input) -> Output {
         planner.open_compact(ring, lo, hi, minimum, limit);
     }
     if let Some(width) = input.trochoid_width {
-        planner.trochoids(width);
+        planner.trochoids(width, min_width);
     }
     planner.drop_unreachable();
     planner.label_components();
@@ -947,7 +947,7 @@ impl Planner {
     ///
     /// A strip that bends, tapers or is too narrow to orbit in is left to
     /// the ordinary passes and their minimum width.
-    fn trochoids(&mut self, width: f64) {
+    fn trochoids(&mut self, width: f64, min_width: f64) {
         let (w, h) = (self.cw, self.ch);
         let legal = (WALL_MARGIN / self.cg) as f32;
         let half = 0.5 * width / self.cg;
@@ -984,7 +984,7 @@ impl Planner {
             if self.compact.iter().any(|(n, _, _)| strip.contains(n)) {
                 continue;
             }
-            if let Some(path) = self.trochoid(&strip) {
+            if let Some(path) = self.trochoid(&strip, min_width) {
                 self.cut_trochoid(path);
             }
         }
@@ -1033,7 +1033,7 @@ impl Planner {
 
     /// The trochoid for one strip of coarse nodes: its entry circle and its
     /// path, or `None` when the strip is not a straight even slot.
-    fn trochoid(&self, strip: &[usize]) -> Option<(P, f64, Vec<P>)> {
+    fn trochoid(&self, strip: &[usize], min_width: f64) -> Option<(P, f64, Vec<P>)> {
         let w = self.cw;
         let at = |n: usize| self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
         // The strip's long axis: the principal direction of its nodes.
@@ -1070,6 +1070,13 @@ impl Planner {
                 (t, room(t))
             })
             .collect();
+        // A neck between wider areas already has two fronts available.
+        // When the ordinary clearing width fits through the whole strip,
+        // leave it connected instead of starting a fresh helix in it.
+        // An isolated or blind slot tapers to zero clearance at its end.
+        if rooms.iter().all(|&(_, room)| 2.0 * room >= min_width) {
+            return None;
+        }
         let widest = rooms.iter().map(|s| s.1).fold(0.0, f64::max);
         // The loops run as close to the walls as any pass may.
         let inset = WALL_MARGIN + WALL_TOLERANCE;
@@ -1569,6 +1576,22 @@ impl Planner {
                         self.out.motions.push(link);
                     }
                 }
+                if let Some(link) = self.out.motions.last()
+                    && link.kind == Kind::Link
+                    && link.points.last() == points.first()
+                    && let Some(bend) = self.roll_in(&link.points)
+                {
+                    points.splice(
+                        ..0,
+                        link.points[bend..link.points.len() - 1].iter().copied(),
+                    );
+                    self.out
+                        .motions
+                        .last_mut()
+                        .unwrap()
+                        .points
+                        .truncate(bend + 1);
+                }
                 self.out.motions.push(Motion {
                     kind: Kind::Cut,
                     points,
@@ -1588,6 +1611,21 @@ impl Planner {
             }
         }
         resume
+    }
+
+    /// The guide can end closer to a wall than travel permits. Start the
+    /// roll-in at the last clear bend instead, retaining the exact routed
+    /// chords and the same domain and length limits as a folded short hop.
+    fn roll_in(&self, route: &[P]) -> Option<usize> {
+        let (&end, before) = route.split_last()?;
+        let room = |p| self.domain.clearance(self.coarse(p)) * self.cg;
+        if room(end) >= self.wall_clearance {
+            return None;
+        }
+        let bend = before
+            .iter()
+            .rposition(|&p| room(p) >= self.wall_clearance)?;
+        (bend > 0 && self.can_fold(&route[bend..])).then_some(bend)
     }
 
     /// Folding a hop makes it part of the cut. An invalid chord then
@@ -1912,12 +1950,50 @@ impl Planner {
 mod tests {
     use super::*;
 
+    fn hop_planner(rings: &[Vec<P>], wall_clearance: f64) -> Planner {
+        let (cw, ch, cg) = (40, 30, 0.2);
+        Planner {
+            r: 1.,
+            w: 0.3,
+            standoff: 0.5,
+            wall_clearance,
+            c: cg / COARSE as f64,
+            cg,
+            origin: [0.; 2],
+            material: Bitmap::new(cw * COARSE, ch * COARSE),
+            domain: Domain::new(cw, ch, rings, 1.),
+            blocked: vec![false; cw * ch],
+            components: Vec::new(),
+            cw,
+            ch,
+            helix_discs: Vec::new(),
+            compact: Vec::new(),
+            entry_from: 0,
+            scratch: link::Scratch::default(),
+            rollout: None,
+            out: Output::default(),
+        }
+    }
+
+    #[test]
+    fn roll_in_uses_the_last_clear_bend_and_respects_exclusions() {
+        let mut rings = vec![vec![[0., 0.], [38.5, 0.], [38.5, 30.], [0., 30.]]];
+        let planner = hop_planner(&rings, 0.65);
+        let route = [[1., 1.], [5., 2.], [6., 2.], [7.6, 2.]];
+        assert_eq!(planner.roll_in(&route), Some(2));
+        assert_eq!(planner.roll_in(&route[..3]), None);
+        assert_eq!(planner.roll_in(&[[1., 1.], [2., 2.], [7.6, 2.]]), None);
+        // A thin exclusion intersects the last leg between its endpoints.
+        rings.push(vec![[34., 9.], [34.2, 9.], [34.2, 11.], [34., 11.]]);
+        assert_eq!(hop_planner(&rings, 0.65).roll_in(&route), None);
+    }
+
     /// A hop across a protected island thinner than one coarse cell.
     /// Both ends and the midpoint are in air. Only a full chord check
     /// keeps the unsafe approach separate from the otherwise valid cut.
     #[test]
     fn a_short_hop_across_an_island_stays_replaceable_travel() {
-        let (cw, ch, cg) = (40, 30, 0.2);
+        let (cw, ch) = (40, 30);
         let bitmap = Bitmap::new(cw * COARSE, ch * COARSE);
         let dm = Field {
             width: cw,
@@ -1941,27 +2017,7 @@ mod tests {
                 // X3.4..3.45, Y2.96..3.04 in mm, between grid nodes.
                 rings.push(vec![[17., 14.8], [17.25, 14.8], [17.25, 15.2], [17., 15.2]]);
             }
-            let mut planner = Planner {
-                r: 1.,
-                w: 0.3,
-                standoff: 0.5,
-                wall_clearance: 0.,
-                c: cg / COARSE as f64,
-                cg,
-                origin: [0.; 2],
-                material: bitmap.clone(),
-                domain: Domain::new(cw, ch, &rings, 1.),
-                blocked: vec![false; cw * ch],
-                components: Vec::new(),
-                cw,
-                ch,
-                helix_discs: Vec::new(),
-                compact: Vec::new(),
-                entry_from: 0,
-                scratch: link::Scratch::default(),
-                rollout: None,
-                out: Output::default(),
-            };
+            let mut planner = hop_planner(&rings, 0.);
             let from = [3., 3.];
             planner.emit(
                 &samples,

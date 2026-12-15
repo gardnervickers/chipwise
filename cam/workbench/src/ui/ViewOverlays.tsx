@@ -121,8 +121,32 @@ function PickChip() {
 function Lens() {
   version.value;
   const lens = lensSig.value;
+  const box = useRef<HTMLDivElement>(null);
+  const showing = lens !== null;
+  useLayoutEffect(() => {
+    const el = box.current;
+    const view = el?.offsetParent;
+    if (!el || !view) return;
+    const beside = (at: number, gap: number, size: number, limit: number) => {
+      const far = limit - size - 8;
+      const start = at + gap <= far ? at + gap : at - gap - size;
+      return Math.max(8, Math.min(start, far));
+    };
+    const place = () => {
+      const at = lensSig.peek();
+      if (!at) return;
+      el.style.left = `${beside(at.x, 16, el.offsetWidth, view.clientWidth)}px`;
+      el.style.top = `${beside(at.y, 14, el.offsetHeight, view.clientHeight)}px`;
+    };
+    const observer = new ResizeObserver(place);
+    observer.observe(view);
+    observer.observe(el);
+    // A new pointer position need not change either element's dimensions.
+    const unsubscribe = lensSig.subscribe(place);
+    return () => { observer.disconnect(); unsubscribe(); };
+  }, [showing]);
   if (!lens) return null;
-  return <div class="lens" style={{left:`${lens.x}px`, top:`${lens.y}px`}}>
+  return <div class="lens" ref={box}>
     {lens.kind === 'tag' ? <>
       {lens.title && <div class={cx('what', lens.on && 'on')}><b>{lens.title}</b>{lens.word && <span class="rung">{lens.word}{lens.step ? ` ${lens.step}` : ''}</span>}</div>}
       {lens.no && <span class="no">{lens.no}</span>}

@@ -127,6 +127,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &BOUNDARY_OFFSET,
     &RESERVE_HOLES,
     &OUTSIDE_ONLY,
+    &RAMP_ANGLE,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
@@ -425,6 +426,15 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
 
 pub(super) const ROUGHING: &[(&str, SettingOverride)] = &[
     ("radialEngagementPct", ESSENTIAL),
+    (
+        "rampAngle",
+        SettingOverride {
+            default: Some(DefaultValue::Number(
+                chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
+            )),
+            ..STANDARD
+        },
+    ),
     ("leaveWalls", STANDARD),
     ("leaveFloors", STANDARD),
     // Rendered outside the fixed inspector rows when the operation can edit it.

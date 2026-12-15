@@ -44,6 +44,8 @@ pub struct RoughingIntent {
     pub rest: bool,
     /// Use only outside entries.
     pub outside_only: bool,
+    /// Maximum helix descent from the cutting plane, in radians.
+    pub ramp_angle: f64,
     pub traversal: Traversal,
     pub trochoid: bool,
     pub fine_stepdown: Option<f64>,

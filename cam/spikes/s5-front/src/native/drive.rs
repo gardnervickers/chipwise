@@ -7,7 +7,6 @@
 
 use chipwise_cam::engine::spec::heights::Retraction;
 use chipwise_geom::{Aabb2, Point2, Point3, Region2};
-use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
 use crate::{
@@ -85,6 +84,8 @@ pub(super) struct Heights<'a> {
     /// down onto a level lands outside the stock's footprint on it
     /// ([outside_footprint]). Staying on the floor is not an entry.
     pub(super) outside_only: bool,
+    /// Maximum descent from the cutting plane, in radians.
+    pub(super) ramp_angle: f64,
     pub(super) rates: Rates<'a>,
     /// Where each arrival's choice is kept, for a plan that stands on
     /// the rates deciding as they did.
@@ -520,7 +521,7 @@ fn same_way(a: &[PathPoint], b: &[PathPoint]) -> bool {
 
 /// The descent along `orbit` from `top` to the level, within the ramp
 /// angle, followed by one lap on the floor.
-fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String> {
+fn helix(orbit: &[Point], top: f64, depth: f64, ramp_angle: f64) -> Result<Vec<PathPoint>, String> {
     if orbit.len() < 4
         || orbit.first() != orbit.last()
         || orbit.iter().flatten().any(|x| !x.is_finite())
@@ -529,7 +530,7 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
         return Err("Invalid pocket entry orbit".into());
     }
     let length = |edge: &[Point]| (edge[1][0] - edge[0][0]).hypot(edge[1][1] - edge[0][1]);
-    let run = (top - depth) / DEFAULT_RAMP_ANGLE.tan();
+    let run = (top - depth) / ramp_angle.tan();
     let lap: f64 = orbit.windows(2).map(length).sum();
     let segments = orbit.len() - 1;
     let budget = segments.saturating_mul(1_000).min(200_000);
@@ -781,7 +782,7 @@ pub(super) fn level<J: ?Sized>(
                 }
             }
             for top in tops.into_iter().map(|z| z + LINK_MARGIN) {
-                let descent = helix(&entry.orbit, top, depth)?;
+                let descent = helix(&entry.orbit, top, depth, heights.ramp_angle)?;
                 let start = descent[0];
                 let mut choice =
                     choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
@@ -1049,7 +1050,28 @@ mod tests {
     use super::*;
     use crate::section::Section;
     use chipwise_geom::{Aabb3, Point3, Unit3};
+    use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
     use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank};
+
+    #[test]
+    fn helix_takes_whole_chords_within_the_angle_and_keeps_its_floor_lap() {
+        let orbit = [[0., 0.], [2., 0.], [2., 1.], [0., 1.], [0., 0.]];
+        // A 7.5 mm run needs the final 1 + 2 mm chords in addition to a full lap.
+        let angle = (1.0_f64 / 7.5).atan();
+        let path = helix(&orbit, 1., 0., angle).unwrap();
+        assert_eq!(path.len(), 1 + 6 + 4);
+        assert_eq!(path[0].z_chart_depth, 1.);
+        for edge in path[..=6].windows(2) {
+            let run = (edge[1].x - edge[0].x).hypot(edge[1].y - edge[0].y);
+            let drop = edge[0].z_chart_depth - edge[1].z_chart_depth;
+            assert!((drop / run - 1. / 9.).abs() < 1e-12);
+        }
+        for (point, xy) in path[6..].iter().zip(orbit) {
+            assert_eq!(point.xy(), xy);
+            assert_eq!(point.z_chart_depth, 0.);
+        }
+        assert!(helix(&orbit, 1., 0., 1e-6).unwrap_err().contains("budget"));
+    }
 
     fn plane(z: f64) -> PlaneFrame {
         PlaneFrame::from_axes(Point3::new(0.0, 0.0, z), Unit3::X, Unit3::Y, 1e-8).unwrap()
@@ -1103,6 +1125,7 @@ mod tests {
             feed: None,
             retraction: None,
             outside_only: false,
+            ramp_angle: DEFAULT_RAMP_ANGLE,
             rates: super::super::rates(
                 CLOCK.get_or_init(|| timer(15000.)),
                 chipwise_cam::engine::OperationFrame {

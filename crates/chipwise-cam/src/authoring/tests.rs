@@ -188,7 +188,6 @@ fn saved_and_edited_pins_obey_the_same_withdrawals_in_both_spellings() {
         (WaterlineFinish, &settings::CUT_DIRECTION, json!("climb")),
         (Slot, &settings::STEPOVER, json!(0.4)),
         (Spot, &settings::PECK, json!(2)),
-        (Roughing, &settings::RAMP_ANGLE, json!(9)),
     ] {
         for key in [setting.native, setting.client] {
             let op: Operation = serde_json::from_value(json!({

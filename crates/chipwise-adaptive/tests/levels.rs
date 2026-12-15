@@ -582,3 +582,30 @@ fn compact_notched_pocket_cannot_enter_through_the_notch() {
     assert!(out.motions.is_empty());
     assert_eq!(out.left_area, out.target_area);
 }
+
+#[test]
+fn parallel_necks_between_rooms_share_one_entry() {
+    let mut island = rect(15., 4., 35., 24.);
+    island.reverse();
+    let run = |trochoid_width| {
+        plan(&Input {
+            radius: 4.,
+            width_of_cut: 1.2,
+            domain: vec![rect(0., 0., 50., 28.), island.clone()],
+            material: vec![rect(-4., -4., 54., 32.)],
+            cell: None,
+            min_clearing_width: Some(3.),
+            link_clearance: Some(0.4),
+            trochoid_width,
+        })
+    };
+    let out = run(Some(5.));
+    assert_eq!(
+        out.motions.iter().filter(|m| m.kind == Kind::Helix).count(),
+        1
+    );
+    assert!(out.left_area <= run(None).left_area);
+    for [x, y] in [[7., 14.], [25., 2.], [25., 26.], [43., 14.]] {
+        assert!(cuts(&out).any(|p| (p[0] - x).hypot(p[1] - y) <= 4.));
+    }
+}

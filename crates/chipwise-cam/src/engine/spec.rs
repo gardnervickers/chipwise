@@ -766,6 +766,7 @@ static SPECS: &[StrategySpec] = &[
                     &BOUNDARY_OFFSET,
                     &RESERVE_HOLES,
                     &OUTSIDE_ONLY,
+                    &RAMP_ANGLE,
                     &ADAPTIVE_TRAVERSAL,
                 ],
                 CLEARANCE_LAST,

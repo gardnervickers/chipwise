@@ -6,9 +6,15 @@
   display: grid; gap: 8px; min-width: 0; }
 /* A selection with nothing to list or add leaves no section behind. */
 .sec:empty { display: none; }
-/* A main selection's name over one row of choices: how to pick it, and
-   the kind's scope. */
+/* Picker choices can move to another line when the pane narrows. */
 .geo-sel { display: grid; gap: 6px; min-width: 0; }
+.geo-choice, .picktype .seg, .geo .seg { flex-wrap: wrap; }
+.geo-choice > button, .picktype .seg > button, .geo .seg > button {
+  min-height: 22px; height: auto; max-width: 100%; padding-block: 2px;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.geo .fld > :is(label, .flabel) { white-space: normal; overflow-wrap: anywhere; }
+.geo .btn.small { min-height: 24px; height: auto; max-width: 100%; padding-block: 2px; white-space: normal; overflow-wrap: anywhere; }
 .geo-head { display: flex; align-items: center; gap: 8px; }
 .geo-head .label { flex: 1; }
 .geo-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
@@ -18,11 +24,10 @@
 .geo-item .sw { flex: none; box-sizing: border-box; width: 12px; height: 12px; border-radius: 3px; background: var(--sw); }
 .geo-item.chain .sw { height: 3px; border-radius: 2px; }
 .geo-item.chain.closed .sw { width: 12px; height: 12px; border-radius: 50%; background: none; border: 2.5px solid var(--sw); }
-.geo-item .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.geo-item .what { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12.5px; }
 .geo-item > button.what { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-height: 24px; padding: 2px 0 2px 4px; margin-left: -4px; border-radius: 4px; text-align: left; white-space: normal; color: var(--text); }
 .geo-item > button.what .ico { grid-area: 1 / 2 / 3; pointer-events: none; }
 .geo-item > button.what[aria-disabled] .ico { visibility: hidden; }
-.geo-item > button.what .main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What is set on a chain wraps rather than being cut off. */
 .geo-item > button.what .detail { color: var(--text-2); font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere; }
 .geo-item > button.what:hover:not([aria-disabled]) { color: var(--accent); background: var(--hover); }
@@ -45,14 +50,14 @@
 .geo-item.draft { --sw: var(--geo-draft); display: block; padding: 7px 8px 8px 10px; border-color: var(--geo-draft-line); background: var(--geo-draft-bg);
   box-shadow: inset 3px 0 0 var(--geo-draft); }
 .geo-item.draft:hover { border-color: var(--geo-draft-line); background: var(--geo-draft-bg); }
-.geo-item.draft fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+.geo-item.draft fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .geo-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .geo-item.draft .what { display: grid; gap: 1px; white-space: normal; overflow: visible; }
-.geo-item.draft .title { display: flex; align-items: baseline; gap: 8px; font-family: var(--f-label); font-size: 12px; font-weight: 600;
+.geo-item.draft .title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; font-family: var(--f-label); font-size: 12px; font-weight: 600;
   letter-spacing: .04em; text-transform: uppercase; color: var(--geo-draft); }
 .geo-item.draft .live-hint { font-family: var(--f-body); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-2); }
-.geo-item.draft .tally { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.geo-item.draft .tally-count { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.geo-item.draft .tally { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; min-width: 0; }
+.geo-item.draft .tally-count { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .geo-item.draft .tally-count.none { font-weight: 400; font-size: 13px; color: var(--text-2); }
 .geo-item.draft .tally-shape { padding: 0 6px; border-radius: 4px; border: 1px solid var(--geo-draft-line); color: var(--geo-draft); font-size: 11px; line-height: 16px; }
 .geo-item.draft .hist { display: flex; gap: 2px; flex: none; align-self: center; }
@@ -63,7 +68,7 @@
 /* Keep the commit buttons beside the pick count. Optional selection
    shortcuts can come and go or wrap below without moving the target. */
 .draft-actions { display: flex; flex-wrap: wrap-reverse; gap: 6px; align-items: center; }
-.draft-actions .acts { flex-wrap: nowrap; margin-left: auto; }
+.draft-actions .acts { min-width: 0; justify-content: flex-end; margin-left: auto; }
 .guide-stations { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
 
 .feature-allowance { min-width: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg-0); }

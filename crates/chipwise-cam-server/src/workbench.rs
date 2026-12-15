@@ -1111,7 +1111,7 @@ mod tests {
             ("flatFinish", &["linking"]),
             (
                 chipwise_cam::spec::adaptive::KIND,
-                &["strategy", "cutDirection", "rampAngle"],
+                &["strategy", "cutDirection"],
             ),
         ] {
             for field in fields(kind) {

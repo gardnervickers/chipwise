@@ -407,7 +407,7 @@ function tagFor(feature: any, rung: string, loop: any) {
 
 export function canvasPoint(detail: any) {
   const r = viewport.canvas.getBoundingClientRect();
-  return {x:detail.x - r.left + 16, y:detail.y - r.top + 14};
+  return {x:detail.x - r.left, y:detail.y - r.top};
 }
 
 export function hideLens() { if (lensSig.value) lensSig.value = null; }

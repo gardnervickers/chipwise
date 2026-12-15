@@ -23,12 +23,83 @@ async fn adaptive_wavefront_is_the_one_roughing_toolpath() {
     assert_eq!(kind["picker"]["name"], adaptive::LABEL, "{kind}");
     assert_eq!(kind["picker"]["maturity"], "stable", "{kind}");
     let fields = kind["schema"]["fields"].as_array().unwrap();
-    for key in ["strategy", "rampAngle", "cutDirection"] {
+    for key in ["strategy", "cutDirection"] {
         assert!(fields.iter().all(|field| field["key"] != key), "{kind}");
     }
+    let angle = fields
+        .iter()
+        .find(|field| field["key"] == "rampAngle")
+        .unwrap();
+    assert_eq!(angle["default"], 3.0);
+    assert_eq!(angle["step"], "linking");
+    assert_eq!(angle["editable"], true);
+    assert_ne!(angle["tier"], "hidden");
 }
 
 const POCKET: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
+
+#[tokio::test]
+async fn adaptive_ramp_angle_changes_the_pocket_descent() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    async fn steepest_ramp(job: &Job, op: &Value) -> f64 {
+        assert_eq!(op["status"], "generated", "{op}");
+        let document = get(&job.path(&format!("/toolpaths?setup=top&ops={}", op["n"]))).await;
+        let path = &document["ops"][0];
+        let bytes = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+        let motions = path["motions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|motion| {
+                std::iter::repeat_n(
+                    &motion["move"],
+                    motion["segments"].as_u64().unwrap() as usize,
+                )
+            });
+        bytes
+            .chunks_exact(24)
+            .zip(motions)
+            .filter(|(_, kind)| *kind == "ramp")
+            .map(|(segment, _)| {
+                let at =
+                    |i: usize| f32::from_le_bytes(segment[i..i + 4].try_into().unwrap()) as f64;
+                let run = (at(12) - at(0)).hypot(at(16) - at(4));
+                (at(8) - at(20)).atan2(run).to_degrees()
+            })
+            .reduce(f64::max)
+            .expect("a closed pocket needs an entry ramp")
+    }
+
+    // The larger pocket admits a helix with the default 12 mm rougher.
+    let job = Job::upload_step(
+        "deep-pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/deep-pocket.step"),
+    )
+    .await;
+    let initial = job.planned(1).await;
+    let op = roughing(&initial);
+    let path = format!("/ops/{}", op["id"].as_str().unwrap());
+    let default = steepest_ramp(&job, op).await;
+    // Whole chords can make a helix shallower than its bound. The display
+    // stream stores coordinates as f32.
+    assert!((2.5..=3.001).contains(&default), "{default}");
+    let edit = job
+        .edit("PATCH", &path, json!({"params":{"rampAngle":1.5}}), 1)
+        .await;
+    let edited = job.planned(rev(&edit)).await;
+    let op = roughing(&edited);
+    assert_ne!(op["planning"]["source"], "reused");
+    assert_eq!(op["params"]["rampAngle"]["value"], 1.5);
+    assert_eq!(op["params"]["rampAngle"]["source"], "override");
+    let shallow = steepest_ramp(&job, op).await;
+    assert!((1.25..=1.501).contains(&shallow), "{shallow}");
+    let reset = job
+        .edit("PATCH", &path, json!({"reset":["rampAngle"]}), rev(&edit))
+        .await;
+    let restored = job.planned(rev(&reset)).await;
+    assert_eq!(steepest_ramp(&job, roughing(&restored)).await, default);
+}
 
 #[tokio::test]
 async fn default_roughing_is_adaptive_wavefront_and_posts() {

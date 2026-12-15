@@ -10,7 +10,7 @@ use chipwise_cam::{
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
     intent::{PlanarSources, RoughingExclusion, RoughingIntent, RoughingVise},
-    spec::adaptive::Traversal,
+    spec::{adaptive::Traversal, params},
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
@@ -23,9 +23,9 @@ use chipwise_geom::{
 };
 use chipwise_ops_prismatic::{
     adaptive::{
-        AdaptiveSection, LevelFamily, MAX_LEVELS, PlanarBore, PlanarFloor, PlanarLevels,
-        RefinementKind, RoughingLevel, RoughingParams, refined_sections, standing_above,
-        stock_section,
+        AdaptiveSection, DEFAULT_RAMP_ANGLE, LevelFamily, MAX_LEVELS, PlanarBore, PlanarFloor,
+        PlanarLevels, RefinementKind, RoughingLevel, RoughingParams, refined_sections,
+        standing_above, stock_section,
     },
     facing::CutDirection,
 };
@@ -221,6 +221,8 @@ pub(super) fn resolve<'a>(
     use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
     let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
     let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
+    // The angle shapes the entry even when an explicit feed is stamped.
+    let ramp_angle = ramp_angle_deg(input.operation)?.map_or(DEFAULT_RAMP_ANGLE, f64::to_radians);
     let traversal = Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
     if parameter("cut_direction") != "climb" {
         return Err("Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into());
@@ -448,6 +450,7 @@ pub(super) fn resolve<'a>(
         frame,
         params,
         outside_only,
+        ramp_angle,
         traversal,
         floors,
         shelf_depths,
@@ -1859,6 +1862,10 @@ fn reserved_bores(
     bores
 }
 
+fn ramp_angle_deg(operation: PlanOperation<'_>) -> Result<Option<f64>, String> {
+    params::ramp_angle_deg(operation.resolved(params::RAMP_ANGLE.key()))
+}
+
 /// The cut, entry and ramp feeds a roughing operation's settings ask for,
 /// mm/min. A ramp feed not set on the toolpath is the entry ramp feed every
 /// strategy takes from the cutting data's slot feed, within `machine_feed`.
@@ -1874,6 +1881,7 @@ pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[
     if cut <= 0.0 || entry <= 0.0 {
         return Err("Cut and entry feed must be positive".into());
     }
+    let angle = ramp_angle_deg(operation)?.unwrap_or(DEFAULT_RAMP_ANGLE.to_degrees());
     let ramp = super::resolved(operation, "ramp_mm_min")
         .as_f64()
         .filter(|feed| feed.is_finite() && *feed > 0.0)
@@ -1884,7 +1892,7 @@ pub(super) fn feeds(operation: PlanOperation<'_>, machine_feed: f64) -> Result<[
                 entry,
                 cut,
                 machine_feed,
-                chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
+                angle,
             )
         });
     Ok([cut, entry, ramp])
