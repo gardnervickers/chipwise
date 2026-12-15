@@ -34,6 +34,12 @@
 .geo-item .axial-readout { display: grid; white-space: normal; }
 .geo-item .axial-readout .detail { color: var(--text-2); font-size: 11.5px; overflow-wrap: anywhere; }
 
+/* The clear action stays on the header line as resolved rows come and go. */
+.axial-sites:not([hidden]) { display: grid; }
+.axial-sites > details, .axial-sites > button { grid-area: 1 / 1; }
+.axial-sites > details > summary { min-height: 28px; padding-inline-end: 120px; }
+.axial-sites > button { justify-self: end; align-self: start; }
+
 /* The item being picked: orange edge and wash, what is being done in the
    accent, its count the heaviest line, its shape a tag beside it. */
 .geo-item.draft { --sw: var(--geo-draft); display: block; padding: 7px 8px 8px 10px; border-color: var(--geo-draft-line); background: var(--geo-draft-bg);

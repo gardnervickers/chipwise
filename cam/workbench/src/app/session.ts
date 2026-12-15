@@ -216,8 +216,6 @@ export function apply(job: Job) {
   if (S.published != null && S.published >= job.rev && job.planning) return;
   S.offline = null;
   S.job = job;
-  const groups = S.geoGroupPending;
-  if (groups && (!job.planning || groups.jobId !== job.jobId || groups.rev !== job.rev)) S.geoGroupPending = null;
   if (job.planning || S.ready > job.rev || S.progress?.rev > job.rev || S.gen?.rev > job.rev) refreshSoon(pollInterval);
   // A STEP that could not be read leaves the job without a part for good:
   // say why where the file was opened, once, instead of a read that never ends.

@@ -12,7 +12,6 @@ import type { Manifest } from '../../contracts/manifest.js';
 import type { Viewport } from '../../view/viewport.js';
 import type { Job } from '../types.ts';
 import type { Inspection } from '../lib/stockSection.ts';
-import type { PendingGroupLabels } from '../lib/geometryGroups.ts';
 
 export const SAMPLES: [string, string][] = [['bracket', 'Bracket'], ['manifold', 'Manifold'], ['mold', 'Mold'], ['shaft', 'Shaft (4th axis)'], ['bearing-block', 'Bearing block (4th axis)']];
 export const STORE = 'chipwise.workbench.job';
@@ -68,7 +67,7 @@ export interface State {
   // A selection modifier lives only while its features box is picking.
   cutLive: {op: string, expand?: 'dia' | 'plane'} | null;
   geoGroup: {op: string, key: string} | null;
-  geoGroupPending: PendingGroupLabels | null;
+  geoSave: {op: string, accepted: boolean} | null;
   rung: any;
   made: Map<string, any>;
   grown: any;
@@ -113,7 +112,7 @@ export function jobState(jobId: string | null) {
     // The Geometry tab: the draft and list (app/geometry.ts), what is
     // pointed at in the list and on the part, a draft being saved and a
     // saved one whose plan is awaited. `chain` picks stock contours.
-    geo:null, geoHover:null, geoAim:null, geoSave:null, geoReview:null, geoGroup:null, geoGroupPending:null, pickShown:null,
+    geo:null, geoHover:null, geoAim:null, geoSave:null, geoReview:null, geoGroup:null, pickShown:null,
     chain:null, valuePick:null, orientPick:null,
     axisAngles:new Map(), lastAxis:new Map(), pendingAdds:new Set(),
     firstView:null, outlined:null, hotError:null, stops:null, programError:null,

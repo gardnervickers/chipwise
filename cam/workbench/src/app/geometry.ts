@@ -173,6 +173,13 @@ export function geometryListHover(op: any, hover: GeometryHover | null) {
   showPicks();
 }
 
+// The editor keeps its last resolved layout while the host replaces its plan.
+// Consumers of geometry for picking and writes still use the current snapshot.
+export function editorGeometry(op: any, updating: boolean) {
+  const previous = updating && S.planned.get(op.id);
+  return previous && previous.kind === op.kind ? previous : op;
+}
+
 export function geometryGroups(op: any): GeometryGroup[] {
   return S.job?.planning ? [] : op.geometryGroups ?? [];
 }
@@ -306,10 +313,19 @@ export function saveSurfaceAssignment(op: any, job: Job) {
     if (index < 0) return;
     rows[index] = entry;
   } else rows.push(entry);
-  void writeGeometryGroups(op, rows, `Edit ${surfaceActions[draft.role]} group`, job)?.then((result) => {
-    if (!result || surfaceAssignment !== draft) return;
-    surfaceAssignment = null;
-    selectGeometryGroup(op, entry);
+  const write = writeGeometryGroups(op, rows, `Edit ${surfaceActions[draft.role]} group`, job);
+  if (!write) return;
+  const save = {op:op.id, accepted:false};
+  S.geoSave = save;
+  update();
+  void write.then((result) => {
+    save.accepted = Boolean(result);
+    if (S.geoSave !== save) return;
+    S.geoSave = null;
+    if (result && surfaceAssignment === draft) {
+      surfaceAssignment = null;
+      selectGeometryGroup(op, entry);
+    } else update();
   });
 }
 
@@ -336,17 +352,7 @@ function writeGeometryGroups(op: any, groupOverrides: GroupOverride[], label: st
   if (S.jobId !== shown.jobId || S.job?.rev !== shown.rev || S.job.planning || S.edits.size || S.preview?.applying) return;
   // The preview fork preserves revision IDs. Using the revision that was
   // rendered prevents the list patch from replacing newer assignments.
-  const labels = geometryGroups(op).map(({selector, role, label}) => ({selector, role, label}));
-  return previewEdit(label, async (id) => {
-    const result = await api.editOp(id, op.id, {groupOverrides}, shown.rev);
-    const rev = result?.rev;
-    if (rev === shown.rev + 1 && S.job?.jobId === id
-      && (S.job.rev < rev || S.job.rev === rev && S.job.planning)) {
-      // Preserve the previous group labels for this pending revision.
-      S.geoGroupPending = {jobId:id, rev, op:op.id, labels};
-    }
-    return result;
-  });
+  return previewEdit(label, (id) => api.editOp(id, op.id, {groupOverrides}, shown.rev));
 }
 
 // ---------- on the part ----------
@@ -566,7 +572,7 @@ export function reverseSavedChain(op: any, index: number) {
 }
 
 function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
-  const save = {op:op.id};
+  const save = {op:op.id, accepted:false};
   S.geoSave = save;
   // Where the item lands, so a plan that refuses it can bring it back.
   const saved = itemsOf(edit.targets, null);
@@ -577,6 +583,7 @@ function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
     try { return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]); }
     catch (error: any) { message = error.message; throw error; }
   }).then((result) => {
+    save.accepted = Boolean(result);
     if (S.geoSave !== save) return;
     S.geoSave = null;
     const editor = geometryEditor(op);

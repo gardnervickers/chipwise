@@ -95,15 +95,62 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     await open(/Separate holes/);
     await mode.selectOption('faces');
     await pane.getByRole('button', {name:'Pick rims', exact:true}).waitFor();
+    const operation = (snapshot) => snapshot.setups.flatMap((setup) => setup.ops).find((op) => op.name === 'Separate holes');
+    const sites = pane.locator('.axial-sites details');
+    const summary = sites.locator('summary');
+    await summary.click();
+    const disclosure = await sites.elementHandle();
+    const stillOpen = () => disclosure.evaluate((element) => element.isConnected && element.open);
+    await pane.getByRole('checkbox', {name:'Reverse Order'}).check();
+    const preview = await previewStarted(page);
+    const planned = async (check) => {
+      const snapshot = await jobWhen(page, url, preview.jobId, (job) => check(operation(job)));
+      await page.waitForFunction(({rev, op}) => {
+        const {S} = window.__workbench;
+        return S.job?.rev === rev && !S.job.planning && !S.pending.has(op);
+      }, {rev:snapshot.rev, op:operation(snapshot).id});
+      return snapshot;
+    };
+    await planned((op) => op?.targets.axial?.reverse === true);
+    assert.ok(await stillOpen(), 'a control edit keeps the same disclosure through a preview fork');
+
     const same = pane.getByRole('checkbox', {name:'Select Same Diameter'});
     await same.check();
-    const preview = await previewStarted(page);
-    const operation = (snapshot) => snapshot.setups.flatMap((setup) => setup.ops).find((op) => op.name === 'Separate holes');
-    let snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.mode === 'sameDiameter');
+    let snapshot = await planned((op) => op?.targets.axial?.mode === 'sameDiameter');
     assert.deepEqual(operation(snapshot).targets.features, ['holes:6'], 'expansion preserves exactly the authored seed');
     await pane.getByRole('checkbox', {name:'Only Same Z Top Height'}).check();
-    snapshot = await jobWhen(page, url, preview.jobId, (job) => operation(job)?.targets.axial?.sameTop === true);
+    snapshot = await planned((op) => op?.targets.axial?.sameTop === true);
     assert.equal(Boolean(operation(snapshot).targets.axial.sameDepth), false);
+
+    // Keep the request in flight so the pending render cannot race this check.
+    await summary.click();
+    const opened = await sites.elementHandle();
+    const exclude = sites.getByRole('button', {name:/^Exclude /});
+    const count = await exclude.count();
+    assert.ok(count > 0);
+    const sent = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route('**/commands', async (route) => {
+      sent.resolve();
+      await release.promise;
+      await route.continue();
+    }, {times:1});
+    try {
+      await exclude.last().click();
+      await sent.promise;
+      assert.ok(await opened.evaluate((element) => element.isConnected && element.open));
+      assert.equal(await exclude.count(), count);
+      assert.ok(await exclude.last().isDisabled(), 'pending rows cannot issue another edit');
+      const clear = pane.getByRole('button', {name:'Clear 1 exclusion'});
+      assert.ok(await clear.isDisabled());
+      const [clearBox, excludeBox] = await Promise.all([clear.boundingBox(), exclude.last().boundingBox()]);
+      assert.ok(clearBox.y + clearBox.height <= excludeBox.y, 'clear stays above the site rows');
+    } finally {
+      release.resolve();
+    }
+    await planned((op) => op?.targets.axial?.exclude?.length === 1);
+    assert.ok(await opened.evaluate((element) => element.isConnected && element.open));
+    assert.equal(await exclude.count(), count - 1);
 
     await mode.selectOption('diameterRange');
     await pane.getByLabel('Minimum diameter (mm)').fill('6');

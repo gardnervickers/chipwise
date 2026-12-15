@@ -172,7 +172,7 @@ interface EditorProps {op: any, w: Workflow}
 
 function HoleSelection({op, w}: EditorProps) {
   const targets = op.targets;
-  return <AxialGeometry key={`${S.jobId}:${op.id}:${targets?.axial?.mode ?? targets?.filter ?? ''}`} op={op} geometry={w.spec}>
+  return <AxialGeometry key={`${S.preview?.baseId ?? S.jobId}:${op.id}:${targets?.axial?.mode ?? targets?.filter ?? ''}`} op={op} geometry={w.spec}>
     {w.holeCenters && <LoopLimit op={op} role="holeCenters" label={w.holeCenters.label} />}
   </AxialGeometry>;
 }

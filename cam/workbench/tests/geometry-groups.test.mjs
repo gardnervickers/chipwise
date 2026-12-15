@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changeGroupOverride, groupAtFace, groupKey, groupValue, hasDuplicateGroup, matchesGroupRow, pendingGroupLabels, selectableFaces, surfaceKey } from '../src/lib/geometryGroups.ts';
+import { changeGroupOverride, groupAtFace, groupKey, groupValue, hasDuplicateGroup, matchesGroupRow, selectableFaces, surfaceKey } from '../src/lib/geometryGroups.ts';
 
 test('an allowance edit affects only one field of the selected feature', () => {
   const floor = {faces:[2, 1]};
@@ -31,17 +31,6 @@ test('a viewport hit identifies one whole feature by face regardless of face spe
   assert.equal(groupAtFace(groups, 5), null);
   assert.equal(groupAtFace(groups, null), null);
   assert.equal(groupAtFace([...groups, {selector:{faces:[2, 6]}}], 2), null);
-});
-
-test('pending labels belong to exactly the accepted job, revision and operation', () => {
-  const labels = [{selector:{faces:[3]}, label:'Pocket walls to Z-12 mm'}];
-  const pending = {jobId:'preview', rev:3, op:'walls', labels};
-  const job = {jobId:'preview', rev:3, planning:true};
-  assert.deepEqual(pendingGroupLabels(pending, job, 'walls'), labels);
-  assert.deepEqual(pendingGroupLabels(pending, job, 'floors'), []);
-  assert.deepEqual(pendingGroupLabels(pending, {...job, jobId:'base'}, 'walls'), []);
-  assert.deepEqual(pendingGroupLabels(pending, {...job, rev:4}, 'walls'), []);
-  assert.deepEqual(pendingGroupLabels(pending, {...job, planning:false}, 'walls'), []);
 });
 
 test('the effective allowance uses the resolved total from the current operation', () => {

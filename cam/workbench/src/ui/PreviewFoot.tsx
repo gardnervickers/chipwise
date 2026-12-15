@@ -11,7 +11,8 @@ export function PreviewFoot() {
   version.value;
   const p = S.preview;
   if (!p) return null;
-  const hold = p.applying ? null : applyHold();
+  const reason = p.applying ? null : applyHold();
+  const hold = reason?.queued ? null : reason;
   return <div class="pfoot previewfoot" role="group" aria-label="Preview">
     <span class="previewtag" title={p.labels.join(', ') || undefined}>Preview</span>
     <button class="btn" disabled={p.applying} onClick={discardPreview}>Discard</button>

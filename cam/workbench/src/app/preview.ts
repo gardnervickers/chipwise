@@ -76,11 +76,12 @@ async function fork(p: Preview) {
 export function applyPreview() {
   const p = S.preview;
   if (!p || p.applying || p.state !== 'open' && p.state !== 'forking') return Promise.resolve();
+  const saving = S.geoSave;
   p.applying = true;
   redraw();
   return chain(async () => {
     if (p.state !== 'open') return;
-    if (held()) { p.applying = false; redraw(); return; }
+    if (held() || (saving && !saving.accepted)) { p.applying = false; redraw(); return; }
     if (!p.steps) { dropPreview(p, true); return; }
     let result, rev;
     try {

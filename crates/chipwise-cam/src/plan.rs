@@ -963,7 +963,11 @@ fn surface_error(
     if ranges.is_none() {
         worst = deflection;
     }
-    Ok(worst + 1e-4 * 3f64.sqrt())
+    Ok(worst + coordinate_error())
+}
+
+fn coordinate_error() -> f64 {
+    1e-4 * 3f64.sqrt()
 }
 
 struct Entry<'a> {
@@ -2333,22 +2337,40 @@ fn rough_feature_floor(
     triangles: &[Tri],
     frame: &Frame,
     excluded: &std::collections::HashSet<u64>,
+    faces: &HashMap<u64, &Value>,
+    error: f64,
+    below: f64,
 ) -> Option<f64> {
-    mesh["faces"]
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter(|(face, _)| !excluded.contains(&(*face as u64)))
-        .filter_map(|(_, range)| {
-            let start = range[0].as_u64()? as usize;
-            let count = range[1].as_u64()? as usize;
-            triangles.get(start..start + count)
-        })
-        .flatten()
-        .map(|triangle| triangle.map(|p| frame.point(p)))
-        .filter(|[a, b, c]| cross(add(*b, scale(*a, -1.)), add(*c, scale(*a, -1.)))[2] > 1e-9)
-        .flat_map(|triangle| triangle.map(|p| p[2]))
-        .reduce(f64::min)
+    let mut nominal = f64::INFINITY;
+    let mut bottom = f64::INFINITY;
+    for (index, range) in mesh["faces"].as_array()?.iter().enumerate() {
+        let id = index as u64;
+        if excluded.contains(&id) {
+            continue;
+        }
+        // A level plane has only coordinate rounding along the tool axis,
+        // even when its boundary is curved. Apply bounds before taking the
+        // minimum so a nearby form surface can still control the depth.
+        let level = faces.get(&id).is_some_and(|face| {
+            face["kind"] == "plane"
+                && v3(&face["direction"]).is_ok_and(|axis| {
+                    let [x, y, z] = rotate(&frame.rows, axis);
+                    chipwise_trig::hypot(x, y) < 1e-10 && z.abs() > 0.999
+                })
+        });
+        let margin = if level { coordinate_error() } else { error };
+        let start = range[0].as_u64()? as usize;
+        let count = range[1].as_u64()? as usize;
+        for triangle in triangles.get(start..start.checked_add(count)?)? {
+            let [a, b, c] = triangle.map(|p| frame.point(p));
+            if cross(add(b, scale(a, -1.)), add(c, scale(a, -1.)))[2] > 1e-9 {
+                let z = a[2].min(b[2]).min(c[2]);
+                nominal = nominal.min(z);
+                bottom = bottom.min(z - margin);
+            }
+        }
+    }
+    (nominal < below).then_some(bottom)
 }
 
 /// A flat blind hole's defining faces can omit its planar bottom. Locate
@@ -2781,11 +2803,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                             triangles.as_deref().expect("qualified mesh"),
                             frame,
                             &hole_faces,
-                        )
-                        .filter(|z| *z < part_top - error)
-                        {
-                            roughing["feature_floor_z"] =
-                                json!(r((feature_floor - error).max(floor)));
+                            &faces,
+                            error,
+                            part_top - error,
+                        ) {
+                            roughing["feature_floor_z"] = json!(r(feature_floor.max(floor)));
                         }
                     }
                     if *name == rough_from && !covered.is_empty() {
@@ -3130,6 +3152,39 @@ fn plan_document(
         "skipped": skipped,
         "warnings": warnings,
     })
+}
+
+#[cfg(test)]
+mod rough_depth_tests {
+    use super::*;
+
+    #[test]
+    fn bound_each_surface_in_the_setup_before_choosing_the_bottom() {
+        let frame = setup_frame(&json!({
+            "rotation":[[0,1,0],[0,0,1],[1,0,0]],"origin_model":[10,0,0],
+            "stock":{"min":[-10,-10,-10],"max":[10,10,10]}
+        }))
+        .unwrap();
+        let plane = json!({"kind":"plane","direction":[1,0,0]});
+        let slope = json!({"kind":"plane","direction":[0,0,1]});
+        let mesh = json!({"faces":[[0,1],[1,1]]});
+        let tri = |x| [[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]];
+        let depth = |face, other, below| {
+            rough_feature_floor(
+                &mesh,
+                &[tri(2.), tri(other)],
+                &frame,
+                &Default::default(),
+                &HashMap::from([(0, face)]),
+                0.05,
+                below,
+            )
+        };
+        assert_eq!(depth(&plane, 4., -0.05), Some(-8. - coordinate_error()));
+        assert!((depth(&plane, 2.02, -0.05).unwrap() + 8.03).abs() < 1e-10);
+        assert_eq!(depth(&slope, 4., -0.05), Some(-8.05));
+        assert_eq!(depth(&plane, 4., -8.), None);
+    }
 }
 
 #[cfg(test)]

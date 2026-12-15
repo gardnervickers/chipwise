@@ -16,19 +16,6 @@ export interface GeometryGroup extends SurfaceSelection {
   shadowedFaces: number;
 }
 
-export type GroupLabel = Pick<GeometryGroup, 'selector' | 'role' | 'label'>;
-export interface PendingGroupLabels {
-  jobId: string;
-  rev: number;
-  op: string;
-  labels: GroupLabel[];
-}
-
-export function pendingGroupLabels(pending: PendingGroupLabels | null, job: {jobId: string, rev: number, planning?: boolean}, op: string) {
-  return job.planning && pending?.jobId === job.jobId && pending.rev === job.rev && pending.op === op
-    ? pending.labels : [];
-}
-
 export const groupValue = (group: GeometryGroup, field: string) =>
   group.params[field] ?? group.inherited[field];
 

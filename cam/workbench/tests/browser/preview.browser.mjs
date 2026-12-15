@@ -521,9 +521,31 @@ test('a relative floor allowance is edited and cleared within the same shared to
     const floor = section.getByRole('textbox', {name:'Additional axial stock', exact:true});
     assert.equal(Number(await floor.inputValue()), 0);
     assert.equal(await shownPreview(page), null);
-    await set(floor, 0.2);
-    const preview = await previewStarted(page);
+    const field = await floor.elementHandle();
+    const patch = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(`**/ops/${op.id}`, async (route) => {
+      patch.resolve();
+      await release.promise;
+      await route.continue();
+    }, {times:1});
+    let preview;
+    try {
+      await set(floor, 0.2);
+      preview = await previewStarted(page);
+      await patch.promise;
+      assert.ok(await field.evaluate((input) => input.isConnected && input.disabled),
+        'the selected allowance field stays mounted while its save is pending');
+    } finally {
+      release.resolve();
+    }
     const pinned = await jobWhen(page, url, preview.jobId, (job) => snapshotOp(job).groupOverrides.length === 1);
+    await page.waitForFunction(({rev, jobId}) => {
+      const {S} = window.__workbench;
+      return S.job?.jobId === jobId && S.job.rev === rev && !S.job.planning;
+    }, pinned);
+    assert.ok(await field.evaluate((input) => input.isConnected && !input.disabled),
+      'the same selected allowance stays mounted as its approved setting becomes explicit');
     assert.equal(pinned.setups[0].ops.length, 1);
     assert.deepEqual(snapshotOp(pinned).groupOverrides, [{selector:first.selector, params:{additionalAxialStock:0.2}}]);
     assert.equal(snapshotOp(pinned).geometryGroups.find((group) => group.order === 0).params.additionalAxialStock,

@@ -58,8 +58,8 @@ export function draftStatus(): {op: string, text: string} | null {
 // lacking inputs, picks not yet in the preview, or geometry being picked
 // or saved. Asked when Apply is offered and again once every edit sent
 // before it is in, so nothing on its way is left out or lost.
-export function applyHold(): {why: string, op?: string} | null {
-  if (S.geoSave && S.doc?.ops.has(S.geoSave.op)) return {why:'Saving geometry', op:S.geoSave.op};
+export function applyHold(): {why: string, op?: string, queued?: boolean} | null {
+  if (S.geoSave && S.doc?.ops.has(S.geoSave.op)) return {why:'Saving geometry', op:S.geoSave.op, queued:true};
   const picking = S.geo?.editor?.draft && S.doc?.ops.get(S.geo.op);
   if (picking) return {why:`${picking.name}: add or cancel the geometry being picked`, op:picking.id};
   const surfaceDraft = currentSurfaceAssignment();

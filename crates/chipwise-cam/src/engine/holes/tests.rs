@@ -278,7 +278,10 @@ fn choosing_the_same_blind_bottom_preserves_the_point_limit() {
         let shallow = read(json!({"bottom":{"from":"holeTop","offset":-10.}}))
             .unwrap()
             .unwrap();
-        assert!((shallow - 10. - diameter / (2. * (angle.to_radians() / 2.).tan())).abs() < 1e-9);
+        assert!(
+            (shallow - 10. - diameter / (2. * chipwise_trig::tan(angle.to_radians() / 2.))).abs()
+                < 1e-9
+        );
     }
 }
 

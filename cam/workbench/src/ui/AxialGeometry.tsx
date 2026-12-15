@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { scopeOf } from '../../contracts/construct.js';
 import { opAction } from '../app/edits.ts';
-import { geometryListHover } from '../app/geometry.ts';
+import { editorGeometry, geometryListHover } from '../app/geometry.ts';
 import { cancelAxialPointPick, edgeLines, pickName, setTargets, showPicks, startAxialPointPick, targetsOf, untarget } from '../app/picking.ts';
 import { S, version } from '../app/state.ts';
 import { axialCapabilities, axialFacePick, axialFeatureRows, axialPoint, axialQueryMode, axialRimPick, axialSettings, diameterRange, withAxialSettings,
@@ -131,7 +131,9 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
   if (!capability) return <p class="warn" role="alert">Hole selection is unavailable for this toolpath.</p>;
   const shownMode = choosing ?? mode;
   const editableMode = shownMode !== 'savedScope' && capability.modes.includes(shownMode);
-  const disabled = Boolean(S.job?.planning || S.preview?.applying || S.pending.has(op.id));
+  const updating = Boolean(S.job?.planning || S.pending.has(op.id));
+  const disabled = updating || Boolean(S.preview?.applying);
+  const shown = editorGeometry(op, updating);
   const picking = S.cutLive?.op === op.id;
   const pickingRims = picking && S.pickType?.op === op.id && S.pickType.value === axialRimPick;
   const stopPicking = () => { if (picking || S.chain?.op === op.id) opAction(op, 'live-field', {key:'', stop:true}); };
@@ -195,7 +197,7 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
   return <section class="sec">
     <div class="fld"><label for={`${ids}-mode`}>Selection Mode</label>
       <Select id={`${ids}-mode`} value={shownMode} choices={shownMode === 'savedScope' ? [...choices, {value:'savedScope', label:'Saved scope'}] : choices} onPick={selectMode} disabled={disabled} /></div>
-    {(shownMode === 'all' || shownMode === 'savedScope') && !S.job?.planning && op.resolvedTargets?.scopeSummary && <p class="note">{op.resolvedTargets.scopeSummary}</p>}
+    {(shownMode === 'all' || shownMode === 'savedScope') && shown.resolvedTargets?.scopeSummary && <p class="note">{shown.resolvedTargets.scopeSummary}</p>}
     {shownMode === 'faces' && <>
       <div class="geo-sel"><span class="label">{same ? 'Seed holes' : 'Hole Faces'}</span><div class="acts">
         <button type="button" class="btn small" disabled={disabled || !editableMode} aria-pressed={picking && !pickingRims} onClick={() => pickSeeds(axialFacePick)}>
@@ -255,18 +257,21 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
           onPick={(order) => save({order})} disabled={disabled} /></div>
       <Check checked={Boolean(settings.reverse)} disabled={disabled} onChange={(reverse) => save({reverse})}>Reverse Order</Check>
     </>}
-    {!choosing && <ResolvedSites op={op} query={query} disabled={disabled} exclude={(id) => save({exclude:[...new Set([...(settings.exclude ?? []), id])]})} />}
-    {!choosing && query && Boolean(settings.exclude?.length) && <div class="acts"><button type="button" class="btn small quiet" disabled={disabled}
-      onClick={() => save({exclude:[]})}>Clear {plural(settings.exclude!.length, 'exclusion')}</button></div>}
+    {!choosing && <ResolvedSites op={op} shown={shown} query={query} disabled={disabled} updating={updating}
+      exclude={(id) => save({exclude:[...new Set([...(settings.exclude ?? []), id])]})}
+      clear={query && settings.exclude?.length ? {count:settings.exclude.length, run:() => save({exclude:[]})} : undefined} />}
   </section>;
 }
 
-function ResolvedSites({op, query, disabled, exclude}: {op: any; query: boolean; disabled: boolean; exclude: (id: string) => void}) {
-  const sites: AxialSite[] | undefined = op.resolvedTargets?.axialSites;
-  const omitted: {id: string; reason: string}[] = op.resolvedTargets?.axialOmissions ?? [];
-  if (S.job?.planning || S.pending.has(op.id) || !sites) return null;
+function ResolvedSites({op, shown, query, disabled, updating, exclude, clear}: {
+  op: any; shown: any; query: boolean; disabled: boolean; updating: boolean;
+  exclude: (id: string) => void; clear?: {count: number, run: () => void};
+}) {
+  const sites: AxialSite[] | undefined = shown.resolvedTargets?.axialSites;
+  const omitted: {id: string; reason: string}[] = shown.resolvedTargets?.axialOmissions ?? [];
+  const visible = Boolean(sites || clear);
   const span = (top: number | undefined, bottom: number | undefined) => `${num(top, 2)} to ${num(bottom, 2)}`;
-  const rows = sites.map((site) => {
+  const rows = (sites ?? []).map((site) => {
     const bounds = site.segmentTopZ != null && site.segmentBottomZ != null && site.holeTopZ != null && site.holeBottomZ != null
       && (site.segmentTopZ !== site.holeTopZ || site.segmentBottomZ !== site.holeBottomZ);
     const height = [`Z ${span(site.topZ, site.bottomZ)}`];
@@ -276,9 +281,15 @@ function ResolvedSites({op, query, disabled, exclude}: {op: any; query: boolean;
   });
   const reasons: Record<string, string> = {missingSeed:'Missing seed', ambiguousSeed:'Ambiguous seed', missingExclusion:'Missing exclusion',
     inaccessible:'Inaccessible from this setup', occluded:'Occluded', outsideContainment:'Outside containment boundary', excluded:'Excluded'};
-  return <details><summary>{sites.length ? plural(sites.length, 'resolved site') : query && !omitted.length && !op.refusal ? 'No matching holes' : 'No resolved sites'}</summary>
-    {rows.length > 0 && <AxialRows op={op} rows={rows} label="Resolved sites in visit order" ordered disabled={disabled}
-      onRemove={query ? exclude : undefined} removeLabel="Exclude" />}
-    {omitted.length > 0 && <ul>{omitted.map((site) => <li key={`${site.id}:${site.reason}`}>{reasons[site.reason] ?? site.reason} · {site.id}</li>)}</ul>}
-  </details>;
+  return <div class="axial-sites" hidden={!visible}>
+    <details>
+      <summary>{rows.length ? plural(rows.length, 'resolved site') : query && !omitted.length && !shown.refusal ? 'No matching holes' : 'No resolved sites'}
+        {updating && <span class="allowance-status"> · Updating</span>}</summary>
+      {rows.length > 0 && <AxialRows op={op} rows={rows} label="Resolved sites in visit order" ordered disabled={disabled}
+        onRemove={query ? exclude : undefined} removeLabel="Exclude" />}
+      {omitted.length > 0 && <ul>{omitted.map((site) => <li key={`${site.id}:${site.reason}`}>{reasons[site.reason] ?? site.reason} · {site.id}</li>)}</ul>}
+    </details>
+    {clear && <button type="button" class="btn small quiet" disabled={disabled} onClick={clear.run}>
+      Clear {plural(clear.count, 'exclusion')}</button>}
+  </div>;
 }

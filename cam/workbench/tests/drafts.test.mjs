@@ -11,14 +11,15 @@ import { pill } from '../contracts/status.js';
 globalThis.document = {addEventListener() {}, querySelector() {}, getElementById() {}};
 globalThis.history = {replaceState() {}};
 const {S, setViewport, toastSig} = await import('../src/app/state.ts');
-const {attach, canRedo, canUndo, redo, undo} = await import('../src/app/session.ts');
+const {apply, attach, canRedo, canUndo, redo, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview} = await import('../src/app/preview.ts');
 const {applyHold, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await import('../src/app/construct.ts');
 const {edit, opAction} = await import('../src/app/edits.ts');
 const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
-const {chooseScope, geometryTargets} = await import('../src/app/geometry.ts');
+const {chooseScope, editorGeometry, geometryEditor, geometryTargets, setGeometryEditor} = await import('../src/app/geometry.ts');
 const {issuesHead} = await import('../src/app/menus.ts');
+const {idleEditor, itemsOf, startDraft} = await import('../src/lib/geometryEdit.ts');
 const {api} = await import('../src/api.ts');
 
 const noop = () => {};
@@ -77,7 +78,11 @@ function server(t) {
     const ifMatch = init.headers?.['If-Match'];
     log.push({method, path, body});
     const held = holds.get(`${method} ${path}`);
-    if (held) { holds.delete(`${method} ${path}`); await held.promise; }
+    if (held) {
+      holds.delete(`${method} ${path}`);
+      const refusal = await held.promise;
+      if (refusal) return fail(422, refusal);
+    }
     const history = path.match(/^\/api\/(undo|redo)$/);
     if (history) {
       const entry = jobs.get(body.jobId);
@@ -441,6 +446,77 @@ test('Apply asks again once the edits before it are in: a last input on its way 
   await settle();
   assert.equal(S.preview, null);
   assert.deepEqual([opOf('new2'), opOf('rough').toolId], [undefined, 'T5']);
+});
+
+test('Apply waits for an in-flight face set save and keeps a refused draft open', async (t) => {
+  const srv = await open(t);
+  const op = opOf('rough');
+  const draft = {...startDraft(itemsOf(op.targets, null), 'faces'), faces:[42]};
+  const targets = {faces:['face-42'], faceSets:[1]};
+  select(op.id);
+  setGeometryEditor(op, {...idleEditor, draft});
+
+  const refused = srv.hold('POST /api/jobs/job~1/commands');
+  geometryTargets(op, {targets, applied:draft});
+  assert.deepEqual(applyHold(), {why:'Saving geometry', op:op.id, queued:true});
+  const firstApply = applyPreview();
+  await settle();
+  assert.equal(S.preview.applying, true);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+  refused.resolve('Geometry write refused');
+  await firstApply;
+  assert.equal(S.preview.applying, false);
+  assert.match(geometryEditor(op).draft.message, /Geometry write refused/);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+
+  const accepted = srv.hold('POST /api/jobs/job~1/commands');
+  geometryTargets(opOf('rough'), {targets, applied:geometryEditor(op).draft});
+  const secondApply = applyPreview();
+  await settle();
+  assert.equal(S.preview.applying, true);
+  accepted.resolve();
+  await secondApply;
+  assert.equal(S.preview, null);
+  assert.deepEqual(opOf(op.id).targets, targets);
+});
+
+test('Apply keeps earlier edits in the preview if an in-flight geometry write fails after leaving its editor', async (t) => {
+  const srv = await open(t);
+  toolEdit('rough');
+  await settle();
+  const op = opOf('rough');
+  const draft = {...startDraft(itemsOf(op.targets, null), 'faces'), faces:[42]};
+  select(op.id);
+  setGeometryEditor(op, {...idleEditor, draft});
+  const refused = srv.hold('POST /api/jobs/job~1/commands');
+  geometryTargets(op, {targets:{faces:['face-42'], faceSets:[1]}, applied:draft});
+  const applying = applyPreview();
+  select(null);
+  assert.equal(geometryEditor(op).draft, null);
+  refused.resolve('Geometry write refused');
+  await applying;
+  assert.deepEqual([S.preview.applying, S.preview.steps, opOf(op.id).toolId], [false, 1, 'T5']);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+});
+
+test('a surface row stays available for display during planning and follows the accepted plan afterward', async (t) => {
+  const srv = await open(t);
+  const initial = srv.jobs.get('job').snap;
+  const surface = {label:'Floor at Z−23', selector:{faces:[42]}, params:{additionalAxialStock:0}};
+  initial.setups[0].ops[0].geometryGroups = [surface];
+  apply(clone(initial));
+  const planning = {...clone(initial), rev:initial.rev + 1, planning:true};
+  delete planning.setups[0].ops[0].geometryGroups;
+  apply(planning);
+  const visible = editorGeometry(opOf('rough'), true);
+  assert.deepEqual(visible.geometryGroups, [surface]);
+  assert.equal(opOf('rough').geometryGroups, undefined);
+  const differentKind = {...opOf('rough'), kind:'swarf'};
+  assert.equal(editorGeometry(differentKind, true), differentKind);
+  const ready = {...clone(planning), planning:false, planRevision:planning.rev};
+  ready.setups[0].ops[0].geometryGroups = [{...surface, params:{additionalAxialStock:0.2}}];
+  apply(ready);
+  assert.equal(editorGeometry(opOf('rough'), false).geometryGroups[0].params.additionalAxialStock, 0.2);
 });
 
 test('drafts belong to their preview: Discard and another job forget them', async (t) => {
