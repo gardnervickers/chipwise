@@ -243,6 +243,46 @@ fn hole_heights(value: Value) -> Option<Resolved> {
 }
 
 #[test]
+fn choosing_the_same_blind_bottom_preserves_the_point_limit() {
+    let op = Operation::new(OpKind::Drilling);
+    for (top, diameter, angle, bottom, point_room) in [
+        (-1., 6.8, 118_f64, "flat", 0.),
+        (-3., 4., 90., "drill_point", 0.7),
+        (0., 3., 120., "unknown", 0.),
+    ] {
+        let floor = top - 20.;
+        let group = json!({"diameter": diameter, "top_z":top, "bottom_z":floor,
+            "bottom":bottom, "tip_limit_z":floor-point_room});
+        let read = |settings| {
+            Dimensions::read(
+                &group,
+                PlanOperation::unrecorded(&op),
+                HoleKind::Drilling,
+                -30.,
+                Some(-25.),
+                diameter,
+                Some(angle.to_radians()),
+                1.,
+                hole_heights(settings).as_ref(),
+            )
+            .map(|d| d.tip_depth)
+        };
+        for settings in [
+            json!({}),
+            json!({"bottom":{"from":"holeBottom","offset":0.}}),
+            json!({"bottom":{"from":"holeTop","offset":-20.}}),
+        ] {
+            assert_eq!(read(settings).unwrap(), Some(20. + point_room));
+        }
+        assert!(read(json!({"drillTipThroughBottom":true})).is_err());
+        let shallow = read(json!({"bottom":{"from":"holeTop","offset":-10.}}))
+            .unwrap()
+            .unwrap();
+        assert!((shallow - 10. - diameter / (2. * (angle.to_radians() / 2.).tan())).abs() < 1e-9);
+    }
+}
+
+#[test]
 fn sizing_and_generation_bind_the_same_per_mouth_drill_stop() {
     let setup = upright_setup();
     let tool = json!({"diameter": 4., "point_angle": 90.});

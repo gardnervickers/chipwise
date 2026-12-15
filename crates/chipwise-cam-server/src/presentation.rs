@@ -1581,6 +1581,10 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
     if op.enabled && !working {
+        // Linker decisions belong to the published path, independent of replay stock.
+        if outcome["status"] == "planned" && outcome["cutOmissions"].is_object() {
+            view["readouts"]["cutOmissions"] = outcome["cutOmissions"].clone();
+        }
         // Keep the complete span record beside a bounded inspector summary.
         // These are changes to requested cuts, never a residual stock alert.
         if let Some(spans) = outcome["avoidance"].as_array().filter(|v| !v.is_empty()) {

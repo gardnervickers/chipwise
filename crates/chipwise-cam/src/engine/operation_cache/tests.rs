@@ -1072,6 +1072,13 @@ fn a_stored_path_that_would_not_publish_is_planned_again() {
     let program = &reused.programs[0];
     assert_eq!(program.toolpaths[0].spans, [comment]);
     assert_eq!(program.omitted[&op], omitted);
+    let outcome = reused
+        .operation_outcomes
+        .iter()
+        .find(|row| row["id"] == op)
+        .unwrap();
+    assert_eq!(outcome["cutOmissions"]["count"], 2);
+    assert_eq!(outcome["cutOmissions"]["firstReason"], why);
     let rows = program.skipped_cuts(None);
     assert_eq!(rows.len(), 2, "{rows:#?}");
     assert_eq!(rows[0]["xyzPart"], serde_json::json!([0.0, 0.0, 0.0]));

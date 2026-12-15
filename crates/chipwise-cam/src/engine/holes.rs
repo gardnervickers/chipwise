@@ -678,9 +678,29 @@ impl NextPlanner for Planner {
                     input.resolved_setup,
                 );
                 let execution = goal.cuts.drill_depths().map(|(tip, full)| {
+                    // Compare each automatic shoulder with its own requested
+                    // depth. The longest stroke may be a different hole.
+                    let point_limits: Vec<_> = goal
+                        .sites()
+                        .filter_map(|(reference, site)| {
+                            let full = site.full_diameter_depth_mm?;
+                            let target = site.hole.depth_mm - goal.cuts.axial_stock_mm;
+                            (!site.hole.through
+                                && matches!(
+                                    reference.stop,
+                                    HoleStop::Feature | HoleStop::SelectedFloor
+                                )
+                                && target - full > 1e-6)
+                                .then(|| {
+                                    json!({"targetMm":target, "fullDiameterMm":full,
+                                "tipTravelMm":site.tip_travel_mm, "shortfallMm":target-full,
+                                "feature":reference.feature})
+                                })
+                        })
+                        .collect();
                     super::OperationExecution {
                         readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
-                    "leftovers": leftovers}}),
+                    "leftovers": leftovers, "pointLimits":point_limits}}),
                         notes: Vec::new(),
                     }
                 });

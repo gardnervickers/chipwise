@@ -663,8 +663,13 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return Ok(false);
         }
-        let path = LinearMove::new(pose, pose, self.env.assembly)
-            .map_err(|e| self.contact(pose.tip, e))?;
+        let path = FixedAxisCurve::new(
+            Curve3::Line {
+                from: pose.tip,
+                to: pose.tip,
+            },
+            pose.axis,
+        );
         Ok(!self.stock_sweep(&path, true, 0.0)?)
     }
 
@@ -1585,9 +1590,8 @@ impl<'a> Checks<'a, '_, '_> {
             )
             .is_clear());
         }
-        // One source answers each sweep: the scoped box cache, the stock's
-        // own box certificates, or its boundary mesh. A source that cannot
-        // prove the sweep is not followed by another.
+        // Read the scoped box cache, the stock's own box certificates, or
+        // its boundary mesh. The source identifies the current snapshot.
         let source = if let Some(stock) = self.scoped_stock() {
             SweptSource::Scoped(stock)
         } else if let Some(stock) = self.local_sweep_stock() {
@@ -1616,6 +1620,27 @@ impl<'a> Checks<'a, '_, '_> {
         let status = status.map_err(|err| self.contact(path.pose(0.0).tip, err))?;
         if let Some(evaluations) = status.evaluations {
             stats::sweep_evaluations(evaluations);
+        }
+        // Closed boxes can touch a finished surface that the shank sweeps
+        // past. For a straight cut, the same stock can certify the swept
+        // bands on its native rays. This checks the shank and holder through
+        // the entire motion at the requested margin, including either end.
+        if !status.clear
+            && cutting
+            && !matches!(source, SweptSource::Scenes(_))
+            && matches!(path.fixed_curve(), Some((Curve3::Line { .. }, _)))
+            && let Some(local) = &self.local_stock
+        {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            let probe = chipwise_stockview::swept_stock_probe(
+                local.view,
+                path,
+                self.env.assembly,
+                true,
+                margin,
+            );
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            return Ok(probe.is_clear());
         }
         Ok(status.clear)
     }

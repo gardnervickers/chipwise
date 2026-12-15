@@ -2146,6 +2146,21 @@ fn plan_job(
                             }
                             if published.is_some() {
                                 outcome["status"] = json!("planned");
+                                if let Some(first) = result.omitted.first() {
+                                    let count: usize = result
+                                        .omitted
+                                        .iter()
+                                        .map(|cut| match cut.scope {
+                                            Omission::Piece => 1,
+                                            Omission::Band { left, .. } => left,
+                                        })
+                                        .sum();
+                                    outcome["cutOmissions"] = json!({
+                                        "count": count,
+                                        "firstReason": omission_reason(first),
+                                        "xyzPart": first.at().map(|point| point.to_array()),
+                                    });
+                                }
                                 if !result.fixture_leftovers.is_empty() {
                                     outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
                                 }
@@ -2627,6 +2642,7 @@ fn plan_job(
         if let Some(fields) = outcome.value.as_object_mut() {
             fields.shift_remove("fixture_leftovers");
             fields.shift_remove("wall_leftovers");
+            fields.shift_remove("cutOmissions");
         }
         outcome.adaptive_gaps.clear();
         outcome.retained_contacts.clear();
@@ -4147,8 +4163,8 @@ fn avoidance_json(
                     Some(ObstacleKind::Fixture) => format!("fixture {}", entry.obstacle_name),
                     Some(ObstacleKind::Stock) => "uncut stock".into(),
                     Some(ObstacleKind::Avoid) => "an avoid zone".into(),
-                    Some(ObstacleKind::Part) | None => "the part".into(),
-                    Some(_) => "an obstacle".into(),
+                    Some(ObstacleKind::Part) => "the part".into(),
+                    _ => "an obstacle".into(),
                 };
                 let subject = if entry.obstacle == Some(ObstacleKind::Machine) {
                     format!("the {}", entry.machine_body)
@@ -4164,7 +4180,11 @@ fn avoidance_json(
                     }
                     .to_owned()
                 };
-                let what = format!("{subject} would hit {obstacle}");
+                let what = if entry.obstacle.is_some() {
+                    format!("{subject} would hit {obstacle}")
+                } else {
+                    "tool clearance could not be verified".to_owned()
+                };
                 let text = match entry.action {
                     AvoidanceAction::Trimmed => format!(
                         "{:.1} mm of cut left near setup X{x}, Y{y}, Z{z}: {what}.",
@@ -4486,6 +4506,17 @@ mod avoidance_tests {
             "samples": 4, "length_mm": 3.0, "max_lift_mm": 0.25, "max_tilt_rad": 0.1,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn unresolved_chords_do_not_claim_a_part_collision() {
+        let rows = avoidance_json(&[entry(AvoidanceAction::Trimmed, None)], &|xyz| xyz);
+        assert!(
+            rows[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("clearance could not be verified")
+        );
     }
 
     #[test]

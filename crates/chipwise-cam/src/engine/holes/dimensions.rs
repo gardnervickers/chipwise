@@ -230,15 +230,27 @@ impl Dimensions {
         };
         let mut tip_depth = explicit_tip.map(|tip| top - tip);
         let tip_length = chipwise_ops_prismatic::holes::point_height(tool_diameter, point_angle);
-        if tip_depth.is_none() && drill && !through && selected_floor.is_none() {
-            let limit = match group["bottom"].as_str() {
-                Some("drill_point") => group["tip_limit_z"].as_f64(),
-                Some("flat" | "unknown") | None => floor,
-                _ => None,
-            };
-            if let Some(limit) = limit {
-                tip_depth = Some((depth + tip_length).min(top - limit.max(stock_bottom)));
+        // A height selection moves the desired shoulder, never the modeled
+        // end of the blind cavity. The same floor can be implicit or picked.
+        let blind_limit = if drill && !feature_through && point_bottom.is_none() {
+            match group["bottom"].as_str() {
+                Some("drill_point") => group["tip_limit_z"].as_f64().or(floor),
+                _ => floor,
             }
+            .map(|z| z.max(stock_bottom))
+        } else {
+            None
+        };
+        if tip_depth.is_none()
+            && !chamfer
+            && let Some(limit) = blind_limit
+        {
+            if top - depth < limit - 1e-6 {
+                return Err(
+                    "The selected drill bottom is below the blind hole's tip limit.".into(),
+                );
+            }
+            tip_depth = Some((depth + tip_length).min(top - limit));
         }
         if tip_depth.is_none() && through && drill {
             let exit = top - depth;
@@ -325,12 +337,13 @@ impl Dimensions {
                         "The drill tip needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
                     ));
                 }
-            } else if let Some(limit) = floor
+            } else if let Some(limit) = blind_limit.or(floor)
                 && tip_z < limit - 1e-6
             {
-                return Err(
-                    "Drill tip through bottom would cut below this blind hole's floor. Raise the bottom height.".into(),
-                );
+                return Err(format!(
+                    "The drill point would extend {:.3} mm past the blind hole's limit. Raise the bottom or choose a shorter point.",
+                    limit - tip_z
+                ));
             }
             tip_depth = Some(tip);
         }

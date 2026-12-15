@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { valueOf } from '../../contracts/document.js';
+import { pathNotes } from '../../contracts/planes.js';
 import { elapsed, rowText } from '../../contracts/progress.js';
 import { jobSummary } from '../../contracts/jobsum.js';
 import { opIsExperimental } from '../../contracts/adder.js';
@@ -152,12 +153,14 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const changed = cq ? [cq.cuts === 'stopped' && 'No longer cuts', cq.cuts === 'started' && 'Now cuts',
     cq.selection && 'Selection changed', cq.moved && 'Moved'].filter(Boolean).join(' · ') : '';
   const said = changed && <span class={cx('cq', cq.cuts && 'cuts')} title={cq.cuts === 'stopped' ? shown.reason ?? undefined : undefined}>{changed}</span>;
+  const note = !off && shown.status === 'generated' && pathNotes(shown.readouts)[0];
   let sub;
   if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
   else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : shown.errorSummary ?? `${errors} toolpath issues`}</small>;
   else if (shown.warning && !off) sub = <small title={shown.warning.text}>{said}{shown.warning.text}</small>;
+  else if (note) sub = <small title={note.detail}>{said}{note.title}</small>;
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
   const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,
     !state && refused && 'warn', !state && errors && 'err', drag.over?.id === op.id && `drop-${drag.over!.after ? 'after' : 'before'}`, drag.id === op.id && 'dragging');

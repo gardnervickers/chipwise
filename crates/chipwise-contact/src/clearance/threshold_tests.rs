@@ -588,3 +588,29 @@ fn check_level_certificate(moves: usize) {
     assert!(certified > tried / 10, "{certified} of {tried}");
     println!("level certificate cleared {certified} of {tried} seeded moves");
 }
+
+#[test]
+fn sub_tolerance_shank_gap_needs_a_bound_and_respects_the_sweep_budget() {
+    // A 4 mm shank alongside a wall. Only the non-cutting band at Z8..15
+    // can reach it. Clearance must cover the required margin throughout.
+    let wall = box_mesh(Point3::new(-1., 2.012, 9.), Point3::new(1., 4., 12.));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("wall", &wall, 0., 0.).unwrap();
+    let tool = stepped_tool(1.);
+    let check = |y, max_evaluations| {
+        let line = LinearMove::new(at(-0.12, y, 0.), at(0.12, y, 0.), &tool).unwrap();
+        let opts = SweepOptions {
+            tolerance: 0.1,
+            required_margin: 0.01,
+            max_evaluations,
+        };
+        let result = swept_clearance(&scene, &tool, &line, opts).unwrap();
+        assert!(result.evaluations <= max_evaluations);
+        result
+    };
+    let pass = check(0., 4096);
+    assert!(matches!(pass.status, SweepStatus::Clear), "{pass:?}");
+    assert!(pass.lower_bound >= 0.01);
+    assert!(matches!(check(0., 4).status, SweepStatus::Unknown { .. }));
+    assert!(!matches!(check(0.003, 4096).status, SweepStatus::Clear));
+}

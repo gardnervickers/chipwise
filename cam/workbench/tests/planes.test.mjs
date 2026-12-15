@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
+import { chartToModel, pathNotes, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -128,4 +128,24 @@ test('drill travel stays mouth-relative even with a raised origin and a stepped 
       'Max travel · full diameter 7.8 mm · tip 8.852 mm');
   }
   assert.equal(cutDepthComparison({}, {tipTravelMm:4}), '');
+});
+
+test('planned omissions and point limits stay distinct from stock and maximum travel', () => {
+  assert.deepEqual(pathNotes({drillDepths:{tipTravelMm:20, fullDiameterMm:18}, stockLeft:true}), []);
+  const notes = pathNotes({cutOmissions:{count:74, firstReason:'Unresolved entry'},
+    drillDepths:{tipTravelMm:30, fullDiameterMm:28, pointLimits:[
+      {targetMm:10, fullDiameterMm:9, shortfallMm:1, tipTravelMm:11},
+      {targetMm:20, fullDiameterMm:18, shortfallMm:2, tipTravelMm:20},
+    ]}});
+  assert.deepEqual(notes[0], {title:'74 cuts omitted', detail:'Unresolved entry'});
+  assert.match(notes[1].title, /2 holes · up to 2 mm/);
+  assert.match(notes[1].detail, /18 mm of 20 mm/);
+  assert.equal(pathNotes({cutOmissions:{count:1}})[0].title, '1 cut omitted');
+});
+
+test('trimmed path length excludes changes in axis or lift', () => {
+  assert.deepEqual(pathNotes({avoidance:[
+    {action:'lifted', length_mm:40}, {action:'trimmed', length_mm:7.4, text:'First trim'},
+    {action:'trimmed', length_mm:2.1},
+  ]}), [{title:'9.5 mm of cutting path trimmed', detail:'First trim'}]);
 });

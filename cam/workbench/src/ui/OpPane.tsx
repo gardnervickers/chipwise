@@ -11,7 +11,7 @@ import { compound } from '../../contracts/compound.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
 import { widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
-import { cutDepthComparison, depthLine } from '../../contracts/planes.js';
+import { cutDepthComparison, depthLine, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
 import { S, version } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
@@ -238,7 +238,8 @@ export function OpPane({op: raw}: {op: any}) {
   const strategy = manifest.kindLabel(kindChoice(manifest, op));
   const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
   const {groups, values, chains, context} = opGroups(op);
-  if (op === raw && op.status === 'generated' && !updating(op.id)) {
+  const currentPath = op === raw && op.status === 'generated' && !updating(op.id);
+  if (currentPath) {
     const order = values.traversal;
     if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
     // Keep the outcome beside both inputs. The bottom reference can be on
@@ -337,6 +338,8 @@ export function OpPane({op: raw}: {op: any}) {
     })}</nav>
     <div class="pbody">
       {body}
+      {currentPath && pathNotes(op.readouts).map(({title, detail}) =>
+        <div key={title} class="sec"><strong>{title}</strong>{detail && <p class="note">{detail}</p>}</div>)}
       {fieldWarnings.length > 0 && <div class="sec">
         {fieldWarnings.map(({field, text}) => <div key={field.key} class="callout" id={`f-${op.id}-${field.key}-warning`}>
           <strong>{field.label}</strong><div>{text}</div>

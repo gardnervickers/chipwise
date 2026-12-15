@@ -241,3 +241,28 @@ export function movedBottom(heights, stockTop, start, end) {
   const origin = heights?.bottom ? start - (bottom.offset ?? 0) : stockTop;
   return {...heights, bottom:{...bottom, offset:Math.round((end - origin)*1000)/1000}};
 }
+
+// Only display published decisions. Neither a residual stock estimate nor
+// the change in depth between two unrelated sites describes a skipped cut.
+export function pathNotes(readouts) {
+  const notes = [];
+  const omitted = readouts?.cutOmissions;
+  if (omitted?.count > 0) {
+    notes.push({title:omitted.count === 1 ? '1 cut omitted' : `${omitted.count} cuts omitted`,
+      detail:omitted.firstReason || ''});
+  }
+  const trims = readouts?.avoidance?.filter(span => span.action === 'trimmed') ?? [];
+  if (trims.length) {
+    const length = trims.reduce((total, span) => total + span.length_mm, 0);
+    notes.push({title:`${level(length)} mm of cutting path trimmed`, detail:trims[0].text});
+  }
+  const limits = readouts?.drillDepths?.pointLimits;
+  if (limits?.length) {
+    const worst = limits.reduce((a, b) => a.shortfallMm >= b.shortfallMm ? a : b);
+    const varying = limits.some(site => level(site.shortfallMm) !== level(worst.shortfallMm));
+    const count = limits.length > 1 ? `${limits.length} holes · ${varying ? 'up to ' : ''}` : '';
+    notes.push({title:`${count}${level(worst.shortfallMm)} mm short at full diameter`,
+      detail:`The drill point limits the cylindrical depth. Full diameter ${level(worst.fullDiameterMm)} mm of ${level(worst.targetMm)} mm requested after allowance. Tip travel ${level(worst.tipTravelMm)} mm.`});
+  }
+  return notes;
+}

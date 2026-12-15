@@ -479,23 +479,50 @@ fn sweep_collision_until(
     query: ClearanceOptions,
     canceled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<SweptClearance, ContactError> {
-    sweep(curve, options, radius, |pose, cartesian| {
-        let evaluated = super::pose_query::evaluate_until(
-            scene,
-            solids,
-            pose,
-            options.tolerance,
-            Query::Collision(query),
-            Some(options.required_margin),
-            cartesian,
-            canceled,
-        )?;
-        Ok((
-            evaluated.clearance.min_margin,
-            evaluated.clearance,
-            evaluated.certificate,
-        ))
-    })
+    let classify = |options: SweepOptions| {
+        sweep(curve, options, radius, |pose, cartesian| {
+            let evaluated = super::pose_query::evaluate_until(
+                scene,
+                solids,
+                pose,
+                options.tolerance,
+                Query::Collision(query),
+                Some(options.required_margin),
+                cartesian,
+                canceled,
+            )?;
+            Ok((
+                evaluated.clearance.min_margin,
+                evaluated.clearance,
+                evaluated.certificate,
+            ))
+        })
+    };
+    let first = classify(options)?;
+    let remaining = options.max_evaluations.saturating_sub(first.evaluations);
+    let spare = first.min_sampled - options.required_margin;
+    // A short straight move beside a wall can run out of spatial resolution
+    // long before it runs out of samples. Use the witnessed gap only to set
+    // the next resolution. Only a continuous lower bound can clear the move.
+    // Never change the gouge allowance or the required assembly margin.
+    if matches!(first.status, SweepStatus::Unknown { .. })
+        && remaining > first.evaluations
+        && spare > 0.
+        && spare < options.tolerance
+        && matches!(curve.fixed_curve(), Some((Curve3::Line { .. }, _)))
+        && !curve.abandoned()
+        && !canceled.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        let mut refined = classify(SweepOptions {
+            tolerance: spare,
+            max_evaluations: remaining,
+            ..options
+        })?;
+        refined.evaluations += first.evaluations;
+        refined.min_sampled = refined.min_sampled.min(first.min_sampled);
+        return Ok(refined);
+    }
+    Ok(first)
 }
 
 /// Certifies cutting clearance against the part throughout a move.

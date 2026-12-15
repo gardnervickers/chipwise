@@ -2410,6 +2410,71 @@ fn fine_stock(blank: Aabb3) -> DexelStock {
 }
 
 #[test]
+fn a_local_stock_sweep_can_cut_at_the_height_of_a_faced_shank_shoulder() {
+    let stock = fine_stock(bounds([2.0, -3.0, -1.5], [4.0, 3.0, 0.6]));
+    let facing = tool(CutterShape::Flat { diameter: 3.0 });
+    let finisher = fluted(0.8, 0.25, 0.8);
+    let mut options = entry_options(Vec::new());
+    options.stock.linking = StockLinking::Incoming;
+    options.stock.local_clearance = true;
+
+    // The facing run leaves a strip along Y = 0, with untouched material
+    // elsewhere so the enclosing box cannot clear the shank by height.
+    for surface in [0.25, 0.30] {
+        let height = Vec3::Z * surface;
+        let (face, _) = linked_pattern(
+            &facing,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(Vec::new()),
+            None,
+            &Row::new([START + height, END + height], Unit3::Z),
+        )
+        .unwrap();
+        let mut tools = ToolTable::new();
+        tools.insert(face.tool.clone(), facing.clone());
+        let faced = stock
+            .commit(&face, &tools, CommitOptions::default())
+            .unwrap();
+        let finish = linked(
+            &finisher,
+            Some(&faced),
+            &[],
+            DQuat::IDENTITY,
+            options.clone(),
+        );
+
+        if surface == 0.25 {
+            let pose = |tip| chipwise_contact::ToolPose {
+                tip,
+                axis: Unit3::Z,
+            };
+            let stroke =
+                chipwise_contact::LinearMove::new(pose(START), pose(END), &finisher).unwrap();
+            assert!(
+                !chipwise_stockview::swept_stock_clear(&faced, &stroke, &finisher, true, 0.0),
+                "closed boxes include the boundary of the faced strip"
+            );
+            let (path, report) = finish.expect("a coplanar shoulder misses the faced material");
+            assert!(report.omitted.is_empty());
+            let cuts: Vec<_> = fixed_moves(&path)
+                .filter(|motion| motion.kind == MoveKind::Cut)
+                .collect();
+            assert_eq!(cuts.first().unwrap().curve.start(), START);
+            assert_eq!(cuts.last().unwrap().curve.end(), END);
+            replay(&path, &finisher, &faced);
+        } else {
+            assert_eq!(
+                finish.unwrap_err().link_refusal,
+                Some(LinkRefusal::CutStockClearance),
+                "raising the surface puts stock in the shank sweep"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_preview_keeps_a_cut_whose_shank_meets_stock_and_locates_where() {
     // The shank first reaches the bar when its rim does, half its diameter
     // before the bar's near face; the flutes cut the bar below it.
