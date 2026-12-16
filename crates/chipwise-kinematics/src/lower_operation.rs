@@ -118,19 +118,29 @@ impl Lowered {
                 self.tools.len() - 1
             }
         };
-        let offset = self.total_time_s;
-        let rebase = |motion: &mut TcpMove| {
+        // Rebuild the program clock in move order. Adding the same offset to
+        // every local start can produce (start + duration) + offset !=
+        // (start + offset) + duration. Even one extra ulp looks like a pause
+        // to a downstream scheduler. Only gaps on the local clock are dwells,
+        // including leading, trailing and expanded-cycle dwells.
+        let mut local_end = 0.;
+        let mut program_end = self.total_time_s;
+        let mut rebase = |motion: &mut TcpMove| {
             motion.op = op;
             motion.tool = tool;
-            motion.start_s += offset;
+            let duration = motion.achievable_duration_s();
+            let gap = motion.start_s - local_end;
+            local_end = motion.start_s + duration;
+            motion.start_s = program_end + gap;
+            program_end = motion.start_s + duration;
         };
         self.items.extend(part.items.iter().map(|item| {
             let mut item = item.clone();
             match &mut item {
                 LoweredItem::Move(motion) => rebase(motion),
-                LoweredItem::Cycle(cycle) => cycle.expanded.iter_mut().for_each(rebase),
+                LoweredItem::Cycle(cycle) => cycle.expanded.iter_mut().for_each(&mut rebase),
                 LoweredItem::Reposition(reposition) => {
-                    reposition.expanded.iter_mut().for_each(rebase)
+                    reposition.expanded.iter_mut().for_each(&mut rebase)
                 }
                 LoweredItem::Event(_) => {}
             }
@@ -147,7 +157,7 @@ impl Lowered {
                     LoweringFinding::LinearTravelSkipped { op }
                 }
             }));
-        self.total_time_s = offset + part.total_time_s;
+        self.total_time_s = program_end + (part.total_time_s - local_end);
         if !self.total_time_s.is_finite() {
             return Err(LoweringError::InvalidOptions("Program time overflow"));
         }

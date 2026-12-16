@@ -730,14 +730,23 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        // Adaptive Wavefront is the one roughing toolpath.
-        client_kinds: &[ClientKind::choice(
-            adaptive::KIND,
-            adaptive::LABEL,
-            client::ROUGHING_FIELDS,
-            &[],
-        )
-        .with_display(ClientDisplay::named(adaptive::LABEL))],
+        // Native roughing and suggestions default to the first choice.
+        client_kinds: &[
+            ClientKind::choice(
+                adaptive::KIND,
+                adaptive::LABEL,
+                client::ROUGHING_FIELDS,
+                &[],
+            )
+            .with_display(ClientDisplay::named(adaptive::LABEL)),
+            ClientKind::choice(
+                adaptive::CONTINUOUS_KIND,
+                adaptive::CONTINUOUS_LABEL,
+                client::ROUGHING_FIELDS,
+                &[],
+            )
+            .with_display(ClientDisplay::named(adaptive::CONTINUOUS_LABEL)),
+        ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
         chain: Chain::Roughing,

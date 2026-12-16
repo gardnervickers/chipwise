@@ -179,6 +179,36 @@
       ]
     ]
   ],
+  "continuous": [
+    [
+      [
+        "continuous: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 continuous notes",
+        "continuous: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 continuous notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 continuous notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "parallel": [
     [
       [

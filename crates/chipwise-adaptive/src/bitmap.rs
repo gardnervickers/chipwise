@@ -1,5 +1,10 @@
 //! Material bitmap: one bit per fine cell, set where removable stock remains.
 
+mod sweep;
+mod trial;
+pub(crate) use sweep::Contact;
+pub(crate) use trial::Trial;
+
 #[derive(Clone)]
 pub struct Bitmap {
     pub width: usize,
@@ -221,7 +226,11 @@ fn floor(x: f64) -> i64 {
 #[inline]
 fn ceil(x: f64) -> i64 {
     let t = x as i64;
-    if (t as f64) < x { t.saturating_add(1) } else { t }
+    if (t as f64) < x {
+        t.saturating_add(1)
+    } else {
+        t
+    }
 }
 
 #[cfg(test)]

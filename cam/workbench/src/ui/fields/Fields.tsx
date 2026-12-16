@@ -79,7 +79,7 @@ function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
 function readoutOf(state: any) {
   if (state.valid === false) return null;
   return Number.isFinite(state.limitedToMm)
-    ? <>Radial engagement limits stepover to <strong>{num(state.limitedToMm, 3)} mm</strong></>
+    ? <>{state.limitedBy === 'oneSidedClimb' ? 'Climb cutting limits stepover to half the tool diameter, ' : 'Radial engagement limits stepover to '}<strong>{num(state.limitedToMm, 3)} mm</strong></>
     : state.resultLine;
 }
 

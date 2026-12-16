@@ -2,7 +2,7 @@
 //! Figures name reusable sketches of motion or geometry, never a strategy.
 //! Changing an explanation cannot change a job, default or planning policy.
 
-use chipwise_cam::spec::{Setting, heights::Slot, settings::*};
+use chipwise_cam::spec::{Setting, adaptive, heights::Slot, settings::*};
 use serde_json::{Value, json};
 
 struct Card(&'static str, &'static str, &'static str);
@@ -618,7 +618,16 @@ const COMMON: &[(&Setting, Card)] = &[
 // explanations here, where the workbench aliases and variants are known.
 const PER_KIND: &[(&[&str], &Setting, Card)] = &[
     (
-        &["adaptive"],
+        &[adaptive::CONTINUOUS_KIND],
+        &ENGAGEMENT,
+        Card(
+            "Radial engagement",
+            "radialBite",
+            "Limits the bite into fresh stock through turns and re-entry. A 15% limit on a 6 mm tool gives 0.9 mm. Continuous Roughing uses the smallest of this limit, stepover and half the tool diameter. The opening ramp is separate.",
+        ),
+    ),
+    (
+        adaptive::CLIENT_KINDS,
         &LEAVE_FLOORS,
         Card(
             "Floor allowance",
@@ -627,7 +636,7 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         ),
     ),
     (
-        &["adaptive"],
+        adaptive::CLIENT_KINDS,
         &STEPOVER,
         Card(
             "Roughing stepover",
@@ -920,7 +929,7 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         for (part, card) in parts {
             field["partHelp"][*part] = card.value();
         }
-        if key == HEIGHTS.client && kind == "adaptive" {
+        if key == HEIGHTS.client && adaptive::CLIENT_KINDS.contains(&kind) {
             field["partHelp"]["retraction"] = Card(
                 "Between passes",
                 "lowTransfer",

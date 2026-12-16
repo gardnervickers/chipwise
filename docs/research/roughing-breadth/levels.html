@@ -1,0 +1,54 @@
+<!doctype html><meta charset="utf-8"><title>Fusion · Roughing by level</title>
+<style>
+body{background:#09121d;color:#ebf5ff;font:16px system-ui;margin:4vh auto;max-width:1050px;padding:0 4vw;color-scheme:dark}
+small{color:#65e8cb;letter-spacing:.14em}h1{letter-spacing:-.03em;margin:.25em 0}
+nav,footer{display:flex;gap:1em;align-items:center;flex-wrap:wrap;margin:1em 0}
+select,button{padding:.6em;border:1px solid #41607d;color:inherit;border-radius:.5em;background:#142639;font:inherit}
+input{flex:1;accent-color:#87cfff}canvas{background:#101f30;width:100%;border-radius:12px}
+p{color:#a9bfd4;line-height:1.5}output{font:15px monospace}
+</style>
+<small>CHIPWISE / FUSION 3D ADAPTIVE</small><h1>Where does the tool go next?</h1>
+<nav><select aria-label="Part" id="part"></select><button id="prev">←</button><select aria-label="Level" id="level"></select><button id="next">→</button><label><input type="checkbox" id="travel" checked> Show transfers</label></nav>
+<canvas width="1800" height="970"></canvas>
+<nav><span>XY travel</span><input aria-label="Travel" type="range" min="0" max="1000" value="1000"><output></output></nav>
+<footer><span style="color:#87cfff">● Cut</span><span style="color:#fd8e68">● Link</span><span style="color:#bf93ff">● Rapid</span><span style="color:#5deac9">● Ramp / other</span><span style="color:#ffe190">● Lead</span></footer>
+<p>Top view in operation order. Each level includes the approach from the previous cut. The labels come from the Fusion post. A cut label alone cannot establish material removal. Compare the two return plate operations below Z16.</p>
+<script>
+const data=/*DATA*/;
+const $=s=>document.querySelector(s),part=$('#part'),level=$('#level'),slide=$('[type=range]'),c=$('canvas').getContext('2d');
+for(const k in data)part.add(new Option(k.replace(/^multi-/,'').replace('retry-return-plate','return-plate · smaller helix'),k));
+let scale,x0,y0,segs,lengthXY;
+function choose(){
+ const groups=data[part.value];level.innerHTML='';
+ let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
+ groups.forEach(([z,paths],j)=>{
+ level.add(new Option((j+1)+' / '+groups.length+'    Z '+z+' mm',j));
+ for(const p of paths)for(let i=1;i<p.length;i+=2){l=Math.min(l,p[i]);r=Math.max(r,p[i]);b=Math.min(b,p[i+1]);t=Math.max(t,p[i+1])}
+ });
+ scale=Math.min(1720/(r-l),890/(t-b));x0=900-scale*(l+r)/2;y0=485+scale*(t+b)/2;load()
+}
+function load(){
+ segs=[];lengthXY=0;
+ for(const [m,...p] of data[part.value][level.value][1]){
+ for(let i=2;i<p.length;i+=2){
+ const a=p[i-2],b=p[i-1],x=p[i],y=p[i+1],d=Math.hypot(x-a,y-b);
+ if(d){segs.push([m,a,b,x,y,lengthXY,d]);lengthXY+=d}
+ }}draw()
+}
+function draw(){
+ c.resetTransform();c.clearRect(0,0,1800,970);c.setTransform(scale,0,0,-scale,x0,y0);
+ const cap=slide.value*lengthXY/1000;let tip;
+ for(const [m,a,b,x,y,s,d] of segs){
+ if(s>cap)break;
+ const f=Math.min(1,(cap-s)/d);tip=[a+f*(x-a),b+f*(y-b)];
+ if(m!==2&&!$('#travel').checked)continue;
+ c.beginPath();c.moveTo(a,b);c.lineTo(...tip);c.lineWidth=1.8/scale;
+ c.strokeStyle=({0:'#bf93ff',1:'#ffe190',2:'#87cfff',3:'#ffe190',5:'#fd8e68'})[m]||'#5deac9';c.stroke()
+ }
+ if(tip){c.beginPath();c.arc(...tip,7/scale,0,7);c.fillStyle='#fff';c.fill()}
+ $('output').textContent=cap.toFixed(0)+' / '+lengthXY.toFixed(0)+' mm';
+ $('#prev').disabled=level.selectedIndex===0;$('#next').disabled=level.selectedIndex===level.length-1
+}
+$('#prev').onclick=()=>{level.selectedIndex--;load()};$('#next').onclick=()=>{level.selectedIndex++;load()};
+part.onchange=choose;level.onchange=load;slide.oninput=$('#travel').onchange=draw;part.value='multi-manifold';choose();
+</script>

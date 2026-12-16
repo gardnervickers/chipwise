@@ -202,11 +202,18 @@ impl Domain {
             };
         }
         domain.field.values = values;
-        let field = &domain.field;
-        domain.opened = distance(width, height, |i, j| {
-            f64::from(field.at(i, j)) >= open_radius
-        });
+        domain.set_opening(open_radius);
         domain
+    }
+
+    /// Reuse the signed wall field when the minimum room for the next
+    /// operation changes. This has no effect on exact chord clearance.
+    pub(super) fn set_opening(&mut self, radius: f64) {
+        self.open_radius = radius;
+        let field = &self.field;
+        self.opened = distance(field.width, field.height, |i, j| {
+            f64::from(field.at(i, j)) >= radius
+        });
     }
 
     /// Even-odd containment by counting boundary crossings to the right.
@@ -231,20 +238,36 @@ impl Domain {
         self.distance_within(p, 1)
     }
 
+    // The grid and boundary buckets cover a window around current stock.
+    // A positive edge sample gives no clearance evidence beyond that window.
+    fn window_room(&self, [x, y]: P) -> f64 {
+        x.min(y)
+            .min(self.field.width as f64 - x)
+            .min(self.field.height as f64 - y)
+    }
+
     /// Cover the entire chord with discs inside the polygonal domain. The
     /// grid field alone can miss a narrow island, even at the chord midpoint.
     /// A tight or unresolved chord stays a link for the arrival planner.
     pub fn contains_chord(&self, a: P, b: P, margin: f64, resolution: f64) -> bool {
-        if !self.inside(a) {
+        // The window inset by the margin is convex.
+        if self.window_room(a).min(self.window_room(b)) < margin || !self.inside(a) {
             return false;
         }
         let length = super::dist(a, b);
+        // A transit may request a margin greater than the boundary index's
+        // bucket size, especially on finer grids. Search far enough to make
+        // forward progress even when there are no nearby boundary segments.
+        let bucket = self.bucket_cells as f64;
+        let reach = (margin / bucket + 0.5).ceil().max(1.) as i64;
         let mut along = 0.;
         let mut p = a;
         loop {
-            // No boundary within one bucket proves at least that much room.
+            // No boundary within the search proves at least that much room.
             // Stay strictly inside each disc, so the next centre is inside too.
-            let room = self.exact_unsigned(p).unwrap_or(self.bucket_cells as f64);
+            let room = self
+                .distance_within(p, reach)
+                .unwrap_or(bucket * reach as f64);
             let advance = room - margin;
             if advance >= length - along {
                 return true;
@@ -265,7 +288,8 @@ impl Domain {
         }
         let reach = (limit / self.bucket_cells as f64).ceil() as i64;
         let reach = reach.min(self.bucket_width.max(self.bucket_height) as i64);
-        self.distance_within(p, reach).filter(|&d| d <= limit)
+        self.distance_within(p, reach)
+            .filter(|&d| d <= limit && d <= self.window_room(p))
     }
 
     fn distance_within(&self, p: P, reach: i64) -> Option<f64> {
@@ -292,22 +316,25 @@ impl Domain {
         (best <= reach as f64 * self.bucket_cells as f64).then_some(best)
     }
 
-    /// Signed clearance at `p` (coarse cells), exact within two cells of the
-    /// boundary.
+    /// Signed clearance to the domain clipped to the planning window.
     pub fn clearance(&self, p: P) -> f64 {
+        let window = self.window_room(p);
+        if window <= 0.0 {
+            return window;
+        }
         let rough = self.field.sample(p);
         if rough.abs() >= 2.0 {
-            return rough;
+            return rough.min(window);
         }
         match self.exact_unsigned(p) {
             Some(exact) => {
                 if self.inside(p) {
-                    exact
+                    exact.min(window)
                 } else {
                     -exact
                 }
             }
-            None => rough,
+            None => rough.min(window),
         }
     }
 
@@ -316,5 +343,40 @@ impl Domain {
     /// of the domain, and the stock there would be left for no reason.
     pub fn open_at(&self, i: usize, j: usize) -> bool {
         f64::from(self.opened.at(i, j)) <= self.open_radius * 1.5 + 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_clearance_crosses_free_buckets_but_not_a_thin_island() {
+        // A fixed travel clearance spans more buckets on a fine grid.
+        // There is no boundary at the start, even in adjacent buckets.
+        let boundary = vec![[0., 0.], [100., 0.], [100., 60.], [0., 60.]];
+        let sliver = vec![[56.2, 22.], [56.3, 22.], [56.3, 45.], [56.2, 45.]];
+        let domain = Domain::new(100, 60, &[boundary, sliver], 0.);
+        let margin = BUCKET as f64 * 1.5;
+        let crosses = |y| domain.contains_chord([20., y], [80., y], margin, 0.001);
+        assert!(crosses(15.));
+        assert!(!crosses(16.1)); // Centre line in air but less than the requested margin.
+        assert!(!crosses(33.));
+    }
+
+    #[test]
+    fn a_cropped_interior_cannot_certify_motion_beyond_the_grid() {
+        // Every raster node is inside. Even an unbounded distance transform
+        // cannot establish clearance outside the indexed rectangle.
+        let ring = vec![[-40., -40.], [60., -40.], [60., 60.], [-40., 60.]];
+        let d = Domain::new(12, 8, &[ring], 1.);
+        for p in [[-1., 4.], [13., 4.], [6., -1.], [6., 9.]] {
+            assert!(d.clearance(p) < 0.);
+            assert!(!d.contains_chord([6., 4.], p, 0.1, 0.01));
+        }
+        assert_eq!(d.clearance([6., 0.25]), 0.25);
+        assert!(!d.contains_chord([6., 4.], [6., 0.25], 0.5, 0.01));
+        assert!(d.contains_chord([6., 4.], [6., 0.5], 0.5, 0.01));
+        assert!(d.inscribed_radius([6., 4.], 50.).is_none());
     }
 }

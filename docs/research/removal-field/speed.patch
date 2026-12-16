@@ -1,0 +1,22 @@
+--- field.py
++++ speed.py
+@@ -131 +131 @@
+-def generate(r, w, poly, step=0.05):
++def generate(r, w, poly, shift, heading, speed, step=0.05):
+@@ -134,0 +135,4 @@
++    mid += shift
++    if not inside(poly, mid):
++        raise ValueError("Seed outside domain")
++    room = clearance(poly, mid)
+@@ -150,0 +155 @@
++    direction *= heading
+@@ -156,4 +160,0 @@
+-    da = acos(1 - w / r)
+-    z = r * rect(1, da) + 1j * step * r
+-    tilt = phase(z)
+-    gain = abs(z) ** 2 - r * r
+@@ -168,0 +170,4 @@
++        da = acos(1 - speed(x) * w / r)
++        z = r * rect(1, da) + 1j * step * r
++        tilt = phase(z)
++        gain = abs(z) ** 2 - r * r

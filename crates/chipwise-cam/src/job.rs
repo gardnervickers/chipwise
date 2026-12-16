@@ -2192,9 +2192,10 @@ impl CutContext<'_> {
                 None => cutting::CutRecipe::for_tool(tool)?,
             })
         };
+        let mut limited_by_climb = false;
         if kind == Roughing {
             // A slot or profile can borrow roughing cutting data without
-            // using Wavefront's pass geometry.
+            // using either roughing planner's pass geometry.
             let width = if model == CutModel::Roughing {
                 wanted[setting::STEPOVER.native]
                     .as_f64()
@@ -2208,6 +2209,16 @@ impl CutContext<'_> {
                 diameter(tool),
                 width,
             )?;
+            let cap = if model == CutModel::Roughing
+                && crate::spec::adaptive::RoughingPlanner::for_operation(operation)?
+                    == crate::spec::adaptive::RoughingPlanner::Continuous
+            {
+                let width = chipwise_adaptive::continuous_width(diameter(tool) * 0.5, cap);
+                limited_by_climb = width < cap;
+                width
+            } else {
+                cap
+            };
             cut["engagement_cap_mm"] = json!(cap);
             // The optional calculator should model the same straight cut
             // that the planner can request. Keep the operator's edit intact.
@@ -2352,7 +2363,11 @@ impl CutContext<'_> {
                 .as_f64()
                 .is_some_and(|step| step > cap + 1e-9)
         {
-            values["params"][setting::STEPOVER.native]["limitedToMm"] = json!(cap);
+            let step = &mut values["params"][setting::STEPOVER.native];
+            step["limitedToMm"] = json!(cap);
+            if limited_by_climb {
+                step["limitedBy"] = json!("oneSidedClimb");
+            }
         }
         Ok(values)
     }

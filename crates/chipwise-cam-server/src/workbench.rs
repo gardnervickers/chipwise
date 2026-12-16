@@ -889,7 +889,7 @@ fn with_picker(mut kinds: Value) -> Value {
         });
         // The picker seeds this editable choice. A library or API caller
         // that omits heights still gets automatic transfers and no pin.
-        if id == chipwise_cam::spec::adaptive::KIND {
+        if kind["nativeKind"] == chipwise_cam::spec::targets::ROUGHING {
             kind["picker"]["initialParams"][chipwise_cam::spec::settings::HEIGHTS.client] =
                 json!({"retraction": chipwise_cam::spec::heights::Retraction::Minimum});
         }
@@ -1422,10 +1422,10 @@ mod tests {
     }
 
     #[test]
-    fn the_adaptive_picker_starts_low_without_pinning_other_operations() {
+    fn the_roughing_pickers_start_low_without_pinning_other_operations() {
         for kind in manifest()["toolpathKinds"].as_array().unwrap() {
             let heights = &kind["picker"]["initialParams"]["heights"];
-            if kind["id"] == chipwise_cam::spec::adaptive::KIND {
+            if kind["nativeKind"] == chipwise_cam::spec::targets::ROUGHING {
                 assert_eq!(heights, &json!({"retraction": "minimum"}));
             } else {
                 assert!(heights.is_null(), "{kind}");
@@ -1433,15 +1433,12 @@ mod tests {
         }
     }
 
-    /// Adaptive Wavefront offers its hole reservation under Geometry and its
+    /// Both roughing methods offer hole reservation under Geometry and
     /// outside entry under Linking, both editable checkboxes that start off.
     /// No other toolpath offers either.
     #[test]
-    fn adaptive_offers_reserve_holes_and_outside_entry_only() {
-        use chipwise_cam::spec::{
-            adaptive,
-            settings::{OUTSIDE_ONLY, RESERVE_HOLES},
-        };
+    fn roughing_offers_reserve_holes_and_outside_entry_only() {
+        use chipwise_cam::spec::settings::{OUTSIDE_ONLY, RESERVE_HOLES};
         let manifest = manifest();
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             for (setting, step) in [(&RESERVE_HOLES, "geometry"), (&OUTSIDE_ONLY, "linking")] {
@@ -1450,7 +1447,7 @@ mod tests {
                     .unwrap()
                     .iter()
                     .find(|field| field["key"] == setting.client);
-                if kind["id"] != adaptive::KIND {
+                if kind["nativeKind"] != chipwise_cam::spec::targets::ROUGHING {
                     assert!(
                         field.is_none_or(|field| field["tier"] == "hidden"),
                         "{} {}",
@@ -1490,7 +1487,8 @@ mod tests {
             .filter(|method| method["available"] == true)
             .map(|method| method["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(offered.len(), 23);
+        assert_eq!(offered.len(), 24);
+        assert!(offered.contains(chipwise_cam::spec::adaptive::CONTINUOUS_KIND));
         assert!(offered.contains("contour"));
         assert!(!offered.contains("wallFinish"));
         for kind in manifest["toolpathKinds"].as_array().unwrap() {

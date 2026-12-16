@@ -1,15 +1,57 @@
-//! Adaptive Wavefront: the one roughing toolpath.
-//!
-//! Every roughing operation plans on the Wavefront planner, which the
-//! application registers for the roughing kind. A build without it reports
-//! roughing as unavailable instead of planning it some other way.
+//! Fixed-axis roughing methods share geometry and cutting settings. Only
+//! an explicit per-operation choice selects the experimental planner.
 
 use crate::engine::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
-/// The roughing toolpath's client kind.
+/// The default roughing toolpath's client kind.
 pub const KIND: &str = "adaptive";
 pub const LABEL: &str = "Adaptive Wavefront";
 pub const UNAVAILABLE: &str = "Adaptive Wavefront is not available in this build.";
+
+pub const CONTINUOUS_KIND: &str = "continuous";
+pub const CONTINUOUS_LABEL: &str = "Continuous Roughing";
+pub const CONTINUOUS_UNAVAILABLE: &str = "Continuous Roughing is not available in this build.";
+pub const CLIENT_KINDS: &[&str] = &[KIND, CONTINUOUS_KIND];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoughingPlanner {
+    #[default]
+    Wavefront,
+    Continuous,
+}
+
+impl RoughingPlanner {
+    /// Unstamped operations carry the default method.
+    pub fn parse(method: Option<&str>) -> Result<Self, String> {
+        match method {
+            None | Some(KIND) => Ok(Self::Wavefront),
+            Some(CONTINUOUS_KIND) => Ok(Self::Continuous),
+            Some(other) => Err(format!("Unknown roughing method {other:?}.")),
+        }
+    }
+
+    /// In-memory jobs can bypass the file reader. Check the same pairing
+    /// before dispatch so a malformed method never invokes the default.
+    pub(crate) fn for_operation(op: &crate::Operation) -> Result<Self, String> {
+        use crate::authoring::CommandId;
+        if op.kind != super::OpKind::Roughing {
+            return Err("This operation cannot use a roughing method.".into());
+        }
+        match (op.command, op.method.as_deref()) {
+            (None, None) | (Some(CommandId::ClearMaterial), Some(_)) => {
+                Self::parse(op.method.as_deref())
+            }
+            _ => Err("Choose a roughing method under Clear material.".into()),
+        }
+    }
+
+    pub fn client_kind(self) -> &'static str {
+        match self {
+            Self::Wavefront => KIND,
+            Self::Continuous => CONTINUOUS_KIND,
+        }
+    }
+}
 
 /// The kernel's rule, which the roughing sections also leave room for.
 pub use chipwise_adaptive::min_clearing_width;

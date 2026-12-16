@@ -1,10 +1,11 @@
 {
-  "caseCount": 233,
+  "caseCount": 234,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
     {"case":"name/bore/missing-geometry","input":{"kind":"bore","geometry":null},"result":"Bore"},
     {"case":"name/chamfer/missing-geometry","input":{"kind":"chamfer","geometry":null},"result":"Chamfer"},
+    {"case":"name/continuous/missing-geometry","input":{"kind":"continuous","geometry":null},"result":"Continuous"},
     {"case":"name/contour/missing-geometry","input":{"kind":"contour","geometry":null},"result":"Contour"},
     {"case":"name/counterbore/missing-geometry","input":{"kind":"counterbore","geometry":null},"result":"Counterbore"},
     {"case":"name/drill/missing-geometry","input":{"kind":"drill","geometry":null},"result":"Drill"},

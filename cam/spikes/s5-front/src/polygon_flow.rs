@@ -20,6 +20,7 @@ mod pocket;
 mod strip;
 
 pub(crate) use arrival_gap::{takes_skipped_load, uncut_gaps};
+pub(crate) use guided::continuous;
 use pocket::Gap;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
@@ -269,6 +270,61 @@ fn sweep(path: &Path64, radius: f64) -> Paths64 {
     }
 }
 
+/// Bound the offsetter's work on long, tightly folded cuts. Only the
+/// area used to report gaps is partitioned. The judge sees the original
+/// uninterrupted motion. Short cuts keep the original offset exactly.
+fn continuous_sweep(
+    mut path: Path64,
+    radius: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Paths64, String> {
+    const LEAF_POINTS: usize = 32;
+    // Short strokes do not amortise the extra unions. Keep them unchanged.
+    if path.len() <= 4 * LEAF_POINTS {
+        return Ok(sweep(&path, radius));
+    }
+    path.dedup();
+    if path.len() <= LEAF_POINTS {
+        return Ok(sweep(&path, radius));
+    }
+    let open = path.first() != path.last();
+    if !open {
+        // Include the join at the first vertex in the last piece.
+        path.push(path[1]);
+    }
+
+    fn span(
+        points: &[Point64],
+        radius: f64,
+        start_cap: bool,
+        end_cap: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Paths64, String> {
+        if cancelled() {
+            return Err("Roughing level cancelled".into());
+        }
+        if points.len() <= LEAF_POINTS {
+            // Clipper applies both caps together. At a real endpoint keep
+            // its round cap. Any extra internal cap lies in the same cutter
+            // disc, approximated at the same SAG as the original joins.
+            let ends = if start_cap || end_cap {
+                EndType::Round
+            } else {
+                EndType::Butt
+            };
+            return Ok(offset(&vec![points.to_vec()], radius, ends));
+        }
+        // Overlap a complete chord so that both edges of every corner
+        // occur in one offset. Pairwise union discards interior edges
+        // before the next merge, without simplifying the surviving ones.
+        let middle = points.len() / 2;
+        let a = span(&points[..=middle], radius, start_cap, false, cancelled)?;
+        let b = span(&points[middle - 1..], radius, false, end_cap, cancelled)?;
+        Ok(union_64(&a, &b, FillRule::NonZero))
+    }
+    span(&path, radius, open, open, cancelled)
+}
+
 // Open exterior targets can be inset from the physical blank. Extend those
 // components to their actual open edge so the first band can arrive from air.
 fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
@@ -307,4 +363,54 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
         }
     }
     union_subjects_64(&live, FillRule::NonZero)
+}
+
+#[cfg(test)]
+mod continuous_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn partitions_preserve_open_caps_closed_holes_and_crossing_joins() {
+        use std::f64::consts::TAU;
+        for (segments, radius) in [(127, 0.8), (128, 1.5), (159, 3.), (254, 0.8)] {
+            for (kind, closed) in [("arc", false), ("circle", true), ("figure eight", true)] {
+                let path: Path64 = (0..=segments)
+                    .map(|i| {
+                        let t = TAU * f64::from(i) / f64::from(segments);
+                        let (x, y) = match kind {
+                            "arc" => ((t * 0.75).cos(), (t * 0.75).sin()),
+                            "circle" => (t.cos(), t.sin()),
+                            _ => (t.sin(), (2. * t).sin()),
+                        };
+                        scaled([x * 12., y * 10.])
+                    })
+                    .collect();
+                assert_eq!(path.first() == path.last(), closed);
+                let original = sweep(&path, radius);
+                let pieces = continuous_sweep(path, radius, &|| false).unwrap();
+                assert!(!original.is_empty());
+                assert_eq!(original.len(), pieces.len(), "{kind}, {segments}");
+                for (a, b) in [(&original, &pieces), (&pieces, &original)] {
+                    let outside =
+                        difference_64(a, &offset(b, SAG, EndType::Polygon), FillRule::NonZero);
+                    assert!(
+                        outside.is_empty(),
+                        "{kind}, {segments} exceeds offset tolerance"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_sweep_discards_the_entire_report() {
+        let points = (0..256).map(|i| scaled([f64::from(i), 0.])).collect();
+        let checks = std::cell::Cell::new(0);
+        let result = continuous_sweep(points, 2., &|| {
+            checks.set(checks.get() + 1);
+            checks.get() == 6
+        });
+        assert!(result.is_err());
+        assert_eq!(checks.get(), 6);
+    }
 }

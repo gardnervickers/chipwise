@@ -148,6 +148,25 @@ that needs no replay.
 
 ## Adaptive roughing
 
+Under **Add toolpath → Clear material**, **Adaptive Wavefront** remains
+the default. **Continuous Roughing** is experimental. It uses the same
+tool recipe, selected region, allowances and roughing order. The method
+chooses how to cut each level. Roughing order chooses which level comes next.
+An unavailable method or an unresolved entry never switches planners.
+
+On a turn, equal spacing between centerlines can expose very different
+amounts of the cutter. [Continuous Roughing](../crates/chipwise-adaptive/DESIGN.md#continuous-roughing)
+measures new material on the climb side of each directed cut. It tries the
+exit, travel and first part of the next cut together. A checked lift is
+still possible. The bound applies to level cuts, with a separate helical
+entry. For one-sided cutting the effective width cannot exceed the cutter
+radius. The workbench preserves the requested width and reports the cap.
+
+The [return plate comparison](research/continuous-eval/README.md) shows
+lower peak contact with more short moves, longer planning time and a little
+more material left. Compare at the same allowances and depth. A lower
+contact peak alone cannot predict the cycle time.
+
 Stepover sets the maximum distance between passes. By default radial
 engagement follows that width as a percentage of cutter diameter. A 1.2 mm
 stepover on a 6 mm end mill gives 20%. Pinning a separate 15% limit caps
@@ -155,7 +174,7 @@ the same cut at 0.9 mm. Resetting the limit restores the job setting or,
 without a job limit, follows stepover again. Turns and the fit across the
 stock can reduce the spacing further.
 
-Choose **Adaptive Wavefront → Passes → Roughing order** per operation.
+Choose **Passes → Roughing order** per roughing operation.
 The [setting](../crates/chipwise-cam/src/engine/spec/adaptive.rs) is
 `traversal` in a native job. It governs cutting order inside a qualifying
 drafted pocket or across open shelves. Assign separate operations to

@@ -5,7 +5,7 @@
 //! first. A refused arrival is replaced by the next one, down to a full
 //! retract. A pass no arrival reaches is skipped and reported.
 
-use chipwise_cam::engine::spec::heights::Retraction;
+use chipwise_cam::engine::spec::{adaptive::RoughingPlanner, heights::Retraction};
 use chipwise_geom::{Aabb2, Point2, Point3, Region2};
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
@@ -39,20 +39,46 @@ pub(super) struct Rates<'a> {
 }
 
 impl Rates<'_> {
+    /// Score the anchored path as one run, preserving bends and acceleration.
+    pub(super) fn level_seconds(
+        self,
+        depth: f64,
+        points: &[Point],
+        link: std::ops::Range<usize>,
+    ) -> f64 {
+        self.seconds(
+            None,
+            points.iter().enumerate().map(|(i, &p)| {
+                let kind = if i > 0 && link.contains(&(i - 1)) {
+                    MoveKind::Link
+                } else {
+                    MoveKind::Cut
+                };
+                at(p, depth, kind)
+            }),
+        )
+    }
+
     /// Price the transformed legs in the selected path mode with the
     /// rotaries held. Feed edits must replay this same comparison.
     pub(super) fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
-        let mut previous = from;
-        let legs = path
-            .iter()
-            .copied()
-            .filter_map(|b| {
-                let a = previous.replace(b)?;
-                let (start, end) = super::prepared::segment(&self.frame, a, b)?;
+        self.seconds(from, path.iter().copied())
+    }
+
+    fn seconds(
+        self,
+        mut previous: Option<PathPoint>,
+        path: impl ExactSizeIterator<Item = PathPoint>,
+    ) -> f64 {
+        let mut legs = Vec::with_capacity(path.len());
+        for b in path {
+            if let Some(a) = previous.replace(b)
+                && let Some((start, end)) = super::prepared::segment(&self.frame, a, b)
+            {
                 let (_, feed, _) = self.feeds.motion(a, b);
-                Some((start.to_array(), end.to_array(), feed))
-            })
-            .collect::<Vec<_>>();
+                legs.push((start.to_array(), end.to_array(), feed));
+            }
+        }
         if legs.is_empty() {
             return 0.;
         }
@@ -695,6 +721,7 @@ pub(super) fn clear_above(
 /// `floor_lead` checks a cutting chord after travel to a pass is refused.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
+    method: RoughingPlanner,
     level: &Level,
     judge: &mut J,
     abandoned: impl Fn() -> bool,
@@ -734,6 +761,16 @@ pub(super) fn level<J: ?Sized>(
     let passes: Vec<_> = passes.into_iter().map(Into::into).collect();
     let mut skipped: Vec<usize> = Vec::new();
     let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
+    // Continuous engagement assumes every earlier sweep. After a refusal
+    // only continue where even the bounding boxes of the cutter sweeps are
+    // disjoint. Propagate that restriction through every omitted successor,
+    // including entries. A fresh level starts from the judge's actual stock.
+    let continuous = method == RoughingPlanner::Continuous;
+    let mut unproved = Aabb2::empty();
+    let envelope = |path: &[Point]| {
+        Aabb2::from_points(path.iter().copied().map(Point2::from_array))
+            .expanded(level.tool_radius + crate::POSTED_TOLERANCE_MM)
+    };
     // Refused pieces of passes that were otherwise cut.
     let mut lost: Vec<Vec<Point>> = Vec::new();
     // Whether the tool stands where the planner's own route to the next
@@ -748,6 +785,11 @@ pub(super) fn level<J: ?Sized>(
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             check()?;
             on_plan = false;
+            if continuous && !unproved.is_empty() && unproved.intersects(&envelope(&entry.orbit)) {
+                unproved = unproved.union(&envelope(&entry.orbit));
+                skipped_orbits.push(entry.orbit);
+                continue;
+            }
             let mut entered = false;
             // Start just above the stock the helix can meet: where the live
             // stock proves the tool's whole sweep round the orbit empty
@@ -771,6 +813,9 @@ pub(super) fn level<J: ?Sized>(
                 // to its own arrival. Else the orbit, and every pass taking
                 // its load, is left.
                 if clear > depth {
+                    if continuous {
+                        unproved = unproved.union(&envelope(&entry.orbit));
+                    }
                     skipped_orbits.push(entry.orbit);
                     withheld += 1;
                 }
@@ -819,6 +864,9 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 on_plan = true;
             } else {
+                if continuous {
+                    unproved = unproved.union(&envelope(&entry.orbit));
+                }
                 skipped_orbits.push(entry.orbit);
             }
         }
@@ -830,7 +878,14 @@ pub(super) fn level<J: ?Sized>(
             return Err(format!("Invalid level {} removing chord", level.level));
         }
         let lost_before = lost.len();
-        if !skipped.is_empty() || !skipped_orbits.is_empty() || !lost.is_empty() {
+        if continuous {
+            if !unproved.is_empty() && unproved.intersects(&envelope(cut)) {
+                unproved = unproved.union(&envelope(cut));
+                skipped.push(index);
+                on_plan = false;
+                continue;
+            }
+        } else if !skipped.is_empty() || !skipped_orbits.is_empty() || !lost.is_empty() {
             let earlier: Vec<&[Point]> = (0..index)
                 .filter(|n| !skipped.contains(n))
                 .map(|n| passes[n].plain.as_deref().unwrap_or(&passes[n].points))
@@ -852,7 +907,7 @@ pub(super) fn level<J: ?Sized>(
             .get(index)
             .and_then(|route| route.as_deref())
             .filter(|_| on_plan);
-        // A pass the judge refuses part-way keeps what it accepts: the
+        // Wavefront can recover a pass the judge refuses part-way: the
         // moves before the refused point are offered again on their own,
         // then the rest with that point left out. Only what stays refused
         // is reported.
@@ -873,7 +928,12 @@ pub(super) fn level<J: ?Sized>(
             // split handling. Only a failed arrival can add a side lead.
             for fallback in [false, true] {
                 let (approach, stay_down) = if fallback {
-                    if cut_ok || refused_at.is_some() || heights.outside_only || arrived {
+                    if continuous
+                        || cut_ok
+                        || refused_at.is_some()
+                        || heights.outside_only
+                        || arrived
+                    {
                         break;
                     }
                     let Some(landing) = side_lead(judge, start) else {
@@ -881,7 +941,11 @@ pub(super) fn level<J: ?Sized>(
                     };
                     (Some(landing), None)
                 } else {
-                    let approach = if arrived { None } else { outside(judge, start) };
+                    let approach = if continuous || arrived {
+                        None
+                    } else {
+                        outside(judge, start)
+                    };
                     (approach, stay_down)
                 };
                 let to = approach.unwrap_or(start);
@@ -947,7 +1011,8 @@ pub(super) fn level<J: ?Sized>(
             // Offer a direct fed chord only from the previous accepted cut
             // at this depth. The planner must have kept its floor route,
             // and the live proof must pass for the direct chord itself.
-            if !cut_ok
+            if !continuous
+                && !cut_ok
                 && refused_at.is_none()
                 && !arrived
                 && !heights.outside_only
@@ -986,6 +1051,16 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 cut_any = true;
                 continue;
+            }
+            // Never invent a new cutting chord, remove the roll-in, or
+            // switch to the plain pass after a Continuous refusal.
+            if continuous {
+                unproved = unproved.union(&envelope(cut));
+                whole = false;
+                if admitted == Some(false) {
+                    withheld += 1;
+                }
+                break;
             }
             // A corner revisit uses earlier chords of the same pass as
             // clearance and engagement evidence. Splitting may lose them.
@@ -1156,12 +1231,150 @@ mod tests {
     }
 
     #[test]
+    fn continuous_rejection_preserves_whole_passes_and_propagates_to_dependent_sweeps() {
+        let original = vec![[0., 0.], [2., 0.], [3., 1.], [3., 3.]];
+        // A tangential successor and a third sweep that depends on the
+        // successor, but not directly on the first. The remote pass still fits.
+        let next = vec![[9., 0.], [9., 3.]];
+        let after = vec![[14., 0.], [14., 3.]];
+        let remote = vec![[21., 0.], [21., 3.]];
+        let mut offers = Vec::new();
+        let mut tail = None;
+        let result = super::level(
+            RoughingPlanner::Continuous,
+            &level(),
+            &mut (),
+            || false,
+            |_, _, _| true,
+            |_, _| panic!("unplanned rim lead"),
+            |_, _| panic!("unplanned side lead"),
+            |_, _, _| panic!("unplanned floor lead"),
+            |_, _, _, [_, top]| top,
+            |_| Some(Region2::default()),
+            vec![
+                crate::section::LevelPass {
+                    points: original.clone(),
+                    plain: Some(vec![[0., 0.], [3., 3.]]),
+                },
+                next.clone().into(),
+                after.clone().into(),
+                remote.clone().into(),
+            ],
+            vec![],
+            vec![],
+            &mut tail,
+            heights(),
+            0,
+            &mut |_, _, path, _| {
+                let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
+                offers.push(path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>());
+                if offers.len() == 1 {
+                    Err(cut + 1)
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(offers, [original[1..].to_vec(), remote[1..].to_vec()]);
+        assert_eq!(result.passes, 1);
+        assert_eq!(result.missed, [original, next, after]);
+        assert_eq!(tail.unwrap().xy(), remote[1]);
+    }
+
+    #[test]
+    fn continuous_only_replaces_failed_travel_with_another_checked_arrival() {
+        let first = vec![[0., 0.], [4., 0.]];
+        let second = vec![[4., 1.], [5., 2.], [5., 5.]];
+        let mut checked = Vec::new();
+        let result = super::level(
+            RoughingPlanner::Continuous,
+            &level(),
+            &mut (),
+            || false,
+            |_, _, _| true,
+            |_, _| panic!("unplanned rim lead"),
+            |_, _| panic!("unplanned side lead"),
+            |_, _, _| panic!("unplanned floor lead"),
+            |_, _, _, [_, top]| top,
+            |_| Some(Region2::default()),
+            vec![first, second.clone()],
+            vec![],
+            vec![None, Some(vec![second[0]])],
+            &mut None,
+            heights(),
+            0,
+            &mut |_, _, path, pass| {
+                if pass == 0 {
+                    return Ok(());
+                }
+                let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
+                assert_eq!(
+                    path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>(),
+                    second[1..]
+                );
+                checked.push(path[0].kind);
+                if checked.len() == 1 { Err(0) } else { Ok(()) }
+            },
+        )
+        .unwrap();
+        assert_eq!(checked, [MoveKind::Link, MoveKind::Retract]);
+        assert_eq!(result.passes, 2);
+        assert!(result.missed.is_empty());
+    }
+
+    #[test]
+    fn continuous_scores_the_full_path_in_the_operation_frame_at_its_own_feed() {
+        // Chart Y maps to part Z. Exact corners and acceleration make this
+        // cost more than a constant-speed cut of the same length.
+        let rates = Rates {
+            frame: chipwise_cam::engine::OperationFrame {
+                frame: PlaneFrame::from_axes(Point3::ZERO, Unit3::Y, Unit3::Z, 1e-8).unwrap(),
+                axis: Unit3::X,
+            },
+            ..heights().rates
+        };
+        let path = [[1., 0.], [1., 8.], [13., 8.]];
+        let seconds = |link| rates.level_seconds(-5., &path, link);
+        for (link, feed) in [(0..0, rates.feeds.cut), (0..2, rates.feeds.travel)] {
+            let rate = chipwise_toolpath::Feed::PerMinute(feed);
+            let legs = [
+                ([-5., 1., 0.], [-5., 1., 8.], rate),
+                ([-5., 1., 8.], [-5., 13., 8.], rate),
+            ];
+            assert_eq!(
+                seconds(link.clone()),
+                rates.timing.seconds(&legs, rates.feeds.travel)
+            );
+            assert!(seconds(link) > 60. * 20. / feed);
+        }
+        assert!(seconds(0..0) > seconds(0..2));
+        let mixed = [
+            (
+                [-5., 1., 0.],
+                [-5., 1., 8.],
+                chipwise_toolpath::Feed::PerMinute(rates.feeds.cut),
+            ),
+            (
+                [-5., 1., 8.],
+                [-5., 13., 8.],
+                chipwise_toolpath::Feed::PerMinute(rates.feeds.travel),
+            ),
+        ];
+        assert_eq!(
+            seconds(1..2),
+            rates.timing.seconds(&mixed, rates.feeds.travel)
+        );
+    }
+
+    #[test]
     fn refused_corner_pass_retries_without_revisits_before_splitting() {
         let base = vec![[0., 0.], [2., 0.], [3., 1.], [3., 3.]];
         let mut proposal = base.clone();
         proposal.splice(3..3, [[3., 1.5], [2., 0.], [2.8, 0.5], [3., 1.]]);
         let mut offers = Vec::new();
         let result = super::level(
+            RoughingPlanner::Wavefront,
             &level(),
             &mut (),
             || false,
@@ -1209,6 +1422,7 @@ mod tests {
                 vec![]
             };
             let result = super::level(
+                RoughingPlanner::Wavefront,
                 &level(),
                 &mut (),
                 || calls.get() >= stop_at,
@@ -1317,6 +1531,7 @@ mod tests {
             let mut accepted = Vec::<Vec<PathPoint>>::new();
             let queries = Cell::new(0);
             let driven = super::level(
+                RoughingPlanner::Wavefront,
                 &level,
                 &mut accepted,
                 || false,
@@ -1449,6 +1664,7 @@ mod tests {
             let prior = [-8.0, 11.8];
             let mut tail = None;
             let result = super::level(
+                RoughingPlanner::Wavefront,
                 &level,
                 &mut stock,
                 || false,
@@ -1621,6 +1837,7 @@ mod tests {
         };
         assert!(outside(&stock, start).is_some());
         let result = super::level(
+            RoughingPlanner::Wavefront,
             &level,
             &mut stock,
             || false,
@@ -1846,6 +2063,7 @@ mod tests {
             };
             let mut offered = Vec::new();
             let driven = super::level(
+                RoughingPlanner::Wavefront,
                 &level(),
                 &mut (),
                 || false,
@@ -1920,6 +2138,7 @@ mod tests {
             let mut starts = Vec::new();
             let mut accepted = None;
             let result = super::level(
+                RoughingPlanner::Wavefront,
                 &level,
                 &mut (),
                 || false,
@@ -2020,6 +2239,7 @@ mod tests {
             let mut stock = stock;
             let mut entry = None;
             let result = super::level(
+                RoughingPlanner::Wavefront,
                 &level,
                 &mut stock,
                 || false,
@@ -2110,6 +2330,7 @@ mod tests {
         let radius = level.tool_radius;
         let frame = plane(level.depth);
         let driven = super::level(
+            RoughingPlanner::Wavefront,
             level,
             &mut stock,
             || false,

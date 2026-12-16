@@ -1,0 +1,3 @@
+case,method,status,xyz_s,return_rates_s,xy_seconds,chords,cut_mm,cut_air_mm,link_mm,lift_motions,helix_motions,helix_mm,cut_peak_deg,cut_p99_deg,cut_peak_width_mm,cut_wrong_mm,loaded_loaded_turns_gt90,breaks,link_engaged_mm,link_stock_touched_mm2,outside_mm,overrun_mm,initial_mm2,remaining_mm2,vector_left_mm2
+oval,reserve,measured,173.43343813391442,158.98284282952824,162.8576,8779,1271.632895,3.809562,679.967933,0,1,16.959270,45.312,45.312,0.890282,0.000000,0,0,0.000000,0.000000,0.0,0.0,1116.743200,0.135200,0.14077
+bevel,reserve,measured,154.82397228249783,146.98803390843386,146.9706,8344,1221.595945,4.387886,462.302231,0,1,16.959212,45.312,45.312,0.913495,0.000000,0,0,0.000000,0.000000,0.0,0.0,1090.408800,0.750800,0.75041

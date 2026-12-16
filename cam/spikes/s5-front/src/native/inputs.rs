@@ -10,7 +10,10 @@ use chipwise_cam::{
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
     intent::{PlanarSources, RoughingExclusion, RoughingIntent, RoughingVise},
-    spec::{adaptive::Traversal, params},
+    spec::{
+        adaptive::{RoughingPlanner, Traversal},
+        params,
+    },
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
@@ -86,6 +89,7 @@ pub(super) struct Cutting<'a> {
 
 pub(super) struct Recipe<'a> {
     pub goal: &'a RoughingIntent,
+    pub method: RoughingPlanner,
     pub cutting: Cutting<'a>,
 }
 
@@ -133,6 +137,7 @@ const SLAB_SEARCH_PITCH_MM: f64 = 0.4;
 
 pub(super) fn resolve<'a>(
     input: &'a NextPlanInput<'a>,
+    name: &str,
 ) -> Result<(RoughingIntent, Cutting<'a>), String> {
     // A picked machining boundary is moved for the tool before anything
     // reads the footprint it limits.
@@ -225,7 +230,9 @@ pub(super) fn resolve<'a>(
     let ramp_angle = ramp_angle_deg(input.operation)?.map_or(DEFAULT_RAMP_ANGLE, f64::to_radians);
     let traversal = Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
     if parameter("cut_direction") != "climb" {
-        return Err("Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into());
+        return Err(format!(
+            "{name} cuts climb only. Set the cut direction to climb."
+        ));
     }
     let engagement = number("max_engagement_pct")?;
     if !(engagement > 0.0 && engagement <= 100.0) {
@@ -275,7 +282,7 @@ pub(super) fn resolve<'a>(
         .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
     // The feeds are stamped by move kind, and the
     // links are decided with their values under a question the plan
-    // asks (see `LivePattern`), so the plan is not keyed by them.
+    // asks (see `LivePattern`). Continuous also keys geometry by feed.
     let operation = input.operation;
     let machine_feed = input.machine.max_feed_mm_min;
     if !operation.ask(Arc::new(move |operation| {
@@ -1485,7 +1492,7 @@ fn roughing_keep_outs(
     part: &chipwise_geom::TriMesh,
     frame: OperationFrame,
 ) -> Result<Vec<KeepOutShape>, String> {
-    let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
+    let tool = input.tool.ok_or("Roughing needs a tool")?;
     let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
     let radius = width("diameter") * 0.5;
     let reach = width("diameter")

@@ -92,7 +92,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
-                if kind == chipwise_cam::spec::adaptive::KIND {
+                if chipwise_cam::spec::adaptive::CLIENT_KINDS.contains(&kind) {
                     actions.push(field("Reduce stepdown…", "stepdown"));
                     if detail.is_empty() {
                         detail =

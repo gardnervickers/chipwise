@@ -1,12 +1,14 @@
 //! Guided-front adaptive clearing of one level. See `DESIGN.md`.
 
 mod bitmap;
+mod continuous;
 mod corner;
 mod field;
 mod guide;
 mod link;
 
 use bitmap::Bitmap;
+pub use continuous::{TransitCost, continuous_width, plan_continuous};
 pub use field::P;
 use field::{Domain, Field, distance};
 use guide::Guide;
@@ -120,8 +122,10 @@ pub struct Input {
     pub material: Vec<Vec<P>>,
     /// Fine cell size; `None` picks `radius / 128`.
     pub cell: Option<f64>,
-    /// Free width below which the domain is not entered; `None` picks
-    /// `max(0.5 * radius, 3 mm)`.
+    /// Optional minimum free width for guide generation. With no override,
+    /// Wavefront uses `max(0.5 * radius, 3 mm)`. Continuous allows a
+    /// cutting front to advance into any legal strip and separately
+    /// groups independent entries by the minimum orbit diameter.
     pub min_clearing_width: Option<f64>,
     /// Clearance (mm) stay-down link routes keep from the domain boundary;
     /// `None` picks three quarters of a coarse cell. Raise it to what the
@@ -302,25 +306,34 @@ pub fn min_strip_room(radius: f64, min_clearing_width: f64) -> f64 {
     min_clearing_width + 2.0 * radius / 128.0 * COARSE as f64
 }
 
-pub fn plan(input: &Input) -> Output {
+struct Window {
+    origin: P,
+    cw: usize,
+    ch: usize,
+    c: f64,
+    cg: f64,
+}
+
+fn bounds(rings: &[Vec<P>]) -> (P, P) {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in rings.iter().flatten() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
+fn window(input: &Input) -> Option<Window> {
     let r = input.radius;
     let c = input.cell.unwrap_or(r / 128.0);
     let cg = c * COARSE as f64;
     let pad = 2.0 * cg;
-    let bounds = |rings: &[Vec<P>]| {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for p in rings.iter().flatten() {
-            for k in 0..2 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        (lo, hi)
-    };
     let (mut lo, mut hi) = bounds(&input.material);
     if !lo[0].is_finite() {
-        return Output::default();
+        return None;
     }
     // Work in a window round the material, not across the whole domain: a
     // small pocket on a large part costs what the pocket costs. The margin
@@ -332,8 +345,28 @@ pub fn plan(input: &Input) -> Output {
         hi[k] = (hi[k] + margin).min(hi[k].max(domain_hi[k]));
     }
     let origin = [lo[0] - pad, lo[1] - pad];
-    let cw = ((hi[0] - lo[0] + 2.0 * pad) / cg).ceil() as usize + 1;
-    let ch = ((hi[1] - lo[1] + 2.0 * pad) / cg).ceil() as usize + 1;
+    let width = ((hi[0] - lo[0] + 2.0 * pad) / cg).ceil() as usize;
+    let height = ((hi[1] - lo[1] + 2.0 * pad) / cg).ceil() as usize;
+    Some(Window {
+        origin,
+        cw: width.saturating_add(1),
+        ch: height.saturating_add(1),
+        c,
+        cg,
+    })
+}
+
+/// Construct the chart, material and legal centre field shared by the
+/// level generators. Each invocation owns its working set.
+fn prepare(input: &Input, window: Window, min_width: f64) -> Planner {
+    let Window {
+        origin,
+        cw,
+        ch,
+        c,
+        cg,
+    } = window;
+    let r = input.radius;
     let scale = |rings: &[Vec<P>], cell: f64| -> Vec<Vec<P>> {
         rings
             .iter()
@@ -346,7 +379,6 @@ pub fn plan(input: &Input) -> Output {
     };
     let mut material = Bitmap::new(cw * COARSE, ch * COARSE);
     material.fill_even_odd(&scale(&input.material, c));
-    let min_width = input.min_clearing_width.unwrap_or((0.5 * r).max(3.0));
     let domain = Domain::new(cw, ch, &scale(&input.domain, cg), 0.5 * min_width / cg);
     let mut planner = Planner {
         r,
@@ -373,7 +405,6 @@ pub fn plan(input: &Input) -> Output {
         },
     };
     planner.out.target_area = planner.material.count() as f64 * c * c;
-    let mut whole = planner.material.clone();
     // Correct subcell openings even when slot loops are turned off.
     let inset = planner.wall_clearance.max(WALL_MARGIN + cg);
     let minimum = (0.5 * min_width).max(inset + MIN_ORBIT * r);
@@ -382,8 +413,21 @@ pub fn plan(input: &Input) -> Output {
         let (lo, hi) = bounds(std::slice::from_ref(ring));
         planner.open_compact(ring, lo, hi, minimum, limit);
     }
+    planner
+}
+
+pub fn plan(input: &Input) -> Output {
+    let Some(window) = window(input) else {
+        return Output::default();
+    };
+    let min_width = input
+        .min_clearing_width
+        .unwrap_or((0.5 * input.radius).max(3.0));
+    let mut planner = prepare(input, window, min_width);
+    let (r, c) = (planner.r, planner.c);
+    let mut whole = planner.material.clone();
     if let Some(width) = input.trochoid_width {
-        planner.trochoids(width, min_width);
+        planner.trochoids(width, min_width, &input.material);
     }
     planner.drop_unreachable();
     planner.label_components();
@@ -466,14 +510,19 @@ impl Planner {
         self.domain.field.at(i, j) >= GUIDE_MARGIN_CELLS && self.domain.open_at(i, j)
     }
 
+    fn distance_to_domain(&self) -> Field {
+        let legal = WALL_MARGIN / self.cg;
+        distance(self.cw, self.ch, |i, j| {
+            f64::from(self.domain.field.at(i, j)) >= legal
+        })
+    }
+
     /// Sets aside material no legal tool centre can cut at least
     /// `REACH_CELLS` coarse cells into. A rasterised wall leaves such skins,
     /// and they would otherwise read as fronts along every wall.
     fn drop_unreachable(&mut self) {
         let (w, h) = (self.cw, self.ch);
-        let legal = WALL_MARGIN / self.cg;
-        let field = &self.domain.field;
-        let to_domain = distance(w, h, |i, j| f64::from(field.at(i, j)) >= legal);
+        let to_domain = self.distance_to_domain();
         let limit = (self.r / self.cg - REACH_CELLS) as f32;
         for j in 0..h {
             for i in 0..w {
@@ -531,7 +580,14 @@ impl Planner {
     /// Brings `dm`, the distance in coarse cells from each node to the nearest
     /// coarse cell holding material (capped at `cap`), up to date inside
     /// `dirty`. Returns whether any material is left.
-    fn refresh(&self, dm: &mut Field, dirty: &mut Option<[usize; 4]>, cap: f32) -> bool {
+    fn refresh(
+        &self,
+        dm: &mut Field,
+        front: &mut guide::Front,
+        dirty: &mut Option<[usize; 4]>,
+        cap: f32,
+        visible: impl Fn(usize, usize) -> bool,
+    ) -> bool {
         if self.material.count() == 0 {
             return false;
         }
@@ -547,13 +603,14 @@ impl Planner {
         let (c0, c1) = (a0.saturating_sub(pad), (a1 + pad).min(w - 1));
         let (d0, d1) = (b0.saturating_sub(pad), (b1 + pad).min(h - 1));
         let local = distance(c1 - c0 + 1, d1 - d0 + 1, |i, j| {
-            self.material.block_any(i + c0, j + d0, COARSE)
+            visible(i + c0, j + d0) && self.material.block_any(i + c0, j + d0, COARSE)
         });
         for j in b0..=b1 {
             for i in a0..=a1 {
                 dm.values[j * w + i] = local.at(i - c0, j - d0).min(cap);
             }
         }
+        front.update(dm, [a0, a1, b0, b1]);
         true
     }
 
@@ -585,6 +642,7 @@ impl Planner {
             height: self.ch,
             values: vec![0.0; self.cw * self.ch],
         };
+        let mut front = guide::Front::new(self.cw, self.ch, level);
         let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
         let mut last_lap: Option<Lap> = None;
         let mut clock = [std::time::Duration::ZERO; 5];
@@ -595,12 +653,12 @@ impl Planner {
         };
         for _ in 0..MAX_PASSES {
             tick(4, &mut lap);
-            if !self.refresh(&mut dm, &mut dirty, level + 3.0) {
+            if !self.refresh(&mut dm, &mut front, &mut dirty, level + 3.0, |_, _| true) {
                 break;
             }
             let dm = &dm;
             tick(0, &mut lap);
-            let guides: Vec<Guide> = guide::contours(dm, level, |i, j| {
+            let guides: Vec<Guide> = guide::contours(dm, &front, |i, j| {
                 self.guide_valid(i, j) && !self.blocked[j * self.cw + i]
             })
             .into_iter()
@@ -824,6 +882,10 @@ impl Planner {
 
     /// Pass samples along a guide, from `start` (closed guides go once round).
     fn samples(&self, guide: &Guide, start: usize) -> Vec<Sample> {
+        self.stations(guide, start, STEP, false)
+    }
+
+    fn stations(&self, guide: &Guide, start: usize, step: f64, include_knots: bool) -> Vec<Sample> {
         let n = guide.points.len();
         let mut points: Vec<P> = (0..n)
             .map(|k| self.world(guide.points[(start + k) % n]))
@@ -864,9 +926,9 @@ impl Planner {
             let (na, nb) = (vertex_normal(k), vertex_normal(k + 1));
             let turn = chipwise_trig::acos((na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0));
             let len = dist(a, b);
-            let pieces = ((len / STEP).ceil().max((turn * reach / STEP).ceil()) as usize).max(1);
+            let pieces = ((len / step).ceil().max((turn * reach / step).ceil()) as usize).max(1);
             for q in 0..pieces {
-                if q == 0 && k > 0 {
+                if q == 0 && k > 0 && !include_knots {
                     continue;
                 }
                 let t = q as f64 / pieces as f64;
@@ -957,7 +1019,7 @@ impl Planner {
     ///
     /// A strip that bends, tapers or is too narrow to orbit in is left to
     /// the ordinary passes and their minimum width.
-    fn trochoids(&mut self, width: f64, min_width: f64) {
+    fn trochoids(&mut self, width: f64, min_width: f64, material: &[Vec<P>]) {
         let (w, h) = (self.cw, self.ch);
         let legal = (WALL_MARGIN / self.cg) as f32;
         let half = 0.5 * width / self.cg;
@@ -994,7 +1056,7 @@ impl Planner {
             if self.compact.iter().any(|(n, _, _)| strip.contains(n)) {
                 continue;
             }
-            if let Some(path) = self.trochoid(&strip, min_width) {
+            if let Some(path) = self.trochoid(&strip, min_width, material) {
                 self.cut_trochoid(path);
             }
         }
@@ -1043,7 +1105,12 @@ impl Planner {
 
     /// The trochoid for one strip of coarse nodes: its entry circle and its
     /// path, or `None` when the strip is not a straight even slot.
-    fn trochoid(&self, strip: &[usize], min_width: f64) -> Option<(P, f64, Vec<P>)> {
+    fn trochoid(
+        &self,
+        strip: &[usize],
+        min_width: f64,
+        material: &[Vec<P>],
+    ) -> Option<(P, f64, Vec<P>)> {
         let w = self.cw;
         let at = |n: usize| self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
         // The strip's long axis: the principal direction of its nodes.
@@ -1164,11 +1231,40 @@ impl Planner {
             return None;
         }
         let turns = (length / self.w).ceil().max(1.0);
+        // A full revolution sweeps at most orbit + cutter radius beyond
+        // its moving centre. Project all incoming material onto the strip
+        // axis and discard only complete turns strictly outside that span.
+        // Keep the phase and pitch of the loaded turns. The shortened end
+        // walls of the outline are also entirely in air.
+        let (lo, hi) =
+            material
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &p| {
+                    let d = sub(p, mean);
+                    let t = d[0] * along[0] + d[1] * along[1];
+                    (lo.min(t), hi.max(t))
+                });
+        let pitch = length / turns;
+        let skip = |gap: f64| {
+            if pitch > 0.0 {
+                ((gap - self.cg) / pitch).floor().max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let lead = skip(lo - self.r - orbit - start);
+        let tail = skip(start + length - orbit - self.r - hi);
+        if lead + tail >= turns {
+            return None;
+        }
+        let first = lead * pitch;
+        let last = length - tail * pitch;
         let per_turn = ((std::f64::consts::TAU * orbit / STEP).ceil() as usize).max(24);
-        let centre = |t: f64| on_axis(start + t.min(length));
+        let centre = |t: f64| on_axis(start + t.min(last));
         let mut path = Vec::new();
         // One more turn at the far end closes the last crescent.
-        for k in 0..=(turns as usize + 1) * per_turn {
+        for k in lead as usize * per_turn..=((turns - tail) as usize + 1) * per_turn {
             let turn = k as f64 / per_turn as f64;
             let a = turn * std::f64::consts::TAU;
             let c = centre(length * turn / turns);
@@ -1185,17 +1281,32 @@ impl Planner {
                 c[1] + side * orbit * across[1],
             ]
         };
-        let outline = [
-            corner(far, -1.0),
-            corner(far, 1.0),
-            corner(near, 1.0),
-            corner(near, -1.0),
-            corner(far, -1.0),
-        ];
-        if outline.iter().all(|p| self.clear_at(*p)) {
-            for pair in outline.windows(2) {
+        let outline = |a, b| {
+            [
+                corner(b, -1.0),
+                corner(b, 1.0),
+                corner(a, 1.0),
+                corner(a, -1.0),
+                corner(b, -1.0),
+            ]
+        };
+        let original = outline(near, far);
+        let trimmed = outline(near + first, far - tail * pitch);
+        if original.iter().all(|p| self.clear_at(*p)) {
+            // Keep the original sampling phase along the two long walls.
+            // Changing it perturbs the raster stock even on identical lines.
+            let span = far - near;
+            let head = first / span;
+            let end = tail * pitch / span;
+            for (side, pair) in original.windows(2).enumerate() {
+                let (pair, lo, hi) = match side {
+                    1 => (pair, end, 1.0 - head),
+                    3 => (pair, head, 1.0 - end),
+                    _ => (&trimmed[side..=side + 1], 0., 1.),
+                };
                 let steps = (dist(pair[0], pair[1]) / STEP).ceil().max(1.0) as usize;
-                for k in 0..=steps {
+                for k in (lo * steps as f64).ceil() as usize..=(hi * steps as f64).floor() as usize
+                {
                     let t = k as f64 / steps as f64;
                     path.push([
                         pair[0][0] + t * (pair[1][0] - pair[0][0]),
@@ -1218,7 +1329,7 @@ impl Planner {
                 self.material.disc_count(f[0], f[1], reach)
             })
             .sum();
-        (stock as f64 * self.c * self.c >= MIN_TROCHOID_AREA).then(|| (centre(0.0), orbit, path))
+        (stock as f64 * self.c * self.c >= MIN_TROCHOID_AREA).then(|| (centre(first), orbit, path))
     }
 
     fn cut_trochoid(&mut self, (centre, loops, path): (P, f64, Vec<P>)) {
@@ -1663,6 +1774,22 @@ impl Planner {
     }
 
     fn link(&mut self, from: P, to: P, dm: &Field, free_level: f32, stock: &Bitmap) -> Motion {
+        self.route_with(from, to, dm, free_level, |planner, points| {
+            planner.link_touches(points, stock)
+        })
+    }
+
+    /// Use the caller's sweep test while relaxing and shortening a route.
+    /// A shortcut which violates the actual transit envelope must leave the
+    /// original bends available to the caller.
+    fn route_with(
+        &mut self,
+        from: P,
+        to: P,
+        dm: &Field,
+        free_level: f32,
+        blocked: impl Fn(&Self, &[P]) -> bool,
+    ) -> Motion {
         let inside = GUIDE_MARGIN_CELLS.max((self.wall_clearance / self.cg) as f32);
         let free =
             |i: usize, j: usize| dm.at(i, j) >= free_level && self.domain.field.at(i, j) >= inside;
@@ -1721,7 +1848,7 @@ impl Planner {
         // Few long chords: a link is travel in air, and every chord is a
         // move the machine starts and ends. The check below judges the
         // chords that are output.
-        let touches = |points: &[P]| self.link_touches(points, stock);
+        let touches = |points: &[P]| blocked(self, points);
         // The coarse chords use part of the room the route keeps from the
         // stock, so they are sized to it; where even that touches, the
         // closely followed route is tried before lifting.
@@ -1891,8 +2018,9 @@ impl Planner {
             })
     }
 
-    /// Helix entry into a pocket the tool cannot reach from cleared space.
-    fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
+    /// Find an entry in a component unreachable from air. Each planner
+    /// consumes the orbit according to its own stock representation.
+    fn entry_orbit(&mut self, dm: &Field, free_level: f32) -> Option<(Vec<P>, Vec<(P, f64)>)> {
         let (w, h) = (self.cw, self.ch);
         let mut reachable = std::collections::HashSet::new();
         for n in 0..w * h {
@@ -1901,51 +2029,61 @@ impl Planner {
             }
         }
         let touch = (self.r / self.cg) as f32;
-        let mut best: Option<(f32, usize)> = None;
-        for n in 0..w * h {
-            let component = self.components[n];
-            if component == 0 || reachable.contains(&component) || dm.values[n] > touch {
-                continue;
-            }
-            let clearance = self.domain.field.values[n];
-            if best.is_none_or(|b| clearance > b.0) {
-                best = Some((clearance, n));
-            }
-        }
-        let (clearance, n) = best?;
-        // Use the exact opening only while its centre still touches material
-        // in this same inaccessible component.
-        let (centre, clearance) = self
-            .compact
-            .iter()
-            .find(|&&(k, _, _)| self.components[k] == self.components[n] && dm.values[k] <= touch)
-            .map(|&(_, centre, radius)| (centre, radius))
-            .unwrap_or_else(|| {
-                let node = [(n % w) as f64 + 0.5, (n / w) as f64 + 0.5];
-                (self.world(node), f64::from(clearance) * self.cg)
-            });
-        // Keep the orbit inside the wall by the caller's clearance, so its
-        // check of the descent sees the pocket the level above cut and not
-        // the uncut skin on the wall.
-        let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
-        let room = clearance - inset;
-        let orbit = (0.9 * self.r).min(room);
-        let (points, discs) = if orbit >= MIN_ORBIT * self.r {
-            (round_orbit(centre, orbit), vec![(centre, self.r + orbit)])
-        } else if let Some(entry) = self.slot_entry(centre, room, inset) {
-            entry
-        } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
-            entry
-        } else {
-            // Too tight to enter. Block it so the level can finish.
-            let component = self.components[n];
-            for m in 0..w * h {
-                if self.components[m] == component {
-                    self.components[m] = 0;
+        loop {
+            let mut best: Option<(f32, usize)> = None;
+            for n in 0..w * h {
+                let component = self.components[n];
+                if component == 0 || reachable.contains(&component) || dm.values[n] > touch {
+                    continue;
+                }
+                let clearance = self.domain.field.values[n];
+                if best.is_none_or(|b| clearance > b.0) {
+                    best = Some((clearance, n));
                 }
             }
-            return self.helix(dm, free_level, pos);
-        };
+            let (clearance, n) = best?;
+            // Use the exact opening only while its centre still touches material
+            // in this same inaccessible component.
+            let (centre, clearance) = self
+                .compact
+                .iter()
+                .find(|&&(k, _, _)| {
+                    self.components[k] == self.components[n] && dm.values[k] <= touch
+                })
+                .map(|&(_, centre, radius)| (centre, radius))
+                .unwrap_or_else(|| {
+                    let node = [(n % w) as f64 + 0.5, (n / w) as f64 + 0.5];
+                    (self.world(node), f64::from(clearance) * self.cg)
+                });
+            // Keep the orbit inside the wall by the caller's clearance, so its
+            // check of the descent sees the pocket the level above cut and not
+            // the uncut skin on the wall.
+            let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
+            let room = clearance - inset;
+            let orbit = (0.9 * self.r).min(room);
+            let (points, discs) = if orbit >= MIN_ORBIT * self.r {
+                (round_orbit(centre, orbit), vec![(centre, self.r + orbit)])
+            } else if let Some(entry) = self.slot_entry(centre, room, inset) {
+                entry
+            } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
+                entry
+            } else {
+                // Too tight to enter. Block it so the level can finish.
+                let component = self.components[n];
+                for m in 0..w * h {
+                    if self.components[m] == component {
+                        self.components[m] = 0;
+                    }
+                }
+                continue;
+            };
+            return Some((points, discs));
+        }
+    }
+
+    /// Helix entry into a pocket the tool cannot reach from cleared space.
+    fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
+        let (points, discs) = self.entry_orbit(dm, free_level)?;
         self.entry_from = self.helix_discs.len();
         for &(at, reach) in &discs {
             let f = self.fine(at);

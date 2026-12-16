@@ -1,0 +1,352 @@
+//! Continuous roughing in a physical cutting chart.
+//!
+//! Distance contours supply orientation and topology only. The trajectory
+//! consumes incoming stock in order, measuring the radial position of every
+//! newly swept cell relative to the *directed* cutter chord.
+use super::*;
+use bitmap::Trial;
+
+mod advance;
+mod join;
+
+// Spacing of the initial station mesh. A radius subtends about 2.4°
+// per step. Straight, engaged spans are extended during the march.
+const STATIONS_PER_RADIUS: f64 = 24.;
+
+struct FrontChoice {
+    guide: Guide,
+    start: usize,
+    carry: Option<P>,
+}
+
+/// Score a complete level transition, with the start included. Leg i
+/// joins points i and i+1. Only legs within the supplied range travel at
+/// link feed. Score the whole proposal to keep the rates through the seams.
+pub type TransitCost<'a> = dyn Fn(&[P], std::ops::Range<usize>) -> f64 + 'a;
+
+struct Control<'a> {
+    cancelled: &'a dyn Fn() -> bool,
+    seconds: &'a TransitCost<'a>,
+}
+
+impl Control<'_> {
+    fn check(&self) -> Result<(), String> {
+        if (self.cancelled)() {
+            return Err("Continuous roughing cancelled.".into());
+        }
+        Ok(())
+    }
+}
+
+/// The advancing edge of a one-sided climb cut ends at the cutter centreline.
+/// Use the same bound when resolving the recipe and when planning a level
+/// directly. Opening ramps have their own motion and engagement.
+pub fn continuous_width(radius: f64, requested: f64) -> f64 {
+    requested.min(radius)
+}
+
+/// Plan climb cuts on incoming level material in a held-axis chart.
+/// The engagement envelope for each directed cutting chord is the smaller
+/// of width of cut and radius. Opening orbits are separate ramp moves.
+/// Residual area is measured from the actual swept cells, including material
+/// too narrow to enter. Cancellation discards all trial motion.
+/// See [TransitCost] for the directed transition and travel convention.
+pub fn plan_continuous(
+    input: &Input,
+    cancelled: &dyn Fn() -> bool,
+    seconds: &TransitCost<'_>,
+) -> Result<Output, String> {
+    let control = Control { cancelled, seconds };
+    control.check()?;
+    let positive = |x: f64| x > 0. && x.is_finite();
+    if !positive(input.radius)
+        || !positive(input.width_of_cut)
+        || input.width_of_cut > 2. * input.radius
+        || !positive(2. * input.radius)
+        || [
+            input.min_clearing_width,
+            input.link_clearance,
+            input.trochoid_width,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_finite() || v < 0.)
+        || input.cell.is_some_and(|c| !positive(c))
+        || input
+            .domain
+            .iter()
+            .chain(&input.material)
+            .any(|ring| ring.len() < 3 || ring.iter().flatten().any(|x| !x.is_finite()))
+    {
+        return Err("Continuous roughing requires finite regions, a positive radius and a width within the tool diameter.".into());
+    }
+    let Some(window) = window(input) else {
+        return Ok(Output::default());
+    };
+    // Distance fields, the route search and the trial all scale with the
+    // same coarse grid. Decline an oversized window before allocating it.
+    const MAX_NODES: usize = 16 * 1024 * 1024;
+    if !positive(window.cg)
+        || window.cg >= input.radius
+        || window.cw.saturating_mul(window.ch) > MAX_NODES
+        || !window.origin.iter().all(|x| x.is_finite())
+    {
+        return Err("Continuous roughing needs a resolvable level within its grid budget. Use a larger cutter or a smaller machining boundary.".into());
+    }
+    // A neck too thin for the minimum round orbit can connect two
+    // chambers geometrically without giving a cutting front access to
+    // both. Keep their independent entry candidates until stock proves
+    // them unnecessary. The orbit builder still checks actual fit.
+    let guide_width = input.min_clearing_width.unwrap_or(0.);
+    let entry_width = guide_width.max(2. * MIN_ORBIT * input.radius);
+    let mut planner = prepare(input, window, entry_width);
+    planner.w = continuous_width(input.radius, input.width_of_cut);
+    control.check()?;
+    planner.label_components();
+    // Once entry components are fixed, an advancing front needs only
+    // legal chords, bounded engagement and the caller's width policy.
+    if guide_width < entry_width {
+        planner.domain.set_opening(0.5 * guide_width / planner.cg);
+    }
+    planner.flow(&control)?;
+    control.check()?;
+    planner.out.left_area = planner.material.count() as f64 * planner.c * planner.c;
+    Ok(planner.out)
+}
+
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn offset(p: P, u: P, d: f64) -> P {
+    [p[0] + d * u[0], p[1] + d * u[1]]
+}
+
+impl Planner {
+    fn legal(&self, a: P, b: P) -> bool {
+        self.domain.contains_chord(
+            self.coarse(a),
+            self.coarse(b),
+            WALL_MARGIN / self.cg,
+            0.001 / self.cg,
+        )
+    }
+
+    fn tip(&self) -> Option<P> {
+        self.out.motions.last()?.points.last().copied()
+    }
+
+    /// Near the reach limit, the centre of a coarse block can lie beyond
+    /// the cutter even though stock along its inner edge is still reachable.
+    /// Only the guide uses this test. The sweep always sees all live cells.
+    fn guides_stock(&self, reach: &Field, i: usize, j: usize) -> bool {
+        let room = (self.r / self.cg) as f32 - reach.at(i, j);
+        if room >= 1. {
+            return true;
+        }
+        if room < -0.5 {
+            return false;
+        }
+        let first = [i * COARSE, j * COARSE];
+        for y in first[1]..first[1] + COARSE {
+            for x in first[0]..first[0] + COARSE {
+                if self.material.block_any(x, y, 1)
+                    && reach.sample([
+                        (x as f64 + 0.5) / COARSE as f64,
+                        (y as f64 + 0.5) / COARSE as f64,
+                    ]) <= (self.r - self.c) / self.cg
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    // Start on the longest front. Otherwise prefer the next revolution of
+    // the cut in progress, then the closest legal start. Stable contour
+    // order breaks equal distances.
+    fn next_front(&self, dm: &Field, front: &guide::Front, tip: Option<P>) -> Option<FrontChoice> {
+        let (cost, start, guide) = guide::contours(dm, front, |i, j| {
+            self.guide_valid(i, j) && !self.blocked[j * self.cw + i]
+        })
+        .into_iter()
+        .filter_map(|g| {
+            let len = guide::length(&g.points, g.closed) * self.cg;
+            if len < self.cg * 2. {
+                return None;
+            }
+            let g = guide::smooth(&g, (self.r / 8.).max(self.cg * 2.) / self.cg);
+            let (start, d) = match tip {
+                None => (0, -len),
+                Some(p) if g.closed => {
+                    let (start, d) = g
+                        .points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &q)| (i, dist(p, self.world(q))))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+                    (
+                        start,
+                        if d < self.w + self.standoff + self.cg * 2. {
+                            -1.
+                        } else {
+                            d
+                        },
+                    )
+                }
+                Some(p) => (0, dist(p, self.world(g.points[0]))),
+            };
+            Some((d, start, g))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let carry = if guide.closed && cost < 0. { tip } else { None };
+        Some(FrontChoice {
+            guide,
+            start,
+            carry,
+        })
+    }
+
+    fn open_front(
+        &mut self,
+        dm: &Field,
+        free: f32,
+        tip: Option<P>,
+        trial: &mut Trial,
+        dirty: &mut Option<[usize; 4]>,
+    ) -> Result<bool, String> {
+        // An entry can establish a new core. Replay only the actual
+        // chords of its final orbit in the cutting plane.
+        let Some((orbit, _)) = self.entry_orbit(dm, free) else {
+            return Ok(false);
+        };
+        let mut removed = 0;
+        for ab in orbit.windows(2) {
+            if !self.legal(ab[0], ab[1]) {
+                return Err("Continuous roughing entry does not fit the cutting region.".into());
+            }
+            removed += trial
+                .sweep(self.fine(ab[0]), self.fine(ab[1]), self.r / self.c)
+                .cells;
+        }
+        if removed == 0 {
+            return Err("Continuous roughing could not open a new stock front.".into());
+        }
+        trial.commit(&mut self.material);
+        self.touch(dirty, &orbit, self.r);
+        if let Some(at) = tip {
+            self.out.motions.push(Motion {
+                kind: Kind::Lift,
+                plain: None,
+                points: vec![at, orbit[0]],
+            })
+        }
+        self.out.motions.push(Motion {
+            kind: Kind::Helix,
+            plain: None,
+            points: orbit,
+        });
+        Ok(true)
+    }
+
+    // With the right edge on stock, crossing the centre line would put
+    // fresh material on the other side of the cutter.
+    fn width_limit(&self) -> f64 {
+        self.w / self.c
+    }
+
+    fn flow(&mut self, control: &Control<'_>) -> Result<(), String> {
+        let level = ((self.r + self.standoff) / self.cg + 0.5) as f32 + 0.013_7;
+        let free = ((self.r + self.standoff) / self.cg - 0.5) as f32;
+        let reach = self.distance_to_domain();
+
+        let mut dm = Field {
+            width: self.cw,
+            height: self.ch,
+            values: vec![0.; self.cw * self.ch],
+        };
+        let mut front = guide::Front::new(self.cw, self.ch, level);
+        let mut trial = Trial::new(&self.material);
+        let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
+        for _ in 0..MAX_PASSES {
+            control.check()?;
+            if !self.refresh(&mut dm, &mut front, &mut dirty, level + 3., |i, j| {
+                self.guides_stock(&reach, i, j)
+            }) {
+                return Ok(());
+            }
+            let tip = self.tip();
+            let Some(FrontChoice {
+                guide: g,
+                start,
+                carry,
+            }) = self.next_front(&dm, &front, tip)
+            else {
+                if !self.open_front(&dm, free, tip, &mut trial, &mut dirty)? {
+                    return Ok(());
+                }
+                continue;
+            };
+            let stations =
+                self.stations(&g, start, (self.r / STATIONS_PER_RADIUS).max(self.cg), true);
+
+            let mut run = self.advance(&mut trial, &stations, carry, control)?;
+            if run.cells == 0 && carry.is_some() {
+                run = self.advance(&mut trial, &stations, None, control)?;
+            }
+            if run.cells == 0 {
+                self.out.rejected_passes += 1;
+                self.retire(&g, start, run.complete);
+                continue;
+            }
+            // Returning through another part of the first cut can change
+            // contact. Replay the selected transition and successor once on
+            // the incoming material before advancing the stock front.
+            trial.discard(&self.material);
+            if !g.closed {
+                self.roll_exit(&mut run, &mut trial)
+            }
+            let motions = self.connect(&run, control, &dm, free, &mut trial)?;
+            for motion in motions {
+                if motion.kind == Kind::Cut {
+                    self.touch(&mut dirty, &motion.points, self.r);
+                    for (i, ab) in motion.points.windows(2).enumerate() {
+                        if i % 128 == 0 {
+                            control.check()?
+                        }
+                        let contact =
+                            trial.sweep(self.fine(ab[0]), self.fine(ab[1]), self.r / self.c);
+                        if contact.cells > 0 {
+                            let limit = self.width_limit();
+                            if contact.width > limit {
+                                return Err("Continuous roughing could not keep the requested engagement at a join.".into());
+                            }
+                            self.out.load.push((contact.width / limit) as f32);
+                        }
+                    }
+                }
+                self.emit_continuous(motion);
+            }
+            trial.commit(&mut self.material);
+            self.out.passes += 1;
+        }
+        Err("Continuous roughing exhausted its level work limit.".into())
+    }
+
+    // A failed start should not disqualify all other starts along a
+    // contour. Retire its full length only after walking every station.
+    fn retire(&mut self, guide: &Guide, start: usize, all: bool) {
+        for &[x, y] in if all {
+            &guide.points[..]
+        } else {
+            &guide.points[start..=(start + 1).min(guide.points.len() - 1)]
+        } {
+            let (i, j) = (x.floor() as usize, y.floor() as usize);
+            for b in j.saturating_sub(1)..=(j + 1).min(self.ch - 1) {
+                for a in i.saturating_sub(1)..=(i + 1).min(self.cw - 1) {
+                    self.blocked[b * self.cw + a] = true;
+                }
+            }
+        }
+    }
+}

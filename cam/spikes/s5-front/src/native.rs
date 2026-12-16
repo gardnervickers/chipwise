@@ -12,7 +12,7 @@ use chipwise_cam::engine::{
     AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
     PlanOperation, PlannedOperation,
 };
-use chipwise_cam::spec::adaptive::{Traversal, TraversalUse};
+use chipwise_cam::spec::adaptive::{self, RoughingPlanner, Traversal, TraversalUse};
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking, TransferTiming},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
@@ -64,19 +64,36 @@ pub struct Settings {
 
 pub struct NativeAdapter {
     planner: Box<dyn LevelPlanner>,
+    supports_continuous: bool,
     settings: Settings,
 }
 
 impl NativeAdapter {
+    /// Native operation selection. Unmarked operations retain PolygonFlow.
+    pub fn built_in(settings: Settings) -> Self {
+        Self {
+            planner: Box::new(crate::PolygonFlow),
+            supports_continuous: true,
+            settings,
+        }
+    }
+
+    /// A replacement for the default generator. A custom level planner
+    /// has no implicit authority to handle the experimental method.
     pub fn new(planner: impl LevelPlanner + 'static, settings: Settings) -> Self {
         Self {
             planner: Box::new(planner),
+            supports_continuous: false,
             settings,
         }
     }
 }
 
 impl NextPlanner for NativeAdapter {
+    fn supports_continuous_roughing(&self) -> bool {
+        self.supports_continuous
+    }
+
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -87,10 +104,18 @@ impl NextPlanner for NativeAdapter {
             operation: op.id().to_owned(),
             message,
         };
+        let method = op.roughing_planner().map_err(invalid)?;
+        let name = match method {
+            RoughingPlanner::Wavefront => adaptive::LABEL,
+            RoughingPlanner::Continuous if self.supports_continuous => adaptive::CONTINUOUS_LABEL,
+            RoughingPlanner::Continuous => {
+                return Err(invalid(adaptive::CONTINUOUS_UNAVAILABLE.into()));
+            }
+        };
         if self.settings.load_control != LoadControl::SteadyEngagement {
-            return Err(invalid(
-                "Adaptive Wavefront only cuts at a constant feed with steady engagement.".into(),
-            ));
+            return Err(invalid(format!(
+                "{name} only cuts at a constant feed with steady engagement."
+            )));
         }
         let tool = input.require_tool_id("Native adapter requires a resolved tool ID")?;
         // Publishing stamps the spindle speed independently of the path.
@@ -100,12 +125,14 @@ impl NextPlanner for NativeAdapter {
                     .as_f64()
                     .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
             }))
-            .ok_or_else(|| {
-                invalid("Adaptive Wavefront requires a positive spindle speed.".into())
-            })?;
-        let (objective, cutting) = inputs::resolve(&input).map_err(invalid)?;
+            .ok_or_else(|| invalid(format!("{name} requires a positive spindle speed.")))?;
+        let (objective, cutting) = inputs::resolve(&input, name).map_err(invalid)?;
         input.plan_intent(tool, objective, chain, |goal| {
-            let recipe = inputs::Recipe { goal, cutting };
+            let recipe = inputs::Recipe {
+                goal,
+                cutting,
+                method,
+            };
             self.generate(&input, chain, tool, rpm, recipe)
         })
     }
@@ -206,13 +233,15 @@ impl NativeAdapter {
         // out on the way it did.
         let choices = pattern.choices.into_inner().expect("arrival choices");
         // Failed trials can become admissible after a feed edit. Their
-        // arrival choices stay in the reuse decision. Opt-in comparisons
-        // also compare elapsed traversal at the resolved feed values.
-        let compared_at = (recipe.goal.traversal == Traversal::Compare).then_some([
-            recipe.cutting.cut_feed,
-            recipe.cutting.entry_feed,
-            recipe.cutting.ramp_feed,
-        ]);
+        // arrival choices stay in the reuse decision. Geometry in Continuous
+        // and order in Compare also depend on the actual elapsed times.
+        let compared_at = (recipe.method == RoughingPlanner::Continuous
+            || recipe.goal.traversal == Traversal::Compare)
+            .then_some([
+                recipe.cutting.cut_feed,
+                recipe.cutting.entry_feed,
+                recipe.cutting.ramp_feed,
+            ]);
         op.ask(Arc::new(move |op| {
             inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
                 let now = rates(&timing, frame, machine_feed, feeds);
@@ -292,7 +321,7 @@ impl Pattern for LivePattern<'_> {
             Stage::Pattern,
             None,
             PlanErrorKind::InvalidInput,
-            "Adaptive Wavefront requires the prepared connector audit.",
+            "Native roughing requires the prepared connector audit.",
         ))
     }
 
@@ -572,7 +601,9 @@ impl LivePattern<'_> {
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
             rates: self.rates(),
-            choices: Some(&self.choices),
+            // Continuous binds the exact rates. Retaining every rejected
+            // alternative to replay arrival order on a changed rate buys no reuse.
+            choices: (self.recipe.method == RoughingPlanner::Wavefront).then_some(&self.choices),
         };
         let mut index = 0;
         let mut extra_levels = 0;
@@ -1063,6 +1094,23 @@ impl LivePattern<'_> {
                         branch.take_branch(descent);
                     }
                 }
+                if self.recipe.method == RoughingPlanner::Continuous && direct_reserve.is_some() {
+                    // Compare already checks the result against ordinary
+                    // levels. A direct return needs proof that the new
+                    // footprint did not discard a strip at the shelf.
+                    let shelf = &shelf.levels[shelf.crossing + 1];
+                    let mut budget = taper::COVERAGE_BOX_BUDGET;
+                    if !taper::target_clear(
+                        ctx,
+                        judge.stock(),
+                        &shelf.section.removable,
+                        shelf.level.depth,
+                        heights.blank_top,
+                        &mut budget,
+                    )? {
+                        return Ok(false);
+                    }
+                }
                 return Ok(branch.removal_confined(
                     &self.recipe.goal.frame,
                     bounds,
@@ -1281,6 +1329,7 @@ impl LivePattern<'_> {
             LevelAdmission::Continuation(bounds) => Some(bounds),
             _ => None,
         };
+        let wavefront = self.recipe.method == RoughingPlanner::Wavefront;
         let revisit = matches!(admission, LevelAdmission::Shoulder { revisit: true });
         let wall = matches!(admission, LevelAdmission::Wall { .. });
         let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
@@ -1307,7 +1356,10 @@ impl LivePattern<'_> {
                     judge,
                     &mut level,
                     cut_here,
-                    cut_below && !revisit,
+                    // Wavefront's shoulder return proposes full rows and
+                    // proves any omitted prefix is air. Continuous instead
+                    // regenerates on the post-descent footprint.
+                    cut_below && !(wavefront && revisit),
                     &progress.cut_above,
                 )
             })?;
@@ -1332,7 +1384,9 @@ impl LivePattern<'_> {
         // From the deeper cuts, the stock inside the programmed wall band
         // was cleared below the tip plane. Try the contour while this
         // stronger clearance is still the relevant evidence.
-        let mut contour_passes = if wall {
+        // The independent contour generator has no Continuous engagement
+        // evidence. In that mode the kernel owns the entire wall target.
+        let mut contour_passes = if wavefront && wall {
             let passes = self.finish_wall(
                 ctx, judge, index, &level, heights, model, prepared, progress, clock, 0, true,
             )?;
@@ -1349,7 +1403,16 @@ impl LivePattern<'_> {
             0
         };
         let plan = clock.time(3, || {
-            if revisit {
+            if !wavefront {
+                let rates = self.rates();
+                crate::polygon_flow::continuous(
+                    &level,
+                    wall,
+                    &|| ctx.cancellation.is_cancelled(),
+                    &|points, link| rates.level_seconds(level.depth, points, link),
+                )
+                .map(Some)
+            } else if revisit {
                 shoulder::return_plan(ctx, judge.stock(), &self.recipe, &level, self.planner)
             } else if wall {
                 self.planner.plan_taper_wall(&level).map(Some)
@@ -1397,7 +1460,7 @@ impl LivePattern<'_> {
         {
             return Ok(false);
         }
-        if (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
+        if wavefront && (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
             contour_passes = self.finish_wall(
                 ctx,
                 judge,
@@ -1593,6 +1656,7 @@ impl LivePattern<'_> {
     ) -> Result<drive::Driven, String> {
         let frame = inputs::landing_frame(ctx, level.depth)?;
         drive::level(
+            self.recipe.method,
             level,
             judge,
             || ctx.cancellation.is_cancelled(),
@@ -1754,4 +1818,11 @@ fn resolved<'a>(op: PlanOperation<'a>, key: &str) -> &'a Value {
         .or_else(|| op.overrides().get(key))
         .or_else(|| op.calculated().get(key))
         .unwrap_or(&Value::Null)
+}
+
+#[test]
+fn only_the_dual_native_registration_accepts_continuous() {
+    let settings = Settings::default();
+    assert!(NativeAdapter::built_in(settings).supports_continuous_roughing());
+    assert!(!NativeAdapter::new(crate::PolygonFlow, settings).supports_continuous_roughing());
 }

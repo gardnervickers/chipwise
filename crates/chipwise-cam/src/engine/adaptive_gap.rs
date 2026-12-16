@@ -26,7 +26,7 @@ pub enum AdaptiveGapReason {
 impl AdaptiveGapReason {
     fn explanation(self) -> &'static str {
         match self {
-            Self::EngagementLimitedSlot => "slot too narrow for the engagement setting",
+            Self::EngagementLimitedSlot => "cut limited by radial engagement",
             Self::NoLegalHelix => "pocket has no room for a helix entry",
             Self::BoundedPocketFront => "pocket could not be cleared within the engagement setting",
             Self::BoundedOpenFront => {
@@ -58,25 +58,28 @@ impl AdaptiveGap {
         (!bounds.is_empty()).then(|| bounds.center().to_array())
     }
 
-    /// Length of the region's outline, holes included.
-    fn perimeter_mm(&self) -> f64 {
-        self.rings
-            .iter()
-            .map(|ring| {
-                ring.iter()
-                    .zip(ring.iter().cycle().skip(1))
-                    .map(|(a, b)| chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]))
-                    .sum::<f64>()
-            })
-            .sum()
-    }
-
-    /// The short side of the rectangle with the region's area and outline
-    /// length: the width of a slot, exactly when the region is a rectangle.
+    /// Measure the short side of a rectangular residue in its own plane.
+    /// A region with holes or an irregular outline has no single slot width.
     pub fn width_mm(&self) -> Option<f64> {
-        let half = 0.5 * self.perimeter_mm();
-        let spread = half * half - 4.0 * self.area_mm2;
-        (half > 0.0 && spread >= 0.0).then(|| 0.5 * (half - spread.sqrt()))
+        let [ring] = self.rings.as_slice() else {
+            return None;
+        };
+        let corners = match ring.as_slice() {
+            [a, b, c, d] => [*a, *b, *c, *d],
+            [a, b, c, d, end] if a == end => [*a, *b, *c, *d],
+            _ => return None,
+        };
+        let [a, b, c, d] = corners.map(Point3::from_array);
+        let (u, v) = (b - a, d - a);
+        let (length, height) = (u.length(), v.length());
+        let width = length.min(height);
+        // Check both parallelogram closure and the right angle in 3D.
+        let tolerance = 1e-9 * width;
+        (width > 0.0
+            && width.is_finite()
+            && (c - b - v).length() <= tolerance
+            && u.dot(v).abs() <= 1e-9 * length * height)
+            .then_some(width)
     }
 
     pub fn note(&self) -> String {
@@ -95,14 +98,22 @@ impl AdaptiveGap {
 /// The largest region of a refusal's stock, which says more about why the
 /// tool cut nothing than whichever sliver the kernel happened to list first.
 pub(crate) fn largest(gaps: &[AdaptiveGap]) -> Option<&AdaptiveGap> {
-    gaps.iter()
-        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+    gaps.iter().max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
 }
 
-/// One plain line about the stock an adaptive leaves, with where, for the
-/// toolpath's row: the widest region it leaves, if any region is larger
-/// than the corners a round tool always leaves. `tool_diameter` names the
-/// tool the gaps are too narrow for.
+/// Show millimetres to the nearest micron without rounding a thin strip to zero.
+pub(super) fn width_text(mm: f64) -> String {
+    if mm < 0.001 {
+        return mm.to_string();
+    }
+    format!("{mm:.3}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+/// Report the largest significant region and the planner's cause. A residual
+/// strip's width describes remaining stock, not the opening between walls.
 pub(crate) fn stock_left_warning(
     gaps: &[AdaptiveGap],
     tool_diameter: Option<f64>,
@@ -114,38 +125,15 @@ pub(crate) fn stock_left_warning(
         .iter()
         .filter(|gap| gap.area_mm2 >= least)
         .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
-    // A strip's width is close to twice its area over its outline length.
-    let perimeter = gap.perimeter_mm();
-    let width = (perimeter > 0.0).then(|| 2.0 * gap.area_mm2 / perimeter);
-    let fit = matches!(
-        gap.reason,
-        AdaptiveGapReason::OutsideToolReach
-            | AdaptiveGapReason::NarrowerThanMinimumClearingWidth
-            | AdaptiveGapReason::CentreClearanceMargin
-            | AdaptiveGapReason::NoLegalHelix
-            | AdaptiveGapReason::EngagementLimitedSlot
-    );
-    let size = |mm: f64| {
-        if mm >= 1.0 {
-            format!("{mm:.0}")
-        } else {
-            format!("{mm:.1}")
-        }
-    };
-    let text = match (fit, width, tool_diameter) {
-        (true, Some(width), Some(diameter)) => format!(
-            "Stock left: {} mm gaps too narrow for the {} mm tool",
-            size(width),
-            size(diameter)
-        ),
-        (true, Some(width), None) => {
-            format!(
-                "Stock left: {} mm gaps too narrow for the tool",
-                size(width)
-            )
+    let mut text = match (gap.reason, tool_diameter) {
+        (AdaptiveGapReason::NarrowerThanMinimumClearingWidth, Some(diameter)) => {
+            format!("Stock left: gaps too narrow for the {diameter} mm tool")
         }
         _ => format!("Stock left: {}", gap.reason.explanation()),
     };
+    if let Some(width) = gap.width_mm() {
+        text.push_str(&format!(" (strip {} mm wide)", width_text(width)));
+    }
     Some(json!({"text": text, "xyzPart": gap.location()}))
 }
 
@@ -236,11 +224,99 @@ mod place_tests {
     #[test]
     fn the_largest_region_is_named_with_its_width() {
         let mut slot = square(0., 0., 5., 36.);
-        slot.rings = vec![vec![[0., 0., 5.], [12., 0., 5.], [12., 3., 5.], [0., 3., 5.]]];
+        slot.rings = vec![vec![
+            [0., 0., 5.],
+            [12., 0., 5.],
+            [12., 3., 5.],
+            [0., 3., 5.],
+        ]];
         let gaps = [square(14., 0., 5., 0.2), slot.clone()];
         assert_eq!(largest(&gaps), Some(&slot));
         let width = slot.width_mm().expect("a strip has a width");
         assert!((width - 3.0).abs() < 1e-9, "{width}");
+    }
+
+    #[test]
+    fn thin_skin_reports_engagement_without_inventing_a_slot() {
+        let mut skin = square(0., 0., 5., 300. * 200. - 299.976 * 199.976);
+        skin.reason = AdaptiveGapReason::EngagementLimitedSlot;
+        skin.rings = vec![
+            vec![
+                [0., 0., 5.],
+                [300., 0., 5.],
+                [300., 200., 5.],
+                [0., 200., 5.],
+            ],
+            vec![
+                [0.012, 0.012, 5.],
+                [0.012, 199.988, 5.],
+                [299.988, 199.988, 5.],
+                [299.988, 0.012, 5.],
+            ],
+        ];
+        assert_eq!(skin.width_mm(), None);
+        for tool in [None, Some(6.)] {
+            let warning = stock_left_warning(std::slice::from_ref(&skin), tool).unwrap();
+            assert_eq!(
+                warning["text"],
+                "Stock left: cut limited by radial engagement"
+            );
+            assert_eq!(warning["xyzPart"], json!([150., 100., 5.]));
+        }
+    }
+
+    #[test]
+    fn rectangular_stock_is_measured_in_the_cutting_plane() {
+        let mut slot = square(0., 0., 5., 36.);
+        slot.reason = AdaptiveGapReason::NarrowerThanMinimumClearingWidth;
+        let a = Point3::new(-4., 7., 19.);
+        for (u, v) in [
+            (Point3::Y, Point3::Z),
+            (
+                Point3::new(1., 2., 3.).normalize(),
+                Point3::new(1., 1., -1.).normalize(),
+            ),
+        ] {
+            let (b, d) = (a + 12. * u, a + 3. * v);
+            slot.rings = vec![
+                [a, b, b + 3. * v, d, a]
+                    .map(|point| point.to_array())
+                    .to_vec(),
+            ];
+            assert!((slot.width_mm().unwrap() - 3.).abs() < 1e-9);
+            let warning = stock_left_warning(std::slice::from_ref(&slot), Some(6.35)).unwrap();
+            assert_eq!(
+                warning["text"],
+                "Stock left: gaps too narrow for the 6.35 mm tool (strip 3 mm wide)"
+            );
+            slot.rings[0][2] = (b + 2. * v).to_array();
+            assert_eq!(slot.width_mm(), None);
+            slot.rings[0][2] = (b + 3. * v + u).to_array();
+            slot.rings[0][3] = (d + u).to_array();
+            assert_eq!(slot.width_mm(), None);
+        }
+    }
+
+    #[test]
+    fn narrow_strip_retains_its_width_and_the_entry_refusal() {
+        let mut strip = square(0., 0., 5., 12.);
+        strip.reason = AdaptiveGapReason::NoLegalHelix;
+        strip.rings = vec![vec![
+            [0., 0., 5.],
+            [1000., 0., 5.],
+            [1000., 0.012, 5.],
+            [0., 0.012, 5.],
+        ]];
+        let warning = stock_left_warning(std::slice::from_ref(&strip), Some(6.)).unwrap();
+        assert_eq!(
+            warning["text"],
+            "Stock left: pocket has no room for a helix entry (strip 0.012 mm wide)"
+        );
+        let error = super::super::NextPlanError::NoAdaptiveCuts {
+            operation: "rough".into(),
+            gaps: vec![strip],
+        };
+        assert!(error.to_string().contains("about 0.012 mm wide"));
     }
 
     /// Stock left in one corner at three levels is one place; stock left

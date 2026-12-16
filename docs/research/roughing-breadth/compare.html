@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chipwise · Roughing trials</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#09121d;color:#eef6fc;font:15px/1.5 system-ui,sans-serif;color-scheme:dark}main{max-width:1350px;margin:auto;padding:30px 4vw}h1{font-size:clamp(25px,3vw,38px);letter-spacing:-.04em;line-height:1.1;margin:10px 0}p{color:#adbed3;margin:8px 0}small,b,select,output,.tag,th,td{font:13px ui-monospace,monospace;font-variant-numeric:tabular-nums}.tag{color:#64ead3;letter-spacing:2px}header,nav,.row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}nav{margin-top:22px}select,button{color:inherit;border:1px solid #385169;border-radius:7px;background:#1b3042;padding:9px;cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #79eed6}#panels{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:12px 0}article,nav{background:#111f2c;border:1px solid #24394b;border-radius:12px;overflow:hidden}.row,nav{padding:13px}canvas{display:block;width:100%;height:auto;background:#0c1824}.legend{color:#b6c7d6;font-size:13px;display:flex;flex-wrap:wrap;gap:14px}i{display:inline-block;margin-right:7px;background:var(--col);width:13px;height:4px;vertical-align:middle;border-radius:3px}input[type=range]{flex:1;min-width:140px}input{accent-color:#65dfc8}table{border-collapse:collapse;min-width:100%}td,th{text-align:right;padding:10px;border-bottom:1px solid #24384b;font-size:12px;white-space:nowrap}th{color:#99b4cd}th:first-child,td:first-child{text-align:left}strong{color:#66e7cf}section{overflow-x:auto}output{min-width:40px}.warn{color:#ffd291;font-size:13px;padding:0 13px 12px;min-height:32px}small{color:#a5bdd4}details{margin-top:16px}summary{cursor:pointer}details p{font-size:14px;max-width:890px}#play{min-width:87px;color:#051c24;background:#72e4d3;font-weight:600}#mat{font-size:14px;margin-top:10px}@media(max-width:775px){main{padding:15px}#panels{grid-template-columns:1fr}small{font-size:12px}.row,nav{padding:9px}nav{gap:10px}.warn{min-height:22px}.legend{gap:8px}}
+</style>
+<main><header><div><div class="tag">CHIPWISE / RESEARCH</div><h1>Roughing across features</h1></div><select id="cases" aria-label="Test part"></select></header>
+<p id="mat"></p>
+<nav><button id="play">▶ Play</button><label for="distance">XY distance</label><input type="range" id="distance" min="0" max="1000" value="1000"><output>100%</output><label><input id="path" type="checkbox" checked> Paths</label><label><input id="stock" type="checkbox" checked> Stock</label><label><input type="checkbox" id="marks" checked> Sharp turns</label></nav>
+<div id="panels"></div>
+<div class="legend"><span><i style="--col:#e8c16d"></i>Stock remaining</span><span><i style="--col:#87cfff"></i>Cut feed</span><span><i style="--col:#fd8e68"></i>Link</span><span><i style="--col:#bf93ff"></i>Lift</span><span><i style="--col:#5deac9"></i>Entry</span></div>
+<p><button id="fit">Fit</button> Scroll to zoom and drag either view to pan. Pink dots mark turns over 90° along cuts and links. Each view advances by the same fraction of its own path length. The table reports the complete level.</p>
+<section><table><thead><tr><th>Method</th><th>Model · s</th><th>Turns &gt;90°</th><th>Turns &gt;150°</th><th>Peak</th><th>Peak width · mm</th><th>Left · mm²</th><th>Link contact · mm</th><th>Link · mm</th><th>Lifts</th><th>Outside · mm</th></tr></thead><tbody></tbody></table></section>
+<details><summary>How to read the comparison</summary><p>Each panel starts with reachable floor stock. The same XYZ model times XY travel at 600 mm/min during cuts and 1,200 on links. Vertical travel and descent time are excluded. Fusion leads at floor height count as cuts. The peak is sampled engagement on cuts. Outside measures maximum radial intrusion into protected material along the floor path. Results include chord and sampling errors.</p><p>Toggle Paths off to inspect remaining stock. Compare area left and link contact before comparing time. An empty panel means no path was generated. This research replay does not assess machine readiness.</p></details>
+</main>
+<script>
+const data=/*DATA*/;
+const el=s=>document.querySelector(s), keys=Object.keys, sel=el('#cases'),slider=el('#distance');
+const names={previous:'Previous Continuous',continuous:'Continuous',fusion:'Fusion Adaptive',wavefront:'Wavefront',gallery82:'Connected · 8.2 mm',gallery100:'Connected · 10 mm',gallerywide:'Connected · 11.8 mm',galleryflip:'Connected · mirrored',galleryopen:'Connected · open',gallerybare:'Connected · no island'};
+const title=k=>names[k]||k.charAt(0).toUpperCase()+k.substring(1);
+for(const k of keys(data))sel.add(new Option(title(k),k));
+const options=()=>data[sel.value].options;
+const panels=[0,1].map(i=>{let p=document.createElement('article');p.innerHTML='<div class="row"><select aria-label="Method '+(i+1)+'"></select><small></small></div><canvas width="1200" height="725"></canvas><div class="warn"></div>';el('#panels').append(p);const obj={sel:p.querySelector("select"),canvas:p.querySelector("canvas"),badge:p.querySelector("small"),warn:p.querySelector(".warn")};obj.sel.onchange=()=>load(obj);return obj});
+let playing=false,t0;
+function load(p){
+ let r=options()[p.sel.value],l=0;
+ p.segs=[];p.turns=[];let last=null;p.badge.textContent='';p.warn.textContent='';
+ if(!r.paths){p.length=0;p.warn.textContent=r.reason;draw(p);return}
+ for(const [kind,pts] of r.paths){for(let i=1;i<pts.length;i++){
+ let a=pts[i-1],b=pts[i],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(!d)continue;if(kind>=2)last=null;else if(d>=0.001){const dir=[(b[0]-a[0])/d,(b[1]-a[1])/d];if(last&&last[0]*dir[0]+last[1]*dir[1]<0)p.turns.push([a,l]);last=dir}p.segs.push([kind,a,b,l,d]);l+=d}}
+ const flags=[];p.length=l;p.badge.textContent=(+r.seconds).toFixed(1)+' s · '+(l/1000).toFixed(2)+' m';
+ if(+r.cut_peak_width_mm>data[sel.value].w*1.08)flags.push('Peak width '+(+r.cut_peak_width_mm).toFixed(3)+' mm');
+ if(+r.gaps)flags.push(r.gaps+' discontinuities');
+ if(+r.wall_intrusion_mm>0)flags.push('Outside by '+(+r.wall_intrusion_mm).toFixed(3)+' mm');
+ if(+r.link_engaged_mm>0||+r.link_stock_touched_mm2>0)flags.push('Link contact');
+ if(+r.cut_wrong_mm>0)flags.push((+r.cut_wrong_mm).toFixed(2)+' mm opposite-side exposure');
+ if(+r.lift_motions>0)flags.push(r.lift_motions+(+r.lift_motions===1?' lift':' lifts'));
+ p.warn.textContent=flags.join(' · ');draw(p)
+}
+let zoom=1,pan=[0,0]; function draw(p){
+ const part=data[sel.value],q=part.stock.flat(),x=q.map(a=>a[0]),y=q.map(a=>a[1]),minX=Math.min(...x),maxX=Math.max(...x),minY=Math.min(...y),maxY=Math.max(...y),s=Math.min(1110/(maxX-minX),640/(maxY-minY)),c=p.canvas.getContext('2d');
+ c.resetTransform();c.clearRect(0,0,1200,725);c.setTransform(s*zoom,0,0,-s*zoom,600+pan[0]-s*zoom*(minX+maxX)/2,362+pan[1]+s*zoom*(minY+maxY)/2);c.lineCap=c.lineJoin='round';
+ c.beginPath();for(const ring of part.stock){c.moveTo(...ring[0]);for(const pt of ring)c.lineTo(...pt);c.closePath()}
+ const bg=new Path2D();for(const ring of part.stock){bg.moveTo(...ring[0]);for(const pt of ring)bg.lineTo(...pt);bg.closePath()}
+ if(el('#stock').checked){c.fillStyle='#e8c16d';c.fill('evenodd')}
+ let groups=[new Path2D(),new Path2D(),new Path2D(),new Path2D()],end=null,cap=p.length*slider.value/1000;
+ let prev=-1;
+ for(let [t,a,b,start,d] of p.segs){
+ if(start>cap)break;
+ const f=Math.min(1,(cap-start)/d);end=[a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];if(t!==prev)groups[t].moveTo(...a);groups[t].lineTo(...end);prev=t;
+ }
+ if(el('#stock').checked){
+ c.globalCompositeOperation='destination-out';c.lineWidth=2*part.r;c.stroke(groups[0]);c.stroke(groups[3]);c.globalCompositeOperation='source-over'}
+ c.strokeStyle='#69839b';c.lineWidth=1.5/(s*zoom);c.stroke(bg);
+ if(el('#path').checked)groups.forEach((g,i)=>{c.strokeStyle=['#87cfff','#fd8e68','#bf93ff','#5deac9'][i];c.lineWidth=(i===2?2.6:1.4)/(s*zoom);c.stroke(g)});
+ if(el('#marks').checked){c.fillStyle='#ff5572';for(const [pt,pos] of p.turns)if(pos<=cap){c.beginPath();c.arc(...pt,5/(s*zoom),0,Math.PI*2);c.fill()}}
+ if(end&&slider.value<1000){c.fillStyle='#71d5ff5e';c.strokeStyle='#fff';c.lineWidth=2/s;c.beginPath();c.arc(...end,part.r,0,Math.PI*2);c.fill();c.stroke()}
+}
+function choose(){zoom=1;pan=[0,0];
+ const part=data[sel.value],methods=keys(part.options);
+ el('#mat').textContent='Ø'+(part.r*2)+' mm flat end mill · '+part.w.toFixed(2)+' mm nominal width · single planar section';
+ panels.forEach((p,i)=>{p.sel.innerHTML='';for(let k of methods)p.sel.add(new Option(title(k),k));p.sel.value=i?'fusion':'continuous';load(p)});
+ el('tbody').innerHTML=methods.map(m=>{let r=part.options[m];return '<tr><td>'+title(m)+'</td>'+(r.paths?['seconds','turns','reversals','cut_peak_deg','cut_peak_width_mm','remaining_mm2','link_engaged_mm','link_mm','lift_motions','wall_intrusion_mm'].map((k,i)=>'<td>'+(+r[k]).toFixed([1,0,0,1,3,2,3,1,0,3][i])+(i===3?'°':'')+'</td>').join(''):'<td colspan="10">Unmeasured</td>')+'</tr>'}).join('');
+}
+function update(){el('output').textContent=(slider.value/10).toFixed(1)+'%';panels.forEach(draw)}
+function stop(){playing=false;el('#play').textContent='▶ Play'}
+function tick(t){if(!playing)return;slider.value=Math.min(1000,(t-t0)/17);update();if(+slider.value===1000)stop();else requestAnimationFrame(tick)}
+el('#play').onclick=()=>{if(playing)return stop();playing=true;t0=performance.now()-(slider.value==1000?0:slider.value*17);el('#play').textContent='Pause';requestAnimationFrame(tick)};
+el('#fit').onclick=()=>{zoom=1;pan=[0,0];update()};
+for(const {canvas:c} of panels){
+ let drag=null;c.style.cursor='grab';c.style.touchAction='none';
+ const pt=e=>{const b=c.getBoundingClientRect();return [(e.clientX-b.left)*1200/b.width-600,(e.clientY-b.top)*725/b.height-362]};
+ c.addEventListener('wheel',e=>{e.preventDefault();let next=Math.min(30,Math.max(1,zoom*Math.exp(-.003*e.deltaY)));pan=next===1?[0,0]:pt(e).map((v,i)=>v-(v-pan[i])*next/zoom);zoom=next;update()},{passive:false});
+ c.onpointerdown=e=>{drag=pt(e);c.setPointerCapture(e.pointerId);c.style.cursor='grabbing'};
+ c.onpointermove=e=>{if(drag){const to=pt(e);pan=to.map((v,i)=>pan[i]+v-drag[i]);drag=to;update()}};
+ c.onlostpointercapture=()=>{drag=null;c.style.cursor='grab'};
+ c.ondblclick=el('#fit').onclick;
+}
+slider.oninput=()=>{stop();update()};sel.onchange=()=>{stop();choose()};el('#path').onchange=el('#stock').onchange=el('#marks').onchange=update;sel.value='gallery100';slider.value=1000;choose();update();
+</script></html>

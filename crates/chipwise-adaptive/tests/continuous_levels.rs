@@ -1,0 +1,354 @@
+//! The motion itself must account for removal, including the transition to
+//! the next front. Use a scalar replay independent of the scanline sweeps.
+
+use chipwise_adaptive::{Input, Kind, Output, P, plan_continuous};
+use std::cell::Cell;
+use std::ops::Range;
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+fn section(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Input {
+    Input {
+        radius: 2.,
+        width_of_cut: 0.65,
+        domain,
+        material,
+        cell: Some(1. / 32.),
+        min_clearing_width: Some(1.5),
+        link_clearance: Some(0.24),
+        trochoid_width: None,
+    }
+}
+
+fn time(path: &[P], travel: Range<usize>) -> f64 {
+    assert!(travel.end < path.len());
+    path.windows(2)
+        .enumerate()
+        .map(|(i, p)| {
+            let d = (p[0][0] - p[1][0]).hypot(p[0][1] - p[1][1]);
+            d / if travel.contains(&i) { 80. } else { 10. }
+        })
+        .sum()
+}
+
+fn plan(input: &Input) -> Output {
+    plan_continuous(input, &|| false, &time).unwrap()
+}
+
+// These coupons use integral bounds. Padding and chart offsets are whole
+// multiples of the pitch, so the world lattice agrees without using the
+// kernel's origin, coordinate transforms or stock code.
+fn check_replay(input: &Input, out: &Output) {
+    let c = input.cell.unwrap();
+    let r = input.radius;
+    let mut material = Vec::new();
+    for ring in &input.material {
+        let [lo, _, hi, _] = ring[..] else {
+            panic!("rectangular coupon expected")
+        };
+        for y in (lo[1] / c) as i32..(hi[1] / c) as i32 {
+            for x in (lo[0] / c) as i32..(hi[0] / c) as i32 {
+                material.push([(f64::from(x) + 0.5) * c, (f64::from(y) + 0.5) * c]);
+            }
+        }
+    }
+    assert_eq!(out.target_area, material.len() as f64 * c * c);
+    let mut previous = None;
+    let mut contacts = 0;
+    for m in &out.motions {
+        assert!(m.plain.is_none() && m.points.len() >= 2);
+        if let Some(q) = previous {
+            assert_eq!(m.points[0], q, "gap before {:?}", m.kind)
+        }
+        previous = m.points.last().copied();
+        if m.kind == Kind::Lift {
+            continue;
+        }
+        if m.kind == Kind::Helix {
+            assert_eq!(m.points.first(), m.points.last())
+        }
+        for segment in m.points.windows(2) {
+            let [a, b] = [segment[0], segment[1]];
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = dx.hypot(dy);
+            assert!(len > 1e-9, "degenerate {:?} at {a:?}", m.kind);
+            let before = material.len();
+            material.retain(|p| {
+                let (x, y) = (p[0] - a[0], p[1] - a[1]);
+                if x.abs() > r + dx.abs() || y.abs() > r + dy.abs() {
+                    return true;
+                }
+                let t = ((x * dx + y * dy) / (len * len)).clamp(0., 1.);
+                if (x - t * dx).powi(2) + (y - t * dy).powi(2) > r * r {
+                    return true;
+                }
+                assert_ne!(m.kind, Kind::Link, "travel cut live material at {p:?}");
+                if m.kind == Kind::Cut {
+                    let width = r + (dx * y - dy * x) / len;
+                    assert!(
+                        width <= input.width_of_cut.min(r) + 1e-9,
+                        "{width} at {p:?} on {a:?} -> {b:?}"
+                    );
+                }
+                false
+            });
+            if m.kind == Kind::Cut && before != material.len() {
+                contacts += 1
+            }
+        }
+    }
+    assert_eq!(out.left_area, material.len() as f64 * c * c);
+    assert_eq!(contacts, out.load.len());
+    assert!(out.load.iter().all(|v| (0.0..=1.0).contains(v)));
+}
+
+#[test]
+fn outside_entry_and_pocket_use_only_their_emitted_sweeps() {
+    let mut input = section(vec![rect(-4., -4., 20., 13.)], vec![rect(0., 0., 16., 9.)]);
+    let outside = plan(&input);
+    assert_eq!(outside.left_area, 0.);
+    assert!(
+        outside
+            .motions
+            .iter()
+            .all(|m| matches!(m.kind, Kind::Cut | Kind::Link))
+    );
+    check_replay(&input, &outside);
+
+    input.domain = vec![rect(2., 2., 14., 7.)];
+    let inside = plan(&input);
+    assert_eq!(inside.motions[0].kind, Kind::Helix);
+    assert!(inside.motions.iter().any(|m| m.kind == Kind::Link));
+    let corners = (4. - std::f64::consts::PI) * input.radius.powi(2);
+    assert!(inside.left_area < corners + 2., "left {}", inside.left_area);
+    check_replay(&input, &inside);
+}
+
+#[test]
+fn super_radius_width_uses_the_same_climb_limit_everywhere() {
+    let mut input = section(vec![rect(-4., -4., 20., 13.)], vec![rect(0., 0., 16., 9.)]);
+    input.width_of_cut = input.radius;
+    let at_radius = plan(&input);
+    input.width_of_cut = 1.6 * input.radius;
+    let above_radius = plan(&input);
+    assert!(!at_radius.motions.is_empty());
+    assert_eq!(at_radius.motions.len(), above_radius.motions.len());
+    for (a, b) in at_radius.motions.iter().zip(&above_radius.motions) {
+        assert_eq!((a.kind, &a.points), (b.kind, &b.points));
+    }
+    check_replay(&input, &above_radius);
+}
+
+#[test]
+fn disjoint_chambers_enter_independently_without_erasing_the_bridge() {
+    let mut input = section(
+        vec![rect(1.5, 1.5, 8.5, 5.5), rect(13.5, 1.5, 18.5, 5.5)],
+        vec![rect(0., 0., 10., 7.), rect(12., 0., 20., 7.)],
+    );
+    input.radius = 1.5;
+    input.width_of_cut = 0.38;
+    let out = plan(&input);
+    assert_eq!(
+        out.motions.iter().filter(|m| m.kind == Kind::Helix).count(),
+        2
+    );
+    assert!(out.motions.iter().any(|m| m.kind == Kind::Lift));
+    assert!(out.left_area < 8., "left {}", out.left_area);
+    check_replay(&input, &out);
+}
+
+#[test]
+fn stop_inside_transition_search_discards_the_trial_and_retry_is_deterministic() {
+    let input = section(vec![rect(2., 2., 14., 7.)], vec![rect(0., 0., 16., 9.)]);
+    let stop = Cell::new(false);
+    let cancelled = plan_continuous(&input, &|| stop.get(), &|path, travel| {
+        if !travel.is_empty() {
+            stop.set(true)
+        }
+        time(path, travel)
+    });
+    assert!(stop.get() && cancelled.is_err());
+    let (first, retry) = (plan(&input), plan(&input));
+    assert_eq!(first.motions.len(), retry.motions.len());
+    for (a, b) in first.motions.iter().zip(&retry.motions) {
+        assert_eq!((a.kind, &a.points), (b.kind, &b.points));
+    }
+    assert_eq!(first.left_area, retry.left_area);
+    assert_eq!(first.load, retry.load);
+}
+
+#[test]
+fn impossible_entries_and_empty_stock_are_distinct_from_bad_inputs() {
+    let mut input = section(vec![rect(2., 2., 9., 2.5)], vec![rect(0., 0., 11., 4.5)]);
+    let blocked = plan(&input);
+    assert!(blocked.target_area > 0. && blocked.motions.is_empty());
+    assert_eq!(blocked.target_area, blocked.left_area);
+    input.material.clear();
+    assert_eq!(plan(&input).target_area, 0.);
+    input.material.push(rect(0., 0., 11., 4.5));
+    let bad = |i: &Input| assert!(plan_continuous(i, &|| false, &time).is_err());
+    bad(&Input {
+        link_clearance: Some(f64::NAN),
+        ..input.clone()
+    });
+    bad(&Input {
+        radius: 0.,
+        ..input.clone()
+    });
+    bad(&Input {
+        width_of_cut: 5.,
+        ..input.clone()
+    });
+    bad(&Input {
+        cell: Some(1e-10),
+        ..input.clone()
+    });
+    bad(&Input {
+        material: vec![rect(-1e50, 0., 1e50, 9.)],
+        ..input
+    });
+}
+
+#[test]
+fn a_straight_front_cannot_jump_over_an_opening() {
+    // A thin strip across the mouth hides a much deeper channel. The
+    // guide appears straight, with both ends constrained by a wall.
+    for (r, width, angle) in [(2., 2., 0.0_f64), (3., 6., 0.41), (1.5, 4.5, 1.57)] {
+        let x = 0.5 - r;
+        let y = 2. * r + width;
+        let end = 10. * r;
+        let rotate = |[a, b]: P| {
+            [
+                a * angle.cos() - b * angle.sin(),
+                a * angle.sin() + b * angle.cos(),
+            ]
+        };
+        let domain = [
+            [-4. * r, -r],
+            [x, -r],
+            [x, r],
+            [end, r],
+            [end, y - r],
+            [x, y - r],
+            [x, y + r],
+            [-4. * r, y + r],
+        ];
+        let material = [
+            [0., -r],
+            [0.5, -r],
+            [0.5, 0.],
+            [end + r, 0.],
+            [end + r, y],
+            [0.5, y],
+            [0.5, y + r],
+            [0., y + r],
+        ];
+        let input = Input {
+            radius: r,
+            width_of_cut: r * 0.3,
+            domain: vec![domain.map(rotate).to_vec()],
+            material: vec![material.map(rotate).to_vec()],
+            cell: None,
+            min_clearing_width: Some(r * 0.75),
+            link_clearance: Some(0.12 * r),
+            trochoid_width: None,
+        };
+        let out = plan(&input);
+        assert!(
+            out.left_area < 2. * r * r,
+            "radius {r}, width {width}, left {}",
+            out.left_area
+        );
+        assert!(out.motions.iter().all(|m| m.kind != Kind::Helix));
+        let reaches_back = out
+            .motions
+            .iter()
+            .filter(|m| m.kind == Kind::Cut)
+            .flat_map(|m| &m.points)
+            .any(|[a, b]| a * angle.cos() + b * angle.sin() >= end - 0.1 * r);
+        assert!(reaches_back);
+    }
+}
+
+#[test]
+fn incoming_stock_controls_the_start_and_the_return() {
+    // A partially open channel already has room for the cutter at one
+    // end. A full pass through material may never masquerade as travel.
+    let input = section(vec![rect(-5., 2., 16., 5.)], vec![rect(3., 0., 18., 7.)]);
+    let with_links = plan(&input);
+    let slow = plan_continuous(&input, &|| false, &|p, t| {
+        if t.is_empty() {
+            time(p, t)
+        } else {
+            time(p, t) * 100.
+        }
+    })
+    .unwrap();
+    let travel = |out: &Output| out.motions.iter().filter(|m| m.kind == Kind::Link).count();
+    assert!(travel(&with_links) > travel(&slow));
+    for out in [&with_links, &slow] {
+        assert!(out.motions.iter().all(|m| m.kind != Kind::Helix));
+        assert!(out.left_area < 5., "left {}", out.left_area);
+        check_replay(&input, out);
+    }
+}
+
+#[test]
+fn crossing_a_neck_and_establishing_an_entry_are_independent() {
+    // Two rooms share a centre corridor. A thin one admits a bare centre
+    // but cannot support the turn. Neither room may be abandoned.
+    for (r, gap) in [(2., 0.12), (3., 0.7)] {
+        let lo = 3. - gap / 2.;
+        let hi = 3. + gap / 2.;
+        let shape = [
+            [0., 0.],
+            [5., 0.],
+            [5., lo],
+            [10., lo],
+            [10., 0.],
+            [15., 0.],
+            [15., 6.],
+            [10., 6.],
+            [10., hi],
+            [5., hi],
+            [5., 6.],
+            [0., 6.],
+        ];
+        let mut input = section(
+            vec![shape.map(|[x, y]| [r * x, r * y]).to_vec()],
+            vec![
+                rect(-r, -r, 6. * r, 7. * r),
+                rect(6. * r, (lo - 1.) * r, 9. * r, (hi + 1.) * r),
+                rect(9. * r, -r, 16. * r, 7. * r),
+            ],
+        );
+        input.radius = r;
+        input.cell = None;
+        input.link_clearance = Some(0.12 * r);
+        input.width_of_cut = 0.3 * r;
+        input.min_clearing_width = None;
+        let out = plan(&input);
+        let cuts = || {
+            out.motions
+                .iter()
+                .filter(|m| m.kind == Kind::Cut)
+                .flat_map(|m| &m.points)
+        };
+        assert!(cuts().any(|p| p[0] < r));
+        assert!(cuts().any(|p| p[0] > 14. * r));
+        assert!(out.load.iter().all(|&w| w <= 1.));
+        if gap < 0.5 {
+            assert_eq!(
+                out.motions.iter().filter(|m| m.kind == Kind::Helix).count(),
+                2
+            );
+        } else {
+            assert!(cuts().any(|p| (7. * r..8. * r).contains(&p[0])));
+            input.min_clearing_width = Some(r);
+            let limited = plan(&input);
+            assert!(limited.left_area > out.left_area + r * r);
+        }
+    }
+}

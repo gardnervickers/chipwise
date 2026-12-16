@@ -2461,6 +2461,50 @@ fn selecting_a_tool_snapshots_the_recipe_and_keeps_authored_changes() {
 }
 
 #[test]
+fn continuous_reports_the_one_sided_limit_without_overwriting_the_request() {
+    use chipwise_cam::authoring::{CommandId, change_method};
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft
+        .edit(
+            "add",
+            None,
+            &json!({"kind":"continuous","setup":"top","toolId":"em6"}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let mut job = draft.prepare(&part).unwrap();
+    let mut planner = chipwise_cam::Planner::default();
+    let mut step = |job: &Job| {
+        let result = planner
+            .outline(&part, job.clone(), crate::plan::registry())
+            .unwrap();
+        result.job.operations[0].params["stepover_mm"].clone()
+    };
+    job.operations[0]
+        .overrides
+        .insert("stepover_mm".into(), json!(4.2));
+    let clipped = step(&job);
+    assert_eq!(clipped["value"], 4.2);
+    assert_eq!(clipped["limitedToMm"], 3.0);
+    assert_eq!(clipped["limitedBy"], "oneSidedClimb");
+    job.prefs.max_engagement_pct = Some(20.);
+    let lower = step(&job);
+    assert_eq!(lower["limitedToMm"], 1.2);
+    assert!(lower.get("limitedBy").is_none());
+    job.prefs.max_engagement_pct = None;
+    change_method(&mut job.operations[0], CommandId::ClearMaterial, "adaptive");
+    let original = step(&job);
+    assert_eq!(original["value"], 4.2);
+    assert!(original.get("limitedToMm").is_none());
+}
+
+#[test]
 fn roughing_width_follows_the_saved_cut_until_a_limit_is_pinned() {
     let part = chipwise_cam::analyse_step(include_bytes!(
         "../../../../cam/fixtures/coupons/pocket.step"
@@ -2617,5 +2661,64 @@ fn explicit_scope_survives_only_a_method_with_the_same_population() {
         assert_eq!(op.kind, OpKind::ParallelFinish);
         assert_eq!(op.targets.unwrap().whole, compatible);
         assert_eq!(op.unresolved_targets.is_some_and(|t| t.whole), !compatible);
+    }
+}
+
+#[test]
+fn continuous_roughing_survives_draft_restore_resets_and_deliberate_method_changes() {
+    use adaptive::{CONTINUOUS_KIND, KIND};
+
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let body = json!({"kind":CONTINUOUS_KIND,"setup":"top","targets":{"whole":true},"params":{"stepover":1.2}});
+    let added = draft.edit("add", None, &body, None, &part).unwrap();
+    let id = added["opId"].as_str().unwrap();
+    let mut draft = read_draft(json!(draft)).unwrap();
+    let check = |draft: &Draft, method: &str| {
+        let job = draft.prepare(&part).unwrap();
+        let op = &job.operations[0];
+        assert_eq!(op.method.as_deref(), Some(method));
+        assert_eq!(catalog::display_kind(op, &Value::Null), method);
+        assert!(!op.overrides.contains_key("roughing_planner"));
+        assert_eq!(authoring::option_problem(op), None);
+        assert!(op.targets.as_ref().unwrap().whole);
+    };
+    check(&draft, CONTINUOUS_KIND);
+    let mut conflicting = json!(draft);
+    conflicting["ops"][id]["kind"] = json!(KIND);
+    assert!(read_draft(conflicting).is_err());
+    // A saved invalid option remains repairable. Planning refuses only
+    // this operation, without promoting the option to a method.
+    let mut invalid = json!(draft);
+    invalid["ops"][id]["params"]["roughing_planner"] = json!(KIND);
+    let invalid = read_draft(invalid).unwrap().prepare(&part).unwrap();
+    assert_eq!(
+        invalid.operations[0].method.as_deref(),
+        Some(CONTINUOUS_KIND)
+    );
+    assert!(
+        authoring::option_problem(&invalid.operations[0])
+            .unwrap()
+            .contains("Unknown option")
+    );
+    for edit in [
+        json!({"params":{"roughing_planner":"adaptive"}}),
+        json!({"params":{"roughing_planner":{"source":"calc"}}}),
+    ] {
+        assert!(draft.edit("edit", Some(id), &edit, None, &part).is_err());
+        check(&draft, CONTINUOUS_KIND);
+    }
+    draft
+        .edit("edit", Some(id), &json!({"reset":"all"}), None, &part)
+        .unwrap();
+    assert!(draft.ops[id].params.is_empty());
+    check(&draft, CONTINUOUS_KIND);
+    for method in [KIND, CONTINUOUS_KIND] {
+        draft
+            .change_method(id, &json!({"command":"clear_material","method":method}))
+            .unwrap();
+        draft = read_draft(json!(draft)).unwrap();
+        check(&draft, method);
     }
 }

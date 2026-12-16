@@ -1,4 +1,4 @@
-//! Adaptive Wavefront: the prepared native roughing planner.
+//! Prepared native roughing with Wavefront and opt-in Continuous methods.
 
 mod native;
 mod polygon_flow;

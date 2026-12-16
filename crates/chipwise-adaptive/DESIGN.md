@@ -5,6 +5,48 @@ day from what the implementation showed. Benchmark: Classic Adaptive (the FreeCA
 port) on whole parts. This note separates what correctness needs from what is
 a choice.
 
+## Continuous Roughing
+
+The [experimental method](src/continuous/mod.rs) shares the level input,
+distance field, entry geometry and output motions with Wavefront. The rest
+of this document describes Wavefront. The experiment changes three decisions. Before the march, Continuous
+labels entry components with an opening at least the minimum round orbit
+diameter wide. This preserves entry candidates across thin necks. Once
+labelled, cutting guides can follow a narrower channel from existing air.
+Only an explicit minimum guide width restricts them further. The actual
+entry and each cutting chord still have to fit. See the
+[connected feature comparison](../../docs/research/roughing-breadth/README.md)
+for the coverage and time tradeoff.
+
+1. **How far to advance.** Distance contours propose a direction and a
+   neighborhood. For a chord of unit direction `u` from `a`, project each
+   newly swept cell center `p` to the radial coordinate
+   `R + cross(u, p - a)` in the cutting plane. Zero is the rightmost rim
+   and R is the centerline. Bound the largest coordinate by the smaller
+   of the requested width and R. [The march](src/continuous/advance.rs)
+   can shorten a bite or roll off before a wall. Entry orbits are separate.
+   This is a bound on the represented cells. Finite resolution, chord
+   approximation and changing contact make an independent rim replay useful.
+2. **How to return.** [Join candidates](src/continuous/join.rs) include the
+   incoming direction and the next loaded stroke. Try local roll-offs and
+   [longer crossings](src/continuous/join/bridge.rs). Only a middle section
+   with enough empty space receives the faster travel feed. The host prices
+   the complete proposal with the machine's transfer timing. A return can
+   replace the beginning of a cut only if the new sweep covers the material
+   that the displaced prefix would have cleared. The search is bounded and
+   local. It can still choose a lift.
+3. **Which material exists during the choice.** Seed the level from the
+   incoming stock section. A [reversible trial](src/bitmap/trial.rs)
+   applies candidate sweeps in order and restores just the changed window
+   on rejection. An approach cannot use clearance created by a later cut.
+   Only accepted motion advances the level. The shared chain still handles
+   actual stock, clearance, linking and machine limits. A refused sweep
+   invalidates dependent cuts. Independent regions can still proceed.
+
+See the [proposal](../../docs/research/2026-12-15-continuous-roughing.md)
+and [independent replay](../../docs/research/continuous-eval/README.md) for
+benchmarks, remaining material and failure cases.
+
 ## 1. Problem and semantics
 
 One level of one operation is a problem on a 2D chart (a plane, an indexed

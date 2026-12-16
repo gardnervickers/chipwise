@@ -1393,8 +1393,8 @@ fn roughing_names_the_gaps_too_narrow_for_its_tool() {
     assert_eq!(result["status"], "planned", "{result}");
     let warning = &result["stockLeft"];
     let text = warning["text"].as_str().unwrap_or_default();
-    assert!(
-        text.ends_with("gaps too narrow for the 8 mm tool"),
+    assert_eq!(
+        text, "Stock left: gaps too narrow for the 8 mm tool",
         "{warning}"
     );
     let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());

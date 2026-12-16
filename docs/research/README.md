@@ -4,6 +4,15 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Roughing across connected features](roughing-breadth/README.md) (Dec 16 2026) | Fusion traces, 35 planar comparisons, eight mixed parts and entry sensitivity. |
+| [Cut ordering and return travel](crossings/README.md) (Dec 16 2026) | Directed travel bounds, independent run exchanges and mixed-direction replay. |
+| [Cut endpoints and return curves](joint-returns/README.md) (Dec 16 2026) | Joint endpoint selection and stock-screened tangent returns on 14 planar levels. |
+| [Retiring removal fronts](fronts/README.md) (Dec 16 2026) | Exact retraces, contact changes, tangent returns and continuity across 14 planar levels. |
+| [Cycles and removal fields](roughing-comparison/README.md) (Dec 16 2026) | Two experimental paths on ten unseen levels and a return plate, with timing, contact and coverage checks. |
+| [Continuous Roughing and Wavefront](continuous-eval/README.md) (Dec 15 2026) | Comparing contact, coverage, planning latency and modeled roughing time on the same incoming stock. |
+| [Straight-slot experiment](roughing-cycle/README.md) (Dec 15 2026) | Measuring continuous cycles, end contact and empty turns on partially cleared stock. |
+| [Planning a roughing cut through its next bite](2026-12-15-continuous-roughing.md) (Dec 15 2026) | Proposed experiments for continuous cuts, returns and re-entry under changing engagement. |
+| [Return plate roughing](2026-12-15-roughing-front.md) (Dec 15 2026) | Measuring guide extraction, turns, and the cycle cost of narrow channels. |
 | [Local preparation of sharp cutter-center turns](2026-12-15-contour-corner.md) (Dec 15 2026) | Comparing flank contact, time and floor skin on a direct turn, an extra lap and a tangent loop. |
 | [Preparatory passes in roughing](roughing-horizon/README.md) (Dec 14 2026) | Separating the value of lookahead from the choice of cut depths, with [minimum pass counts for open steps](roughing-horizon/shoulders.md). |
 | [Local replay of thin stock](local-refinement/README.md) (Dec 14 2026) | Comparing an inspection window with a full fine grid and an independent analytic section. |

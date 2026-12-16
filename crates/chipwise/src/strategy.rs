@@ -46,13 +46,14 @@ pub use chipwise_camcore::{
 
 /// An independently editable copy of the workbench strategy configuration.
 pub fn defaults() -> Registry {
-    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
+    use chipwise_s5_adapter::{NativeAdapter, Settings};
     let mut registry = Registry::with_builtin_strategies();
     registry.register_recorded_strategy(
         OpKind::Roughing,
-        NativeAdapter::new(PolygonFlow, Settings::default()),
+        NativeAdapter::built_in(Settings::default()),
         evidence::POLYGON_FLOW.provider,
     );
+    // These gate coupons exercise the default Wavefront method only.
     registry
         .declare_evidence(OpKind::Roughing.as_str(), evidence::POLYGON_FLOW)
         .expect("roughing was just registered");

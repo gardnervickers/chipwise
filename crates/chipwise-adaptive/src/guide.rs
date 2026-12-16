@@ -11,15 +11,70 @@ pub struct Guide {
     pub closed: bool,
 }
 
+/// One bit per distance sample, set on the material side of the guide.
+/// The field refresh replaces complete words intersecting the changed window.
+/// Quad membership is derived on demand so a boundary edit affects both
+/// neighbouring words and rows, even when one of them stayed untouched.
+pub(super) struct Front {
+    level: f32,
+    stride: usize,
+    side: Vec<u64>,
+}
+
+impl Front {
+    pub(super) fn new(width: usize, height: usize, level: f32) -> Self {
+        let stride = width.div_ceil(64);
+        Self {
+            level,
+            stride,
+            side: vec![0; stride * height],
+        }
+    }
+
+    pub(super) fn update(&mut self, field: &Field, [x0, x1, y0, y1]: [usize; 4]) {
+        for j in y0..=y1 {
+            let row = &field.values[j * field.width..][..field.width];
+            for word in x0 / 64..=x1 / 64 {
+                let mut bits = 0;
+                let start = word * 64;
+                for (k, &d) in row[start..(start + 64).min(row.len())].iter().enumerate() {
+                    bits |= u64::from(d < self.level) << k;
+                }
+                self.side[j * self.stride + word] = bits;
+            }
+        }
+    }
+
+    fn crossings(&self, width: usize, j: usize) -> impl Iterator<Item = usize> + '_ {
+        let row = |y| &self.side[y * self.stride..][..self.stride];
+        let (a, b) = (row(j), row(j + 1));
+        (0..self.stride).flat_map(move |word| {
+            let right = |r: &[u64]| (r[word] >> 1) | (r.get(word + 1).copied().unwrap_or(0) << 63);
+            // Any corner differs from the first. The last sample of a
+            // row has no quad to its right.
+            let mut mixed = (a[word] ^ b[word]) | (a[word] ^ right(a)) | (a[word] ^ right(b));
+            std::iter::from_fn(move || {
+                if mixed == 0 {
+                    return None;
+                }
+                let i = word * 64 + mixed.trailing_zeros() as usize;
+                mixed &= mixed - 1;
+                (i + 1 < width).then_some(i)
+            })
+        })
+    }
+}
+
 /// Contours of `field = level` through quads whose four nodes are all `valid`.
-pub fn contours(field: &Field, level: f32, valid: impl Fn(usize, usize) -> bool) -> Vec<Guide> {
+pub fn contours(field: &Field, front: &Front, valid: impl Fn(usize, usize) -> bool) -> Vec<Guide> {
     let (w, h) = (field.width, field.height);
+    let level = front.level;
     // Segment ends are keyed by the grid edge they sit on.
     let horizontal = |i: usize, j: usize| 2 * (j * w + i);
     let vertical = |i: usize, j: usize| 2 * (j * w + i) + 1;
     let mut segments: Vec<([usize; 2], [P; 2])> = Vec::new();
     for j in 0..h.saturating_sub(1) {
-        for i in 0..w.saturating_sub(1) {
+        for i in front.crossings(w, j) {
             let f = [
                 field.at(i, j) - level,
                 field.at(i + 1, j) - level,
@@ -193,5 +248,42 @@ pub fn smooth(guide: &Guide, spacing: f64) -> Guide {
     Guide {
         points,
         closed: guide.closed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_edits_match_full_scan_across_word_and_row_boundaries() {
+        for width in [1, 2, 63, 64, 65, 127, 128, 129, 203] {
+            let mut field = Field {
+                width,
+                height: 6,
+                values: vec![1.; width * 6],
+            };
+            let mut front = Front::new(width, 6, 1.);
+            front.update(&field, [0, width - 1, 0, 5]);
+            for index in [0, 63, 64, 127, 128, width - 1, 63, 0] {
+                let x = index.min(width - 1);
+                for y in [0, 2, 3, 5, 2] {
+                    let v = &mut field.values[y * width + x];
+                    *v = if *v < 1. { 2. } else { 0. };
+                    front.update(&field, [x, x, y, y]);
+                    for j in 0..5 {
+                        let full: Vec<_> = (0..width - 1)
+                            .filter(|&i| {
+                                let side = field.at(i, j) < 1.;
+                                [(i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                                    .iter()
+                                    .any(|&(x, y)| (field.at(x, y) < 1.) != side)
+                            })
+                            .collect();
+                        assert_eq!(front.crossings(width, j).collect::<Vec<_>>(), full);
+                    }
+                }
+            }
+        }
     }
 }

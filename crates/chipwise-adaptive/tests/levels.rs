@@ -609,3 +609,80 @@ fn parallel_necks_between_rooms_share_one_entry() {
         assert!(cuts(&out).any(|p| (p[0] - x).hypot(p[1] - y) <= 4.));
     }
 }
+
+#[test]
+fn cropped_stock_does_not_extend_a_strip_beyond_its_domain() {
+    // Long cleared approaches put a domain wall outside the local field.
+    // Exercise both ends of both axes, with a translated origin.
+    for vertical in [false, true] {
+        for far in [false, true] {
+            let map = |[x, y]: P| {
+                let u = if far { 80. - x } else { x };
+                if vertical {
+                    [y + 13., u - 21.]
+                } else {
+                    [u - 21., y + 13.]
+                }
+            };
+            let out = plan(&Input {
+                radius: 3.,
+                width_of_cut: 0.9,
+                domain: vec![rect(0., -1.7, 80., 1.7).into_iter().map(map).collect()],
+                material: vec![rect(37., -4.7, 83., 4.7).into_iter().map(map).collect()],
+                cell: None,
+                min_clearing_width: Some(min_clearing_width(3.)),
+                link_clearance: Some(0.3625),
+                trochoid_width: Some(3.75),
+            });
+            assert!(out.left_area < 15., "uncleared area {}", out.left_area);
+            for p in out.motions.iter().flat_map(|m| &m.points) {
+                let u = p[vertical as usize] + 21.;
+                let y = p[!vertical as usize] - 13.;
+                assert!(
+                    (0. ..=80.).contains(&u) && y.abs() <= 1.7,
+                    "vertical={vertical} far={far} escaped at {p:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_turns_are_trimmed_at_both_ends_without_losing_disjoint_stock() {
+    for angle in [0_f64, 0.42, 1.57] {
+        let (s, c) = angle.sin_cos();
+        let ring = |lo, hi, y: f64| {
+            rect(lo, -y, hi, y)
+                .into_iter()
+                .map(|[x, y]| [c * x - s * y, s * x + c * y])
+                .collect()
+        };
+        let out = plan(&Input {
+            radius: 3.,
+            width_of_cut: 0.9,
+            domain: vec![ring(0., 55., 1.7)],
+            material: vec![ring(14., 19., 4.7), ring(30., 39., 4.7)],
+            cell: None,
+            min_clearing_width: Some(min_clearing_width(3.)),
+            link_clearance: Some(0.3625),
+            trochoid_width: Some(3.75),
+        });
+        assert!(out.left_area < 2., "at {angle}: {} left", out.left_area);
+        // The cutter cannot touch either patch beyond a radius plus
+        // one orbit diameter, a turn of advance and one coarse cell.
+        let reach = 3. + 3.4 + 0.9 + 3. / 32.;
+        for &[x, y] in out.motions.iter().flat_map(|m| &m.points) {
+            let t = c * x + s * y;
+            assert!((14. - reach..=39. + reach).contains(&t), "at {angle}: {t}");
+        }
+        // Independent coverage witnesses near both ends of both bands.
+        for x in [14., 19., 30., 39.] {
+            for y in [-4.5, 4.5] {
+                assert!(
+                    cuts(&out)
+                        .any(|p| (p[0] - (c * x - s * y)).hypot(p[1] - (s * x + c * y)) <= 3.)
+                );
+            }
+        }
+    }
+}

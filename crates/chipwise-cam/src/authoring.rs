@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use crate::engine::spec::{self, Setting, ValueKind, settings};
+use crate::engine::spec::{self, Setting, ValueKind, adaptive, settings};
 use crate::{Job, Operation, OperationTargets};
 
 /// The job file version this build writes.
@@ -43,6 +43,23 @@ pub fn derive_method_with(
     op: &Operation,
     chosen: Option<&str>,
 ) -> Option<(CommandId, &'static Method)> {
+    if op.kind == spec::OpKind::Roughing {
+        let planner = adaptive::RoughingPlanner::for_operation(op).ok()?;
+        // A picker choice initializes a new operation. Subsequent switches
+        // go through change_method, preserving shared settings and picks.
+        let kind = match (op.method.as_deref(), chosen) {
+            (None, Some(kind)) if adaptive::CLIENT_KINDS.contains(&kind) => kind,
+            _ => planner.client_kind(),
+        };
+        return method_for_client(kind);
+    }
+    if op
+        .method
+        .as_deref()
+        .is_some_and(|method| adaptive::CLIENT_KINDS.contains(&method))
+    {
+        return None;
+    }
     let candidates = methods_for_kind(op.kind.as_str());
     let belongs = |found: (CommandId, &'static Method)| {
         candidates
@@ -246,6 +263,15 @@ pub fn option_problem(op: &Operation) -> Option<String> {
 }
 
 pub(crate) fn pinned_problem(op: &Operation) -> Option<String> {
+    if (op.kind == spec::OpKind::Roughing
+        || op
+            .method
+            .as_deref()
+            .is_some_and(|method| adaptive::CLIENT_KINDS.contains(&method)))
+        && let Err(reason) = adaptive::RoughingPlanner::for_operation(op)
+    {
+        return Some(reason);
+    }
     if let Err(error) = crate::operation_targets::requested_hole_process(
         op.kind,
         op.method.as_deref(),
@@ -424,6 +450,15 @@ fn check_options(
     let withdrawn = kind.map(withdrawn_options).unwrap_or_default();
     let mut errors = Vec::new();
     for (key, value) in overrides {
+        // Unknown saved display values normally survive. A parameter
+        // purporting to select a planner cannot safely be ignored.
+        if key == "roughing_planner" {
+            errors.push(OptionError {
+                field: key.clone(),
+                reason: "Unknown option. Choose a roughing method in the toolpath picker.".into(),
+            });
+            continue;
+        }
         // A withdrawn height may also be stored as a named reference
         // and offset, nested under the heights setting.
         if let Some(field) = withdrawn.iter().find_map(|setting| {

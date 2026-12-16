@@ -38,7 +38,7 @@ use chipwise_cam::{
     OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, StockAccuracy, authoring,
     cutting,
     feature_groups::{self, GroupOverride},
-    spec::{self, OpKind, settings as fields},
+    spec::{self, OpKind, adaptive, settings as fields},
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,21 @@ pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
         .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
     let mut draft: Draft = serde_json::from_value(file)
         .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
+    // Draft metadata cannot replace the engine's saved roughing method.
+    // Check before stamping so a conflict cannot quietly change the plan.
+    for op in &draft.engine.operations {
+        if let Some(kind) = draft.ops.get(&op.id).and_then(|edit| edit.kind.as_deref()) {
+            let kind = catalog::display_kind_id(kind);
+            if (op.kind == OpKind::Roughing || adaptive::CLIENT_KINDS.contains(&kind))
+                && op.method.as_deref() != Some(kind)
+            {
+                return Err(authoring::JobFileError::Malformed(format!(
+                    "Operation {} has conflicting roughing methods.",
+                    op.id
+                )));
+            }
+        }
+    }
     draft.stamp_authoring();
     // A saved selection without a snapshot adopts the library recipe once.
     // Never turn a previous calculation or a rendered tool ID into a choice.
@@ -710,6 +725,9 @@ impl Draft {
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
+        if body["params"].get("roughing_planner").is_some() {
+            return Err("Unknown option roughing_planner. Choose the operation method.".into());
+        }
         if let Some(groups) = body.get("groupOverrides") {
             if action != "edit" {
                 return Err("Set geometry group overrides on an existing operation.".into());
@@ -811,22 +829,21 @@ impl Draft {
                     ..OpEdit::default()
                 };
                 let targets = decode_targets(body.get("targets").unwrap_or(&json!({})))?;
-                self.insert(
-                    Operation {
-                        id: id.clone(),
-                        name,
-                        setup,
-                        targets: Some(targets),
-                        ..Operation::new(
-                            native_kind
-                                .parse()
-                                .map_err(|error: spec::UnknownOpKind| error.to_string())?,
-                        )
-                    },
-                    edit,
-                    after,
-                    before,
-                )?;
+                let mut operation = Operation {
+                    id: id.clone(),
+                    name,
+                    setup,
+                    targets: Some(targets),
+                    ..Operation::new(
+                        native_kind
+                            .parse()
+                            .map_err(|error: spec::UnknownOpKind| error.to_string())?,
+                    )
+                };
+                if operation.kind == OpKind::Roughing {
+                    authoring::stamp(&mut operation, Some(kind));
+                }
+                self.insert(operation, edit, after, before)?;
                 self.edit_op(Some(part), &id, body)?;
                 // Automatic filters remain authorable and resolve with the plan.
                 // Check explicit geometry picks before committing the new operation.

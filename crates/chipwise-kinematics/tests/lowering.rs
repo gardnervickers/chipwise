@@ -1247,6 +1247,70 @@ fn winding_operations(kin: &dyn Kinematics) -> Vec<Toolpath> {
 }
 
 #[test]
+fn joining_operation_clocks_preserves_continuous_runs_and_real_dwells() {
+    use chipwise_kinematics::jerk_time::move_times;
+    use chipwise_toolpath::MachineEvent;
+
+    let machine = profiles::named("xyz").unwrap();
+    let setup = Setup::default();
+    let table = OperationTable::default();
+    let dwell = |seconds| Span::Event(MachineEvent::Dwell { seconds });
+    let point = |i: usize| Point3::new(1. + 0.13 * i as f64, 0.008 * (i % 2) as f64, 0.);
+    let stroke = |range: std::ops::Range<usize>| Span::ConstantAxis {
+        axis: Unit3::Z,
+        moves: range
+            .map(|i| Move {
+                curve: Curve3::line(point(i), point(i + 1)).unwrap(),
+                kind: MoveKind::Cut,
+                feed: FEED,
+                tag: MoveTag::default(),
+            })
+            .collect(),
+    };
+    let mut first = constant_axis(Unit3::Z, Curve3::line(Point3::ZERO, point(0)).unwrap());
+    first.op = OpId("prefix".into());
+    let mut paths = vec![
+        first,
+        path(vec![
+            stroke(0..180),
+            dwell(0.125),
+            stroke(180..360),
+            dwell(0.25),
+        ]),
+    ];
+    let inspect = |joined: &chipwise_kinematics::Lowered| {
+        let times = move_times(joined, &machine, |_| f64::INFINITY, |_| false)
+            .unwrap()
+            .unwrap();
+        let mut end = 0.;
+        let mut durations = Vec::new();
+        for (m, seconds) in joined.moves().zip(times.moves) {
+            if m.op == 1 {
+                if !durations.is_empty() {
+                    let pause = if durations.len() == 180 { 0.125 } else { 0. };
+                    assert_eq!(
+                        m.start_s,
+                        end + pause,
+                        "unexpected break at {}",
+                        durations.len()
+                    );
+                }
+                durations.push(seconds);
+            }
+            end = m.start_s + m.achievable_duration_s();
+        }
+        assert_eq!(durations.len(), 360);
+        assert_eq!(joined.total_time_s, end + 0.25);
+        durations
+    };
+    let (_, a) = table.lower(&paths, &machine, &setup);
+    paths[0].spans.push(dwell(137.625));
+    let (counts, b) = table.lower(&paths, &machine, &setup);
+    assert_eq!(counts, [1, 1]);
+    assert_eq!(inspect(&a), inspect(&b));
+}
+
+#[test]
 fn operations_after_an_edit_that_ends_in_the_same_state_are_reused() {
     let machine = profiles::named("xyzac-table-table").unwrap();
     let setup = Setup {

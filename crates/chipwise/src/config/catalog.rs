@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 use chipwise_cam::{
     Job, Operation, cutting,
     engine::NextRegistry,
-    spec::{self, DisplayName, settings as fields},
+    spec::{self, DisplayName, adaptive, settings as fields},
 };
 use chipwise_post::tcp;
 use serde_json::{Map, Value, json};
@@ -98,6 +98,11 @@ pub fn libraries() -> &'static Value {
 }
 
 pub fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
+    if op.kind == spec::OpKind::Roughing
+        && let Ok(planner) = adaptive::RoughingPlanner::parse(op.method.as_deref())
+    {
+        return planner.client_kind();
+    }
     let cycles =
         spec::native_spec(op.kind.as_str()).and_then(|strategy| strategy.display.hole_cycles);
     cycles.map_or_else(
@@ -262,6 +267,13 @@ pub fn operation_kinds() -> Vec<Value> {
                 if spec::picker::withdrawn(kind) {
                     choice["available"] = json!(false);
                     choice["reason"] = json!(spec::picker::WITHDRAWN_REASON);
+                } else if id == adaptive::CONTINUOUS_KIND
+                    && !crate::plan::registry()
+                        .planner(kind)
+                        .is_ok_and(|planner| planner.supports_continuous_roughing())
+                {
+                    choice["available"] = json!(false);
+                    choice["reason"] = json!(adaptive::CONTINUOUS_UNAVAILABLE);
                 } else if !NextRegistry::production().supports(kind) {
                     choice["available"] = json!(false);
                     choice["reason"] = json!("No strategy available yet.");

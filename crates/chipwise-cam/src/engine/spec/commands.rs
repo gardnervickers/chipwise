@@ -139,7 +139,21 @@ static COMMANDS: &[Command] = &[
                 "adaptive",
                 super::adaptive::LABEL,
                 super::adaptive::KIND,
-                &["adaptive", "wavefront", "hsm", "trochoidal", "pocket", "3d"],
+                &[
+                    "adaptive",
+                    "wavefront",
+                    "roughing",
+                    "hsm",
+                    "trochoidal",
+                    "pocket",
+                    "3d",
+                ],
+            ),
+            method(
+                super::adaptive::CONTINUOUS_KIND,
+                super::adaptive::CONTINUOUS_LABEL,
+                super::adaptive::CONTINUOUS_KIND,
+                &["continuous", "experimental", "roughing", "pocket", "3d"],
             ),
             method("rest", "Rest roughing", "restRough", &["rest", "leftover"]),
             method(

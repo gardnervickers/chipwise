@@ -3,7 +3,7 @@
 //! Input: first line `RADIUS WIDTH_OF_CUT`, then `D n x y ...` domain rings
 //! and `M n x y ...` material rings.
 
-use chipwise_adaptive::{Input, Kind, P, plan};
+use chipwise_adaptive::{Input, Kind, P, plan, plan_continuous};
 
 fn main() {
     let path = std::env::args()
@@ -30,7 +30,7 @@ fn main() {
         }
     }
     let started = std::time::Instant::now();
-    let out = plan(&Input {
+    let input = Input {
         radius: head[0],
         width_of_cut: head[1],
         domain,
@@ -45,7 +45,25 @@ fn main() {
         trochoid_width: std::env::var("ADAPTIVE_TROCHOID_WIDTH")
             .ok()
             .map(|v| v.parse().expect("number")),
-    });
+    };
+    let out = match std::env::args().nth(2).as_deref() {
+        None => plan(&input),
+        Some("--continuous") => plan_continuous(&input, &|| false, &|points, link| {
+            points
+                .windows(2)
+                .enumerate()
+                .map(|(i, p)| {
+                    chipwise_trig::hypot(p[1][0] - p[0][0], p[1][1] - p[0][1])
+                        / if link.contains(&i) { 20. } else { 10. }
+                })
+                .sum::<f64>()
+        })
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(1)
+        }),
+        _ => panic!("usage: adaptive-drv LEVEL.txt [--continuous]"),
+    };
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut load = out.load.clone();
     load.sort_by(f32::total_cmp);
