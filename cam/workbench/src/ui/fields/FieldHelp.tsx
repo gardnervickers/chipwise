@@ -41,7 +41,20 @@ function RampDirection() {
   </svg>;
 }
 
-const drawings = {...passSketches, ...linkSketches, ...featureSketches, rampDirection: RampDirection};
+function RoughingArea() {
+  return <svg viewBox="0 0 286 128" aria-hidden="true">
+    {['Setup model', 'One pocket'].map((name, i) =>
+      <g key={name} transform={`translate(${10 + i * 142} 10)`}>
+        <rect width="124" height="86" fill={i ? 'none' : 'var(--amber-bg)'} stroke="var(--text-3)" stroke-dasharray="4 3" />
+        <path d="M10 9H114V77H10Z M20 20H64V66H20Z M74 20H104V52H74Z" fill="var(--bg-2)" fill-rule="evenodd" stroke="var(--text-2)" />
+        <rect x="20" y="20" width="44" height="46" fill="var(--amber-bg)" stroke="var(--amber-ink)" />
+        {!i && <rect x="74" y="20" width="30" height="32" fill="var(--amber-bg)" stroke="var(--amber-ink)" />}
+        <text x="62" y="105" text-anchor="middle" fill="var(--text)">{name}</text>
+      </g>)}
+  </svg>;
+}
+
+const drawings = {roughingArea:RoughingArea, ...passSketches, ...linkSketches, ...featureSketches, rampDirection: RampDirection};
 
 // Draw only the visible figure. The text remains available via
 // aria-describedby even before the first hover or focus.
@@ -115,7 +128,7 @@ export function FieldHelp({id, help}: {id: string, help: Help}) {
       if (dismiss === close) timer = window.setTimeout(close, 120);
     }, {signal});
     row.addEventListener('focusin', e => {
-      if (!clicking && (e.target as Element).matches('input:focus-visible,select:focus-visible')) {
+      if (!clicking && (e.target as Element).matches('input:focus-visible,select:focus-visible,button[aria-describedby]:focus-visible')) {
         clearTimeout(timer);
         open();
       }

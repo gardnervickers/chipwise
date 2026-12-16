@@ -373,6 +373,81 @@ test('a new toolpath offers the job cutter without choosing it or moving the hea
   }
 });
 
+test('Adaptive Roughing accepts Reserve holes while Setup model is planning and keeps it after Apply and reload', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId} = await sample(page, {kind:'facing', name:'First cut', toolId:'em6'},
+      '../../../fixtures/coupons/pocket-hole.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.locator('.addrow').first().click();
+    await page.getByRole('searchbox', {name:'Search toolpaths'}).fill('Adaptive Roughing');
+    await page.locator('.method .kindpick').filter({hasText:'Adaptive Roughing'}).click();
+    const preview = await previewStarted(page);
+    await page.getByRole('group', {name:'In this job'}).getByRole('button').click();
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      const op = S.doc.ops.get(S.selected);
+      return op?.kind === 'adaptive' && op.toolId === 'em6' && op.enabled === false && !S.job.planning;
+    });
+    const id = await page.evaluate(() => window.__workbench.S.selected);
+    const geometry = page.getByRole('tab', {name:'Geometry', exact:true});
+    await geometry.click();
+    const scope = page.getByRole('button', {name:'Setup model', exact:true});
+    await page.getByRole('button', {name:'Pockets', exact:true}).waitFor();
+    await scope.hover();
+    const tip = page.getByRole('tooltip').filter({hasText:'extra stock'});
+    await tip.locator('svg').waitFor();
+    assert.equal(await scope.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+    const reserve = page.getByRole('checkbox', {name:'Reserve holes', exact:true});
+    assert.equal(await reserve.isChecked(), false);
+
+    // Keep the real command response on screen even on a fast host. Only
+    // delay the next job read, so the second edit reaches the real server.
+    const release = Promise.withResolvers();
+    await page.route(`**/api/jobs/${preview.jobId}`, async route => {
+      if (route.request().method() === 'GET') await release.promise;
+      await route.continue();
+    });
+    try {
+      await scope.click();
+      await page.waitForFunction(id => {
+        const {S} = window.__workbench;
+        const op = S.doc.ops.get(id);
+        return S.job.planning && op?.status === 'planning' && op.targets?.whole && !S.pending.has(id);
+      }, id);
+      assert.ok(await reserve.isVisible(), 'the first plan keeps Reserve holes editable');
+      await page.getByLabel('Limit', {exact:true}).click({trial:true});
+      const avoid = page.getByRole('button', {name:'Pick on the part', exact:true});
+      await avoid.click();
+      await page.waitForFunction(id => window.__workbench.S.live?.op === id, id);
+      await page.keyboard.press('Escape');
+      await avoid.waitFor();
+      const [edit] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(`/ops/${id}`)),
+        reserve.check(),
+      ]);
+      await expectOk(edit);
+    } finally {
+      release.resolve();
+    }
+    const find = job => job.setups[0].ops.find(op => op.id === id);
+    const rough = find(await jobWhen(page, url, preview.jobId));
+    assert.equal(rough.params.reserveHoles.value, true);
+    assert.equal(rough.params.reserveHoles.source, 'override');
+    assert.deepEqual(rough.targets, {whole:true});
+    assert.equal(find(await assertBaseUntouched(page, url, preview)), undefined);
+    await applyPreview(page, url, preview);
+    assert.equal(settingsOf(await documentOf(page, url, jobId), id).reserveHoles, true);
+    await page.reload();
+    await page.locator('.orow').filter({hasText:rough.name}).click();
+    await geometry.click();
+    assert.equal(await scope.getAttribute('aria-pressed'), 'true');
+    assert.ok(await reserve.isChecked());
+  } finally {
+    await browser.close();
+  }
+});
+
 test('roughing stepover sets the bite until an independent limit is pinned', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
   const {browser, page} = await launch();
   try {

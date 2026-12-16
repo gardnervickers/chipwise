@@ -137,6 +137,7 @@ export interface Preview {
   baseCut: any;
   state: 'forking' | 'open' | 'applied' | 'discarded' | 'failed';
   applying: boolean;
+  rejected: number;
   steps: number;
   undone: number;
   labels: string[];

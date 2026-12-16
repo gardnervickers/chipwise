@@ -9,6 +9,15 @@ export function widgetOf(field) {
   return null;
 }
 
+// Selection limits are empty until authored. Geometry switches with a
+// declared default also have a known state before any cut is calculated.
+export function geometryInput(field) {
+  return field.step === 'geometry' && (
+    field.type === 'compound' && field.family === 'finish-limits' ||
+    field.type === 'bool' && typeof field.default === 'boolean'
+  );
+}
+
 export function stateOf(raw) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw) && ('value' in raw || 'source' in raw)) return raw;
   return {value:raw};

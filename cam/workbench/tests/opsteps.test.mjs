@@ -192,3 +192,22 @@ test('a finishing act advances to the next step that still needs something', () 
   assert.equal(nextNeeding(groups, 'tool', (id) => id === 'passes'), 'passes');
   assert.equal(nextNeeding(groups, 'passes', (id) => id === 'passes'), null);
 });
+
+test('first plan keeps authored geometry controls live while derived fields wait', () => {
+  const geometry = [
+    ...['boundary', 'avoid'].map(key => ({key, type:'compound', family:'finish-limits', widget:key})),
+    {key:'reserveHoles', type:'bool', default:false},
+    {key:'holdingTabs', type:'bool', default:true},
+    {key:'stockToLeave', type:'number'},
+  ].map(f => ({...f, step:'geometry', editable:true, core:true}));
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'clear', schema:{fields:geometry}}]});
+  const op = {id:'first', kind:'clear', status:'planning', params:{}};
+  const {values} = opGroups(op);
+  for (const f of geometry.slice(0, -1)) assert.ok(!values[f.key]?.awaitingInitialValue);
+  assert.equal(values.reserveHoles.value, false);
+  assert.equal(values.holdingTabs.value, true);
+  assert.equal(values.stockToLeave.awaitingInitialValue, true);
+  const pinned = {value:false, source:'override'};
+  assert.deepEqual(opGroups({...op, params:{holdingTabs:pinned}}).values.holdingTabs, pinned);
+  assert.deepEqual(op.params, {});
+});

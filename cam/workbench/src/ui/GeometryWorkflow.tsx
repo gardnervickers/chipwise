@@ -55,6 +55,7 @@ const drafting = (op: any) => Boolean(geometryEditor(op).draft);
 function Selection({op, title, inProgress, children}: {op: any, title: string, inProgress: boolean, children: ComponentChildren}) {
   const scope = scopeOf(S.manifest, op.kind);
   const targets = targetsOf(op);
+  const areaHelp = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline ? `area-${op.id}` : undefined;
   const state = choiceState({
     explicit:explicitTargets(targets),
     inProgress,
@@ -62,17 +63,19 @@ function Selection({op, title, inProgress, children}: {op: any, title: string, i
       && Object.keys(targets).every((key) => key === 'stockChains'),
   });
   return <div class="geo-sel">
+    {areaHelp && <FieldHelp id={areaHelp} help={{title:'Machining area', figure:'roughingArea',
+      text:'Setup model includes reachable pockets and any extra stock around the part. Pick pockets, faces or contours to restrict the cut. Stock contours describe the blank. Limit trims the machining area.'}} />}
     <span class="label">{title}</span>
     <div class="seg full geo-choice" role="group" aria-label={title}>
       {children}
-      {scope.whole && <button type="button" aria-pressed={state.scope} disabled={geometrySaving(op)}
+      {scope.whole && <button type="button" aria-pressed={state.scope} aria-describedby={areaHelp} disabled={geometrySaving(op)}
         onClick={() => chooseScope(op)}>{scope.label}</button>}
     </div>
   </div>;
 }
 
-const SelectChoice = ({op, pressed}: {op: any, pressed: boolean}) =>
-  <button type="button" aria-pressed={pressed} onClick={() => choosePicking(op)}>Select</button>;
+const SelectChoice = ({op, pressed, label}: {op: any, pressed: boolean, label: string}) =>
+  <button type="button" aria-pressed={pressed} onClick={() => choosePicking(op)}>{label}</button>;
 
 function ItemChoices({op, role, disabled}: {op: any, role: GeometryRole, disabled?: boolean}) {
   const {draft} = geometryEditor(op);
@@ -188,7 +191,7 @@ function PrimarySelection({op, w}: EditorProps) {
   const modes = featureModes(w.spec);
   return <div class="sec">
     <Selection op={op} title={role.label} inProgress={drafting(op) || featuresLive(op)}>
-      {modes.length > 0 && <SelectChoice op={op} pressed={featuresLive(op) || !drafting(op) && Boolean(targets.features?.length || targets.edges?.length)} />}
+      {modes.length > 0 && <SelectChoice op={op} label={modes.length === 1 && modes[0] === 'pockets' ? modeLabel(modes[0]) : 'Select'} pressed={featuresLive(op) || !drafting(op) && Boolean(targets.features?.length || targets.edges?.length)} />}
       <ItemChoices op={op} role={role} disabled={guideInUse && !w.wallsWithGuides} />
     </Selection>
     <Features op={op} />

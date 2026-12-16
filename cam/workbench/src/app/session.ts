@@ -495,6 +495,7 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
       return result;
     } catch (error: any) {
       if (attached !== session) return;
+      if (p && job === p.jobId) p.rejected++;
       if (p && job === p.jobId && error.status === 404) { previewLost(p); return; }
       if (job !== S.jobId) return;
       if (error.status === 409) { await refresh(); if (attached === session) toast('The job changed. Showing the latest version.'); }

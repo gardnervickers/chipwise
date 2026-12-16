@@ -480,7 +480,8 @@ fn roughing(goal: &RoughingIntent) -> Readout {
         facts.push(mm("Requested floor Z", goal.requested_floor));
     }
     if goal.reserve_holes {
-        facts.push(fact("Reserved bores", goal.bores.len()));
+        // A stepped hole can contribute more than one protected cylinder.
+        facts.push(fact("Reserved bore sections", goal.bores.len()));
     }
     if !goal.keep_outs.is_empty() {
         facts.push(fact("Keep-outs", goal.keep_outs.len()));
@@ -492,7 +493,12 @@ fn roughing(goal: &RoughingIntent) -> Readout {
     } else if goal.rest {
         "Remaining stock"
     } else {
-        "Whole stock"
+        "Setup model"
+    };
+    let summary = match (goal.reserve_holes, goal.bores.is_empty()) {
+        (false, _) => scope.to_owned(),
+        (true, true) => format!("{scope} · No holes to reserve"),
+        (true, false) => format!("{scope} · Holes reserved"),
     };
     let mode = match goal.traversal {
         Traversal::LevelFirst => "Level first",
@@ -500,7 +506,7 @@ fn roughing(goal: &RoughingIntent) -> Readout {
         Traversal::Compare => "Compare",
     };
     facts.push(fact("Traversal", mode));
-    let mut view = Readout::new(scope.into(), facts);
+    let mut view = Readout::new(summary, facts);
     if let Some(picked) = &goal.picks {
         view = view.sites(
             picked.floors().map(|floor| vec![mm("Tip stop Z", floor)]),

@@ -832,15 +832,24 @@ function toggleLive(op: any, live: any, feature: any) {
   const value = live.control.toggle(live.state, feature, pickName(feature), geoOf(S.doc.opSetup.get(op.id)));
   // A pick the list can't use (a stay-inside pick with no closed outline).
   if (value === undefined) return;
-  const key = `${op.id}:${live.field.key}`;
+  queueGeometryField(op, live.field, value);
+}
+
+// Keep the latest local selection visible through any intervening snapshots.
+// An earlier response must never undo a newer click on the same control.
+export function queueGeometryField(op: any, field: any, value: any) {
+  const key = `${op.id}:${field.key}`;
   const entry = S.pending.get(key);
   if (entry && !entry.sent) { entry.value = value; redraw(); return; }
   const pending = {value, sent:false};
   S.pending.set(key, pending);
   redraw();
-  void previewEdit(`Change ${live.field.label}`, (id) => {
+  void previewEdit(`Change ${field.label}`, async (id) => {
     pending.sent = true;
-    return api.editOp(id, op.id, pending.value == null ? {reset:[live.field.key]} : {params:{[live.field.key]:pending.value}});
+    const body = pending.value == null ? {reset:[field.key]} : {params:{[field.key]:pending.value}};
+    const result = await api.editOp(id, op.id, body);
+    if (result?.notice) toast(result.notice);
+    return result;
   }).then(() => {
     if (S.pending.get(key) === pending) S.pending.delete(key);
     redraw();

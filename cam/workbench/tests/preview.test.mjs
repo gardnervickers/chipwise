@@ -132,7 +132,7 @@ test('the first toolpath edit makes a preview in place; the rest follow it in or
   const copy = 'job~1';
   assert.equal(S.jobId, copy);
   assert.deepEqual({...S.preview, baseJob:null}, {baseId:'job', baseRev:3, jobId:copy, baseJob:null, baseCut:null, state:'open',
-    applying:false, steps:3, undone:0, labels:['Change Stepover', 'Change Stepover', 'Change Tool']});
+    applying:false, rejected:0, steps:3, undone:0, labels:['Change Stepover', 'Change Stepover', 'Change Tool']});
   assert.deepEqual(S.preview.baseJob, base);
   const fork = srv.log.find((r) => r.path === '/api/jobs/job/preview');
   assert.equal(fork.ifMatch, '3');
@@ -391,4 +391,46 @@ test('opening another job asks before dropping previewed changes; a lost copy sh
   await settle();
   assert.deepEqual([S.jobId, S.preview, opOf('rough').params.stepover], ['job', null, 1.2]);
   assert.match(toastSig.value.text, /preview ended/);
+});
+
+test('Apply queued behind a rejected edit keeps the preview open with the actual cause', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  void previewEdit('Change side', async () => {
+    throw Object.assign(new Error('Selected contours end at different heights'), {status:422});
+  });
+  await applyPreview();
+  await settle();
+  assert.equal(S.preview.applying, false);
+  assert.equal(toastSig.value.text, 'Selected contours end at different heights');
+  assert.equal(srv.log.some((r) => r.path.endsWith('/preview/apply')), false);
+  edit(target('rough'), STEPOVER, 0.8);
+  await applyPreview();
+  await settle();
+  assert.equal(S.preview, null);
+  assert.equal(opOf('rough').params.stepover, 0.8);
+});
+
+test('geometry toggles show the most recent click through a delayed reply and Apply', async (t) => {
+  const {withPending} = await import('../src/app/edits.ts');
+  const srv = await open(t);
+  const field = {step:'geometry', key:'reserveHoles', label:'Reserve holes', type:'bool', default:false};
+  const pending = () => withPending(opOf('rough')).params.reserveHoles?.value;
+  const held = srv.hold('PATCH /api/jobs/job~1/ops/rough');
+  edit(target('rough'), field, true);
+  await settle();
+  assert.equal(pending(), true);
+  edit(target('rough'), field, false);
+  assert.equal(pending(), false);
+  const next = srv.hold('PATCH /api/jobs/job~1/ops/rough');
+  const applied = applyPreview();
+  held.resolve();
+  await settle();
+  assert.equal(pending(), false);
+  assert.equal(S.preview.applying, true);
+  next.resolve();
+  await applied;
+  assert.equal(opOf('rough').params.reserveHoles, false);
+  assert.equal(S.pending.size, 0);
 });

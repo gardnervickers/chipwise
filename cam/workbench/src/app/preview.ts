@@ -27,7 +27,7 @@ export function previewEdit(label: string, run: (id: string) => Promise<any>): P
 
 function startPreview() {
   const job = S.job!;
-  const p: Preview = {baseId:job.jobId, baseRev:job.rev, jobId:'', baseJob:job, baseCut:null, state:'forking', applying:false, steps:0, undone:0, labels:[]};
+  const p: Preview = {baseId:job.jobId, baseRev:job.rev, jobId:'', baseJob:job, baseCut:null, state:'forking', applying:false, rejected:0, steps:0, undone:0, labels:[]};
   S.preview = p;
   if (S.menu === 'post') S.menu = null;
   globalThis.addEventListener?.('beforeunload', holdPreview);
@@ -76,12 +76,15 @@ async function fork(p: Preview) {
 export function applyPreview() {
   const p = S.preview;
   if (!p || p.applying || p.state !== 'open' && p.state !== 'forking') return Promise.resolve();
+  // Apply waits behind every pending edit, including ordinary field changes.
+  // If one fails, keep its specific refusal visible and let the user retry.
+  const rejected = p.rejected;
   const saving = S.geoSave;
   p.applying = true;
   redraw();
   return chain(async () => {
     if (p.state !== 'open') return;
-    if (held() || (saving && !saving.accepted)) { p.applying = false; redraw(); return; }
+    if (p.rejected !== rejected || (saving && !saving.accepted) || held()) { p.applying = false; redraw(); return; }
     if (!p.steps) { dropPreview(p, true); return; }
     let result, rev;
     try {

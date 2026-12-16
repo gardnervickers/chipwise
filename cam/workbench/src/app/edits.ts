@@ -4,13 +4,13 @@ import { geometryRole } from '../../contracts/geometry.js';
 import { limitLoops, withLimitLoops } from '../lib/loopTargets.ts';
 import { api, toolpathsOnly } from '../api.ts';
 import { setupSettingsBody } from '../../contracts/setup.js';
-import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { geometryInput, stateOf, widgetOf } from '../../contracts/fields.js';
 import { setupValueProblem } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
-import { expandDiameters, selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
+import { expandDiameters, queueGeometryField, selectionFaces, setTargets, syncPlanes, syncSnaps, targetsOf } from './picking.ts';
 import { pauseChain } from './chains.ts';
 import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
@@ -53,6 +53,10 @@ export function edit(target: Target, field: any, value: any, reset = false) {
   if (!field) return;
   if (target.type === 'toolpath') {
     const op = target.op;
+    if (geometryInput(field)) {
+      queueGeometryField(op, field, reset || value?.source === 'calc' ? null : value);
+      return;
+    }
     let body;
     if (reset || value?.source === 'calc') body = {reset:[field.key]};
     else if (widgetOf(field) === 'tool') body = {toolId:value};

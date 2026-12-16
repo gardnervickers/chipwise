@@ -3,7 +3,7 @@
 // at a time. Opening a toolpath opens its first tab; a problem marks its tab
 // but never moves you.
 import { compound } from '../../contracts/compound.js';
-import { shownFields, stateOf, widgetOf } from '../../contracts/fields.js';
+import { geometryInput, shownFields, stateOf, widgetOf } from '../../contracts/fields.js';
 import { groupSteps, nextNeeding, problemStep } from '../../contracts/opsteps.js';
 import { chainRole } from '../../contracts/geometry.js';
 import { chainsFor } from '../../contracts/chains.js';
@@ -43,6 +43,10 @@ export function opGroups(op: any) {
   const previous = S.planned.get(op.id);
   const initialSettings = op.status === 'planning' && (!previous || previous.status === 'disabled');
   for (const f of fields) {
+    const authored = geometryInput(f);
+    if (authored && f.editable && !(f.key in values) && f.default != null) {
+      values[f.key] = {value:f.default, source:'default'};
+    }
     // The plan can omit an inherited choice. Resolve it on the inspector copy
     // before testing visibility, using only a default offered by this strategy.
     if (!initialSettings && f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
@@ -53,7 +57,7 @@ export function opGroups(op: any) {
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
     const state = stateOf(values[f.key]);
-    if (initialSettings && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {
+    if (initialSettings && !authored && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {
       values[f.key] = {...state, awaitingInitialValue:true};
     }
   }
