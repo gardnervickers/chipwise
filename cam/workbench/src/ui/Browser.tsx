@@ -12,7 +12,7 @@ import { opIsExperimental } from '../../contracts/adder.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
-import { clockState, lightOp, noteReorder, opConsequence, previousTimes } from '../app/feedback.ts';
+import { clockState, lightOp, noteReorder, opConsequence, planWarning, previousTimes } from '../app/feedback.ts';
 import { signed } from '../../contracts/feedback.js';
 import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
@@ -159,7 +159,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;
   else if (refused) sub = <small>{said}{shown.refusal?.title ?? shown.reason ?? 'No toolpath'}</small>;
   else if (errors) sub = <small>{said}{errors === 1 ? shown.errors[0].text : shown.errorSummary ?? `${errors} toolpath issues`}</small>;
-  else if (shown.warning && !off) sub = <small title={shown.warning.text}>{said}{shown.warning.text}</small>;
+  else if (shown.warning && !off) sub = <small title={planWarning(shown.warning.text)}>{said}{planWarning(shown.warning.text)}</small>;
   else if (note) sub = <small title={note.detail}>{said}{note.title}</small>;
   else sub = <small>{said}{lab && <LabTag />}{shown.toolNumber != null ? `T${shown.toolNumber} · ` : ''}{shown.toolDescription ?? ''}</small>;
   const cls = cx('orow', selected && 'on', current === op.id && 'playing', done && 'done', off && 'off', draft && 'draft', state && !off && !draft ? state : null,

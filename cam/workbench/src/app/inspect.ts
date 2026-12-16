@@ -36,7 +36,7 @@ export function targetSpec(op: any) {
 
 // The tabs of a toolpath: each with the fields it shows.
 export function opGroups(op: any) {
-  const {fields, yields, lists} = targetSpec(op);
+  const {fields, yields, lists, t} = targetSpec(op);
   const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource}};
   // A new row can arrive before the planner has supplied its settings.
   // Established rows stay editable during ordinary replans.
@@ -49,9 +49,11 @@ export function opGroups(op: any) {
     }
     // The plan can omit an inherited choice. Resolve it on the inspector copy
     // before testing visibility, using only a default offered by this strategy.
-    if (!initialSettings && f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
+    if (f.type === 'choice' && f.editable && !(f.key in values) && f.default != null &&
         f.choices?.some((choice: any) => choice.value === f.default)) {
-      values[f.key] = {value:f.default, source:'default'};
+      // Reserve dependent rows on first load without presenting the
+      // fallback as a calculated value or writing it to the job.
+      values[f.key] = initialSettings ? {value:undefined, visibilityDefault:f.default} : {value:f.default, source:'default'};
     }
     // A depth linked to a pick reads as the pick until a typed number replaces it.
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
@@ -67,6 +69,17 @@ export function opGroups(op: any) {
     kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
   const visible = shownFields(fields, values, {context}).filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
+  // A blank operation side delegates to chains or geometry. A free guide
+  // may have no wall to inherit from. Label the control without creating
+  // a value or borrowing a previous plan's wall during retargeting.
+  const side = visible.findIndex((f: any) => f.inherits === 'contourSide');
+  if (side >= 0 && chainRole(t)?.contourSide) {
+    const perChain = chains.length && chains.every((chain: any) => chain.side != null);
+    const wall = !S.pending.has(op.id) && op.inspectorContext?.contourMode === 'wall';
+    const unsetLabel = perChain ? 'Per chain' : op.targets?.faceContours || wall
+      ? 'Auto per wall' : 'From geometry if available';
+    visible[side] = {...visible[side], unsetLabel};
+  }
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};
 }
 

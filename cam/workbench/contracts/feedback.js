@@ -55,6 +55,9 @@ const STEP_WORDS = {sending:'waiting', queued:'waiting', calc:'calculating', loa
 // `status` its outcome; `shown` the toolpath at the playhead when that is
 // another. Null when the view plainly shows its result.
 export function liveWords({name, step, hasPath, status, reason, shown}) {
+  if (step === 'provisional-refusal') return {tone:'warn', name, state:'Provisional · no toolpath', reason, shown};
+  if (step === 'provisional') return {tone:'busy', name, state:'Provisional path'};
+  if (step === 'provisional-sim') return {tone:'busy', name, state:'Provisional path · simulating'};
   if (step === 'simulating') return {tone:'busy', name, state:'New path · simulating'};
   if (STEP_WORDS[step]) return {tone:'busy', name, state:`${hasPath ? 'Previous path · ' : ''}${STEP_WORDS[step]}`};
   if (NO_PATH.has(status)) return {tone:'warn', name, state:'No toolpath', reason, shown};

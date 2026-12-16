@@ -14,13 +14,21 @@ import type { Job } from '../types.ts';
 
 // A queued edit can invalidate downstream times too. A newer revision's
 // events may beat the snapshot that replaces the previous plan.
-function replacingPlan() {
-  return Boolean(S.edits.size || S.pending.size || S.job && (S.ready > S.job.rev || S.gen?.rev > S.job.rev));
+function announcedRevision() {
+  return Math.max(S.ready, S.phase?.rev ?? -1, S.targetRevision?.rev ?? -1);
 }
 
-// Operation and setup times come from the snapshot. The timeline must
+function replacingPlan() {
+  return Boolean(S.edits.size || S.pending.size || S.job && (announcedRevision() > S.job.rev || S.gen?.rev > S.job.rev));
+}
+
+// Times and field warnings come from the snapshot. The timeline must
 // additionally have finished loading this revision's playback.
 export const previousTimes = () => replacingPlan() || !hasPlan(S.job);
+export function planWarning(text: string) {
+  return previousTimes() ? `Previous plan · ${text}` : text;
+}
+
 function settledClock() {
   const job = S.job, tl = S.timeline;
   if (!job || S.gen || previousTimes() || S.planDone !== `${job.jobId}:${job.rev}`) return false;
@@ -55,8 +63,10 @@ function stepOf(op: any) {
   // Even a fresh incremental result belongs to the previous edit when a
   // newer one is queued.
   if (S.edits.size || S.pending.size) return 'sending';
-  if (S.ready > (gen?.rev ?? S.job?.rev)) return 'loading';
-  if (gen?.paths.get(id)?.result?.refused) return null;
+  const rev = Math.max(gen?.rev ?? -1, S.job?.rev ?? -1);
+  if (S.ready > rev) return 'loading';
+  if (announcedRevision() > rev || gen && gen.rev < rev) return 'queued';
+  if (gen?.paths.get(id)?.result?.refused) return previousTimes() ? 'provisional-refusal' : null;
   // A published snapshot can arrive without any incremental path events.
   // While its resources load, the viewport still holds the previous plan.
   if (!gen && S.job && hasPlan(S.job) && S.planDone !== `${S.job.jobId}:${S.job.rev}`) return 'loading';
@@ -64,8 +74,9 @@ function stepOf(op: any) {
     const state = planning()?.state.get(id);
     return state === 'calc' || state === 'loading' ? state : 'queued';
   }
-  // Made again just as it was: what is drawn is its result.
-  if (gen && !S.timeline.span(id)?.pending && gen.prints.get(id) === S.cut?.prints.get(id)) return null;
+  // The path can match while the replacement plan is still provisional.
+  if (gen && !S.timeline.span(id)?.pending && gen.prints.get(id) === S.cut?.prints.get(id)) return previousTimes() ? 'provisional' : null;
+  if (gen && previousTimes()) return 'provisional-sim';
   if (gen || S.timeline.span(id)?.pending) return 'simulating';
   if (S.job && !hasPlan(S.job) && !S.job.planError && op.enabled !== false) return 'queued';
   return null;
@@ -85,7 +96,7 @@ export function liveStatus() {
   const status = made ? (made.refused ? 'refused' : 'generated') : row.status;
   const at = S.current !== op.id && S.timeline.span(S.current) ? S.doc.ops.get(S.current) : null;
   return liveWords({name:opName(op), step, hasPath:pathShown(op.id), status,
-    reason:made?.refused?.title ?? row.refusal?.title ?? row.reason ?? null, shown:at ? opName(at) : null});
+    reason:made?.refused ? made.refusal?.title ?? null : row.refusal?.title ?? row.reason ?? null, shown:at ? opName(at) : null});
 }
 
 // ---------- what the edit changed ----------

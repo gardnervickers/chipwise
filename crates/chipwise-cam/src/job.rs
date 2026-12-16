@@ -1965,7 +1965,7 @@ impl CutContext<'_> {
                 wanted.get(setting::LINKING.native),
                 kind == Flat,
             )?;
-            let pattern = authored.unwrap_or(PlanarPattern::Alternating);
+            let pattern = authored.unwrap_or(PlanarPattern::JOB_DEFAULT);
             settings.set(
                 setting::PATTERN.native,
                 json!(pattern.native()),

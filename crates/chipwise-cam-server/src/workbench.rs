@@ -674,6 +674,9 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             if key == HEIGHTS.client || key == LEAVE_FLOORS.client {
                 field["showCutDepth"] = json!(true);
             }
+            if key == chipwise_cam::spec::settings::SIDE.client {
+                field["inherits"] = json!("contourSide");
+            }
             help::annotate(&id, key, exit.as_deref(), field);
             // Geometric values read off the part (#83): rows laid along a
             // picked edge, a slope or radius read off a picked face, and
@@ -1132,7 +1135,10 @@ mod tests {
             field("waterline", "stepover")["label"],
             "Flat-area stepover"
         );
-        assert_eq!(field("facing", "pattern")["default"], "zigzag");
+        assert_eq!(field("contour", "side")["inherits"], "contourSide");
+        for kind in ["facing", "flatFinish"] {
+            assert_eq!(field(kind, "pattern")["default"], "zigzag");
+        }
         assert_eq!(
             field("flatFinish", "passAngle")["visibleWhen"],
             json!({"key":"pattern","in":["parallel","zigzag"]})

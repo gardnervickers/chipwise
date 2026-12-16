@@ -37,6 +37,10 @@ export function matchesVisibility(predicate, valueFor, authored = false) {
 
 // The fields whose visibility predicates hold for these values.
 export function shownFields(fields, values, ctx) {
-  const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
+  const valueFor = (key) => {
+    if (!(key in values)) return ctx.context?.[key];
+    const state = stateOf(values[key]);
+    return state.awaitingInitialValue ? state.visibilityDefault : state.value;
+  };
   return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'));
 }

@@ -3,6 +3,7 @@
 use super::{
     DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,
 };
+use crate::operation_settings::PlanarPattern;
 
 const ESSENTIAL: SettingOverride = SettingOverride {
     tier: Some(Tier::Essential),
@@ -388,7 +389,7 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
     (
         "pattern",
         SettingOverride {
-            default: Some(DefaultValue::Text("zigzag")),
+            default: Some(DefaultValue::Text(PlanarPattern::JOB_DEFAULT.native())),
             ..STANDARD
         },
     ),
@@ -561,6 +562,7 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
     (
         "pattern",
         SettingOverride {
+            default: Some(DefaultValue::Text(PlanarPattern::JOB_DEFAULT.native())),
             choices: Some(FLOOR_PATTERNS),
             ..ESSENTIAL
         },

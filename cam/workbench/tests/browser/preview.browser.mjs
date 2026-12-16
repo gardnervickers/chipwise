@@ -285,6 +285,48 @@ test('one click replaces a numeric setting and a second click can position the c
   }
 });
 
+test('flat finish keeps allowances in place while its first settings arrive', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {kind:'flatFinish', name:'Seats', toolId:'em6',
+      targets:{faces:['face-54']}}, '../../../samples/manifold.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Seats/}).first().click();
+    await page.getByRole('tab', {name:'Passes', exact:true}).click();
+    const wall = page.getByLabel('Leave on walls', {exact:true});
+    await wall.waitFor();
+    // Replay a first planning snapshot on the same inspector, then deliver
+    // its real calculated parameters. No server timing assumptions.
+    const result = await page.evaluate(async id => {
+      const {S, redraw} = window.__workbench;
+      const row = S.doc.ops.get(id);
+      const saved = {...row};
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const box = key => document.getElementById('f-' + id + '-' + key);
+      const layout = () => Array.from(box('leaveWalls').closest('.fields').querySelectorAll('input,select'),
+        el => [el.id, el.tagName, el.getBoundingClientRect().top]);
+      S.planned.delete(id);
+      Object.assign(row, {status:'planning', params:{leaveWalls:{value:0.12, source:'override'}}});
+      redraw();
+      await frame();
+      const input = box('leaveWalls');
+      input.focus();
+      const before = layout();
+      const waiting = box('pattern').disabled;
+      Object.assign(row, saved, {params:{...saved.params, ...row.params}});
+      redraw();
+      await frame();
+      return {before, after:layout(), waiting, focused:document.activeElement === input,
+        ready:!box('pattern').disabled, pattern:box('pattern').value};
+    }, op.id);
+    assert.equal(result.waiting, true);
+    assert.equal(result.ready, true);
+    assert.equal(result.pattern, 'zigzag');
+    assert.deepEqual(result.before, result.after);
+    assert.equal(result.focused, true);
+  } finally { await browser.close(); }
+});
+
 test('clearing the last floor set never promotes old face outlines into editable chains', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {

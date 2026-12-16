@@ -16,7 +16,7 @@ import { clearanceGroups } from '../../contracts/status.js';
 import { S, version } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
 import { inspectTarget } from '../app/machiningTarget.ts';
-import { previousTimes } from '../app/feedback.ts';
+import { planWarning, previousTimes } from '../app/feedback.ts';
 import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
@@ -238,7 +238,10 @@ export function OpPane({op: raw}: {op: any}) {
   const strategy = manifest.kindLabel(kindChoice(manifest, op));
   const title = strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? strategy : '';
   const {groups, values, chains, context} = opGroups(op);
-  const currentPath = op === raw && op.status === 'generated' && !updating(op.id);
+  // Built paths carry contacts and refusals, but field warnings still
+  // belong to the snapshot until the replacement plan arrives.
+  const previous = previousTimes();
+  const currentPath = !previous && op === raw && op.status === 'generated' && !updating(op.id);
   if (currentPath) {
     const order = values.traversal;
     if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
@@ -318,7 +321,7 @@ export function OpPane({op: raw}: {op: any}) {
   return <>
     <div class="phead">
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
-      {time > 0 && <span class="num">{clock(time)}{previousTimes() && <small class="clock-tag">previous</small>}</span>}
+      {time > 0 && <span class="num">{clock(time)}{previous && <small class="clock-tag">previous</small>}</span>}
       <IconButton icon="swap" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
       {draft ? <span class="ico" aria-hidden="true" /> :
         <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}
@@ -332,7 +335,7 @@ export function OpPane({op: raw}: {op: any}) {
       const line = stepLine(g, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''});
       // A draft's tabs mark the inputs it still needs, as inputs, not faults.
       const need = draft && (needs.tool && core.some(isTool) || needs.geometry && step.targets);
-      const warned = problem === step.id || toolpathFieldWarnings([...core, ...more], values).length > 0;
+      const warned = problem === step.id || !previous && toolpathFieldWarnings([...core, ...more], values).length > 0;
       return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : warned ? 'warn' : dot && 'changed')} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
@@ -341,8 +344,8 @@ export function OpPane({op: raw}: {op: any}) {
       {currentPath && pathNotes(op.readouts).map(({title, detail}) =>
         <div key={title} class="sec"><strong>{title}</strong>{detail && <p class="note">{detail}</p>}</div>)}
       {fieldWarnings.length > 0 && <div class="sec">
-        {fieldWarnings.map(({field, text}) => <div key={field.key} class="callout" id={`f-${op.id}-${field.key}-warning`}>
-          <strong>{field.label}</strong><div>{text}</div>
+        {fieldWarnings.map(({field, text}) => <div key={field.key} class={cx('callout', previous && 'info')} id={`f-${op.id}-${field.key}-warning`}>
+          <strong>{planWarning(field.label)}</strong><div>{text}</div>
         </div>)}
       </div>}
       <Status op={op} kind={kind} />

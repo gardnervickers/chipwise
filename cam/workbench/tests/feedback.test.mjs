@@ -320,18 +320,37 @@ test('the open toolpath says it shows its previous path until its new one is mad
   // Made, not yet simulated.
   S.gen.paths.set('parallel', {result:{}});
   S.gen.prints.set('parallel', 'new');
-  assert.equal(feedback.liveStatus().state, 'New path · simulating');
-  // Made again just as it was: what is drawn is its result.
+  assert.equal(feedback.liveStatus().state, 'Provisional path · simulating');
+  // Matching geometry does not publish the operation or its warnings.
   S.cut = {prints:new Map([['parallel', 'new']])};
-  assert.equal(feedback.liveStatus(), null);
+  assert.equal(feedback.liveStatus().state, 'Provisional path');
   // Refused in the plan being made: said at once, with whose path shows.
-  S.gen.paths.set('parallel', {result:{refused:{title:'1.56 mm engagement over 1.50 mm'}}});
-  assert.deepEqual(feedback.liveStatus(), {tone:'warn', name:'3 · Parallel', state:'No toolpath', reason:'1.56 mm engagement over 1.50 mm', shown:'1 · Face'});
+  S.gen.paths.set('parallel', {result:{refused:true, refusal:{title:'1.56 mm engagement over 1.50 mm'}}});
+  assert.deepEqual(feedback.liveStatus(), {tone:'warn', name:'3 · Parallel', state:'Provisional · no toolpath', reason:'1.56 mm engagement over 1.50 mm', shown:'1 · Face'});
   // Settled and skipped: no cuts, and the playhead's toolpath named.
   const skipped = job(8, [[op('face', 1, {playbackTime:51}), op('adaptive', 2, {playbackTime:393}), op('parallel', 3, {status:'skipped', reason:'No material remaining.'})]]);
   attachJob(skipped);
   S.selected = 'parallel'; S.current = 'adaptive';
   assert.deepEqual(feedback.liveStatus(), {tone:'', name:'3 · Parallel', state:'No cuts', reason:'No material remaining.', shown:'2 · Adaptive'});
+});
+
+test('a newer phase supersedes both the displayed path and its field warnings before generation starts', () => {
+  const face = op('face', 1, {params:{stepover:{warning:'Flank contact exceeds the limit'}}});
+  const j = job(10, [[face]]);
+  attachJob(j);
+  S.selected = face.id;
+  const warning = () => feedback.planWarning(face.params.stepover.warning);
+  assert.equal(warning(), 'Flank contact exceeds the limit');
+  S.phase = {rev:11, phase:'planning', pct:0};
+  assert.equal(warning(), 'Previous plan · Flank contact exceeds the limit');
+  assert.equal(feedback.liveStatus().state, 'Previous path · waiting');
+  S.job = {...j, rev:11, planning:true};
+  assert.equal(warning(), 'Previous plan · Flank contact exceeds the limit');
+  S.job = {...j, rev:11, planRevision:11};
+  assert.equal(warning(), 'Flank contact exceeds the limit');
+  assert.equal(feedback.liveStatus().state, 'Previous path · loading');
+  S.planDone = 'j:11';
+  assert.equal(feedback.liveStatus(), null);
 });
 
 test('a closed inspector still identifies the path at the playhead while a new revision loads', () => {

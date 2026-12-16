@@ -392,7 +392,10 @@ pub(crate) enum PlanarPattern {
 }
 
 impl PlanarPattern {
-    pub fn native(self) -> &'static str {
+    /// Initial traversal for a new facing or floor operation in an authored job.
+    pub const JOB_DEFAULT: Self = Self::Alternating;
+
+    pub const fn native(self) -> &'static str {
         match self {
             Self::OneWay => "parallel",
             Self::Alternating => "zigzag",

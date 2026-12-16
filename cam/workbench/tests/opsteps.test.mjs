@@ -110,6 +110,34 @@ test('a choice without an applicable default remains unset even if only one opti
   assert.equal(values.shape.value, 'rectangle');
 });
 
+test('cutter side describes inheritance without pinning a side or borrowing the previous wall', () => {
+  const side = {key:'side', inherits:'contourSide', step:'geometry', editable:true, type:'choice', default:null};
+  const targets = {geometry:{roles:[{id:'primary', inputs:['chain', 'faces', 'faceContours'], contourSide:true}]}};
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'contour', schema:{fields:[side], targets}}]});
+  const op = {id:'rim', kind:'contour', status:'planning', params:{},
+    targets:{faceContours:{faces:[3], loops:'all'}}};
+  const label = row => opGroups(row).groups[0].core[0].unsetLabel;
+  const wall = {...op, status:'generated', inspectorContext:{contourMode:'wall'}};
+  S.planned.set(op.id, wall);
+  try {
+    for (const row of [op, wall, {...wall, targets:{faces:[8]}}]) {
+      assert.equal(label(row), 'Auto per wall');
+      assert.equal(opGroups(row).values.side, undefined);
+    }
+    const guide = {...op, targets:{chains:[{closed:false, edges:['edge-1']}]}};
+    assert.equal(label(guide), 'From geometry if available');
+    const linked = {...op, targets:{chainSource:'other'}, resolvedTargets:{chains:[{side:'on'}, {side:'inside'}]}};
+    assert.equal(label(linked), 'Per chain');
+    for (const value of ['inside', 'outside', 'on']) {
+      const pinned = {source:'override', value};
+      assert.deepEqual(opGroups({...op, params:{side:pinned}}).values.side, pinned);
+    }
+    assert.deepEqual(op.params, {});
+  } finally {
+    S.planned.delete(op.id);
+  }
+});
+
 test('the contour inspector keeps context during planning and follows resolved retargeting', () => {
   const modeField = (key, mode) => ({key, step:'passes', editable:true, type:'number',
     visibleWhen:{authoredOr:{key:'contourMode', equals:mode}}});
@@ -149,7 +177,11 @@ test('a first in-flight toolpath shows authored settings without inventing provi
   assert.equal(values.pattern.awaitingInitialValue, true);
   assert.equal(values.pattern.value, undefined);
   assert.equal(values.leaveFloors.value, 0.125);
-  assert.deepEqual(groups.find(g => g.step.id === 'passes').more.map(f => f.key), ['leaveFloors']);
+  assert.deepEqual(groups.find(g => g.step.id === 'passes').more.map(f => f.key), ['boundaryCleanup', 'leaveFloors']);
+  assert.equal(values.boundaryCleanup.awaitingInitialValue, true);
+  assert.equal(draft.params.pattern, undefined);
+  const picked = opGroups({...draft, params:{pattern:{value:'zigzag', source:'override'}}});
+  assert.deepEqual(picked.groups.find(g => g.step.id === 'passes').more.map(f => f.key), ['leaveFloors']);
   const normalized = opGroups({...draft, params:{pattern:{value:'zigzag', source:'auto'}, leaveFloors:{value:0, source:'auto'}}});
   assert.equal(normalized.values.pattern.value, 'zigzag');
   assert.equal(normalized.values.leaveFloors.value, 0);

@@ -88,7 +88,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const [rejected, setRejected] = useState<{text: string, message: string, max: number} | null>(null);
   const bad = rejected?.max === state.max ? rejected : null;
   const value = state.value;
-  const editable = field.editable !== false && !ctx.readOnly;
+  const editable = field.editable !== false && !ctx.readOnly && !state.awaitingInitialValue;
   const unit = field.unit || state.unit || '';
   const override = state.source === 'override';
   const widget = widgetOf(field);
@@ -100,7 +100,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
   const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
   const cls = cx('fld', wide && 'wide', override && 'override', (state.valid === false || bad) && 'invalid');
-  if (state.awaitingInitialValue) {
+  // Keep the same input and label association while the first values load.
+  if (state.awaitingInitialValue && (widget || !['choice', 'number', 'bool'].includes(field.type))) {
     return <div class={cls}>{label}<div class="ctl">
       <input id={id} class="input" aria-describedby={description} placeholder="Updating…" disabled />
     </div></div>;
@@ -123,13 +124,14 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   }
   if (field.type === 'choice' || field.library) {
     const list = options(field, ctx.manifest, value);
+    const unsetLabel = field.unsetLabel ?? (state.awaitingInitialValue ? 'Updating…' : 'Not set');
     const unset = (value == null || value === '') && !list.some((o: any) => o.value === '');
     // Choices the server says the job cannot use stay visible, marked and off.
     const off = state.unsupported ?? {};
     // With nothing else this job can use, the choice is a fact, not a menu.
     const others = list.filter((o: any) => o.value !== value);
     if (others.length && others.every((o: any) => off[o.value])) {
-      const shown = list.find((o: any) => o.value === (value ?? ''))?.label ?? 'Not set';
+      const shown = list.find((o: any) => o.value === (value ?? ''))?.label ?? unsetLabel;
       return <div class={cls}>{label}<p class="ro" id={id} title={off[others[0].value]}>{shown}</p></div>;
     }
     return <div class={cls}>{label}<div class="ctl">
@@ -138,7 +140,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
         const picked = list.find((o: any) => String(o.value) === raw);
         ctx.onEdit(field, picked ? picked.value : raw);
       }}>
-        {unset && <option value="" disabled>Not set</option>}
+        {unset && <option value="" disabled>{unsetLabel}</option>}
         {list.map((o: any) => <option key={String(o.value)} value={o.value} disabled={Boolean(off[o.value]) && o.value !== value} title={off[o.value]}>
           {o.label}{off[o.value] ? ' · not supported' : ''}</option>)}
       </select>{reset}</div>
@@ -148,7 +150,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   if (field.type === 'number') {
     // A length linked to a pick (a depth or reach) reads as the pick.
     const shown = bad?.text ?? (value == null ? '' : linkedText(value) ?? num(value, 3));
-    const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
+    const placeholder = state.awaitingInitialValue ? 'Updating…' : state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
     // Typed live, a whole number in range is sent when the typing pauses.
     const live = ctx.live ? (text: string) => wholeNumber(field, text, state.max, unit) : undefined;
