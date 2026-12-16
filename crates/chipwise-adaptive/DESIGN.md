@@ -36,6 +36,14 @@ default pitch. Actual entry still requires a fitting loop. The planner
 tries a round orbit or a racetrack, checks the chords and sweeps only the
 final orbit on this level. The caller handles the descent.
 
+Long chambers can require repeated one-way strokes across the full width
+once an expanding spiral meets a wall. When two equally roomy centres in
+the same component have a wide corridor between them, the planner can open
+a second round core at the far end. It waits for the first open front and
+requires solid stock around the new opening at that time. The extra lift
+and ramp trade against fewer returns. The level has no vertical timing
+model, so the net saving depends on the host's entry and transfer costs.
+
 ## Cutting and returning
 
 Distance contours orient the front. For each directed cutting chord with

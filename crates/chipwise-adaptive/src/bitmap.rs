@@ -75,6 +75,22 @@ impl Bitmap {
         (0..size).any(|k| self.words[(j * size + k) * self.stride + x / 64] & mask != 0)
     }
 
+    /// Require every cell of the enclosing square to be live. A clipped
+    /// patch or even a partial earlier cut rules out a fresh opening.
+    pub fn solid_square(&self, [x, y]: [f64; 2], half: f64) -> bool {
+        let (x0, x1) = (floor(x - half), ceil(x + half) - 1);
+        let (y0, y1) = (floor(y - half), ceil(y + half) - 1);
+        x0 >= 0
+            && y0 >= 0
+            && x1 < self.width as i64
+            && y1 < self.height as i64
+            && (y0..=y1).all(|j| {
+                let mut full = true;
+                self.span(j, x0, x1, |i, mask| full &= self.words[i] & mask == mask);
+                full
+            })
+    }
+
     /// Even-odd fill of `rings` (cell coordinates), sampled at cell centres.
     pub fn fill_even_odd(&mut self, rings: &[Vec<[f64; 2]>]) {
         let mut crossings: Vec<f64> = Vec::new();

@@ -40,6 +40,8 @@ const LINK_MARGIN_SHARE: f64 = 0.5;
 const FINE_LINK_TOLERANCE: f64 = 0.02;
 /// Smallest round entry orbit, in tool radii.
 const MIN_ORBIT: f64 = 0.25;
+/// Largest round entry orbit, in tool radii.
+const MAX_ORBIT: f64 = 0.9;
 
 /// A round entry orbit of 72 chords that ends exactly where it starts. The
 /// sine of a whole turn is not quite zero, so a last point worked out from
@@ -129,6 +131,11 @@ struct Racetrack {
     points: Vec<P>,
     half_width_cells: usize,
     span_steps: usize,
+}
+
+struct Opening {
+    orbit: Vec<P>,
+    second: Option<P>,
 }
 
 struct Planner {
@@ -772,8 +779,39 @@ impl Planner {
             .max_by_key(|entry| (entry.half_width_cells, entry.span_steps))
     }
 
+    /// In a long, wide chamber the first spiral stops at the nearer
+    /// walls. A second core at the other end can clear another set of
+    /// closed laps instead of repeatedly returning across the chamber.
+    /// Prefer the farthest equally roomy spot in this component. Require
+    /// room for another cutter diameter beyond the first inscribed disc
+    /// and a wide corridor between the two centres.
+    fn second_core(&self, n: usize, centre: P, clearance: f64) -> Option<P> {
+        if clearance <= 2. * self.r {
+            return None;
+        }
+        let start = self.coarse(centre);
+        let mut distance = (clearance + 2. * self.r) / self.cg;
+        let mut end = None;
+        for (m, &room) in self.domain.field.values.iter().enumerate() {
+            if room != self.domain.field.values[n] || self.components[m] != self.components[n] {
+                continue;
+            }
+            let p = [(m % self.cw) as f64 + 0.5, (m / self.cw) as f64 + 0.5];
+            let d = dist(start, p);
+            if d > distance {
+                distance = d;
+                end = Some(p);
+            }
+        }
+        let end = end?;
+        let margin = (0.5 * clearance).max(self.wall_clearance + MAX_ORBIT * self.r);
+        self.domain
+            .contains_chord(start, end, margin / self.cg, 0.001 / self.cg)
+            .then(|| self.world(end))
+    }
+
     /// Find an entry in a component unreachable from air.
-    fn entry_orbit(&mut self, dm: &Field, free_level: f32) -> Option<Vec<P>> {
+    fn entry_orbit(&mut self, dm: &Field, free_level: f32) -> Option<Opening> {
         let (w, h) = (self.cw, self.ch);
         let mut reachable = std::collections::HashSet::new();
         for n in 0..w * h {
@@ -813,7 +851,7 @@ impl Planner {
             // the uncut skin on the wall.
             let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
             let room = clearance - inset;
-            let orbit = (0.9 * self.r).min(room);
+            let orbit = (MAX_ORBIT * self.r).min(room);
             let points = if orbit >= MIN_ORBIT * self.r {
                 round_orbit(centre, orbit)
             } else if let Some(entry) = self.slot_entry(centre, room, inset) {
@@ -830,7 +868,15 @@ impl Planner {
                 }
                 continue;
             };
-            return Some(points);
+            let second = if room >= MAX_ORBIT * self.r {
+                self.second_core(n, centre, clearance)
+            } else {
+                None
+            };
+            return Some(Opening {
+                orbit: points,
+                second,
+            });
         }
     }
 }

@@ -204,17 +204,12 @@ impl Planner {
 
     fn open_front(
         &mut self,
-        dm: &Field,
-        free: f32,
+        orbit: Vec<P>,
         tip: Option<P>,
         trial: &mut Trial,
         dirty: &mut Option<[usize; 4]>,
-    ) -> Result<bool, String> {
-        // An entry can establish a new core. Replay only the actual
-        // chords of its final orbit in the cutting plane.
-        let Some(orbit) = self.entry_orbit(dm, free) else {
-            return Ok(false);
-        };
+    ) -> Result<(), String> {
+        // Replay only the actual chords of the final orbit in the cutting plane.
         let mut removed = 0;
         for ab in orbit.windows(2) {
             if !self.legal(ab[0], ab[1]) {
@@ -239,7 +234,7 @@ impl Planner {
             kind: Kind::Helix,
             points: orbit,
         });
-        Ok(true)
+        Ok(())
     }
 
     // With the right edge on stock, crossing the centre line would put
@@ -261,6 +256,7 @@ impl Planner {
         let mut front = guide::Front::new(self.cw, self.ch, level);
         let mut trial = Trial::new(&self.material);
         let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
+        let mut second = None;
         for _ in 0..MAX_PASSES {
             control.check()?;
             if !self.refresh(&mut dm, &mut front, &mut dirty, level + 3., |i, j| {
@@ -275,11 +271,30 @@ impl Planner {
                 carry,
             }) = self.next_front(&dm, &front, tip)
             else {
-                if !self.open_front(&dm, free, tip, &mut trial, &mut dirty)? {
+                let Some(opening) = self.entry_orbit(&dm, free) else {
                     return Ok(());
-                }
+                };
+                second = opening.second;
+                self.open_front(opening.orbit, tip, &mut trial, &mut dirty)?;
                 continue;
             };
+            // Take a second entry only as the closed spiral gives way to
+            // one-way strokes, and only into solid material on this level.
+            if !g.closed
+                && let Some(centre) = second.take()
+                && self.out.motions.last().is_some_and(|m| m.kind == Kind::Cut)
+                && self
+                    .material
+                    .solid_square(self.fine(centre), 2. * self.r / self.c)
+            {
+                self.open_front(
+                    round_orbit(centre, MAX_ORBIT * self.r),
+                    tip,
+                    &mut trial,
+                    &mut dirty,
+                )?;
+                continue;
+            }
             let stations = self.stations(&g, start, (self.r / STATIONS_PER_RADIUS).max(self.cg));
 
             let mut run = self.advance(&mut trial, &stations, carry, control)?;

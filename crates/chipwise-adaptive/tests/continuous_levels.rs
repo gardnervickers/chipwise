@@ -336,3 +336,69 @@ fn crossing_a_neck_and_establishing_an_entry_are_independent() {
         }
     }
 }
+
+fn long_pocket(vertical: bool) -> Input {
+    let shape = |allowance: f64| {
+        let (x, y) = if vertical { (14., 28.) } else { (28., 14.) };
+        rect(-allowance, -allowance, x + allowance, y + allowance)
+    };
+    let mut input = section(vec![shape(0.)], vec![shape(2.)]);
+    input.cell = Some(1. / 16.);
+    input
+}
+
+// Four inaccessible corners and a skin one represented cell thick
+// around the coupon perimeter.
+fn wall_allowance(input: &Input) -> f64 {
+    let corners = (4. - std::f64::consts::PI) * input.radius.powi(2);
+    corners + 2. * (32. + 18.) * input.cell.unwrap()
+}
+
+#[test]
+fn long_pockets_use_both_ends_before_crossing_the_floor_repeatedly() {
+    for vertical in [false, true] {
+        let input = long_pocket(vertical);
+        let out = plan_continuous(&input, &|| false, &|p, _| time(p, 0..0)).unwrap();
+        let entries: Vec<_> = out
+            .motions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (m.kind == Kind::Helix).then_some(i))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            out.motions[entries[0] + 1..entries[1]]
+                .iter()
+                .any(|m| m.kind == Kind::Cut)
+        );
+        assert_eq!(out.motions[entries[1] - 1].kind, Kind::Lift);
+        // Count all XY motion, even the extra entry and the transfer to it.
+        // Keep the overhead below half the ideal straight cutting length.
+        let distance: f64 = out
+            .motions
+            .iter()
+            .flat_map(|m| m.points.windows(2))
+            .map(|p| (p[0][0] - p[1][0]).hypot(p[0][1] - p[1][1]))
+            .sum();
+        assert!(
+            distance < 1.5 * out.target_area / input.width_of_cut,
+            "{distance} mm"
+        );
+        assert!(out.left_area < wall_allowance(&input));
+        check_replay(&input, &out);
+    }
+}
+
+#[test]
+fn partial_stock_at_the_far_end_does_not_get_an_extra_entry() {
+    let mut input = long_pocket(false);
+    // A small pre-existing hole lies inside the far opening. It does
+    // not itself give the cutter a free landing.
+    input.material.push(rect(20., 6., 22., 8.));
+    let out = plan(&input);
+    assert_eq!(
+        out.motions.iter().filter(|m| m.kind == Kind::Helix).count(),
+        1
+    );
+    assert!(out.left_area < wall_allowance(&input));
+}
