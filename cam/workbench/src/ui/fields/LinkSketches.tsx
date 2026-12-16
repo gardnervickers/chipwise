@@ -74,6 +74,15 @@ export const linkSketches = {
       {note(54,102,i ? 'Same size' : 'Finish')}
     </g>)}
   </>),
+  stockExit: () => sketch(<>
+    {stock('M12 11H147V87H12Z')}
+    {line('M147 8V91',gold,2)}
+    {line('M37 21L147 54',grey,2.5)}
+    {arrow(147,54,217,75)}{tool(217,75,16)}{dot(217,75)}
+    {guide('M217 29V75')}{span(147,31,217,31)}
+    {note(183,19,'Minimum',gold)}{note(76,72,'Blank')}
+    {note(211,108,'Tool center',blue)}
+  </>),
   openEnds: () => sketch(<>
     {line('M65 49H170Q201 49 221 29',grey,2.5)}
     {arrow(14,49,65,49)}{arrow(221,29,241,9)}{dot(65,49)}{dot(221,29)}

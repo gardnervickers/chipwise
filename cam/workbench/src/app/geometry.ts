@@ -8,8 +8,8 @@ import { api } from '../api.ts';
 import { scopeTargets, selectionReset } from '../../contracts/construct.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
-import { closingChoices, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
+import { closingChoices, fitWallRun, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -420,8 +420,38 @@ export function coplanarPicks(op: any): FaceId[] {
 
 // This choice turns one selected outer trim into an editable edge
 // chain. Never discard a second selected loop, face, or other target.
+export function canPickWallRun(op: any) {
+  const draft = geometryEditor(op).draft;
+  const caps = geometryCaps(op);
+  return Boolean(draft?.kind === 'chain' && draft.index == null && !draft.fromFaceContours && !draft.chain?.closed
+    && !geometryItems(op).link && caps.contourSide && caps.placement && caps.chains.includes('open'));
+}
+
+export function setWallPicking(op: any, enabled: boolean) {
+  const editor = geometryEditor(op);
+  if (!editor.draft || geometrySaving(op) || enabled && !canPickWallRun(op)) return;
+  if (enabled) takeClicks();
+  setGeometryEditor(op, {...editor, draft:{...editor.draft, wallPicking:enabled, wallFloor:undefined, message:undefined}});
+}
+
+function edgeWallRuns(op: any, ladder: NonNullable<ReturnType<typeof ladderOf>>, floorIds: string[]): Chain[] {
+  const axis = pickAxes(op)?.work;
+  const draft = geometryEditor(op).draft;
+  if (!axis || !draft || !canPickWallRun(op)) return [];
+  const current = directedChain(draft.chain);
+  const reserved = heldEdges(geometryItems(op), draft);
+  return floorIds.flatMap(id => openWallRuns(ladder.edges, ladder.faceOf, id, axis).flatMap(run => {
+    const fitted = fitWallRun(ladder.edges, run, current, reserved);
+    return fitted ? [fitted] : [];
+  }));
+}
+
 export function wallRuns(op: any): Chain[] {
   const draft = geometryEditor(op).draft;
+  if (draft?.kind === 'chain' && draft.wallPicking && draft.wallFloor) {
+    const ladder = ladderOf(S.doc.opSetup.get(op.id));
+    return ladder ? edgeWallRuns(op, ladder, [draft.wallFloor]) : [];
+  }
   if (draft?.kind !== 'faceContours' || draft.faces.length !== 1 || draft.loops === 'inner') return [];
   const caps = geometryCaps(op);
   if (!caps.contourSide || !caps.placement || !caps.chains.includes('open') || hasOtherContourTargets(targetsOf(op))) return [];
@@ -450,7 +480,8 @@ export function closingRoutes(op: any): Closure[] {
 // What a click here would do to the draft: the face it would take or give
 // back, or the route to the one visible edge nearest the cursor, from
 // either end of the chain. `no` says why a click would do nothing.
-interface Aim {key: string, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null, faces?: FaceId[], plan?: EdgePick | null}
+interface Aim {key: string, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null,
+  faces?: FaceId[], plan?: EdgePick | null, wallRun?: Chain, wallFloor?: string}
 function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const draft = geometryEditor(op).draft;
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
@@ -476,7 +507,14 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   }
   const r = viewport.canvas.getBoundingClientRect();
   const edges = ladder.edgeStack((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, 12, (p: any) => viewport.seen(p));
-  if (!edges.length) return null;
+  if (!edges.length) {
+    const face = draft.wallPicking && hit?.face != null ? ladder.faceOf.get(hit.face) : null;
+    if (!face) return null;
+    const runs = edgeWallRuns(op, ladder, [face.id]);
+    const no = runs.length ? null : 'No available open wall chain on this floor';
+    return {key:`floor${face.id}:${no}`, title:pickName(face), word:RUNG_WORDS.oneFace,
+      on:face.id === draft.wallFloor, no, faces:face.faces, wallFloor:face.id};
+  }
   // A top view settling by a fraction of a pixel can swap the two
   // nearest lips. Keep the order shown on hover through Tab and click.
   const before = S.geoAim?.stack as Aim['stack'];
@@ -488,6 +526,15 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const reserved = [...heldEdges(items, draft)];
   const chain = directedChain(draft.chain);
   const contour = geometryCaps(op).contourSide;
+  if (draft.wallPicking) {
+    const runs = edgeWallRuns(op, ladder, edge.faces ?? []).filter(run => run.edges.includes(edge.id));
+    const wallRun = runs.length === 1 ? runs[0] : undefined;
+    const no = wallRun ? null : runs.length ? 'Pick the floor to choose a wall chain'
+      : reserved.includes(edge.id) ? 'In another chain' : 'No available open wall chain at this edge';
+    const path = wallRun?.edges ?? [];
+    return {stack, key:`wall${ids.join()}:${edge.id}:${path.join()}`, title:pickName(edge),
+      word:wallRun ? plural(path.length, 'edge') : RUNG_WORDS.oneEdge, on:false, no, wallRun};
+  }
   const axis = contour && chain?.closed && !detail.alt ? pickAxes(op)?.work : undefined;
   const plan = axis && chain ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), axis)
     : planEdgePick(ladder.edges, chain, reserved, edge.id, contour);
@@ -520,6 +567,8 @@ export function geometryClick(op: any, detail: any) {
   else if (draft.kind !== 'chain') {
     next = pickFaces(draft, aim.faces!, heldFaces(geometryItems(op), draft)) ?? {...draft, message:'In another face set'};
   }
+  else if (aim.wallRun) next = pickWallRun(draft, aim.wallRun);
+  else if (aim.wallFloor) next = {...draft, wallFloor:aim.wallFloor, message:undefined};
   else next = pickChain(draft, aim.plan!.chain);
   setGeometryEditor(op, {...editor, draft:next});
   geometryAim(op, detail);
@@ -567,6 +616,7 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
   const closing = hover?.closing && hover.chain && draft?.chain ? hover.chain.edges.filter((id) => !draft.chain!.edges.includes(id)) : [];
   const model = modelFaces(op);
   const recipe = editor.draft?.kind === 'faceContours' ? editor.draft : null;
+  const wallFloor = editor.draft?.wallPicking ? editor.draft.wallFloor : null;
   const faces = recipe ? ladderOf(S.doc.opSetup.get(op.id))?.faceOf : null;
   const contourEdges = (ids: FaceId[]) => asModel(ids, model).flatMap((id) => {
     const face = faces?.get(id);
@@ -579,11 +629,11 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
     saved:assignment ? [] : groupFaces ? asModel(groupFaces, model) : row ? asModel(row.faces ?? [], model)
       : group ? asModel(group.selector.faces, model) : savedFaces(op),
     hover:aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
-    draft:asModel(assignment?.faces ?? draft?.faces ?? [], model),
+    draft:asModel(assignment?.faces ?? (wallFloor && !row ? [wallFloor] : draft?.faces) ?? [], model),
     savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
     draftLines:recipe && !pointed ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
-    proposed:route([...closing, ...aim?.plan?.path ?? [], ...contourAim, ...coplanarContours]),
+    proposed:route([...closing, ...aim?.plan?.path ?? aim?.wallRun?.edges ?? [], ...contourAim, ...coplanarContours]),
   };
 }
 

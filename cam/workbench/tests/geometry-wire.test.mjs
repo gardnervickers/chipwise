@@ -12,7 +12,7 @@ const { applyPreview } = await import('../src/app/preview.ts');
 const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
-const { applyDraft, closeDraft, heldFaces, pickFaces, startDraft } = await import('../src/lib/geometryEdit.ts');
+const { applyDraft, closeDraft, heldFaces, pickFaces, pickWallRun, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
 const { onKey } = await import('../src/app/keys.ts');
@@ -1005,4 +1005,64 @@ test('open wall choices respect selected loops, multiple faces and other targets
   view.under = neighbor.id;
   click(pointer(5,5));
   assert.deepEqual(geo.wallRuns(op), []);
+});
+
+function openChannel(raised) {
+  const op = open();
+  S.manifest.kind(op.kind).schema.targets.geometry = geometry('contour', 'Contours',
+    {inputs:['faceContours','chain'], chainPlacement:true, contourSide:true});
+  const walls = [[0,1,0],[-1,0,0],[0,-1,0],[1,0,0]].map((normal,i) =>
+    face('face-'+(i+4), raised.includes(i) ? normal : normal.map(n => -n), 'upright'));
+  const rim = edges.slice(0,4).map((e,i) => ({...e, faces:['face-1',walls[i].id]}));
+  const floor = {...features[0], wires:[rim.map(e => e.id)], outerWireCount:1};
+  S.features.set('top', [floor,...walls,...rim]);
+  return op;
+}
+
+test('Edges offers both walls of a through channel, and an added wall leaves the other available', () => {
+  const op = openChannel([0,2]);
+  start(op, 'chain');
+  assert.equal(geo.canPickWallRun(op), true);
+  geo.setWallPicking(op, true);
+  view.under = 'face-1';
+  click(pointer(5,5));
+  const runs = geo.wallRuns(op);
+  assert.deepEqual(new Set(runs.map(r => r.edges.join())), new Set(['edge-0','edge-2']));
+  const draft = pickWallRun(draftOf(op), runs[0]);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
+  assert.equal(draft.chain.side, 'inside');
+  geo.geometryHistory(op, false);
+  assert.equal(draftOf(op).chain, null);
+  geo.geometryHistory(op, true);
+  assert.deepEqual(draftOf(op).chain, draft.chain);
+  op.targets = applyDraft(op.targets, geo.geometryItems(op), draftOf(op)).targets;
+  geo.cancelGeometry(op);
+  start(op, 'chain');
+  geo.setWallPicking(op, true);
+  click(pointer(5,5));
+  assert.deepEqual(geo.wallRuns(op), [runs[1]]);
+  const second = pickWallRun(draftOf(op), geo.wallRuns(op)[0]);
+  assert.deepEqual(applyDraft(op.targets, geo.geometryItems(op), second).targets.chains, [draft.chain,second.chain]);
+});
+
+test('Edges expands a reversed pinned edge into a blind wall run with cutter side preserved over the floor', () => {
+  const op = openChannel([0,2,3]);
+  start(op, 'chain');
+  click(pointer(5,0));
+  const reversed = reverseDraft(draftOf(op));
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:reversed});
+  geo.setWallPicking(op, true);
+  hover(pointer(10,5));
+  assert.equal(view.lines.proposed.length, 0, 'an open lip cannot replace the pin');
+  hover(pointer(5,0));
+  assert.deepEqual(view.lines.proposed, points('edge-0','edge-2','edge-3'));
+  click(pointer(5,0));
+  const expanded = draftOf(op).chain;
+  assert.deepEqual(new Set(expanded.edges), new Set(['edge-0','edge-2','edge-3']));
+  assert.equal(expanded.side, 'outside', 'right of the reversed travel is toward the floor');
+  assert.deepEqual(expanded.waypoints, reversed.chain.waypoints);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).chain, reversed.chain);
+  geo.geometryHistory(op, true);
+  assert.deepEqual(draftOf(op).chain, expanded);
 });

@@ -1044,6 +1044,7 @@ static SPECS: &[StrategySpec] = &[
                     &TANGENT_EXTENSION,
                     &TANGENT_END_DIFFERENT,
                     &TANGENT_END_EXTENSION,
+                    &STOCK_EXIT,
                 ],
                 LEADS,
                 CLEARANCE_LAST,

@@ -204,6 +204,7 @@ impl NextPlanner for Planner {
                 tabs: None,
                 start_extension_mm: 0.,
                 end_extension_mm: 0.,
+                stock_exit_mm: 0.,
                 start_near: profile_start,
                 direction: walls.direction,
                 compensation,
@@ -349,6 +350,7 @@ impl NextPlanner for Planner {
                 tabs,
                 start_extension_mm: extension,
                 end_extension_mm: end_extension,
+                stock_exit_mm: stock_exit(&settings).map_err(invalid)?,
                 start_near: profile_start,
                 direction,
                 compensation,
@@ -634,9 +636,24 @@ impl ProfileProcess {
                 .with_lateral_leads(lateral_leads)
                 .with_ramp_angle(ramp_angle)
         });
-        let strategy = from_stock
-            .as_ref()
-            .map_or(&pattern as &dyn Pattern, |pattern| pattern);
+        let exit;
+        let strategy: &dyn Pattern = if target.stock_exit_mm > 0. {
+            if pattern.boundaries.iter().all(|b| b.contour.is_closed()) {
+                return Err(invalid("Beyond stock bounds needs an open contour.".into()));
+            }
+            exit = pattern.beyond_stock(
+                chipwise_geom::Aabb2 {
+                    min: Vec3::from_array(stock.min).truncate(),
+                    max: Vec3::from_array(stock.max).truncate(),
+                },
+                target.stock_exit_mm,
+            );
+            &exit
+        } else if let Some(profile) = &from_stock {
+            profile
+        } else {
+            &pattern
+        };
         let op = OpInput {
             op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
@@ -898,6 +915,15 @@ fn with_vertical_arc(styles: &mut Vec<LeadStyle>) -> bool {
 }
 
 /// How far an open chain is extended before its start and past its end.
+fn stock_exit<'a>(settings: impl SettingSource<'a>) -> Result<f64, String> {
+    optional_number(
+        &params::STOCK_EXIT,
+        params::STOCK_EXIT.get(settings),
+        "distance beyond stock bounds",
+        0.,
+    )
+}
+
 fn tangential_extensions<'a>(settings: impl SettingSource<'a>) -> Result<(f64, f64), String> {
     let start = optional_number(
         &params::TANGENT_EXTENSION,

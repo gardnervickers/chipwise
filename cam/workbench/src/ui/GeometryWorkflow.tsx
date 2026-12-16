@@ -13,8 +13,8 @@ import { edit, opAction } from '../app/edits.ts';
 import { draftOf } from '../app/construct.ts';
 import { featureById, geoOf, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
-import { chooseScope, choosePicking, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, wallRuns } from '../app/geometry.ts';
+import { canPickWallRun, chooseScope, choosePicking, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
+  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
@@ -95,7 +95,9 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
   const known = geometryKnown(op);
   const sets = draft && draft.kind !== 'chain' ? faceSources(S.job?.setups ?? [], op.id, known.faces) : [];
   return <GeometryEditor faceSources={sets} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)} editor={geometryEditor(op)} known={known}
-    sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
+    sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)}
+    onWallPicking={canPickWallRun(op) ? (enabled) => setWallPicking(op, enabled) : undefined}
+    saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
     coplanar={coplanarPicks(op)} seats={seatPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
     onLoops={(loops) => setContourLoops(op, loops)} onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }

@@ -28,6 +28,7 @@ export interface GeometryEditorProps {
   // The routes Auto close can take for an open draft.
   closures?: Closure[],
   wallRuns?: Chain[],
+  onWallPicking?: (enabled: boolean) => void,
   // The additional coplanar faces available as a single pick.
   coplanar?: FaceId[],
   seats?: SeatCompletion,
@@ -230,6 +231,12 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
           {Object.entries(loopLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </div>}
+      {p.onWallPicking && <div class="geo-opts">
+        <button type="button" class="btn small" aria-pressed={Boolean(draft.wallPicking)} title="Pick a floor or a wall edge"
+          onClick={() => p.onWallPicking!(!draft.wallPicking)}>
+          Open wall chain
+        </button>
+      </div>}
       {p.wallRuns?.map((run, i, runs) =>
         <button type="button" key={run.edges.join()} class="btn small" disabled={saving}
           onPointerEnter={() => p.onHover({chain:run})} onPointerLeave={() => p.onHover(null)}
@@ -263,21 +270,8 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         </div>
       </div>
       {chain && <div class="geo-opts">
-        {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>
-          {caps.contourSide ? 'Reverse chain' : 'Reverse'}
-        </button>}
-        {caps.contourSide && caps.placement && chain.side !== 'on' &&
-          <button type="button" class="btn small" onClick={() => set(flipDraftSide(draft))}>
-            Flip cutter side
-          </button>}
-        {!chain.closed && caps.chains.includes('closed') && (closures.length ? closures.map(({chain:route, rim}, i) =>
-          <button type="button" class="btn small" key={route.edges.join()}
-            onClick={() => { preview(null); set(closeDraft(draft, route)); }}
-            onPointerEnter={() => preview(route)} onPointerLeave={() => preview(null)} onFocus={() => preview(route)} onBlur={() => preview(null)}>
-            {closures.length === 1 ? 'Auto close' : !rim ? 'Shortest path' : i ? `Rim ${i+1}` : 'Auto close rim'}
-          </button>) : <button type="button" class="btn small" disabled>Auto close</button>)}
-        {stray && <button type="button" class="btn small" onClick={() => set(clearPlacement(draft))}>Clear side and offset</button>}
-        {caps.extensions && !chain.closed && <div class="fields">
+        {caps.extensions && !chain.closed && <div class="fields" role="group" aria-label="Tangential extensions">
+          <span class="flabel" title="Along the chain tangent, measured from each picked end">Along tangent</span>
           {([['startExtension', 'Start extension'], ['endExtension', 'End extension']] as [ExtensionKey, string][]).map(([key, label]) =>
             <div key={key} class="fld"><label for={`${id}-${key}`}>{label}</label>
               <NumberBox id={`${id}-${key}`} unit="mm" value={String(chain[key] ?? 0)}
@@ -293,6 +287,20 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
             <NumberBox id={`${id}-offset`} unit="mm" value={String(chain.offset ?? 0)} disabled={chain.side == null}
               onCommit={(text) => set(offsetDraft(draft, text), 'An offset is a length in mm.')} /></div>}
         </div>}
+        {directed(caps, chain) && <button type="button" class="btn small" onClick={() => set(reverseDraft(draft))}>
+          {caps.contourSide ? 'Reverse chain' : 'Reverse'}
+        </button>}
+        {caps.contourSide && caps.placement && chain.side !== 'on' &&
+          <button type="button" class="btn small" onClick={() => set(flipDraftSide(draft))}>
+            Flip cutter side
+          </button>}
+        {!draft.wallPicking && !chain.closed && caps.chains.includes('closed') && (closures.length ? closures.map(({chain:route, rim}, i) =>
+          <button type="button" class="btn small" key={route.edges.join()}
+            onClick={() => { preview(null); set(closeDraft(draft, route)); }}
+            onPointerEnter={() => preview(route)} onPointerLeave={() => preview(null)} onFocus={() => preview(route)} onBlur={() => preview(null)}>
+            {closures.length === 1 ? 'Auto close' : !rim ? 'Shortest path' : i ? `Rim ${i+1}` : 'Auto close rim'}
+          </button>) : <button type="button" class="btn small" disabled>Auto close</button>)}
+        {stray && <button type="button" class="btn small" onClick={() => set(clearPlacement(draft))}>Clear side and offset</button>}
       </div>}
       {message && <p class="msg" role="status">{message}</p>}
     </fieldset>

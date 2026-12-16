@@ -157,7 +157,7 @@ pub(super) fn prepare(
         return Err(error("Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.".into()));
     }
     let (start, end) = super::tangential_extensions(&settings).map_err(error)?;
-    if start > 0. || end > 0. {
+    if start > 0. || end > 0. || super::stock_exit(&settings).map_err(error)? > 0. {
         return Err(error("Extend an open profile with an explicit cutter side. The selected wall ends at the model boundary.".into()));
     }
     if params::SIDE.get(&settings).is_some_and(|v| !v.is_null()) {

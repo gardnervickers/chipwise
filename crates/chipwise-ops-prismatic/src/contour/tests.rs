@@ -406,3 +406,41 @@ fn closed_pass_on_the_final_wall_cuts_past_its_start_by_the_overlap() {
         assert!(last.to().distance(first.point_at(0.3 / first.length())) < 1e-9);
     }
 }
+
+#[test]
+fn stock_exit_extends_the_compensated_tangent_at_each_depth() {
+    // A slanted wall crosses the bottom of a translated blank. The
+    // offset on its left moves the cutter centre back inside the blank.
+    let contour = Contour2::from_bulges(&[[11., 2., 0.], [17., 10., 0.]], false, 0.).unwrap();
+    let mut cut = profile(vec![Boundary {
+        contour,
+        side: Side::Inside,
+    }]);
+    cut.direction = Direction::BothWays { climb_first: true };
+    let bounds = Aabb2 {
+        min: Point2::new(5., 2.),
+        max: Point2::new(30., 10.),
+    };
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    with_context(&cut, &chart, |ctx| {
+        let passes = cut.beyond_stock(bounds, 4.).generate(ctx).unwrap();
+        assert_eq!(passes.len(), 2);
+        for (index, pass) in passes.iter().enumerate() {
+            let Pass::Chart { path, .. } = pass else {
+                panic!()
+            };
+            let mut ends = [path.segments[0].from(), path.segments.last().unwrap().to()];
+            if index == 1 {
+                ends.reverse();
+            }
+            for (end, y) in ends.into_iter().zip([-2., 14.]) {
+                assert!((end.y - y).abs() < 1e-8, "{end:?}");
+                let wall_distance = -0.8 * (end.x - 11.) + 0.6 * (end.y - 2.);
+                assert!((wall_distance - 0.35).abs() < 1e-8);
+            }
+        }
+    });
+    assert_eq!(exit_distance(bounds, Point2::new(31., 7.), Point2::X), 0.);
+    assert_eq!(exit_distance(bounds, Point2::new(8., 7.), -Point2::X), 3.);
+}

@@ -19,7 +19,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_geom::{
-    Point2, Point3, Unit2,
+    Aabb2, Point2, Point3, Unit2,
     plane2d::{
         Contour2, OffsetOptions, OffsetSide, Plane2dError, Region2, Seg2, plan_tabs,
         tab_positions_on_path,
@@ -259,6 +259,63 @@ pub struct PreparedContour {
     pub notes: Vec<OffsetNote>,
 }
 
+struct ExtendedProfile<'a> {
+    profile: &'a Contour,
+    bounds: Aabb2,
+    distance: f64,
+}
+
+impl Pattern for ExtendedProfile<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        if !matches!(
+            ctx.chart.standard(),
+            Some(chipwise_camcore::chart::StandardChart::Plane(_))
+        ) {
+            return Err(self.profile.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Stock exits require a planar millimetre chart.",
+            ));
+        }
+        let window = self.bounds.expanded(self.distance);
+        if !positive(self.distance)
+            || !window.min.is_finite()
+            || !window.max.is_finite()
+            || !self.bounds.min.cmplt(self.bounds.max).all()
+        {
+            return Err(self.profile.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "Supply valid stock bounds and a positive exit distance.",
+            ));
+        }
+        Ok(self
+            .profile
+            .prepare_profile(ctx, ProfileMode::BeyondStock(window), MAX_PASSES)?
+            .passes)
+    }
+}
+
+// The first face hit by the outgoing tangent of a compensated pass.
+// Start outside the expanded window and no further travel is required.
+fn exit_distance(window: Aabb2, point: Point2, direction: Point2) -> f64 {
+    if !point.cmpgt(window.min).all() || !point.cmplt(window.max).all() {
+        return 0.;
+    }
+    let mut distance = f64::INFINITY;
+    for i in 0..2 {
+        if direction[i] != 0. {
+            let face = if direction[i] > 0. {
+                window.max[i]
+            } else {
+                window.min[i]
+            };
+            distance = distance.min((face - point[i]) / direction[i]);
+        }
+    }
+    distance
+}
+
 impl Pattern for Contour {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         Ok(self.prepare_complete(ctx)?.passes)
@@ -266,6 +323,17 @@ impl Pattern for Contour {
 }
 
 impl Contour {
+    /// Extend both ends of each open cutter path to at least this many
+    /// millimetres past the blank rectangle in the operation's plane chart.
+    /// Existing longer extensions are retained. Closed loops are unchanged.
+    pub fn beyond_stock(&self, bounds: Aabb2, distance: f64) -> impl Pattern + '_ {
+        ExtendedProfile {
+            profile: self,
+            bounds,
+            distance,
+        }
+    }
+
     /// Use the standard linker for checked leads and stock-aware connections.
     ///
     /// Direct axial approaches require a clear swept cutter. Callers may add
@@ -400,6 +468,15 @@ impl Contour {
                         ring.reversed()
                     } else {
                         ring.clone()
+                    };
+                    let ring = if let ProfileMode::BeyondStock(window) = mode
+                        && !ring.is_closed()
+                    {
+                        boundary
+                            .extend_to_window(ring, window, tolerance)
+                            .map_err(|e| boundary.geometry_error(ctx, step.depth, e))?
+                    } else {
+                        ring
                     };
                     let part_tabs = tabs
                         .map(|tabs| {
@@ -698,6 +775,7 @@ impl Contour {
 enum ProfileMode {
     Inspect,
     Cut,
+    BeyondStock(Aabb2),
     /// Known radial stock and maximum preparation increment, in mm.
     Band {
         allowance: f64,
@@ -758,6 +836,24 @@ impl Boundary {
             Some(seam) if self.contour.is_closed() => self.with_start_near(seam, tolerance),
             _ => Ok(self),
         }
+    }
+
+    fn extend_to_window(
+        &self,
+        contour: Contour2,
+        window: Aabb2,
+        tolerance: f64,
+    ) -> Result<Contour2, Plane2dError> {
+        let first = contour.segments()[0];
+        let last = *contour.segments().last().unwrap();
+        let start = exit_distance(window, first.from(), -first.tangent_at(0.)?.get());
+        let end = exit_distance(window, last.to(), last.tangent_at(1.)?.get());
+        Ok(Self {
+            contour,
+            side: self.side,
+        }
+        .extended(start, end, tolerance)?
+        .contour)
     }
 
     /// Run an open boundary on past its ends in a straight line along the

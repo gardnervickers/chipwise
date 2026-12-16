@@ -22,6 +22,7 @@ setViewport({
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
   emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
   setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
+  undive() {},
 });
 S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
 Object.assign(api, {
@@ -156,6 +157,7 @@ test('the first toolpath edit makes a preview in place; the rest follow it in or
 
 test('Apply makes the preview one change of the job, and one undo takes it back', async (t) => {
   const srv = await open(t);
+  S.selected = 'rough';
   edit(target('rough'), STEPOVER, 1.0);
   edit(target('finish'), STEPOVER, 0.3);
   await settle();
@@ -167,6 +169,7 @@ test('Apply makes the preview one change of the job, and one undo takes it back'
   assert.equal(duplicate, undefined);
   assert.deepEqual([apply.ifMatch, apply.body], ['3', {jobId:'job~1', rev:5}]);
   assert.equal(S.preview, null);
+  assert.equal(S.selected, null);
   assert.equal(S.jobId, 'job');
   assert.deepEqual([S.job.rev, S.job.history.undo], [4, 'Preview']);
   assert.deepEqual([opOf('rough').params.stepover, opOf('finish').params.stepover], [1.0, 0.3]);
@@ -258,6 +261,7 @@ test('while previewing, job and setup writes are refused before they are sent; t
 
 test('Apply refused for a job changed elsewhere keeps the preview; an edit made during Apply previews again on the applied job', async (t) => {
   const srv = await open(t);
+  S.selected = 'rough';
   edit(target('rough'), STEPOVER, 1.0);
   await settle();
   // Another tab changes the job.
@@ -265,6 +269,7 @@ test('Apply refused for a job changed elsewhere keeps the preview; an edit made 
   await applyPreview();
   assert.equal(S.preview.state, 'open');
   assert.equal(S.preview.applying, false);
+  assert.equal(S.selected, 'rough');
   assert.equal(S.jobId, 'job~1');
   assert.match(toastSig.value.text, /job changed/);
   assert.equal(srv.jobs.get('job').snap.setups[0].ops[0].params.stepover, 1.2);
@@ -284,6 +289,7 @@ test('Apply refused for a job changed elsewhere keeps the preview; an edit made 
   held.resolve();
   await settle();
   assert.equal(S.preview.jobId, 'job~3');
+  assert.equal(S.selected, 'rough');
   assert.equal(S.preview.baseRev, 10);
   assert.deepEqual(S.preview.labels, ['Change Stepover']);
   assert.equal(srv.jobs.get('job').snap.setups[0].ops[0].params.stepover, 1.1);
@@ -291,6 +297,29 @@ test('Apply refused for a job changed elsewhere keeps the preview; an edit made 
   assert.equal(srv.log.filter((r) => r.path === '/api/jobs/job/preview').at(-1).ifMatch, '10');
   discardPreview();
   await settle();
+});
+
+test('Apply leaves the viewport selection or newer toolpath editor in place', async (t) => {
+  const srv = await open(t);
+  S.selected = 'rough';
+  edit(target('rough'), STEPOVER, 1.0);
+  await settle();
+  const held = srv.hold('POST /api/jobs/job/preview/apply');
+  const applying = applyPreview();
+  await settle();
+  S.selected = 'finish';
+  held.resolve();
+  await applying;
+  assert.equal(S.preview, null);
+  assert.equal(S.selected, 'finish');
+
+  edit(target('finish'), STEPOVER, 0.3);
+  await settle();
+  S.selected = null;
+  S.sel = {setup:'top', ids:['face-1']};
+  await applyPreview();
+  assert.equal(S.preview, null);
+  assert.deepEqual(S.sel, {setup:'top', ids:['face-1']});
 });
 
 test('a preview that cannot be made leaves the job as it was and sends nothing else', async (t) => {

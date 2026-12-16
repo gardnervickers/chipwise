@@ -364,6 +364,14 @@ const COMMON: &[(&Setting, Card)] = &[
     ),
     (&TANGENT_EXTENSION, TANGENT),
     (
+        &STOCK_EXIT,
+        Card(
+            "Beyond stock bounds",
+            "stockExit",
+            "Extend both ends of every open contour until the tool center is at least this far beyond the setup blank’s bounding rectangle. Measured perpendicular to its edge after cutter compensation. Longer tangent extensions stay. Zero turns this off.",
+        ),
+    ),
+    (
         &TANGENT_END_DIFFERENT,
         Card(
             "Separate end extension",

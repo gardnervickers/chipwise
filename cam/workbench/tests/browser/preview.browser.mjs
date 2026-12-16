@@ -126,6 +126,10 @@ test('edits to a toolpath preview until Apply, Discard keeps the job, and one Un
 
     // Apply commits exactly what was previewed, as one change.
     await applyPreview(page, url, second);
+    await toolTab.waitFor({state:'hidden'});
+    await page.getByRole('button', {name:'Add toolpath', exact:true}).click();
+    await page.waitForFunction(() => window.__workbench.S.adding === 'top');
+    await page.keyboard.press('Escape');
     const applied = await jobWhen(page, url, jobId);
     assert.equal(applied.rev, start.rev + 1);
     assert.deepEqual(inputsOf(applied), inputsOf(previewed), 'Apply commits what was previewed');
@@ -143,6 +147,7 @@ test('edits to a toolpath preview until Apply, Discard keeps the job, and one Un
     assert.equal(params(undone).stepover.value, step0);
     assert.ok(undone.history?.redo);
     assert.equal(await shownPreview(page), null, 'Undo edits the job, not a preview');
+    await page.getByRole('button', {name:/Coupon face/}).click();
     await shows(page, spindle, shown0);
   } finally {
     await browser.close();
@@ -676,7 +681,10 @@ test('Apply from Passes saves a picked floor in one edit', {skip:!url && 'set CH
     assert.deepEqual(changed.setups[0].ops[0].targets.faces.slice().sort(), ['face-26','face-28','face-6']);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].commands.length, 1);
-    await page.waitForFunction(() => !window.__workbench.S.preview && !window.__workbench.S.geo?.editor.draft);
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return !S.preview && !S.geo?.editor.draft && !S.selected;
+    });
   } finally {
     await browser.close();
   }
@@ -982,6 +990,8 @@ test('Apply refuses a preview whose job changed elsewhere, keeping that change',
     const applying = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/jobs/${jobId}/preview/apply`);
     await previewFoot(page).getByRole('button', {name:'Apply', exact:true}).click();
     assert.equal((await applying).status(), 409, 'Apply refuses a preview of an older job');
+    await previewFoot(page).getByRole('button', {name:'Apply', exact:true}).waitFor();
+    assert.equal(await page.evaluate(() => window.__workbench.S.selected), profile.id);
     if (await shownPreview(page)) await discardPreview(page, url, preview);
     const kept = await documentOf(page, url, jobId);
     assert.deepEqual(kept, elsewhere, 'the other change stands and the preview is not applied');
@@ -1004,6 +1014,9 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     await page.getByRole('button', {name:/Slot walls/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
     await page.getByRole('button', {name:'Edges', exact:true}).click();
+    const wallMode = page.getByRole('button', {name:'Open wall chain', exact:true});
+    await wallMode.waitFor();
+    assert.equal(await wallMode.getAttribute('aria-pressed'), 'false');
     await page.locator('#cube [data-v=top]').click();
     // The open slot is 28 by 12, with the mouth at setup X=2.
     await page.waitForFunction(() => {
@@ -1028,18 +1041,44 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     if (first === 'edge-18') await page.keyboard.press('Shift+Tab');
     assert.equal(await aimed(), 'edge-18');
     await page.mouse.click(edgeX,edgeY);
-    assert.deepEqual(await page.evaluate(() => window.__workbench.S.geo.editor.draft.chain.edges), ['edge-18']);
+    const draft = () => page.evaluate(() => window.__workbench.S.geo.editor.draft);
+    const firstEdge = (await draft()).chain;
+    assert.deepEqual(firstEdge.edges, ['edge-18']);
+    const fieldTop = () => page.getByLabel('Start extension').evaluate(el =>
+      el.getBoundingClientRect().top - el.closest('.draft').getBoundingClientRect().top);
+    const manualTop = await fieldTop();
+    await wallMode.click();
+    assert.equal(await wallMode.getAttribute('aria-pressed'), 'true');
+    await page.mouse.move(edgeX,edgeY);
+    const aimRun = () => page.evaluate(() => window.__workbench.S.geoAim?.wallRun?.edges ?? null);
+    if (!await aimRun()) await page.keyboard.press('Tab');
+    assert.deepEqual(await aimRun(), ['edge-20','edge-21','edge-18']);
+    await page.mouse.click(edgeX,edgeY);
+    const edgeRun = (await draft()).chain;
+    assert.deepEqual(edgeRun.edges, ['edge-20','edge-21','edge-18']);
+    assert.deepEqual(edgeRun.waypoints, ['edge-18']);
+    assert.equal(await fieldTop(), manualTop);
+    assert.equal(edgeRun.side, edgeRun.reversed ? 'inside' : 'outside');
+    await page.getByRole('button', {name:'Undo pick'}).click();
+    assert.deepEqual((await draft()).chain, firstEdge);
+    await page.getByRole('button', {name:'Redo pick'}).click();
+    assert.deepEqual((await draft()).chain, edgeRun);
     await page.locator('.geo .draft').getByRole('button', {name:'Cancel'}).click();
-    await page.getByRole('button', {name:'Face Contours', exact:true}).click();
     const [x,y] = await page.evaluate(() => {
       const {viewport} = window.__workbench;
       const r = viewport.canvas.getBoundingClientRect(), p = viewport.project([16,14,-12]);
       return [r.left+p.x, r.top+p.y];
     });
+    await page.getByRole('button', {name:'Edges', exact:true}).click();
+    await wallMode.click();
     await page.mouse.click(x,y);
     const choice = page.getByRole('button', {name:'Open wall chain · 3 edges'});
+    await choice.click();
+    assert.deepEqual((await draft()).chain, {edges:['edge-20','edge-21','edge-18'], reversed:true, closed:false, side:'inside'});
+    await page.locator('.geo .draft').getByRole('button', {name:'Cancel'}).click();
+    await page.getByRole('button', {name:'Face Contours', exact:true}).click();
+    await page.mouse.click(x,y);
     await choice.hover();
-    const draft = () => page.evaluate(() => window.__workbench.S.geo.editor.draft);
     assert.equal((await draft()).kind, 'faceContours');
     await choice.click();
     const chain = (await draft()).chain;
@@ -1056,6 +1095,32 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     const targets = child.setups[0].ops[0].targets;
     assert.ok(!targets.faceContours);
     assert.deepEqual(targets.chains, [{...chain, startExtension:3, endExtension:4}]);
-    assert.deepEqual((await applyPreview(page, url, preview)).setups[0].ops[0].targets, targets);
+    const clearance = page.getByLabel('Beyond stock bounds', {exact:true});
+    await clearance.waitFor({timeout:5000});
+    assert.equal(Number(await clearance.inputValue()), 0);
+    await set(clearance, 2);
+    await jobWhen(page, url, preview.jobId, job => job.setups[0].ops[0].params.stockExit?.value === 2);
+    const applied = (await applyPreview(page, url, preview)).setups[0].ops[0];
+    assert.equal(applied.params.stockExit.value, 2);
+    assert.deepEqual(applied.targets, targets);
+  } finally { await browser.close(); }
+});
+
+test('an unavailable WebGL context offers retry before accepting any imports', {skip:!url && 'set CHIPWISE_WB_URL'}, async () => {
+  const {browser, page} = await launch();
+  try {
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('retried')) return;
+      sessionStorage.setItem('retried', 'yes');
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        return type.includes('webgl') ? null : get.call(this, type, ...args);
+      };
+    });
+    await page.goto(url);
+    await page.getByRole('alert').filter({hasText:'3D view unavailable'}).waitFor();
+    assert.equal(await page.locator('input[type=file]').count(), 0);
+    await page.getByRole('button', {name:'Retry'}).click();
+    await page.getByRole('dialog', {name:'Open a part'}).waitFor();
   } finally { await browser.close(); }
 });

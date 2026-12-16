@@ -175,6 +175,20 @@ export function openWallRuns(edges: readonly ChainEdge[], faces: ReadonlyMap<str
   return runs;
 }
 
+// Selecting a run may extend a drafted path, while preserving the travel
+// along its existing edges. The floor remains on the cutter side.
+export function fitWallRun(edges: readonly ChainEdge[], run: Chain, current: Chain | null,
+  reserved: ReadonlySet<string>): (Chain & {side:'inside' | 'outside'}) | null {
+  if (run.edges.some(id => reserved.has(id))) return null;
+  if (!current) return {...run, side:'inside'};
+  if (current.closed || current.edges.some(id => !run.edges.includes(id))) return null;
+  const graph = graphOf(edges);
+  const before = travel(graph, current)[0];
+  const after = travel(graph, run).find(step => step.id === before?.id);
+  if (!after) return null;
+  return before.from === after.from ? {...run, side:'inside'} : {...run, reversed:!run.reversed, side:'outside'};
+}
+
 // `target` null asks for Auto close. Null when the pick cannot apply.
 export function planEdgePick(edges: readonly ChainEdge[], current: Chain | null, reserved: readonly string[], target: string | null,
   pinPicks = false): EdgePick | null {

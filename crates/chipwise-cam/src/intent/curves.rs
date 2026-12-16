@@ -69,6 +69,8 @@ pub struct ProfileIntent {
     /// Tangent distances before and after each open guide, in pick order.
     pub start_extension_mm: f64,
     pub end_extension_mm: f64,
+    /// Minimum tool-centre distance beyond the setup blank bounds at both open ends.
+    pub stock_exit_mm: f64,
     pub start_near: Option<Point2>,
     pub direction: Direction,
     pub compensation: Compensation,

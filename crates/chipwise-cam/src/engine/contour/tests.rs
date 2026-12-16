@@ -1879,9 +1879,11 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
     // Same nominal span in both cases. Inside runs forward at +Y with
     // climb cutting. Outside runs backward at -Y. A 2 mm tool leaves
     // an additional 0.25 mm on the work side of the offset.
-    for (side, expected, start, end, y) in [
-        ("inside", Side::Inside, 1., 8.5, 5.25),
-        ("outside", Side::Outside, 8.5, 1., 2.75),
+    for (side, expected, start, end, y, exit) in [
+        ("inside", Side::Inside, 1., 8.5, 5.25, 0.),
+        ("outside", Side::Outside, 8.5, 1., 2.75, 0.),
+        ("inside", Side::Inside, -4., 14., 5.25, 4.),
+        ("outside", Side::Outside, 12., -2., 2.75, 2.),
     ] {
         let cuts = std::cell::RefCell::new(Vec::new());
         let geometry = json!({"guide_profile":[[2.,4.,0.],[8.,4.,0.]], "closed":false, "chain_side":side,
@@ -1891,7 +1893,7 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
             "targets":{"chains":[{"edges":["edge-42"], "closed":false, "side":side}]},
             "params":{"floor_z_mm":{"value":-3.}},
             "overrides":{"tangential_extension_mm":1., "tangential_end_different":true,
-                "tangential_end_extension_mm":0.5, "cut_direction":"climb",
+                "tangential_end_extension_mm":0.5, "cut_direction":"climb", "stock_exit_mm":exit,
                 "radial_allowance_mm":0.25, "bottom_allowance_mm":0.125},
             "calculated":{"stepdown_mm":5., "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
         });
@@ -1939,6 +1941,7 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
             (target.start_extension_mm, target.end_extension_mm),
             (1., 0.5)
         );
+        assert_eq!(target.stock_exit_mm, exit);
         assert_eq!(target.wall_allowance_mm, 0.25);
         assert_eq!(target.nominal_floor_z, -3.);
         assert_eq!(target.cut_z, -2.875);

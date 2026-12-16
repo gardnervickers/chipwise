@@ -271,7 +271,9 @@ setting stepover_mm
 setting stickout
 setting stickoutReach
 setting stickout_mm
+setting stockExit
 setting stockToLeave
+setting stock_exit_mm
 setting stock_to_leave_mm
 setting surface_finish_ra
 setting tabCount

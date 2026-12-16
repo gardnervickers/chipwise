@@ -18,11 +18,16 @@ import type { Preview } from './state.ts';
 // preview. A reply for either still belongs on screen.
 export const isOpenJob = (id: string | null) => Boolean(id) && (id === S.jobId || id === S.preview?.baseId || id === S.preview?.jobId);
 
+const editedDuringApply = new WeakSet<Preview>();
+
 // As enqueue, but an edit with no preview open makes one first.
 export function previewEdit(label: string, run: (id: string) => Promise<any>): Promise<any> {
   if (!S.jobId || !S.job) return Promise.resolve();
   // An edit made while Apply is under way is previewed again on what Apply made.
-  if (S.preview?.applying) return new Promise((resolve) => { void chain(async () => { resolve(previewEdit(label, run)); }); });
+  if (S.preview?.applying) {
+    editedDuringApply.add(S.preview);
+    return new Promise((resolve) => { void chain(async () => { resolve(previewEdit(label, run)); }); });
+  }
   if (!S.preview) startPreview();
   return enqueue(label, run);
 }
@@ -77,6 +82,7 @@ async function fork(p: Preview) {
 // what holds it, so nothing is committed unfinished or lost.
 export function applyPreview() {
   if (S.preview?.applying) return Promise.resolve();
+  const editor = S.doc?.ops.get(S.selected)?.id;
   const geometry = geometryForApply();
   if (geometry) saveDraft(geometry.op, geometry.edit, geometry.draft);
   const p = S.preview;
@@ -86,6 +92,7 @@ export function applyPreview() {
   const rejected = p.rejected;
   const saving = S.geoSave;
   const picks = [...S.pending.values()];
+  editedDuringApply.delete(p);
   p.applying = true;
   redraw();
   return chain(async () => {
@@ -112,7 +119,11 @@ export function applyPreview() {
     // The plan shown is the job's now if the copy's newest plan was in.
     const same = S.job?.rev === rev && S.published === rev;
     const job = result?.job ?? await api.job(p.baseId).catch(() => null);
+    if (p.state !== 'open') return;
+    // A new selection or work entered while the request was out still owns the pane.
+    const closeEditor = editor && S.selected === editor && !S.edits.size && !editedDuringApply.has(p) && !applyHold();
     closePreview(p, 'applied');
+    if (closeEditor) select(null);
     showJob(job ?? p.baseJob, Boolean(job) && same);
     if (!job) refreshSoon(0);
   });

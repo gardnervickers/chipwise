@@ -163,13 +163,15 @@ export function flipChainSide(chain: Chain): Chain {
 // `steps` are the picks to go back through and `redo` the picks undone, to
 // go forward through, latest last. Both are the draft's own: the job's
 // history sees only the item added or saved.
-export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null}
+export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null, restorePlacement?: boolean}
 export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   message?: string,
   loops?: LoopFilter,
   fromFaceContours?: boolean,
+  wallPicking?: boolean,
+  wallFloor?: string,
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
@@ -219,11 +221,12 @@ function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolea
 
 const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now ${closed ? 'closed' : 'open'}.`;
 
-const current = (draft: Draft): Step => ({kind:draft.kind, faces:draft.faces, chain:draft.chain});
+const current = (draft: Draft, restorePlacement?: boolean): Step => ({kind:draft.kind, faces:draft.faces, chain:draft.chain,
+  ...(restorePlacement ? {restorePlacement} : {})});
 
 // A new pick: the picks undone before it can no longer be redone.
-function stepped(draft: Draft, faces: FaceId[], path: Chain | null): Draft {
-  const steps = [...draft.steps, current(draft)];
+function stepped(draft: Draft, faces: FaceId[], path: Chain | null, restorePlacement?: boolean): Draft {
+  const steps = [...draft.steps, current(draft, restorePlacement)];
   if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined};
   const {chain, cleared} = onPath(path, draft.chain);
   return {...draft, faces, chain, steps, redo:[], message:cleared ? CLEARED(chain.closed) : undefined};
@@ -324,8 +327,15 @@ export function pickChain(draft: Draft, chain: Chain | null): Draft {
 // Convert only on request. Keep the face recipe's base and loop filter so
 // Undo can return to the exact pick and a stale replacement can be refused.
 export function pickWallRun(draft: Draft, chain: Chain): Draft {
-  if (draft.kind !== 'faceContours' || draft.faces.length !== 1 || chain.closed) return draft;
-  return {...stepped(draft, [], chain), kind:'chain', fromFaceContours:true};
+  if (chain.closed) return draft;
+  if (draft.kind === 'faceContours' && draft.faces.length === 1) {
+    return {...stepped(draft, [], chain), kind:'chain', fromFaceContours:true};
+  }
+  if (draft.kind !== 'chain' || !draft.wallPicking || draft.chain?.closed
+    || draft.chain?.edges.some(id => !chain.edges.includes(id))) return draft;
+  const next = stepped(draft, [], chain, true);
+  delete next.chain!.flipSide;
+  return {...next, wallPicking:false, wallFloor:undefined};
 }
 
 // The closing route offered for an open draft.
@@ -339,24 +349,26 @@ export function closeDraft(draft: Draft, closing: Chain): Draft | null {
 // closing, the step's own choices come back.
 function restore(draft: Draft, step: Step): Step {
   const now = draft.chain, then = step.chain;
-  const chain = then && now && now.closed === then.closed
+  const chain = !step.restorePlacement && then && now && now.closed === then.closed
     ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed,
       waypoints:then.waypoints ?? (now.waypoints && [])}, now).chain : then;
-  return {...step, chain};
+  return {kind:step.kind, faces:step.faces, chain};
 }
 
 // Back one pick, kept to redo.
 export function undoPick(draft: Draft): Draft {
   const step = draft.steps.at(-1);
   if (!step) return draft;
-  return {...draft, ...restore(draft, step), steps:draft.steps.slice(0, -1), redo:[...draft.redo, current(draft)], message:undefined};
+  return {...draft, ...restore(draft, step), steps:draft.steps.slice(0, -1), redo:[...draft.redo, current(draft, step.restorePlacement)],
+    wallPicking:false, wallFloor:undefined, message:undefined};
 }
 
 // Forward one undone pick, until a new pick drops them.
 export function redoPick(draft: Draft): Draft {
   const step = draft.redo.at(-1);
   if (!step) return draft;
-  return {...draft, ...restore(draft, step), steps:[...draft.steps, current(draft)], redo:draft.redo.slice(0, -1), message:undefined};
+  return {...draft, ...restore(draft, step), steps:[...draft.steps, current(draft, step.restorePlacement)],
+    redo:draft.redo.slice(0, -1), wallPicking:false, wallFloor:undefined, message:undefined};
 }
 
 // Reversing turns every step back and forward too, so undoing or redoing
