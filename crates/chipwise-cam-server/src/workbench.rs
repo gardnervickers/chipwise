@@ -1014,6 +1014,8 @@ mod tests {
         };
         let figure = |kind, key| &field(kind, key)["help"]["figure"];
         assert_eq!(figure("adaptive", STEPDOWN.client), "levelDrop");
+        assert_eq!(figure("flatFinish", LEAVE_WALLS.client), "wallFoot");
+        assert_eq!(figure("contour", LEAVE_FLOORS.client), "floorFoot");
         assert_eq!(figure("adaptive", LEAVE_FLOORS.client), "floorSkin");
         assert!(
             field("adaptive", LEAVE_FLOORS.client)["help"]["text"]

@@ -10,7 +10,7 @@ import '../styles/geometry.css';
 import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
-  flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
+  flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, pickWallRun, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   sectorAngle, undoPick, withClosure, type SeatCompletion,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
@@ -27,13 +27,15 @@ export interface GeometryEditorProps {
   faceSources?: import('../lib/reuseFaces.ts').FaceSource[],
   // The routes Auto close can take for an open draft.
   closures?: Closure[],
-  // The additional faces Select coplanar would take in a single pick.
+  wallRuns?: Chain[],
+  // The additional coplanar faces available as a single pick.
   coplanar?: FaceId[],
   seats?: SeatCompletion,
   saving?: boolean, picking?: boolean, onResume?: () => void,
   chainRoles?: readonly string[],
   chainTitle?: string,
   onEditor: (next: Editor) => void,
+  onLoops: (loops: LoopFilter) => void,
   // A change to the targets; `applied` is the draft it saves, if any.
   onTargets: (edit: TargetEdit & {applied?: Draft}) => void,
   onHover: (hover: GeometryHover | null) => void,
@@ -50,7 +52,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
   const head = useId();
   const setDraft = (next: Draft | null) => p.onEditor({...editor, draft:next});
   const edit = (row: Row) => { p.onHover(null); setDraft(startDraft(items, row.kind, row.index, known)); };
-  const editing = (row: Row) => draft?.kind === row.kind && draft.index === row.index;
+  const editing = (row: Row) => draft?.index === row.index && (draft.kind === row.kind || draft.fromFaceContours && row.kind === 'faceContours');
   const chains = !items.faceContours && caps.chains.length > 0;
   const openSaved = rows.some((r) => r.kind === 'chain' && !r.chain!.closed);
   const copy = Boolean(items.link && items.chains.length);
@@ -72,6 +74,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
           onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => { const e = reverseRow(targets, items, row.index, caps.contourSide ? flipChainSide : undefined); if (e) p.onTargets(e); }}
           onRemove={(p.chainRoles || items.link) && row.kind === 'chain' ? undefined : () => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
     </ul>}
+    {!draft && <AddCoplanar {...p} />}
     {!draft && p.seats && <CompleteSeats {...p} seats={p.seats} />}
     {draft && !rows.some(editing) && <DraftRow {...p} draft={draft} row={null} />}
     {(chains && sources.length > 0 || items.link) && <div class="fld">
@@ -97,6 +100,20 @@ export function GeometryEditor(p: GeometryEditorProps) {
       </select>
     </div>}
   </section>;
+}
+
+function AddCoplanar({coplanar, items, editor, saving, onEditor, onHover}: GeometryEditorProps) {
+  if (!coplanar?.length) return null;
+  const preview = () => onHover({faces:coplanar});
+  const hide = () => onHover(null);
+  const add = () => {
+    const draft = editor.draft ?? startDraft(items, 'faces', 0);
+    const next = pickFaces(draft, coplanar, heldFaces(items, draft));
+    hide();
+    if (next) onEditor({...editor, draft:next});
+  };
+  return <button type="button" class="btn small geo-coplanar" disabled={saving} onPointerEnter={preview} onPointerLeave={hide}
+    onFocus={preview} onBlur={hide} onClick={add}>Add {coplanar.length} coplanar {coplanar.length === 1 ? 'face' : 'faces'}</button>;
 }
 
 function extentOf(seats: SeatCompletion) {
@@ -162,7 +179,7 @@ function SavedRow({row, joined, caps, busy, role, onHover, onEdit, onReverse, on
 // and shape, with its own picks' undo and redo beside them. After the first
 // pick a chain shows its options.
 function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
-  const {draft, caps, targets, items, editor, closures = [], saving, coplanar = []} = p;
+  const {draft, caps, targets, items, editor, closures = [], saving} = p;
   const id = useId();
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
@@ -195,8 +212,10 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       <div class="geo-row">
         <span class="sw" aria-hidden="true" />
         <div class="what">
-          <div class="title"><span id={`${id}-t`}>{role ?? title}</span>{p.picking && <span class="live-hint">Picking</span>}</div>
-          <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{shape && <span class="tally-shape">{shape}</span>}</div>
+          <div class="title"><span id={`${id}-t`}>{role ?? title}</span>{(saving || p.picking) && <span class="live-hint">{saving ? 'Saving…' : 'Picking'}</span>}</div>
+          <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{shape && <span class="tally-shape">{shape}</span>}
+            <AddCoplanar {...p} />
+          </div>
         </div>
         <span class="hist">
           <IconButton icon="undo" small label="Undo pick" aria-keyshortcuts="Meta+Z Control+Z" disabled={!draft.steps.length} onClick={() => set(undoPick(draft))} />
@@ -207,10 +226,17 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
       {draft.kind === 'faceContours' && <div class="fld">
         <label for={`${id}-loops`}>Loops</label>
         <select id={`${id}-loops`} class="input" value={draft.loops ?? 'all'}
-          onChange={(e) => set({...draft, loops:e.currentTarget.value as LoopFilter, message:undefined})}>
+          onChange={(e) => p.onLoops(e.currentTarget.value as LoopFilter)}>
           {Object.entries(loopLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </div>}
+      {p.wallRuns?.map((run, i, runs) =>
+        <button type="button" key={run.edges.join()} class="btn small" disabled={saving}
+          onPointerEnter={() => p.onHover({chain:run})} onPointerLeave={() => p.onHover(null)}
+          onFocus={() => p.onHover({chain:run})} onBlur={() => p.onHover(null)}
+          onClick={() => { p.onHover(null); set(pickWallRun(draft, run)); }}>
+          Open wall chain{runs.length > 1 ? ` ${i+1}` : ''} · {run.edges.length} {run.edges.length === 1 ? 'edge' : 'edges'}
+        </button>)}
       {draft.kind !== 'chain' && Boolean(p.faceSources?.length) && <div class="fld">
         <label for={id+'-faces'}>Add faces from</label>
         <select id={id+'-faces'} class="input" value="" disabled={saving} onChange={e => {
@@ -226,10 +252,6 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         </select>
       </div>}
       <div class="draft-actions">
-        {coplanar.length > 0 && <button type="button" class="btn small"
-          onPointerEnter={() => p.onHover({faces:coplanar})} onPointerLeave={() => p.onHover(null)}
-          onFocus={() => p.onHover({faces:coplanar})} onBlur={() => p.onHover(null)}
-          onClick={() => { p.onHover(null); set(pickFaces(draft, coplanar, heldFaces(items, draft))); }}>Select coplanar (+{coplanar.length})</button>}
         <div class="acts">
           <button type="button" class="btn small quiet" onClick={cancel}>Cancel</button>
           {partial && p.seats ? <>

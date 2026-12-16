@@ -6,12 +6,16 @@
 import { S, version } from '../app/state.ts';
 import { applyPreview, discardPreview, showHold } from '../app/preview.ts';
 import { applyHold } from '../app/construct.ts';
+import { geometryForApply } from '../app/geometry.ts';
 
 export function PreviewFoot() {
   version.value;
   const p = S.preview;
-  if (!p) return null;
-  const reason = p.applying ? null : applyHold();
+  const geometry = !p?.applying && geometryForApply();
+  if (!p) return geometry && <div class="pfoot previewfoot" role="group" aria-label="Geometry">
+    <button class="btn primary" onClick={() => void applyPreview()}>Apply</button>
+  </div>;
+  const reason = p.applying || geometry ? null : applyHold();
   const hold = reason?.queued ? null : reason;
   return <div class="pfoot previewfoot" role="group" aria-label="Preview">
     <span class="previewtag" title={p.labels.join(', ') || undefined}>Preview</span>

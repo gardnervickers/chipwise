@@ -1556,3 +1556,50 @@ fn analytic_bar_sweeps_block_shallow_intrusion_and_clear_a_near_miss() {
         }
     }
 }
+
+/// A prior cutter pass clears an annulus from the floor to the top of
+/// stock. A later level arc uses part of that annulus throughout its
+/// height. It needs a continuous certificate beside the island.
+#[test]
+fn level_arc_certifies_columns_beside_earlier_cut() {
+    let tools = table(&[("flat", flat(3.0, 10.0))]);
+    let center = Point3::ZERO;
+    let axis = Unit3::Z;
+    let height = 0.2;
+    let band_radius = 2.6;
+    for (path_radius, pitch, angle) in [(8.0, 0.14, PI / 2.0), (7.0, 0.22, PI)] {
+        let blank = bounds(p(-12.0, -12.0, -1.0), p(12.0, 12.0, 7.0));
+        let base = DexelStock::new(StockBlank::Box(blank), settings(pitch)).unwrap();
+        let arc = level_arc(axis, axis, center, path_radius, angle);
+        // A 0.30 mm offset leaves 0.10 mm clear between the checked band
+        // and the earlier cut's inner edge, less than one native cell.
+        // A 0.7 mm offset leaves enough material to produce a witness.
+        for (offset, clear) in [(0.30, true), (0.70, false)] {
+            let previous_radius = path_radius + offset;
+            let tips: Vec<_> = (0..=360)
+                .map(|i| {
+                    let t = TAU * f64::from(i) / 360.0;
+                    p(t.cos() * previous_radius, t.sin() * previous_radius, 0.0)
+                })
+                .collect();
+            let cut = path("rough annulus", "flat", vec![lines(axis, &tips)]);
+            let stock = commit(&base, &cut, &tools);
+            for curve in [arc, arc.reversed()] {
+                let result = swept_stock_above(&stock, &AboveArc(curve, axis), height, band_radius);
+                if clear {
+                    assert!(
+                        matches!(result, StockAbove::Clear { .. }),
+                        "{pitch}: {result:?}"
+                    );
+                } else {
+                    let StockAbove::Occupied { tip, point } = result else {
+                        panic!("{pitch}: expected remaining stock, got {result:?}");
+                    };
+                    assert!(stock.occupied(point).unwrap().inside);
+                    let local = point - tip.tip;
+                    assert!(local.z >= height && local.x.hypot(local.y) <= band_radius);
+                }
+            }
+        }
+    }
+}

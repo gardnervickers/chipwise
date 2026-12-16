@@ -75,9 +75,9 @@ export function opGroups(op: any) {
   const side = visible.findIndex((f: any) => f.inherits === 'contourSide');
   if (side >= 0 && chainRole(t)?.contourSide) {
     const perChain = chains.length && chains.every((chain: any) => chain.side != null);
-    const wall = !S.pending.has(op.id) && op.inspectorContext?.contourMode === 'wall';
-    const unsetLabel = perChain ? 'Per chain' : op.targets?.faceContours || wall
-      ? 'Auto per wall' : 'From geometry if available';
+    const mode = S.pending.has(op.id) ? undefined : op.inspectorContext?.contourMode;
+    const unsetLabel = perChain ? 'Per chain' : mode === 'profile' ? 'Choose side'
+      : mode === 'wall' || op.targets?.faceContours ? 'Auto per wall' : 'From geometry if available';
     visible[side] = {...visible[side], unsetLabel};
   }
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values, chains, context};

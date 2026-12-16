@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, chainPreview } from '../contracts/chains.js';
-import { closingChoices, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
+import { closingChoices, openWallRuns, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
 
 // Edges between numbered vertices at the given points, optionally bent
 // through intermediate points.
@@ -365,4 +365,57 @@ test('a drawn circle is closed: it takes nothing more and leaves whole', () => {
   // A circle cannot join an open chain: its vertex would branch.
   const touching = [...square(far), circle(7, 1, 4, 10, -4, 0)];
   assert.equal(planEdgePick(touching, open(touching, ['edge-0']), [], 'edge-7'), null);
+});
+
+// A clockwise canonical loop with mixed edge directions. The low vertex
+// is on a wall, so the single-mouth case crosses the canonical seam.
+function channel(walls, rotate = v => v) {
+  const at = [[0,0,0],[0,4,0],[8,4,0],[8,0,0]].map(rotate);
+  const edges = coupon(at, [[0,1,0],[1,1,2],[2,3,2],[3,3,0]]);
+  const floor = {shape:'plane', normal:rotate([0,0,1]), wires:[edges.map(e => e.id)], outerWireCount:1};
+  const faces = new Map([['face-1',floor]]);
+  for (const [i, inward] of [[1,0,0],[0,-1,0],[-1,0,0],[0,1,0]].entries()) {
+    const wall = 'face-'+(i+2);
+    edges[i].faces.push(wall);
+    const normal = rotate(walls.includes(i) ? inward : inward.map(x => -x));
+    faces.set(wall, {shape:'plane', normal});
+  }
+  return {edges, faces, floor, runs:() => openWallRuns(edges, faces, 'face-1', rotate([0,0,1]))};
+}
+
+test('the open run crosses the trim seam and keeps the cutter over the floor in the tool frame', () => {
+  for (const rotate of [v => v, ([x,y,z]) => [z,x,y]]) {
+    const {edges,runs} = channel([0,1,3], rotate);
+    const [chain] = runs();
+    assert.deepEqual(chain, {edges:['edge-1','edge-0','edge-3'], reversed:false, closed:false, side:'inside'});
+    assert.deepEqual(ends(edges, chain), {Start:rotate([8,4,0]), End:rotate([8,0,0])});
+  }
+});
+
+test('a through slot offers its walls separately and a closed pocket offers no open run', () => {
+  const {edges,runs} = channel([1,3]);
+  const pair = runs();
+  assert.equal(pair.length, 2);
+  assert.deepEqual(pair.map(c => ends(edges,c)), [
+    {Start:[8,4,0], End:[0,4,0]}, {Start:[0,0,0], End:[8,0,0]},
+  ]);
+  assert.deepEqual(channel([0,1,2,3]).runs(), []);
+  assert.deepEqual(channel([]).runs(), []);
+});
+
+test('a missing or ambiguous neighbor never silently opens a rim', () => {
+  const {edges,faces,floor,runs} = channel([0,1,3]);
+  edges[0].faces.push('face-99');
+  assert.deepEqual(runs(), []);
+  edges[0].faces.pop();
+  floor.outerWireCount = 2;
+  assert.deepEqual(runs(), []);
+  floor.outerWireCount = 1;
+  faces.set('face-2', {shape:'cylinder', wires:[['edge-0','edge-9']]});
+  floor.adjacent = [{face:'face-2',angleDeg:90}];
+  assert.deepEqual(runs(), []);
+  edges.push({id:'edge-9', points:[[0,0,-2],[0,0,3]]});
+  assert.deepEqual(runs(), []);
+  edges.at(-1).points[0][2] = 0;
+  assert.equal(runs().length, 1);
 });

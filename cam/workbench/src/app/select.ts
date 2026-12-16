@@ -49,7 +49,6 @@ export function select(id: string | null) {
   if (S.orientPick !== id) S.orientPick = null;
   // A face set or chain being drawn stays with its toolpath, unsaved, and
   // goes when another is opened.
-  if (S.geoReview?.op !== id) S.geoReview = null;
   if (S.geo?.op !== id) S.geo = null;
   if (S.geoGroup?.op !== id) S.geoGroup = null;
   S.geoHover = S.geoAim = null;

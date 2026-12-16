@@ -8,7 +8,7 @@
 // joins the two ends or Auto close is asked for.
 import { chainPath } from '../../contracts/chains.js';
 
-export type ChainEdge = {id: string, vertices?: readonly number[], points?: readonly (readonly number[])[]};
+export type ChainEdge = {id: string, faces?: readonly string[], vertices?: readonly number[], points?: readonly (readonly number[])[]};
 export type Chain = {edges: string[], closed: boolean, reversed: boolean, waypoints?: string[]};
 // `path` holds only the edges the pick adds, from the chain's end outward,
 // or the one it removes.
@@ -93,6 +93,86 @@ export function planContourLoopPick(edges: readonly ChainEdge[], current: Chain,
 function axisNormal(normal: readonly number[], axis: readonly number[]) {
   const parallel = (sign: number) => Math.hypot(normal[0]-sign*axis[0], normal[1]-sign*axis[1], normal[2]-sign*axis[2]) <= EPS;
   return parallel(1) || parallel(-1);
+}
+
+type FloorFace = Face & {outerWireCount?: number, adjacent?: {face: string, angleDeg: number}[]};
+type Vec = readonly number[];
+const dot = (a: Vec, b: Vec) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const minus = (a: Vec, b: Vec) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const cross = (a: Vec, b: Vec) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+
+// Split a floor's outer wire at its open lips. In positive winding the
+// floor is on the left. A wall's outward normal points into the floor,
+// whereas a drop points away, even when that face rises elsewhere.
+// Curved walls have no single normal. Require an orthogonal cylinder
+// trimmed entirely on one side of the floor. Never guess across a gap.
+export function openWallRuns(edges: readonly ChainEdge[], faces: ReadonlyMap<string, FloorFace>,
+  floorId: string, axis: Vec): (Chain & {side:'inside'})[] {
+  const floor = faces.get(floorId);
+  const wire = floor?.wires?.[0];
+  if (floor?.shape !== 'plane' || !floor.normal || !axisNormal(floor.normal, axis) || dot(floor.normal, axis) <= 0
+    || floor.outerWireCount !== 1 || !wire || wire.length < 2) return [];
+  const graph = graphOf(edges);
+  if (wire.some(id => !drawn(graph.links.get(id)))) return [];
+  let loop: Chain;
+  try { loop = canonical(graph, wire, null); } catch { return []; }
+  if (!loop.closed) return [];
+  const edgeOf = new Map(edges.map(edge => [edge.id, edge]));
+  const origin = edgeOf.get(wire[0])!.points![0];
+  const oriented = ({id, from}: Step) => {
+    const edge = edgeOf.get(id)!;
+    return edge.vertices![0] === from ? edge.points! : edge.points!.slice().reverse();
+  };
+  let area = 0;
+  for (const step of travel(graph, loop)) {
+    const points = oriented(step);
+    for (let i = 1; i < points.length; ++i) {
+      area += dot(axis, cross(minus(points[i-1], origin), minus(points[i], origin)));
+    }
+  }
+  if (!Number.isFinite(area) || Math.abs(area) <= EPS * EPS) return [];
+  const steps = travel(graph, {...loop, reversed:area < 0});
+  const raised = new Set<string>();
+  for (const step of steps) {
+    const ids = edgeOf.get(step.id)!.faces;
+    if (ids?.length !== 2 || !ids.includes(floorId)) return [];
+    const other = ids.find(id => id !== floorId);
+    const face = other && faces.get(other);
+    if (!face) return [];
+    if (face.shape === 'plane' && face.normal && Math.abs(dot(face.normal, axis)) <= EPS) {
+      const points = oriented(step);
+      const inward = dot(face.normal, cross(axis, minus(points.at(-1)!, points[0])));
+      if (!Number.isFinite(inward) || Math.abs(inward) <= EPS) return [];
+      if (inward > 0) raised.add(step.id);
+    } else if (face.shape === 'cylinder' && face.wires && floor.adjacent?.some(a => a.face === other && a.angleDeg === 90)) {
+      let above = false, below = false;
+      for (const id of face.wires.flat()) {
+        const points = edgeOf.get(id)?.points;
+        if (!points?.length) return [];
+        for (const point of points) {
+          const height = dot(axis, minus(point, origin));
+          if (!Number.isFinite(height)) return [];
+          above ||= height > EPS;
+          below ||= height < -EPS;
+        }
+      }
+      if (above === below) return [];
+      if (above) raised.add(step.id);
+    } else return [];
+  }
+  const gap = steps.findIndex(step => !raised.has(step.id));
+  if (gap < 0) return [];
+  // Start just beyond an opening so a run crossing the wire seam stays whole.
+  const runs: (Chain & {side:'inside'})[] = [];
+  let run: Step[] = [];
+  for (const step of [...steps.slice(gap+1), ...steps.slice(0, gap+1)]) {
+    if (raised.has(step.id)) run.push(step);
+    else if (run.length) {
+      runs.push({...canonical(graph, run.map(s => s.id), run), side:'inside'});
+      run = [];
+    }
+  }
+  return runs;
 }
 
 // `target` null asks for Auto close. Null when the pick cannot apply.

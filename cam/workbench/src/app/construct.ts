@@ -65,7 +65,7 @@ export function applyHold(): {why: string, op?: string, queued?: boolean} | null
   const surfaceDraft = currentSurfaceAssignment();
   const surface = surfaceDraft && S.doc?.ops.get(surfaceDraft.op);
   if (surface) return {why:`${surface.name}: save or cancel the surface faces`, op:surface.id};
-  if (S.pending.size) return {why:'Sending picks'};
+  if (S.pending.size) return {why:'Sending picks', queued:true};
   const status = draftStatus();
   return status && {why:status.text, op:status.op};
 }

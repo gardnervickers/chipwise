@@ -221,8 +221,12 @@ export function aimAtCursor(detail: any): any {
 
 // Tab steps the ladder at the cursor; Shift-Tab steps back.
 export function stepRung(back: boolean) {
-  // The draft in the Geometry tab takes one face or edge at a time.
-  if (pickBox(openOp()) === 'geometry') return false;
+  const op = openOp();
+  if (pickBox(op) === 'geometry') {
+    if (!S.lastHover || !S.geoAim?.stack) return false;
+    geometryAim(op, S.lastHover, back ? -1 : 1);
+    return true;
+  }
   const aim = S.lastHover && aimAtCursor(S.lastHover);
   if (!aim?.rungs || aim.rungs.length < 2) return false;
   S.rung.index = (aim.index + (back ? aim.rungs.length - 1 : 1)) % aim.rungs.length;
@@ -749,13 +753,14 @@ export function setTargets(op: any, next: any) {
   next = pickedTargets(S.manifest, {...op, targets:targetsOf(op)}, next);
   const entry = S.pending.get(op.id);
   if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
-  const pending = {targets:next, sent:false};
+  const pending = {targets:next, sent:false, accepted:false};
   S.pending.set(op.id, pending);
   refreshPicks(op);
   void previewEdit(`Change what ${op.name} cuts`, (id) => {
     pending.sent = true;
     return api.commands(id, [{action:'edit', target:op.id, body:{targets:pending.targets}}]);
-  }).then(() => {
+  }).then((result) => {
+    pending.accepted = Boolean(result);
     if (S.pending.get(op.id) === pending) S.pending.delete(op.id);
     const now = S.doc.ops.get(op.id);
     if (now) refreshPicks(now);
@@ -853,7 +858,7 @@ export function queueGeometryField(op: any, field: any, value: any) {
   const key = `${op.id}:${field.key}`;
   const entry = S.pending.get(key);
   if (entry && !entry.sent) { entry.value = value; redraw(); return; }
-  const pending = {value, sent:false};
+  const pending = {value, sent:false, accepted:false};
   S.pending.set(key, pending);
   redraw();
   void previewEdit(`Change ${field.label}`, async (id) => {
@@ -862,7 +867,8 @@ export function queueGeometryField(op: any, field: any, value: any) {
     const result = await api.editOp(id, op.id, body);
     if (result?.notice) toast(result.notice);
     return result;
-  }).then(() => {
+  }).then((result) => {
+    pending.accepted = Boolean(result);
     if (S.pending.get(key) === pending) S.pending.delete(key);
     redraw();
   });

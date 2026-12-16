@@ -124,6 +124,8 @@ test('cutter side describes inheritance without pinning a side or borrowing the 
       assert.equal(label(row), 'Auto per wall');
       assert.equal(opGroups(row).values.side, undefined);
     }
+    const open = {...wall, inspectorContext:{contourMode:'profile'}};
+    assert.equal(label(open), 'Choose side');
     const guide = {...op, targets:{chains:[{closed:false, edges:['edge-1']}]}};
     assert.equal(label(guide), 'From geometry if available');
     const linked = {...op, targets:{chainSource:'other'}, resolvedTargets:{chains:[{side:'on'}, {side:'inside'}]}};

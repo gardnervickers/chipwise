@@ -57,6 +57,8 @@
   letter-spacing: .04em; text-transform: uppercase; color: var(--geo-draft); }
 .geo-item.draft .live-hint { font-family: var(--f-body); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-2); }
 .geo-item.draft .tally { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; min-width: 0; }
+.geo-item.draft:not(.chain) .tally { min-height: 24px; }
+.geo .geo-coplanar { justify-self: start; color: var(--accent); border-color: var(--accent); }
 .geo-item.draft .tally-count { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .geo-item.draft .tally-count.none { font-weight: 400; font-size: 13px; color: var(--text-2); }
 .geo-item.draft .tally-shape { padding: 0 6px; border-radius: 4px; border: 1px solid var(--geo-draft-line); color: var(--geo-draft); font-size: 11px; line-height: 16px; }

@@ -9,6 +9,8 @@ import { api } from '../api.ts';
 import { S, redraw, toast } from './state.ts';
 import { chain, closePreview, dropPreview, enqueue, holdPreview, refreshSoon, showJob } from './session.ts';
 import { applyHold } from './construct.ts';
+import { geometryForApply, saveDraft } from './geometry.ts';
+import { openTab, opPickStep } from './inspect.ts';
 import { select } from './select.ts';
 import type { Preview } from './state.ts';
 
@@ -74,17 +76,25 @@ async function fork(p: Preview) {
 // lacking inputs, or geometry still being picked, keeps the preview open on
 // what holds it, so nothing is committed unfinished or lost.
 export function applyPreview() {
+  if (S.preview?.applying) return Promise.resolve();
+  const geometry = geometryForApply();
+  if (geometry) saveDraft(geometry.op, geometry.edit, geometry.draft);
   const p = S.preview;
   if (!p || p.applying || p.state !== 'open' && p.state !== 'forking') return Promise.resolve();
   // Apply waits behind every pending edit, including ordinary field changes.
   // If one fails, keep its specific refusal visible and let the user retry.
   const rejected = p.rejected;
   const saving = S.geoSave;
+  const picks = [...S.pending.values()];
   p.applying = true;
   redraw();
   return chain(async () => {
     if (p.state !== 'open') return;
-    if (p.rejected !== rejected || (saving && !saving.accepted) || held()) { p.applying = false; redraw(); return; }
+    if (p.rejected !== rejected || (saving && !saving.accepted) || picks.some((pick) => !pick.accepted) || held()) {
+      p.applying = false;
+      redraw();
+      return;
+    }
     if (!p.steps) { dropPreview(p, true); return; }
     let result, rev;
     try {
@@ -117,6 +127,10 @@ function held() {
 // What holds Apply, opened and said.
 export function showHold(hold: {why: string, op?: string}) {
   if (hold.op && S.selected !== hold.op && S.doc?.ops.has(hold.op)) select(hold.op);
+  if (hold.op && S.geo?.op === hold.op && S.geo.editor.draft) {
+    const tab = opPickStep();
+    if (tab) openTab(tab);
+  }
   toast(`Not applied yet. ${hold.why}.`, false, 6000);
 }
 

@@ -254,7 +254,30 @@ impl<'a> Floors<'a> {
         let mut areas = Vec::new();
         let reach = ctx.cutter.profile().max_radius() - corner;
         let pad = 4.0 * options.tolerance_mm;
+        // An overhanging centre must clear all raised material. Compute
+        // this independently of run-out: narrow shelves can need an
+        // off-edge pass even when boundary cleanup disables run-out.
         if centres != region && reach > pad {
+            let window = region.bounds().expanded(reach.max(run_out) + pad);
+            let bounds = Region2::rectangle(window.min, window.max)
+                .map_err(|error| planar_at(ctx, "floor extension bounds", error))?;
+            // This window only prunes candidate patches. If its boundary
+            // cannot be resolved, retain every patch for the full clearance
+            // check below. Never infer empty space from a failed operation.
+            let outside = match self.reachable(ctx, bounds, tip, corner, wall, options) {
+                Ok(possible) => possible
+                    .boolean(&region, BooleanOp::Difference, options)
+                    .ok()
+                    .map(|result| result.region),
+                Err(e) if e.kind == PlanErrorKind::ToleranceNotAchievable => None,
+                Err(e) => return Err(e),
+            };
+            if outside.as_ref().is_some_and(|r| r.components().is_empty()) {
+                if !centres.components().is_empty() {
+                    areas.push((centres, None));
+                }
+                return Ok(areas);
+            }
             // A shelf can narrow along its length, or share its level with
             // a wider flat. Add off-edge centres only where an ordinary
             // centre cannot bring the flat bottom over the selected face.
@@ -267,7 +290,17 @@ impl<'a> Floors<'a> {
                 )
                 .map_err(|error| planar_at(ctx, "floor coverage", error))?
                 .region;
-            let remaining = combine(ctx, &region, &covered, BooleanOp::Difference, options)?;
+            let mut remaining = combine(ctx, &region, &covered, BooleanOp::Difference, options)?;
+            // A gap on one side does not warrant dilating every tiny
+            // unreachable remnant in the other corners of a pocket.
+            remaining.retain_components(|patch| {
+                let window = patch.outer.bounds().expanded(reach + pad);
+                outside.as_ref().is_none_or(|area| {
+                    area.components()
+                        .iter()
+                        .any(|c| window.intersects(&c.outer.bounds()))
+                })
+            });
             if !remaining.components().is_empty() {
                 // Require resolvable overlap with the floor. Preserve its
                 // openings and recheck the full cutter against raised material.
@@ -280,9 +313,19 @@ impl<'a> Floors<'a> {
         }
         if !centres.components().is_empty() {
             let extension = if run_out > 0.0 {
-                // The wall shadow can open a hole in the centre area out
-                // to the edge. It remains a hole in the selected floor.
-                let grown = grow(ctx, &centres, &region, run_out, options)?;
+                // Prefer the tighter envelope around reachable centres.
+                // An equal outward offset can collapse the wall shadow's
+                // rounded corners back to points. In that case construct
+                // the run-out from the original face instead. Both keep
+                // its openings and reapply the full wall clearance.
+                let grown = match grow(ctx, &centres, &region, run_out, options) {
+                    Err(e)
+                        if e.kind == PlanErrorKind::ToleranceNotAchievable && centres != region =>
+                    {
+                        grow(ctx, &region, &region, run_out, options)?
+                    }
+                    result => result?,
+                };
                 Some(self.reachable(ctx, grown, tip, corner, wall, options)?)
             } else {
                 None
@@ -687,6 +730,57 @@ mod tests {
             Default::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn run_out_requires_space_for_the_cutter_beyond_the_floor() {
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("floor-exit".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        // The same pocket and island, with a closed wall, a gap narrower
+        // than the cutter, then a doorway wide enough for genuine run-out.
+        for gap in [0.0, 1.5, 6.0] {
+            let mesh = patches(&[
+                rectangle(0., 24., 0., 20., 0.),
+                rectangle(-6., 0., 0., 20., 2.),
+                rectangle(-6., 30., -6., 0., 2.),
+                rectangle(-6., 30., 20., 26., 2.),
+                rectangle(24., 30., 0., 10. - gap / 2., 2.),
+                rectangle(24., 30., 10. + gap / 2., 20., 2.),
+                rectangle(9., 14., 8., 12., 2.),
+            ]);
+            let geometry = Floors::new(&mesh, frame.inverse());
+            let level = geometry
+                .levels(
+                    ctx.op,
+                    ctx.cancellation,
+                    ctx.tolerance.total(),
+                    &Target::Faces(vec![FaceId(0)]),
+                    None,
+                )
+                .unwrap()
+                .remove(0);
+            let areas = geometry
+                .regions(&ctx, &level, 0., 0., 0., 0., 1., OffsetOptions::default())
+                .unwrap();
+            let (centres, extension) = &areas[0];
+            assert_eq!(centres.components()[0].holes.len(), 1);
+            if gap < 2.0 {
+                assert!(extension.is_none());
+            } else {
+                assert!(extension.as_ref().unwrap().bounds().max.x > 24.9);
+            }
+        }
     }
 
     #[test]

@@ -112,7 +112,7 @@ export function jobState(jobId: string | null) {
     // The Geometry tab: the draft and list (app/geometry.ts), what is
     // pointed at in the list and on the part, a draft being saved and a
     // saved one whose plan is awaited. `chain` picks stock contours.
-    geo:null, geoHover:null, geoAim:null, geoSave:null, geoReview:null, geoGroup:null, pickShown:null,
+    geo:null, geoHover:null, geoAim:null, geoSave:null, geoGroup:null, pickShown:null,
     chain:null, valuePick:null, orientPick:null,
     axisAngles:new Map(), lastAxis:new Map(), pendingAdds:new Set(),
     firstView:null, outlined:null, hotError:null, stops:null, programError:null,

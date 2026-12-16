@@ -219,16 +219,10 @@ export class Ladder {
     return chain;
   }
 
-  // The edge nearest a screen point, within `radius` pixels. With `seen`
-  // (whether a setup-frame point is in sight), the nearest edge in sight
-  // wins, whatever face the cursor is over: a rim seen edge-on belongs to
-  // the face beside it as much as the one under the cursor. Without it,
-  // only edges of the face under the cursor count, which keeps hidden edges
-  // out; with no face under the cursor any edge can be the silhouette.
-  nearestEdge(project, x, y, face, radius, seen = null, prefer = null) {
+  projectedEdges(project, x, y, radius, face = null) {
     const near = [];
     for (const e of this.edges) {
-      if (!seen && face && !e.faces?.includes(face)) continue;
+      if (face && !e.faces?.includes(face)) continue;
       const pts = e.points.map(project);
       let best = null;
       for (let i = 1; i < pts.length; i++) {
@@ -239,6 +233,40 @@ export class Ladder {
       if (best) near.push(best);
     }
     near.sort((a, b) => a.d - b.d);
+    return near;
+  }
+
+  // Let a deliberate Tab pick through a visible rim to its lower lip.
+  // Compare the two nearest projected points (not just their distances
+  // to the cursor), so unrelated edges across a gap don't enter the list.
+  edgeStack(project, x, y, radius, seen) {
+    const near = this.projectedEdges(project, x, y, radius);
+    const closest = ({edge, i}) => {
+      const a = edge.points[i-1], b = edge.points[i];
+      const pa = project(a), pb = project(b);
+      const t = segmentParam(x, y, pa, pb);
+      return {x:pa.x + t*(pb.x-pa.x), y:pa.y + t*(pb.y-pa.y), point:a.map((v, k) => v + (b[k] - v)*t)};
+    };
+    const first = near.find(item => seen(closest(item).point));
+    if (!first) return [];
+    const hit = closest(first);
+    const stack = [first.edge];
+    for (const item of near) {
+      if (item === first) continue;
+      const p = closest(item);
+      if (Math.hypot(p.x-hit.x, p.y-hit.y) <= 2) stack.push(item.edge);
+    }
+    return stack;
+  }
+
+  // The edge nearest a screen point, within `radius` pixels. With `seen`
+  // (whether a setup-frame point is in sight), the nearest edge in sight
+  // wins, whatever face the cursor is over: a rim seen edge-on belongs to
+  // the face beside it as much as the one under the cursor. Without it,
+  // only edges of the face under the cursor count, which keeps hidden edges
+  // out; with no face under the cursor any edge can be the silhouette.
+  nearestEdge(project, x, y, face, radius, seen = null, prefer = null) {
+    const near = this.projectedEdges(project, x, y, radius, seen ? null : face);
     if (!seen && !prefer) return near[0]?.edge ?? null;
     let first = null;
     for (const {edge, i} of near) {

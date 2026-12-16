@@ -163,12 +163,13 @@ export function flipChainSide(chain: Chain): Chain {
 // `steps` are the picks to go back through and `redo` the picks undone, to
 // go forward through, latest last. Both are the draft's own: the job's
 // history sees only the item added or saved.
-export interface Step {faces: FaceId[], chain: Chain | null}
+export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null}
 export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   message?: string,
   loops?: LoopFilter,
+  fromFaceContours?: boolean,
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
@@ -218,7 +219,7 @@ function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolea
 
 const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now ${closed ? 'closed' : 'open'}.`;
 
-const current = (draft: Draft): Step => ({faces:draft.faces, chain:draft.chain});
+const current = (draft: Draft): Step => ({kind:draft.kind, faces:draft.faces, chain:draft.chain});
 
 // A new pick: the picks undone before it can no longer be redone.
 function stepped(draft: Draft, faces: FaceId[], path: Chain | null): Draft {
@@ -234,6 +235,7 @@ export function heldFaces(items: Items, draft: Draft | null) {
   return keys(items.faceSets.flatMap((set, i) => draft?.kind === 'faces' && draft.index === i ? [] : set));
 }
 export function heldEdges(items: Items, draft: Draft | null) {
+  if (draft?.fromFaceContours && items.faceContours) return new Set<string>();
   return new Set(items.chains.flatMap((c, i) => draft?.kind === 'chain' && draft.index === i ? [] : c.edges));
 }
 
@@ -319,6 +321,13 @@ export function pickChain(draft: Draft, chain: Chain | null): Draft {
   return stepped(draft, draft.faces, chain);
 }
 
+// Convert only on request. Keep the face recipe's base and loop filter so
+// Undo can return to the exact pick and a stale replacement can be refused.
+export function pickWallRun(draft: Draft, chain: Chain): Draft {
+  if (draft.kind !== 'faceContours' || draft.faces.length !== 1 || chain.closed) return draft;
+  return {...stepped(draft, [], chain), kind:'chain', fromFaceContours:true};
+}
+
 // The closing route offered for an open draft.
 export function closeDraft(draft: Draft, closing: Chain): Draft | null {
   if (!draft.chain || draft.chain.closed || !closing?.closed) return null;
@@ -333,7 +342,7 @@ function restore(draft: Draft, step: Step): Step {
   const chain = then && now && now.closed === then.closed
     ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed,
       waypoints:then.waypoints ?? (now.waypoints && [])}, now).chain : then;
-  return {faces:step.faces, chain};
+  return {...step, chain};
 }
 
 // Back one pick, kept to redo.
@@ -423,7 +432,8 @@ export function draftParts(draft: Draft, missing = 0): {title: string, count: st
 
 // What committing the draft says: adding an item, or changing one.
 export function commitLabel(draft: Draft, targets?: any) {
-  if (draft.index != null) return 'Apply changes';
+  if (draft.kind === 'chain' && draft.fromFaceContours && draft.index != null) return 'Replace Face Contours';
+  if (draft.index != null) return 'Preview changes';
   if (draft.kind === 'faceContours') return hasOtherContourTargets(targets) ? 'Replace geometry' : 'Add Face Contours';
   return draft.kind === 'faces' ? 'Add face set' : 'Add chain';
 }
@@ -446,7 +456,7 @@ export const CHANGED = 'This item changed while it was being edited.';
 
 const withSets = (t: any, sets: FaceId[][]): TargetEdit => ({targets:withFaceSets(t, sets)});
 const CONFLICTING_CONTOUR_TARGETS = ['faces', 'faceSetSizes', 'edges', 'features', 'face_references', 'edge_references', 'chains', 'chainSource', 'chainUses', 'openClosure', 'filter'];
-const hasOtherContourTargets = (t: any) => CONFLICTING_CONTOUR_TARGETS.some((key) =>
+export const hasOtherContourTargets = (t: any) => CONFLICTING_CONTOUR_TARGETS.some((key) =>
   Array.isArray(t?.[key]) ? t[key].length > 0 : t?.[key] != null);
 
 // A receiving toolpath edits its use of the route. Match by the same
@@ -481,6 +491,14 @@ export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit
     const next = {...t, faceContours:{faces, loops:draft.loops ?? 'all'}};
     for (const key of CONFLICTING_CONTOUR_TARGETS) delete next[key];
     return {targets:next};
+  }
+  if (draft.kind === 'chain' && draft.fromFaceContours) {
+    const current = items.faceContours ? JSON.stringify(items.faceContours) : null;
+    if (current !== draft.base || hasOtherContourTargets(t)) return {error:CHANGED};
+    if (!draft.chain) return {error:'Pick an edge.'};
+    const next = {...t};
+    delete next.faceContours;
+    return {targets:overrideChains(next, [draft.chain])};
   }
   if (items.faceContours) return {error:'Remove Face Contours before adding other geometry.'};
   if (draft.kind === 'faces') {
@@ -566,7 +584,7 @@ export function sceneOf(items: Items, editor: Editor): Scene {
   const d = editor.draft;
   const saved = editor.hideSaved ? {faces:[], chains:[]} : {
     faces:items.faceSets.flatMap((set, i) => d?.kind === 'faces' && d.index === i ? [] : set),
-    chains:d?.kind === 'faceContours' && items.faceContours ? [] : items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
+    chains:(d?.kind === 'faceContours' || d?.fromFaceContours) && items.faceContours ? [] : items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
   };
   return {saved, draft:d && {faces:d.faces, chain:d.chain}};
 }

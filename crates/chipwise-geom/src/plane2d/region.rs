@@ -347,6 +347,12 @@ impl Region2 {
         &self.components
     }
 
+    /// Keep whole components, including their holes and accumulated boundary error.
+    pub fn retain_components(&mut self, keep: impl FnMut(&Component2) -> bool) {
+        self.cache = Arc::default();
+        self.components.retain(keep);
+    }
+
     /// Filled area in square millimetres.
     pub fn area(&self) -> f64 {
         self.contours().map(Contour2::signed_area).sum()
@@ -671,6 +677,28 @@ impl Ring {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn retaining_components_detaches_cached_bounds_and_clearance() {
+        let left = Region2::circle(Point2::ZERO, 2.).unwrap();
+        let right = Region2::circle(Point2::new(10., 0.), 3.).unwrap();
+        let both = Region2::from_contours(
+            left.contours().chain(right.contours()).cloned().collect(),
+            1e-8,
+        )
+        .unwrap();
+        let mut kept = both.clone();
+        assert_eq!(both.bounds().min.x, -2.);
+        let before = both.signed_clearance(Point2::ZERO);
+        kept.retain_components(|c| c.outer.bounds().min.x > 0.);
+        assert_eq!(kept.bounds(), right.bounds());
+        assert_eq!(
+            kept.signed_clearance(Point2::ZERO),
+            right.signed_clearance(Point2::ZERO)
+        );
+        assert_eq!(both.signed_clearance(Point2::ZERO), before);
+        assert_eq!(both.components().len(), 2);
+    }
 
     #[test]
     fn clipped_strokes_end_on_the_boundary_and_can_be_joined_along_it() {

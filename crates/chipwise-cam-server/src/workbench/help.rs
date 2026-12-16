@@ -730,8 +730,8 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         &LEAVE_WALLS,
         Card(
             "Leave on walls",
-            "wallSkin",
-            "Zero lets the floor cutter reach the walls and islands. To leave material for a later contour pass, set a positive distance per side. A strip of floor this wide can also remain at the foot of each wall.",
+            "wallFoot",
+            "Zero lets the cutter reach walls and islands. A positive distance leaves a strip along the wall. If 2D Contour also stops above the floor, a ridge can remain in the corner.",
         ),
     ),
     (
@@ -748,8 +748,8 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         &LEAVE_FLOORS,
         Card(
             "Floor clearance",
-            "floorSkin",
-            "Keep the tool tip this far above the floor while finishing the wall. A separate floor cut can reach the bottom.",
+            "floorFoot",
+            "Keep the tool tip this far above the floor. Zero finishes the wall to its base. A positive clearance can leave a ridge if Flat finish also leaves material on walls.",
         ),
     ),
     (

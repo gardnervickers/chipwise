@@ -595,7 +595,19 @@ fn swept_above(
     };
     sweep.planar = PlanarSweep::new(path);
     sweep.check_cutting_history = true;
-    match sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius)) {
+    let mut result = sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius));
+    if matches!(result, Cell::Unresolved)
+        && matches!(sweep.planar, Some(PlanarSweep::Arc { .. }))
+        && is_cardinal(axis)
+    {
+        // Beside a curved wall, longest-side splitting can repeat the same
+        // cross-section in many axial slices. Give the same proof a bounded
+        // retry that tests whole columns before splitting their height.
+        sweep.remaining = MAX_BOXES;
+        sweep.column_axis = Some(axis.abs().max_position());
+        result = sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius));
+    }
+    match result {
         Cell::Clear => StockAbove::Clear { top_bound_mm: top },
         Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
         // An inconclusive subdivision can still have a direct material
@@ -888,6 +900,7 @@ struct Sweep<'a, F> {
     path: &'a dyn PoseCurve,
     tip_bounds: Option<Aabb3>,
     planar: Option<PlanarSweep>,
+    column_axis: Option<usize>,
     check_cutting_history: bool,
     margin: f64,
     remaining: usize,
@@ -916,6 +929,7 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             path,
             tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
             planar: None,
+            column_axis: None,
             check_cutting_history: false,
             margin,
             remaining: MAX_BOXES,
@@ -1098,7 +1112,6 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         }
 
         let extent = cell.extent();
-        let axis = extent.max_position();
         // Finishing can run between nearly coincident cutter sweeps. A
         // smaller box can certify coverage across their overlap without
         // changing the sweep budget or the programmed stock limits.
@@ -1107,6 +1120,14 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         } else {
             MIN_CELL
         };
+        let mut axis = extent.max_position();
+        if let Some(column_axis) = self.column_axis {
+            let mut transverse = extent;
+            transverse[column_axis] = 0.0;
+            if transverse.max_element() > min_cell {
+                axis = transverse.max_position();
+            }
+        }
         if !refine || extent[axis] <= min_cell {
             return Cell::Unresolved;
         }

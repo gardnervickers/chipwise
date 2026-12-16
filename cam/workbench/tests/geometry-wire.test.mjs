@@ -7,7 +7,8 @@ import { Manifest } from '../contracts/manifest.js';
 
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden', activeElement:null};
 globalThis.location ??= {origin:'http://127.0.0.1/'};
-const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts');
+const { S, jobState, lensSig, setViewport, toastSig } = await import('../src/app/state.ts');
+const { applyPreview } = await import('../src/app/preview.ts');
 const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
@@ -289,12 +290,48 @@ test('Finish walls shows partial cylinders and completes only their connected st
   assert.equal(geo.seatPicks(op), undefined);
 });
 
-test('a single floor click stays single until Select coplanar adds the preview as one undo step', () => {
+test('a rejected multi-floor contour stays editable with the exact cause, and Apply stops', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const op = open();
+  S.manifest.kind(op.kind).schema.targets.geometry = geometry('contour', 'Contours', {inputs:['faceContours']});
+  const floor = (id, z, rim, hole) => ({...face(id, [0,0,1], 'up'), planePoint:[0,0,z], wires:[[rim],[hole]], outerWireCount:1});
+  S.features.set('top', [floor('face-1', -2, 'edge-0', 'edge-1'), floor('face-3', -8, 'edge-2', 'edge-3'), ...edges]);
+  start(op, 'faceContours');
+  for (const id of ['face-1', 'face-3']) {
+    view.under = id;
+    click(pointer(5, 5));
+  }
+  geo.setContourLoops(op, 'outer');
+  assert.deepEqual(view.lines.draft, points('edge-0', 'edge-2'));
+  const before = draftOf(op);
+  const message = 'Chains 1 and 2 have different floors (-2 mm and -8 mm).';
+  const commands = t.mock.method(api, 'commands', async () => { throw Object.assign(new Error(message), {status:422}); });
+  const apply = t.mock.method(api, 'applyPreview', async () => {});
+  await applyPreview();
+  assert.deepEqual(commands.mock.calls[0].arguments[1][0].body.targets, {faceContours:{faces:[1,3], loops:'outer'}});
+  assert.equal(apply.mock.callCount(), 0);
+  assert.equal(S.preview.applying, false);
+  assert.equal(S.preview.steps, 0);
+  assert.deepEqual(op.targets, {});
+  assert.deepEqual(draftOf(op), {...before, message});
+  assert.equal(toastSig.value.text, message);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+  assert.equal(draftOf(op).message, undefined);
+  assert.deepEqual(geo.geometryForApply().edit.targets, {faceContours:{faces:[1], loops:'outer'}});
+});
+
+test('a single floor click stays single until adding coplanar faces in one undo step', () => {
   const op = open();
   const floor = (id, x, z = -12) => ({...face(id, [0,0,1], 'up'), planePoint:[x, 1, z], z:-12});
   S.features.set('top', [floor('face-1', -25), floor('face-2', 25), floor('face-3', 34), floor('face-4', 43),
     floor('face-5', 62, -12.001), {...floor('face-6', 70), looks:'down', normal:[0,0,-1]},
     {...floor('face-7', 82), looks:'upright'}]);
+  op.targets = {faces:[2]};
+  assert.deepEqual(geo.coplanarPicks(op), ['face-1', 'face-3', 'face-4']);
+  assert.equal(draftOf(op), null);
+  op.targets = {faces:[2, 99]};
+  assert.deepEqual(geo.coplanarPicks(op), [], 'no implicit repair of missing faces');
   op.targets = {faces:[2]};
   start(op, 'faces');
   assert.deepEqual(geo.coplanarPicks(op), []);
@@ -324,6 +361,7 @@ test('a saved mixed draft can grow from any selected plane and retains other set
   S.features.set('top', [floor(1, -8), floor(2, -3), floor(3, -6), floor(4, -8),
     floor(5, -3), floor(6, -1), floor(7, -3)]);
   op.targets = {faces:[7, '01', 2, 'face-3'], faceSetSizes:[1,3]};
+  assert.deepEqual(geo.coplanarPicks(op), [], 'an explicit destination is needed for multiple sets');
   const items = geo.geometryItems(op), draft = startDraft(items, 'faces', 1);
   geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
   const extra = geo.coplanarPicks(op);
@@ -405,14 +443,34 @@ test('faces: only those the toolpath takes, one set saved on Add, a refused save
   geo.geometryListHover(op, null);
   geo.setGeometryEditor(op, {...geo.geometryEditor(op), hideSaved:false});
 
-  // The plan for that revision refuses it: the set comes back as a draft, with why.
+  // A planner refusal is an operation result, not an unsaved geometry
+  // edit. Even if the plan arrives before save completion on another tab,
+  // Apply must not submit the same selection again.
+  const saved = startDraft(geo.geometryItems(op), 'faces', 1);
+  geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:saved});
+  add(op);
+  onPickStep(null);
   op.refusal = {title:'Nothing to cut on that face.'};
   S.job = {...S.job, rev:2, planRevision:2, planning:false};
-  geo.checkGeometryReview(S.job);
-  assert.deepEqual(draftOf(op).faces, ['face-3']);
-  assert.equal(draftOf(op).index, 1);
-  assert.equal(draftOf(op).message, 'Nothing to cut on that face.');
+  await flush();
+  assert.equal(draftOf(op), null);
+  assert.equal(geo.geometryForApply(), null);
+  assert.equal(op.refusal.title, 'Nothing to cut on that face.');
   assert.deepEqual(op.targets, {faces:['face-1', 'face-3'], faceSetSizes:[1, 1]});
+});
+
+test('Apply opens the geometry tab for an unfinished pick on another tab', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const op = open();
+  start(op, 'faces');
+  const draft = draftOf(op);
+  onPickStep(null);
+  S.ostep = {op:op.id, open:'passes'};
+  await applyPreview();
+  assert.deepEqual(S.ostep, {op:op.id, open:'geometry'});
+  assert.equal(draftOf(op), draft);
+  assert.equal(S.preview.applying, false);
+  assert.equal(S.preview.steps, 0);
 });
 
 test('a draft waits while another tab is open and takes clicks again on return', () => {
@@ -894,4 +952,57 @@ test('hole boundaries count their own limits independently of stock loops and se
   opAction(op, 'loop-remove', {index:0, role:'holeCenters'});
   assert.equal(pickChip().state, 'Nothing picked');
   assert.deepEqual(targetsOf(op), {faces:[1], stockChains:[loop], axial:{mode:'faces'}});
+});
+
+test('Tab can choose a hidden lower edge under the visible lip without changing the default pick', t => {
+  const op = open();
+  const lower = {...edges[0], id:'edge-10', vertices:[20,21], points:[[0,0,-5],[10,0,-5]]};
+  const other = {...lower, id:'edge-11', vertices:[22,23], points:[[0,1,-5],[10,1,-5]]};
+  S.features.set('top', [lower,other,...features]);
+  t.mock.method(view, 'seen', p => p[2] === 0);
+  start(op, 'chain');
+  hover(pointer(5,0));
+  assert.deepEqual(view.lines.proposed, points('edge-0'));
+  assert.equal(lensSig.value.step, '1/2 · Tab');
+  assert.equal(press('Tab',{bare:true}).prevented,true);
+  assert.deepEqual(view.lines.proposed, [lower.points]);
+  assert.equal(press('Tab',{bare:true,shift:true}).prevented,true);
+  assert.deepEqual(view.lines.proposed, points('edge-0'));
+  hover(pointer(5,10));
+  assert.equal(press('Tab',{bare:true}).prevented,false);
+  hover(pointer(5,0));
+  press('Tab',{bare:true});
+  click(pointer(5,0));
+  assert.deepEqual(draftOf(op).chain.edges,['edge-10']);
+});
+
+test('open wall choices respect selected loops, multiple faces and other targets', () => {
+  const op = open();
+  S.manifest.kind(op.kind).schema.targets.geometry = geometry('contour', 'Contours',
+    {inputs:['faceContours','chain'], chainPlacement:true, contourSide:true});
+  const walls = [[0,1,0],[1,0,0],[0,-1,0],[1,0,0]].map((normal,i) => face('face-'+(i+4),normal,'upright'));
+  const rim = edges.slice(0,4).map((e,i) => ({...e, faces:['face-1',walls[i].id]}));
+  const floor = {...features[0], wires:[rim.map(e => e.id),['edge-4']], outerWireCount:1};
+  const neighbor = {...features[2], wires:[['edge-4']], outerWireCount:1};
+  S.features.set('top', [floor,neighbor,...walls,...rim,edges[4]]);
+  start(op, 'faceContours');
+  view.under = floor.id;
+  click(pointer(5,5));
+  assert.deepEqual(geo.wallRuns(op), [], 'the inner loop would be lost');
+  geo.setContourLoops(op, 'inner');
+  assert.deepEqual(geo.wallRuns(op), []);
+  geo.setContourLoops(op, 'outer');
+  const [run] = geo.wallRuns(op);
+  assert.deepEqual(new Set(run.edges), new Set(['edge-0','edge-2','edge-3']));
+  geo.geometryListHover(op, {chain:run});
+  assert.deepEqual(view.lines.draft, []);
+  assert.ok(view.lines.labels.some(label => label.text === 'Cutter side'));
+  geo.geometryListHover(op, null);
+  assert.deepEqual(view.lines.draft, points('edge-0','edge-1','edge-2','edge-3'));
+  op.targets = {features:['pocket:9']};
+  assert.deepEqual(geo.wallRuns(op), []);
+  op.targets = {};
+  view.under = neighbor.id;
+  click(pointer(5,5));
+  assert.deepEqual(geo.wallRuns(op), []);
 });

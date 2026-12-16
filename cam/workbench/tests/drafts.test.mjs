@@ -480,6 +480,63 @@ test('Apply waits for an in-flight face set save and keeps a refused draft open'
   assert.deepEqual(opOf(op.id).targets, targets);
 });
 
+test('one Apply saves valid picked geometry and applies the preview in order', async (t) => {
+  const srv = await open(t);
+  const op = opOf('rough');
+  select(op.id);
+  const draft = startDraft(itemsOf(op.targets, null), 'faces');
+  setGeometryEditor(op, {...idleEditor, draft});
+  await applyPreview();
+  assert.equal(S.preview, null, 'an empty draft remains local');
+  assert.equal(srv.log.some(({path}) => path.endsWith('/commands')), false);
+
+  setGeometryEditor(op, {...idleEditor, draft:{...draft, faces:[42]}});
+  const refused = srv.hold('POST /api/jobs/job~1/commands');
+  const failed = applyPreview();
+  await settle();
+  refused.resolve('Geometry write refused');
+  await failed;
+  assert.equal(S.preview.applying, false);
+  assert.deepEqual(geometryEditor(op).draft.faces, [42]);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+
+  await applyPreview();
+  assert.equal(S.preview, null);
+  assert.deepEqual(opOf(op.id).targets, {...op.targets, faces:[42]});
+  assert.equal(srv.log.filter(({path}) => path.endsWith('/preview/apply')).length, 1);
+});
+
+test('Apply leaves earlier preview edits open when a queued pick fails', async (t) => {
+  const srv = await open(t);
+  toolEdit('rough');
+  await settle();
+  const refused = srv.hold('POST /api/jobs/job~1/commands');
+  setTargets(opOf('rough'), {features:['p2']});
+  assert.equal(applyHold().queued, true);
+  const applying = applyPreview();
+  await settle();
+  refused.resolve('Geometry write refused');
+  await applying;
+  assert.deepEqual([S.preview.applying, S.preview.steps, opOf('rough').targets], [false, 1, {features:['p1']}]);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/preview/apply')), false);
+});
+
+test('a first geometry Apply cannot overwrite a newer job revision', async (t) => {
+  const srv = await open(t);
+  const op = opOf('rough');
+  select(op.id);
+  const draft = {...startDraft(itemsOf(op.targets, null), 'faces'), faces:[42]};
+  setGeometryEditor(op, {...idleEditor, draft});
+  const newer = srv.jobs.get('job').snap;
+  newer.rev++;
+  newer.setups[0].ops[0].targets = {features:['p2']};
+  await applyPreview();
+  assert.equal(S.preview.applying, false);
+  assert.deepEqual(opOf(op.id).targets, {features:['p2']});
+  assert.match(geometryEditor(op).draft.message, /job changed/);
+  assert.equal(srv.log.some(({path}) => path.endsWith('/commands') || path.endsWith('/preview/apply')), false);
+});
+
 test('Apply keeps earlier edits in the preview if an in-flight geometry write fails after leaving its editor', async (t) => {
   const srv = await open(t);
   toolEdit('rough');

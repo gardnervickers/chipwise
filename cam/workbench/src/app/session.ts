@@ -7,7 +7,6 @@ import { hasPlan, subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { S, STORE, clockSig, jobState, lensSig, litSig, redraw, startSig, tagsSig, toast, viewport } from './state.ts';
 import { beginGen, built, clearPlayback, collisionStops, finished, prefetchPlayback, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
-import { checkGeometryReview } from './geometry.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
 import { loadShop, refreshShop } from './shop.ts';
@@ -257,7 +256,6 @@ export function apply(job: Job) {
   // What each toolpath was when last planned, shown on its row while a
   // replan has not reached it yet.
   if (hasPlan(job)) S.planned = new Map(S.doc.ops);
-  checkGeometryReview(job);
   if (S.focus && !job.setups.some((s) => s.id === S.focus)) S.focus = null;
   // A job opens on its toolpaths, with each setup's steps above them: as
   // much as there is to see, as soon as it is there.
@@ -419,7 +417,7 @@ export function dropPreview(p: Preview, same: boolean) {
   // Picks and values on their way to the copy are not the job's.
   S.pending.clear();
   for (const [token, owner] of S.edits) if (owner === p) S.edits.delete(token);
-  S.geoSave = S.geoReview = null;
+  S.geoSave = null;
   if (shown) {
     showJob(p.baseJob, same, p.baseCut);
     if (S.selected && !S.doc?.ops.has(S.selected)) S.selected = null;

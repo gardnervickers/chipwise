@@ -33,7 +33,21 @@ function skin(wall: boolean) {
   </>);
 }
 
+function cornerClearance(radial: boolean) {
+  return sketch(<>
+    {part('M14 10H42V77H132V89H14ZM155 10H183V77H273V89H155Z')}
+    {stock('M42 54H66V77H42Z')}
+    {line('M42 12V54M66 77H130',blue,3)}
+    {line('M183 12V77H271',blue,3)}
+    {guide('M42 54H105M66 77V27')}
+    {radial ? span(42,34,66,34) : span(94,54,94,77)}
+    {note(72,108,'Both positive',gold)}
+    {note(214,108,radial ? 'Wall leave = 0' : 'Floor gap = 0')}
+  </>);
+}
+
 export const passSketches = {
+  wallFoot: () => cornerClearance(true), floorFoot: () => cornerClearance(false),
   toolReach: () => sketch(<>
     {part('M37 10H134V27L119 42H52L37 27Z')}
     {line('M70 42V104H101V42M71 104L101 72M71 91L88 72M85 104L101 87')}

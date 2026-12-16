@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { CHANGED, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
-  flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow,
+  flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, pickWallRun, placeDraft, placementWords, ready, redoPick, removeRow,
   reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
 
 test('display rounding never turns a partial face into a full turn or an empty selection', () => {
@@ -530,8 +530,8 @@ test('the commit says what it does', () => {
   const items = itemsOf({faces:[1], chains:[open3]}, null);
   assert.equal(commitLabel(startDraft(items, 'chain')), 'Add chain');
   assert.equal(commitLabel(startDraft(items, 'faces')), 'Add face set');
-  assert.equal(commitLabel(startDraft(items, 'chain', 0)), 'Apply changes');
-  assert.equal(commitLabel(startDraft(items, 'faces', 0)), 'Apply changes');
+  assert.equal(commitLabel(startDraft(items, 'chain', 0)), 'Preview changes');
+  assert.equal(commitLabel(startDraft(items, 'faces', 0)), 'Preview changes');
 });
 
 test('a placed chain reads its side and offset, never its ids', () => {
@@ -687,4 +687,24 @@ test('reuse picks only authored face membership and leaves independent edits', a
   group.selector.faces.pop();
   assert.deepEqual(applyDraft({}, itemsOf({}, []),draft), {targets:{faces:[23,27]}});
   assert.equal(undoPick(draft).faces.length, 0);
+});
+
+test('a wall run replaces one saved Face Contours recipe explicitly and can undo back to the selected face', () => {
+  const targets = {faceContours:{faces:[5], loops:'outer'}, stockChains:[loop4]};
+  const items = itemsOf(targets, [loop4]);
+  const face = startDraft(items, 'faceContours');
+  const chain = {...open3, side:'inside'};
+  const wall = pickWallRun(face, chain);
+  assert.equal(wall.kind, 'chain');
+  assert.equal(commitLabel(wall, targets), 'Replace Face Contours');
+  assert.deepEqual([...heldEdges(items,wall)], []);
+  assert.deepEqual(sceneOf(items,{draft:wall}).saved.chains, []);
+  const restored = undoPick(wall);
+  assert.equal(restored.kind, 'faceContours');
+  assert.deepEqual(restored.faces, [5]);
+  assert.deepEqual(applyDraft(targets,items,restored).targets, targets);
+  const again = redoPick(restored);
+  assert.deepEqual(applyDraft(targets,items,again).targets, {stockChains:[loop4], chains:[chain]});
+  const changed = {...targets, faceContours:{faces:[6], loops:'outer'}};
+  assert.deepEqual(applyDraft(changed,itemsOf(changed, [loop4]),again), {error:CHANGED});
 });

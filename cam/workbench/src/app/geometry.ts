@@ -6,12 +6,11 @@
 // refuses leaves the draft as it was, with why.
 import { api } from '../api.ts';
 import { scopeTargets, selectionReset } from '../../contracts/construct.js';
-import { hasPlan } from '../../contracts/status.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
-import { closingChoices, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
-  type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type TargetEdit } from '../lib/geometryEdit.ts';
+import { closingChoices, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
+  type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
@@ -130,6 +129,15 @@ export function setGeometryEditor(op: any, next: Editor) {
   S.geoAim = null;
   showPicks();
   update();
+}
+
+// A viewport click may have advanced the picks since the select rendered.
+// The loop filter owns only the choice of wires on the live selection.
+export function setContourLoops(op: any, loops: LoopFilter) {
+  const editor = geometryEditor(op);
+  const draft = editor.draft;
+  if (draft?.kind !== 'faceContours' || geometrySaving(op) || draft.loops === loops) return;
+  setGeometryEditor(op, {...editor, draft:{...draft, loops, message:undefined}});
 }
 
 export function resumeGeometry(op: any) {
@@ -382,7 +390,11 @@ export function seatPicks(op: any) {
 // A face draft can grow from any selected plane. Use the same generic
 // faces and tool-relative acceptance checks as a single click.
 export function coplanarPicks(op: any): FaceId[] {
-  const draft = geometryEditor(op).draft;
+  const items = geometryItems(op);
+  // A single saved set also has an unambiguous destination. Don't offer
+  // to extend it if reopening it would silently drop a missing face.
+  const draft = geometryEditor(op).draft ?? (!items.faceContours && items.faceSets.length === 1
+    ? startDraft(items, 'faces', 0) : null);
   if (!draft || draft.kind === 'chain' || !draft.faces.length) return [];
   const caps = geometryCaps(op);
   if (draft.kind === 'faceContours' ? !caps.faceContours : !caps.faces) return [];
@@ -391,17 +403,35 @@ export function coplanarPicks(op: any): FaceId[] {
   const accepts = (face: any) => draft.kind === 'faceContours'
     ? faceContourEdges(face, draft.loops ?? 'all') !== null
     : !pickProblem(op, face);
-  const selected = asModel(draft.faces, faces.keys()).map((id) => faces.get(id))
+  const present = asModel(draft.faces, faces.keys());
+  if (present.some((id) => !faces.has(id))) return [];
+  const selected = present.map((id) => faces.get(id))
     .filter((face) => face?.shape === 'plane' && accepts(face));
   if (!selected.length) return [];
   const matches = coplanarWith(selected);
-  const taken = heldFaces(geometryItems(op), draft);
+  const taken = heldFaces(items, draft);
   for (const id of draft.faces) taken.add(faceKey(id));
   const extra: FaceId[] = [];
   for (const [id, face] of faces) {
     if (!taken.has(faceKey(id)) && matches(face) && accepts(face)) extra.push(id);
   }
   return extra;
+}
+
+// This choice turns one selected outer trim into an editable edge
+// chain. Never discard a second selected loop, face, or other target.
+export function wallRuns(op: any): Chain[] {
+  const draft = geometryEditor(op).draft;
+  if (draft?.kind !== 'faceContours' || draft.faces.length !== 1 || draft.loops === 'inner') return [];
+  const caps = geometryCaps(op);
+  if (!caps.contourSide || !caps.placement || !caps.chains.includes('open') || hasOtherContourTargets(targetsOf(op))) return [];
+  const ladder = ladderOf(S.doc.opSetup.get(op.id));
+  const axis = pickAxes(op)?.work;
+  if (!ladder || !axis) return [];
+  const [id] = asModel(draft.faces, ladder.faceOf.keys());
+  const face = ladder.faceOf.get(id);
+  if (!face || draft.loops !== 'outer' && face.wires?.length !== 1) return [];
+  return openWallRuns(ladder.edges, ladder.faceOf, face.id, axis);
 }
 
 // Area boundaries project into the cutter plane. Contours and chamfer
@@ -420,8 +450,8 @@ export function closingRoutes(op: any): Closure[] {
 // What a click here would do to the draft: the face it would take or give
 // back, or the route to the one visible edge nearest the cursor, from
 // either end of the chain. `no` says why a click would do nothing.
-interface Aim {key: string, title: string, word: string, on: boolean, no: string | null, faces?: FaceId[], plan?: EdgePick | null}
-function aimAt(op: any, detail: any): Aim | null {
+interface Aim {key: string, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null, faces?: FaceId[], plan?: EdgePick | null}
+function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const draft = geometryEditor(op).draft;
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
   if (!draft || !ladder) return null;
@@ -445,8 +475,16 @@ function aimAt(op: any, detail: any): Aim | null {
     return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word, on, no, faces:ids};
   }
   const r = viewport.canvas.getBoundingClientRect();
-  const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, 12, (p: any) => viewport.seen(p));
-  if (!edge) return null;
+  const edges = ladder.edgeStack((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, 12, (p: any) => viewport.seen(p));
+  if (!edges.length) return null;
+  // A top view settling by a fraction of a pixel can swap the two
+  // nearest lips. Keep the order shown on hover through Tab and click.
+  const before = S.geoAim?.stack as Aim['stack'];
+  const same = before && before.ids.length === edges.length && before.ids.every(id => edges.some((e: any) => e.id === id));
+  const ids = same ? before.ids : edges.map((e: any) => e.id);
+  const index = ((same ? before.index : 0) + advance + ids.length) % ids.length;
+  const stack = ids.length > 1 ? {ids, index} : undefined;
+  const edge = edges.find((e: any) => e.id === ids[index]);
   const reserved = [...heldEdges(items, draft)];
   const chain = directedChain(draft.chain);
   const contour = geometryCaps(op).contourSide;
@@ -456,13 +494,14 @@ function aimAt(op: any, detail: any): Aim | null {
   const no = plan ? null : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
   const word = !plan ? RUNG_WORDS.oneEdge : plan.pin === 'add' ? 'Pin edge' : plan.pin === 'remove' ? 'Unpin edge'
     : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
-  return {key:`e${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}`, title:pickName(edge), word,
+  return {stack, key:`e${ids.join()}:${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}`, title:pickName(edge), word,
     on:Boolean(plan?.remove || plan?.pin === 'remove'), no, plan};
 }
 
-export function geometryAim(op: any, detail: any) {
-  const aim = aimAt(op, detail);
-  if (aim) lensSig.value = {...canvasPoint(detail), kind:'tag', title:aim.title, word:aim.word, no:aim.no ?? undefined, on:aim.on};
+export function geometryAim(op: any, detail: any, advance = 0) {
+  const aim = aimAt(op, detail, advance);
+  const step = aim?.stack && `${aim.stack.index+1}/${aim.stack.ids.length} · Tab`;
+  if (aim) lensSig.value = {...canvasPoint(detail), kind:'tag', title:aim.title, word:aim.word, step, no:aim.no ?? undefined, on:aim.on};
   else hideLens();
   viewport.canvas.style.cursor = !aim ? 'grab' : aim.no ? 'not-allowed' : 'pointer';
   if (aim?.key === S.geoAim?.key) return;
@@ -543,12 +582,24 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
     draft:asModel(assignment?.faces ?? draft?.faces ?? [], model),
     savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
-    draftLines:recipe ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
+    draftLines:recipe && !pointed ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
     proposed:route([...closing, ...aim?.plan?.path ?? [], ...contourAim, ...coplanarContours]),
   };
 }
 
 // ---------- saving ----------
+
+// Apply can submit the selected item directly when there's a single clear
+// choice. Keep the explicit choices for replacing geometry and widening a seat.
+export function geometryForApply() {
+  const op = S.geo && S.doc?.ops.get(S.geo.op);
+  const draft = op && geometryEditor(op).draft;
+  if (!draft || S.geoSave || !ready(draft, geometryCaps(op))) return null;
+  const targets = targetsOf(op);
+  if ((draft.kind === 'faceContours' && hasOtherContourTargets(targets)) || (draft.kind === 'chain' && draft.fromFaceContours && draft.index != null) || seatPicks(op)) return null;
+  const edit = applyDraft(targets, geometryItems(op), draft);
+  return 'error' in edit ? null : {op, draft, edit};
+}
 
 // A change from the list. One that applies the draft waits for the server;
 // the rest go as any other edit to what the toolpath cuts.
@@ -571,16 +622,17 @@ export function reverseSavedChain(op: any, index: number) {
   if (edit) geometryTargets(op, edit);
 }
 
-function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
+export function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
+  const baseRev = S.preview ? null : S.job?.rev;
   const save = {op:op.id, accepted:false};
   S.geoSave = save;
-  // Where the item lands, so a plan that refuses it can bring it back.
-  const saved = itemsOf(edit.targets, null);
-  const index = draft.index ?? (draft.kind === 'faceContours' ? 0 : (draft.kind === 'faces' ? saved.faceSets : saved.chains).length - 1);
   let message = '';
   update();
   void previewEdit(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
-    try { return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]); }
+    try {
+      if (baseRev != null && S.preview?.baseRev !== baseRev) throw new Error('The job changed while this geometry was being picked.');
+      return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]);
+    }
     catch (error: any) { message = error.message; throw error; }
   }).then((result) => {
     save.accepted = Boolean(result);
@@ -589,8 +641,6 @@ function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
     const editor = geometryEditor(op);
     if (result) {
       if (editor.draft === draft) S.geo = {op:op.id, editor:{...editor, draft:null}};
-      S.geoReview = {op:op.id, rev:result.rev, kind:draft.kind, index};
-      checkGeometryReview(S.job!);
     } else if (editor.draft === draft) {
       S.geo = {op:op.id, editor:{...editor, draft:{...draft, message:message || 'Not saved.'}}};
     }
@@ -598,24 +648,4 @@ function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
     showPicks();
     update();
   });
-}
-
-// A plan may refuse an edit the server took. While that revision is in
-// view, the refused item comes back as a draft with the reason, so it can be
-// fixed or cancelled.
-export function checkGeometryReview(job: Job) {
-  const review = S.geoReview;
-  if (!review) return;
-  // Not yet the saved revision, or its plan not yet made.
-  if (job.rev < review.rev || job.rev === review.rev && !hasPlan(job) && !job.planError) return;
-  S.geoReview = null;
-  const op = S.doc.ops.get(review.op);
-  if (job.rev !== review.rev || !op?.refusal || S.selected !== op.id || geometryEditor(op).draft) return;
-  const items = geometryItems(op);
-  const roles = geometryWorkflow(op).guides;
-  if (review.kind === 'chain' && items.chains.length < roles.length) return;
-  const saved = review.kind === 'faceContours' ? items.faceContours : (review.kind === 'faces' ? items.faceSets : items.chains)[review.index];
-  if (!saved) return;
-  const draft = startDraft(items, review.kind, review.index, geometryKnown(op));
-  S.geo = {op:op.id, editor:{...geometryEditor(op), draft:{...draft, message:op.refusal.title || op.reason || 'The planner refused this edit.'}}};
 }
