@@ -124,7 +124,6 @@ impl NextPlanner for FinishingPlanner {
         // feed edit reuses the plan while those choices hold.
         let (feeds, rpm, timing_log) = super::ramp_feed::stamped(
             operation,
-            machine,
             move |op| finish_rates(op, machine).ok(),
             || finish_rates(operation, machine).map_err(error),
         )?;

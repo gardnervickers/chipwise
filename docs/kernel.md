@@ -109,6 +109,11 @@ detected flats, while axial spacing controls the levels on the walls.
 
 ## Stock during linking
 
+A clear sweep permits travel at the operation's link feed. Machine maximum
+feed is a capability, never an automatic feed selection. A kernel client
+can request a separate air feed for checked moves. Rapid travel remains a
+distinct motion kind.
+
 The linker can tell a pattern which transfers are possible under the job's
 settings. [SchedulingConstraints](../crates/chipwise-camcore/src/pattern.rs)
 carries the effective cutting step limit into scene generation. The standard
@@ -168,6 +173,10 @@ The [return plate comparison](research/continuous-eval/README.md) shows
 lower peak contact with more short moves, longer planning time and a little
 more material left. Compare at the same allowances and depth. A lower
 contact peak alone cannot predict the cycle time.
+
+Adaptive Roughing uses the cutting feed for leads and cleared feed links,
+including the rate used to compare possible connections. The final descent
+keeps its entry feed. Rapid moves retain separate machine timing.
 
 Stepover sets the maximum distance between passes. By default radial
 engagement follows that width as a percentage of cutter diameter. A 1.2 mm

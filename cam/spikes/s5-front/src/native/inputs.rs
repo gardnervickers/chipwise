@@ -296,7 +296,7 @@ pub(super) fn resolve<'a>(
             )
             .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
     };
-    let cut_feed = stamp(0, &[Kind::Cut, Kind::Retract])?;
+    let cut_feed = stamp(0, &[Kind::Cut, Kind::Retract, Kind::Link])?;
     // A plunge through cleared space is published as a Link.
     let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
     let ramp_feed = stamp(2, &[Kind::Ramp])?;

@@ -115,7 +115,7 @@ pub(super) fn planar(
         let rates = checked()?;
         return Ok((rates.feeds(), rates.rpm, None));
     }
-    stamped(op, machine, resolve, checked)
+    stamped(op, resolve, checked)
 }
 
 /// [Rates] a planner only writes out and chooses links with. When the plan
@@ -127,7 +127,6 @@ pub(super) fn planar(
 /// wherever it gives rates.
 pub(super) fn stamped(
     op: PlanOperation<'_>,
-    machine: f64,
     resolve: impl Fn(PlanOperation<'_>) -> Option<Rates> + Copy + Send + Sync + 'static,
     checked: impl FnOnce() -> Result<Rates, super::NextPlanError>,
 ) -> Result<(MoveFeeds, f64, Option<TimingLog>), super::NextPlanError> {
@@ -144,14 +143,6 @@ pub(super) fn stamped(
         &[Cut, Lead, Link, Retract],
         Arc::new(move |op| Some(resolve(op)?.feed)),
     );
-    // The linker raises proved air links to machine feed. A link that
-    // could not be proved keeps the ordinary cutting rate.
-    if rates.feed < machine {
-        op.stamp(
-            &[Link],
-            Arc::new(move |op| Some(machine.max(resolve(op)?.feed))),
-        );
-    }
     op.stamp(&[Plunge], Arc::new(move |op| Some(resolve(op)?.plunge)));
     // Below a feed height set on the toolpath, the chain feeds a rapid's
     // descent as a link at the plunge rate.

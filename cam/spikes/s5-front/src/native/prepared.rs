@@ -66,8 +66,6 @@ pub(super) struct Schedule {
     /// Running chord id for motion offered to the judge.
     chord: u32,
     branch: Option<Branch>,
-    /// Feed for level travel in air, when it is not the cutting feed.
-    pub(super) travel_feed: Option<f64>,
 }
 
 impl Schedule {
@@ -82,7 +80,6 @@ impl Schedule {
             gaps: Vec::new(),
             chord: 0,
             branch: None,
-            travel_feed: None,
         }
     }
 
@@ -97,7 +94,6 @@ impl Schedule {
             axial_limit,
             offer_ends: Vec::new(),
         });
-        branch.travel_feed = self.travel_feed;
         branch
     }
 
@@ -331,7 +327,7 @@ impl Schedule {
             cut: model.cut_feed_mm_min,
             entry: model.entry_feed_mm_min,
             ramp: model.ramp_feed_mm_min,
-            travel: self.travel_feed.unwrap_or(model.cut_feed_mm_min),
+            travel: model.cut_feed_mm_min,
         }
         .motion(from, to);
         self.stream.legs.push(PreparedLeg {
@@ -385,8 +381,8 @@ impl Feeds {
             MoveKind::Link if uses_entry_feed(from, to) => {
                 (Kind::Plunge, entry_feed, PreparedIntent::Travel)
             }
-            // Travel through cleared space runs at the machine's top feed
-            // when the planner knows it.
+            // Cleared links follow the cut and lead feed. Actual rapids
+            // are separate moves and keep the machine's rapid timing.
             MoveKind::Link | MoveKind::Descent => (
                 Kind::Link,
                 Feed::PerMinute(self.travel),

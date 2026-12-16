@@ -276,9 +276,8 @@ fn surface_finish_rates_are_written_into_the_plan_they_leave_unchanged() {
 
 /// Rates the plan kept equal or apart must stay so. A ramp feed set apart
 /// from the plunge rate, which the computed ramp equals, plans again with
-/// the same motion; the plunge rate again reuses. A feed at the machine's
-/// limit joins the rate the linker raises proved air links to, and plans
-/// again with the same motion.
+/// the same motion; the plunge rate again reuses. The machine limit does not
+/// introduce a separate air feed.
 #[test]
 fn a_surface_finish_is_planned_again_when_its_rates_meet_or_part() {
     let (mut dome, cold) = parallel(None, false);
@@ -286,11 +285,11 @@ fn a_surface_finish_is_planned_again_when_its_rates_meet_or_part() {
     let plunge = dome.rate(PLUNGE.key());
     let machine = machine_feed(&cold);
     assert!(dome.rate(FEED.key()) < machine);
-    assert_eq!(dome.rates(&cold, MoveKind::Link), [machine]);
+    assert_eq!(dome.rates(&cold, MoveKind::Link), [dome.rate(FEED.key())]);
     for (edit, value, replans) in [
         (RAMP.key(), 0.5 * plunge, true),
         (RAMP.key(), plunge, false),
-        (FEED.key(), machine, true),
+        (FEED.key(), machine, false),
     ] {
         let (warm, replanned) = dome.replans(&dome.edited(&[(edit, json!(value))]));
         assert_eq!(replanned, replans, "{edit} {value}");
@@ -382,34 +381,31 @@ fn a_surface_finish_reuses_its_rates_only_on_stock_its_plan_holds_for() {
 #[test]
 fn a_parallel_finish_reuses_its_plan_across_a_feed_edit_under_a_feed_height() {
     let (mut parallel, cold) = parallel(None, false);
-    let machine = machine_feed(&cold);
     let (feed, plunge) = (parallel.rate(FEED.key()), parallel.rate(PLUNGE.key()));
+    assert_eq!(parallel.rates(&cold, MoveKind::Link), [feed]);
     let (_, replanned) = parallel.replans(&parallel.edited(&[(FEED.key(), json!(feed * 0.9))]));
     assert!(!replanned);
     let heights = json!({"feed": {"from": "stockTop", "offset": 2}});
     let (warm, replanned) = parallel.replans(&parallel.edited(&[("heights", heights.clone())]));
     assert!(replanned);
-    assert_eq!(parallel.rates(&warm, MoveKind::Link), [plunge, machine]);
+    assert_eq!(parallel.rates(&warm, MoveKind::Link), [plunge, feed]);
     let job = parallel.edited(&[("heights", heights), (FEED.key(), json!(feed * 0.9))]);
     let (warm, replanned) = parallel.replans(&job);
     assert!(!replanned);
     assert_eq!(parallel.rates(&warm, MoveKind::Cut), [feed * 0.9]);
-    assert_eq!(parallel.rates(&warm, MoveKind::Link), [plunge, machine]);
+    assert_eq!(parallel.rates(&warm, MoveKind::Link), [plunge, feed * 0.9]);
 }
 
-/// A finish planned at a feed over the machine's limit
-/// keeps its links at the feed, so an edit below the limit, where the
-/// linker raises proved air links to it, plans again, as a fresh plan does.
 #[test]
-fn a_surface_finish_planned_over_the_machine_feed_is_planned_again_under_it() {
+fn air_links_follow_the_cutting_feed_across_the_machine_limit() {
     let machine = 5000.0;
     let (mut above, cold) = parallel(Some(1.2 * machine), false);
     assert_eq!(machine_feed(&cold), machine);
     assert_eq!(above.rates(&cold, MoveKind::Link), [1.2 * machine]);
     let job = above.edited(&[(FEED.key(), json!(0.9 * machine))]);
     let (warm, replanned) = above.replans(&job);
-    assert!(replanned);
-    assert_eq!(above.rates(&warm, MoveKind::Link), [machine]);
+    assert!(!replanned);
+    assert_eq!(above.rates(&warm, MoveKind::Link), [0.9 * machine]);
     assert!(
         bytes(&warm) == above.fresh(&job),
         "differs from a fresh plan"

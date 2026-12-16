@@ -1762,7 +1762,7 @@ impl OperationChain<'_> {
                 .map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let mut link_options = link_options;
-        link_options.transfers.air_feed_mm_min = Some(self.inputs.machine.max_feed_mm_min);
+        // Clearance permits a route. Only an explicit air feed can raise its speed.
         link_options.transfers.exact_link_corners = job.exact_link_corners();
         raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
             .map_err(invalid)?;

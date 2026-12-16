@@ -63,18 +63,35 @@ fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
             .flat_map(|setup| &setup.toolpaths)
             .find(|path| path.op.0 == ROUGH)
             .unwrap();
-        let mut cuts = path
+        let moves = path
             .spans
             .iter()
             .filter_map(|span| match span {
                 Span::ConstantAxis { moves, .. } => Some(moves),
                 _ => None,
             })
-            .flatten()
-            .filter(|m| m.kind == MoveKind::Cut)
-            .peekable();
-        assert!(cuts.peek().is_some());
-        assert!(cuts.all(|m| m.feed == Feed::PerMinute(660.)));
+            .flatten();
+        let mut cut = false;
+        let mut level_link = false;
+        let mut landing = false;
+        let plunge = if key == "plunge_mm_min" { 127. } else { 150. };
+        for m in moves {
+            match m.kind {
+                MoveKind::Cut => cut = true,
+                MoveKind::Link if m.curve.end().z < m.curve.start().z => {
+                    // The cleared portion of the descent uses the link rate.
+                    // The final approach keeps the independently edited plunge.
+                    if m.feed == Feed::PerMinute(plunge) {
+                        landing = true;
+                        continue;
+                    }
+                }
+                MoveKind::Link => level_link = true,
+                _ => continue,
+            }
+            assert_eq!(m.feed, Feed::PerMinute(660.), "{m:?}");
+        }
+        assert!(cut && level_link && landing, "{cut} {level_link} {landing}");
         let repeat = plan(&mut planner, &job);
         assert_eq!(source(&repeat), Reused);
         let fresh = plan(&mut Planner::without_plan_reuse(), &job);

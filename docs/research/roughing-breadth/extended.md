@@ -23,6 +23,12 @@ The first traverse and the return have different requirements. At 8 and 10 mm th
 
 For Chipwise, test entry space, cutting continuation and return travel independently. Diameter plus twice the minimum turn radius is a plausible estimate for a round turn in a straight channel. It cannot predict the curved island result or whether the return stays down. Compare time and fragmentation at equal coverage. The traces reveal motion, not Fusion's internal strategy selection.
 
+## Feeds in the traces
+
+The capture explicitly set cutting and leads to 600 mm/min and no-engagement travel to 1,200 mm/min. All 205 planar and 32 three-dimensional traces include both cutting at 600 and links at 1,200. The 14 mm connector has 482.08 mm of links across the operation. Both rates occur at floor depth across the passage. The 8 mm connector also has a rapid crossing above the floor. These are programmed feeds, independent of actual controller acceleration.
+
+The 2× ratio was chosen for measurement. [Autodesk’s published expression](https://www.autodesk.com/support/technical/article/caas/sfdcarticles/sfdcarticles/CAM-Expression-Variables-in-Fusion-360.html) takes the maximum of cutting, entry and exit feeds for no-engagement travel. Chipwise Adaptive uses its common cutting and lead rate for these links.
+
 ## Reproduction
 
 Use Fusion-extended.zip with SHA-256 `d2bb6040539d9df582e9209386f0ff6eca0f16e7d85a3408b8214c4513a4acd7`. From this folder with Shapely 2.2.0 installed, run

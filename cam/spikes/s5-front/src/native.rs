@@ -87,17 +87,6 @@ impl NativeAdapter {
         options.schedule.allow_partial_coverage = false;
         let clearance_margin = options.clearance.safe_distance + options.clearance.retract_distance;
         let machine_feed = input.machine.max_feed_mm_min;
-        // Never slower in air than in the cut.
-        let travel_feed = op
-            .stamp(
-                &[chipwise_toolpath::MoveKind::Link],
-                Arc::new(move |op| {
-                    inputs::feeds(op, machine_feed)
-                        .ok()
-                        .map(|[cut, ..]| machine_feed.max(cut))
-                }),
-            )
-            .ok_or_else(|| invalid("Cut and entry feed must be positive".into()))?;
         let frame = recipe.goal.frame;
         let machine = input.job().machine_model().map_err(invalid)?;
         let rapid_feed = machine.machine().max_rapid_mm_min.unwrap_or(machine_feed);
@@ -118,7 +107,6 @@ impl NativeAdapter {
             rapid_feed,
             gaps: Mutex::new(None),
             omitted_floor: Mutex::new(None),
-            travel_feed,
         };
         let operation = OpInput {
             op: OpId(op.id().to_owned()),
@@ -208,8 +196,6 @@ struct LivePattern<'a> {
     gaps: Mutex<Option<GapReport>>,
     /// Picked floor refused by the section solver after shallower cuts were kept.
     omitted_floor: Mutex<Option<f64>>,
-    /// Feed for level travel in air.
-    travel_feed: f64,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -430,7 +416,7 @@ impl LivePattern<'_> {
                 cut: self.recipe.cutting.cut_feed,
                 entry: self.recipe.cutting.entry_feed,
                 ramp: self.recipe.cutting.ramp_feed,
-                travel: self.travel_feed,
+                travel: self.recipe.cutting.cut_feed,
             },
         }
     }
@@ -457,7 +443,6 @@ impl LivePattern<'_> {
             self.tool.clone(),
             self.recipe.goal.frame.axis,
         );
-        prepared.travel_feed = Some(self.travel_feed);
         let mut clock = StageClock::default();
         let mut stops = self.recipe.floor_stops();
         let inputs::Schedule {
