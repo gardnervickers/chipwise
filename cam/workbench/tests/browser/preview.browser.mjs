@@ -1051,9 +1051,10 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     assert.equal(await wallMode.getAttribute('aria-pressed'), 'true');
     await page.mouse.move(edgeX,edgeY);
     const aimRun = () => page.evaluate(() => window.__workbench.S.geoAim?.wallRun?.edges ?? null);
-    if (!await aimRun()) await page.keyboard.press('Tab');
     assert.deepEqual(await aimRun(), ['edge-20','edge-21','edge-18']);
-    await page.mouse.click(edgeX,edgeY);
+    await page.mouse.down();
+    await page.mouse.move(edgeX,edgeY + 3);
+    await page.mouse.up();
     const edgeRun = (await draft()).chain;
     assert.deepEqual(edgeRun.edges, ['edge-20','edge-21','edge-18']);
     assert.deepEqual(edgeRun.waypoints, ['edge-18']);

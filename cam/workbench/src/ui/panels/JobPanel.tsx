@@ -57,8 +57,11 @@ function Stepper({label, k, value, step = 0.5, min = null, unit = 'mm'}: {label:
     <button type="button" class="ico small" aria-label={`Less ${label}`} title={`−${step} ${unit}`}
       disabled={min != null && live - step < min - 1e-9} onClick={() => panelStep(k, live, -step)}>−</button>
     <NumberBox value={shown} unit={unit} label={label} onCommit={(text) => {
-      const n = parseFloat(text.replace(',', '.'));
-      if (text !== shown && Number.isFinite(n)) panelNumber(k, n);
+      const decimal = text.trim().replace(',', '.');
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)) return false;
+      const n = Number(decimal);
+      if (!Number.isFinite(n) || (min != null && n < min)) return false;
+      if (text !== shown) panelNumber(k, n);
     }} />
     <button type="button" class="ico small" aria-label={`More ${label}`} title={`+${step} ${unit}`} onClick={() => panelStep(k, live, step)}>+</button>
   </div>;

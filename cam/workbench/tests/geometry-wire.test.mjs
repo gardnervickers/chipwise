@@ -1066,3 +1066,35 @@ test('Edges expands a reversed pinned edge into a blind wall run with cutter sid
   geo.geometryHistory(op, true);
   assert.deepEqual(draftOf(op).chain, expanded);
 });
+
+test('wall mode prefers the available run below a stacked lip and still honors explicit Tab', t => {
+  const op = openChannel([0,2,3]);
+  const upper = {...edges[0], id:'edge-10', vertices:[20,21], points:[[0,0,5],[10,0,5]], faces:['face-4']};
+  S.features.set('top', [upper,...S.features.get('top')]);
+  t.mock.method(view, 'seen', p => p[2] === 5);
+  start(op,'chain');
+  geo.setWallPicking(op,true);
+  hover(pointer(5,0));
+  assert.deepEqual(view.lines.proposed, points('edge-0','edge-2','edge-3'));
+  press('Tab',{bare:true});
+  assert.ok(lensSig.value.no);
+  press('Tab',{bare:true});
+  click(pointer(5,0));
+  assert.equal(draftOf(op).chain.edges.length, 3);
+});
+
+test('a changed pick under a stationary pointer must be previewed before it can replace a run', t => {
+  const op = openChannel([0,2,3]);
+  start(op,'chain');
+  geo.setWallPicking(op,true);
+  hover(pointer(5,0));
+  assert.equal(S.geoAim.wallRun.edges.length, 3);
+  // Updated topology splits the former continuous run into two separate walls.
+  const changed = S.features.get('top').map(f => f.id === 'face-7' ? {...f, normal:[-1,0,0]} : f);
+  S.features.set('top', changed);
+  click(pointer(5,0));
+  assert.equal(draftOf(op).chain, null);
+  assert.equal(S.geoAim.wallRun.edges.length, 1);
+  click(pointer(5,0));
+  assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+});

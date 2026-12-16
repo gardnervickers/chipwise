@@ -1496,7 +1496,15 @@ impl State {
                 .map(|height| (height, false))
         })
         .flatten();
+        // Raising the transfer can clear a crossing, but a longer axial
+        // approach still contains the entire descent we failed to prove.
+        // Don't climb just to change how a sweep subdivides that column.
+        // The machine may still offer a lower height between two rungs.
+        let mut blocked_approach = f64::INFINITY;
         for (height, on_ladder) in ladder.into_iter().chain(machine_rung) {
+            if height >= blocked_approach {
+                continue;
+            }
             stats::link_candidate();
             let via = raise(surface, height);
             let Some(top) = exit(via, target) else {
@@ -1520,6 +1528,7 @@ impl State {
                 entry::axial_approach(checks, top, target, pre.is_some())?
             };
             let Some(approach) = approach else {
+                blocked_approach = height;
                 continue;
             };
             let mut connection = Connection::new(if pre.is_some() {

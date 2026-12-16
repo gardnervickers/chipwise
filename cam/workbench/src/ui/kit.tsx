@@ -10,13 +10,14 @@ export const cx = (...names: (string | false | null | undefined)[]) => names.fil
 // whole enough to send once the typing pauses, and `onRestore` puts back what
 // the job had when the typing began.
 export interface Live {live?: (text: string) => boolean, onRestore?: () => void}
+type CommitText = (text: string) => void | false;
 
 // A text box whose value comes from the job but whose typing is its own:
 // a redraw while it has focus leaves the typed text and caret alone, and
 // leaving it (or Enter) commits. Esc puts the job's value back. A live box
 // also commits a whole value once the typing pauses, and Esc drops only what
-// has not been sent.
-export function Input({value, onCommit, live, onRestore, class:className, ...rest}: {value: string, onCommit: (text: string) => void, class?: string, [attr: string]: any} & Live) {
+// has not been sent. A plain commit can return false to restore the job value.
+export function Input({value, onCommit, live, onRestore, class:className, ...rest}: {value: string, onCommit: CommitText, class?: string, [attr: string]: any} & Live) {
   const ref = useRef<HTMLInputElement>(null);
   const props = useRef({value, onCommit, live, onRestore});
   props.current = {value, onCommit, live, onRestore};
@@ -34,7 +35,9 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
   // move the caret normally, including after a live redraw.
   return <input ref={ref} class={cx('input', className as string)} defaultValue={value}
     onFocus={rest.inputMode === 'decimal' ? (e) => e.currentTarget.select() : undefined} {...rest}
-    onChange={live ? undefined : (e) => onCommit(text(e))}
+    onChange={live ? undefined : (e) => {
+      if (onCommit(text(e)) === false) e.currentTarget.value = value;
+    }}
     onInput={live ? (e) => typed.input(text(e)) : undefined}
     onCompositionStart={live ? (e) => typed.compose(true, text(e)) : undefined}
     onCompositionEnd={live ? (e) => typed.compose(false, text(e)) : undefined}
@@ -49,7 +52,7 @@ export function Input({value, onCommit, live, onRestore, class:className, ...res
 }
 
 // A number box with its unit inside, right-aligned.
-export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, describedBy, invalid, live, onRestore}: {value: string, unit?: string, onCommit: (text: string) => void,
+export function NumberBox({value, unit, onCommit, placeholder, disabled, id, label, describedBy, invalid, live, onRestore}: {value: string, unit?: string, onCommit: CommitText,
   placeholder?: string, disabled?: boolean, id?: string, label?: string, describedBy?: string, invalid?: boolean} & Live) {
   const width = unit ? Math.max(30, unit.length * 6.5 + 14) : 0;
   return <div class={cx('box', unit && 'unit')} style={unit ? {'--unit-w':`${width}px`} as any : undefined}>

@@ -480,7 +480,7 @@ export function closingRoutes(op: any): Closure[] {
 // What a click here would do to the draft: the face it would take or give
 // back, or the route to the one visible edge nearest the cursor, from
 // either end of the chain. `no` says why a click would do nothing.
-interface Aim {key: string, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null,
+interface Aim {key: string, pointer?: {x:number, y:number}, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null,
   faces?: FaceId[], plan?: EdgePick | null, wallRun?: Chain, wallFloor?: string}
 function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const draft = geometryEditor(op).draft;
@@ -519,7 +519,18 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   // nearest lips. Keep the order shown on hover through Tab and click.
   const before = S.geoAim?.stack as Aim['stack'];
   const same = before && before.ids.length === edges.length && before.ids.every(id => edges.some((e: any) => e.id === id));
+  // In wall mode prefer an actionable lower lip when several edges
+  // coincide in projection. Keep all candidates for deliberate Tab picks.
+  const runs = new Map<string, Chain[]>();
+  if (draft.wallPicking) {
+    for (const edge of edges) {
+      runs.set(edge.id, edgeWallRuns(op, ladder, edge.faces ?? []).filter(run => run.edges.includes(edge.id)));
+    }
+  }
   const ids = same ? before.ids : edges.map((e: any) => e.id);
+  if (!same && draft.wallPicking) {
+    ids.sort((a:string, b:string) => Number(runs.get(b)?.length === 1) - Number(runs.get(a)?.length === 1));
+  }
   const index = ((same ? before.index : 0) + advance + ids.length) % ids.length;
   const stack = ids.length > 1 ? {ids, index} : undefined;
   const edge = edges.find((e: any) => e.id === ids[index]);
@@ -527,10 +538,10 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const chain = directedChain(draft.chain);
   const contour = geometryCaps(op).contourSide;
   if (draft.wallPicking) {
-    const runs = edgeWallRuns(op, ladder, edge.faces ?? []).filter(run => run.edges.includes(edge.id));
-    const wallRun = runs.length === 1 ? runs[0] : undefined;
-    const no = wallRun ? null : runs.length ? 'Pick the floor to choose a wall chain'
-      : reserved.includes(edge.id) ? 'In another chain' : 'No available open wall chain at this edge';
+    const candidates = runs.get(edge.id)!;
+    const wallRun = candidates.length === 1 ? candidates[0] : undefined;
+    const no = wallRun ? null : candidates.length ? 'Pick the floor to choose a wall chain'
+      : reserved.includes(edge.id) ? 'In another chain' : 'Pick the lower wall edge or the floor';
     const path = wallRun?.edges ?? [];
     return {stack, key:`wall${ids.join()}:${edge.id}:${path.join()}`, title:pickName(edge),
       word:wallRun ? plural(path.length, 'edge') : RUNG_WORDS.oneEdge, on:false, no, wallRun};
@@ -551,8 +562,9 @@ export function geometryAim(op: any, detail: any, advance = 0) {
   if (aim) lensSig.value = {...canvasPoint(detail), kind:'tag', title:aim.title, word:aim.word, step, no:aim.no ?? undefined, on:aim.on};
   else hideLens();
   viewport.canvas.style.cursor = !aim ? 'grab' : aim.no ? 'not-allowed' : 'pointer';
-  if (aim?.key === S.geoAim?.key) return;
-  S.geoAim = aim;
+  const changed = aim?.key !== S.geoAim?.key;
+  S.geoAim = aim && {...aim, pointer:{x:detail.x, y:detail.y}};
+  if (!changed) return;
   showPicks();
 }
 
@@ -561,6 +573,15 @@ export function geometryClick(op: any, detail: any) {
   const draft = editor.draft;
   if (!draft || geometrySaving(op)) return;
   const aim = aimAt(op, detail);
+  const shown: Aim | null = S.geoAim;
+  // A view or model update between hover and click may replace a
+  // multi-edge route with another valid route. Never apply it unseen.
+  if (draft.kind === 'chain' && shown?.pointer && shown.pointer.x === detail.x && shown.pointer.y === detail.y &&
+      (shown.key !== aim?.key || shown.no !== aim?.no ||
+       shown.wallRun?.reversed !== aim?.wallRun?.reversed || shown.wallRun?.side !== aim?.wallRun?.side)) {
+    geometryAim(op, detail);
+    return;
+  }
   if (!aim) return;
   let next: Draft;
   if (aim.no) next = {...draft, message:aim.no};

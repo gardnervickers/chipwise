@@ -1345,7 +1345,7 @@ export class Viewport extends EventTarget {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
       const grab = e.button === 0 && pointers.size === 1 ? this.grab?.(e.clientX,e.clientY) : null;
-      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0,grab};
+      drag = {x:e.clientX,y:e.clientY,moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0,grab};
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
@@ -1368,7 +1368,9 @@ export class Viewport extends EventTarget {
       pointers.delete(e.pointerId);
       if (drag?.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,done:true}})); drag = null; return; }
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
-        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
+        // Motion below the drag threshold never generated a hover. Pick
+        // at the press point, where the user saw the selection preview.
+        this.dispatchEvent(new CustomEvent('click',{detail:{x:drag.x,y:drag.y,shift:e.shiftKey,alt:e.altKey}}));
       }
       if (drag) drag.d0 = 0;
     };

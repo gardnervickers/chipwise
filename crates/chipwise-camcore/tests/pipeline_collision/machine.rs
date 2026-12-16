@@ -602,6 +602,50 @@ fn without_a_safe_height_the_boxed_in_link_is_still_refused() {
     );
 }
 
+#[test]
+fn an_uncertified_approach_is_not_retried_from_high_above_the_same_column() {
+    // A bounded sweep can be inconclusive at one subdivision and clear
+    // with another. The linker must not climb to get a different answer
+    // about the descent that starts the first row.
+    struct Unresolved;
+    impl PoseObstacles for Unresolved {
+        fn pose_hit(&self, _: Point3, _: Unit3) -> Option<PoseHit> {
+            None
+        }
+
+        fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit> {
+            (from.tip.z > to.tip.z && from.tip.z < 10.0).then(|| PoseHit {
+                kind: PoseHitKind::Body,
+                first: "Head".into(),
+                second: "Table".into(),
+                location: to.tip,
+                unresolved: true,
+            })
+        }
+
+        fn safe_height(&self, tip: Point3, _: Unit3) -> Option<f64> {
+            Some(TRAVEL_TOP - tip.z)
+        }
+    }
+    let error = rows_plan(Some(&Unresolved)).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert!(error.pose_hit.is_some_and(|hit| hit.unresolved));
+}
+
+#[test]
+fn a_machine_height_below_a_blocked_approach_can_still_clear_the_crossing() {
+    let top = 15.0;
+    let body = Body {
+        kind: PoseHitKind::Body,
+        blocks: |tip: Point3, _: Unit3| (tip.x.abs() < 0.5 && tip.z < 10.0) || tip.z > top,
+        top: Some(top),
+    };
+    let (path, _) = rows_plan(Some(&body)).unwrap();
+    let points = link_points(&path);
+    assert!(points.iter().all(|p| p.z <= top));
+    assert!(points.iter().any(|p| p.x.abs() < 0.5 && p.z >= 10.0));
+}
+
 /// Records where every chained machine query is seeded from, and answers
 /// as the body it wraps.
 struct Seeds<'a> {
