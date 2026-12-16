@@ -627,6 +627,8 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
     hover(null);
     click(pointer(5, 5));
     assert.deepEqual(new Set(targetsOf(op).faces), new Set(['face-1', 'face-3']), 'Pockets takes the floor at the same height');
+    assert.deepEqual(pickChip(), {what:'Picking pockets', state:'2 picked'});
+    assert.equal(removeLastPick(), false, 'the face set keeps its own removal control');
     S.pending.clear();
     op.targets = {};
     // A mode with no plane option ignores the switch left on.
@@ -835,6 +837,32 @@ test('rotary machining boundary takes a closed chain only after selecting the dr
   assert.deepEqual(targetsOf(op), {faces:[1]}, 'drafting leaves the saved face selection intact');
 });
 
+test('compound pick counts use the active input and its latest value through pending resets', () => {
+  const op = open();
+  const fields = ['avoid', 'boundary', 'containment'].map(widget => ({key:'limit-' + widget, widget, editable:true}));
+  S.manifest.kind(op.kind).schema.fields = fields;
+  op.targets = {faces:[1,2,3]};
+  const rectangle = {minX:0, maxX:10, minY:0, maxY:5};
+  const inputs = [
+    [{faces:[1,2]}, {faces:[3]}],
+    {source:{kind:'edgeLoop', edges:['edge-0','edge-1','edge-2','edge-3']}},
+    rectangle,
+  ];
+  for (const [index, {key}] of fields.entries()) {
+    op.params[key] = {value:inputs[index]};
+    opAction(op, 'live-field', {key});
+    assert.equal(pickChip().state, index === 0 ? '2 picked' : '1 picked');
+    S.pending.set(op.id + ':' + key, {value:null, sent:false});
+    assert.equal(pickChip().state, 'Nothing picked');
+  }
+  opAction(op, 'live-field', {key:'limit-avoid'});
+  view.under = 'face-1';
+  click(pointer(5, 5));
+  assert.equal(pickChip().state, '1 picked');
+  click(pointer(5, 5));
+  assert.equal(pickChip().state, 'Nothing picked');
+});
+
 test('stock contours take a separate declared role and preserve the saved scope', () => {
   const op = open();
   const t = S.manifest.kind(op.kind).schema.targets;
@@ -846,6 +874,24 @@ test('stock contours take a separate declared role and preserve the saved scope'
   S.pending.set(op.id, {targets:op.targets, sent:false});
   opAction(op, 'pick-loop', {role:'stockOutline'});
   assert.equal(pickBox(op), 'stock');
+  assert.deepEqual(pickChip(), {what:'Picking stock contours', state:'1 picked'});
+  S.chain.saving = true;
+  assert.equal(pickChip().state, 'Saving…');
+  S.chain.saving = false;
   opAction(op, 'loop-remove', {index:0, role:'stockOutline'});
   assert.deepEqual(targetsOf(op), {whole:true});
+  assert.equal(pickChip().state, 'Nothing picked');
+});
+
+test('hole boundaries count their own limits independently of stock loops and seeds', () => {
+  const op = open();
+  S.manifest.kind(op.kind).schema.targets.geometry.roles.push({id:'holeCenters', label:'Hole boundaries', inputs:['chain']});
+  const loop = {edges:['edge-0','edge-1','edge-2','edge-3'], closed:true};
+  op.targets = {faces:[1], stockChains:[loop], axial:{mode:'faces', containment:[loop]}};
+  S.pending.set(op.id, {targets:op.targets, sent:false});
+  opAction(op, 'pick-loop', {role:'holeCenters'});
+  assert.deepEqual(pickChip(), {what:'Picking hole boundaries', state:'1 picked'});
+  opAction(op, 'loop-remove', {index:0, role:'holeCenters'});
+  assert.equal(pickChip().state, 'Nothing picked');
+  assert.deepEqual(targetsOf(op), {faces:[1], stockChains:[loop], axial:{mode:'faces'}});
 });

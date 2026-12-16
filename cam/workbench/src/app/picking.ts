@@ -5,6 +5,7 @@
 // toolpath the operator chooses. Picking a zero, an axis, a value off
 // the part or a height works the same way, each while its box is on.
 import { limitLoops } from '../lib/loopTargets.ts';
+import { compoundChips } from '../lib/cuts.ts';
 import { pickedTargets, scopeSummary } from '../../contracts/construct.js';
 import { api } from '../api.ts';
 import { inspectionHere, inspectionPoint, setSection } from './stockInspection.ts';
@@ -106,19 +107,30 @@ export function pickChip(): PickChip | null {
   const op = viewport?.picking && openOp();
   const box = op && pickBox(op);
   if (!box || box === 'geometry') return null;
-  const picker = activeChain(op);
+  const picked = (count: number) => count ? `${count} picked` : 'Nothing picked';
   const t = targetsOf(op);
-  const field = box !== 'cut' && box !== 'stock' && S.manifest!.fields(op.kind).find((f: any) => f.key === box);
-  const axial = box === 'cut' && axialPicking(op);
-  const rims = axial && pickingAxialRims(op);
-  const count = box === 'stock' ? limitLoops(t, picker.role).length : field ? 0 : axial
-    ? rims ? (t.edges?.length ?? 0) + (t.chains?.length ?? 0) : (t.faces?.length ?? 0) + (t.features?.length ?? 0)
-    : featurePicks(op).length;
-  const what = box === 'stock' ? (picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours')
-    : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}`
-    : axial ? rims ? 'Picking hole rims' : 'Picking hole faces' : 'Picking features';
-  const scope = box === 'cut' && scopeSummary(S.manifest, op, t);
-  return {what, state:picker?.message || scope || (count ? `${count} picked` : 'Nothing picked')};
+  const picker = activeChain(op);
+  if (picker) {
+    const what = picker.role === 'holeCenters' ? 'Picking hole boundaries' : 'Picking stock contours';
+    const state = picker.message || (picker.saving ? 'Saving…' : picked(limitLoops(t, picker.role).length));
+    return {what, state};
+  }
+  if (box !== 'cut') {
+    const live = liveField(op);
+    if (!live) return null;
+    const chips = compoundChips(widgetOf(live.field), live.state.value);
+    return {what:`Picking for ${live.control.title ?? live.field.label}`, state:picked(chips.length)};
+  }
+  const scope = scopeSummary(S.manifest, op, t);
+  if (axialPicking(op)) {
+    const rims = pickingAxialRims(op);
+    const count = rims ? (t.edges?.length ?? 0) + (t.chains?.length ?? 0) : (t.faces?.length ?? 0) + (t.features?.length ?? 0);
+    return {what:rims ? 'Picking hole rims' : 'Picking hole faces', state:scope || picked(count)};
+  }
+  // A feature click can resolve to a floor face. Count it here even
+  // though its removal control belongs to the face set in Geometry.
+  const mode = pickMode(op);
+  return {what:mode ? `Picking ${modeLabel(mode).toLowerCase()}` : 'Picking features', state:scope || picked(picksFor(op).length)};
 }
 
 // Done on the pick chip.

@@ -5,7 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { explicitTargets, scopeOf, selectedScope } from '../../contracts/construct.js';
-import { cutChips } from '../lib/cuts.ts';
+import { compoundChips, cutChips } from '../lib/cuts.ts';
 import { addChoices, choiceState, featureModes, itemChosen, modeLabel, modeWidens, type GeometryRole } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
 import { targetSpec } from '../app/inspect.ts';
@@ -22,7 +22,7 @@ import { GroupAllowances } from './GeometryGroups.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
 import { FieldHelp } from './fields/FieldHelp.tsx';
 import { Check, cx } from './kit.tsx';
-import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
+import { CompoundControl, chipAction, type CompoundCtx } from './fields/Compound.tsx';
 
 type Workflow = ReturnType<typeof geometryWorkflow>;
 
@@ -84,7 +84,7 @@ function ItemChoices({op, role, disabled}: {op: any, role: GeometryRole, disable
   const linked = typeof targets.chainSource === 'string';
   if (targets.faceContours) return null;
   return <>{addChoices(role).map((kind) =>
-    <button key={kind} type="button" aria-pressed={itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && linked}
+    <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && linked}
       onClick={() => choosePicking(op, kind)}>
       {kind === 'faceContours' ? 'Face Contours' : kind === 'faces' ? 'Faces' : role.id === 'rotaryBoundary' || role.featureModes?.includes('edges') ? 'Chains' : 'Edges'}
     </button>)}</>;
@@ -158,7 +158,7 @@ function PickList({op, field}: {op: any, field: any}) {
   const control = compound[widget];
   const c: CompoundCtx = {op, field, state:stateOf(op.params?.[field.key]), editable:true, bounds:boundsOf(op), kind,
     onEdit:(f, value, reset) => edit({type:'toolpath', op}, f, value, reset)};
-  const chips = compoundChips(c, widget, geo);
+  const chips = compoundChips(widget, c.state.value, geo);
   const live = S.live?.op === op.id && S.live.key === field.key && !S.live.slot;
   return <div class={cx('pick', live && 'live')} onClick={boxClick(op, field.key)}>
     <div class="phd"><span class="label">{control.title}</span>{live && <span class="live-hint">Picking</span>}

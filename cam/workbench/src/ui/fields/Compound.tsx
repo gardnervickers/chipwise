@@ -243,24 +243,6 @@ export function CompoundControl({c, widget}: {c: CompoundCtx, widget: string}) {
   }} />;
 }
 
-// The chips of a pick list (stay inside, stay off): one per pick, each with
-// its × when it can change.
-export function compoundChips(c: CompoundCtx, widget: string, geo: any): {label: string, op: string}[] {
-  const v = c.state.value;
-  const control = (compound as any)[widget];
-  if (control === compound.boundary) {
-    const source = v?.source;
-    if (!source) return [];
-    const named = source.kind === 'edgeLoop' ? geo?.loopName(source.edges ?? []) : null;
-    const label = named ? geo.label(named) : source.kind === 'edgeLoop' ? `Edge loop · ${source.edges?.length ?? 0} edges`
-      : source.kind === 'rectangle' ? `Box · ${num(source.maxX - source.minX, 1)} × ${num(source.maxY - source.minY, 1)} mm` : 'Silhouette of the part';
-    return [{label, op:'clear'}];
-  }
-  if (control === compound.containment) return v ? [{label:`Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`, op:'clear'}] : [];
-  if (control === compound.avoid) return (Array.isArray(v) ? v : []).map((z: any, i: number) => ({label:z.name || `Zone ${i + 1}`, op:`remove.${i}`}));
-  return [];
-}
-
 export function chipAction(c: CompoundCtx, widget: string, op: string) {
   change(c, (compound as any)[widget], {__op:op});
 }

@@ -75,8 +75,12 @@ test('orbiting a paused replay preserves thin stock, thickness colour and occlus
                 return [...rgba].slice(0,3);
               };
               const before = pixel(0), left = volume.thicknessAt(face,normal);
+              // Changing the buried CAD surface must not reveal a future cut.
+              part.material.color.setHex(0xff00ff);
+              const buried = pixel(0);
+              part.material.color.setHex(0x888888);
               const after = pixel(1), cleared = volume.thicknessAt(face,normal);
-              samples.push({thin,heat,type:camera.type,degrees,before,after,top,left,cleared});
+              samples.push({thin,heat,type:camera.type,degrees,before,buried,after,top,left,cleared});
             }
           }
           volume.dispose();
@@ -92,6 +96,7 @@ test('orbiting a paused replay preserves thin stock, thickness colour and occlus
         const label = JSON.stringify(sample);
         assert.ok(Math.max(...before)-Math.min(...before) > 25, label);
         assert.ok(before.every((v,i) => Math.abs(v-ref[i]) <= 2), label);
+        assert.deepEqual(sample.buried,before,label);
         assert.ok(after.every(v => Math.abs(v-136) <= 1), label);
         assert.ok(Math.abs(sample.left-(4-sample.top)) < 1e-9, label);
         assert.equal(sample.cleared,0,label);

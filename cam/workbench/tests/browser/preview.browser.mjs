@@ -448,6 +448,62 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
   }
 });
 
+test('Pockets reports its floor face, then Avoid counts its own selections', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await sample(page, {kind:'adaptive', name:'Rough pocket', toolId:'em6'},
+      '../../../fixtures/coupons/pocket.step');
+    await page.goto(`${url}#job=${jobId}`);
+    await page.getByRole('button', {name:/Rough pocket/}).click();
+    await page.getByRole('tab', {name:'Geometry', exact:true}).click();
+    const pockets = page.getByRole('button', {name:'Pockets', exact:true});
+    await pockets.click();
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      return S.features.get(viewport.active)?.length;
+    });
+    // The coupon has a single pocket centred on the stock.
+    const {x, y, face} = await page.evaluate(() => {
+      const {viewport} = window.__workbench;
+      const r = viewport.canvas.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return {x, y, face:viewport.pick(x, y).face};
+    });
+    const chip = page.locator('.pickchip');
+    const count = chip.locator('small');
+    const row = page.getByRole('button', {name:'Edit 1 face', exact:true});
+    await page.mouse.click(x, y);
+    await row.waitFor();
+    assert.equal(await count.innerText(), '1 picked');
+    assert.equal(await chip.locator('b').innerText(), 'Picking pockets');
+    assert.equal(await pockets.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('button', {name:'Faces', exact:true}).getAttribute('aria-pressed'), 'false');
+    const preview = await previewStarted(page);
+    const planned = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops[0].targets?.faces?.length);
+    assert.deepEqual(planned.setups[0].ops[0].targets.faces, [face]);
+    assert.equal(await count.innerText(), '1 picked');
+    await chip.getByRole('button', {name:'Done'}).click();
+    await page.getByRole('button', {name:'Pick on the part'}).click();
+    assert.equal(await count.innerText(), 'Nothing picked');
+    const release = Promise.withResolvers();
+    await page.route(`**/ops/${op.id}`, async route => {
+      await release.promise;
+      await route.continue();
+    }, {times:1});
+    try {
+      await page.mouse.click(x, y);
+      await page.getByLabel('Clearance', {exact:true}).waitFor();
+      assert.equal(await count.innerText(), '1 picked');
+      assert.ok(await row.isVisible(), 'the independent machining selection remains');
+    } finally {
+      release.resolve();
+    }
+    await discardPreview(page, url, preview);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('roughing stepover sets the bite until an independent limit is pinned', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
   const {browser, page} = await launch();
   try {

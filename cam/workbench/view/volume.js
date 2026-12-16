@@ -122,11 +122,13 @@ export class StockVolume {
     this.pitch = pitch;
     const material = new THREE.ShaderMaterial({
       name:'Stock to remove', glslVersion:THREE.GLSL3, side:THREE.BackSide,
-      transparent:true, depthWrite:false,
+      // Draw after the part without occluding later path overlays. A stock
+      // hit must fully cover the CAD surface until the cutter reaches it.
+      transparent:true, blending:THREE.NoBlending, depthWrite:false,
       uniforms:{
         removal:{value:textures.removal}, classification:{value:textures.classification}, bricks:{value:textures.bricks},
         amber:{value:AMBER}, heat:{value:this.heat}, scaleColors:{value:scaleColors}, scaleStops:{value:scaleStops}, dims:{value:new THREE.Vector3(...dims)}, boundsMin:{value:new THREE.Vector3(...min)},
-        pitch:{value:pitch}, timeScale:{value:timeScale}, playhead:{value:0}, opacity:{value:.66},
+        pitch:{value:pitch}, timeScale:{value:timeScale}, playhead:{value:0},
         eyeVoxel:{value:new THREE.Vector3()}, clipFromLocal:{value:new THREE.Matrix4()}, normalFromLocal:{value:new THREE.Matrix3()},
       },
       vertexShader, fragmentShader,
@@ -278,7 +280,6 @@ const fragmentShader = `
   uniform vec3 pitch;
   uniform float timeScale;
   uniform float playhead;
-  uniform float opacity;
   uniform vec3 eyeVoxel;
   uniform mat4 clipFromLocal;
   uniform mat3 normalFromLocal;
@@ -423,7 +424,7 @@ const fragmentShader = `
     vec3 n = oriented ? normalize(normalFromLocal * outward) : vec3(0.0);
     float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
     vec3 color = heat ? stockColor(thickness(hv, outward)) : amber;
-    fragColor = linearToOutputTexel(vec4(color * light, opacity));
+    fragColor = linearToOutputTexel(vec4(color * light, 1.0));
     // MODEL cells are already excluded from the field. Depth-test the actual
     // hit against the part. A bias along the sight line hides a different
     // amount of stock at every camera angle, even on a flat wall.
