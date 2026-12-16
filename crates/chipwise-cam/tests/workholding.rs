@@ -4,8 +4,8 @@ use serde_json::json;
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 fn plan(part: &Part, job: Job) -> Result<Planned, String> {
     Planner::default().plan_preview_with_registry(
@@ -13,7 +13,7 @@ fn plan(part: &Part, job: Job) -> Result<Planned, String> {
         chipwise_cam::Planner::default()
             .with_suggested_setups(part, job)
             .unwrap(),
-        wavefront::registry(),
+        roughing::registry(),
     )
 }
 

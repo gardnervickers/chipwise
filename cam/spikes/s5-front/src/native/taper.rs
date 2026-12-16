@@ -2,14 +2,9 @@
 
 use std::sync::Arc;
 
-use chipwise_geom::{Aabb2, BooleanOp, Contour2, OffsetOptions, Point2, Region2, Seg2};
+use chipwise_geom::{Aabb2, BooleanOp, OffsetOptions, Point2, Region2};
 use chipwise_ops_prismatic::adaptive::RefinementKind;
 use chipwise_stockview::PlaneSection;
-
-use crate::{
-    Point,
-    section::{Level, PathPoint},
-};
 
 use super::inputs::{Scheduled, ScheduledSource};
 
@@ -175,106 +170,6 @@ pub(super) fn subset(inner: &Region2, outer: &Region2, options: OffsetOptions) -
 
 fn intersection(a: &Region2, b: &Region2, options: OffsetOptions) -> Option<Region2> {
     Some(a.boolean(b, BooleanOp::Intersection, options).ok()?.region)
-}
-
-/// Walk each legal centre ring in its material-right direction. Rotate
-/// the sequence to start nearest the preceding guided cut.
-pub(super) fn wall_contours(level: &Level, tail: Option<PathPoint>, pitch: f64) -> Vec<Vec<Point>> {
-    let closed: Vec<_> = level
-        .section
-        .centre_domain_polylines
-        .iter()
-        .filter_map(|ring| {
-            let mut points = ring.clone();
-            points.dedup();
-            if points.first() == points.last() {
-                points.pop();
-            }
-            (points.len() >= 3).then_some(points)
-        })
-        .collect();
-    let contour = |ring: &[Point]| {
-        let lines = ring
-            .iter()
-            .zip(ring.iter().cycle().skip(1))
-            .map(|(&a, &b)| Seg2::Line {
-                from: Point2::from_array(a),
-                to: Point2::from_array(b),
-            })
-            .collect();
-        Contour2::new(lines, true, crate::tolerance::POSTED_TOLERANCE_MM).ok()
-    };
-    let Some(domain) = closed
-        .iter()
-        .map(|ring| contour(ring))
-        .collect::<Option<Vec<_>>>()
-        .and_then(|rings| {
-            Region2::from_contours(rings, crate::tolerance::POSTED_TOLERANCE_MM).ok()
-        })
-    else {
-        return Vec::new();
-    };
-    let angle = level
-        .max_engagement_rad
-        .min((1.0 - level.stepover / level.tool_radius).acos());
-    let width = level.tool_radius * (1.0 - angle.cos());
-    let inset = width + pitch;
-    // Roll outward along the wall, keeping the change in transverse
-    // offset small compared with the permitted angular engagement.
-    let run = inset / (0.25 * angle).tan();
-    closed
-        .into_iter()
-        .filter_map(|ring| {
-            let mut points: Vec<_> = ring.into_iter().map(Point2::from_array).collect();
-            if let Some(tail) = tail {
-                let tail = Point2::from_array(tail.xy());
-                let start = (0..points.len()).min_by(|&a, &b| {
-                    points[a]
-                        .distance_squared(tail)
-                        .total_cmp(&points[b].distance_squared(tail))
-                })?;
-                points.rotate_left(start);
-            }
-            let count = points.len();
-            let mut lead = Vec::new();
-            let mut walked = 0.0;
-            let mut reached = 0;
-            for index in 0..count {
-                let here = points[index];
-                let prior = points[(index + count - 1) % count];
-                let next = points[(index + 1) % count];
-                if index > 0 {
-                    walked += here.distance(prior);
-                }
-                if walked >= run {
-                    reached = index;
-                    lead.push(here);
-                    break;
-                }
-                let inside = (next - prior).try_normalize()?.perp();
-                lead.push(here + inside * inset * (1.0 - walked / run));
-            }
-            let contained = reached > 0
-                && lead.windows(2).all(|chord| {
-                    let seg = Seg2::Line {
-                        from: chord[0],
-                        to: chord[1],
-                    };
-                    domain
-                        .segment_intervals(seg)
-                        .ok()
-                        .is_some_and(|intervals| intervals.as_slice() == [0.0..1.0])
-                });
-            if contained {
-                points.rotate_left(reached);
-            } else {
-                lead.clear();
-                lead.push(points[0]);
-            }
-            lead.extend(points.iter().copied().cycle().skip(1).take(count));
-            Some(lead.into_iter().map(|point| point.to_array()).collect())
-        })
-        .collect()
 }
 
 pub(super) struct CoverageObservation {

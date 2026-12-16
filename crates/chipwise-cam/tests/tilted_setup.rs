@@ -10,8 +10,8 @@ use chipwise_geom::{Aabb3, Point3, Vec3};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{MoveKind, Span};
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const BLOCK: &[u8] = include_bytes!("../../../cam/fixtures/coupons/blind-hole.step");
 const ANGLED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-hole.step");
@@ -106,7 +106,7 @@ fn a_tilted_setup_knows_where_its_part_is() {
     let part = analyse_step(BLOCK).unwrap();
     let (job, s, c) = tilted_job();
     let outline = Planner::default()
-        .outline(&part, job, wavefront::registry())
+        .outline(&part, job, roughing::registry())
         .unwrap();
     let setup = &outline.plan["setups"][0];
     let z = |bounds: &serde_json::Value, side: &str| bounds[side][2].as_f64().unwrap();
@@ -153,7 +153,7 @@ fn face(step: &[u8], tool: Option<&str>, part_top: f64) -> (Planned, String, Aab
     let (job, s, c) = tilted_job();
     let (bounds, blank) = blank_of(&job, &part);
     let outline = Planner::default()
-        .outline(&part, job, wavefront::registry())
+        .outline(&part, job, roughing::registry())
         .unwrap();
     let mut job = outline.job.clone();
     let mut facing = None;
@@ -169,7 +169,7 @@ fn face(step: &[u8], tool: Option<&str>, part_top: f64) -> (Planned, String, Aab
     }
     let facing = facing.expect("a tilted setup suggests facing");
     let planned = Planner::default()
-        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .plan_with_final_stock_with_registry(&part, job, roughing::registry())
         .unwrap();
     let outcome = planned
         .operation_outcomes
@@ -254,7 +254,7 @@ fn a_tilted_setup_takes_its_part_top_from_the_part_itself() {
     let part = analyse_step(ANGLED).unwrap();
     let (job, s, c) = tilted_job();
     let outline = Planner::default()
-        .outline(&part, job, wavefront::registry())
+        .outline(&part, job, roughing::registry())
         .unwrap();
     let setup = &outline.plan["setups"][0];
     let z = |bounds: &serde_json::Value, side: &str| bounds[side][2].as_f64().unwrap();
@@ -297,7 +297,7 @@ fn a_profile_starts_at_the_stock_that_is_there() {
     let (job, s, c) = tilted_job();
     let up = Vec3::new(0., -s, c);
     let outline = Planner::default()
-        .outline(&part, job, wavefront::registry())
+        .outline(&part, job, roughing::registry())
         .unwrap();
     let mut job = outline.job.clone();
     let mut profile = None;
@@ -315,7 +315,7 @@ fn a_profile_starts_at_the_stock_that_is_there() {
     }
     let profile = profile.expect("the plate's outside profile is suggested");
     let planned = Planner::default()
-        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .plan_with_final_stock_with_registry(&part, job, roughing::registry())
         .unwrap();
     let outcome = planned
         .operation_outcomes
@@ -415,7 +415,7 @@ fn explore_a_tilted_setup() {
         max: bounds.max.to_array(),
     };
     let outline = Planner::default()
-        .outline(&part, job.clone(), wavefront::registry())
+        .outline(&part, job.clone(), roughing::registry())
         .unwrap();
     eprintln!("setup stock {}", outline.plan["setups"][0]["stock"]);
     eprintln!("part bounds {}", outline.plan["setups"][0]["part_bounds"]);
@@ -440,7 +440,7 @@ fn explore_a_tilted_setup() {
         op.enabled = true;
     }
     let planned = Planner::default()
-        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .plan_with_final_stock_with_registry(&part, job, roughing::registry())
         .unwrap();
     for outcome in &planned.operation_outcomes {
         eprintln!(
@@ -504,7 +504,7 @@ fn explore(step: &[u8]) {
     let up = Vec3::new(0., -s, c);
     let (bounds, blank) = blank_of(&job, &part);
     let outline = Planner::default()
-        .outline(&part, job, wavefront::registry())
+        .outline(&part, job, roughing::registry())
         .unwrap();
     eprintln!("setup stock {}", outline.plan["setups"][0]["stock"]);
     eprintln!("part bounds {}", outline.plan["setups"][0]["part_bounds"]);
@@ -527,7 +527,7 @@ fn explore(step: &[u8]) {
     let mut planner = Planner::default();
     planner.set_stock_record(true);
     let planned = planner
-        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .plan_with_final_stock_with_registry(&part, job, roughing::registry())
         .unwrap();
     for outcome in &planned.operation_outcomes {
         eprintln!(

@@ -7,8 +7,8 @@ use serde_json::json;
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 use coupon::{Coupon, outcome, suggested};
 

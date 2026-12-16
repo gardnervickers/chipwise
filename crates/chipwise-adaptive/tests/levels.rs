@@ -1,8 +1,10 @@
 //! Whole-level properties on small synthetic sections.
 
+mod common;
 use chipwise_adaptive::{
-    Input, Kind, Output, P, min_clearing_width, min_helix_room, min_strip_room, plan,
+    Input, Kind, Output, P, min_clearing_width, min_helix_room, min_strip_room,
 };
+use common::plan;
 
 const R: f64 = 6.0;
 const W: f64 = 1.5;
@@ -20,7 +22,6 @@ fn level(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Output {
         cell: None,
         min_clearing_width: None,
         link_clearance: None,
-        trochoid_width: None,
     })
 }
 
@@ -47,7 +48,7 @@ fn open_block_clears_as_one_spiral() {
         "left {}",
         out.left_area
     );
-    assert!(max_load(&out) <= 1.25, "load {}", max_load(&out));
+    assert!(max_load(&out) <= 1.0, "load {}", max_load(&out));
     assert!(
         out.motions
             .iter()
@@ -73,7 +74,7 @@ fn closed_pocket_enters_by_helix() {
         "left {}",
         out.left_area
     );
-    assert!(max_load(&out) <= 1.25, "load {}", max_load(&out));
+    assert!(max_load(&out) <= 1.0, "load {}", max_load(&out));
     for p in cuts(&out) {
         assert!(
             (6.0..=54.0).contains(&p[0]) && (6.0..=38.0).contains(&p[1]),
@@ -100,7 +101,7 @@ fn island_is_never_entered() {
         let inside = p[0] > 24.01 && p[0] < 55.99 && p[1] > 14.01 && p[1] < 35.99;
         assert!(!inside, "{p:?} is inside the keep-out");
     }
-    assert!(max_load(&out) <= 1.25, "load {}", max_load(&out));
+    assert!(max_load(&out) <= 1.0, "load {}", max_load(&out));
 }
 
 /// A slot only a hair wider than the tool is left whole and reported.
@@ -137,21 +138,28 @@ fn empty_input_plans_nothing() {
     assert!(out.motions.is_empty());
 }
 
-/// A closed slot too narrow for a round orbit: the entry is a racetrack
-/// along the slot, and the slot is then cleared.
+/// An explicit guide width cannot reduce the width needed to establish
+/// an entry. Once the slot admits an entry, the wall inset can still
+/// preclude a round orbit.
 #[test]
-fn narrow_closed_slot_enters_by_racetrack() {
-    // Slot 14.4 wide and 60 long: tool centres have 2.4 mm of width.
-    let out = plan(&Input {
-        radius: R,
-        width_of_cut: W,
-        domain: vec![rect(6.0, 6.0, 8.4, 54.0)],
-        material: vec![rect(0.0, 0.0, 14.4, 60.0)],
-        cell: None,
-        min_clearing_width: Some(2.0),
-        link_clearance: None,
-        trochoid_width: None,
-    });
+fn closed_slot_needs_an_entry_component_before_it_can_use_a_racetrack() {
+    let slot = |width| {
+        plan(&Input {
+            radius: R,
+            width_of_cut: W,
+            domain: vec![rect(R, R, R + width, 54.0)],
+            material: vec![rect(0.0, 0.0, 2. * R + width, 60.0)],
+            cell: None,
+            min_clearing_width: Some(2.0),
+            link_clearance: None,
+        })
+    };
+    let narrow = slot(2.4);
+    assert!(narrow.motions.is_empty());
+    assert_eq!(narrow.left_area, narrow.target_area);
+    // 3.2 mm admits the minimum orbit diameter (3 mm), but leaves
+    // only 0.1 mm either side, less than a coarse cell.
+    let out = slot(3.2);
     let entry = &out.motions[0];
     assert_eq!(entry.kind, Kind::Helix);
     assert_eq!(entry.points.first(), entry.points.last());
@@ -166,7 +174,7 @@ fn narrow_closed_slot_enters_by_racetrack() {
         span(1)
     );
     for p in &entry.points {
-        assert!((6.0..=8.4).contains(&p[0]) && (6.0..=54.0).contains(&p[1]));
+        assert!((6.0..=9.2).contains(&p[0]) && (6.0..=54.0).contains(&p[1]));
     }
     let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * R * R;
     assert!(
@@ -221,7 +229,6 @@ fn round_bore_is_entered_only_with_helix_room() {
             cell: None,
             min_clearing_width: None,
             link_clearance: Some(clearance),
-            trochoid_width: None,
         })
     };
     let wide = bore(room + 0.05);
@@ -270,7 +277,6 @@ fn a_strip_of_the_minimum_room_is_entered_at_any_heading_and_grid_phase() {
             cell: None,
             min_clearing_width: Some(min_width),
             link_clearance: Some(0.05 + 2.5 * r / 24.0),
-            trochoid_width: None,
         })
     };
     for heading in [0.0, 17.0, 45.0] {
@@ -312,92 +318,6 @@ fn small_pocket_on_a_large_part_is_planned_in_a_window() {
     }
 }
 
-/// A pass along the walls of a square pocket goes through each corner of
-/// the domain and does not cross it on a chord.
-#[test]
-fn wall_pass_reaches_the_corners_of_a_square_pocket() {
-    let out = level(
-        vec![rect(6.0, 6.0, 54.0, 38.0)],
-        vec![rect(0.0, 0.0, 60.0, 44.0)],
-    );
-    for corner in [[6.0, 6.0], [54.0, 6.0], [54.0, 38.0], [6.0, 38.0]] {
-        let nearest = cuts(&out)
-            .map(|p| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt())
-            .fold(f64::INFINITY, f64::min);
-        assert!(nearest < 0.05, "{corner:?}: {nearest}");
-    }
-}
-
-/// A closed slot barely wider than the tool is cut with trochoidal loops:
-/// one helix, one pass, no links, and the slot is cleared to its corners.
-#[test]
-fn narrow_slot_is_cut_with_trochoids() {
-    // Tool radius 3; the centre has a 17 x 3.2 mm strip.
-    let strip = rect(10.0, 10.0, 27.0, 13.2);
-    let stock = rect(7.0, 7.0, 30.0, 16.2);
-    let slot = |trochoid_width| {
-        plan(&Input {
-            radius: 3.0,
-            width_of_cut: 0.9,
-            domain: vec![strip.clone()],
-            material: vec![stock.clone()],
-            cell: None,
-            min_clearing_width: Some(3.0),
-            link_clearance: None,
-            trochoid_width,
-        })
-    };
-    let out = slot(Some(3.75));
-    let kinds: Vec<Kind> = out.motions.iter().map(|m| m.kind).collect();
-    let shape: Vec<String> = out
-        .motions
-        .iter()
-        .map(|m| {
-            let (lo, hi) = m.points.iter().fold(
-                ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
-                |(lo, hi), p| {
-                    (
-                        [lo[0].min(p[0]), lo[1].min(p[1])],
-                        [hi[0].max(p[0]), hi[1].max(p[1])],
-                    )
-                },
-            );
-            format!(
-                "{:?} {} points x {:.2}..{:.2} y {:.2}..{:.2}",
-                m.kind,
-                m.points.len(),
-                lo[0],
-                hi[0],
-                lo[1],
-                hi[1]
-            )
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [Kind::Helix, Kind::Cut],
-        "{shape:#?} left {}",
-        out.left_area
-    );
-    // What stays is the stock outside the strip's reach: the four corners
-    // of the 23 x 9.2 mm pocket beyond a 3 mm tool, and the wall margin.
-    let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 9.0;
-    assert!(
-        out.left_area < corners + 2.5,
-        "left {} {shape:#?}",
-        out.left_area
-    );
-    for p in cuts(&out) {
-        assert!(
-            (10.0..=27.0).contains(&p[0]) && (10.0..=13.2).contains(&p[1]),
-            "{p:?}"
-        );
-    }
-    // The ordinary passes need many more moves for the same slot.
-    let ordinary = slot(None);
-    assert!(ordinary.motions.len() > 10 * out.motions.len());
-}
-
 /// Reads a level in the form `adaptive-drv` takes: `RADIUS WIDTH_OF_CUT`,
 /// then `D n x y ...` domain rings and `M n x y ...` material rings.
 fn level_file(text: &str) -> (f64, f64, Vec<Vec<P>>, Vec<Vec<P>>) {
@@ -413,7 +333,7 @@ fn level_file(text: &str) -> (f64, f64, Vec<Vec<P>>, Vec<Vec<P>>) {
         let mut words = line.split_whitespace();
         let Some(tag) = words.next() else { continue };
         let values: Vec<f64> = words.skip(1).map(|v| v.parse().unwrap()).collect();
-        let ring: Vec<P> = values.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        let ring: Vec<P> = values.as_chunks::<2>().0.to_vec();
         match tag {
             "D" => domain.push(ring),
             _ => material.push(ring),
@@ -439,7 +359,6 @@ fn a_lobe_with_no_helix_room_is_entered_by_a_racetrack() {
         cell: None,
         min_clearing_width: Some(3.0),
         link_clearance: Some(0.05 + 2.5 * radius / 24.0),
-        trochoid_width: Some((1.25 * radius).max(3.0)),
     });
     // The levels above and below leave about 107 mm²: the corners and the
     // strips beside the boss the tool does not fit.
@@ -464,7 +383,6 @@ fn an_entry_orbit_near_an_axis_ends_where_it_starts() {
         cell: None,
         min_clearing_width: Some(3.0),
         link_clearance: Some(0.05 + 2.5 * radius / 24.0),
-        trochoid_width: Some((1.25 * radius).max(3.0)),
     });
     let orbits: Vec<_> = out
         .motions
@@ -509,49 +427,47 @@ fn compact_pockets_use_the_adaptive_front_across_grid_phases() {
                     })
                     .to_vec()
             };
-            for enabled in [true, false] {
-                let out = plan(&Input {
-                    radius,
-                    width_of_cut: 0.18 * radius,
-                    domain: rings(room),
-                    material: rings(room + radius),
-                    cell: None,
-                    min_clearing_width: Some(min_clearing_width(radius)),
-                    link_clearance: Some(clearance),
-                    trochoid_width: enabled.then_some(1.25 * radius),
-                });
-                let case = format!("radius {radius}, shift {dx}/{dy}, trochoids {enabled}");
-                let entries: Vec<_> = out
-                    .motions
+
+            let out = plan(&Input {
+                radius,
+                width_of_cut: 0.18 * radius,
+                domain: rings(room),
+                material: rings(room + radius),
+                cell: None,
+                min_clearing_width: Some(min_clearing_width(radius)),
+                link_clearance: Some(clearance),
+            });
+            let case = format!("radius {radius}, shift {dx}/{dy}");
+            let entries: Vec<_> = out
+                .motions
+                .iter()
+                .filter(|m| m.kind == Kind::Helix)
+                .collect();
+            assert_eq!(entries.len(), 2, "{case}");
+            for [x, y] in centres {
+                let distance = |p: &P| (p[0] - x).hypot(p[1] - y);
+                let entry = entries
                     .iter()
-                    .filter(|m| m.kind == Kind::Helix)
-                    .collect();
-                assert_eq!(entries.len(), 2, "{case}");
-                for [x, y] in centres {
-                    let distance = |p: &P| (p[0] - x).hypot(p[1] - y);
-                    let entry = entries
-                        .iter()
-                        .find(|m| distance(&m.points[0]) < room)
-                        .unwrap_or_else(|| panic!("{case}"));
-                    assert!(
-                        entry
-                            .points
-                            .iter()
-                            .all(|p| distance(p) <= apothem - clearance + 1e-9),
-                        "{case}"
-                    );
-                    assert!(
-                        cuts(&out).any(|p| distance(p) > apothem - 0.1 && distance(p) < room),
-                        "{case}"
-                    );
-                }
-                assert!(!out.load.is_empty() && max_load(&out) <= 1.25, "{case}");
+                    .find(|m| distance(&m.points[0]) < room)
+                    .unwrap_or_else(|| panic!("{case}"));
                 assert!(
-                    out.left_area < 0.05 * out.target_area,
-                    "{case}: {} mm² left",
-                    out.left_area
+                    entry
+                        .points
+                        .iter()
+                        .all(|p| distance(p) <= apothem - clearance + 1e-9),
+                    "{case}"
+                );
+                assert!(
+                    cuts(&out).any(|p| distance(p) > apothem - 0.1 && distance(p) < room),
+                    "{case}"
                 );
             }
+            assert!(!out.load.is_empty() && max_load(&out) <= 1.0, "{case}");
+            assert!(
+                out.left_area < 0.05 * out.target_area,
+                "{case}: {} mm² left",
+                out.left_area
+            );
         }
     }
 }
@@ -577,7 +493,6 @@ fn compact_notched_pocket_cannot_enter_through_the_notch() {
         cell: None,
         min_clearing_width: Some(2.25),
         link_clearance: Some(0.3625),
-        trochoid_width: Some(3.75),
     });
     assert!(out.motions.is_empty());
     assert_eq!(out.left_area, out.target_area);
@@ -587,24 +502,19 @@ fn compact_notched_pocket_cannot_enter_through_the_notch() {
 fn parallel_necks_between_rooms_share_one_entry() {
     let mut island = rect(15., 4., 35., 24.);
     island.reverse();
-    let run = |trochoid_width| {
-        plan(&Input {
-            radius: 4.,
-            width_of_cut: 1.2,
-            domain: vec![rect(0., 0., 50., 28.), island.clone()],
-            material: vec![rect(-4., -4., 54., 32.)],
-            cell: None,
-            min_clearing_width: Some(3.),
-            link_clearance: Some(0.4),
-            trochoid_width,
-        })
-    };
-    let out = run(Some(5.));
+    let out = plan(&Input {
+        radius: 4.,
+        width_of_cut: 1.2,
+        domain: vec![rect(0., 0., 50., 28.), island],
+        material: vec![rect(-4., -4., 54., 32.)],
+        cell: None,
+        min_clearing_width: Some(3.),
+        link_clearance: Some(0.4),
+    });
     assert_eq!(
         out.motions.iter().filter(|m| m.kind == Kind::Helix).count(),
         1
     );
-    assert!(out.left_area <= run(None).left_area);
     for [x, y] in [[7., 14.], [25., 2.], [25., 26.], [43., 14.]] {
         assert!(cuts(&out).any(|p| (p[0] - x).hypot(p[1] - y) <= 4.));
     }
@@ -632,7 +542,6 @@ fn cropped_stock_does_not_extend_a_strip_beyond_its_domain() {
                 cell: None,
                 min_clearing_width: Some(min_clearing_width(3.)),
                 link_clearance: Some(0.3625),
-                trochoid_width: Some(3.75),
             });
             assert!(out.left_area < 15., "uncleared area {}", out.left_area);
             for p in out.motions.iter().flat_map(|m| &m.points) {
@@ -648,7 +557,7 @@ fn cropped_stock_does_not_extend_a_strip_beyond_its_domain() {
 }
 
 #[test]
-fn empty_turns_are_trimmed_at_both_ends_without_losing_disjoint_stock() {
+fn approaches_stay_local_to_disjoint_stock_in_a_long_strip() {
     for angle in [0_f64, 0.42, 1.57] {
         let (s, c) = angle.sin_cos();
         let ring = |lo, hi, y: f64| {
@@ -665,11 +574,10 @@ fn empty_turns_are_trimmed_at_both_ends_without_losing_disjoint_stock() {
             cell: None,
             min_clearing_width: Some(min_clearing_width(3.)),
             link_clearance: Some(0.3625),
-            trochoid_width: Some(3.75),
         });
         assert!(out.left_area < 2., "at {angle}: {} left", out.left_area);
-        // The cutter cannot touch either patch beyond a radius plus
-        // one orbit diameter, a turn of advance and one coarse cell.
+        // Bound the approaches by a radius, the strip width, a cut
+        // width and one coarse cell beyond the outermost stock.
         let reach = 3. + 3.4 + 0.9 + 3. / 32.;
         for &[x, y] in out.motions.iter().flat_map(|m| &m.points) {
             let t = c * x + s * y;

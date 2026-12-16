@@ -201,11 +201,29 @@ fn roughing_plans_around_the_chuck_holding_the_bar() {
     assert!(collisions.is_empty(), "{collisions:?}");
     let contacts: Vec<_> = plan.retained_contacts().collect();
     assert!(contacts.is_empty(), "{contacts:?}");
+    let verification = engine
+        .verify(&document, &plan, &SimControl::default())
+        .unwrap();
+    let [replay] = verification.setups() else {
+        panic!("one setup")
+    };
+    assert!(replay.posted() && replay.stock_chain_complete());
+    let stock = replay.stock();
+    assert_eq!(stock.summary.gouge_max_mm, 0.);
+    assert_eq!(stock.summary.collisions, 0);
+
+    // Near the open end of the stick-out the outer skin must be cut,
+    // while the same skin next to the jaws must still stand.
+    for (x, remains) in [(-1., false), (-9., true)] {
+        let point = [x, 0., -6.5];
+        assert!(stock.contains(point, -1.), "no blank at {point:?}");
+        assert_eq!(stock.contains(point, f64::INFINITY), remains, "{point:?}");
+    }
     // No pass is left out for want of a way in past the jaws.
     let unarrived: Vec<_> = outcome
         .adaptive_gaps()
         .iter()
-        .filter(|gap| serde_json::to_value(gap.reason).unwrap() == "no_certified_arrival")
+        .filter(|gap| gap.reason == chipwise_cam::engine::AdaptiveGapReason::NoCertifiedArrival)
         .map(|gap| gap.area_mm2)
         .collect();
     assert!(

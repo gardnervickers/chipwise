@@ -5,8 +5,8 @@ use chipwise_stockview::DexelStock;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
@@ -29,10 +29,11 @@ fn default_coupon_facing_leaves_a_cutting_skin_for_the_flat_finish() {
             .job;
         for operation in &mut job.operations {
             operation.enabled = operation.kind == OpKind::Facing
-                || operation.kind == OpKind::FlatFinish && operation.name.starts_with("Finish top face");
+                || operation.kind == OpKind::FlatFinish
+                    && operation.name.starts_with("Finish top face");
         }
         let planned = Planner::default()
-            .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+            .plan_with_final_stock_with_registry(&part, job, roughing::registry())
             .unwrap();
         let setup = &planned.plan["setups"][0];
         let targets = setup["operations"].as_array().unwrap();

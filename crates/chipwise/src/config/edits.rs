@@ -308,9 +308,7 @@ impl Draft {
                             key == fields::TABS.client || tabs.get(field.native).is_some()
                         })
                     } else {
-                        key != fields::STRATEGY.client
-                            && (op.overrides.contains_key(field.native)
-                                || op.overrides.contains_key(key))
+                        op.overrides.contains_key(field.native) || op.overrides.contains_key(key)
                     };
                     if !applied {
                         return Err(format!("{} cannot be applied to this method.", field.label));

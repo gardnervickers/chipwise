@@ -3,7 +3,7 @@ name = "chipwise-s5-adapter"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Adaptive Wavefront: the native roughing planner"
+description = "Native adaptive roughing planner"
 
 [dependencies]
 clipper2-rust = "=1.2.0"

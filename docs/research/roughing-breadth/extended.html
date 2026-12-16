@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fusion · Narrow channels</title>
+<style>
+*{box-sizing:border-box}body{margin:4vh auto;width:min(94%,1350px);background:#09121d;color:#edf5fc;font:16px/1.5 system-ui;color-scheme:dark}small{color:#64ead3;letter-spacing:2px}h1{font-size:clamp(24px,3vw,38px);letter-spacing:-.04em;margin:0}header,nav,footer{display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:1em 0}header{justify-content:space-between}select,button{font:inherit;background:#162a40;border:1px solid #406081;border-radius:8px;padding:.55em;max-width:100%}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,450px),1fr));gap:1rem}article{border:1px solid #2d4257;border-radius:14px;overflow:hidden;background:#101f30}h2,p{margin:.9rem 1rem}h2{font-size:1.05em}canvas{width:100%;background:#0b1826}input[type=range]{flex:1;min-width:100px}input{accent-color:#64ead3}footer,p,aside{color:#afc4da;font-size:14px}b{color:white}aside{max-width:84ch}output{min-width:4em}
+</style>
+<small>FUSION ADAPTIVE  /  Ø6 MM  /  ONE FLOOR</small>
+<header><h1>When does the cutter cross?</h1><select aria-label="Experiment"></select></header>
+<nav><button>Replay</button><label for="s">XY travel</label><input id="s" type="range" min="0" max="1000" value="1000"><output></output><label><input type="checkbox" checked> Show paths</label></nav>
+<main></main>
+<footer><span style="color:#f4c464">● Unswept floor</span><span style="color:#86d4ff">● Cut</span><span style="color:#fe946b">● Link</span><span style="color:#66edbd">● Ramp</span><span style="color:#bd99fa">● Above floor</span></footer>
+<aside>Each run advances by its own fraction of XY travel. Times are Fusion estimates for the complete operation. Gold includes inaccessible corners. The center percentage measures floor coverage in the middle of the passage. Turn off paths to compare the remaining material.</aside>
+<script>
+const data=/*DATA*/;
+const $=s=>document.querySelector(s),sel=$('select'),s=$('#s'),paths=$('[type=checkbox]'),play=$('button');
+let views=[],frame;
+for(let k of Object.keys(data))sel.add(new Option(k,k));
+function make(o){
+ const {stats:r}=o,el=document.createElement('article');
+ const title=r.family==='slot80'?'Helix Ø'+o.helix+' mm':r.family==='opening'?r.dimension_mm+' mm web':r.dimension_mm+' mm passage · '+o.radius+' mm turn radius';
+ el.innerHTML='<h2>'+title+'</h2><canvas width="1260" height="735"></canvas><p>'+(r.status==='trace'?'<b>'+r.seconds+' s</b> · '+r.ramps+(r.ramps==='1'?' ramp · ':' ramps · ')+r.cut_runs+' cut runs'+(r.mid_swept_pct?' · <b>'+r.mid_swept_pct+'% center</b>':''):'Fusion returned an empty path')+'</p>';
+ $('main').append(el);let d=0,legs=[];
+ for(const [m,...p] of o.paths)for(let i=2;i<p.length;i+=2){let [a,b,x,y]=p.slice(i-2,i+2),l=Math.hypot(x-a,y-b);if(l){legs.push([m,a,b,x,y,d,l]);d+=l}}
+ return {rings:o.rings,c:el.querySelector('canvas').getContext('2d'),legs,d}
+}
+function draw(){
+ $('output').textContent=(s.value/10).toFixed(1)+'%';
+ for(const {rings,c,legs,d} of views){
+ const q=rings.flat(),xs=q.map(p=>p[0]),ys=q.map(p=>p[1]),l=Math.min(...xs),r=Math.max(...xs),b=Math.min(...ys),t=Math.max(...ys),z=Math.min(1210/(r-l+10),690/(t-b+6));
+ c.resetTransform();c.clearRect(0,0,1260,735);c.setTransform(z,0,0,-z,630-(r+l)*z/2,367+(b+t)*z/2);
+ const target=new Path2D();
+ for(const ring of rings){target.moveTo(...ring[0]);for(const p of ring)target.lineTo(...p);target.closePath()}
+ c.fillStyle='#f4c464';c.fill(target,'evenodd');c.lineCap=c.lineJoin='round';
+ const by={},cap=d*s.value/1000;let tip;
+ for(const [m,a,h,x,y,u,len] of legs){if(u>cap)break;let p=by[m]??=new Path2D(),f=Math.min(1,(cap-u)/len);tip=[a+f*(x-a),h+f*(y-h)];p.moveTo(a,h);p.lineTo(...tip)}
+ c.globalCompositeOperation='destination-out';c.lineWidth=6;for(const m of [1,2,3,6])if(by[m])c.stroke(by[m]);c.globalCompositeOperation='source-over';c.lineWidth=2/z;c.strokeStyle='#68819b';c.stroke(target);
+ if(paths.checked)for(const [m,p] of Object.entries(by)){c.lineWidth=1.6/z;c.strokeStyle=m==5?'#fe946b':m==-1||m==0?'#bd99fa':Math.abs(+m)==2&&m<0||m==6?'#66edbd':'#86d4ff';c.stroke(p)}
+ if(tip&&s.value<1000){c.beginPath();c.arc(...tip,3,0,2*Math.PI);c.fillStyle='#ffffff44';c.fill();c.strokeStyle='white';c.stroke()}
+ }}
+function stop(){cancelAnimationFrame(frame);frame=null;play.textContent='Replay'}
+sel.onchange=()=>{stop();$('main').replaceChildren();views=data[sel.value].map(make);s.value=1000;draw()};
+play.onclick=()=>{if(frame){stop();return}play.textContent='Pause';let start=performance.now()-(s.value==1000?0:s.value*15);function tick(t){s.value=(t-start)/15;draw();if(+s.value<1000)frame=requestAnimationFrame(tick);else stop()}frame=requestAnimationFrame(tick)};
+s.oninput=()=>{stop();draw()};paths.onchange=draw;sel.onchange();
+</script></html>

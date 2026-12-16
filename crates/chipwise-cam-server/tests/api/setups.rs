@@ -939,7 +939,7 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels_on_a_drilled_plate() 
     );
 }
 
-/// A block over a datum pad at the stock corner: Adaptive Wavefront roughs
+/// A block over a datum pad at the stock corner: Adaptive Roughing roughs
 /// around it and leaves the stock under it standing (issue 49).
 #[tokio::test]
 async fn keep_out_over_a_datum_pad_is_roughed_around() {

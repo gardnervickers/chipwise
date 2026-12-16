@@ -132,28 +132,13 @@ const TABLE: &[(&str, PickerInfo)] = &[
             name: Some(adaptive::LABEL),
             ..info(
                 Stage::Clearing,
-                "trochoid",
-                "Clears stock at a steady tool load: pockets, bosses, open sides, or the whole stock of a mold or 3D part when nothing is picked.",
-                "Pockets, bosses, open sides, molds and curved 3D parts",
-                Some("Slots narrower than its minimum width: they are left and reported"),
-                "rough roughing clear hsm trochoidal adaptive wavefront pocket boss mold 3d sculpted z-level",
-            )
-        },
-    ),
-    (
-        adaptive::CONTINUOUS_KIND,
-        PickerInfo {
-            name: Some(adaptive::CONTINUOUS_LABEL),
-            maturity: Maturity::Experimental,
-            ..info(
-                Stage::Clearing,
                 "rolling-cuts",
                 "Controls the bite through turns and re-entry.",
                 "Curved channels, islands and interrupted cuts. Rolls into the next cut where space permits.",
                 Some(
                     "Fast previews on large jobs. Short moves can take longer to plan and simulate.",
                 ),
-                "continuous roughing experimental clear pocket boss 3d engagement channel reentry",
+                "rough roughing clear hsm adaptive pocket boss mold 3d sculpted z-level engagement channel reentry",
             )
         },
     ),
@@ -572,17 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn stable_roughing_precedes_the_experimental_choice() {
+    fn adaptive_roughing_is_stable() {
         let info = picker_info(adaptive::KIND).unwrap();
         assert_eq!(info.name, Some(adaptive::LABEL));
         assert_eq!(info.maturity, Maturity::Stable);
-        let experimental = picker_info(adaptive::CONTINUOUS_KIND).unwrap();
-        assert_eq!(experimental.name, Some(adaptive::CONTINUOUS_LABEL));
-        assert_eq!(experimental.maturity, Maturity::Experimental);
-        assert_eq!(experimental.stage, info.stage);
-        assert_eq!(
-            picker_order(adaptive::CONTINUOUS_KIND),
-            picker_order(adaptive::KIND) + 1
-        );
+        assert_eq!(info.glyph, "rolling-cuts");
     }
 }

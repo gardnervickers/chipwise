@@ -77,18 +77,20 @@ fn rough(bytes: &[u8], traversal: Option<&str>) -> Posted {
 }
 
 #[test]
-fn tapered_pocket_uses_the_faster_qualified_order() {
+fn compare_keeps_the_original_when_faster_cuts_leave_a_local_patch() {
     let top_down = rough(WIDE, None);
     let tried = rough(WIDE, Some("compare"));
     assert_eq!(top_down.depth_groups, None);
-    assert!(tried.depth_groups.is_some_and(|n| n > 0));
-    assert!(
-        tried.text != top_down.text,
-        "Compare used the level-first program"
+    // The direct traversal is faster with less aggregate stock (below),
+    // but the intermediate shelf leaves extra material locally. Compare
+    // requires coverage on every section, including that shelf.
+    assert_eq!(tried.depth_groups, Some(0));
+    assert_eq!(tried.text, top_down.text);
+    assert_eq!(
+        tried.remaining_mm3.to_bits(),
+        top_down.remaining_mm3.to_bits()
     );
-    assert!(tried.elapsed_s < 0.95 * top_down.elapsed_s);
-    assert!(tried.remaining_mm3 <= top_down.remaining_mm3);
-    assert!(tried.max_left_mm <= top_down.max_left_mm);
+    assert_eq!(tried.max_left_mm.to_bits(), top_down.max_left_mm.to_bits());
 }
 
 #[test]

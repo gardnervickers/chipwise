@@ -1,7 +1,9 @@
 //! Stay-down links keep a real margin from the stock still uncut when they
 //! run: the verifier counts a link that grazes it as a collision.
 
-use chipwise_adaptive::{Input, Kind, Output, P, plan};
+mod common;
+use chipwise_adaptive::{Input, Kind, Output, P};
+use common::plan;
 
 const R: f64 = 3.0;
 /// Replay grid (mm).
@@ -150,7 +152,6 @@ fn links_on_a_bar_level_keep_clear_of_uncut_stock() {
         cell: None,
         min_clearing_width: Some(2.25),
         link_clearance: Some(0.3625),
-        trochoid_width: Some(3.75),
     });
     let links = out.motions.iter().filter(|m| m.kind == Kind::Link).count();
     assert!(links > 3, "{links} stay-down links to judge");

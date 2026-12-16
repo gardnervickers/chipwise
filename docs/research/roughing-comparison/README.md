@@ -1,5 +1,7 @@
 # Comparing roughing cycles and removal fields
 
+Reproduce the Wavefront comparison at `a80ea7481`. The current driver only supports Continuous.
+
 Two independent research drivers compete with the existing Wavefront and Continuous level planners. The objective is less modeled elapsed time for comparable useful removal. The local experiment receives channel rails. The field experiment gets a closed center region and stock. Neither driver runs in the workbench.
 
 ## Decision

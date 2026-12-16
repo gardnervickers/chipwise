@@ -3,12 +3,17 @@
 //! Input: first line `RADIUS WIDTH_OF_CUT`, then `D n x y ...` domain rings
 //! and `M n x y ...` material rings.
 
-use chipwise_adaptive::{Input, Kind, P, plan, plan_continuous};
+use chipwise_adaptive::{Input, Kind, P, plan_continuous};
 
 fn main() {
-    let path = std::env::args()
-        .nth(1)
-        .expect("usage: adaptive-drv LEVEL.txt");
+    let mut args = std::env::args().skip(1);
+    let path = match (args.next(), args.next().as_deref(), args.next()) {
+        (Some(path), Some("--continuous"), None) => path,
+        _ => {
+            eprintln!("usage: adaptive-drv LEVEL.txt --continuous");
+            std::process::exit(2)
+        }
+    };
     let text = std::fs::read_to_string(path).expect("readable level file");
     let mut lines = text.lines();
     let head: Vec<f64> = lines
@@ -22,7 +27,7 @@ fn main() {
         let mut words = line.split_whitespace();
         let Some(tag) = words.next() else { continue };
         let values: Vec<f64> = words.skip(1).map(|v| v.parse().expect("number")).collect();
-        let ring: Vec<P> = values.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        let ring: Vec<P> = values.as_chunks::<2>().0.to_vec();
         match tag {
             "D" => domain.push(ring),
             "M" => material.push(ring),
@@ -42,28 +47,21 @@ fn main() {
         min_clearing_width: std::env::var("ADAPTIVE_MIN_WIDTH")
             .ok()
             .map(|v| v.parse().expect("number")),
-        trochoid_width: std::env::var("ADAPTIVE_TROCHOID_WIDTH")
-            .ok()
-            .map(|v| v.parse().expect("number")),
     };
-    let out = match std::env::args().nth(2).as_deref() {
-        None => plan(&input),
-        Some("--continuous") => plan_continuous(&input, &|| false, &|points, link| {
-            points
-                .windows(2)
-                .enumerate()
-                .map(|(i, p)| {
-                    chipwise_trig::hypot(p[1][0] - p[0][0], p[1][1] - p[0][1])
-                        / if link.contains(&i) { 20. } else { 10. }
-                })
-                .sum::<f64>()
-        })
-        .unwrap_or_else(|reason| {
-            eprintln!("{reason}");
-            std::process::exit(1)
-        }),
-        _ => panic!("usage: adaptive-drv LEVEL.txt [--continuous]"),
-    };
+    let out = plan_continuous(&input, &|| false, &|points, link| {
+        points
+            .windows(2)
+            .enumerate()
+            .map(|(i, p)| {
+                chipwise_trig::hypot(p[1][0] - p[0][0], p[1][1] - p[0][1])
+                    / if link.contains(&i) { 20. } else { 10. }
+            })
+            .sum::<f64>()
+    })
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(1)
+    });
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut load = out.load.clone();
     load.sort_by(f32::total_cmp);

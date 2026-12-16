@@ -1,72 +1,14 @@
-//! Fixed-axis roughing methods share geometry and cutting settings. Only
-//! an explicit per-operation choice selects the experimental planner.
+//! Fixed-axis adaptive roughing.
 
 use crate::engine::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
-/// The default roughing toolpath's client kind.
+/// The adaptive roughing toolpath's client kind.
 pub const KIND: &str = "adaptive";
-pub const LABEL: &str = "Adaptive Wavefront";
-pub const UNAVAILABLE: &str = "Adaptive Wavefront is not available in this build.";
+pub const LABEL: &str = "Adaptive Roughing";
+pub const UNAVAILABLE: &str = "Adaptive Roughing is not available in this build.";
 
-pub const CONTINUOUS_KIND: &str = "continuous";
-pub const CONTINUOUS_LABEL: &str = "Continuous Roughing";
-pub const CONTINUOUS_UNAVAILABLE: &str = "Continuous Roughing is not available in this build.";
-pub const CLIENT_KINDS: &[&str] = &[KIND, CONTINUOUS_KIND];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RoughingPlanner {
-    #[default]
-    Wavefront,
-    Continuous,
-}
-
-impl RoughingPlanner {
-    /// Unstamped operations carry the default method.
-    pub fn parse(method: Option<&str>) -> Result<Self, String> {
-        match method {
-            None | Some(KIND) => Ok(Self::Wavefront),
-            Some(CONTINUOUS_KIND) => Ok(Self::Continuous),
-            Some(other) => Err(format!("Unknown roughing method {other:?}.")),
-        }
-    }
-
-    /// In-memory jobs can bypass the file reader. Check the same pairing
-    /// before dispatch so a malformed method never invokes the default.
-    pub(crate) fn for_operation(op: &crate::Operation) -> Result<Self, String> {
-        use crate::authoring::CommandId;
-        if op.kind != super::OpKind::Roughing {
-            return Err("This operation cannot use a roughing method.".into());
-        }
-        match (op.command, op.method.as_deref()) {
-            (None, None) | (Some(CommandId::ClearMaterial), Some(_)) => {
-                Self::parse(op.method.as_deref())
-            }
-            _ => Err("Choose a roughing method under Clear material.".into()),
-        }
-    }
-
-    pub fn client_kind(self) -> &'static str {
-        match self {
-            Self::Wavefront => KIND,
-            Self::Continuous => CONTINUOUS_KIND,
-        }
-    }
-}
-
-/// The kernel's rule, which the roughing sections also leave room for.
+/// Conservative room for automatic tool selection and section sizing.
 pub use chipwise_adaptive::min_clearing_width;
-
-/// Free width for the tool centre below which a straight strip is cut with
-/// trochoidal loops instead of the ordinary passes. Above the minimum
-/// clearing width the ordinary passes still fit, but in a strip barely
-/// wider than that they shrink to short orbits joined by links.
-pub fn trochoid_width(radius: f64) -> f64 {
-    (1.25 * radius).max(min_clearing_width(radius))
-}
-
-/// Operation setting: cut narrow slots with trochoidal loops. On unless set
-/// to `false`; off, narrow strips are left and reported.
-pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
 
 /// Operation setting: leave every recognized hole along the tool axis for
 /// its hole operation. Off unless set to `true`; off, the bores the tool
@@ -77,7 +19,7 @@ pub const RESERVE_HOLES: &str = "reserve_holes";
 /// Off unless set to `true`; off, the planner chooses each entry.
 pub const OUTSIDE_ONLY: &str = "outside_only";
 
-/// How Adaptive Wavefront traverses roughing levels.
+/// Order of roughing levels.
 pub const TRAVERSAL: &str = "traversal";
 
 /// Order of cuts within a pocket or across adjacent shelves.
@@ -130,9 +72,8 @@ pub const BOUNDARY_CONTAINMENT: &str = "boundary_containment";
 /// for Inside and expands the outline for the other modes.
 pub const BOUNDARY_OFFSET: &str = "boundary_offset_mm";
 
-/// The largest tool diameter Adaptive Wavefront clears a pocket `span`
-/// wide with, leaving `allowance` on each wall: the tool, the allowances
-/// and [`min_clearing_width`] must fit across it.
+/// Estimated maximum tool diameter for a pocket of width `span`.
+/// Reserve `allowance` at each wall and [`min_clearing_width`] for entry.
 pub fn largest_tool_for(span: f64, allowance: f64) -> f64 {
     let room = span - 2.0 * allowance;
     // The free width left beside the tool shrinks as the tool grows, and
@@ -159,9 +100,9 @@ pub fn link_clearance(radius: f64) -> f64 {
     0.05 + 2.5 * radius / 24.0
 }
 
-/// The largest tool diameter Adaptive Wavefront enters a round bore of
-/// `diameter` with, leaving `allowance` on the wall: the tool-centre circle
-/// must hold the kernel's smallest helix and its minimum clearing width.
+/// Estimated maximum tool diameter for a round bore of `diameter`.
+/// Reserve `allowance` at the wall and room for the smallest helix and
+/// minimum clearing width.
 pub fn largest_tool_for_bore(diameter: f64, allowance: f64) -> f64 {
     let fits = |tool: f64| {
         let radius = 0.5 * tool;
@@ -184,8 +125,7 @@ pub fn largest_tool_for_bore(diameter: f64, allowance: f64) -> f64 {
     low
 }
 
-/// The roughing planner of a registry the application has not given
-/// Adaptive Wavefront.
+/// Placeholder until the application registers the adaptive planner.
 pub(crate) struct Unavailable;
 
 impl NextPlanner for Unavailable {

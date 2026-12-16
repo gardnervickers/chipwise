@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 use coupon::{Coupon, geometry, outcome, program, suggested};
 
@@ -1364,12 +1364,11 @@ fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
     assert!(!reason.contains("picked roughing floor"), "{reason}");
 }
 
-/// Roughing that leaves stock it cannot reach says so in one line on its
-/// row, with where. An 8 mm tool on the deep pocket's floor clears the two
-/// 13 mm lobes either side of the 8 mm boss, but cannot enter the 8 mm gaps
-/// between the boss and the long walls with its wall allowance.
+/// A cutter as wide as the neck cannot clear the entire gap beside
+/// the boss under one-sided engagement. The marker must point into
+/// the remaining material, clear of the protected boss.
 #[test]
-fn roughing_names_the_gaps_too_narrow_for_its_tool() {
+fn roughing_locates_engagement_limited_stock_beside_a_boss() {
     let coupon = Coupon::open(DEEP_BOSS_POCKET);
     let floor = coupon.part.analysis["faces"]
         .as_array()
@@ -1394,7 +1393,7 @@ fn roughing_names_the_gaps_too_narrow_for_its_tool() {
     let warning = &result["stockLeft"];
     let text = warning["text"].as_str().unwrap_or_default();
     assert_eq!(
-        text, "Stock left: gaps too narrow for the 8 mm tool",
+        text, "Stock left: cut limited by radial engagement",
         "{warning}"
     );
     let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());

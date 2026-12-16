@@ -11,11 +11,11 @@ use chipwise_stockview::{Built, DexelStock, StockBlank, StockBuilder, StockView}
 
 #[path = "support/coupon.rs"]
 mod coupon;
+#[path = "support/roughing.rs"]
+mod roughing;
 #[path = "../../chipwise-gate-extension/tests/voxel/model.rs"]
 #[allow(dead_code)]
 mod voxel;
-#[path = "support/wavefront.rs"]
-mod wavefront;
 
 use voxel::VoxelStock;
 
@@ -78,7 +78,7 @@ fn a_job_plans_on_a_stock_model_written_outside_the_core() {
     let builder = Arc::new(Voxels::default());
     let mut planner = Planner::default().with_stock_builder(builder.clone());
     let planned = planner
-        .plan_with_final_stock_with_registry(&coupon.part, job.clone(), wavefront::registry())
+        .plan_with_final_stock_with_registry(&coupon.part, job.clone(), roughing::registry())
         .unwrap();
     for id in [&facing, &profile] {
         let result = coupon::outcome(&planned, id);
@@ -120,7 +120,7 @@ fn a_job_plans_on_a_stock_model_written_outside_the_core() {
     // to the same toolpath. That stock is the first plan's, found by the
     // toolpath that cut it, and the blank is not built again.
     let again = planner
-        .plan_with_final_stock_with_registry(&coupon.part, job, wavefront::registry())
+        .plan_with_final_stock_with_registry(&coupon.part, job, roughing::registry())
         .unwrap();
     assert_eq!(source(&again, &facing), OperationPlanningSource::Reused);
     assert_eq!(source(&again, &profile), OperationPlanningSource::Planned);

@@ -92,7 +92,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
-                if chipwise_cam::spec::adaptive::CLIENT_KINDS.contains(&kind) {
+                if kind == chipwise_cam::spec::adaptive::KIND {
                     actions.push(field("Reduce stepdown…", "stepdown"));
                     if detail.is_empty() {
                         detail =
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_long_planner_message_gets_a_plain_title_and_keeps_its_words_as_details() {
-        let reason = "Wavefront Adaptive (Link): Wavefront Adaptive (Linking) at [24.86245353159852, 1.2020202020202007, 35.1770767654423] mm — Prepared level 0 pass 26, source chord 2653, move 2649 (Rapid): dexel stock cutter contact (depth is a certified lower bound), contact depth 0.001381717 mm";
+        let reason = "Adaptive Roughing (Link): Adaptive Roughing (Linking) at [24.86245353159852, 1.2020202020202007, 35.1770767654423] mm — Prepared level 0 pass 26, source chord 2653, move 2649 (Rapid): dexel stock cutter contact (depth is a certified lower bound), contact depth 0.001381717 mm";
         let info = refusal(
             &json!({"status":"refused","reason":reason}),
             "x",
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(info["title"], "A rapid move would touch stock");
         assert_eq!(info["detail"], "");
         let technical = info["technical"].as_str().unwrap();
-        assert!(technical.starts_with("Wavefront Adaptive (Linking) at [24.86, 1.2, 35.18] mm"));
+        assert!(technical.starts_with("Adaptive Roughing (Linking) at [24.86, 1.2, 35.18] mm"));
         // A short plain reason is still the title, with nothing behind it.
         let info = refusal(
             &json!({"status":"refused","reason":"Rough: not available in this build"}),

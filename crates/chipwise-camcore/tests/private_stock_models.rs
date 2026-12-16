@@ -4,7 +4,7 @@
 //! judged against (#75, #136). This ratchet lists the types in strategy and
 //! adapter crates whose names say they hold stock, a grid or a mask. The
 //! allowlist names the ones that are not a stock model: descriptions of a
-//! stock query, and the Wavefront kernel's bitmap of one level's material,
+//! stock query, and the Continuous kernel's bitmap of one level's material,
 //! which only proposes moves. A new type either reads the stock view
 //! instead or is added here with that case made in review.
 

@@ -4243,8 +4243,7 @@ mod tests {
     }
 }
 
-/// The library's strategies: the built-in ones, with Adaptive Wavefront
-/// planning every roughing operation when it is built in.
+/// The library's strategy registry includes the native Adaptive Roughing provider.
 pub(crate) fn application_registry() -> &'static NextRegistry {
     chipwise::plan::registry()
 }

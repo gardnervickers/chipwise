@@ -88,7 +88,7 @@ All lengths are millimetres. A plane maps local chart coordinates into the part.
 | Facing, flat finish and slot | Top, selected plane or slot endpoints, boundaries, end conditions, retained wall and floor stock | Coverage, row ordering, passes, entry and island navigation |
 | Chamfer and trace | Contours, side, edge section or stroke depth, depth reference and stock offsets | Compensation, pass subdivision, approach and collision trimming |
 | Parallel, waterline, steep and shallow, scallop and swarf | Contact surfaces, containment, slope and depth band, normal or flank offset and quality objective | Contact sampling, step adaptation, guide construction, tilt and joins |
-| Roughing | Depth-dependent removal footprint and stops, protected surfaces, keep-outs, retained stock and access constraints | Wavefront, traversal, successive level stock, reachability and revisits |
+| Roughing | Depth-dependent removal footprint and stops, protected surfaces, keep-outs, retained stock and access constraints | Continuous front propagation, traversal, successive level stock, reachability and revisits |
 | Rest roughing, rest finishing and pencil | Selected domain, reference cutter or stock basis, residual thresholds and final allowance | Which uncut regions qualify at each stage, contact and engagement |
 | Wrapped pocket and trace, rotary roughing and finishing | Cylinder, axial and angular extent, selected contours or surfaces, radius or depth bounds and allowance | Periodic seams, run-off, entries, live stock and rotary solutions |
 

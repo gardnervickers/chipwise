@@ -129,7 +129,6 @@ settings! {
     CUT_DIRECTION = ("cutDirection", "cut_direction", "Cut direction", None, Choice(&["climb", "conventional"]), Some(Text("climb")), Essential, choices = options!("climb" => "Climb", "conventional" => "Conventional"));
     CONTOUR_BOTH_WAYS = ("bothWays", "both_ways", "Both ways", None, ValueKind::Bool("Choose whether to alternate the direction of passes on open contours."), Some(Bool(false)), Standard);
     ENGAGEMENT = ("radialEngagementPct", "max_engagement_pct", "Radial engagement", Pct, Percent, None, Standard);
-    STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "automatic"]), None, Hidden, choice_error = Some("Choose a roughing method in the toolpath picker."), choices = options!("adaptive" => "Adaptive", "automatic" => "Automatic"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     FLOOR_OPENINGS = ("openingMode", "opening_mode", "Holes and pockets", None, Choice(&["keep", "over", "overAndInto"]), Some(Text("keep")), Standard, choices = options!("keep" => "Keep openings", "over" => "Machine over", "overAndInto" => "Machine over and into"), family = SettingFamily::Geometry);
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Maximum opening width", Mm, NonNegative, Some(Number(50.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(VisibleWhen::In { key: "openingMode", values: &["over", "overAndInto"] }));
@@ -143,7 +142,7 @@ settings! {
     // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.
     BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "overhang", "exterior_only", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "overhang" => "Tool outside boundary (overhang)", "exterior_only" => "Exterior only"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     BOUNDARY_OFFSET = ("boundaryOffset", "boundary_offset_mm", "Additional offset", Mm, Signed, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
-    // Adaptive Wavefront's hole and entry policy; the spellings are
+    // Adaptive Roughing's hole and entry policy; the spellings are
     // spec::adaptive's RESERVE_HOLES and OUTSIDE_ONLY keys.
     RESERVE_HOLES = ("reserveHoles", "reserve_holes", "Reserve holes", None, ValueKind::Bool("Choose whether to leave recognized holes for their hole operations."), Some(Bool(false)), Standard, family = SettingFamily::Geometry);
     OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Links);

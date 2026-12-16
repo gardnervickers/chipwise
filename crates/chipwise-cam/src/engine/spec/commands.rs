@@ -136,24 +136,10 @@ static COMMANDS: &[Command] = &[
         search: &["rough", "roughing", "clear", "pocket", "adaptive"],
         methods: &[
             method(
-                "adaptive",
+                super::adaptive::KIND,
                 super::adaptive::LABEL,
                 super::adaptive::KIND,
-                &[
-                    "adaptive",
-                    "wavefront",
-                    "roughing",
-                    "hsm",
-                    "trochoidal",
-                    "pocket",
-                    "3d",
-                ],
-            ),
-            method(
-                super::adaptive::CONTINUOUS_KIND,
-                super::adaptive::CONTINUOUS_LABEL,
-                super::adaptive::CONTINUOUS_KIND,
-                &["continuous", "experimental", "roughing", "pocket", "3d"],
+                &["adaptive", "roughing", "hsm", "pocket", "3d"],
             ),
             method("rest", "Rest roughing", "restRough", &["rest", "leftover"]),
             method(
@@ -437,13 +423,6 @@ pub fn command(id: CommandId) -> &'static Command {
 }
 
 pub fn find_method(command: CommandId, id: &str) -> Option<&'static Method> {
-    // The roughing methods of earlier builds are Adaptive Wavefront now.
-    let id = match (command, id) {
-        (CommandId::ClearMaterial, "wavefront" | "classic_adaptive" | "rough3d" | "pocket") => {
-            "adaptive"
-        }
-        _ => id,
-    };
     self::command(command)
         .methods
         .iter()
@@ -727,17 +706,10 @@ mod tests {
             };
             derive_method(&op).map(|(command, method)| (command.as_str(), method.id))
         };
-        for overrides in [
-            json!({}),
-            json!({"strategy": "adaptive"}),
-            json!({"strategy": "pocket"}),
-            json!({"strategy": "adaptive_experimental"}),
-        ] {
-            assert_eq!(
-                derive("roughing", overrides),
-                Some(("clear_material", "adaptive"))
-            );
-        }
+        assert_eq!(
+            derive("roughing", json!({})),
+            Some(("clear_material", "adaptive"))
+        );
         assert_eq!(derive("holes", json!({})), Some(("machine_holes", "drill")));
         assert_eq!(
             derive("holes", json!({"peck_mm": 2})),

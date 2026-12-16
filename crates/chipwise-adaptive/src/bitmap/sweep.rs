@@ -268,12 +268,20 @@ mod tests {
         for r in [0.23, 0.99, 3.0, 16.125, 128.0] {
             let mut material = stock(137, 77);
             for i in (0..material.height).step_by(3) {
-                material.clear_span(i as i64, 0, 80);
+                Bitmap::words_of(
+                    material.width,
+                    material.height,
+                    material.stride,
+                    i as i64,
+                    0,
+                    80,
+                    |word, mask| material.words[word] &= !mask,
+                );
             }
             for _ in 0..40 {
                 let mut left = material.clone();
                 let mut a = [sample() * 180.0 - 20.0, sample() * 100.0 - 15.0];
-                left.disc_clear(a[0], a[1], r);
+                check(&mut left, a, a, r);
                 for step in [0.1, 1.0, 40.0, 200.0] {
                     let b = [
                         a[0] + step * (sample() - 0.5),

@@ -1,4 +1,4 @@
-//! Adaptive Wavefront clears every recognized hole its tool reaches unless
+//! Adaptive Roughing clears every recognized hole its tool reaches unless
 //! the toolpath reserves holes (#593), read from the posted replay's stock
 //! of `bores.step`: a 44 x 30 x 12 plate with a 16 x 6 flat-bottomed bore at
 //! X-11 and a 14 x 4 counterbore over a 6 mm through hole at X11, whose

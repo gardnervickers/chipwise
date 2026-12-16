@@ -1,12 +1,11 @@
 //! A planner that prices cuts with the chosen feed must replan geometry
 //! when it changes, even if only the stamped rates ultimately differ.
 use chipwise_cam::{
-    Job, Operation, OperationPlanningSource, Planned, Planner, analyse_step,
-    authoring::{self, CommandId},
+    Job, Operation, OperationPlanningSource, Planned, Planner, analyse_step, authoring,
     engine::NextRegistry,
     spec::{OpKind, adaptive},
 };
-use chipwise_s5_adapter::{NativeAdapter, Settings};
+use chipwise_s5_adapter::NativeAdapter;
 use chipwise_toolpath::{Feed, MoveKind, Span};
 use serde_json::json;
 
@@ -14,11 +13,7 @@ use serde_json::json;
 fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
     let part = analyse_step(include_bytes!("../../../fixtures/coupons/pocket.step")).unwrap();
     let mut registry = NextRegistry::with_builtin_strategies();
-    registry.register_recorded_strategy(
-        OpKind::Roughing,
-        NativeAdapter::built_in(Settings::default()),
-        "Native roughing",
-    );
+    registry.register_recorded_strategy(OpKind::Roughing, NativeAdapter, adaptive::LABEL);
     let mut planner = Planner::default();
     const ROUGH: &str = "3c1275d1-1008-407e-ba03-abb216640731";
     let mut op = Operation {
@@ -54,17 +49,14 @@ fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
     authoring::stamp_job(&mut job);
     assert_eq!(job.operations[0].method.as_deref(), Some(adaptive::KIND));
     assert_eq!(source(&plan(&mut planner, &job)), Reused);
-    authoring::change_method(
-        &mut job.operations[0],
-        CommandId::ClearMaterial,
-        adaptive::CONTINUOUS_KIND,
-    );
-    for feed in [600., 660.] {
-        job.operations[0]
-            .overrides
-            .insert("feed_mm_min".into(), json!(feed));
+    for (key, rate) in [
+        ("feed_mm_min", 660.),
+        ("ramp_mm_min", 173.),
+        ("plunge_mm_min", 127.),
+    ] {
+        job.operations[0].overrides.insert(key.into(), json!(rate));
         let edited = plan(&mut planner, &job);
-        assert_eq!(source(&edited), Computed);
+        assert_eq!(source(&edited), Computed, "{key}");
         let path = edited
             .programs
             .iter()
@@ -82,7 +74,7 @@ fn continuous_replans_a_feed_edit_and_matches_independent_planning() {
             .filter(|m| m.kind == MoveKind::Cut)
             .peekable();
         assert!(cuts.peek().is_some());
-        assert!(cuts.all(|m| m.feed == Feed::PerMinute(feed)));
+        assert!(cuts.all(|m| m.feed == Feed::PerMinute(660.)));
         let repeat = plan(&mut planner, &job);
         assert_eq!(source(&repeat), Reused);
         let fresh = plan(&mut Planner::without_plan_reuse(), &job);

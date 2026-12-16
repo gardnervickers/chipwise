@@ -1,20 +1,17 @@
-//! Planar interchange format shared by the baseline dump and future planners.
+//! Planar roughing levels and the cuts proposed for audit.
 //! Coordinates are signed chart millimetres. Every point after the first tags
 //! the chord from the previous point with its move kind. The first is an anchor.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub type Point = [f64; 2];
 pub type Polylines = Vec<Vec<Point>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum MoveKind {
     Rapid,
-    Lead,
-    Plunge,
     Ramp,
     Cut,
-    WallContour,
     Link,
     /// Fed straight down through air the tool has cleared, at the travel
     /// feed. It stops short of the floor: the last of the drop is a Link.
@@ -22,13 +19,7 @@ pub enum MoveKind {
     Retract,
 }
 
-impl MoveKind {
-    pub fn is_entry(self) -> bool {
-        matches!(self, Self::Plunge | Self::Ramp)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct PathPoint {
     pub x: f64,
     pub y: f64,
@@ -43,7 +34,7 @@ impl PathPoint {
 }
 
 /// Closed rings use nonzero winding, with CCW exterior rings and CW holes.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Section {
     pub stock_polylines: Polylines,
     pub removable_polylines: Polylines,
@@ -52,7 +43,7 @@ pub struct Section {
     pub protected_polylines: Polylines,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Level {
     pub level: usize,
     pub top: f64,
@@ -60,14 +51,7 @@ pub struct Level {
     pub tool_radius: f64,
     pub stepover: f64,
     pub max_engagement_rad: f64,
-    /// Cut narrow straight strips with trochoidal loops.
-    #[serde(default = "on")]
-    pub trochoid: bool,
     pub section: Section,
-}
-
-fn on() -> bool {
-    true
 }
 
 impl Level {
@@ -75,7 +59,7 @@ impl Level {
         self.top - self.depth
     }
 
-    pub fn validate(&self, path: &[PathPoint]) -> Result<(), &'static str> {
+    pub fn validate(&self) -> Result<(), &'static str> {
         if !self.stepdown().is_finite() || self.stepdown() <= 0.0 {
             return Err("top and depth must define a positive stepdown");
         }
@@ -102,11 +86,6 @@ impl Level {
         }) {
             return Err("invalid section polyline");
         }
-        if path.iter().any(|point| {
-            !point.x.is_finite() || !point.y.is_finite() || !point.z_chart_depth.is_finite()
-        }) {
-            return Err("nonfinite path point");
-        }
         Ok(())
     }
 }
@@ -119,7 +98,6 @@ pub struct PostedModel {
     /// Feed for helical and ramped descents.
     pub ramp_feed_mm_min: f64,
     pub flute_length_mm: f64,
-    pub blank_min: [f64; 3],
     pub blank_max: [f64; 3],
 }
 
@@ -142,30 +120,13 @@ pub(crate) struct LevelGap {
     pub(crate) depth: f64,
 }
 
-pub(crate) struct LevelPass {
-    pub(crate) points: Vec<Point>,
-    /// Only this version can be split if a cut is refused.
-    pub(crate) plain: Option<Vec<Point>>,
-}
-
-impl From<Vec<Point>> for LevelPass {
-    fn from(points: Vec<Point>) -> Self {
-        Self {
-            points,
-            plain: None,
-        }
-    }
-}
-
 /// One level as the planner proposes it. The judge decides every move.
 pub struct LevelPlan {
     /// The ordered cutting passes, as chart points.
-    pub(crate) passes: Vec<LevelPass>,
+    pub(crate) passes: Polylines,
     pub(crate) entries: Vec<HelixEntry>,
     /// For each pass, the floor route the planner proposes to its start.
     pub(crate) proposed: Vec<Option<Vec<Point>>>,
-    /// Centre domain checked for a cutting arrival on a taper wall.
-    pub(crate) wall_domain: Option<Polylines>,
     pub(crate) gaps: Vec<LevelGap>,
 }
 

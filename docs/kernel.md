@@ -148,14 +148,16 @@ that needs no replay.
 
 ## Adaptive roughing
 
-Under **Add toolpath → Clear material**, **Adaptive Wavefront** remains
-the default. **Continuous Roughing** is experimental. It uses the same
-tool recipe, selected region, allowances and roughing order. The method
-chooses how to cut each level. Roughing order chooses which level comes next.
-An unavailable method or an unresolved entry never switches planners.
+**Add toolpath → Clear material → Adaptive Roughing** uses the continuous
+planner for every level. The entry search keeps independent starts on
+opposite sides of narrow passages. A front already in the cut can continue
+through a narrower region if each chord fits and respects the engagement
+limit. A blocked entry leaves an explicit gap.
+The [connected feature trials](research/roughing-breadth/README.md)
+measure this distinction separately from roughing order.
 
 On a turn, equal spacing between centerlines can expose very different
-amounts of the cutter. [Continuous Roughing](../crates/chipwise-adaptive/DESIGN.md#continuous-roughing)
+amounts of the cutter. [Adaptive Roughing](../crates/chipwise-adaptive/DESIGN.md)
 measures new material on the climb side of each directed cut. It tries the
 exit, travel and first part of the next cut together. A checked lift is
 still possible. The bound applies to level cuts, with a separate helical

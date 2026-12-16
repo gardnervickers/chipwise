@@ -1422,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn the_roughing_pickers_start_low_without_pinning_other_operations() {
+    fn the_roughing_picker_starts_low_without_pinning_other_operations() {
         for kind in manifest()["toolpathKinds"].as_array().unwrap() {
             let heights = &kind["picker"]["initialParams"]["heights"];
             if kind["nativeKind"] == chipwise_cam::spec::targets::ROUGHING {
@@ -1433,7 +1433,7 @@ mod tests {
         }
     }
 
-    /// Both roughing methods offer hole reservation under Geometry and
+    /// Adaptive Roughing offers hole reservation under Geometry and
     /// outside entry under Linking, both editable checkboxes that start off.
     /// No other toolpath offers either.
     #[test]
@@ -1487,8 +1487,8 @@ mod tests {
             .filter(|method| method["available"] == true)
             .map(|method| method["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(offered.len(), 24);
-        assert!(offered.contains(chipwise_cam::spec::adaptive::CONTINUOUS_KIND));
+        assert_eq!(offered.len(), 23);
+        assert!(offered.contains(chipwise_cam::spec::adaptive::KIND));
         assert!(offered.contains("contour"));
         assert!(!offered.contains("wallFinish"));
         for kind in manifest["toolpathKinds"].as_array().unwrap() {

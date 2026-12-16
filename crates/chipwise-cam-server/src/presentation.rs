@@ -1977,7 +1977,6 @@ fn client_params(tags: &Map<String, Value>) -> Map<String, Value> {
 fn client_param_value(key: &str, value: &Value) -> Value {
     match (key, value.as_str()) {
         ("linking", Some("one-way")) => json!("oneWay"),
-        ("strategy", Some("raster")) => json!("zigzag"),
         (_, _) => value.clone(),
     }
 }

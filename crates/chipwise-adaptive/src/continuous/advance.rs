@@ -53,7 +53,8 @@ impl Planner {
         let from = self.fine(p);
         let ok = |l| stock.contact(from, self.fine(at(l)), radius).width <= width;
         let mut upper = (lambda + step).min(cap);
-        if !self.clear_at(at(upper)) {
+        let clear = self.domain.clearance(self.coarse(at(upper))) * self.cg >= WALL_MARGIN;
+        if !clear {
             let (mut lo, mut hi) = (0., upper);
             for _ in 0..18 {
                 let mid = (lo + hi) / 2.;

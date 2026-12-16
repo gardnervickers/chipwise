@@ -163,7 +163,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Radial engagement",
             "radialBite",
-            "The maximum bite into fresh stock, as a percentage of cutter diameter. It follows stepover unless you set a limit here or in the job. At 15%, a 6 mm tool takes at most 0.9 mm on a straight wall.",
+            "The maximum bite into fresh stock follows stepover unless you set a limit here or in the job. At 15%, a 6 mm tool takes at most 0.9 mm. Adaptive Roughing uses the smallest of this limit, stepover and half the tool diameter. The opening ramp is separate.",
         ),
     ),
     (
@@ -618,16 +618,7 @@ const COMMON: &[(&Setting, Card)] = &[
 // explanations here, where the workbench aliases and variants are known.
 const PER_KIND: &[(&[&str], &Setting, Card)] = &[
     (
-        &[adaptive::CONTINUOUS_KIND],
-        &ENGAGEMENT,
-        Card(
-            "Radial engagement",
-            "radialBite",
-            "Limits the bite into fresh stock through turns and re-entry. A 15% limit on a 6 mm tool gives 0.9 mm. Continuous Roughing uses the smallest of this limit, stepover and half the tool diameter. The opening ramp is separate.",
-        ),
-    ),
-    (
-        adaptive::CLIENT_KINDS,
+        &[adaptive::KIND],
         &LEAVE_FLOORS,
         Card(
             "Floor allowance",
@@ -636,7 +627,7 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         ),
     ),
     (
-        adaptive::CLIENT_KINDS,
+        &[adaptive::KIND],
         &STEPOVER,
         Card(
             "Roughing stepover",
@@ -929,7 +920,7 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         for (part, card) in parts {
             field["partHelp"][*part] = card.value();
         }
-        if key == HEIGHTS.client && adaptive::CLIENT_KINDS.contains(&kind) {
+        if key == HEIGHTS.client && kind == adaptive::KIND {
             field["partHelp"]["retraction"] = Card(
                 "Between passes",
                 "lowTransfer",

@@ -1,7 +1,9 @@
 //! Coverage of a level by the paths the kernel emits, swept exactly and
 //! measured independently of its stock bitmap.
 
-use chipwise_adaptive::{Input, Kind, Output, P, plan};
+mod common;
+use chipwise_adaptive::{Input, Kind, Output, P};
+use common::plan;
 
 /// A rectangle `w` by `h` centred on `c`, turned by `angle`.
 fn turned_rect(c: P, w: f64, h: f64, angle: f64) -> Vec<P> {
@@ -127,10 +129,9 @@ fn a_block_in_air_is_swept_wherever_the_march_removed_material() {
             domain: vec![turned_rect(c, a + 4.0 * r, b + 4.0 * r, t)],
             material: vec![material.clone()],
             cell: None,
-            // The application's settings for this tool.
+            // Exercise an explicit minimum guide width.
             min_clearing_width: Some(2.25),
             link_clearance: Some(0.05 + 2.5 * r / 24.0),
-            trochoid_width: None,
         });
         let case = format!("{a} x {b} at {angle}°, width of cut {w}");
         // The kernel's own replay of what it emitted agrees.
@@ -141,7 +142,7 @@ fn a_block_in_air_is_swept_wherever_the_march_removed_material() {
         // to 0.02 mm².
         assert!(left < 1e-3, "{case}: {left} mm² uncut");
         let load = out.load.iter().copied().fold(0.0, f32::max);
-        assert!(load <= 1.25, "{case}: load {load}");
+        assert!(load <= 1.0, "{case}: load {load}");
     }
 }
 
@@ -149,7 +150,7 @@ fn a_block_in_air_is_swept_wherever_the_march_removed_material() {
 /// closer than sqrt(2)*0.30 by a radius 3 tool. Measure progress toward
 /// that bound from the actual swept path in two different pockets.
 #[test]
-fn corner_revisits_reduce_reachable_stock_without_crossing_either_wall() {
+fn cutting_chords_respect_the_corner_leave_at_both_headings() {
     let r = 3.;
     let leave = 0.30;
     for (w, h, degrees, sign) in [(16., 22., 0.0_f64, 1.), (14., 13., 27., -1.)] {
@@ -167,7 +168,6 @@ fn corner_revisits_reduce_reachable_stock_without_crossing_either_wall() {
             cell: None,
             min_clearing_width: Some(2.25),
             link_clearance: Some(0.3625),
-            trochoid_width: Some(3.75),
         };
         let plan = plan(&input);
         let (s, c) = angle.sin_cos();
@@ -179,26 +179,44 @@ fn corner_revisits_reduce_reachable_stock_without_crossing_either_wall() {
             let (u, v) = (u - w / 2. + r, v - h / 2. + r);
             [(u + v) / 2_f64.sqrt(), (v - u) / 2_f64.sqrt()]
         };
-        let remaining = |revisited: bool| {
-            let mut stock = f64::INFINITY;
-            for motion in plan.motions.iter().filter(|m| m.kind == Kind::Cut) {
-                let points = if revisited {
-                    &motion.points
-                } else {
-                    motion.plain.as_ref().unwrap_or(&motion.points)
-                };
-                for pair in points.windows(2) {
-                    if let Some((_, high)) = swept_row(local(pair[0]), local(pair[1]), r, 0.) {
-                        stock = stock.min(r - high);
-                    }
+        let mut stock = f64::INFINITY;
+        for motion in plan.motions.iter().filter(|m| m.kind == Kind::Cut) {
+            for pair in motion.points.windows(2) {
+                if let Some((_, high)) = swept_row(local(pair[0]), local(pair[1]), r, 0.) {
+                    stock = stock.min(r - high);
                 }
             }
-            stock
-        };
-        let (before, after) = (remaining(false), remaining(true));
+        }
         assert!(
-            after >= leave * 2_f64.sqrt() && after + 0.02 < before,
-            "{degrees}° {before} -> {after}"
+            stock.is_finite() && stock >= leave * 2_f64.sqrt(),
+            "{degrees}° {stock}"
+        );
+    }
+}
+
+/// A round cutter leaves the corners of a rectangular pocket. Check the
+/// whole reported residual, including stock left while turning at the wall.
+/// Material starts at the origin, aligned to the planner's cell centres.
+#[test]
+fn wall_turns_account_for_uncut_corner_stock_at_two_tool_sizes() {
+    for r in [6., 3.] {
+        let centre = [30., 22.];
+        let material = turned_rect(centre, 60., 44., 0.);
+        let out = plan(&Input {
+            radius: r,
+            width_of_cut: 0.25 * r,
+            domain: vec![turned_rect(centre, 60. - 2. * r, 44. - 2. * r, 0.)],
+            material: vec![material.clone()],
+            cell: None,
+            min_clearing_width: None,
+            link_clearance: None,
+        });
+        let left = uncut_area(&out, r, &material, out.cell);
+        assert_eq!(left, out.left_area);
+        let corners = (4. - std::f64::consts::PI) * r * r;
+        assert!(
+            left >= corners && left < corners + 0.02 * out.target_area,
+            "R{r}: left {left}"
         );
     }
 }

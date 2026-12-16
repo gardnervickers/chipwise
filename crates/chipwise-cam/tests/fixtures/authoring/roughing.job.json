@@ -10,7 +10,7 @@
       "method": "adaptive",
       "name": "Adaptive pocket",
       "enabled": false,
-      "overrides": {"strategy": "adaptive", "bottom_allowance_mm": 0, "radial_allowance_mm": 0.0, "stepover_mm": 1.2},
+      "overrides": {"bottom_allowance_mm": 0, "radial_allowance_mm": 0.0, "stepover_mm": 1.2},
       "targets": {"faces": [12, 14]}
     },
     {

@@ -10,10 +10,7 @@ use chipwise_cam::{
     finish_selection::{AvoidSpec, BoundarySource, BoundarySpec},
     fixtures::lowest_side_depth,
     intent::{PlanarSources, RoughingExclusion, RoughingIntent, RoughingVise},
-    spec::{
-        adaptive::{RoughingPlanner, Traversal},
-        params,
-    },
+    spec::{adaptive::Traversal, params},
 };
 use chipwise_camcore::{
     pattern::{PatternCtx, PreparedJudge},
@@ -43,7 +40,7 @@ use super::{
     shoulder,
 };
 use crate::{
-    polygon_flow::{approached, beside, joined, standing, standing_removable},
+    level::{approached, beside, joined, standing, standing_removable},
     section::{Level, MoveKind, PathPoint, Polylines, PostedModel, Section},
 };
 
@@ -89,7 +86,6 @@ pub(super) struct Cutting<'a> {
 
 pub(super) struct Recipe<'a> {
     pub goal: &'a RoughingIntent,
-    pub method: RoughingPlanner,
     pub cutting: Cutting<'a>,
 }
 
@@ -137,7 +133,6 @@ const SLAB_SEARCH_PITCH_MM: f64 = 0.4;
 
 pub(super) fn resolve<'a>(
     input: &'a NextPlanInput<'a>,
-    name: &str,
 ) -> Result<(RoughingIntent, Cutting<'a>), String> {
     // A picked machining boundary is moved for the tool before anything
     // reads the footprint it limits.
@@ -223,7 +218,7 @@ pub(super) fn resolve<'a>(
             .filter(|value| value.is_finite())
             .ok_or_else(|| format!("Missing finite roughing setting {key}"))
     };
-    use chipwise_cam::spec::adaptive::{OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
+    use chipwise_cam::spec::adaptive::{LABEL, OUTSIDE_ONLY, RESERVE_HOLES, TRAVERSAL};
     let reserve_holes = flag(parameter(RESERVE_HOLES), "Reserve holes")?;
     let outside_only = flag(parameter(OUTSIDE_ONLY), "Outside entry only")?;
     // The angle shapes the entry even when an explicit feed is stamped.
@@ -231,7 +226,7 @@ pub(super) fn resolve<'a>(
     let traversal = Traversal::parse(Some(parameter(TRAVERSAL)).filter(|value| !value.is_null()))?;
     if parameter("cut_direction") != "climb" {
         return Err(format!(
-            "{name} cuts climb only. Set the cut direction to climb."
+            "{LABEL} cuts climb only. Set the cut direction to climb."
         ));
     }
     let engagement = number("max_engagement_pct")?;
@@ -280,9 +275,7 @@ pub(super) fn resolve<'a>(
                 .map(|diameter| FINE_STEPDOWN_RATIO * diameter)
         })
         .filter(|step| step.is_finite() && *step > 0.0 && *step < params.stepdown);
-    // The feeds are stamped by move kind, and the
-    // links are decided with their values under a question the plan
-    // asks (see `LivePattern`). Continuous also keys geometry by feed.
+    // Feeds affect both cutting geometry and the cost of travel.
     let operation = input.operation;
     let machine_feed = input.machine.max_feed_mm_min;
     if !operation.ask(Arc::new(move |operation| {
@@ -303,10 +296,14 @@ pub(super) fn resolve<'a>(
             )
             .ok_or_else(|| "Cut and entry feed must be positive".to_owned())
     };
-    let cut_feed = stamp(0, &[Kind::Cut, Kind::Lead, Kind::Retract])?;
+    let cut_feed = stamp(0, &[Kind::Cut, Kind::Retract])?;
     // A plunge through cleared space is published as a Link.
     let entry_feed = stamp(1, &[Kind::Plunge, Kind::Link])?;
     let ramp_feed = stamp(2, &[Kind::Ramp])?;
+    let planned = [cut_feed, entry_feed, ramp_feed];
+    operation.ask(Arc::new(move |operation| {
+        feeds(operation, machine_feed).is_ok_and(|feeds| feeds == planned)
+    }));
     // Protect all upward flats in the cutting chart, including the top
     // of the part under excess stock and islands inside a boundary.
     // The picks and setup independently determine which depths to visit.
@@ -473,12 +470,6 @@ pub(super) fn resolve<'a>(
                 .into_inner()
                 .z
         }),
-        trochoid: input
-            .operation
-            .overrides()
-            .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
         keep_outs,
         region,
         centre_limit,
@@ -879,7 +870,6 @@ impl Recipe<'_> {
         // The enclosure starts FULL. Stock cavities and prior swept columns
         // are never assumed clear on the strength of a bounding box.
         Ok(PostedModel {
-            blank_min,
             blank_max,
             cut_feed_mm_min: self.cutting.cut_feed,
             entry_feed_mm_min: self.cutting.entry_feed,
@@ -1007,7 +997,7 @@ impl Recipe<'_> {
     }
 
     /// Read the whole wall target, including strips narrower than a stock
-    /// sample. The guided front and chronological motion audit decide what
+    /// sample. The kernel and chronological motion audit decide what
     /// can be cut. Skipping those strips in rolling would defeat the check
     /// that the depth-first schedule has covered its original target.
     pub(super) fn taper_wall(
@@ -1138,7 +1128,7 @@ impl Recipe<'_> {
             // A preceding operation can have cut the same plane too. Look
             // for that cut above the floor in the actual tool frame.
             let height = level.depth + 0.5 * pitch.min(level.stepdown());
-            crate::polygon_flow::prior_cut_fringe(
+            crate::level::prior_cut_fringe(
                 &mut level.section.removable_polylines,
                 pitch,
                 |[x, y]| {
@@ -1312,10 +1302,9 @@ impl Recipe<'_> {
             tool_radius: ctx.cutter.profile().max_radius(),
             stepover: self.goal.params.stepover,
             max_engagement_rad: self.goal.params.max_engagement,
-            trochoid: self.goal.trochoid,
             section,
         };
-        level.validate(&[]).map_err(str::to_owned)?;
+        level.validate().map_err(str::to_owned)?;
         Ok(level)
     }
 }
@@ -2029,7 +2018,6 @@ mod tests {
             tool_radius: 1.,
             stepover: 0.25,
             max_engagement_rad: 1.,
-            trochoid: false,
             section: Section {
                 stock_polylines: vec![rib.clone()],
                 removable_polylines: vec![rib.clone()],

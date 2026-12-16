@@ -2070,7 +2070,7 @@ impl CutContext<'_> {
             cut["radial_allowance_mm"] = json!(radial_stock);
         }
         if kind == Roughing {
-            // Adaptive Wavefront holds the radial engagement, so the solver
+            // Adaptive Roughing holds the radial engagement, so the solver
             // picks the stepdown up to the roughing profile's depth: deep
             // cuts with thin steps, as deep as the tool's deflection and
             // reach allow (#310). Overrides still win.
@@ -2195,7 +2195,7 @@ impl CutContext<'_> {
         let mut limited_by_climb = false;
         if kind == Roughing {
             // A slot or profile can borrow roughing cutting data without
-            // using either roughing planner's pass geometry.
+            // using the adaptive planner's pass geometry.
             let width = if model == CutModel::Roughing {
                 wanted[setting::STEPOVER.native]
                     .as_f64()
@@ -2209,10 +2209,7 @@ impl CutContext<'_> {
                 diameter(tool),
                 width,
             )?;
-            let cap = if model == CutModel::Roughing
-                && crate::spec::adaptive::RoughingPlanner::for_operation(operation)?
-                    == crate::spec::adaptive::RoughingPlanner::Continuous
-            {
+            let cap = if model == CutModel::Roughing {
                 let width = chipwise_adaptive::continuous_width(diameter(tool) * 0.5, cap);
                 limited_by_climb = width < cap;
                 width

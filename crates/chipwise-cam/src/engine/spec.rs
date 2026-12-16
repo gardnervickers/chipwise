@@ -666,7 +666,7 @@ macro_rules! fields {
 mod client;
 
 macro_rules! ui_kinds {
-    ($label:literal, $group:ident, $($kind:expr),+ $(,)?) => {
+    ($label:expr, $group:ident, $($kind:expr),+ $(,)?) => {
         &[$(UiKind { kind: $kind, label: $label, group: Group::$group }),+]
     };
 }
@@ -730,23 +730,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        // Native roughing and suggestions default to the first choice.
-        client_kinds: &[
-            ClientKind::choice(
-                adaptive::KIND,
-                adaptive::LABEL,
-                client::ROUGHING_FIELDS,
-                &[],
-            )
-            .with_display(ClientDisplay::named(adaptive::LABEL)),
-            ClientKind::choice(
-                adaptive::CONTINUOUS_KIND,
-                adaptive::CONTINUOUS_LABEL,
-                client::ROUGHING_FIELDS,
-                &[],
-            )
-            .with_display(ClientDisplay::named(adaptive::CONTINUOUS_LABEL)),
-        ],
+        client_kinds: client_aliases!(adaptive::KIND => ClientDisplay::named(adaptive::LABEL)),
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
         chain: Chain::Roughing,
@@ -757,11 +741,11 @@ static SPECS: &[StrategySpec] = &[
         template: Some(TemplateSpec::ROUGHING_FLOOR),
         frame_basis: super::frame::FrameBasis::WorkOrigin,
         ..StrategySpec::new(
-            ui_kinds!("Adaptive Wavefront", Roughing, targets::ROUGHING.as_str()),
+            ui_kinds!(adaptive::LABEL, Roughing, targets::ROUGHING.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                // Adaptive Wavefront feeds its helix and ramp entries at it.
+                // Adaptive Roughing feeds its helix and ramp entries at it.
                 &[&RAMP],
                 &[
                     &STEPDOWN,
@@ -782,9 +766,9 @@ static SPECS: &[StrategySpec] = &[
                 ],
                 CLEARANCE_LAST,
             ),
-            // No gate coupon backs Adaptive Wavefront; its cells are app_supported.
+            // No gate coupon backs Adaptive Roughing; its cells are app_supported.
             capabilities::UNMAPPED,
-            // The application registers Adaptive Wavefront for roughing.
+            // The application registers the native adapter.
             || Box::new(adaptive::Unavailable),
         )
     },

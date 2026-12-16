@@ -197,7 +197,7 @@ fn check_bore_stock(
     bottom_allowance: Option<f64>,
     context: &str,
 ) {
-    // Adaptive Wavefront does not follow the wall with a finishing pass. Its
+    // Adaptive Roughing does not follow the wall with a finishing pass. Its
     // last ring leaves up to about 0.35 mm over the allowance on a bore.
     check_bore_wall(
         bore,

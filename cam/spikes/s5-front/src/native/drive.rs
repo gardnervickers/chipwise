@@ -5,18 +5,14 @@
 //! first. A refused arrival is replaced by the next one, down to a full
 //! retract. A pass no arrival reaches is skipped and reported.
 
-use chipwise_cam::engine::spec::{adaptive::RoughingPlanner, heights::Retraction};
+use chipwise_cam::engine::spec::heights::Retraction;
 use chipwise_geom::{Aabb2, Point2, Point3, Region2};
 use chipwise_stockview::{PlaneFrame, Region, StockView};
 
 use crate::{
-    polygon_flow::takes_skipped_load,
     section::{HelixEntry, LINK_MARGIN},
     section::{Level, MoveKind, PathPoint, Point},
 };
-
-mod lead;
-pub(super) use lead::{side_lead, wall_band_clear, wall_chord_in_domain};
 
 /// Nominal hop height above a level, before accounting for the stock grid.
 const HOP_MARGIN: f64 = 0.5;
@@ -28,8 +24,6 @@ const HOP_RADII: f64 = 4.0;
 const LAND_MM: f64 = HOP_MARGIN;
 /// Two chart points closer than this are the same point.
 const SAME_POINT_MM: f64 = 1e-6;
-/// Most times one pass is split around moves the judge refuses.
-const MAX_PASS_SPLITS: usize = 4;
 /// The same machine, setup, chart and feeds used to prepare this operation.
 #[derive(Clone, Copy)]
 pub(super) struct Rates<'a> {
@@ -60,7 +54,7 @@ impl Rates<'_> {
     }
 
     /// Price the transformed legs in the selected path mode with the
-    /// rotaries held. Feed edits must replay this same comparison.
+    /// rotaries held.
     pub(super) fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
         self.seconds(from, path.iter().copied())
     }
@@ -113,25 +107,11 @@ pub(super) struct Heights<'a> {
     /// Maximum descent from the cutting plane, in radians.
     pub(super) ramp_angle: f64,
     pub(super) rates: Rates<'a>,
-    /// Where each arrival's choice is kept, for a plan that stands on
-    /// the rates deciding as they did.
-    pub(super) choices: Option<&'a std::sync::Mutex<Vec<Choice>>>,
 }
 
 impl Heights<'_> {
     fn full_retraction(self) -> bool {
         self.retraction == Some(Retraction::Full)
-    }
-
-    /// Keep how an arrival came out, for a plan that stands on its choices.
-    fn record(self, mut choice: Choice, order: &[usize], tried: usize) {
-        if let Some(choices) = self.choices {
-            choice.settle(order, tried);
-            choices
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(choice);
-        }
     }
 
     fn transfer(self, z: f64) -> f64 {
@@ -145,9 +125,9 @@ impl Heights<'_> {
 
 pub(super) struct Driven {
     pub(super) passes: usize,
-    /// Passes, and pieces of passes, that no arrival reached.
+    /// Passes and entries withheld or refused by the judge.
     pub(super) missed: Vec<Vec<Point>>,
-    /// Helix entries, passes and pieces left because outside-only entry
+    /// Helix entries and passes left because outside-only entry
     /// held back their way in.
     pub(super) withheld: usize,
 }
@@ -285,8 +265,6 @@ fn choose(
             floor: None,
             stay_low: false,
             tight: Vec::new(),
-            refused: Vec::new(),
-            decisive: None,
         };
     }
     let just_above = level.top + HOP_MARGIN.max(heights.travel_clearance);
@@ -376,8 +354,6 @@ fn choose(
         floor,
         stay_low: heights.retraction == Some(Retraction::Minimum),
         tight: Vec::new(),
-        refused: Vec::new(),
-        decisive: None,
     };
     if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
         let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
@@ -394,10 +370,8 @@ fn choose(
     choice
 }
 
-/// The part of an arrival the rates decide: the order its ways are tried
-/// in. Everything else about them is geometry. Once tried, it keeps the
-/// ways the judge refused and the one that decided the arrival.
-pub(super) struct Choice {
+/// Candidate arrivals at a pass start, ranked by the current feeds.
+struct Choice {
     from: Option<PathPoint>,
     /// Lifts over the stock, the first `retracts` of them full retracts.
     lifts: Vec<Vec<PathPoint>>,
@@ -408,12 +382,7 @@ pub(super) struct Choice {
     /// Stay low: the floor route, then hops, go first whatever they take.
     stay_low: bool,
     /// Lifts whose turn onto or off the crossing might dip into stock.
-    /// Replay this preference with the costs when the feeds change.
     tight: Vec<usize>,
-    /// The ways tried and refused, and the way the judge accepted or whose
-    /// cut it refused, each by the first index of an equal way.
-    refused: Vec<usize>,
-    decisive: Option<usize>,
 }
 
 impl Choice {
@@ -450,34 +419,6 @@ impl Choice {
         }
     }
 
-    /// The first index of a way equal to `index`.
-    fn canonical(&self, index: usize) -> usize {
-        let way = self.candidate(index);
-        (0..index)
-            .find(|&other| same_way(self.candidate(other), way))
-            .unwrap_or(index)
-    }
-
-    /// Keep how trying the ways in `order` came out: the first `tried` were
-    /// refused, and the next, if any, decided the arrival.
-    fn settle(&mut self, order: &[usize], tried: usize) {
-        self.refused = order[..tried]
-            .iter()
-            .map(|&way| self.canonical(way))
-            .collect();
-        self.decisive = order.get(tried).map(|&way| self.canonical(way));
-    }
-
-    /// Whether trying the ways in the order `rates` give comes out the same:
-    /// the first way the judge did not refuse is the one that decided.
-    pub(super) fn holds(&self, rates: Rates<'_>) -> bool {
-        self.order(rates)
-            .into_iter()
-            .map(|way| self.canonical(way))
-            .find(|way| !self.refused.contains(way))
-            == self.decisive
-    }
-
     fn candidate(&self, index: usize) -> &[PathPoint] {
         match self.lifts.get(index) {
             Some(lift) => lift,
@@ -496,7 +437,7 @@ impl Choice {
     /// the next best floor route behind every lift. A short floor hop
     /// always goes first. Stay low prefers the floor, then the lowest
     /// proven crossing. Break time ties in favour of less vertical travel.
-    pub(super) fn order(&self, rates: Rates<'_>) -> Vec<usize> {
+    fn order(&self, rates: Rates<'_>) -> Vec<usize> {
         let floor = self.lifts.len();
         let mut order: Vec<usize> = (0..floor + usize::from(self.floor.is_some())).collect();
         let costs: Vec<_> = order
@@ -593,61 +534,6 @@ fn helix(orbit: &[Point], top: f64, depth: f64, ramp_angle: f64) -> Result<Vec<P
     Ok(path)
 }
 
-/// Read the judge's stock again on every arrival. Even passes on this
-/// same level can have removed the rim since the level was planned.
-pub(super) fn outside_start(
-    stock: &dyn StockView,
-    frame: &PlaneFrame,
-    to: Point,
-    radius: f64,
-    pitch: f64,
-) -> Option<Point> {
-    let centre = Point2::from_array(to);
-    // The centre moves less than one padded radius. Include the entire
-    // swept disc and project everything above the floor, including lips.
-    let clip = Aabb2 {
-        min: centre,
-        max: centre,
-    }
-    .expanded(2.0 * (radius + pitch + LINK_MARGIN));
-    let standing = stock.section_above(frame, Some(clip), pitch).ok()?;
-    rim_landing(&standing.region, centre, radius, pitch).map(|p| p.to_array())
-}
-
-/// Feed onto a rim only if the whole local footprint lies behind a
-/// supporting line through the cut start. Moving the centre out along
-/// its normal then increases the distance to every stock point, so the
-/// lead removes only material already under the first cutting disc.
-/// Concavities or another island can defeat this proof. Leave those
-/// arrivals to the regular alternatives and audit.
-fn rim_landing(standing: &Region2, centre: Point2, radius: f64, pitch: f64) -> Option<Point2> {
-    // Reserve one sampling cell here too. A clipped projection may
-    // miss the last fraction of a cell touched by the cutter.
-    if super::inputs::landing_clear(standing, centre, radius, pitch) {
-        return None;
-    }
-    let nearest = standing
-        .components()
-        .iter()
-        .map(|c| c.outer.closest_point(centre))
-        .min_by(|a, b| {
-            a.distance_squared(centre)
-                .total_cmp(&b.distance_squared(centre))
-        })?;
-    let outward = (centre - nearest).try_normalize()?;
-    let mut gap = f64::INFINITY;
-    for component in standing.components() {
-        let rim = component.outer.flatten_reported(LINK_MARGIN).ok()?;
-        for point in rim.polyline.points() {
-            gap = gap.min((centre - *point).dot(outward) - rim.approximation.chord_error_mm);
-        }
-    }
-    if gap <= pitch {
-        return None;
-    }
-    Some(centre + outward * (radius + pitch + LINK_MARGIN - gap))
-}
-
 /// The centre of a helix orbit and how far from it the tool reaches on the
 /// way round, or `None` for an orbit with no finite point.
 fn footprint(orbit: &[Point], tool_radius: f64) -> Option<(Point, f64)> {
@@ -713,25 +599,19 @@ pub(super) fn clear_above(
     above
 }
 
-/// `outside` gives a pass start's landing outside the stock. `clear_above`
-/// gives the lowest depth in a range from which up to its top the judge's
-/// stock proves a cylinder round a point empty, or that top.
+/// `clear_above` gives the lowest depth with a proven empty column up to
+/// the top of the range, or that top if the proof fails.
 /// `read_footprint` reads the judge's stock at the level for outside-only
 /// entry ([stock_footprint]).
-/// `floor_lead` checks a cutting chord after travel to a pass is refused.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level<J: ?Sized>(
-    method: RoughingPlanner,
     level: &Level,
     judge: &mut J,
     abandoned: impl Fn() -> bool,
     room: impl Fn(&J, Point3, Point3) -> bool,
-    outside: impl Fn(&J, Point) -> Option<Point>,
-    side_lead: impl Fn(&J, Point) -> Option<Point>,
-    floor_lead: impl Fn(&J, Point, Point) -> bool,
     clear_above: impl Fn(&J, Point, f64, [f64; 2]) -> f64,
     read_footprint: impl Fn(&J) -> Option<Region2>,
-    passes: Vec<impl Into<crate::section::LevelPass>>,
+    passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
     tail: &mut Option<PathPoint>,
@@ -739,9 +619,7 @@ pub(super) fn level<J: ?Sized>(
     first_pass: usize,
     offer: &mut Offer<'_, J>,
 ) -> Result<Driven, String> {
-    // A stopped judge has no answer. Counting its refusal as a missed
-    // pass would make every subsequent pass compute its share of a growing
-    // skipped load, even though the entire schedule will be discarded.
+    // A stopped judge has no answer. Leave the whole schedule unaccepted.
     let check = || {
         if abandoned() {
             Err("Roughing level cancelled".to_owned())
@@ -758,21 +636,17 @@ pub(super) fn level<J: ?Sized>(
     let depth = level.depth;
     let mut entries = entries.into_iter().peekable();
     let mut accepted = 0;
-    let passes: Vec<_> = passes.into_iter().map(Into::into).collect();
-    let mut skipped: Vec<usize> = Vec::new();
+    let mut missed = Vec::new();
     let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
-    // Continuous engagement assumes every earlier sweep. After a refusal
+    // Engagement assumes every earlier sweep. After a refusal
     // only continue where even the bounding boxes of the cutter sweeps are
     // disjoint. Propagate that restriction through every omitted successor,
     // including entries. A fresh level starts from the judge's actual stock.
-    let continuous = method == RoughingPlanner::Continuous;
     let mut unproved = Aabb2::empty();
     let envelope = |path: &[Point]| {
         Aabb2::from_points(path.iter().copied().map(Point2::from_array))
-            .expanded(level.tool_radius + crate::POSTED_TOLERANCE_MM)
+            .expanded(level.tool_radius + crate::tolerance::POSTED_TOLERANCE_MM)
     };
-    // Refused pieces of passes that were otherwise cut.
-    let mut lost: Vec<Vec<Point>> = Vec::new();
     // Whether the tool stands where the planner's own route to the next
     // pass begins.
     let mut on_plan = false;
@@ -780,12 +654,13 @@ pub(super) fn level<J: ?Sized>(
     // descent: the stock only shrinks after, so it stays conservative.
     let mut level_footprint: Option<Option<Region2>> = None;
     let mut withheld = 0;
-    for index in 0..=passes.len() {
+    // A terminal entry can follow the last pass.
+    for (index, cut) in passes.into_iter().map(Some).chain([None]).enumerate() {
         check()?;
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             check()?;
             on_plan = false;
-            if continuous && !unproved.is_empty() && unproved.intersects(&envelope(&entry.orbit)) {
+            if !unproved.is_empty() && unproved.intersects(&envelope(&entry.orbit)) {
                 unproved = unproved.union(&envelope(&entry.orbit));
                 skipped_orbits.push(entry.orbit);
                 continue;
@@ -813,9 +688,7 @@ pub(super) fn level<J: ?Sized>(
                 // to its own arrival. Else the orbit, and every pass taking
                 // its load, is left.
                 if clear > depth {
-                    if continuous {
-                        unproved = unproved.union(&envelope(&entry.orbit));
-                    }
+                    unproved = unproved.union(&envelope(&entry.orbit));
                     skipped_orbits.push(entry.orbit);
                     withheld += 1;
                 }
@@ -833,9 +706,7 @@ pub(super) fn level<J: ?Sized>(
                 let mut choice =
                     choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
                 choice.prefer_room(heights.rates, |a, b| room(judge, a, b));
-                let order = choice.order(heights.rates);
-                let mut tried = order.len();
-                for (attempt, &way) in order.iter().enumerate() {
+                for way in choice.order(heights.rates) {
                     let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
                     path.extend_from_slice(&descent[1..]);
@@ -843,19 +714,16 @@ pub(super) fn level<J: ?Sized>(
                         Ok(()) => {
                             *tail = path.last().copied();
                             entered = true;
-                            tried = attempt;
                             break;
                         }
                         // The descent itself was refused: no other arrival
                         // to this start changes that.
                         Err(refused) if refused >= arrival => {
-                            tried = attempt;
                             break;
                         }
                         Err(_) => {}
                     }
                 }
-                heights.record(choice, &order, tried);
                 if entered {
                     break;
                 }
@@ -864,264 +732,72 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 on_plan = true;
             } else {
-                if continuous {
-                    unproved = unproved.union(&envelope(&entry.orbit));
-                }
+                unproved = unproved.union(&envelope(&entry.orbit));
                 skipped_orbits.push(entry.orbit);
             }
         }
-        let Some(pass) = passes.get(index) else {
-            break;
-        };
-        let cut = &pass.points;
+        let Some(cut) = cut else { break };
         if cut.len() < 2 || cut.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(format!("Invalid level {} removing chord", level.level));
         }
-        let lost_before = lost.len();
-        if continuous {
-            if !unproved.is_empty() && unproved.intersects(&envelope(cut)) {
-                unproved = unproved.union(&envelope(cut));
-                skipped.push(index);
-                on_plan = false;
-                continue;
-            }
-        } else if !skipped.is_empty() || !skipped_orbits.is_empty() || !lost.is_empty() {
-            let earlier: Vec<&[Point]> = (0..index)
-                .filter(|n| !skipped.contains(n))
-                .map(|n| passes[n].plain.as_deref().unwrap_or(&passes[n].points))
-                .collect();
-            let missed: Vec<&[Point]> = skipped
-                .iter()
-                .map(|&n| passes[n].points.as_slice())
-                .chain(skipped_orbits.iter().map(Vec::as_slice))
-                .chain(lost.iter().map(Vec::as_slice))
-                .collect();
-            check()?;
-            if takes_skipped_load(level.tool_radius, &earlier, &missed, cut) {
-                skipped.push(index);
-                on_plan = false;
-                continue;
-            }
+        if !unproved.is_empty() && unproved.intersects(&envelope(&cut)) {
+            unproved = unproved.union(&envelope(&cut));
+            missed.push(cut);
+            on_plan = false;
+            continue;
         }
         let stay_down = proposed
             .get(index)
             .and_then(|route| route.as_deref())
             .filter(|_| on_plan);
-        // Wavefront can recover a pass the judge refuses part-way: the
-        // moves before the refused point are offered again on their own,
-        // then the rest with that point left out. Only what stays refused
-        // is reported.
-        let mut pieces = std::collections::VecDeque::from([cut.clone()]);
-        let mut plain = pass.plain.as_ref();
-        let mut splits = 0;
-        let mut whole = true;
-        let mut cut_any = false;
-        while let Some(piece) = pieces.pop_front() {
-            check()?;
-            let stay_down = stay_down.filter(|_| whole);
-            let mut refused_at = None;
-            let mut cut_ok = false;
-            let start = piece[0];
-            let arrived = tail.is_some_and(|p| p.xy() == start && p.z_chart_depth == depth);
-            let mut admitted = None;
-            // Keep the ordinary arrivals first. A failed cut has its own
-            // split handling. Only a failed arrival can add a side lead.
-            for fallback in [false, true] {
-                let (approach, stay_down) = if fallback {
-                    if continuous
-                        || cut_ok
-                        || refused_at.is_some()
-                        || heights.outside_only
-                        || arrived
-                    {
-                        break;
-                    }
-                    let Some(landing) = side_lead(judge, start) else {
-                        break;
-                    };
-                    (Some(landing), None)
-                } else {
-                    let approach = if continuous || arrived {
-                        None
-                    } else {
-                        outside(judge, start)
-                    };
-                    (approach, stay_down)
-                };
-                let to = approach.unwrap_or(start);
-                let mut shifted;
-                let stay_down = if let (Some(route), Some(_)) = (stay_down, approach)
-                    && let Some(end) = route.last()
-                    && same_xy(*end, start)
-                {
-                    shifted = route.to_vec();
-                    *shifted.last_mut().unwrap() = to;
-                    Some(shifted.as_slice())
-                } else {
-                    stay_down
-                };
-                let mut choice = choose(*tail, to, depth, level, heights, stay_down);
-                choice.prefer_room(heights.rates, |a, b| room(judge, a, b));
-                let order = choice.order(heights.rates);
-                let mut tried = order.len();
-                // Outside only, whether a way down may land at `to`: asked once,
-                // and the same whatever the rates, so a way held back counts
-                // as refused.
-                for (attempt, &way) in order.iter().enumerate() {
-                    let mut path = choice.candidate(way).to_vec();
-                    if heights.outside_only
-                        && path.iter().any(|point| point.z_chart_depth > depth)
-                        && !*admitted.get_or_insert_with(|| {
-                            let read =
-                                level_footprint.get_or_insert_with(|| read_footprint(&*judge));
-                            outside_footprint(read.as_ref(), to)
-                        })
-                    {
-                        continue;
-                    }
-                    if approach.is_some() {
-                        path.push(at(start, depth, MoveKind::Lead));
-                    }
-                    let arrival = path.len();
-                    path.extend(
-                        piece[1..]
-                            .iter()
-                            .map(|&point| at(point, depth, MoveKind::Cut)),
-                    );
-                    match try_offer(judge, *tail, &path, first_pass + accepted)? {
-                        Ok(()) => {
-                            *tail = path.last().copied();
-                            cut_ok = true;
-                            tried = attempt;
-                            break;
-                        }
-                        // The cut itself was refused: no other arrival changes
-                        // that.
-                        Err(refused) if refused >= arrival => {
-                            refused_at = Some(refused + 1 - arrival);
-                            tried = attempt;
-                            break;
-                        }
-                        Err(_) => {}
-                    }
-                }
-                heights.record(choice, &order, tried);
-            }
-            // A floor link can be blocked by a thin strip along the wall.
-            // Offer a direct fed chord only from the previous accepted cut
-            // at this depth. The planner must have kept its floor route,
-            // and the live proof must pass for the direct chord itself.
-            if !continuous
-                && !cut_ok
-                && refused_at.is_none()
-                && !arrived
-                && !heights.outside_only
-                && !heights.full_retraction()
-                && let Some((previous, route)) = tail.zip(stay_down)
-                && previous.z_chart_depth == depth
-                && route.last().is_some_and(|end| same_xy(*end, start))
-                && floor_lead(judge, previous.xy(), start)
+        // Only travel can change after refusal. The kernel priced this
+        // entire cut against all preceding sweeps, including its roll-in.
+        let start = cut[0];
+        let mut choice = choose(*tail, start, depth, level, heights, stay_down);
+        choice.prefer_room(heights.rates, |a, b| room(judge, a, b));
+        let mut admitted = None;
+        on_plan = false;
+        for way in choice.order(heights.rates) {
+            let mut path = choice.candidate(way).to_vec();
+            if heights.outside_only
+                && path.iter().any(|point| point.z_chart_depth > depth)
+                && !*admitted.get_or_insert_with(|| {
+                    let read = level_footprint.get_or_insert_with(|| read_footprint(judge));
+                    outside_footprint(read.as_ref(), start)
+                })
             {
-                let path: Vec<_> = std::iter::once(at(start, depth, MoveKind::Lead))
-                    .chain(
-                        piece[1..]
-                            .iter()
-                            .map(|&point| at(point, depth, MoveKind::Cut)),
-                    )
-                    .collect();
-                match try_offer(judge, *tail, &path, first_pass + accepted)? {
-                    Ok(()) => {
-                        *tail = path.last().copied();
-                        cut_ok = true;
-                        if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
-                            eprintln!(
-                                "wall floor lead accepted level={} from={:?} to={start:?}",
-                                level.level,
-                                previous.xy()
-                            );
-                        }
-                    }
-                    // Point zero is the lead itself. Any later refusal
-                    // belongs to the original pass and can be split.
-                    Err(refused) if refused > 0 => refused_at = Some(refused),
-                    Err(_) => {}
-                }
-            }
-            if cut_ok {
-                accepted += 1;
-                cut_any = true;
                 continue;
             }
-            // Never invent a new cutting chord, remove the roll-in, or
-            // switch to the plain pass after a Continuous refusal.
-            if continuous {
-                unproved = unproved.union(&envelope(cut));
-                whole = false;
-                if admitted == Some(false) {
-                    withheld += 1;
+            let arrival = path.len();
+            path.extend(
+                cut[1..]
+                    .iter()
+                    .map(|&point| at(point, depth, MoveKind::Cut)),
+            );
+            match try_offer(judge, *tail, &path, first_pass + accepted)? {
+                Ok(()) => {
+                    *tail = path.last().copied();
+                    accepted += 1;
+                    on_plan = true;
+                    break;
                 }
-                break;
+                Err(refused) if refused >= arrival => break,
+                Err(_) => {}
             }
-            // A corner revisit uses earlier chords of the same pass as
-            // clearance and engagement evidence. Splitting may lose them.
-            // Retry the original pass intact before any partial recovery.
-            if refused_at.is_some()
-                && let Some(base) = plain.take()
-            {
-                lost.push(piece);
-                pieces.push_front(base.clone());
-                continue;
-            }
+        }
+        if !on_plan {
+            unproved = unproved.union(&envelope(&cut));
+            missed.push(cut);
             if admitted == Some(false) {
                 withheld += 1;
             }
-            whole = false;
-            if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
-                eprintln!(
-                    "pass skipped level={} index={index} start={:?} tail={:?} points={} refused at {refused_at:?}",
-                    level.level,
-                    piece[0],
-                    tail.map(|t| (t.x, t.y, t.z_chart_depth)),
-                    piece.len()
-                );
-            }
-            match refused_at.filter(|at| splits < MAX_PASS_SPLITS && (1..piece.len()).contains(at))
-            {
-                Some(at) => {
-                    splits += 1;
-                    // The rest carries on from the last accepted point,
-                    // straight past the refused one.
-                    if piece.len() - at >= 2 {
-                        let mut rest = vec![piece[at - 1]];
-                        rest.extend_from_slice(&piece[at + 1..]);
-                        pieces.push_front(rest);
-                    } else {
-                        lost.push(piece[at - 1..].to_vec());
-                    }
-                    if at >= 2 {
-                        pieces.push_front(piece[..at].to_vec());
-                    }
-                }
-                None => lost.push(piece),
-            }
         }
-        if !cut_any {
-            // Reported whole below.
-            lost.truncate(lost_before);
-            skipped.push(index);
-        }
-        on_plan = whole;
     }
     check()?;
     if entries.next().is_some() {
         return Err("Level entry order does not match its passes".into());
     }
-    let mut missed: Vec<Vec<Point>> = skipped
-        .into_iter()
-        .map(|n| passes[n].points.clone())
-        .collect();
     missed.extend(skipped_orbits);
-    missed.extend(lost);
     Ok(Driven {
         passes: accepted,
         missed,
@@ -1142,7 +818,7 @@ mod tests {
     use crate::section::Section;
     use chipwise_geom::{Aabb3, Point3, Unit3};
     use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
-    use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank};
+    use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
 
     #[test]
     fn helix_takes_whole_chords_within_the_angle_and_keeps_its_floor_lap() {
@@ -1176,7 +852,6 @@ mod tests {
             tool_radius: 3.0,
             stepover: 2.0,
             max_engagement_rad: 1.0,
-            trochoid: false,
             section: Section {
                 stock_polylines: Vec::new(),
                 removable_polylines: Vec::new(),
@@ -1217,16 +892,19 @@ mod tests {
             retraction: None,
             outside_only: false,
             ramp_angle: DEFAULT_RAMP_ANGLE,
-            rates: super::super::rates(
-                CLOCK.get_or_init(|| timer(15000.)),
-                chipwise_cam::engine::OperationFrame {
+            rates: Rates {
+                timing: CLOCK.get_or_init(|| timer(15000.)),
+                frame: chipwise_cam::engine::OperationFrame {
                     frame: plane(0.),
                     axis: Unit3::Z,
                 },
-                3000.,
-                [1000., 300., 500.],
-            ),
-            choices: None,
+                feeds: super::super::prepared::Feeds {
+                    cut: 1000.,
+                    entry: 300.,
+                    ramp: 500.,
+                    travel: 3000.,
+                },
+            },
         }
     }
 
@@ -1241,24 +919,17 @@ mod tests {
         let mut offers = Vec::new();
         let mut tail = None;
         let result = super::level(
-            RoughingPlanner::Continuous,
             &level(),
             &mut (),
             || false,
             |_, _, _| true,
-            |_, _| panic!("unplanned rim lead"),
-            |_, _| panic!("unplanned side lead"),
-            |_, _, _| panic!("unplanned floor lead"),
             |_, _, _, [_, top]| top,
             |_| Some(Region2::default()),
             vec![
-                crate::section::LevelPass {
-                    points: original.clone(),
-                    plain: Some(vec![[0., 0.], [3., 3.]]),
-                },
-                next.clone().into(),
-                after.clone().into(),
-                remote.clone().into(),
+                original.clone(),
+                next.clone(),
+                after.clone(),
+                remote.clone(),
             ],
             vec![],
             vec![],
@@ -1288,14 +959,10 @@ mod tests {
         let second = vec![[4., 1.], [5., 2.], [5., 5.]];
         let mut checked = Vec::new();
         let result = super::level(
-            RoughingPlanner::Continuous,
             &level(),
             &mut (),
             || false,
             |_, _, _| true,
-            |_, _| panic!("unplanned rim lead"),
-            |_, _| panic!("unplanned side lead"),
-            |_, _, _| panic!("unplanned floor lead"),
             |_, _, _, [_, top]| top,
             |_| Some(Region2::default()),
             vec![first, second.clone()],
@@ -1368,49 +1035,10 @@ mod tests {
     }
 
     #[test]
-    fn refused_corner_pass_retries_without_revisits_before_splitting() {
-        let base = vec![[0., 0.], [2., 0.], [3., 1.], [3., 3.]];
-        let mut proposal = base.clone();
-        proposal.splice(3..3, [[3., 1.5], [2., 0.], [2.8, 0.5], [3., 1.]]);
-        let mut offers = Vec::new();
-        let result = super::level(
-            RoughingPlanner::Wavefront,
-            &level(),
-            &mut (),
-            || false,
-            |_, _, _| true,
-            |_, _| None,
-            |_, _| None,
-            |_, _, _| false,
-            |_, _, _, [_, top]| top,
-            |_| Some(Region2::default()),
-            vec![crate::section::LevelPass {
-                points: proposal.clone(),
-                plain: Some(base.clone()),
-            }],
-            vec![],
-            vec![],
-            &mut None,
-            heights(),
-            0,
-            &mut |_, _, path, _| {
-                let cut = path.iter().position(|p| p.kind == MoveKind::Cut).unwrap();
-                offers.push(path[cut..].iter().map(|p| p.xy()).collect::<Vec<_>>());
-                if offers.len() == 1 { Err(cut) } else { Ok(()) }
-            },
-        )
-        .unwrap();
-        assert_eq!(offers, [proposal[1..].to_vec(), base[1..].to_vec()]);
-        assert_eq!(result.passes, 1);
-        // The real remaining stock determines what the retry left.
-        assert_eq!(result.missed, [proposal]);
-    }
-
-    #[test]
     fn cancellation_during_an_offer_never_becomes_a_skipped_pass() {
         use std::cell::Cell;
         // Stop in an arrival, after an approved pass, or in a helix.
-        // There must be no further offers, split retries or partial result.
+        // There must be no further offers, retries or partial result.
         for (orbit, stop_at) in [(false, 1), (false, 2), (true, 1)] {
             let calls = Cell::new(0);
             let entries = if orbit {
@@ -1422,14 +1050,10 @@ mod tests {
                 vec![]
             };
             let result = super::level(
-                RoughingPlanner::Wavefront,
                 &level(),
                 &mut (),
                 || calls.get() >= stop_at,
                 |_, _, _| true,
-                |_, _| None,
-                |_, _| None,
-                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| Some(Region2::default()),
                 vec![
@@ -1475,7 +1099,11 @@ mod tests {
             frame: PlaneFrame::from_axes(Point3::ZERO, Unit3::Y, Unit3::Z, 1e-8).unwrap(),
             axis: Unit3::X,
         };
-        let rates = super::super::rates(&timing, frame, 3000., [1000., 300., 500.]);
+        let rates = Rates {
+            timing: &timing,
+            frame,
+            ..heights().rates
+        };
         let limits = Heights {
             rates,
             blank_top: 4.,
@@ -1491,248 +1119,10 @@ mod tests {
         choice.prefer_room(rates, |a, b| !(a.x < 0. && a.z == 22. && b.z < a.z));
         let order = choice.order(rates);
         assert!(choice.candidate(order[0])[0].z_chart_depth > HOP_MARGIN);
-        let fallback = order.iter().position(|&i| i == fastest_low).unwrap();
-        choice.settle(&order, fallback);
-        assert!(choice.holds(rates));
+        assert!(order.contains(&fastest_low));
         let mut exact = choose(from, [0., 22.], -5., &level(), limits, None);
         exact.prefer_room(heights().rates, |_, _| panic!("exact travel"));
         assert!(exact.tight.is_empty());
-    }
-
-    #[test]
-    fn a_wall_floor_lead_requires_its_planned_domain() {
-        let exterior = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]];
-        let exclusion = vec![[2.0, 1.0], [2.0, 3.0], [4.0, 3.0], [4.0, 1.0]];
-        let domain = [exterior, exclusion];
-        assert!(wall_chord_in_domain(&domain, [1.0, 0.5], [5.0, 0.5]));
-        assert!(!wall_chord_in_domain(&domain, [1.0, 2.0], [5.0, 2.0]));
-        assert!(!wall_chord_in_domain(&domain, [1.0, 0.5], [8.0, 0.5]));
-    }
-
-    #[test]
-    fn a_refused_same_floor_arrival_can_feed_along_a_proved_wall() {
-        use std::cell::Cell;
-
-        let level = level();
-        let from = [2.0, 0.0];
-        let to = [2.0, 3.0];
-        let end = [1.0, 4.0];
-        let mut outside = heights();
-        outside.outside_only = true;
-        let mut full = heights();
-        full.retraction = Some(Retraction::Full);
-        for (heights, route, proof, expected_queries, expected_passes) in [
-            (heights(), true, true, 1, 2),
-            (heights(), true, false, 1, 1),
-            (heights(), false, true, 0, 1),
-            (outside, true, true, 0, 1),
-            (full, true, true, 0, 1),
-        ] {
-            let mut accepted = Vec::<Vec<PathPoint>>::new();
-            let queries = Cell::new(0);
-            let driven = super::level(
-                RoughingPlanner::Wavefront,
-                &level,
-                &mut accepted,
-                || false,
-                |_, _, _| true,
-                |_, _| None,
-                |_, _| None,
-                |accepted, a, b| {
-                    assert_eq!(accepted.len(), 1);
-                    assert_eq!((a, b), (from, to));
-                    queries.set(queries.get() + 1);
-                    proof
-                },
-                |_, _, _, [_, top]| top,
-                |_| Some(Region2::default()),
-                vec![vec![[0.0, 0.0], from], vec![to, end]],
-                vec![],
-                vec![None, route.then(|| vec![[1.0, 2.0], to])],
-                &mut None,
-                heights,
-                0,
-                &mut |accepted, _, path, pass| {
-                    if pass == 1 && !path.first().is_some_and(|p| p.kind == MoveKind::Lead) {
-                        return Err(path
-                            .iter()
-                            .position(|p| p.xy() == to && p.z_chart_depth == level.depth)
-                            .unwrap());
-                    }
-                    accepted.push(path.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(queries.get(), expected_queries);
-            assert_eq!(driven.passes, expected_passes);
-            assert_eq!(driven.missed.len(), 2 - expected_passes);
-            if expected_passes == 2 {
-                assert_eq!(accepted[1].len(), 2);
-                assert_eq!(accepted[1][0].kind, MoveKind::Lead);
-                assert_eq!(accepted[1][0].xy(), to);
-                assert_eq!(accepted[1][1].kind, MoveKind::Cut);
-                assert_eq!(accepted[1][1].xy(), end);
-            }
-        }
-    }
-
-    #[test]
-    fn finishing_chord_proves_one_relative_band() {
-        let mut level = level();
-        level.tool_radius = 1.0;
-        level.stepover = 0.25;
-        let stock = |y0, y1| {
-            AnalyticStock::new(
-                StockBlank::Box(Aabb3 {
-                    min: Point3::new(-1.0, y0, -0.2),
-                    max: Point3::new(3.0, y1, 0.2),
-                }),
-                0.001,
-            )
-            .unwrap()
-        };
-        let frame = plane(0.0);
-        let from = [0.0, 0.0];
-        let to = [2.0, 0.0];
-        let right = stock(-1.4, -0.9);
-        let intrudes = stock(-1.4, -0.65);
-        assert!(wall_band_clear(
-            &right,
-            &frame,
-            from,
-            to,
-            &level,
-            1.0,
-            &|| false
-        ));
-        assert!(!wall_band_clear(
-            &right,
-            &frame,
-            to,
-            from,
-            &level,
-            1.0,
-            &|| false
-        ));
-        assert!(!wall_band_clear(
-            &intrudes,
-            &frame,
-            from,
-            to,
-            &level,
-            1.0,
-            &|| false
-        ));
-        assert!(!wall_band_clear(
-            &right,
-            &frame,
-            from,
-            to,
-            &level,
-            1.0,
-            &|| true
-        ));
-    }
-
-    #[test]
-    fn an_outside_arrival_feeds_onto_the_rim_after_clearing_the_blank() {
-        // Heat sink, 12 mm cutter. A link all the way to the first cut
-        // took a sliver off the rim on the last 2% of the move (#394).
-        let mut stock = AnalyticStock::new(
-            StockBlank::Box(Aabb3 {
-                min: Point3::new(0.0, 0.0, -28.0),
-                max: Point3::new(65.0, 55.0, 0.0),
-            }),
-            0.01,
-        )
-        .unwrap();
-        let outside =
-            |stock: &AnalyticStock, point| outside_start(stock, &plane(-5.0), point, 6.0, 0.1);
-        let start = [-4.03125, 13.73];
-        let end = [-3.85, 14.07];
-        let level = Level {
-            tool_radius: 6.0,
-            ..level()
-        };
-        for retraction in [None, Some(Retraction::Full)] {
-            let mut refused_floor = false;
-            let heights = Heights {
-                retraction,
-                ..heights()
-            };
-            let prior = [-8.0, 11.8];
-            let mut tail = None;
-            let result = super::level(
-                RoughingPlanner::Wavefront,
-                &level,
-                &mut stock,
-                || false,
-                |_, _, _| true,
-                outside,
-                |_, _| None,
-                |_, _, _| false,
-                |_, _, _, [_, top]| top,
-                |_| None,
-                vec![vec![[-8.0, 8.0], prior], vec![start, end]],
-                vec![],
-                vec![None, Some(vec![prior, start])],
-                &mut tail,
-                heights,
-                0,
-                &mut |_, _, path, pass| {
-                    if pass == 1 {
-                        let (travel, cut) = path.split_at(path.len() - 2);
-                        assert!(!travel.is_empty());
-                        assert!(travel.iter().all(|point| point.x <= -6.0));
-                        assert_eq!(cut[0].kind, MoveKind::Lead);
-                        assert_eq!(cut[0].xy(), start);
-                        assert_eq!(cut[1].kind, MoveKind::Cut);
-                        assert_eq!(cut[1].xy(), end);
-                        if travel.iter().all(|p| p.z_chart_depth == level.depth) {
-                            // Refuse the shifted floor route. A lift must still
-                            // land outside and feed to the same starting disc.
-                            assert!(!refused_floor);
-                            refused_floor = true;
-                            return Err(0);
-                        }
-                    }
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(refused_floor, retraction.is_none());
-            assert_eq!(result.passes, 2);
-            assert!(result.missed.is_empty());
-        }
-        assert_eq!(outside(&stock, [10.0, 5.0]), None);
-        // A clipped projection can put a grazing edge just outside
-        // the disc. Reserve a cell there and leave clear air alone.
-        assert!(outside(&stock, [-6.01, 5.0]).is_some());
-        assert_eq!(outside(&stock, [-6.11, 5.0]), None);
-        let corner = outside(&stock, [-3.0, -4.0]).unwrap();
-        assert!((corner[0].hypot(corner[1]) - 6.1 - LINK_MARGIN).abs() < 1e-9);
-    }
-
-    #[test]
-    fn round_bar_landing_follows_the_live_projection_at_depth() {
-        let bar = AnalyticStock::new(
-            StockBlank::Cylinder {
-                start: Point3::new(-20.0, 0.0, 0.0),
-                end: Point3::new(20.0, 0.0, 0.0),
-                radius: 10.0,
-            },
-            0.01,
-        )
-        .unwrap();
-        // At Z8, the half-width is six. A landing at Y9 is in the
-        // bounding box. Below the axis it must also clear the widest lip.
-        let land = |z, y| outside_start(&bar, &plane(z), [0.0, y], 3.0, 0.1);
-        let [x, y] = land(8.0, 7.5).unwrap();
-        assert!(x.abs() < 0.1 && (9.0..9.4).contains(&y));
-        assert!(land(8.0, 10.5).is_none());
-        assert!(land(-8.0, 7.5).is_none());
-        assert!(land(-8.0, 11.5).unwrap()[1] > 13.0);
     }
 
     fn slab() -> DexelStock {
@@ -1747,13 +1137,6 @@ mod tests {
             },
         )
         .unwrap()
-    }
-
-    /// A pass spanning this level either trims the side away or
-    /// leaves a separate strip on the far side of the slot.
-    fn slot(blank: &dyn StockView, x: f64) -> std::sync::Arc<dyn StockView> {
-        let [from, to] = [-13.0, 13.0].map(|y| Point3::new(x, y, -5.0));
-        cut(blank, from, to, 4.0)
     }
 
     /// The stock after a flat cutter of `diameter` moves from `from` to
@@ -1800,71 +1183,6 @@ mod tests {
         blank
             .commit_prepared(&path, &tools, CommitOptions::default())
             .unwrap()
-    }
-
-    #[test]
-    fn a_trimmed_rim_replaces_the_old_edge_but_a_second_island_blocks_the_lead() {
-        let blank = slab();
-        let trimmed = slot(&blank, 1.5);
-        let land = |x| outside_start(trimmed.as_ref(), &plane(-5.0), [x, 0.0], 3.0, 0.1);
-        assert_eq!(land(-1.0), None, "the initial rim is now air");
-        let [x, y] = land(2.0).unwrap();
-        assert!((0.1..0.5).contains(&x) && y.abs() < 0.1, "{x}, {y}");
-        let split = slot(&blank, 4.0);
-        assert_eq!(
-            outside_start(split.as_ref(), &plane(-5.0), [5.0, 0.0], 3.0, 0.1),
-            None
-        );
-    }
-
-    #[test]
-    fn a_pass_reads_the_preceding_pass_commit_on_the_same_level() {
-        use std::sync::Arc;
-        let mut stock: Arc<dyn StockView> = Arc::new(slab());
-        let level = Level {
-            tool_radius: 2.0,
-            ..level()
-        };
-        let start = [-1.0, 0.0];
-        let outside = |stock: &Arc<dyn StockView>, p| {
-            outside_start(
-                stock.as_ref(),
-                &plane(level.depth),
-                p,
-                level.tool_radius,
-                0.1,
-            )
-        };
-        assert!(outside(&stock, start).is_some());
-        let result = super::level(
-            RoughingPlanner::Wavefront,
-            &level,
-            &mut stock,
-            || false,
-            |_, _, _| true,
-            outside,
-            |_, _| None,
-            |_, _, _| false,
-            |_, _, _, [_, top]| top,
-            |_| None,
-            vec![vec![[1.5, -13.0], [1.5, 13.0]], vec![start, [2.0, 0.0]]],
-            vec![],
-            vec![],
-            &mut None,
-            heights(),
-            0,
-            &mut |stock, _, path, pass| {
-                if pass == 0 {
-                    *stock = slot(stock.as_ref(), 1.5);
-                } else {
-                    assert!(!path.iter().any(|p| p.kind == MoveKind::Lead));
-                    assert_eq!(path[path.len() - 2].xy(), start);
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(result.passes, 2);
     }
 
     /// The first arrival offered from the end of a pass at depth to the
@@ -2028,19 +1346,15 @@ mod tests {
         );
     }
 
-    /// #575: an arrival stands through a feed edit until the way that won
-    /// it changes. A pass ends at the origin, 5 mm deep, and the next
+    /// A pass ends at the origin, 5 mm deep, and the next
     /// starts 77.5 mm along X. At 1000 mm/s² the floor route takes
     /// 77.5/50 + 50/1000 = 1.6 s at 3000 mm/min. The quickest retract
     /// lifts 8 mm at the cut feed, v mm/s, crosses at 6000 mm/min, drops
     /// 7.5 mm at the travel feed and lands 0.5 mm at 300 mm/min:
     /// 8/v + v/1000 + 0.875 + 0.2 + 0.105 s. The two meet at v = 20, a cut
-    /// feed of 1200 mm/min, below which the floor route goes first. The hop
-    /// lifts 5.5 mm, crosses at the travel feed and drops 5 mm:
-    /// 5.5/v + v/1000 + 1.6 + 0.15 + 0.105 s, quicker than the retract
-    /// below 2.5/v = 0.675, a cut feed of 222.2 mm/min.
+    /// feed of 1200 mm/min, below which the floor route goes first.
     #[test]
-    fn a_feed_edit_keeps_an_arrival_until_its_winning_way_changes() {
+    fn a_feed_edit_changes_the_fastest_checked_arrival() {
         let clock = timer(6000.);
         // Vary the cut feed alone for the analytical crossover above.
         let rates = |cut| Rates {
@@ -2055,22 +1369,16 @@ mod tests {
         // The arrival at the second pass as the judge decided it, and
         // whether each way it was offered ran along the floor.
         let arrive = |cut: f64, refuse_floor: bool| {
-            let choices = std::sync::Mutex::new(Vec::new());
             let heights = Heights {
                 rates: rates(cut),
-                choices: Some(&choices),
                 ..heights()
             };
             let mut offered = Vec::new();
             let driven = super::level(
-                RoughingPlanner::Wavefront,
                 &level(),
                 &mut (),
                 || false,
                 |_, _, _| true,
-                |_, _| None,
-                |_, _| None,
-                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![[-10.0, 0.0], [0.0, 0.0]], vec![start, [80.0, 0.0]]],
@@ -2092,33 +1400,11 @@ mod tests {
             )
             .unwrap();
             assert_eq!(driven.passes, 2);
-            (choices.into_inner().unwrap().pop().unwrap(), offered)
+            offered
         };
-        // Either side of 1200 mm/min a fresh arrival tries the other way
-        // first, and the one made on each side stands up to the crossover.
-        let (floor, offered) = arrive(1199.0, false);
-        assert_eq!(offered, [true]);
-        assert!(floor.holds(rates(1199.0)) && floor.holds(rates(600.0)));
-        assert!(!floor.holds(rates(1201.0)));
-        let (lifted, offered) = arrive(1201.0, false);
-        assert_eq!(offered, [false]);
-        assert!(lifted.holds(rates(1201.0)) && lifted.holds(rates(4000.0)));
-        // Increasing travel too makes the straight floor route faster.
-        let faster_air =
-            super::super::rates(&clock, heights().rates.frame, 3000., [4000., 300., 500.]);
-        assert!(!lifted.holds(faster_air));
-        assert!(!lifted.holds(rates(1199.0)));
-        // A floor route the judge refused loses wherever it is tried, so
-        // the retract that won still wins across 1200 mm/min. It stands
-        // until the hop, which was not tried, would go before it.
-        let (refused, offered) = arrive(1199.0, true);
-        assert_eq!(offered, [true, false]);
-        assert_ne!(refused.order(rates(1199.0)), refused.order(rates(1201.0)));
-        assert!(refused.holds(rates(1201.0)) && refused.holds(rates(4000.0)));
-        assert!(refused.holds(rates(223.0)));
-        assert!(!refused.holds(rates(222.0)));
-        // Undoing each edit finds the arrival as it was made.
-        assert!(refused.holds(rates(1199.0)));
+        assert_eq!(arrive(1199.0, false), [true]);
+        assert_eq!(arrive(1201.0, false), [false]);
+        assert_eq!(arrive(1199.0, true), [true, false]);
     }
 
     /// #531: a helix entry starts just above its level where the levels
@@ -2138,14 +1424,10 @@ mod tests {
             let mut starts = Vec::new();
             let mut accepted = None;
             let result = super::level(
-                RoughingPlanner::Wavefront,
                 &level,
                 &mut (),
                 || false,
                 |_, _, _| true,
-                |_, _| None,
-                |_, _| None,
-                |_, _, _| false,
                 |_, _, _, [_, top]| top,
                 |_| None,
                 vec![vec![orbit[0], [3.0, 0.0]]],
@@ -2239,14 +1521,10 @@ mod tests {
             let mut stock = stock;
             let mut entry = None;
             let result = super::level(
-                RoughingPlanner::Wavefront,
                 &level,
                 &mut stock,
                 || false,
                 |_, _, _| true,
-                |_, _| None,
-                |_, _| None,
-                |_, _, _| false,
                 |stock, centre, reach, range| {
                     let lift = |[x, y]: Point, z| Some(Point3::new(x, y, z));
                     clear_above(stock.as_ref(), lift, centre, reach, 0.1, range)
@@ -2330,14 +1608,10 @@ mod tests {
         let radius = level.tool_radius;
         let frame = plane(level.depth);
         let driven = super::level(
-            RoughingPlanner::Wavefront,
             level,
             &mut stock,
             || false,
             |_, _, _| true,
-            |stock, start| outside_start(stock.as_ref(), &frame, start, radius, 0.1),
-            |_, _| None,
-            |_, _, _| false,
             |stock, centre, reach, range| {
                 if cancelled {
                     return range[1];
@@ -2401,88 +1675,6 @@ mod tests {
         (driven, offered)
     }
 
-    #[test]
-    fn a_shallow_rim_can_be_reached_from_the_cleared_corridor() {
-        let level = Level {
-            stepover: 0.5,
-            ..level()
-        };
-        let frame = plane(level.depth + crate::tolerance::POSTED_TOLERANCE_MM);
-        let pocket = |roof, floor, diameter| {
-            let blank = DexelStock::new(
-                StockBlank::Box(Aabb3 {
-                    min: Point3::new(-7.0, -9.0, -6.012475),
-                    max: Point3::new(7.0, 9.0, roof),
-                }),
-                DexelSettings {
-                    spacing: Some(0.025),
-                    finish_tolerance: 0.01,
-                },
-            )
-            .unwrap();
-            cut(
-                &blank,
-                Point3::new(0.8, -12.0, floor),
-                Point3::new(0.8, 12.0, floor),
-                diameter,
-            )
-        };
-        let land = |stock: &dyn StockView, to, roof| {
-            side_lead(stock, &frame, to, &level, 0.04, roof, 0.5, || false)
-        };
-        let stock = pocket(-4.6, -5.15, 8.4);
-        let start = [2.06, 0.0];
-        assert!(outside_start(stock.as_ref(), &frame, start, level.tool_radius, 0.04).is_none());
-        let landing = land(stock.as_ref(), start, -4.6)
-            .expect("a shallow rim after a deeper cleared corridor");
-        assert!(
-            landing[0] < 2.0 && landing[0] > 1.7 && landing[1].abs() < 0.1,
-            "{landing:?}"
-        );
-        assert!(land(stock.as_ref(), [2.3, 0.0], -4.6).is_none());
-        let tall = pocket(-4.0, -5.15, 8.4);
-        assert!(land(tall.as_ref(), start, -4.0).is_none());
-
-        let same_floor = pocket(-4.6, -5.0, 8.4);
-        let touches_floor = same_floor
-            .occupied(Point3::new(0.0, 0.0, -5.05))
-            .unwrap()
-            .inside;
-        let above_floor = same_floor
-            .occupied(Point3::new(0.0, 0.0, -4.95))
-            .unwrap()
-            .inside;
-        assert!(touches_floor && !above_floor);
-        assert!(
-            land(same_floor.as_ref(), start, -4.6).is_none(),
-            "the remaining floor is inside the uncertainty of the lower cutter edge"
-        );
-
-        // Centre one Z row inside the lip so the reconstructed stock
-        // can witness material between the two cutter tip planes.
-        let lower = pocket(-4.612475, -5.15, 8.1);
-        let lip = cut(
-            lower.as_ref(),
-            Point3::new(0.8, -12.0, -4.99995),
-            Point3::new(0.8, 12.0, -4.99995),
-            8.4,
-        );
-        assert!(
-            lip.occupied(Point3::new(4.90, 0.0, -4.999975))
-                .unwrap()
-                .inside
-        );
-        let projected = lip.section_above(&frame, None, 0.04).unwrap();
-        assert!(
-            projected.region.signed_clearance(Point2::new(4.90, 0.0)) < 0.0,
-            "the stock projection used to choose a launch reads air above the lip"
-        );
-        assert!(
-            land(lip.as_ref(), start, -4.612475).is_none(),
-            "material below the launch-read plane still controls engagement"
-        );
-    }
-
     /// Whether any accepted move removes stock on the way down.
     fn descends_cutting(offered: &Offered) -> bool {
         offered.iter().any(|(from, path)| {
@@ -2490,12 +1682,7 @@ mod tests {
             path.iter().any(|&point| {
                 let below = previous.is_some_and(|p| point.z_chart_depth < p.z_chart_depth);
                 previous = Some(point);
-                point.kind.is_entry()
-                    || (below
-                        && matches!(
-                            point.kind,
-                            MoveKind::Cut | MoveKind::Lead | MoveKind::WallContour
-                        ))
+                point.kind == MoveKind::Ramp || (below && point.kind == MoveKind::Cut)
             })
         })
     }

@@ -16,13 +16,13 @@ shelf transitions. The timings describe this research setup.
   to its equivalent straight-wall width gives diameter × fraction,
   so a 6 mm cutter at 10% or 15% has a 0.6 or 0.9 mm cap. Guided clearing
   uses the smaller of authored or calculated stepover and this width.
-  [Guided front](../../../cam/spikes/s5-front/src/polygon_flow/guided.rs)
+  [Guided front](../../../cam/spikes/s5-front/src/level/plan.rs)
 - A cap also affects the cutting recommendation and some stock-arrival
   decisions. Equal guided widths only imply the same width input to the
   guided front. Entry and linking can differ. Changing stepover can
   change the calculated axial depth, rpm and feed as well as the
   radial spacing. [Cut parameter resolution](../../../crates/chipwise-cam/src/job.rs)
-  [Arrival checks](../../../cam/spikes/s5-front/src/native/drive/lead.rs)
+  [Arrival checks](../../../cam/spikes/s5-front/src/native/drive.rs)
 - Adaptive cuts climb. It refuses a conventional direction request.
   In replay, signed angle bands can show which side of forward travel
   holds the stock. For the right-hand spindle, right-side contact

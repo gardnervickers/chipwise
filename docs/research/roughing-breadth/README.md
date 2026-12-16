@@ -2,6 +2,8 @@
 
 16 December 2026 · Fusion 2707.1.23 on macOS · Chipwise research drivers from a working tree based on 3b4ebca22. These observations are specific to the captured settings. No machine trials.
 
+[Expanded Fusion study](extended.md) covers entry, turning room and transfers on 240 additional planar cases.
+
 ## What changed when we joined the features?
 
 We opened a fork into a chamber with an off-center island. Each connected case is one 2D Adaptive operation on one floor. The five enclosed versions all visit chamber → fork → chamber in Fusion, even on reflection and with the island removed. Opening the fork to outside stock reverses the sequence. In five of six runs the first crossing includes a floor-level link and the return includes a lift. At 10 mm with the island, both crossings include lifts. The reflected 10 mm run preserves coverage despite changing transfer behavior.
@@ -42,7 +44,7 @@ On gallery100 Continuous took 524 modeled seconds and left 7.72 mm². Fusion too
 
 ## Decision and native jobs
 
-Keep Continuous available as an explicit experimental choice when the priority is smooth, one-sided, low-engagement roughing. Keep Wavefront as the default. The new paths substantially reduce broad areas of missed stock. Their weak spots are long narrow channels, short runs and additional travel. The results do not justify automatic switching.
+Adaptive Roughing now uses Continuous exclusively. The Wavefront rows below are historical controls. Reproduce the three-way comparisons at `a80ea7481`. The new paths substantially reduce broad areas of missed stock. Their weak spots are long narrow channels, short runs and additional travel. The results do not justify automatic switching.
 
 Repeated the two [native jobs](../continuous-eval/README.md) with the new planner. Times below apply the same transfer clock to the complete published roughing motion including Z. The bracket uses fallback XYZ dynamics. The two return plate paths are essentially tied. The bracket costs Continuous another 155 seconds. All four jobs planned and were eligible for export, with skipped-feature warnings. The Continuous bracket still reported 0.095 mm² summed across levels with no certified arrival. The comparison covers software planning only.
 
@@ -65,7 +67,7 @@ The [cases](cases.json), [tool](tool.json), [Fusion helpers](fixture.py), [trace
 
 To recapture, use a disposable Fusion design. For each case call fixture then operation with the tool JSON string. Import each STEP separately into a fresh design and call multi with its occurrence. Activate Manufacture, generate each operation, await completion, then call record with a scratch folder ending in a slash containing trace.cps. Use unique setup names matching the cases, multi- plus the STEP stem, or retry- plus the stem. Place matching STEP files beside the exports and run archive.py on that folder in a separate checkout to compare against this capture. The JSON records enabled readable scalar/choice parameters in API units, including cm for lengths, and native machining estimates. CSV hashes cover uncompressed bytes. CSV XYZ are mm, arc chord tolerance 0.002 mm. The post emits research traces only.
 
-Run from the repository root in the development shell. Only the first command after setup is needed to check the frozen data. The transitions script refreshes the two tracked summaries.
+Run from the repository root in the development shell. Only the first command after setup is needed to check the frozen data. Current drivers compare Continuous and Fusion and write summaries in the scratch directory.
 
 ```sh
 x=docs/research/roughing-breadth

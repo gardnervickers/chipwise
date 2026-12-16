@@ -47,7 +47,7 @@ def workbench():
     responses = {
         "/api/next/kinds": ["roughing", "drilling", "facing", "slot"],
         "/api/operation-kinds": [
-            {"id": "adaptive", "nativeKind": "roughing", "name": "Adaptive Wavefront"},
+            {"id": "adaptive", "nativeKind": "roughing", "name": "Adaptive Roughing"},
             {"id": "slot", "name": "Slot"},
             {"id": "facing", "name": "Face stock"},
             {"id": "unbuilt", "name": "Unbuilt operation"},
@@ -101,7 +101,7 @@ def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
     # User-facing kinds from the picker, once each; registry IDs with no
     # picker row (here drilling) are aliases and never appear by raw ID.
     assert snapshot["operations"] == [
-        {"id": "adaptive", "label": "Adaptive Wavefront"},
+        {"id": "adaptive", "label": "Adaptive Roughing"},
         {"id": "facing", "label": "Face stock"},
         {"id": "slot", "label": "Slot"},
     ]

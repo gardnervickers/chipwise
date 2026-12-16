@@ -173,21 +173,15 @@ impl Planner {
         free: f32,
         trial: &mut Trial,
         control: &Control<'_>,
-    ) -> Result<Vec<Motion>, String> {
+    ) -> Result<Option<Transition>, String> {
         let tail = &self.out.motions.last().unwrap().points;
         let p = tail[tail.len() - 1];
         let prev = tail[tail.len() - 2];
         let q = points[0];
-        let lift = || {
-            vec![
-                motion(Kind::Lift, vec![p, q]),
-                motion(Kind::Cut, points.to_vec()),
-            ]
-        };
         let exits = self.releases(p, unit(sub(p, prev)), Arm::Exit, trial);
         let entries = self.releases(q, unit(sub(points[1], q)), Arm::Entry, trial);
         let (Some(a), Some(b)) = (exits.first(), entries.first()) else {
-            return Ok(lift());
+            return Ok(None);
         };
 
         // A corner that looked good at either end alone can force a
@@ -229,6 +223,6 @@ impl Planner {
                 break;
             }
         }
-        Ok(best.map_or_else(lift, |route| route.into_motions(points)))
+        Ok(best)
     }
 }

@@ -697,7 +697,7 @@ fn the_chamfered_plates_default_job_switches_no_chamfer_off() {
                 .unwrap(),
         )
         .unwrap();
-    // Without Adaptive Wavefront, which the application registers, the
+    // Without Adaptive Roughing, which the application registers, the
     // roughing suggestions are switched off here; no chamfer may be.
     let chamfers: Vec<_> = planned
         .job

@@ -307,20 +307,17 @@ on save so the next resolution can evaluate it again.
 
 A face picked for Face stock sets the facing level. Passes cover that face and run out over the stock around it, standing off any part material above the level. Only the stock connected to the picked face is faced.
 
-Under Clear material, use client kind `adaptive` for Adaptive Wavefront
-or `continuous` for experimental Continuous Roughing. Both save
-`kind: "roughing"` and `command: "clear_material"` in the native job. Its
-`method` is `"adaptive"` or `"continuous"`. Omitting both command and method
-selects Wavefront. A missing provider, malformed pair or unknown method
-cannot opt an operation into a different planner.
+Under Clear material, choose **Adaptive Roughing** (client kind `adaptive`).
+The native job uses `kind: "roughing"`, `command: "clear_material"` and
+`method: "adaptive"`. The continuous planner handles every roughing level.
 
-For either roughing method, pick the pocket feature, floor face, or corresponding rim chains. A floor with an island contributes both its outer and inner loops. To restrict this target further, set `params.containment` to a rectangle with `minX`, `maxX`, `minY` and `maxY` in setup millimetres. These limits apply to the cutter center. For a 6 mm cutter whose full width must stay left of X40, set `maxX` to 37. The resulting bounds stay fixed after a tool or target change. In the workbench, **Stay inside → Setup XY limits** edits a saved rectangle. A floor or Bottom reference supplies depth independently of this rectangle.
+For roughing, pick the pocket feature, floor face, or corresponding rim chains. A floor with an island contributes both its outer and inner loops. To restrict this target further, set `params.containment` to a rectangle with `minX`, `maxX`, `minY` and `maxY` in setup millimetres. These limits apply to the cutter center. For a 6 mm cutter whose full width must stay left of X40, set `maxX` to 37. The resulting bounds stay fixed after a tool or target change. In the workbench, **Stay inside → Setup XY limits** edits a saved rectangle. A floor or Bottom reference supplies depth independently of this rectangle.
 
-For both methods, `params.stepover` is in millimetres. The default
+For roughing, `params.stepover` is in millimetres. The default
 `radialEngagementPct` follows the edited stepover or the tool recipe as a
 percentage of the cutter diameter. An operation limit takes precedence over
 `prefs.maxEngagementPct`. If either limits the width, the stepover readout
-keeps its requested value and includes `limitedToMm`. Continuous additionally
+keeps its requested value and includes `limitedToMm`. Adaptive Roughing also
 limits the radial width of a one-sided climb cut to the tool radius. When
 that limit governs, the readout includes `limitedBy: "oneSidedClimb"`.
 Helical entry has separate constraints. Set `params.traversal`
@@ -391,7 +388,7 @@ chain. Edge records include their tessellated `points` in the requested setup.
 
 ### Machining boundaries and finishing limits
 
-Flat, parallel, waterline, scallop and both roughing methods accept one
+Flat, parallel, waterline, scallop and roughing accept one
 `params.boundary` object.
 
 ```json
@@ -401,8 +398,8 @@ Flat, parallel, waterline, scallop and both roughing methods accept one
 Pick the edges of one closed loop in any order. The server resolves the saved
 STEP IDs to the part-frame display polyline and projects it into the cutting plane,
 including after indexing. Other sources are `{"kind":"silhouette"}` (the
-projected target triangles for finishing, or the whole part mesh for both
-roughing methods and automatic finishing) and
+projected target triangles for finishing, or the whole part mesh for
+roughing and automatic finishing) and
 `{"kind":"rectangle","minX":0,"maxX":40,"minY":5,"maxY":30}` (operation XY).
 `offset` is signed in millimetres and defaults to zero. Positive tightens
 `inside` and expands the outline in the other modes. Each mode acts on the
@@ -421,10 +418,10 @@ For a 6 mm cutter normal to the plane and a +0.2 mm offset, the straight-edge
 center limits measured outward from the source edge are −3.2 mm for `inside`,
 +0.2 mm for `center` and +3.2 mm for `overhang`.
 
-Both roughing methods require an area and accept every mode except `on`.
+Roughing requires an area and accepts every mode except `on`.
 For a boundary picked as target chains, `params.boundaryContainment` and
-`params.boundaryOffset` apply these same semantics. Both roughing methods
-read saved `outside` values as `overhang`. Finishing reads them as
+`params.boundaryOffset` apply these same semantics. Roughing
+reads saved `outside` values as `overhang`. Finishing reads them as
 `exterior_only`. Use explicit mode names when authoring an operation.
 The roughing limit uses the
 cutter radius independently of wall allowance and minimum clearing width.
@@ -477,7 +474,7 @@ and optional `geometry.top_z`. A directly authored `outside_profile` takes
 and a `geometry.floor_z`; set `geometry.boundaries` to `holes` or `all` to
 include holes.
 
-An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, the lead block (`leadInRadius`, `leadInSweep`, `leadInLine`, `leadInPerpendicular`, `leadInVertical`, `leadOutDifferent` and the matching `leadOut…` fields), `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Roughing (Adaptive Wavefront) operations accept `radialEngagementPct` and `floorZ`; a `strategy` from an earlier build is ignored. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
+An explicit feed on a planar Ra finish reports `params.ra.overriddenBy:"feed"`. On a curved Ra finish this field identifies an explicit `stepover` or `stepdown` that replaces the calculated spacing. Finish parameters include `ra`, `pattern`, `passAngle`, `linking`, `cutDirection`, and, for 3D finishes, `finishStrategy` and `floorZ`. Set `chamferWidth` and `angle` on chamfer operations. Outside profiles accept `floorZ`, `breakthrough`, the lead block (`leadInRadius`, `leadInSweep`, `leadInLine`, `leadInPerpendicular`, `leadInVertical`, `leadOutDifferent` and the matching `leadOut…` fields), `profileStart`, and holding-tab options. Use `"auto"` or a setup-XY pair for `profileStart`. `tabPositions` accepts an array of setup-XY pairs. Adaptive Roughing accepts `radialEngagementPct` and `floorZ`. The operation-kind library lists applicable parameters per kind. Saved jobs may include settings for future strategies.
 
 An operation can include `calculationNotes` with explanations such as the spindle-power limit.
 

@@ -63,14 +63,10 @@ pub fn plan_continuous(
         || !positive(input.width_of_cut)
         || input.width_of_cut > 2. * input.radius
         || !positive(2. * input.radius)
-        || [
-            input.min_clearing_width,
-            input.link_clearance,
-            input.trochoid_width,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|v| !v.is_finite() || v < 0.)
+        || [input.min_clearing_width, input.link_clearance]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v < 0.)
         || input.cell.is_some_and(|c| !positive(c))
         || input
             .domain
@@ -100,7 +96,6 @@ pub fn plan_continuous(
     let guide_width = input.min_clearing_width.unwrap_or(0.);
     let entry_width = guide_width.max(2. * MIN_ORBIT * input.radius);
     let mut planner = prepare(input, window, entry_width);
-    planner.w = continuous_width(input.radius, input.width_of_cut);
     control.check()?;
     planner.label_components();
     // Once entry components are fixed, an advancing front needs only
@@ -217,7 +212,7 @@ impl Planner {
     ) -> Result<bool, String> {
         // An entry can establish a new core. Replay only the actual
         // chords of its final orbit in the cutting plane.
-        let Some((orbit, _)) = self.entry_orbit(dm, free) else {
+        let Some(orbit) = self.entry_orbit(dm, free) else {
             return Ok(false);
         };
         let mut removed = 0;
@@ -237,13 +232,11 @@ impl Planner {
         if let Some(at) = tip {
             self.out.motions.push(Motion {
                 kind: Kind::Lift,
-                plain: None,
                 points: vec![at, orbit[0]],
             })
         }
         self.out.motions.push(Motion {
             kind: Kind::Helix,
-            plain: None,
             points: orbit,
         });
         Ok(true)
@@ -287,8 +280,7 @@ impl Planner {
                 }
                 continue;
             };
-            let stations =
-                self.stations(&g, start, (self.r / STATIONS_PER_RADIUS).max(self.cg), true);
+            let stations = self.stations(&g, start, (self.r / STATIONS_PER_RADIUS).max(self.cg));
 
             let mut run = self.advance(&mut trial, &stations, carry, control)?;
             if run.cells == 0 && carry.is_some() {

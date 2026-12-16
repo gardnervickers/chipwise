@@ -105,8 +105,8 @@ pub(crate) fn level_patch_spans(level: &Value) -> Vec<f64> {
         .collect()
 }
 
-/// The largest tool diameter from `smallest` to `largest` with which
-/// Adaptive Wavefront clears a floor rest region wherever a `finisher`
+/// Estimate the largest tool diameter from `smallest` to `largest` with which
+/// Adaptive Roughing clears a floor rest region wherever a `finisher`
 /// diameter floor tool then cuts. A wide floor can pinch to a neck between
 /// a boss and a wall: a tool with too little room there leaves the neck
 /// standing at full height in the finisher's way. `None` when `largest`
@@ -166,8 +166,8 @@ fn neck_tool_limit_uncached(
     let region: Region2 = serde_json::from_value(rest["roughing_region"].clone()).ok()?;
     let grow = |region: &Region2, delta: f64| Some(region.offset(delta, options).ok()?.region);
     let swept = grow(&grow(&region, -0.5 * finisher)?, 0.5 * finisher)?;
-    // The planner's rule: the tool centre keeps the allowance from every
-    // wall and stays out of strips narrower than its minimum clearing width.
+    // Keep room for entry even where an uninterrupted pass might squeeze
+    // through a narrower neck. The next level may require a fresh entry.
     let leaves_stock = |diameter: f64| {
         let radius = 0.5 * diameter;
         let half_width = 0.5 * crate::spec::adaptive::min_clearing_width(radius);

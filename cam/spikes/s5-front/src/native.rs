@@ -12,7 +12,7 @@ use chipwise_cam::engine::{
     AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
     PlanOperation, PlannedOperation,
 };
-use chipwise_cam::spec::adaptive::{self, RoughingPlanner, Traversal, TraversalUse};
+use chipwise_cam::spec::adaptive::{self, Traversal, TraversalUse};
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking, TransferTiming},
     pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
@@ -24,76 +24,12 @@ use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use crate::section::{Level, LevelPlan, PathPoint, PostedModel};
+use crate::section::{HelixEntry, Level, LevelPlan, PathPoint, Point, PostedModel};
 
-/// Plans one chronological level in physical chart millimetres. The adapter
-/// offers what it proposes to the judge.
-pub trait LevelPlanner: Send + Sync {
-    fn plan(&self, level: &Level) -> Result<LevelPlan, String>;
-
-    /// Plan a return to a shelf after a deeper cut. The probe covers the
-    /// entire cutter on a straight stroke. Propose complete coverage even
-    /// in air; the caller owns omission and linking.
-    fn plan_revisit(
-        &self,
-        level: &Level,
-        _in_air: &dyn Fn(crate::Point, crate::Point) -> bool,
-    ) -> Result<LevelPlan, String> {
-        self.plan(level)
-    }
-
-    /// Plan cleanup of a thin wall against stock already cleared below it.
-    fn plan_taper_wall(&self, level: &Level) -> Result<LevelPlan, String> {
-        self.plan(level)
-    }
-}
-
-/// Reserved planner setting. Every admitted preview uses constant cut feed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum LoadControl {
-    #[default]
-    SteadyEngagement,
-    Balanced,
-    SteadyChipLoad,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Settings {
-    pub load_control: LoadControl,
-}
-
-pub struct NativeAdapter {
-    planner: Box<dyn LevelPlanner>,
-    supports_continuous: bool,
-    settings: Settings,
-}
-
-impl NativeAdapter {
-    /// Native operation selection. Unmarked operations retain PolygonFlow.
-    pub fn built_in(settings: Settings) -> Self {
-        Self {
-            planner: Box::new(crate::PolygonFlow),
-            supports_continuous: true,
-            settings,
-        }
-    }
-
-    /// A replacement for the default generator. A custom level planner
-    /// has no implicit authority to handle the experimental method.
-    pub fn new(planner: impl LevelPlanner + 'static, settings: Settings) -> Self {
-        Self {
-            planner: Box::new(planner),
-            supports_continuous: false,
-            settings,
-        }
-    }
-}
+/// Plans adaptive roughing against the live stock of each audited level.
+pub struct NativeAdapter;
 
 impl NextPlanner for NativeAdapter {
-    fn supports_continuous_roughing(&self) -> bool {
-        self.supports_continuous
-    }
-
     fn plan(
         &self,
         input: NextPlanInput<'_>,
@@ -104,19 +40,6 @@ impl NextPlanner for NativeAdapter {
             operation: op.id().to_owned(),
             message,
         };
-        let method = op.roughing_planner().map_err(invalid)?;
-        let name = match method {
-            RoughingPlanner::Wavefront => adaptive::LABEL,
-            RoughingPlanner::Continuous if self.supports_continuous => adaptive::CONTINUOUS_LABEL,
-            RoughingPlanner::Continuous => {
-                return Err(invalid(adaptive::CONTINUOUS_UNAVAILABLE.into()));
-            }
-        };
-        if self.settings.load_control != LoadControl::SteadyEngagement {
-            return Err(invalid(format!(
-                "{name} only cuts at a constant feed with steady engagement."
-            )));
-        }
         let tool = input.require_tool_id("Native adapter requires a resolved tool ID")?;
         // Publishing stamps the spindle speed independently of the path.
         let rpm = op
@@ -125,14 +48,15 @@ impl NextPlanner for NativeAdapter {
                     .as_f64()
                     .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
             }))
-            .ok_or_else(|| invalid(format!("{name} requires a positive spindle speed.")))?;
-        let (objective, cutting) = inputs::resolve(&input, name).map_err(invalid)?;
+            .ok_or_else(|| {
+                invalid(format!(
+                    "{} requires a positive spindle speed.",
+                    adaptive::LABEL
+                ))
+            })?;
+        let (objective, cutting) = inputs::resolve(&input).map_err(invalid)?;
         input.plan_intent(tool, objective, chain, |goal| {
-            let recipe = inputs::Recipe {
-                goal,
-                cutting,
-                method,
-            };
+            let recipe = inputs::Recipe { goal, cutting };
             self.generate(&input, chain, tool, rpm, recipe)
         })
     }
@@ -186,7 +110,6 @@ impl NativeAdapter {
         );
         let pattern = LivePattern {
             recipe: &recipe,
-            planner: self.planner.as_ref(),
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
@@ -196,7 +119,6 @@ impl NativeAdapter {
             gaps: Mutex::new(None),
             omitted_floor: Mutex::new(None),
             travel_feed,
-            choices: Mutex::new(Vec::new()),
         };
         let operation = OpInput {
             op: OpId(op.id().to_owned()),
@@ -228,27 +150,6 @@ impl NativeAdapter {
             .omitted_floor
             .into_inner()
             .expect("omitted roughing floor");
-        // The links were chosen with the feeds' values. The plan stands while
-        // every arrival, tried in the order the feeds as they are give, comes
-        // out on the way it did.
-        let choices = pattern.choices.into_inner().expect("arrival choices");
-        // Failed trials can become admissible after a feed edit. Their
-        // arrival choices stay in the reuse decision. Geometry in Continuous
-        // and order in Compare also depend on the actual elapsed times.
-        let compared_at = (recipe.method == RoughingPlanner::Continuous
-            || recipe.goal.traversal == Traversal::Compare)
-            .then_some([
-                recipe.cutting.cut_feed,
-                recipe.cutting.entry_feed,
-                recipe.cutting.ramp_feed,
-            ]);
-        op.ask(Arc::new(move |op| {
-            inputs::feeds(op, machine_feed).is_ok_and(|feeds| {
-                let now = rates(&timing, frame, machine_feed, feeds);
-                compared_at.is_none_or(|original| feeds == original)
-                    && choices.iter().all(|choice| choice.holds(now))
-            })
-        }));
         match (result, gaps) {
             (Err(_), Some(GapReport::NoCuts(gaps))) if !gaps.is_empty() => {
                 Err(NextPlanError::NoAdaptiveCuts {
@@ -294,7 +195,6 @@ enum GapReport {
 
 struct LivePattern<'a> {
     recipe: &'a inputs::Recipe<'a>,
-    planner: &'a dyn LevelPlanner,
     tool: ToolId,
     clearance_margin: f64,
     /// `None` for travel just above the stock along the operation's axis.
@@ -310,8 +210,6 @@ struct LivePattern<'a> {
     omitted_floor: Mutex<Option<f64>>,
     /// Feed for level travel in air.
     travel_feed: f64,
-    /// How each arrival was chosen with the feeds' values.
-    choices: Mutex<Vec<drive::Choice>>,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -423,9 +321,9 @@ struct CutProgress {
     passes: usize,
     withheld: usize,
     cut_depths: Vec<u64>,
-    cut_above: Vec<Vec<crate::Point>>,
+    cut_above: Vec<Vec<Point>>,
     /// Stock below which an earlier pass could not arrive.
-    shadows: Vec<(f64, Vec<crate::Point>)>,
+    shadows: Vec<(f64, Vec<Point>)>,
 }
 
 /// Only a successful trial changes the accepted prefix. Tapers can also
@@ -480,9 +378,7 @@ impl Trial {
 
 enum LevelAdmission<'a> {
     Standard,
-    Shoulder {
-        revisit: bool,
-    },
+    Shoulder,
     Core {
         target: &'a chipwise_geom::Region2,
         scoped: bool,
@@ -506,7 +402,7 @@ impl<'a> LevelAdmission<'a> {
     fn target(&self) -> Option<&'a chipwise_geom::Region2> {
         match self {
             Self::Core { target, .. } | Self::Wall { target, .. } => Some(target),
-            Self::Standard | Self::Shoulder { .. } | Self::Continuation(_) => None,
+            Self::Standard | Self::Shoulder | Self::Continuation(_) => None,
         }
     }
 }
@@ -527,16 +423,16 @@ enum KeptOrder {
 impl LivePattern<'_> {
     /// Choose links with the actual cutting, entry and ramp rates.
     fn rates(&self) -> drive::Rates<'_> {
-        rates(
-            self.timing,
-            self.recipe.goal.frame,
-            self.travel_feed,
-            [
-                self.recipe.cutting.cut_feed,
-                self.recipe.cutting.entry_feed,
-                self.recipe.cutting.ramp_feed,
-            ],
-        )
+        drive::Rates {
+            timing: self.timing,
+            frame: self.recipe.goal.frame,
+            feeds: prepared::Feeds {
+                cut: self.recipe.cutting.cut_feed,
+                entry: self.recipe.cutting.entry_feed,
+                ramp: self.recipe.cutting.ramp_feed,
+                travel: self.travel_feed,
+            },
+        }
     }
 
     fn generate(
@@ -601,9 +497,6 @@ impl LivePattern<'_> {
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
             rates: self.rates(),
-            // Continuous binds the exact rates. Retaining every rejected
-            // alternative to replay arrival order on a changed rate buys no reuse.
-            choices: (self.recipe.method == RoughingPlanner::Wavefront).then_some(&self.choices),
         };
         let mut index = 0;
         let mut extra_levels = 0;
@@ -684,12 +577,8 @@ impl LivePattern<'_> {
             withheld,
             ..
         } = progress;
-        // Stock left only in fragments too small to be worth a cut, or only
-        // where this tool cannot go, is nothing left to rough, not a
-        // planning failure. Stock in regions narrower than the planner's
-        // minimum clearing width is not: the tool fits there, and the
-        // refusal reports it. Nor is stock the tool cannot reach inside a
-        // picked area: that area is what the operation was asked to cut.
+        // Ignore fragments and material beyond the cutter's reach.
+        // An explicit selection still needs a refusal for unreachable stock.
         let picked = self.recipe.goal.clearing_region().is_some();
         if pass_count == 0
             && let Some(floor) = omitted_floor
@@ -700,12 +589,7 @@ impl LivePattern<'_> {
             && (!removable
                 || prepared.gaps.iter().all(|gap| {
                     gap.area_mm2 < FRAGMENT_REMOVAL_MM2
-                        || !picked
-                            && matches!(
-                                gap.reason,
-                                AdaptiveGapReason::OutsideToolReach
-                                    | AdaptiveGapReason::CentreClearanceMargin
-                            )
+                        || !picked && gap.reason == AdaptiveGapReason::OutsideToolReach
                 }))
         {
             return Err(PlanError::new(
@@ -745,6 +629,7 @@ impl LivePattern<'_> {
                         pass_count,
                         &self.recipe.goal.frame,
                         model,
+                        None,
                     )
                     .map_err(|_| "Prepared terminal retract has no clear axial column")?;
             }
@@ -771,8 +656,7 @@ impl LivePattern<'_> {
     }
 
     /// Compare both orders from the same accepted prefix, retaining their
-    /// original offers. Neither stock reads nor arrival choices are erased
-    /// by a withdrawn trial because they also control reuse of the decision.
+    /// original offers. Stock reads from withdrawn trials still constrain reuse.
     #[allow(clippy::too_many_arguments)]
     fn prepare_compare(
         &self,
@@ -1017,6 +901,7 @@ impl LivePattern<'_> {
                             candidate.passes,
                             &self.recipe.goal.frame,
                             model,
+                            None,
                         )
                         .is_err()
                     {
@@ -1083,9 +968,7 @@ impl LivePattern<'_> {
                         descent.as_mut().unwrap_or(branch),
                         candidate,
                         clock,
-                        LevelAdmission::Shoulder {
-                            revisit: offset == shelf.crossing + 1,
-                        },
+                        LevelAdmission::Shoulder,
                     )?;
                     if !accepted {
                         return Ok(false);
@@ -1094,7 +977,7 @@ impl LivePattern<'_> {
                         branch.take_branch(descent);
                     }
                 }
-                if self.recipe.method == RoughingPlanner::Continuous && direct_reserve.is_some() {
+                if direct_reserve.is_some() {
                     // Compare already checks the result against ordinary
                     // levels. A direct return needs proof that the new
                     // footprint did not discard a strip at the shelf.
@@ -1280,6 +1163,7 @@ impl LivePattern<'_> {
                                 candidate.passes,
                                 &self.recipe.goal.frame,
                                 model,
+                                None,
                             )
                             .is_ok();
                         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -1329,8 +1213,6 @@ impl LivePattern<'_> {
             LevelAdmission::Continuation(bounds) => Some(bounds),
             _ => None,
         };
-        let wavefront = self.recipe.method == RoughingPlanner::Wavefront;
-        let revisit = matches!(admission, LevelAdmission::Shoulder { revisit: true });
         let wall = matches!(admission, LevelAdmission::Wall { .. });
         let local_core = matches!(admission, LevelAdmission::Core { scoped: true, .. });
         let restricted = wall || local_core;
@@ -1356,10 +1238,8 @@ impl LivePattern<'_> {
                     judge,
                     &mut level,
                     cut_here,
-                    // Wavefront's shoulder return proposes full rows and
-                    // proves any omitted prefix is air. Continuous instead
-                    // regenerates on the post-descent footprint.
-                    cut_below && !(wavefront && revisit),
+                    // Regenerate a shoulder return on the post-descent footprint.
+                    cut_below,
                     &progress.cut_above,
                 )
             })?;
@@ -1378,56 +1258,20 @@ impl LivePattern<'_> {
             .map(|(_, ring)| ring.clone())
             .collect();
         if !shadow.is_empty() {
-            level.section =
-                crate::polygon_flow::shadowed(&level.section, &shadow, level.tool_radius);
+            level.section = crate::level::shadowed(&level.section, &shadow, level.tool_radius);
         }
-        // From the deeper cuts, the stock inside the programmed wall band
-        // was cleared below the tip plane. Try the contour while this
-        // stronger clearance is still the relevant evidence.
-        // The independent contour generator has no Continuous engagement
-        // evidence. In that mode the kernel owns the entire wall target.
-        let mut contour_passes = if wavefront && wall {
-            let passes = self.finish_wall(
-                ctx, judge, index, &level, heights, model, prepared, progress, clock, 0, true,
-            )?;
-            if passes > 0 {
-                self.recipe.taper_wall(
-                    ctx,
-                    judge,
-                    &mut level,
-                    coverage.expect("taper wall target"),
-                )?;
-            }
-            passes
-        } else {
-            0
-        };
         let plan = clock.time(3, || {
-            if !wavefront {
-                let rates = self.rates();
-                crate::polygon_flow::continuous(
-                    &level,
-                    wall,
-                    &|| ctx.cancellation.is_cancelled(),
-                    &|points, link| rates.level_seconds(level.depth, points, link),
-                )
-                .map(Some)
-            } else if revisit {
-                shoulder::return_plan(ctx, judge.stock(), &self.recipe, &level, self.planner)
-            } else if wall {
-                self.planner.plan_taper_wall(&level).map(Some)
-            } else {
-                self.planner.plan(&level).map(Some)
-            }
+            crate::level::plan(
+                &level,
+                wall,
+                &|| ctx.cancellation.is_cancelled(),
+                &|points, link| heights.rates.level_seconds(level.depth, points, link),
+            )
         })?;
-        let Some(plan) = plan else {
-            return Ok(false);
-        };
         let LevelPlan {
             passes,
             entries,
             proposed,
-            wall_domain,
             gaps,
         } = plan;
         let gaps = gaps.into_iter().filter(|gap| {
@@ -1448,32 +1292,14 @@ impl LivePattern<'_> {
                 model,
                 prepared,
                 &mut progress.tail,
-                progress.passes + contour_passes,
-                wall,
-                false,
+                progress.passes,
                 axial_scope,
-                wall_domain.as_deref(),
             )
         })?;
-        if matches!(admission, LevelAdmission::Shoulder { .. })
+        if matches!(admission, LevelAdmission::Shoulder)
             && (!driven.missed.is_empty() || driven.withheld > 0)
         {
             return Ok(false);
-        }
-        if wavefront && (wall || local_core) && contour_passes == 0 && driven.passes > 0 {
-            contour_passes = self.finish_wall(
-                ctx,
-                judge,
-                index,
-                &level,
-                heights,
-                model,
-                prepared,
-                progress,
-                clock,
-                driven.passes,
-                wall,
-            )?;
         }
         {
             ctx.cancellation
@@ -1483,8 +1309,7 @@ impl LivePattern<'_> {
             // stock still holds after its accepted cuts.
             if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() && driven.passes > 0 {
                 let standing = self.recipe.standing(ctx, judge, &level, true)?;
-                let left =
-                    crate::polygon_flow::standing(&level.section.removable_polylines, &standing);
+                let left = crate::level::standing(&level.section.removable_polylines, &standing);
                 eprintln!(
                     "adaptive level {index} depth {:.3}: {:.1} of {:.1} mm2 still standing",
                     level.depth,
@@ -1498,7 +1323,7 @@ impl LivePattern<'_> {
                 Vec::new()
             } else {
                 let standing = self.recipe.standing(ctx, judge, &level, true)?;
-                crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
+                crate::level::uncut_gaps(&level, &standing, &driven.missed)
             };
             if matches!(admission, LevelAdmission::Continuation(_)) && !uncut.is_empty() {
                 if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
@@ -1537,101 +1362,14 @@ impl LivePattern<'_> {
                     .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
             );
             prepared.add_gaps(&self.recipe.goal.frame, gaps.chain(uncut));
-            if driven.passes + contour_passes > 0 {
+            if driven.passes > 0 {
                 progress.cut_depths.push(level.depth.to_bits());
                 progress.cut_above = level.section.stock_polylines.clone();
             }
-            progress.passes += driven.passes + contour_passes;
+            progress.passes += driven.passes;
             progress.withheld += driven.withheld;
         }
         Ok(true)
-    }
-
-    /// Thin wall stock can be cleared by a pass along the legal centre
-    /// boundary before falling back to a guided fill. It is an
-    /// optional cut. Keep only sectors whose load and arrivals passed the
-    /// chronological audit. The guide and final comparison still decide
-    /// whether the wall's original target is covered.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_wall(
-        &self,
-        ctx: &PatternCtx<'_>,
-        judge: &mut dyn PreparedJudge,
-        index: usize,
-        level: &Level,
-        heights: drive::Heights<'_>,
-        model: PostedModel,
-        prepared: &mut prepared::Schedule,
-        progress: &mut CutProgress,
-        clock: &mut StageClock,
-        prefix: usize,
-        ascending: bool,
-    ) -> Result<usize, PlanError> {
-        let pitch = inputs::standing_pitch(ctx, judge.stock().sampling_error());
-        let passes = taper::wall_contours(level, progress.tail, pitch);
-        if passes.is_empty() {
-            return Ok(0);
-        }
-        let mut passes = Some(passes);
-        let mut contour = prepared.branch(Some(prepared::AxialLimit {
-            stepdown: self.recipe.goal.params.stepdown,
-            radius: level.tool_radius,
-            flute: ctx.cutter.flute_length(),
-            tolerance: ctx.tolerance.total(),
-        }));
-        let mut tail = progress.tail;
-        let mut count = 0;
-        let mut incomplete = false;
-        let kept = judge.try_group(&mut |judge| {
-            let result = clock.time(4, || {
-                self.drive_level(
-                    ctx,
-                    judge,
-                    index,
-                    level,
-                    passes.take().expect("one contour trial"),
-                    Vec::new(),
-                    Vec::new(),
-                    heights,
-                    model,
-                    &mut contour,
-                    &mut tail,
-                    progress.passes + prefix,
-                    ascending,
-                    true,
-                    None,
-                    None,
-                )
-            });
-            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            if let Ok(driven) = result
-                && driven.passes > 0
-            {
-                count = driven.passes;
-                incomplete = !driven.missed.is_empty();
-                return Ok(true);
-            }
-            Ok(false)
-        })?;
-        if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
-            eprintln!(
-                "adaptive taper wall contour {index} depth {:.3}: {}",
-                level.depth,
-                if !kept {
-                    "refused"
-                } else if incomplete {
-                    "partially accepted"
-                } else {
-                    "accepted"
-                },
-            );
-        }
-        if kept {
-            prepared.take_branch(contour);
-            progress.tail = tail;
-            return Ok(count);
-        }
-        Ok(0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1641,22 +1379,18 @@ impl LivePattern<'_> {
         judge: &mut dyn PreparedJudge,
         index: usize,
         level: &Level,
-        passes: Vec<impl Into<crate::section::LevelPass>>,
-        entries: Vec<crate::section::HelixEntry>,
-        proposed: Vec<Option<Vec<crate::Point>>>,
+        passes: Vec<Vec<Point>>,
+        entries: Vec<HelixEntry>,
+        proposed: Vec<Option<Vec<Point>>>,
         heights: drive::Heights<'_>,
         model: PostedModel,
         prepared: &mut prepared::Schedule,
         tail: &mut Option<PathPoint>,
         first_pass: usize,
-        wall: bool,
-        finish: bool,
         axial_scope: Option<chipwise_geom::Aabb2>,
-        wall_domain: Option<&[Vec<crate::Point>]>,
     ) -> Result<drive::Driven, String> {
         let frame = inputs::landing_frame(ctx, level.depth)?;
         drive::level(
-            self.recipe.method,
             level,
             judge,
             || ctx.cancellation.is_cancelled(),
@@ -1671,53 +1405,13 @@ impl LivePattern<'_> {
                 !ctx.cancellation.is_cancelled()
                     && judge.stock().proves_clear(&turn, ctx.tolerance.total())
             },
-            |judge, start| {
-                if wall || finish || ctx.cancellation.is_cancelled() {
-                    return None;
-                }
-                let stock = judge.stock();
-                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                drive::outside_start(stock, &frame, start, level.tool_radius, pitch)
-            },
-            |judge, start| {
-                if !wall || ctx.cancellation.is_cancelled() {
-                    return None;
-                }
-                let stock = judge.stock();
-                let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                drive::side_lead(
-                    stock,
-                    &frame,
-                    start,
-                    level,
-                    pitch,
-                    heights.blank_top,
-                    self.recipe.goal.params.stepdown.min(model.flute_length_mm),
-                    || ctx.cancellation.is_cancelled(),
-                )
-            },
-            |judge, from, to| {
-                let Some(domain) = wall_domain else {
-                    return false;
-                };
-                let abandoned = || ctx.cancellation.is_cancelled();
-                if abandoned() || !drive::wall_chord_in_domain(domain, from, to) {
-                    return false;
-                }
-                let stock = judge.stock();
-                let max_axial = self.recipe.goal.params.stepdown.min(model.flute_length_mm);
-                // Both sides of the same sweep are eligible. The prepared
-                // offer also checks axial load and audits the posted move.
-                drive::wall_band_clear(stock, &frame, from, to, level, max_axial, &abandoned)
-                    || drive::wall_band_clear(stock, &frame, to, from, level, max_axial, &abandoned)
-            },
             |judge, centre, reach, range| {
                 if ctx.cancellation.is_cancelled() {
                     return range[1];
                 }
                 let stock = judge.stock();
                 let pitch = inputs::standing_pitch(ctx, stock.sampling_error());
-                let lift = |[x, y]: crate::Point, depth| {
+                let lift = |[x, y]: Point, depth| {
                     let at = chipwise_geom::Point2::new(x, y);
                     ctx.chart.lift(at, depth).ok().map(|lifted| lifted.point)
                 };
@@ -1740,7 +1434,7 @@ impl LivePattern<'_> {
             first_pass,
             &mut |judge, from, path, pass| {
                 self.recipe.check_landing(ctx, judge, level, from, path)?;
-                prepared.offer_checked(
+                prepared.offer(
                     judge,
                     from,
                     path,
@@ -1749,33 +1443,6 @@ impl LivePattern<'_> {
                     &self.recipe.goal.frame,
                     model,
                     axial_scope,
-                    |stock, leg| {
-                        if !finish || leg.kind != chipwise_toolpath::MoveKind::Cut {
-                            return true;
-                        }
-                        let unlift = |point| {
-                            frame
-                                .inverse()
-                                .apply_point(chipwise_geom::PointIn::new(point))
-                                .into_inner()
-                        };
-                        let from = unlift(leg.from);
-                        let to = unlift(leg.to);
-                        let cut_plane = -crate::tolerance::POSTED_TOLERANCE_MM;
-                        let rounding = 64.0
-                            * f64::EPSILON
-                            * (1.0 + leg.from.abs().max(leg.to.abs()).max_element());
-                        (from.z - cut_plane).abs().max((to.z - cut_plane).abs()) <= rounding
-                            && drive::wall_band_clear(
-                                stock,
-                                &frame,
-                                from.truncate().to_array(),
-                                to.truncate().to_array(),
-                                level,
-                                self.recipe.goal.params.stepdown.min(model.flute_length_mm),
-                                &|| ctx.cancellation.is_cancelled(),
-                            )
-                    },
                 )
             },
         )
@@ -1792,25 +1459,6 @@ fn preparation_input_error(ctx: &PatternCtx<'_>, message: impl Into<String>) -> 
     )
 }
 
-/// Initial planning and reuse must agree about the speed of every link.
-fn rates(
-    timing: &TransferTiming,
-    frame: chipwise_cam::engine::OperationFrame,
-    max_feed: f64,
-    [cut, entry, ramp]: [f64; 3],
-) -> drive::Rates<'_> {
-    drive::Rates {
-        timing,
-        frame,
-        feeds: prepared::Feeds {
-            cut,
-            entry,
-            ramp,
-            travel: max_feed.max(cut),
-        },
-    }
-}
-
 fn resolved<'a>(op: PlanOperation<'a>, key: &str) -> &'a Value {
     op.params()
         .get(key)
@@ -1818,11 +1466,4 @@ fn resolved<'a>(op: PlanOperation<'a>, key: &str) -> &'a Value {
         .or_else(|| op.overrides().get(key))
         .or_else(|| op.calculated().get(key))
         .unwrap_or(&Value::Null)
-}
-
-#[test]
-fn only_the_dual_native_registration_accepts_continuous() {
-    let settings = Settings::default();
-    assert!(NativeAdapter::built_in(settings).supports_continuous_roughing());
-    assert!(!NativeAdapter::new(crate::PolygonFlow, settings).supports_continuous_roughing());
 }

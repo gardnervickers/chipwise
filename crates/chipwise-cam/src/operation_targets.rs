@@ -158,23 +158,23 @@ impl Job {
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
-        if overrides.contains_key("roughing_planner") {
-            return Err("Choose the roughing method with the operation kind.".into());
+        if let Some(key) = overrides
+            .keys()
+            .find(|key| crate::authoring::obsolete_planner_option(key))
+        {
+            return Err(format!("Unknown option {key}."));
         }
         // The create alias supplies a cutting method for the shared hole planner.
         requested_hole_process(canonical, Some(kind), overrides.get("hole_method"))?;
         if let Some(method) = crate::spec::targets::hole_method(kind) {
             overrides.insert("hole_method".into(), json!(method));
         }
-        let mut operation = Operation {
+        let operation = Operation {
             setup: setup.into(),
             targets: Some(targets),
             overrides,
             ..Operation::new(canonical)
         };
-        if canonical == OpKind::Roughing {
-            crate::authoring::stamp(&mut operation, Some(kind));
-        }
         self.insert_operation(operation, after)
     }
 

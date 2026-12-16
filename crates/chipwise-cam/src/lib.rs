@@ -3820,7 +3820,7 @@ fn automatic_floor_rest(
             // Side clearing needs room for the cutter and its lateral bite.
             // Preserve that room along narrow floors even if a cutter can
             // physically enter at the nominal radial allowance.
-            // Adaptive Wavefront leaves a pocket its tool has too little
+            // Adaptive Roughing leaves a pocket its tool has too little
             // room in. Where the bulk tool will leave a patch of this floor
             // that a smaller tool can enter, the rest tool is preferably
             // sized to the narrowest such patch.

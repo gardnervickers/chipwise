@@ -47,7 +47,6 @@ pub struct RoughingIntent {
     /// Maximum helix descent from the cutting plane, in radians.
     pub ramp_angle: f64,
     pub traversal: Traversal,
-    pub trochoid: bool,
     pub fine_stepdown: Option<f64>,
 }
 

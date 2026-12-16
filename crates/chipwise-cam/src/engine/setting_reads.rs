@@ -405,12 +405,6 @@ impl<'a> PlanOperation<'a> {
         self.operation.kind
     }
 
-    /// The operation key includes this normalized dispatch choice even
-    /// when a provider reads no cutting settings.
-    pub fn roughing_planner(self) -> Result<super::spec::adaptive::RoughingPlanner, String> {
-        super::spec::adaptive::RoughingPlanner::for_operation(self.operation)
-    }
-
     pub(crate) fn method(self) -> Option<&'a str> {
         self.operation.method.as_deref()
     }

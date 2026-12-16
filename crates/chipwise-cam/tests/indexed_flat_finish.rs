@@ -6,8 +6,8 @@
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 use chipwise_cam::{Job, Operation, OperationTargets, Part, Stock, Workholding, spec::OpKind};
 use chipwise_geom::Vec3;

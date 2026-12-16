@@ -1,5 +1,4 @@
-//! Adaptive Wavefront level planning on the guided-front kernel, and the
-//! stock a level leaves.
+//! Geometry of a roughing level and the stock left by its cuts.
 
 use clipper2_rust::{
     ClipType, EndType, FillRule, JoinType, Path64, Paths64, Point64, PointInPolygonResult,
@@ -9,49 +8,17 @@ use clipper2_rust::{
 
 use chipwise_cam::engine::AdaptiveGapReason;
 
-use crate::{
-    Level, LevelPlan, LevelPlanner, Point, Section,
-    section::{HelixEntry, LevelGap},
-};
+use crate::section::{HelixEntry, Level, LevelGap, LevelPlan, Point, Section};
 
 mod arrival_gap;
-mod guided;
+mod plan;
 mod pocket;
-mod strip;
 
-pub(crate) use arrival_gap::{takes_skipped_load, uncut_gaps};
-pub(crate) use guided::continuous;
-use pocket::Gap;
+pub(crate) use arrival_gap::uncut_gaps;
+pub(crate) use plan::plan;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
 const WALL_MARGIN: f64 = 4.0 * SAG;
-
-/// Adaptive Wavefront's level planner.
-pub struct PolygonFlow;
-
-impl LevelPlanner for PolygonFlow {
-    fn plan(&self, level: &Level) -> Result<LevelPlan, String> {
-        level.validate(&[])?;
-        guided::plan(level, None, None)
-    }
-
-    fn plan_revisit(
-        &self,
-        level: &Level,
-        in_air: &dyn Fn(Point, Point) -> bool,
-    ) -> Result<LevelPlan, String> {
-        level.validate(&[])?;
-        guided::plan(level, None, Some(in_air))
-    }
-
-    fn plan_taper_wall(&self, level: &Level) -> Result<LevelPlan, String> {
-        level.validate(&[])?;
-        // The full-pocket front's coarse distance field can drop strips that
-        // remain only on the wall after a deeper cut. Refine the lattice
-        // once for that cleanup. Engagement and audit limits are unchanged.
-        guided::plan(level, Some(level.tool_radius / 256.0), None)
-    }
-}
 
 /// `rings`, a region of a level's section, limited to the stock that still
 /// stands there. Both are nonzero-filled rings.

@@ -221,8 +221,7 @@ fn a_native_spelling_is_only_valid_on_the_setting_that_implements_it() {
         option_problem(&op)
     };
     assert_eq!(problem(Facing, "pattern", "one-way"), None);
-    assert_eq!(problem(Roughing, "strategy", "adaptive"), None);
-    for old in ["offset", "zigzag", "one-way", "raster"] {
+    for old in ["adaptive", "offset", "zigzag", "one-way", "raster"] {
         assert!(problem(Roughing, "strategy", old).is_some(), "{old}");
     }
     assert!(problem(Rest, "finish_strategy", "scallop").is_some());
@@ -230,75 +229,67 @@ fn a_native_spelling_is_only_valid_on_the_setting_that_implements_it() {
 }
 
 #[test]
-fn continuous_roughing_round_trips_native_and_method_only_jobs() {
-    use adaptive::{CONTINUOUS_KIND, KIND};
+fn adaptive_roughing_round_trips_native_and_method_only_jobs() {
+    use adaptive::KIND;
 
     let mut job = read_job_value(json!({
         "setups": [{"id":"s1","work_offset":"G54"}],
         "operations": [
             {"id":"default","setup":"s1","kind":"roughing"},
-            {"id":"native","setup":"s1","kind":"roughing","command":"clear_material","method":CONTINUOUS_KIND},
-            {"id":"authored","setup":"s1","command":"clear_material","method":CONTINUOUS_KIND}
+            {"id":"native","setup":"s1","kind":"roughing","command":"clear_material","method":KIND},
+            {"id":"authored","setup":"s1","command":"clear_material","method":KIND}
         ],
-    })).unwrap();
+    }))
+    .unwrap();
     let picks = OperationTargets {
         faces: vec![1],
         ..Default::default()
     };
     let added = job
-        .add_operation(CONTINUOUS_KIND, "s1", picks, None, Map::new())
+        .add_operation(KIND, "s1", picks, None, Map::new())
         .unwrap();
     job.duplicate_operation(&added).unwrap();
     stamp_job(&mut job);
-    let mut job = read_job_value(json!(job)).unwrap();
-    for (index, op) in job.operations.iter().enumerate() {
-        let method = if index == 0 { KIND } else { CONTINUOUS_KIND };
+    let job = read_job_value(json!(job)).unwrap();
+    for op in &job.operations {
         assert_eq!(op.kind, spec::OpKind::Roughing);
-        assert_eq!(op.method.as_deref(), Some(method));
-        assert_eq!(derive_method(op).unwrap().1.id, method);
+        assert_eq!(op.method.as_deref(), Some(KIND));
+        assert_eq!(derive_method(op).unwrap().1.id, KIND);
         assert_eq!(option_problem(op), None);
         assert!(op.overrides.is_empty());
     }
-    let op = job.operations.last_mut().unwrap();
-    op.overrides.insert("stepdown_mm".into(), json!(1.5));
-    op.name = adaptive::CONTINUOUS_LABEL.into();
-    for method in [KIND, CONTINUOUS_KIND] {
-        assert!(change_method(op, CommandId::ClearMaterial, method).is_empty());
-        assert_eq!(
-            op.name,
-            find_method(CommandId::ClearMaterial, method).unwrap().label
-        );
-        assert_eq!(derive_method(op).unwrap().1.id, method);
-        assert_eq!(op.overrides["stepdown_mm"], 1.5);
-        assert_eq!(op.targets.as_ref().unwrap().faces, [1]);
-        assert_eq!(option_problem(op), None);
-    }
-    change_method(op, CommandId::FaceStock, "face");
-    assert_eq!(op.method.as_deref(), Some("face"));
+    assert_eq!(
+        job.operations
+            .last()
+            .unwrap()
+            .targets
+            .as_ref()
+            .unwrap()
+            .faces,
+        [1]
+    );
 }
 
 #[test]
-fn continuous_roughing_refuses_invalid_conflicting_and_unavailable_choices() {
+fn roughing_accepts_only_the_registered_adaptive_method() {
     use CommandId::{ClearMaterial, FaceStock};
-    use adaptive::{CONTINUOUS_KIND, KIND, RoughingPlanner};
+    use adaptive::KIND;
     let registry = crate::engine::NextRegistry::production();
     let mut op = Operation::new(spec::OpKind::Roughing);
     assert!(registry.planner_for(&op).is_ok());
-    assert_eq!(RoughingPlanner::parse(None), Ok(RoughingPlanner::Wavefront));
-    assert_eq!(
-        RoughingPlanner::parse(Some(KIND)),
-        Ok(RoughingPlanner::Wavefront)
-    );
-    change_method(&mut op, ClearMaterial, CONTINUOUS_KIND);
-    let error = registry.planner_for(&op).err().unwrap().to_string();
-    assert!(error.contains(adaptive::CONTINUOUS_UNAVAILABLE), "{error}");
+    stamp(&mut op, None);
+    assert!(registry.planner_for(&op).is_ok());
+    let methods = methods_for_kind(op.kind.as_str());
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].1.id, KIND);
+    assert_eq!(methods[0].1.label, adaptive::LABEL);
 
     // Direct in-memory jobs and file imports must both refuse mismatches.
     for (command, method) in [
-        (None, Some(CONTINUOUS_KIND)),
+        (None, Some(KIND)),
         (Some(ClearMaterial), None),
-        (Some(FaceStock), Some(CONTINUOUS_KIND)),
-        (Some(ClearMaterial), Some("Continuous")),
+        (Some(FaceStock), Some(KIND)),
+        (Some(ClearMaterial), Some("continuous")),
         (Some(ClearMaterial), Some("rest")),
     ] {
         op.command = command;
@@ -309,18 +300,18 @@ fn continuous_roughing_refuses_invalid_conflicting_and_unavailable_choices() {
         assert!(registry.planner_for(&op).is_err());
         assert!(read_job_value(json!({"operations":[op]})).is_err());
     }
-    change_method(&mut op, ClearMaterial, CONTINUOUS_KIND);
+    change_method(&mut op, ClearMaterial, KIND);
     op.kind = spec::OpKind::Facing;
     assert!(option_problem(&op).is_some());
-    for (command, method) in [
-        (ClearMaterial, KIND),
-        (ClearMaterial, CONTINUOUS_KIND),
-        (FaceStock, "face"),
-    ] {
-        change_method(&mut op, command, method);
-        op.overrides
-            .insert("roughing_planner".into(), json!(CONTINUOUS_KIND));
+    assert!(registry.planner_for(&op).is_err());
+}
+
+#[test]
+fn obsolete_planner_overrides_cannot_be_ignored_as_display_values() {
+    for key in ["roughing_planner", "strategy"] {
+        let mut op = Operation::new(spec::OpKind::Roughing);
+        op.overrides.insert(key.into(), json!("automatic"));
         assert!(option_problem(&op).unwrap().contains("Unknown option"));
-        assert!(validate_options(command, method, &op.overrides).is_err());
+        assert!(validate_options(CommandId::ClearMaterial, adaptive::KIND, &op.overrides).is_err());
     }
 }

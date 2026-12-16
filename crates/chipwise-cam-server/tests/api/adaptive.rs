@@ -9,49 +9,32 @@ fn roughing(job: &Value) -> &Value {
 }
 
 #[tokio::test]
-async fn continuous_roughing_is_a_separate_experimental_method_with_shared_controls() {
+async fn roughing_has_one_stable_adaptive_method() {
     let manifest = get("/api/manifest").await;
     let kinds = manifest["toolpathKinds"].as_array().unwrap();
     let roughing: Vec<_> = kinds
         .iter()
         .filter(|kind| kind["nativeKind"] == targets::ROUGHING)
         .collect();
-    assert_eq!(roughing.len(), 2, "{roughing:?}");
+    assert_eq!(roughing.len(), 1, "{roughing:?}");
     let kind = roughing[0];
-    let continuous = roughing[1];
-    assert_eq!(continuous["id"], adaptive::CONTINUOUS_KIND);
-    assert_eq!(continuous["method"], adaptive::CONTINUOUS_KIND);
-    assert_eq!(continuous["command"], "clear_material");
-    assert_eq!(continuous["name"], adaptive::CONTINUOUS_LABEL);
-    assert_eq!(continuous["picker"]["maturity"], "experimental");
-    assert_eq!(continuous["picker"]["stage"], kind["picker"]["stage"]);
-    assert_eq!(
-        continuous["picker"]["initialParams"],
-        kind["picker"]["initialParams"]
-    );
-    assert_ne!(continuous["available"], false);
-    assert!(continuous.get("create").is_none());
+    assert_eq!(kind["method"], adaptive::KIND);
+    assert_eq!(kind["command"], "clear_material");
+    assert_ne!(kind["available"], false);
+    assert!(kind.get("create").is_none());
     let fields = kind["schema"]["fields"].as_array().unwrap();
-    let experimental = continuous["schema"]["fields"].as_array().unwrap();
-    assert_eq!(experimental.len(), fields.len());
-    for (candidate, original) in experimental.iter().zip(fields) {
-        if original["key"] == "radialEngagementPct" {
-            // Same control, different physical limit on a one-sided cut.
-            let mut shared = candidate.clone();
-            let help = &mut shared["help"];
-            assert_eq!(help["figure"], "radialBite");
-            assert!(
-                help["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("half the tool diameter")
-            );
-            help["text"] = original["help"]["text"].clone();
-            assert_eq!(shared, *original);
-        } else {
-            assert_eq!(candidate, original);
-        }
-    }
+    let engagement = fields
+        .iter()
+        .find(|field| field["key"] == "radialEngagementPct")
+        .unwrap();
+    let help = &engagement["help"];
+    assert_eq!(help["figure"], "radialBite");
+    assert!(
+        help["text"]
+            .as_str()
+            .unwrap()
+            .contains("half the tool diameter")
+    );
     assert_eq!(kind["id"], adaptive::KIND, "{kind}");
     assert_eq!(kind["name"], adaptive::LABEL, "{kind}");
     assert_eq!(kind["picker"]["name"], adaptive::LABEL, "{kind}");
@@ -135,21 +118,12 @@ async fn adaptive_ramp_angle_changes_the_pocket_descent() {
 }
 
 #[tokio::test]
-async fn default_roughing_is_adaptive_wavefront_and_posts() {
+async fn default_roughing_is_adaptive_and_posts() {
     // The pocket coupon: a closed pocket its default job roughs.
     let job = Job::upload_step("pocket.step", POCKET).await;
     let plan = job.plan(1).await;
     let rough = roughing(&plan);
     assert_eq!(rough["kind"], adaptive::KIND, "{rough}");
-    assert!(
-        !plan["readiness"]["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker["kind"] == "experimental_adaptive_preview"),
-        "{}",
-        plan["readiness"]
-    );
     assert_eq!(rough["status"], "generated", "{rough}");
     // Posted like any other toolpath.
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
@@ -350,61 +324,53 @@ async fn adaptive_stepdown_changes_the_cutting_levels() {
 }
 
 #[tokio::test]
-async fn switching_roughing_method_changes_dispatch_without_reusing_the_other_path() {
+async fn unsupported_roughing_choices_leave_the_saved_operation_unchanged() {
     let job = Job::upload_step("pocket.step", POCKET).await;
-    let initial = job.planned(1).await;
+    let initial = job.plan(1).await;
     let op = roughing(&initial);
     let id = op["id"].as_str().unwrap();
     let path = format!("/ops/{id}");
-    assert_eq!(op["kind"], adaptive::KIND);
-    assert_eq!(op["status"], "generated");
-    let paths = job.path(&format!("/toolpaths?setup=top&ops={}", op["n"]));
-    let original = get(&paths).await;
-    assert!(original["ops"][0]["segments"].is_string());
-    json_request(
-        "PATCH",
-        &job.path(&path),
-        json!({"params":{"roughing_planner":adaptive::CONTINUOUS_KIND}}),
-        Some(1),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    let mut revision = 1;
-    for method in [adaptive::CONTINUOUS_KIND, adaptive::KIND] {
-        let edit = job
-            .edit(
-                "POST",
-                &format!("{path}/method"),
-                json!({"command":"clear_material","method":method}),
-                revision,
-            )
-            .await;
-        revision = rev(&edit);
-        let planned = job.planned(revision).await;
-        let op = op_by_id(&planned, id);
-        assert_eq!(op["kind"], method);
-        assert_eq!(op["status"], "generated", "{op}");
-        assert!(op["params"].get("roughing_planner").is_none());
-        if method == adaptive::CONTINUOUS_KIND {
-            assert_eq!(op["planning"]["source"], "planned");
-        } else {
-            let restored = get(&paths).await;
-            for field in ["segments", "kinds"] {
-                assert!(
-                    restored["ops"][0][field] == original["ops"][0][field],
-                    "switching back changed {field}"
-                );
-            }
-        }
-        let file = get(&job.path("/file")).await;
-        let native = file["engine"]["operations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|record| record["id"] == id)
-            .unwrap();
-        assert_eq!(native["method"], method);
-        assert_eq!(native["kind"], targets::ROUGHING);
-        assert!(native["overrides"].get("roughing_planner").is_none());
+    let before = get(&job.path("/file")).await;
+    let native = before["engine"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == id)
+        .unwrap();
+    assert_eq!(native["method"], adaptive::KIND);
+    assert_eq!(native["kind"], targets::ROUGHING);
+    for (verb, route, body) in [
+        (
+            "PATCH",
+            path.clone(),
+            json!({"params":{"roughing_planner":"continuous"}}),
+        ),
+        (
+            "POST",
+            format!("{path}/method"),
+            json!({"command":"clear_material","method":"continuous"}),
+        ),
+        (
+            "POST",
+            "/ops".to_owned(),
+            json!({"kind":"continuous","setup":"top"}),
+        ),
+    ] {
+        let refused = json_request(
+            verb,
+            &job.path(&route),
+            body,
+            Some(1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        assert!(refused["error"].is_string(), "{refused}");
     }
+    assert_eq!(rev(&get(&job.route).await), 1);
+    let after = get(&job.path("/file")).await;
+    assert_eq!(
+        after["engine"]["operations"],
+        before["engine"]["operations"]
+    );
+    assert_eq!(after["ops"], before["ops"]);
 }

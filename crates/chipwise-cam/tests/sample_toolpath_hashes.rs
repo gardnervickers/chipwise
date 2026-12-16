@@ -10,8 +10,8 @@
 use chipwise_cam::{Job, Planner, analyse_step};
 use sha2::{Digest, Sha256};
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 #[test]
 #[ignore = "prints a digest of the default job's toolpaths on each sample"]
@@ -35,7 +35,7 @@ fn default_job_toolpath_digests() {
                 Planner::default()
                     .with_suggested_setups(&part, Job::default())
                     .unwrap(),
-                wavefront::registry(),
+                roughing::registry(),
             )
             .unwrap();
         let mut paths = 0;

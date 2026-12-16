@@ -14,7 +14,7 @@ from shapely.affinity import scale
 
 
 def save(name, rows):
-    with (here / name).open("w") as f:
+    with (Path(sys.argv[1]) / name).open("w") as f:
         w = csv.DictWriter(f, rows[0], lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
@@ -26,7 +26,7 @@ def zones(folder):
             continue
         sign = -1 if name == "galleryflip" else 1
         reachable = geometry(case)[3]
-        for method in ["continuous", "wavefront", "fusion"]:
+        for method in ["continuous", "fusion"]:
             data = json.loads((folder / "paths" / f"{name}.{method}.json").read_text())
             left = material_left(data, reachable, 3, 64)
             seq = ""

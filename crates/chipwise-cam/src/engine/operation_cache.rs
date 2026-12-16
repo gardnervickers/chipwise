@@ -1223,16 +1223,10 @@ fn operation_inputs_key(
         ),
         stock_key,
         &operation.id,
-        // Dispatch is independent of recorded setting reads. Stamping the
-        // default roughing method when saving must preserve a preview hit.
+        // Hole cycle selection affects dispatch independently of setting reads.
         (
             &operation.kind,
             match operation.kind {
-                crate::spec::OpKind::Roughing => Some(
-                    crate::spec::adaptive::RoughingPlanner::for_operation(operation)
-                        .ok()?
-                        .client_kind(),
-                ),
                 crate::spec::OpKind::Holes | crate::spec::OpKind::Drilling => {
                     operation.method.as_deref()
                 }

@@ -1,4 +1,4 @@
-//! Picked floors and bores, shared by every roughing planner.
+//! Picked floors and bores, for adaptive roughing.
 
 use chipwise_camcore::{
     pattern::PatternCtx,
@@ -96,7 +96,7 @@ pub fn contained_geometry(
 }
 
 /// Resolve a planar machining boundary for a fixed-axis cutter. Adaptive
-/// Wavefront needs both its legal center domain and the stock within reach.
+/// roughing needs both its legal center domain and the stock within reach.
 pub fn roughing_boundary_regions(
     outline: &Region2,
     mode: ToolContainment,
@@ -105,7 +105,7 @@ pub fn roughing_boundary_regions(
     setup: &Value,
 ) -> Result<(Region2, Region2), String> {
     if mode == ToolContainment::On {
-        return Err("Adaptive Wavefront requires an area to clear.".into());
+        return Err("Adaptive Roughing requires an area to clear.".into());
     }
     let radius = 0.5 * diameter;
     let options = OffsetOptions {

@@ -1,10 +1,9 @@
-//! Adaptive Wavefront roughs along a tool axis off the part's X, Y and Z:
-//! the angled-hole coupon roughed with the tool tilted 30° (#202).
+//! Adaptive roughing on the angled-hole coupon with the tool tilted 30° (#202).
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 use chipwise_cam::{Job, Operation, spec::OpKind};
 use chipwise_toolpath::{MoveKind, Span};
@@ -15,7 +14,7 @@ const ANGLED_HOLE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-
 const ROUGH: &str = "3c1275d1-1008-407e-ba03-abb216640731";
 
 #[test]
-fn wavefront_roughs_along_a_tilted_tool_axis() {
+fn adaptive_roughing_follows_a_tilted_tool_axis() {
     // A tilted operation needs a machine that holds the tool there. With no
     // vise, arrivals from outside the stock are not held off by its jaws.
     let job = Job {

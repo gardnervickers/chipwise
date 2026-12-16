@@ -15,10 +15,9 @@ use super::{
     ProviderClaims,
 };
 
-/// Adaptive Wavefront's PolygonFlow roughing with its default settings.
-/// It is not a library strategy; no gate coupon of the library backs it.
-pub const POLYGON_FLOW: ProviderClaims = ProviderClaims {
-    provider: "Wavefront PolygonFlow default settings",
+/// The native Adaptive Roughing provider has its own gate coupons.
+pub const ADAPTIVE_ROUGHING: ProviderClaims = ProviderClaims {
+    provider: chipwise_cam::spec::adaptive::LABEL,
     claims: &[
         (Plane, Fixed, Xyz, Pass),
         (Plane, Fixed, XyzaTable, Pass),

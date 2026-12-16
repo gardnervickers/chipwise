@@ -7,35 +7,21 @@ use serde_json::{Value, json};
 pub enum AdaptiveGapReason {
     #[serde(rename = "engagement_limited_slot")]
     EngagementLimitedSlot,
-    #[serde(rename = "no_legal_helix_in_centre_domain")]
-    NoLegalHelix,
     #[serde(rename = "bounded_pocket_front_stalled")]
     BoundedPocketFront,
-    #[serde(rename = "bounded_open_front_residue")]
-    BoundedOpenFront,
-    #[serde(rename = "centre_clearance_margin")]
-    CentreClearanceMargin,
     #[serde(rename = "outside_tool_reach")]
     OutsideToolReach,
     #[serde(rename = "no_certified_arrival")]
     NoCertifiedArrival,
-    #[serde(rename = "narrower_than_minimum_clearing_width")]
-    NarrowerThanMinimumClearingWidth,
 }
 
 impl AdaptiveGapReason {
     fn explanation(self) -> &'static str {
         match self {
             Self::EngagementLimitedSlot => "cut limited by radial engagement",
-            Self::NoLegalHelix => "pocket has no room for a helix entry",
             Self::BoundedPocketFront => "pocket could not be cleared within the engagement setting",
-            Self::BoundedOpenFront => {
-                "open area could not be cleared within the engagement setting"
-            }
-            Self::CentreClearanceMargin => "cutter clearance margin",
             Self::OutsideToolReach => "area outside tool reach",
             Self::NoCertifiedArrival => "no stock-checked arrival to the cutting pass",
-            Self::NarrowerThanMinimumClearingWidth => "narrower than the minimum clearing width",
         }
     }
 }
@@ -51,11 +37,37 @@ pub struct AdaptiveGap {
 }
 
 impl AdaptiveGap {
-    /// Centre of the region's part-frame extents, used as a location witness.
+    /// A location on the remaining stock. The bounding-box centre alone
+    /// can land inside a protected island or outside a concave region.
     pub fn location(&self) -> Option<[f64; 3]> {
+        let longest = |bounds: Aabb3| {
+            let span = bounds.extent();
+            (0..3).max_by(|&i, &j| span[i].total_cmp(&span[j])).unwrap()
+        };
         let bounds =
             Aabb3::from_points(self.rings.iter().flatten().copied().map(Point3::from_array));
-        (!bounds.is_empty()).then(|| bounds.center().to_array())
+        let axis = longest(bounds);
+        let middle = bounds.center()[axis];
+        let mut crossings = Vec::new();
+        // The slice through the longest dimension intersects the level
+        // plane in a line, including on tilted setups. Half-open edges
+        // count a crossing at a shared vertex only once.
+        for ring in &self.rings {
+            for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                if (a[axis] < middle) != (b[axis] < middle) {
+                    let t = (middle - a[axis]) / (b[axis] - a[axis]);
+                    crossings.push(Point3::from_array(*a).lerp(Point3::from_array(*b), t));
+                }
+            }
+        }
+        // Sort along the line and pair crossings by parity to exclude holes.
+        let along = longest(Aabb3::from_points(crossings.iter().copied()));
+        crossings.sort_unstable_by(|a, b| a[along].total_cmp(&b[along]));
+        let length = |pair: &[Point3]| pair[1][along] - pair[0][along];
+        crossings
+            .chunks_exact(2)
+            .max_by(|a, b| length(a).total_cmp(&length(b)))
+            .map(|pair| pair[0].lerp(pair[1], 0.5).to_array())
     }
 
     /// Measure the short side of a rectangular residue in its own plane.
@@ -125,12 +137,7 @@ pub(crate) fn stock_left_warning(
         .iter()
         .filter(|gap| gap.area_mm2 >= least)
         .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
-    let mut text = match (gap.reason, tool_diameter) {
-        (AdaptiveGapReason::NarrowerThanMinimumClearingWidth, Some(diameter)) => {
-            format!("Stock left: gaps too narrow for the {diameter} mm tool")
-        }
-        _ => format!("Stock left: {}", gap.reason.explanation()),
-    };
+    let mut text = format!("Stock left: {}", gap.reason.explanation());
     if let Some(width) = gap.width_mm() {
         text.push_str(&format!(" (strip {} mm wide)", width_text(width)));
     }
@@ -261,14 +268,15 @@ mod place_tests {
                 warning["text"],
                 "Stock left: cut limited by radial engagement"
             );
-            assert_eq!(warning["xyzPart"], json!([150., 100., 5.]));
+            let [x, y, z]: [f64; 3] = serde_json::from_value(warning["xyzPart"].clone()).unwrap();
+            assert_eq!([x, z], [150., 5.]);
+            assert!((0. ..0.012).contains(&y) || (199.988..200.).contains(&y));
         }
     }
 
     #[test]
     fn rectangular_stock_is_measured_in_the_cutting_plane() {
         let mut slot = square(0., 0., 5., 36.);
-        slot.reason = AdaptiveGapReason::NarrowerThanMinimumClearingWidth;
         let a = Point3::new(-4., 7., 19.);
         for (u, v) in [
             (Point3::Y, Point3::Z),
@@ -284,10 +292,12 @@ mod place_tests {
                     .to_vec(),
             ];
             assert!((slot.width_mm().unwrap() - 3.).abs() < 1e-9);
+            let marker = Point3::from_array(slot.location().unwrap());
+            assert!(marker.distance(a + 6. * u + 1.5 * v) < 1e-9);
             let warning = stock_left_warning(std::slice::from_ref(&slot), Some(6.35)).unwrap();
             assert_eq!(
                 warning["text"],
-                "Stock left: gaps too narrow for the 6.35 mm tool (strip 3 mm wide)"
+                "Stock left: area outside tool reach (strip 3 mm wide)"
             );
             slot.rings[0][2] = (b + 2. * v).to_array();
             assert_eq!(slot.width_mm(), None);
@@ -300,7 +310,7 @@ mod place_tests {
     #[test]
     fn narrow_strip_retains_its_width_and_the_entry_refusal() {
         let mut strip = square(0., 0., 5., 12.);
-        strip.reason = AdaptiveGapReason::NoLegalHelix;
+        strip.reason = AdaptiveGapReason::NoCertifiedArrival;
         strip.rings = vec![vec![
             [0., 0., 5.],
             [1000., 0., 5.],
@@ -310,7 +320,7 @@ mod place_tests {
         let warning = stock_left_warning(std::slice::from_ref(&strip), Some(6.)).unwrap();
         assert_eq!(
             warning["text"],
-            "Stock left: pocket has no room for a helix entry (strip 0.012 mm wide)"
+            "Stock left: no stock-checked arrival to the cutting pass (strip 0.012 mm wide)"
         );
         let error = super::super::NextPlanError::NoAdaptiveCuts {
             operation: "rough".into(),

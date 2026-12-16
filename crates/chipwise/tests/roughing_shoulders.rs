@@ -7,11 +7,56 @@ use chipwise::{
 };
 use serde_json::json;
 
+/// Y extent at X=0 of a 2 mm radius cutter moving along one chord.
+/// The extrema lie on an end disk or one of the two tangent edges.
+fn crossing(x: f64, y: f64, u: f64, v: f64) -> (f64, f64) {
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for (a, b) in [(x, y), (u, v)] {
+        if a.abs() <= 2. {
+            let half = (4. - a * a).sqrt();
+            low = low.min(b - half);
+            high = high.max(b + half);
+        }
+    }
+    let (dx, dy) = (u - x, v - y);
+    if dx != 0. {
+        for side in [-2., 2.] {
+            let scale = side / dx.hypot(dy);
+            let t = (dy * scale - x) / dx;
+            if (0. ..=1.).contains(&t) {
+                let at = y + t * dy + dx * scale;
+                low = low.min(at);
+                high = high.max(at);
+            }
+        }
+    }
+    assert!(low <= high);
+    (low, high)
+}
+
+const WALL_BAND: f64 = 0.1;
+
 struct ResultPath {
+    walls: Vec<f64>,
+    remaining: f64,
     rows: Vec<(f64, f64)>,
     seconds: f64,
-    remaining: f64,
     orders: serde_json::Value,
+}
+
+impl ResultPath {
+    fn check_against(&self, reference: &Self) {
+        // With curved passes the scallops can move along the wall.
+        // Bound the change on every Y ray. Also compare the total
+        // volume with the same band over both 60 mm wide risers.
+        assert_eq!(self.walls.len(), reference.walls.len());
+        for (new, old) in self.walls.iter().zip(&reference.walls) {
+            assert!((new - old).abs() <= WALL_BAND, "wall {old} to {new}");
+        }
+        let area = 60. * (15. - 6.45);
+        assert!((self.remaining - reference.remaining).abs() <= WALL_BAND * area);
+    }
 }
 
 fn rough(order: &str, stepdown: f64, engagement: Option<f64>) -> ResultPath {
@@ -80,25 +125,67 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
             assert!(!stock.contains([x, y, floor + 0.15], f64::INFINITY));
         }
     }
-    let rows: Vec<_> = sim
-        .motion()
-        .moves
-        .iter()
-        .filter(|m| !m.is_non_cutting() && (m.to[0] - m.from[0]).abs() >= 60.)
-        .map(|m| {
-            assert_eq!(m.from[1], m.to[1]);
-            assert_eq!(m.from[2], m.to[2]);
-            assert!(m.from[0] >= 30. && m.to[0] <= -30.);
-            (m.to[1], m.to[2])
-        })
-        .collect();
-    assert!(!rows.is_empty());
-    // Every row sweeps [y-2, y+2] across the whole blank. Each resulting
-    // interval is constant in Z. Check the depth change *as cut*, including
-    // the descent across a shelf and the first retained return stroke.
+    // Each Y dexel above a floor must run from the uncut wall
+    // to the far edge. Look for islands or lost allowance anywhere
+    // across the plate, including at the ends of a curved pass.
+    let grid = stock.sampling_grid();
+    let mut walls = Vec::new();
+    for iz in 0..grid.dims[2] {
+        let z = grid.min[2] + (iz as f64 + 0.5) * grid.pitch[2];
+        if !(6.45..15.).contains(&z) {
+            continue;
+        }
+        let expected = if z < 9.9 { -8.2 } else { 3.8 };
+        for ix in 0..grid.dims[0] {
+            let x = grid.min[0] + (ix as f64 + 0.5) * grid.pitch[0];
+            if x.abs() >= 30. {
+                continue;
+            }
+            let mut intervals = stock.dexel_intervals(1, [iz, ix]).unwrap();
+            let [wall, far] = intervals.next().unwrap();
+            assert!(intervals.next().is_none(), "extra stock at {x}, {z}");
+            walls.push(wall);
+            assert!(
+                wall <= expected + 0.0001,
+                "wall {wall} expected {expected} at {x}, {z}"
+            );
+            assert!((far - 18.).abs() < 0.0001, "far edge {far} at {x}, {z}");
+        }
+    }
+    assert!(!walls.is_empty());
+    // Slice the posted cutter sweeps at X=0. The path can turn on and
+    // off a shelf, and a single pass can cross the section in many chords.
+    let mut slices = Vec::<(f64, f64, f64)>::new();
+    let mut continuing = false;
+    for m in &sim.motion().moves {
+        let [x, y, z, ..] = m.from;
+        let [u, v, w, ..] = m.to;
+        if m.is_non_cutting() || x.min(u) > 2. || x.max(u) < -2. {
+            continuing = false;
+            continue;
+        }
+        assert_eq!(z, w);
+        if (x > 0.) != (u > 0.) {
+            assert!(u < x, "wrong direction across the shoulder");
+        }
+        let (low, high) = crossing(x, y, u, v);
+        if continuing {
+            let prev = slices.last_mut().unwrap();
+            assert_eq!(prev.2, z);
+            assert!(low <= prev.1 && high >= prev.0);
+            prev.0 = prev.0.min(low);
+            prev.1 = prev.1.max(high);
+        } else {
+            slices.push((low, high, z));
+        }
+        continuing = u.abs() <= 2.;
+    }
+    assert!(!slices.is_empty());
+    // Between consecutive cutter edges the surface is constant. Check
+    // every depth change, including the descent and the first return.
     let mut edges = vec![-18., -8.2, 3.8];
-    for &(y, _) in &rows {
-        edges.extend([y - 2., y + 2.]);
+    for &(low, high, _) in &slices {
+        edges.extend([low, high]);
     }
     edges.sort_by(f64::total_cmp);
     edges.dedup();
@@ -108,8 +195,8 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
             continue;
         }
         let mut surface = 15.;
-        for &(y, z) in &rows {
-            if (y - at).abs() < 2. {
+        for &(low, high, z) in &slices {
+            if low < at && at < high {
                 assert!(
                     surface - z <= stepdown + 0.0001,
                     "at {at}, {surface} to {z}"
@@ -125,20 +212,28 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
             15.
         };
         assert!(surface >= floor - 0.0001, "wall or floor cut at {at}");
-        if (at + 8.2).abs() > 0.1 && (at - 3.8).abs() > 0.1 {
+        if (at + 8.2).abs() > WALL_BAND && (at - 3.8).abs() > WALL_BAND {
             assert!((surface - floor).abs() < 0.0001, "stock left at {at}");
         }
     }
+    let rows: Vec<_> = slices.iter().map(|&(_, high, z)| (high, z)).collect();
+    // The difference between two swept edges includes the sampling
+    // error of both contacts. The kernel samples with 128 cells per radius.
+    let width_error = 2. * (2. / 128.);
     let limit = engagement.map_or(width, |pct| (0.04 * pct).min(width));
     for p in rows.windows(2) {
         if p[0].1 == p[1].1 {
-            assert!((p[1].0 - p[0].0).abs() <= limit + 0.0001);
+            assert!(
+                (p[1].0 - p[0].0).abs() <= limit + width_error,
+                "{p:?} {limit}"
+            );
         }
     }
     ResultPath {
+        walls,
+        remaining: stock.summary.remaining_mm3,
         rows,
         seconds: sim.motion().total,
-        remaining: stock.summary.remaining_mm3,
         orders: plan.job().operations[0].readouts["roughingOrder"].clone(),
     }
 }
@@ -156,7 +251,7 @@ fn adjoining_shelves_share_depth_and_retain_the_last_partial_bite() {
         assert_eq!(fast.orders, json!({"depthFirst":1,"levelFirst":0}));
         assert!(fast.rows.len() < standard.rows.len());
         assert!(fast.seconds < standard.seconds);
-        assert!((fast.remaining - standard.remaining).abs() < 1e-6);
+        fast.check_against(&standard);
         let rise = fast
             .rows
             .windows(2)
@@ -175,6 +270,8 @@ fn the_return_fits_the_remaining_band_when_a_clear_row_can_be_proved() {
     let width = 1.125;
     let normal = rough_width("levelFirst", 3., None, width);
     let deep = rough_width("depthFirst", 3., None, width);
+    deep.check_against(&normal);
+    assert!(deep.rows.len() < normal.rows.len());
     let first = deep.rows.windows(2).position(|w| w[1].1 > w[0].1).unwrap() + 1;
     let previous_wall = deep.rows[first - 1].0;
     let rows: Vec<_> = deep.rows[first..]
@@ -186,7 +283,6 @@ fn the_return_fits_the_remaining_band_when_a_clear_row_can_be_proved() {
     assert_eq!(rows.len(), (span / width).ceil() as usize);
     let bite = rows[0] - previous_wall;
     assert!(bite > 0. && bite <= width);
-    assert!((deep.remaining - normal.remaining).abs() < 1e-6);
 }
 
 #[test]
@@ -198,5 +294,5 @@ fn an_independent_cap_still_limits_rows_and_a_fitted_schedule_stays_in_order() {
     assert_eq!(ordered.rows, normal.rows);
     let capped = rough("depthFirst", 4., Some(15.));
     assert!(capped.rows.len() > ordered.rows.len());
-    assert!((capped.remaining - ordered.remaining).abs() < 1e-6);
+    capped.check_against(&ordered);
 }

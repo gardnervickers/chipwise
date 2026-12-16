@@ -111,7 +111,7 @@ pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
     &BAND_END,
     &TOOL,
 ];
-// Adaptive Wavefront uses fixed climb cuts and chooses the entry geometry.
+// Adaptive Roughing uses fixed climb cuts and chooses the entry geometry.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP,
     &ENGAGEMENT,

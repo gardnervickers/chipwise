@@ -6,8 +6,8 @@ use chipwise_camcheck::benchmark::report_plan_budget;
 use chipwise_toolpath::{MachineEvent, Span, SpindleDirection};
 use serde_json::json;
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
@@ -17,7 +17,7 @@ const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 /// grown 2 mm at the sides and 1 mm on top.
 #[test]
 fn slot_strategy_plans_the_coupons_step_slots_on_default_stock() {
-    let registry = wavefront::registry();
+    let registry = roughing::registry();
     let cases = [
         (
             "slots",
@@ -169,7 +169,7 @@ fn a_picked_square_keyway_on_a_round_journal_plans_as_a_slot() {
         operations: vec![op],
         ..Job::default()
     };
-    let registry = wavefront::registry();
+    let registry = roughing::registry();
     let planned = Planner::default()
         .plan_preview_with_registry(&part, job, registry)
         .unwrap();

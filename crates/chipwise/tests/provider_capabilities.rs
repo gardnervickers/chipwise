@@ -328,7 +328,7 @@ fn provider_capabilities_declared_by_the_defaults_match_the_engine() {
         declared
             .iter()
             .any(|(kind, _)| kind == OpKind::Roughing.as_str()),
-        "the defaults declare Wavefront's evidence: {declared:?}"
+        "the defaults declare roughing evidence: {declared:?}"
     );
     for (kind, claims) in declared {
         let observed = gate(&kind);
@@ -360,7 +360,7 @@ fn provider_capabilities_declared_by_the_defaults_match_the_engine() {
 }
 
 /// The defaults' rows for built-in planners are their library strategies'
-/// claims; the Wavefront provider has its own, never a library row.
+/// claims. The roughing provider supplies its own evidence.
 #[test]
 fn provider_capabilities_of_the_engine_keep_library_and_provider_rows_apart() {
     let engine = Engine::new(EngineOptions::default());
@@ -479,9 +479,9 @@ fn instructions(cell: &CellPlan) -> String {
 }
 
 #[test]
-fn rotated_wavefront_cube_preserves_instructions_and_refusals() {
+fn rotated_adaptive_cube_preserves_instructions_and_refusals() {
     let cube = &COUPONS[0];
-    for &(chart, mode, machine, expect) in strategy::evidence::POLYGON_FLOW.claims {
+    for &(chart, mode, machine, expect) in strategy::evidence::ADAPTIVE_ROUGHING.claims {
         let base = plan_cell(
             &Engine::new(EngineOptions::default()),
             OpKind::Roughing.as_str(),
@@ -503,7 +503,7 @@ fn rotated_wavefront_cube_preserves_instructions_and_refusals() {
     }
 }
 
-/// A replacement that plans exactly as Wavefront does.
+/// A replacement that delegates to Adaptive Roughing.
 struct Delegates;
 
 impl Strategy for Delegates {
@@ -516,8 +516,7 @@ impl Strategy for Delegates {
     }
 }
 
-/// Missing, placeholder and replacement planners carry no evidence, and
-/// none of them takes Wavefront's, whatever it does when planned.
+/// Missing, placeholder and replacement planners cannot inherit roughing evidence.
 #[test]
 fn provider_capabilities_are_not_inherited_by_missing_placeholder_or_replacement() {
     let roughing = OpKind::Roughing.as_str();
@@ -532,7 +531,7 @@ fn provider_capabilities_are_not_inherited_by_missing_placeholder_or_replacement
     replaced.register_recorded_strategy(
         OpKind::Roughing,
         Delegates,
-        strategy::evidence::POLYGON_FLOW.provider,
+        strategy::evidence::ADAPTIVE_ROUGHING.provider,
     );
     let cases = [
         (
@@ -545,7 +544,7 @@ fn provider_capabilities_are_not_inherited_by_missing_placeholder_or_replacement
             ProviderEvidence::Placeholder,
             Observed::Refused("plan.invalid_input".into()),
         ),
-        // It cuts, as Wavefront would, but no gate has observed it.
+        // It cuts, but no gate has observed this replacement.
         (replaced, ProviderEvidence::Unobserved, Observed::Pass),
     ];
     for (registry, evidence, observed) in cases {
@@ -562,11 +561,11 @@ fn provider_capabilities_are_not_inherited_by_missing_placeholder_or_replacement
             "{evidence:?}"
         );
     }
-    // The production engine's Wavefront has its declared claims.
+    // The production engine has its declared roughing claims.
     let production = Engine::new(EngineOptions::default());
     assert_eq!(
         production.strategies().evidence(roughing),
-        ProviderEvidence::Declared(strategy::evidence::POLYGON_FLOW)
+        ProviderEvidence::Declared(strategy::evidence::ADAPTIVE_ROUGHING)
     );
 }
 

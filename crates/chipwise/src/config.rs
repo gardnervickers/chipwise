@@ -111,7 +111,7 @@ pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
     for op in &draft.engine.operations {
         if let Some(kind) = draft.ops.get(&op.id).and_then(|edit| edit.kind.as_deref()) {
             let kind = catalog::display_kind_id(kind);
-            if (op.kind == OpKind::Roughing || adaptive::CLIENT_KINDS.contains(&kind))
+            if (op.kind == OpKind::Roughing || kind == adaptive::KIND)
                 && op.method.as_deref() != Some(kind)
             {
                 return Err(authoring::JobFileError::Malformed(format!(
@@ -725,8 +725,10 @@ impl Draft {
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
-        if body["params"].get("roughing_planner").is_some() {
-            return Err("Unknown option roughing_planner. Choose the operation method.".into());
+        for key in ["roughing_planner", "strategy"] {
+            if body["params"].get(key).is_some() {
+                return Err(format!("Unknown option {key}."));
+            }
         }
         if let Some(groups) = body.get("groupOverrides") {
             if action != "edit" {
@@ -2355,7 +2357,6 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             && !awaiting_param(op.kind.as_str(), key, value, &edit.params)
         {
             let value = match value.as_str() {
-                Some("zigzag") if property == fields::STRATEGY.native => json!("raster"),
                 Some("oneWay") if property == fields::LINKING.native => json!("one-way"),
                 Some(point) if property == fields::START_POINT.native && point != "auto" => {
                     json!(profile_start_xy(point))
@@ -2464,9 +2465,6 @@ pub fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Va
             && !supports_parameter(kind, fields::TABS.native);
     }
     native_param(kind, key).is_none()
-        || key == fields::STRATEGY.client
-            && (value == "adaptive" && !supports_parameter(kind, fields::ENGAGEMENT.native)
-                || value == "rest")
 }
 
 fn supports_parameter(kind: &str, parameter: &str) -> bool {

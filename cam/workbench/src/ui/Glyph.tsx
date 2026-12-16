@@ -10,7 +10,6 @@ const PATHS: Record<string, () => JSX.Element> = {
     <path d="M3 5h34M3 25h34" opacity=".35" />
     <path d="M3 22C17 22 17 8 9 8S3 22 12 22S25 8 17 8S11 22 20 22S33 8 25 8S19 22 28 22Q34 22 37 16" />
   </>,
-  trochoid:() => <><path d="M4 25c4-10 8-10 10 0s6 10 8 0 6-10 8 0 4 8 6 0" /><path d="M4 16c4-10 8-10 10 0s6 10 8 0 6-10 8 0 4 8 6 0" opacity=".5" /></>,
   terraces:() => <path d="M3 26h34M6 21h28M10 16h20M14 11h12M17 6h6" />,
   'offset-rings':() => <><rect x="3" y="4" width="34" height="22" rx="3" /><rect x="9" y="9" width="22" height="12" rx="2" /><path d="M15 15h10" /></>,
   corner:() => <><path d="M3 26V4h34" opacity=".35" /><path d="M5 22c0-8 4-14 12-16M5 16c0-4 2-8 6-10" /></>,

@@ -148,7 +148,7 @@ fn loops_order_and_unused_heights_are_refused() {
     );
 
     let top = resolve(ROUGHING, &upright(), json!({"top": {"from": "stockTop"}})).unwrap_err();
-    assert_eq!(top, "Top height is not used by Adaptive Wavefront yet.");
+    assert_eq!(top, "Top height is not used by Adaptive Roughing yet.");
 
     let hole = resolve(
         ROUGHING,

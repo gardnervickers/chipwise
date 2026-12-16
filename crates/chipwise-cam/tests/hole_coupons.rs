@@ -3,8 +3,8 @@
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Operation, Planner};
@@ -807,7 +807,7 @@ fn suggested_roughing_reserves_holes_only_beside_hole_operations() {
     // it, as an edit pins it, wins.
     let outline = |job| {
         Planner::default()
-            .outline(&bores.part, job, wavefront::registry())
+            .outline(&bores.part, job, roughing::registry())
             .unwrap()
             .job
     };

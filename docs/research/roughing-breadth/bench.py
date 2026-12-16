@@ -103,7 +103,7 @@ def measure(job):
         lift_seconds=0,
     )
     result = []
-    for m in ["continuous", "wavefront", "fusion"]:
+    for m in ["continuous", "fusion"]:
         out = t / "paths" / f"{k}.{m}.json"
         row = {
             "family": case["family"],
@@ -120,8 +120,7 @@ def measure(job):
                 data, _ = run(
                     level,
                     out,
-                    f"{t}/driver {{level}}"
-                    + (" --continuous" if m == "continuous" else ""),
+                    f"{t}/driver {{level}} --continuous",
                     60,
                 )
                 if not data["paths"]:

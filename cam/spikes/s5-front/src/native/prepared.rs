@@ -27,7 +27,7 @@ impl AxialLimit {
     }
 
     /// With zero stepdown this asks whether the entire cutting sweep is in air.
-    pub(super) fn clear_above(
+    fn clear_above(
         &self,
         stock: &dyn chipwise_stockview::StockView,
         axis: Unit3,
@@ -208,34 +208,7 @@ impl Schedule {
         pass: usize,
         frame: &OperationFrame,
         model: PostedModel,
-    ) -> Result<(), usize> {
-        self.offer_checked(
-            judge,
-            from,
-            path,
-            level,
-            pass,
-            frame,
-            model,
-            None,
-            |_, _| true,
-        )
-    }
-
-    /// Apply another stock proof after coalescing, on the legs the audit
-    /// and post actually see.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn offer_checked(
-        &mut self,
-        judge: &mut dyn PreparedJudge,
-        from: Option<PathPoint>,
-        path: &[PathPoint],
-        level: usize,
-        pass: usize,
-        frame: &OperationFrame,
-        model: PostedModel,
         axial_scope: Option<Aabb2>,
-        permits: impl Fn(&dyn chipwise_stockview::StockView, &PreparedLeg) -> bool,
     ) -> Result<(), usize> {
         let start = self.stream.legs.len();
         let chord = self.chord;
@@ -272,7 +245,7 @@ impl Schedule {
             .as_ref()
             .and_then(|branch| branch.axial_limit.as_ref());
         if let Some(leg) = legs.iter().position(|leg| {
-            let axial_clear = axial_limit.is_none_or(|limit| {
+            axial_limit.is_some_and(|limit| {
                 // Ordinary lower levels use their usual checks for sweeps
                 // wholly outside the taper. Compare additionally matches
                 // exterior sweeps against its level-first reference.
@@ -285,9 +258,8 @@ impl Schedule {
                         )
                         .intersects(&scope)
                 });
-                outside || limit.permits(judge, self.stream.axis, leg)
-            });
-            !axial_clear || !permits(judge.stock(), leg)
+                !outside && !limit.permits(judge, self.stream.axis, leg)
+            })
         }) {
             self.chord = chord;
             return Err(ends[leg]);
@@ -420,9 +392,7 @@ impl Feeds {
                 Feed::PerMinute(self.travel),
                 PreparedIntent::Travel,
             ),
-            MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
-            MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
-            MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),
+            MoveKind::Cut => (Kind::Cut, cut_feed, PreparedIntent::Remove),
             MoveKind::Ramp => (Kind::Ramp, ramp_feed, PreparedIntent::Remove),
         }
     }
@@ -441,8 +411,7 @@ fn sweep_bounds(leg: &PreparedLeg, frame: &OperationFrame, reserve: f64) -> Aabb
 
 /// Whether the move from `a` to `b` descends into stock at the entry feed.
 fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
-    b.kind.is_entry()
-        || (b.kind == MoveKind::Link && a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth)
+    a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth
 }
 
 /// Shorter than this, two poses are one. The toolpath's own continuity

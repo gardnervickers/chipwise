@@ -401,7 +401,7 @@ test('while an edit is planned the clock keeps the settled time before it, never
 test('a refused replacement: the clock says partial, the view names whose path shows, no name twice', () => {
   // The reported case: Adaptive replaced by a Flat finish the host refuses.
   // Only Face stock cuts: 0:31 is not the program's time.
-  const base = job(5, [[op('face', 1, {playbackTime:23, time:31}), op('adaptive', 2, {playbackTime:355, time:363, name:'Adaptive Wavefront'})]], {jobId:'f'});
+  const base = job(5, [[op('face', 1, {playbackTime:23, time:31}), op('adaptive', 2, {playbackTime:355, time:363, name:'Adaptive Roughing'})]], {jobId:'f'});
   const now = job(6, [[op('face', 1, {playbackTime:23, time:31}), op('flat', 2, {status:'refused', playbackTime:null, time:0, name:'Flat finish', reason:'Too much stock for finishing'})]], {jobId:'f-preview'});
   attachJob(now);
   S.timeline = Timeline.fromDocument(S.doc);
@@ -411,10 +411,10 @@ test('a refused replacement: the clock says partial, the view names whose path s
   assert.deepEqual(feedback.liveStatus(), {tone:'warn', name:'2 · Flat finish', state:'No toolpath', reason:'Too much stock for finishing', shown:'1 · Face'});
   // The open toolpath's "no toolpath" is said once, by the view; the rest
   // of the consequence is whole.
-  assert.deepEqual(feedback.consequenceWords(), {kind:'preview', words:['2 · Adaptive Wavefront removed', 'Job 6:34 → 0:31 partial']});
+  assert.deepEqual(feedback.consequenceWords(), {kind:'preview', words:['2 · Adaptive Roughing removed', 'Job 6:34 → 0:31 partial']});
   // Opening another toolpath, the refusal is said in the consequences.
   S.selected = 'face';
-  assert.deepEqual(feedback.consequenceWords().words, ['2 · Flat finish no toolpath', '2 · Adaptive Wavefront removed', 'Job 6:34 → 0:31 partial']);
+  assert.deepEqual(feedback.consequenceWords().words, ['2 · Flat finish no toolpath', '2 · Adaptive Roughing removed', 'Job 6:34 → 0:31 partial']);
   // Recovered: the program is whole, no tag.
   const whole = job(7, [[op('face', 1, {playbackTime:23, time:31}), op('flat', 2, {playbackTime:120, time:128, name:'Flat finish'})]], {jobId:'f-preview', verification:{current:true, pct:100}});
   attachJob(whole);

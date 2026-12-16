@@ -1,7 +1,6 @@
 kind adaptive
 kind bore
 kind chamfer
-kind continuous
 kind contour
 kind counterbore
 kind drill

@@ -25,8 +25,8 @@ const manifest = new Manifest({
   ],
   toolpathKinds: [
     {id:'k0', name:'Not offered', command:'c1', method:'m0', schema:{targets:targets(['f1'])}},
-    {id:'k1', name:'Clear', command:'c1', method:'m1', schema:{targets:targets(['f1'])}, picker:{stage:'first', summary:'Pockets and bosses.', glyph:'trochoid', maturity:'stable', keywords:'rough hsm'}},
-    {id:'k2', name:'Clear (new)', command:'c1', method:'m2', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'trochoid', maturity:'experimental'}},
+    {id:'k1', name:'Clear', command:'c1', method:'m1', schema:{targets:targets(['f1'])}, picker:{stage:'first', summary:'Pockets and bosses.', glyph:'rolling-cuts', maturity:'stable', keywords:'rough hsm'}},
+    {id:'k2', name:'Clear (new)', command:'c1', method:'m2', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'rolling-cuts', maturity:'experimental'}},
     {id:'k3', name:'Bore', command:'c2', method:'m3', schema:{targets:targets(['f2'])}, picker:{stage:'second', summary:'Holes bigger than the tool.', goodFor:'Large holes', glyph:'helix', maturity:'stable'}},
     {id:'k4', name:'Peck', command:'c2', method:'m4', schema:{targets:targets([])}, picker:{stage:'second', summary:'Deep holes.', glyph:'drill', maturity:'stable'}},
     {id:'k6', name:'Wrapped', command:'c4', method:'m6', schema:{targets:targets([]), app_supported:[{chart:'cylinder', axis:'solver-owned', machine:'xyza-table'}]}, picker:{stage:'second', summary:'On a cylinder.', glyph:'wrap', maturity:'stable'}},

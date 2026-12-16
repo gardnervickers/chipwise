@@ -631,12 +631,6 @@ pub type PlanChain<'a> =
 /// the app's chain. Ordering and other operations' output fields are managed
 /// by the app. A cache hit can skip invoking the strategy.
 pub trait NextPlanner: Send + Sync {
-    /// The registered roughing provider understands the explicit Continuous
-    /// method. Providers that only plan Wavefront must refuse that request.
-    fn supports_continuous_roughing(&self) -> bool {
-        false
-    }
-
     /// Request continuous rotary motion for a normally indexed kind.
     /// This declaration is constant for a registration. The host rejects an
     /// explicit fixed orientation or a machine without active rotary axes.
@@ -989,14 +983,8 @@ impl NextRegistry {
                 .ok_or_else(|| NextPlanError::UnsupportedKind {
                     kind: op.kind.to_string(),
                 })?;
-        if op.kind == OpKind::Roughing {
-            let planner = spec::adaptive::RoughingPlanner::for_operation(op)
-                .map_err(|error| input_error(op, error))?;
-            if planner == spec::adaptive::RoughingPlanner::Continuous
-                && !registered.planner.supports_continuous_roughing()
-            {
-                return Err(input_error(op, spec::adaptive::CONTINUOUS_UNAVAILABLE));
-            }
+        if let Some(reason) = crate::authoring::roughing_method_problem(op) {
+            return Err(input_error(op, reason));
         }
         Ok(registered)
     }

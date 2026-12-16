@@ -1,10 +1,10 @@
 //! A coupon and its suggested job, for tests that plan only the operations
-//! they name. The including test also includes `support/wavefront.rs`.
+//! they name. The including test also includes `support/roughing.rs`.
 
 use chipwise_cam::{Job, Operation, Part, Planned, Planner, analyse_step};
 use serde_json::Value;
 
-use super::wavefront;
+use super::roughing;
 
 /// A coupon with its suggested job. Tests enable what they plan.
 pub struct Coupon {
@@ -24,7 +24,7 @@ impl Coupon {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
         let job = planner.with_suggested_setups(&part, job).unwrap();
-        let outline = planner.outline(&part, job, wavefront::registry()).unwrap();
+        let outline = planner.outline(&part, job, roughing::registry()).unwrap();
         Self {
             part,
             suggested: outline.job,
@@ -102,14 +102,14 @@ impl Coupon {
     #[allow(dead_code)]
     pub fn plan_with(&self, planner: &mut Planner, job: Job) -> Planned {
         planner
-            .plan_preview_with_registry(&self.part, job, wavefront::registry())
+            .plan_preview_with_registry(&self.part, job, roughing::registry())
             .unwrap()
     }
 
     #[allow(dead_code)]
     pub fn outline(&self, sequence: Vec<Operation>) -> Planned {
         Planner::default()
-            .outline(&self.part, self.job(sequence), wavefront::registry())
+            .outline(&self.part, self.job(sequence), roughing::registry())
             .unwrap()
     }
 }

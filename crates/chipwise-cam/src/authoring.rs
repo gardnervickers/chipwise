@@ -43,21 +43,7 @@ pub fn derive_method_with(
     op: &Operation,
     chosen: Option<&str>,
 ) -> Option<(CommandId, &'static Method)> {
-    if op.kind == spec::OpKind::Roughing {
-        let planner = adaptive::RoughingPlanner::for_operation(op).ok()?;
-        // A picker choice initializes a new operation. Subsequent switches
-        // go through change_method, preserving shared settings and picks.
-        let kind = match (op.method.as_deref(), chosen) {
-            (None, Some(kind)) if adaptive::CLIENT_KINDS.contains(&kind) => kind,
-            _ => planner.client_kind(),
-        };
-        return method_for_client(kind);
-    }
-    if op
-        .method
-        .as_deref()
-        .is_some_and(|method| adaptive::CLIENT_KINDS.contains(&method))
-    {
+    if roughing_method_problem(op).is_some() {
         return None;
     }
     let candidates = methods_for_kind(op.kind.as_str());
@@ -262,15 +248,23 @@ pub fn option_problem(op: &Operation) -> Option<String> {
     pinned_problem(op)
 }
 
+/// In-memory operations can bypass the file reader. Refuse a mismatched
+/// method before stamping or dispatch, including on a possible cache hit.
+pub(crate) fn roughing_method_problem(op: &Operation) -> Option<&'static str> {
+    match (op.kind, op.command, op.method.as_deref()) {
+        (spec::OpKind::Roughing, None, None)
+        | (spec::OpKind::Roughing, Some(CommandId::ClearMaterial), Some(adaptive::KIND)) => None,
+        (spec::OpKind::Roughing, ..) => {
+            Some("Roughing requires Adaptive Roughing under Clear material.")
+        }
+        (_, _, Some(adaptive::KIND)) => Some("This operation cannot use Adaptive Roughing."),
+        _ => None,
+    }
+}
+
 pub(crate) fn pinned_problem(op: &Operation) -> Option<String> {
-    if (op.kind == spec::OpKind::Roughing
-        || op
-            .method
-            .as_deref()
-            .is_some_and(|method| adaptive::CLIENT_KINDS.contains(&method)))
-        && let Err(reason) = adaptive::RoughingPlanner::for_operation(op)
-    {
-        return Some(reason);
+    if let Some(reason) = roughing_method_problem(op) {
+        return Some(reason.into());
     }
     if let Err(error) = crate::operation_targets::requested_hole_process(
         op.kind,
@@ -437,6 +431,12 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
     }
 }
 
+/// Unknown saved display values normally survive. A parameter naming
+/// a planner cannot safely be treated as a display value.
+pub(crate) fn obsolete_planner_option(key: &str) -> bool {
+    matches!(key, "roughing_planner" | "strategy")
+}
+
 fn check_options(
     command: CommandId,
     method: &str,
@@ -450,12 +450,10 @@ fn check_options(
     let withdrawn = kind.map(withdrawn_options).unwrap_or_default();
     let mut errors = Vec::new();
     for (key, value) in overrides {
-        // Unknown saved display values normally survive. A parameter
-        // purporting to select a planner cannot safely be ignored.
-        if key == "roughing_planner" {
+        if obsolete_planner_option(key) {
             errors.push(OptionError {
                 field: key.clone(),
-                reason: "Unknown option. Choose a roughing method in the toolpath picker.".into(),
+                reason: "Unknown option. Clear the override.".into(),
             });
             continue;
         }

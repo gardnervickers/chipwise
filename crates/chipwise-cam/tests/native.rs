@@ -13,8 +13,8 @@ fn plan(part: &Part, job: Job) -> Result<Planned, String> {
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const MM: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const CM: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-cm.step");
@@ -162,7 +162,7 @@ fn canceled_plans_leave_the_next_one_alone(step: &[u8]) {
                 chipwise_cam::Planner::default()
                     .with_suggested_setups(&part, Job::default())
                     .unwrap(),
-                wavefront::registry(),
+                roughing::registry(),
             )
             .unwrap();
         planned
@@ -198,7 +198,7 @@ fn canceled_plans_leave_the_next_one_alone(step: &[u8]) {
             chipwise_cam::Planner::default()
                 .with_suggested_setups(&part, Job::default())
                 .unwrap(),
-            wavefront::registry(),
+            roughing::registry(),
         );
         let Err(error) = result else { break };
         assert_eq!(error, PLAN_CANCELED);

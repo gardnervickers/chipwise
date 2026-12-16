@@ -7,8 +7,8 @@ use chipwise_cam::{
 };
 use serde_json::{Value, json};
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 fn replanned(plan: &Planned) -> Vec<String> {
     plan.operation_outcomes
@@ -41,7 +41,7 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
         "../../../cam/fixtures/coupons/drilled-plate.step"
     ))
     .unwrap();
-    let registry = wavefront::registry();
+    let registry = roughing::registry();
     let mut planner = Planner::default();
     let cold = planner
         .plan_preview_with_registry(
@@ -97,20 +97,14 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
     assert_eq!(replanned, [id.clone(), id.replace("-spot-", "-holes-")]);
 }
 
-/// Roughing edits on the flip coupon with Adaptive Wavefront, planned with
-/// the toolpaths of its setup that are not themselves roughing. Its plan
-/// is not keyed by the coolant, which publishing reads, nor by its spindle
-/// speed and feeds, which it stamps by move kind. It chooses its links
-/// with the actual rates, and an edit must preserve both those choices and
-/// the grouping of equal feeds. Its one arrival has nothing before it, so
-/// no cut feed reorders its ways (crossovers are checked on `Choice` and
-/// in the operation cache); a cut at the entry rate joins two rates the
-/// plan kept apart. Every reuse is checked against a fresh plan, and every
-/// result against a plan made with every store off.
+/// Adaptive roughing uses the cutting feed to score competing motions.
+/// A change to the rate invalidates the path even if the same moves win.
+/// Coolant and spindle speed are independent of the path. Check every
+/// result against planning with all stores off.
 #[test]
-fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
+fn flip_roughing_replans_for_motion_rates_but_reuses_publication_edits() {
     let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
-    let registry = wavefront::registry();
+    let registry = roughing::registry();
     let suggested = Planner::default()
         .with_suggested_setups(&part, Job::default())
         .unwrap();
@@ -149,13 +143,15 @@ fn flip_roughing_edits_replan_only_when_a_link_choice_changes() {
             vec![
                 ("coolant", json!("mist")),
                 ("spindle_rpm", json!(rpm * 0.9)),
-                ("feed_mm_min", json!(feed * 0.9)),
             ],
             false,
         ),
-        // Re-entering the displayed 5000 coincides with the travel
-        // rate, even though the original calculated feed is just below it.
-        (vec![("feed_mm_min", json!(feed.round()))], false),
+        (vec![("feed_mm_min", json!(feed * 0.9))], true),
+        // A rounded display value can differ from the actual cutting feed.
+        (
+            vec![("feed_mm_min", json!(feed.round()))],
+            feed.round() != feed,
+        ),
         // A cut at the entry rate joins two rates the plan kept apart.
         (vec![("feed_mm_min", json!(plunge))], true),
     ] {
@@ -194,7 +190,7 @@ fn facing_and_finishing_stamp_rates_when_the_link_choices_hold() {
         "../../../cam/fixtures/step-units/cube-mm.step"
     ))
     .unwrap();
-    let registry = wavefront::registry();
+    let registry = roughing::registry();
     let mut planner = Planner::default();
     let job = planner
         .with_suggested_setups(&part, Job::default())

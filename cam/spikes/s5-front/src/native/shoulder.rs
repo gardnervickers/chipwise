@@ -5,17 +5,14 @@
 use std::ops::Range;
 
 use chipwise_camcore::pattern::PatternCtx;
-use chipwise_geom::{Aabb2, OffsetOptions, Point2, plane2d::EdgeKind};
+use chipwise_geom::{Aabb2, OffsetOptions, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{LevelFamily, RoughingLevel};
-use chipwise_stockview::StockView;
 use rayon::prelude::*;
 
 use super::{
     inputs::{Recipe, Scheduled, ScheduledSource, through_floors},
-    prepared::AxialLimit,
     taper,
 };
-use crate::section::{Level, LevelPlan};
 
 pub(super) struct Trial {
     pub original_len: usize,
@@ -186,60 +183,6 @@ pub(super) fn propose(
         crossing,
         bounds,
     })
-}
-
-/// The level planner can space rows using the new stock boundary. Only
-/// take off leading strokes whose actual cutting cylinders are empty.
-pub(super) fn return_plan(
-    ctx: &PatternCtx<'_>,
-    stock: &dyn StockView,
-    recipe: &Recipe<'_>,
-    level: &Level,
-    planner: &dyn super::LevelPlanner,
-) -> Result<Option<LevelPlan>, String> {
-    let clear = AxialLimit {
-        stepdown: 0.,
-        radius: level.tool_radius,
-        flute: ctx.cutter.flute_length(),
-        tolerance: ctx.tolerance.total(),
-    };
-    let lift = |p| {
-        ctx.chart
-            .lift(Point2::from_array(p), level.depth)
-            .ok()
-            .map(|p| p.point)
-    };
-    let in_air = |a, b| {
-        let (Some(from), Some(to)) = (lift(a), lift(b)) else {
-            return false;
-        };
-        !ctx.cancellation.is_cancelled()
-            && clear.clear_above(stock, recipe.goal.frame.axis, from, to)
-    };
-    let mut plan = planner.plan_revisit(level, &in_air)?;
-    if !plan.entries.is_empty() {
-        return Ok(None);
-    }
-    let mut count = 0;
-    for pass in &plan.passes {
-        let &[a, b] = pass.points.as_slice() else {
-            break;
-        };
-        if !in_air(a, b) {
-            break;
-        }
-        count += 1;
-    }
-    if count == 0 || count == plan.passes.len() {
-        return Ok(None);
-    }
-    plan.passes.drain(..count);
-    plan.proposed.drain(..count.min(plan.proposed.len()));
-    // The first retained cut has a new predecessor. Replan its arrival.
-    if let Some(link) = plan.proposed.first_mut() {
-        *link = None;
-    }
-    Ok(Some(plan))
 }
 
 #[cfg(test)]

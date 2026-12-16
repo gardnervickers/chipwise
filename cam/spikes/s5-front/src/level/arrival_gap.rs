@@ -19,38 +19,9 @@ pub(crate) fn uncut_gaps(
     pocket::components(&remaining)
         .into_iter()
         .filter(|part| area_paths(part) > (SAG * GRID).powi(2))
-        .map(|part| Gap::new(AdaptiveGapReason::NoCertifiedArrival, &part))
-        .map(|gap| LevelGap {
-            reason: gap.reason,
-            area_mm2: gap.area_mm2,
-            rings: gap.polylines,
-            depth: level.depth,
-        })
+        .map(|part| LevelGap::new(AdaptiveGapReason::NoCertifiedArrival, &part, level.depth))
         .collect()
 }
-
-/// Whether `pass` would cut what an earlier, skipped pass was planned to
-/// remove. `earlier` are the level's passes before the skipped ones, in
-/// order; a pass planned after a skipped neighbour would take its width too.
-pub(crate) fn takes_skipped_load(
-    radius: f64,
-    earlier: &[&[Point]],
-    skipped: &[&[Point]],
-    pass: &[Point],
-) -> bool {
-    let swept = |paths: &[&[Point]]| -> Paths64 {
-        paths
-            .iter()
-            .flat_map(|path| sweep(&path.iter().copied().map(scaled).collect(), radius))
-            .collect()
-    };
-    let missing = difference_64(&swept(skipped), &swept(earlier), FillRule::NonZero);
-    let taken = intersect_64(&swept(&[pass]), &missing, FillRule::NonZero);
-    area_paths(&taken) / GRID.powi(2) > SKIPPED_LOAD_MM2
-}
-
-/// Overlap with a skipped pass's own removal that counts as taking its load.
-const SKIPPED_LOAD_MM2: f64 = 0.5;
 
 #[cfg(test)]
 mod tests {
@@ -71,7 +42,6 @@ mod tests {
             tool_radius: 1.0,
             stepover: 0.15,
             max_engagement_rad: 0.7,
-            trochoid: true,
             section: Section {
                 stock_polylines: vec![blank.clone()],
                 removable_polylines: vec![blank],

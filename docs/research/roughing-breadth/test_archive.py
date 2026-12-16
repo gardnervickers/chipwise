@@ -10,6 +10,7 @@ from math import isclose
 from bench import geometry, here, poly, read, suite
 from shapely import LineString, box
 from transitions import visits
+from extended import metrics
 
 
 class Corpus(unittest.TestCase):
@@ -84,6 +85,27 @@ class Corpus(unittest.TestCase):
                 if m == 2 and max(a[2], b[2]) < 16
             )
             self.assertEqual(intersects, expected)
+
+
+class Crossings(unittest.TestCase):
+    def test_floor_and_transfer_are_independent(self):
+        # One diameter of floor cutting covers a centered strip. A return
+        # above the floor still counts as a lift without a rapid label.
+        points = [
+            (0, (1, 11, -2)),
+            (2, (12, 11, -2)),
+            (2, (31, 11, -2)),
+            (5, (22, 11, 1)),
+            (2, (12, 11, -2)),
+        ]
+        result = metrics(points, 6, "merge", 8)
+        self.assertEqual(result["crossings"], "LR-cut/lead RL-lift")
+        self.assertEqual(result["mid_swept_pct"], 75)
+        points[2] = (5, (30, 11, -2))
+        points.insert(3, (2, (31, 11, -2)))
+        result = metrics(points, 6, "merge", 8)
+        self.assertEqual(result["crossings"], "LR-link RL-lift")
+        self.assertEqual(result["mid_swept_pct"], 0)
 
 
 if __name__ == "__main__":

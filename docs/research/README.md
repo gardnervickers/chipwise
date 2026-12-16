@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Fusion Adaptive in narrow passages](roughing-breadth/extended.md) (Dec 16 2026) | Entry space, cutting radius and return travel in 240 planar trials. |
 | [Roughing across connected features](roughing-breadth/README.md) (Dec 16 2026) | Fusion traces, 35 planar comparisons, eight mixed parts and entry sensitivity. |
 | [Cut ordering and return travel](crossings/README.md) (Dec 16 2026) | Directed travel bounds, independent run exchanges and mixed-direction replay. |
 | [Cut endpoints and return curves](joint-returns/README.md) (Dec 16 2026) | Joint endpoint selection and stock-screened tangent returns on 14 planar levels. |

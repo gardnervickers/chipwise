@@ -2,15 +2,15 @@ use std::time::{Duration, Instant};
 
 use chipwise_cam::{Job, OperationPlanningSource, Planner, analyse_step};
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
 #[test]
 #[ignore = "cold planning measurements for the default bracket job"]
 fn default_bracket_plan_budget() {
-    // With Adaptive Wavefront roughing the fastest cold plan measured
+    // The previous roughing implementation measured a fastest cold plan of
     // 21.0-30.4 s on a shared box; each budget is about twice the worst.
     const TOTAL_SECONDS: f64 = 61.0;
     // The pre-floors job refused both recessed finishes. Budget for the
@@ -40,7 +40,7 @@ fn default_bracket_plan_budget() {
                     chipwise_cam::Planner::default()
                         .with_suggested_setups(&part, Job::default())
                         .unwrap(),
-                    wavefront::registry(),
+                    roughing::registry(),
                 )
                 .unwrap();
             (plan, start.elapsed())

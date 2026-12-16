@@ -3,7 +3,8 @@
 
 use chipwise_adaptive::{Input, Kind, Output, P, plan_continuous};
 use std::cell::Cell;
-use std::ops::Range;
+mod common;
+use common::{plan, time};
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
@@ -18,23 +19,7 @@ fn section(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Input {
         cell: Some(1. / 32.),
         min_clearing_width: Some(1.5),
         link_clearance: Some(0.24),
-        trochoid_width: None,
     }
-}
-
-fn time(path: &[P], travel: Range<usize>) -> f64 {
-    assert!(travel.end < path.len());
-    path.windows(2)
-        .enumerate()
-        .map(|(i, p)| {
-            let d = (p[0][0] - p[1][0]).hypot(p[0][1] - p[1][1]);
-            d / if travel.contains(&i) { 80. } else { 10. }
-        })
-        .sum()
-}
-
-fn plan(input: &Input) -> Output {
-    plan_continuous(input, &|| false, &time).unwrap()
 }
 
 // These coupons use integral bounds. Padding and chart offsets are whole
@@ -58,7 +43,7 @@ fn check_replay(input: &Input, out: &Output) {
     let mut previous = None;
     let mut contacts = 0;
     for m in &out.motions {
-        assert!(m.plain.is_none() && m.points.len() >= 2);
+        assert!(m.points.len() >= 2);
         if let Some(q) = previous {
             assert_eq!(m.points[0], q, "gap before {:?}", m.kind)
         }
@@ -253,7 +238,6 @@ fn a_straight_front_cannot_jump_over_an_opening() {
             cell: None,
             min_clearing_width: Some(r * 0.75),
             link_clearance: Some(0.12 * r),
-            trochoid_width: None,
         };
         let out = plan(&input);
         assert!(

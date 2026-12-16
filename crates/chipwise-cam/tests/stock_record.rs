@@ -6,8 +6,8 @@ use chipwise_geom::Point3;
 
 #[path = "support/coupon.rs"]
 mod coupon;
-#[path = "support/wavefront.rs"]
-mod wavefront;
+#[path = "support/roughing.rs"]
+mod roughing;
 
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
 
@@ -31,7 +31,7 @@ fn a_plan_keeps_the_stock_before_each_operation_only_when_asked() {
     ]);
     let plan = |planner: &mut Planner| {
         planner
-            .plan_with_final_stock_with_registry(&coupon.part, job.clone(), wavefront::registry())
+            .plan_with_final_stock_with_registry(&coupon.part, job.clone(), roughing::registry())
             .unwrap()
     };
 

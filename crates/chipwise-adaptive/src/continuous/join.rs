@@ -288,14 +288,97 @@ impl Planner {
         if let Some(join) = local {
             return Ok(join.into_motions(points));
         }
-        self.bridge(&points[run.first..], dm, free, trial, control)
+        let from = *tail.points.last().unwrap();
+        if let Some(bridge) = self.bridge(&points[run.first..], dm, free, trial, control)? {
+            return Ok(bridge.into_motions(&points[run.first..]));
+        }
+        // A lift has no priced bridge into the first bite. Keep the
+        // checked approach from the guide so the descent lands back in
+        // cleared space. The last unloaded station can graze a cell edge
+        // and fail the host's stock check. Replay the whole approach at
+        // cutting feed along with the rest of this run.
+        Ok(vec![
+            motion(Kind::Lift, vec![from, points[0]]),
+            motion(Kind::Cut, points.to_vec()),
+        ])
     }
 }
 
 fn motion(kind: Kind, points: Vec<P>) -> Motion {
-    Motion {
-        kind,
-        points,
-        plain: None,
+    Motion { kind, points }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lift_preserves_the_checked_approach_to_the_first_bite() {
+        // Two disconnected narrow centre domains force the tool to lift.
+        // At the first loaded chord the tool is tangent to a stock corner.
+        // Its guide starts further back, with room for the descent.
+        let input = Input {
+            radius: 1.,
+            width_of_cut: 0.3,
+            domain: vec![
+                vec![[0., -0.2], [2., -0.2], [2., 0.2], [0., 0.2]],
+                vec![[9., -0.2], [14., -0.2], [14., 0.2], [9., 0.2]],
+            ],
+            material: vec![vec![[12.6, -2.], [15., -2.], [15., -0.8], [12.6, -0.8]]],
+            cell: Some(0.025),
+            min_clearing_width: None,
+            link_clearance: Some(0.3),
+        };
+        let mut planner = prepare(&input, window(&input).unwrap(), 0.);
+        planner.emit_continuous(motion(Kind::Cut, vec![[0.5, 0.], [1., 0.]]));
+        let control = Control {
+            cancelled: &|| false,
+            seconds: &|_, _| 1.,
+        };
+        let run = advance::Run {
+            points: vec![[10., 0.], [12., 0.], [13., 0.]],
+            first: 1,
+            last: 2,
+            ..Default::default()
+        };
+        let mut trial = Trial::new(&planner.material);
+        let dm = planner.distance_to_domain();
+        let moves = planner
+            .connect(&run, &control, &dm, 0., &mut trial)
+            .unwrap();
+        let [lift, cut] = moves.as_slice() else {
+            panic!("expected lift and cut")
+        };
+        assert_eq!(lift.kind, Kind::Lift);
+        assert_eq!(lift.points, [[1., 0.], [10., 0.]]);
+        assert_eq!(cut.kind, Kind::Cut);
+        assert_eq!(cut.points, run.points);
+    }
+
+    #[test]
+    fn short_approaches_check_the_full_chord_for_subcell_islands() {
+        // Neither endpoint nor the midpoint touches this 0.05 mm island
+        // between grid nodes. Check the air approach at both feed rates.
+        let mut input = Input {
+            radius: 1.,
+            width_of_cut: 0.3,
+            domain: vec![vec![[0., 0.], [8., 0.], [8., 6.], [0., 6.]]],
+            material: vec![vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]],
+            cell: Some(0.05),
+            min_clearing_width: None,
+            link_clearance: None,
+        };
+        let approach = [[3., 3.], [5., 3.]];
+        for island in [false, true] {
+            if island {
+                input
+                    .domain
+                    .push(vec![[3.4, 2.96], [3.45, 2.96], [3.45, 3.04], [3.4, 3.04]]);
+            }
+            let planner = prepare(&input, window(&input).unwrap(), 0.5);
+            for margin in [0., planner.link_margin()] {
+                assert_eq!(planner.available(&approach, margin), !island);
+            }
+        }
     }
 }

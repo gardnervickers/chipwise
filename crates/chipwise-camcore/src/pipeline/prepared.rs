@@ -1713,7 +1713,7 @@ mod tests {
             None,
         )
         .unwrap();
-        // The posted step the Wavefront audit sweeps at.
+        // The posted step the roughing audit sweeps at.
         let sweep = SweepOptions {
             tolerance: 1e-4,
             ..SweepOptions::default()
