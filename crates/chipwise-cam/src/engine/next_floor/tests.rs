@@ -786,7 +786,9 @@ pub(in crate::engine) fn plan_with_stub(
     let job = Job::default();
     let resolved_setup = json!({
         "origin_model": [0., 0., 0.],
-        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        "stock": {"min": [0., 0., -10.], "max": [10., 10., 0.]},
+        "part_bounds": {"min": [0., 0., -10.], "max": [10., 10., 0.]}
     });
     let (frame, axis) = environment::operation_frame(&resolved_setup).unwrap();
     let part = Part {
