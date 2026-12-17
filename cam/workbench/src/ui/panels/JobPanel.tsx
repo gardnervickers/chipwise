@@ -6,7 +6,7 @@ import '../../styles/jobpanel.css';
 import { CornerBlend } from '../CornerBlend.tsx';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { axisMap, barSize, lineAxis, needsPartBody, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
+import { axisMap, barSize, boxRows, lineAxis, minimumExtra, needsPartBody, orientPlacement, reimportLines, rotaryWords, stockKind, stockRotation } from '../../../contracts/setuppanel.js';
 import { PLACES, PRESETS, clearOfEverything, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
@@ -16,7 +16,7 @@ import { closePanel } from '../../app/select.ts';
 import { materialChosen, materialRecords } from '../../app/shop.ts';
 import { pickName, zeroPicking } from '../../app/picking.ts';
 import { edit } from '../../app/edits.ts';
-import { changeItems, fixtureKindField, hoverBody, panelAction, panelNumber, panelStep, rotaryOf, setupNow, setupOf, shortestBar, stockNow } from '../../app/setup.ts';
+import { barFields, changeItems, fixtureKindField, hoverBody, modelBounds, panelAction, panelNumber, panelStep, rotaryOf, setupNow, setupOf, stockNow } from '../../app/setup.ts';
 import { get, num, plural, sentence } from '../../lib/format.ts';
 import { Fields } from '../fields/Fields.tsx';
 import { Icon, IconButton, Input, NumberBox, cx } from '../kit.tsx';
@@ -403,70 +403,79 @@ function WcsTab({setup, rotary}: {setup: any, rotary: any}) {
 const setupAxisOf = (modelAxis: string, rotation: any) =>
   'xyz'[axisMap(rotation).findIndex(({k}: any) => k === 'xyz'.indexOf(modelAxis))];
 
+function Placement({axis, action, keyName, place}: {axis: string, action: string, keyName: string, place: {anchor: string, offset: number}}) {
+  return <div class="jp-relrow">
+    <Axis a={axis} />
+    <Choices name={action} value={place.anchor} label={`${axis} placement`}
+      items={[['minus', '−'], ['center', 'Center'], ['plus', '+']]} />
+    <Stepper label={`${axis} placement offset`} k={keyName} value={place.offset} min={place.anchor === 'center' ? null : 0} />
+  </div>;
+}
+
 function StockTab({setup, index, rotary}: {setup: any, index: number, rotary: any}) {
   version.value;
   if (index > 0) return <Sec><p class="note">Setup {index + 1} starts from what Setup {index} leaves.</p></Sec>;
   const stock = stockNow();
   const {kind, mode} = stockKind(stock, S.bodies);
-  const rot = setup.frame?.rotation;
+  const rotation = setup.frame?.rotation;
+  const rot = stockRotation(rotation);
   const locked = kind === 'body';
-  const hasBody = S.bodies?.selection?.stock != null;
   const why = locked ? 'The stock comes from the file' : undefined;
   const kinds: [string, string, boolean?, string?][] = [['box', 'Box', locked, why], ['round', 'Round', locked, why]];
-  if (hasBody) kinds.push(['body', 'From the file']);
-  // The size as the server has it, or as a handle being dragged makes it.
+  if (locked) kinds.push(['body', 'From the file']);
   const drag = S.stockDrag?.box;
   const now = drag ? [0, 1, 2].map((i) => drag.max[i] - drag.min[i]) : setup.stockSize;
-  const size = now ? kind === 'round' ? barSize(now, stock, rot) : now.map((v: number) => num(v, 1)).join(' × ') : '';
-  const shortest = shortestBar(setup, stock);
-  // A bar saved without a length is as long as the server makes it.
-  const along = axisMap(rot).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
-  const length = stock.height ?? setup.stockSize?.[along] ?? 0;
-  let body: ComponentChildren;
-  if (locked) {
-    body = <Sec>
-      <div class="kv"><span>Stock</span><b>{bodyName(S.bodies.selection.stock)}</b></div>
-      <div class="acts"><button type="button" class="btn small" onClick={act('unbody', 'stock')}>Stop using the body</button></div>
-    </Sec>;
-  } else {
-    const modeSeg = <Choices full name="smode" value={mode} label="Stock size" items={[['rel', 'Relative to the part'], ['fixed', 'Fixed size']]} />;
-    let rows: ComponentChildren;
-    if (kind === 'round') {
-      rows = <>
-        {!rotary.on && <Row label="Along setup"><Choices name="raxis" value={setupAxisOf(stock.axis ?? 'z', rot)} label="Bar along" items={AX.map((a) => [a.toLowerCase(), a])} /></Row>}
-        {mode === 'rel' ? <>
-          <Row label="Radial"><Stepper label="Radial" k="radial" value={stock.grow ?? 2} min={0} /></Row>
-          <Row label="Ends"><Stepper label="Ends" k="ends" value={stock.ends ?? 1} min={0} /></Row>
-        </> : <>
-          <Row label="Diameter"><Stepper label="Diameter" k="diameter" value={stock.diameter ?? 0} step={1} min={1} /></Row>
-          <Row label="Length"><Stepper label="Length" k="length" value={length} step={1} min={1} /></Row>
-          {shortest != null && length < shortest - 1e-6 &&
-            <div class="callout">Too short to hold in the chuck: at least {mm(Math.ceil(shortest))} mm.</div>}
-        </>}
-      </>;
-    } else if (mode === 'fixed') {
-      const sz = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
-      rows = ['Width', 'Depth', 'Height'].map((label, i) =>
-        <Row key={label} label={<><Axis a={AX[i]} />{label}</>}><Stepper label={`${label} ${AX[i]}`} k={`size.${i}`} value={sz[i]} step={1} min={1} /></Row>);
-    } else {
-      // Which side of the part gets the allowance, and how much on each.
-      rows = <div class="jp-rel">
-        <span /><span class="label">Sides</span><span class="label">Allowance</span>
-        {relativeRows(stock, rot).map((row: any, i: number) => <div class="jp-relrow" key={row.axis}>
-          <Axis a={row.axis} />
-          <Choices name={`side.${i}`} value={row.side} label={`${row.axis} allowance side`}
-            items={[['n', '−', false, `${row.axis}− side only`], ['c', 'Both', false, `Both ${row.axis} sides`], ['p', '+', false, `${row.axis}+ side only`]]} />
-          <Stepper label={`${row.axis} allowance`} k={`rel.${i}`} value={row.amt} min={0} />
-        </div>)}
-      </div>;
-    }
-    body = <Sec label="Size">{modeSeg}{rows}</Sec>;
+  const size = now && (rot || !rotation) ? kind === 'round' ? barSize(now, stock, rot) : now.map((v: number) => num(v, 1)).join(' × ') : '';
+  const relative = mode === 'rel';
+  const frame = rotation && !rot ? 'model axes' : null;
+  let dimensions: ComponentChildren;
+  let placement: ComponentChildren;
+  if (kind === 'round') {
+    const bar = barFields(setup, stock);
+    const axis = setupAxisOf(stock.axis ?? 'z', rot);
+    const place = orientPlacement(bar.place, bar.sign);
+    const min = minimumExtra(bar.place, ...bar.reserves as [number, number]);
+    dimensions = <>
+      {!rotary.on && <Row label={frame ? 'Model axis' : 'Setup axis'}><Choices name="raxis" value={axis} label="Bar axis" items={AX.map((a) => [a.toLowerCase(), a])} /></Row>}
+      {relative ? <>
+        <Row label="Extra diameter"><Stepper label="Extra diameter" k="radial" value={2 * (stock.grow ?? 0)} min={0} /></Row>
+        <Row label="Extra length"><Stepper label="Extra length" k="ends" value={bar.extra} min={min} /></Row>
+      </> : <>
+        <Row label="Diameter"><Stepper label="Diameter" k="diameter" value={stock.diameter ?? 0} step={1} min={0.0001} /></Row>
+        <Row label="Length"><Stepper label="Length" k="length" value={bar.partSize + bar.extra} step={1} min={bar.partSize + min} /></Row>
+      </>}
+    </>;
+    placement = <Placement axis={axis.toUpperCase()} action="axialAnchor" keyName="axialPlace" place={place} />;
+  } else if (!locked && modelBounds()) {
+    const rows = boxRows(stock, modelBounds(), rot);
+    dimensions = rows.map((row: any, i: number) => {
+      const label = relative ? 'Total extra' : ['Width', 'Depth', 'Height'][i];
+      return <Row key={i} label={<><Axis a={row.axis} />{label}</>}>
+        <Stepper label={`${row.axis} ${label.toLowerCase()}`} k={`${relative ? 'extra' : 'size'}.${i}`} value={row.value}
+          min={minimumExtra(row.place) + (relative ? 0 : row.partSize)} />
+      </Row>;
+    });
+    placement = rows.map((row: any, i: number) => <Placement key={i} axis={row.axis} action={`anchor.${i}`} keyName={`place.${i}`} place={row.place} />);
   }
   return <>
     <Sec label="Stock" aside={size && <span class={cx('jp-now num', drag && 'live')}>{size} mm</span>}>
       <Choices full name="skind" value={kind} label="Stock shape" items={kinds} />
     </Sec>
-    {body}
+    {locked ? <Sec>
+      <div class="kv"><span>Stock</span><b>{bodyName(S.bodies.selection.stock)}</b></div>
+      <div class="acts"><button type="button" class="btn small" onClick={act('unbody', 'stock')}>Stop using the body</button></div>
+    </Sec> : <>
+      <Sec label={frame ? 'Size in model axes' : 'Size'}>
+        <Choices full name="smode" value={mode} label="Stock size" items={[['rel', 'Relative to the model'], ['fixed', 'Absolute']]} />
+        {dimensions}
+      </Sec>
+      <Sec label={frame ? 'Model placement in model axes' : 'Model placement'}>
+        <div class="jp-rel">
+          <span /><span class="label">Alignment</span><span class="label">Offset</span>
+          {placement}
+        </div>
+      </Sec>
+    </>}
   </>;
 }
 

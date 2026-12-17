@@ -1,9 +1,9 @@
 // One control per field, drawn from its schema. A field with a widget uses
 // that widget; every other field renders from its type. A value the plan
 // chose reads "auto"; one you set carries ↺ to hand it back to the plan.
-import type { ComponentChildren, VNode } from 'preact';
+import { Fragment, type ComponentChildren, type VNode } from 'preact';
 import { useState } from 'preact/hooks';
-import { shownFields, stateOf, widgetOf } from '../../../contracts/fields.js';
+import { fieldGroups, shownFields, stateOf, widgetOf } from '../../../contracts/fields.js';
 import { compound } from '../../../contracts/compound.js';
 import { num } from '../../lib/format.ts';
 import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
@@ -187,7 +187,11 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
 export function Fields({fields, values, ctx}: {fields: any[], values: Record<string, any>, ctx: FieldCtx}) {
   const shown = shownFields(fields, values, ctx);
   if (!shown.length) return null;
-  return <div class="fields">{shown.map((f: any) => <Field key={`${ctx.scope}-${f.key}`} field={f} state={stateOf(values[f.key])} ctx={ctx} />)}</div>;
+  const render = (field: any) => <Field key={`${ctx.scope}-${field.key}`} field={field} state={stateOf(values[field.key])} ctx={ctx} />;
+  return <div class="fields">{fieldGroups(shown).map(({field, children}) => <Fragment key={field.key}>
+    {render(field)}
+    {children.length > 0 && <div class="fields field-dependents">{children.map(render)}</div>}
+  </Fragment>)}</div>;
 }
 
 // Whether any of these fields would show.

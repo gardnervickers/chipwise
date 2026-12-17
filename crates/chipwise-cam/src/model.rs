@@ -61,6 +61,12 @@ pub enum Stock {
         #[serde(default)]
         place: [Place; 3],
     },
+    /// Total extra material along each axis, placed on the part as for Fixed.
+    RelativeBox {
+        extra: [f64; 3],
+        #[serde(default)]
+        place: [Place; 3],
+    },
     /// A selected STEP solid in the part frame.
     Mesh {
         mesh: crate::bodies::BodyMesh,
@@ -80,20 +86,42 @@ pub enum Stock {
         /// of `length`: the length a chuck holds and the jaws' clearance.
         #[serde(default, skip_serializing_if = "no_stick_out")]
         stick_out: [f64; 2],
+        /// Placement along the bar axis. Older bar definitions reserve
+        /// stick-out first and centre the remaining length.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
     },
 }
 
-/// Where a fixed box sits on the part along one axis.
+/// Where constructed stock sits relative to the part along one axis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Place {
     /// Centred on the part.
     #[default]
     Center,
+    /// Its centre this far in the positive direction from the part centre.
+    Centered(f64),
     /// Its low face this far below the part's.
     FromMin(f64),
     /// Its high face this far above the part's.
     FromMax(f64),
+}
+
+impl Place {
+    fn minimum(self, part_min: f64, part_max: f64, size: f64) -> Result<f64, String> {
+        Ok(match self {
+            Self::Center => (part_min + part_max - size) / 2.,
+            Self::Centered(d) => {
+                if !d.is_finite() || d.abs() > 1e6 {
+                    return Err("stock placement must be finite millimetres".into());
+                }
+                (part_min + part_max - size) / 2. + d
+            }
+            Self::FromMin(d) => part_min - millimetres(d, "stock placement")?,
+            Self::FromMax(d) => part_max + millimetres(d, "stock placement")? - size,
+        })
+    }
 }
 
 /// A size given outright, or as what is added to the part's.
@@ -176,22 +204,13 @@ impl Stock {
                 }
                 Bounds { min, max }
             }
-            Self::Fixed { size, place } => {
-                let mut min = [0.; 3];
+            Self::Fixed { size, place } => placed_box(part, size, place)?,
+            Self::RelativeBox { extra, place } => {
+                let mut size = [0.; 3];
                 for i in 0..3 {
-                    millimetres(size[i], "stock size")?;
-                    min[i] = match place[i] {
-                        Place::Center => (part.min[i] + part.max[i] - size[i]) / 2.,
-                        Place::FromMin(d) => part.min[i] - millimetres(d, "stock placement")?,
-                        Place::FromMax(d) => {
-                            part.max[i] + millimetres(d, "stock placement")? - size[i]
-                        }
-                    };
+                    size[i] = part.max[i] - part.min[i] + millimetres(extra[i], "stock extra")?;
                 }
-                Bounds {
-                    min,
-                    max: std::array::from_fn(|i| min[i] + size[i]),
-                }
+                placed_box(part, size, place)?
             }
             Self::Bounds { min, max } => Bounds { min, max },
             Self::Mesh { ref mesh, .. } => mesh.bounds()?,
@@ -237,11 +256,23 @@ impl Stock {
             diameter: Size::Grow(grow),
             length,
             stick_out,
+            place,
         } = self
         else {
             return Ok(self.clone());
         };
         let grow = millimetres(grow, "bar stock growth")?;
+        Ok(Self::Round {
+            axis,
+            diameter: Size::Fixed(2. * (Self::minimum_bar_diameter(part, axis) / 2. + grow)),
+            length,
+            stick_out,
+            place,
+        })
+    }
+
+    /// Diameter of the smallest coaxial bar enclosing the part's sampled mesh.
+    pub fn minimum_bar_diameter(part: &crate::Part, axis: BarAxis) -> f64 {
         let along = axis.index();
         let bbox = part.bbox;
         let center: [f64; 3] = std::array::from_fn(|i| (bbox.min[i] + bbox.max[i]) / 2.);
@@ -267,12 +298,7 @@ impl Stock {
                 .sqrt();
             radius = radius.max(across);
         }
-        Ok(Self::Round {
-            axis,
-            diameter: Size::Fixed(2. * (radius + grow)),
-            length,
-            stick_out,
-        })
+        2. * radius
     }
 
     /// The bar blank in part coordinates, for round stock.
@@ -282,14 +308,15 @@ impl Stock {
     /// twice the growth; [`Stock::measured`] replaces it with the circle
     /// round the part itself. A fixed one must at least span the part across
     /// that axis; a part with corners outside the circle is reported by the
-    /// planner and the verifier. A fixed length is centred on the part and
-    /// its stick-out, which each end adds to.
+    /// planner and the verifier. With explicit placement, available material
+    /// along the axis must enclose the part and leave the required stick-out.
     pub fn bar(&self, part: Bounds) -> Result<Option<BarBlank>, String> {
         let &Self::Round {
             axis,
             diameter,
             length,
             stick_out,
+            place,
         } = self
         else {
             return Ok(None);
@@ -322,6 +349,26 @@ impl Stock {
             millimetres(stick_out[0], "bar stick-out")?,
             millimetres(stick_out[1], "bar stick-out")?,
         ];
+        if let Some(place) = place {
+            let size = match length {
+                Size::Fixed(size) => millimetres(size, "bar stock length")?,
+                Size::Grow(ends) => extent + 2. * millimetres(ends, "bar stock end allowance")?,
+            };
+            let mut start = center;
+            let mut end = center;
+            start[along] = place.minimum(part.min[along], part.max[along], size)?;
+            end[along] = start[along] + size;
+            if start[along] > part.min[along] - stick_out[0] + 1e-7
+                || end[along] < part.max[along] + stick_out[1] - 1e-7
+            {
+                return Err("bar stock placement must enclose the part and leave the required chuck stick-out".into());
+            }
+            return Ok(Some(BarBlank {
+                start,
+                end,
+                radius: diameter / 2.,
+            }));
+        }
         let ends = match length {
             Size::Fixed(length) => {
                 let needed = extent + stick_out[0] + stick_out[1];
@@ -351,6 +398,18 @@ impl Stock {
             radius: diameter / 2.,
         }))
     }
+}
+
+fn placed_box(part: Bounds, size: [f64; 3], place: [Place; 3]) -> Result<Bounds, String> {
+    let mut min = [0.; 3];
+    for i in 0..3 {
+        millimetres(size[i], "stock size")?;
+        min[i] = place[i].minimum(part.min[i], part.max[i], size[i])?;
+    }
+    Ok(Bounds {
+        min,
+        max: std::array::from_fn(|i| min[i] + size[i]),
+    })
 }
 
 impl Default for Stock {

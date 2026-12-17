@@ -435,3 +435,34 @@ test('a setup taken away frees its trail with its paths', () => {
   v.clearSetups();
   assert.ok(freed >= 3 && !v.setups.size && !v.work.children.length);
 });
+
+test('selection controls paths independently of the tool tab, clock and incoming plans', () => {
+  const {v, s} = viewport();
+  const visible = () => [...s.paths.ops].filter(([, p]) => p.edge.visible && p.core.visible).map(([id]) => id);
+  v.putPath('top', zigzag('finish', 20));
+  v.setPlayhead('top', 2, 'op');
+  assert.deepEqual(visible(), ['op', 'finish']);
+  // Editing geometry, without a tool preview, behind another operation's fence.
+  v.previewTool(null, 'finish');
+  v.setPlayhead('top', 2, 'op');
+  assert.deepEqual(visible(), ['finish']);
+  v.showPath('top', 'op');
+  assert.deepEqual(visible(), ['finish']);
+  v.setPaths('top', [zigzag('op', 40)]);
+  assert.deepEqual(visible(), []);
+  v.putPath('top', zigzag('finish', 30));
+  assert.deepEqual(visible(), ['finish']);
+  v.reveal();
+  v.setPlayhead('top', 2, 'op');
+  assert.equal(s.trail.group.visible, false);
+  v.previewTool(null, 'op');
+  assert.deepEqual(visible(), ['op']);
+  v.previewTool(null, null);
+  assert.deepEqual(visible(), ['op', 'finish']);
+  v.putPath('top', zigzag('third', 40));
+  assert.deepEqual(visible(), ['op', 'finish', 'third']);
+  assert.equal(s.paths.focusBounds(), null);
+  v.setLayer('paths', false);
+  v.previewTool(null, 'finish');
+  assert.equal(s.paths.group.visible, false);
+});

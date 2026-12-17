@@ -519,7 +519,7 @@ fn engrave(probe: &Probe<'_>, from: [f64; 2], to: [f64; 2], segments: u32) -> Ob
         path: TracePath::Continuous(Polyline2::new(points).unwrap()),
         start_level: 0.0,
         final_level: -ENGRAVE,
-        stepdown: 0.1,
+        stepdown: Some(0.1),
         cut_feed_mm_min: FEED,
         plunge_entry_mm_min: Some(PLUNGE),
         ramp_angle_rad: None,

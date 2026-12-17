@@ -666,6 +666,12 @@ pub(crate) fn snapshot(
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
             "coverage":coverage}});
+    if let (Some(part), chipwise_cam::Stock::Round { axis, .. }) = (part, &job.stock) {
+        view["file"]["stockBaseDiameter"] = json!({
+            "axis":axis,
+            "diameter":chipwise_cam::Stock::minimum_bar_diameter(part, *axis)
+        });
+    }
     // A Tap is offered only on a machine that taps rigidly.
     view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
@@ -1179,6 +1185,10 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
             }
         }
         params.insert(key.to_owned(), param);
+    }
+
+    if op.kind == spec::OpKind::OutsideProfile {
+        show_contour_bottom(&mut params, edited.as_ref().unwrap_or(op));
     }
 
     if flat_finish_stock_limits {
@@ -1813,6 +1823,27 @@ fn surface_geometry_groups(
                 "labels":labels, "order":index, "shadowedFaces":shadowed})
         })
         .collect()
+}
+
+/// Present a numeric contour floor in the same control that edits its replacement.
+fn show_contour_bottom(params: &mut Map<String, Value>, op: &Operation) {
+    let Some(floor) = op
+        .overrides
+        .get(fields::FLOOR_Z.native)
+        .and_then(Value::as_f64)
+    else {
+        return;
+    };
+    let heights = params
+        .entry(fields::HEIGHTS.client.to_owned())
+        .or_insert_with(|| parameter(json!({}), "override", ""));
+    if heights["value"]["bottom"]["from"].is_null() {
+        if !heights["value"].is_object() {
+            heights["value"] = json!({});
+        }
+        heights["value"]["bottom"] = json!({"from":"origin", "offset":floor});
+        heights["source"] = json!("override");
+    }
 }
 
 fn calculated_params(
@@ -2615,6 +2646,35 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn numeric_contour_bottom_is_served_as_an_origin_height() {
+        let mut op = Operation::new(OpKind::OutsideProfile);
+        op.overrides
+            .insert(fields::FLOOR_Z.native.into(), json!(-12.5));
+        let mut params = Map::from_iter([(
+            fields::HEIGHTS.client.to_owned(),
+            parameter(
+                json!({"feed":{"from":"contour", "offset":5.0}}),
+                "override",
+                "",
+            ),
+        )]);
+        show_contour_bottom(&mut params, &op);
+        assert_eq!(
+            params["heights"]["value"],
+            json!({
+                "bottom":{"from":"origin", "offset":-12.5},
+                "feed":{"from":"contour", "offset":5.0},
+            })
+        );
+        params.get_mut("heights").unwrap()["value"]["bottom"] = json!({"from":"contour"});
+        show_contour_bottom(&mut params, &op);
+        assert_eq!(
+            params["heights"]["value"]["bottom"],
+            json!({"from":"contour"})
+        );
+    }
 
     #[test]
     fn geometry_group_projection_keeps_wall_clearance_per_band() {

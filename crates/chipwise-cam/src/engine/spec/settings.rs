@@ -114,6 +114,7 @@ settings! {
     CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
     HEIGHTS = ("heights", "heights", "Heights", None, ValueKind::Heights, None, Panel, compound = true, family = SettingFamily::Heights, widget = Some(Widget::Heights));
 
+    MULTIPLE_DEPTHS = ("multipleDepths", "multiple_depths", "Multiple depths", None, ValueKind::Bool("Choose whether to divide the cut into depth levels."), Some(Bool(false)), Essential);
     STEPDOWN = ("stepdown", "stepdown_mm", "Stepdown", Mm, Positive, None, Essential);
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
     FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative, family = SettingFamily::Heights);

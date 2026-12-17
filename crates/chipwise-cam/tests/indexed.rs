@@ -307,7 +307,7 @@ impl Planner<'_> {
                 path: TracePath::Continuous(path),
                 start_level: floor,
                 final_level: floor,
-                stepdown: 0.25,
+                stepdown: Some(0.25),
                 cut_feed_mm_min: FEED,
                 plunge_entry_mm_min: None,
                 ramp_angle_rad: None,

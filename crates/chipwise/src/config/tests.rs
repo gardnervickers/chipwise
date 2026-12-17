@@ -1552,6 +1552,119 @@ fn each_setup_states_its_own_fixture_clearance() {
     assert!(error.contains("fixture clearance"), "{error}");
 }
 
+#[test]
+fn stock_construction_and_placement_survive_edit_and_reopen() {
+    let mut part = example_part();
+    part.bbox.max[2] = 20.;
+    let mut draft = Draft::new("blank.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let placement = json!([
+        {"anchor":"center","offset":1.}, {"anchor":"minus","offset":2.}, {"anchor":"plus","offset":1.}
+    ]);
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"stock":{"mode":"box","extra":[4.,6.,5.],"placement":placement}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let reopened = serde_json::to_vec(&draft).unwrap();
+    let mut draft: Draft = serde_json::from_slice(&reopened).unwrap();
+    let resolved = draft.prepare(&part).unwrap();
+    let initial = resolved.stock.bounds(part.bbox).unwrap();
+    assert_eq!(
+        initial,
+        Bounds {
+            min: [-63., -42., -4.],
+            max: [61., 44., 21.]
+        }
+    );
+
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"stock":{"extra":null,"size":[124.,86.,25.]}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(
+        draft
+            .prepare(&part)
+            .unwrap()
+            .stock
+            .bounds(part.bbox)
+            .unwrap(),
+        initial
+    );
+    draft
+        .edit(
+            "settings",
+            None,
+            &json!({"stock":{"size":[124.,86.,30.]}}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let resized = draft.prepare(&part).unwrap();
+    assert_eq!(
+        resized.stock.bounds(part.bbox).unwrap(),
+        Bounds {
+            min: [-63., -42., -9.],
+            max: [61., 44., 21.]
+        }
+    );
+    assert_eq!(draft.settings["stock"]["placement"], placement);
+    assert_eq!(
+        serde_json::to_value(&resized.setups[0].origin).unwrap(),
+        serde_json::to_value(&resolved.setups[0].origin).unwrap()
+    );
+
+    let mut larger = part.bbox;
+    larger.max[2] = 22.;
+    let relative = resolved.stock.bounds(larger).unwrap();
+    assert_eq!([relative.min[2], relative.max[2]], [-4., 23.]);
+    let absolute = resized.stock.bounds(larger).unwrap();
+    assert_eq!([absolute.min[2], absolute.max[2]], [-7., 23.]);
+}
+
+#[test]
+fn stock_placement_refuses_outside_model_and_accounts_for_the_chuck() {
+    let part = Bounds {
+        min: [2., -3., -4.],
+        max: [22., 3., 4.],
+    };
+    let outside = native_stock(
+        &json!({
+            "mode":"box","extra":[4.,0.,0.],"placement":[{"anchor":"center","offset":-3.},{},{}]
+        }),
+        part,
+    )
+    .unwrap();
+    assert!(outside.bounds(part).unwrap_err().contains("enclose"));
+    let mut bar = native_stock(
+        &json!({
+            "mode":"cylinder","axis":"x","grow":1.,"extraLength":5.,
+            "axialPlacement":{"anchor":"plus","offset":1.}
+        }),
+        part,
+    )
+    .unwrap();
+    let blank = bar.bar(part).unwrap().unwrap();
+    assert_eq!([blank.start[0], blank.end[0]], [-2., 23.]);
+    if let Stock::Round { stick_out, .. } = &mut bar {
+        *stick_out = [4., 1.];
+    }
+    assert_eq!(bar.bar(part).unwrap().unwrap(), blank);
+    if let Stock::Round { stick_out, .. } = &mut bar {
+        stick_out.swap(0, 1);
+    }
+    assert!(bar.bar(part).unwrap_err().contains("chuck stick-out"));
+}
+
 /// A cylinder stock setting is a fixed diameter or a radial grow round the
 /// part, never both.
 #[test]
@@ -1572,6 +1685,7 @@ fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
             diameter: chipwise_cam::Size::Grow(1.),
             length: chipwise_cam::Size::Grow(2.),
             stick_out: [0.; 2],
+            place: None,
         }
     );
     assert!((grown.bar(part).unwrap().unwrap().radius - 6.).abs() < 1e-12);
@@ -2707,4 +2821,56 @@ fn adaptive_roughing_survives_draft_restore_and_reset_and_rejects_conflicting_ch
         .unwrap();
     assert!(draft.ops[id].params.is_empty());
     check(&read_draft(json!(draft)).unwrap());
+}
+
+#[test]
+fn contour_bottom_pin_is_replaced_or_reset_with_heights() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let mut operation = Operation::new(OpKind::OutsideProfile);
+    operation.id = "profile".into();
+    operation
+        .overrides
+        .insert(fields::FLOOR_Z.native.into(), json!(-10.));
+    draft.engine.operations.push(operation);
+
+    let edited = json!({"params":{"heights":{"bottom":{"from":"contour","offset":0.3}}}});
+    draft.edit_op(None, "profile", &edited).unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides["heights"],
+        edited["params"]["heights"]
+    );
+    assert!(
+        !native.operations[0]
+            .overrides
+            .contains_key(fields::FLOOR_Z.native)
+    );
+    draft
+        .edit_op(None, "profile", &json!({"reset":["heights"]}))
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert!(
+        !native.operations[0]
+            .overrides
+            .contains_key(fields::HEIGHTS.native)
+    );
+    assert!(
+        !native.operations[0]
+            .overrides
+            .contains_key(fields::FLOOR_Z.native)
+    );
+
+    draft
+        .edit_op(None, "profile", &json!({"params":{"floorZ":-12.}}))
+        .unwrap();
+    draft
+        .edit_op(None, "profile", &json!({"reset":["heights"]}))
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert!(
+        !native.operations[0]
+            .overrides
+            .contains_key(fields::FLOOR_Z.native)
+    );
 }

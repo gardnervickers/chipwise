@@ -1284,6 +1284,16 @@ impl Draft {
                     "Supply only one boundary. Use reset to clear a previous setting.".into(),
                 );
             }
+            if op.kind == OpKind::OutsideProfile
+                && params.contains_key(fields::HEIGHTS.client)
+                && params
+                    .keys()
+                    .any(|key| client_param(key) == fields::FLOOR_Z.client)
+            {
+                return Err(
+                    "Set the contour bottom once, in Heights or as a separate depth.".into(),
+                );
+            }
             if uses_planar_pattern(op.kind)
                 && params.contains_key(fields::PATTERN.client)
                 && !params.contains_key(fields::LINKING.client)
@@ -1305,6 +1315,9 @@ impl Draft {
                 }
                 let setting = value.get("value").unwrap_or(value);
                 let key = measurement_key(key, setting);
+                if op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client {
+                    reset_op_param(op, edit, fields::FLOOR_Z.client);
+                }
                 if value["source"] == "calc" && value.get("value").is_none()
                     || is_finish_setting(key) && setting.is_null()
                 {
@@ -1959,6 +1972,39 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
     })
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct StockPlacement {
+    anchor: StockAnchor,
+    offset: f64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum StockAnchor {
+    Minus,
+    #[default]
+    Center,
+    Plus,
+}
+
+impl From<StockPlacement> for chipwise_cam::Place {
+    fn from(value: StockPlacement) -> Self {
+        match value.anchor {
+            StockAnchor::Minus => Self::FromMin(value.offset),
+            StockAnchor::Center => Self::Centered(-value.offset),
+            StockAnchor::Plus => Self::FromMax(value.offset),
+        }
+    }
+}
+
+fn stock_placement<T: serde::de::DeserializeOwned + Default>(value: &Value) -> Result<T, String> {
+    if value.is_null() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(value.clone()).map_err(|error| format!("stock placement: {error}"))
+}
+
 /// The engine stock for the workbench's stock setting.
 fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     Ok(match optional_text(value, "mode")?.unwrap_or("offset") {
@@ -1983,10 +2029,21 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
             }
             Stock::grown(low, high)
         }
-        "box" => Stock::Fixed {
-            size: array_numbers(&value["size"], "stock.size")?,
-            place: Default::default(),
-        },
+        "box" => {
+            let placement: [StockPlacement; 3] = stock_placement(&value["placement"])?;
+            let place = placement.map(Into::into);
+            match (value["size"].is_null(), value["extra"].is_null()) {
+                (false, true) => Stock::Fixed {
+                    size: array_numbers(&value["size"], "stock.size")?,
+                    place,
+                },
+                (true, false) => Stock::RelativeBox {
+                    extra: array_numbers(&value["extra"], "stock.extra")?,
+                    place,
+                },
+                _ => return Err("box stock needs either dimensions or total extra".into()),
+            }
+        }
         "explicit" => Stock::Bounds {
             min: array_numbers(&value["min"], "stock.min")?,
             max: array_numbers(&value["max"], "stock.max")?,
@@ -2000,15 +2057,24 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 "z" => BarAxis::Z,
                 _ => return Err("stock.axis must be x, y or z".into()),
             };
+            let place = if value["axialPlacement"].is_null() {
+                None
+            } else {
+                Some(stock_placement::<StockPlacement>(&value["axialPlacement"])?.into())
+            };
             let length = match (
+                optional_number(value, "extraLength")?,
                 optional_number(value, "ends")?,
                 optional_number(value, "height")?,
             ) {
-                (Some(ends), _) => Size::Grow(ends),
-                (None, Some(length)) => {
+                (Some(extra), None, None) => Size::Grow(extra / 2.),
+                (None, Some(ends), _) if place.is_none() => Size::Grow(ends),
+                (None, None, Some(length)) if place.is_none() => {
                     Size::Fixed(length.max(part.max[axis.index()] - part.min[axis.index()]))
                 }
-                (None, None) => Size::Grow(0.),
+                (None, None, Some(length)) => Size::Fixed(length),
+                (None, None, None) => Size::Grow(0.),
+                _ => return Err("bar stock takes one length or total extra".into()),
             };
             // A bar given by its diameter, or grown round the part by a
             // radial allowance so it follows a changed model.
@@ -2029,6 +2095,7 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 diameter,
                 length,
                 stick_out: [0.; 2],
+                place: place.or_else(|| (!value["extraLength"].is_null()).then(Default::default)),
             }
         }
         "body" => Stock::Bounds {
@@ -2289,10 +2356,13 @@ fn companion_key(key: &str) -> Option<&'static str> {
 }
 
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    let contour_bottom = op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client;
     let companion = companion_key(key);
     let keep = |stored: &str| {
         let client = client_param(stored);
-        client != key && Some(client) != companion
+        client != key
+            && Some(client) != companion
+            && !(contour_bottom && client == fields::FLOOR_Z.client)
     };
     edit.params.retain(|stored, _| keep(stored));
     if key == fields::TOOL.client || key == fields::TOOL.native {

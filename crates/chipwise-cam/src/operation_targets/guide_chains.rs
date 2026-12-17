@@ -77,13 +77,16 @@ pub(super) fn geometry(
             .collect::<Vec<_>>();
         match kind {
             OpKind::OutsideProfile => {
-                // A profile along a rim needs a depth from the wall or the
-                // authored floor. A lone open edge has no inherent inside.
                 let wall = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
-                let floor = wall
-                    .as_ref()
-                    .and_then(|w| w.band["floor_z"].as_f64())
-                    .unwrap_or(z);
+                // Wall face picks can resolve an upper rim as a guide when
+                // the section has no coincident STEP edge at its lower limit.
+                let floor = if picks.faces.is_empty() && picks.features.is_empty() {
+                    z
+                } else {
+                    wall.as_ref()
+                        .and_then(|w| w.band["floor_z"].as_f64())
+                        .unwrap_or(z)
+                };
                 let profile = profile::bulges(surface.part, chain, &guide.points, &transform)?;
                 let mut placement = chain.clone();
                 if chain.flip_side {
@@ -92,17 +95,16 @@ pub(super) fn geometry(
                 let profile = placement::offset(&placement, profile)?;
                 let mut region = json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_edges":chain.edges, "flip_side":chain.flip_side,
-                    "guide_side":wall.as_ref().map(|w| &w.band["side"]), "floor_z":floor});
+                    "guide_side":wall.as_ref().map(|w| &w.band["side"]), "floor_z":floor, "contour_z":floor});
                 // The chain's own side outranks the operation's and the wall's.
                 if let Some(side) = chain.side {
                     region["chain_side"] = json!(side.as_str());
                 }
                 // The section only qualifies the physical wall. A changed
-                // side, moved guide or extension keeps the depth and side
-                // hints, but must be machined as the authored profile.
+                // side, moved guide or extension keeps the side hint and
+                // becomes a profile at the selected level.
+                let wall = wall.filter(|_| !chain.has_placement() && !chain.has_extensions());
                 if let Some(wall) = wall
-                    && !chain.has_placement()
-                    && !chain.has_extensions()
                     && crate::spec::params::SIDE
                         .get(&operation.overrides)
                         .is_none_or(Value::is_null)
@@ -156,22 +158,6 @@ pub(super) fn geometry(
                 ));
             }
         }
-    }
-    if kind == targets::OUTSIDE_PROFILE
-        && regions
-            .iter()
-            .any(|region| !region["wall_bands"].is_array())
-        && regions
-            .windows(2)
-            .any(|w| w[0]["floor_z"] != w[1]["floor_z"])
-        && !operation
-            .overrides
-            .contains_key(crate::spec::params::FLOOR_Z.key())
-        && crate::spec::heights::resolve_for(kind, &operation.overrides, surface.setup)?
-            .and_then(|h| h.at(crate::spec::heights::Slot::Bottom))
-            .is_none()
-    {
-        return Err("These profile chains have different nominal floors. Set a common floor or use separate operations.".into());
     }
     combine_regions(regions)
 }

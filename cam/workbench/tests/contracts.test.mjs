@@ -401,6 +401,19 @@ test('spec visibility predicates read sibling values', async () => {
   assert.equal(matchesVisibility({all:[{key:'mode', in:['peck']}, {key:'off', truthy:true}]}, at), false);
 });
 
+test('an optional depth setting is grouped beneath its enabled mode', async () => {
+  const { fieldGroups, shownFields } = await import('../contracts/fields.js');
+  const mode = {key:'multipleDepths', type:'bool'};
+  const radial = {key:'finishPasses', type:'number'};
+  const depth = {key:'stepdown', visibleWhen:{key:mode.key, truthy:true}};
+  const fields = [mode, radial, depth];
+  const groups = (enabled) => fieldGroups(shownFields(fields, {
+    multipleDepths:{value:enabled}, stepdown:{value:0.5, source:'override'},
+  }, {}));
+  assert.deepEqual(groups(false), [{field:mode, children:[]}, {field:radial, children:[]}]);
+  assert.deepEqual(groups(true), [{field:mode, children:[depth]}, {field:radial, children:[]}]);
+});
+
 test('geometry-dependent controls stay visible while they carry explicit settings', async () => {
   const { shownFields } = await import('../contracts/fields.js');
   const fields = [

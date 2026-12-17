@@ -5,7 +5,6 @@
 // (what the job stores). Buttons carry data-sp="<action>" and main.js acts.
 
 const AX = ['X', 'Y', 'Z'];
-const MODEL_SIDES = [['minX', 'maxX'], ['minY', 'maxY'], ['bottom', 'top']];
 const r1 = (v) => Math.round(v * 10) / 10;
 const mm = (v) => `${r1(v)}`;
 
@@ -24,27 +23,96 @@ function modelAllowances(stock) {
   return [[per.minX ?? side, per.maxX ?? side], [per.minY ?? side, per.maxY ?? side], [stock?.bottom ?? 0, stock?.top ?? 0]];
 }
 
-// Relative stock as the panel shows it: per setup axis, which side gets the
-// allowance (n: minus, c: both, p: plus) and how much.
-export function relativeRows(stock, rotation) {
-  const model = modelAllowances(stock);
-  return axisMap(rotation).map(({k, s}, i) => {
-    const [lo, hi] = s > 0 ? model[k] : [model[k][1], model[k][0]];
-    const side = Math.abs(lo - hi) < 1e-9 ? 'c' : lo > 0 && hi > 0 ? (lo > hi ? 'n' : 'p') : lo > 0 ? 'n' : 'p';
-    return {axis: AX[i], side, amt: Math.max(lo, hi)};
-  });
+// Stock dimensions are expressed on model axes. A work frame can label them
+// only when it is a signed permutation of those axes.
+export function stockRotation(rotation) {
+  if (!rotation) return null;
+  const axes = axisMap(rotation);
+  return new Set(axes.map(({k}) => k)).size === 3 &&
+    axes.every(({k}, i) => Math.abs(rotation[i][k]) > 1 - 1e-9 &&
+      rotation[i].every((v, j) => j === k || Math.abs(v) < 1e-9)) ? rotation : null;
 }
 
-// The stock setting for relative rows in setup axes.
-export function relativeStock(rows, rotation) {
-  const model = [[0, 0], [0, 0], [0, 0]];
-  axisMap(rotation).forEach(({k, s}, i) => {
-    const {side, amt} = rows[i];
-    const lo = side === 'p' ? 0 : amt, hi = side === 'n' ? 0 : amt;
-    model[k] = s > 0 ? [lo, hi] : [hi, lo];
-  });
-  return {mode: 'offset', perSide: {minX: model[0][0], maxX: model[0][1], minY: model[1][0], maxY: model[1][1]},
-    bottom: model[2][0], top: model[2][1]};
+const centered = () => ({anchor:'center', offset:0});
+
+export function orientPlacement(place, sign) {
+  if (sign > 0) return place;
+  if (place.anchor === 'center') return {anchor:'center', offset:-place.offset || 0};
+  return {anchor:place.anchor === 'minus' ? 'plus' : 'minus', offset:place.offset};
+}
+
+export function stockSpan(bounds) {
+  return bounds.max.map((v, i) => v - bounds.min[i]);
+}
+
+// The excess outside the two model faces for a given total and placement.
+export function stockMargins(extra, {anchor, offset}) {
+  const low = anchor === 'minus' ? offset : anchor === 'plus' ? extra - offset : extra / 2 + offset;
+  return [low, extra - low];
+}
+
+export function alignStock(extra, place, anchor, low = 0, high = 0) {
+  if (anchor === place.anchor) return place;
+  const offset = anchor === 'minus' ? low : anchor === 'plus' ? high
+    : Math.max(low - extra / 2, Math.min(0, extra / 2 - high));
+  return {anchor, offset};
+}
+
+export function minimumExtra(place, low = 0, high = 0) {
+  if (place.anchor === 'center') return Math.max(2 * (low - place.offset), 2 * (high + place.offset));
+  return place.offset + (place.anchor === 'minus' ? high : low);
+}
+
+export function stockFaceRate(place, sign) {
+  if (place.anchor === 'center') return 0.5;
+  return place.anchor === (sign > 0 ? 'plus' : 'minus') ? 0 : 1;
+}
+
+export function resizeStockPreview(grab, travel) {
+  const delta = Math.round(travel * 2 / grab.rate) / 2;
+  const value = Math.max(Math.min(grab.min, grab.value), grab.value + delta);
+  const grow = value - grab.value;
+  const box = {min:[...grab.base.min], max:[...grab.base.max]};
+  if (grab.radialAxis != null) {
+    for (const i of [0, 1, 2].filter((i) => i !== grab.radialAxis)) {
+      box.min[i] -= grow / 2;
+      box.max[i] += grow / 2;
+    }
+  } else {
+    box.min[grab.i] -= grow * grab.lowRate;
+    box.max[grab.i] += grow * grab.highRate;
+  }
+  return {box, value};
+}
+
+// Decode older offset and coordinate-box jobs without dropping any allowance.
+export function boxStock(stock, bounds, mode = stockKind(stock).mode) {
+  const span = stockSpan(bounds);
+  let extra, placement;
+  if (stock.mode === 'box') {
+    extra = stock.extra ?? stock.size.map((v, i) => v - span[i]);
+    placement = stock.placement ?? span.map(centered);
+  } else {
+    const sides = stock.mode === 'explicit' ? span.map((_, i) => [bounds.min[i] - stock.min[i], stock.max[i] - bounds.max[i]])
+      : modelAllowances(stock);
+    extra = sides.map(([lo, hi]) => lo + hi);
+    placement = sides.map(([lo, hi]) =>
+      lo > 0 && hi === 0 ? {anchor:'plus', offset:0}
+      : hi > 0 && lo === 0 ? {anchor:'minus', offset:0}
+      : {anchor:'center', offset:(lo - hi) / 2});
+  }
+  const dimension = mode === 'rel' ? {extra} : {size:stock.size ?? extra.map((v, i) => span[i] + v)};
+  return {mode:'box', ...dimension, placement};
+}
+
+export function boxRows(stock, bounds, rotation) {
+  const rot = stockRotation(rotation);
+  const box = boxStock(stock, bounds);
+  const span = stockSpan(bounds);
+  return axisMap(rot).map(({k, s}, i) => ({
+    axis:AX[i], k, s, place:orientPlacement(box.placement[k], s), partSize:span[k],
+    value:(box.extra ?? box.size)[k],
+  }));
 }
 
 // A model-axis triple shown in setup axes, and back.
@@ -61,6 +129,7 @@ const setupAxisOf = (modelAxis, rotation) => 'xyz'[axisMap(rotation).findIndex((
 export function stockKind(stock, bodies) {
   if (bodies?.selection?.stock != null) return {kind: 'body', mode: ''};
   if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.grow != null ? 'rel' : 'fixed'};
+  if (stock?.mode === 'box' && stock.extra != null) return {kind: 'box', mode: 'rel'};
   if (stock?.mode === 'box' || stock?.mode === 'explicit') return {kind: 'box', mode: 'fixed'};
   return {kind: 'box', mode: 'rel'};
 }

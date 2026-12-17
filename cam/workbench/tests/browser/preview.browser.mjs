@@ -905,7 +905,7 @@ test('feed and height help follows the focused control and yields to editing', {
     await tip.waitFor({state:'hidden'});
     await page.getByRole('tab', {name:/Heights/}).click();
     const level = page.locator('.hrow').filter({has:page.locator('summary b', {hasText:'Bottom height'})});
-    await level.locator('summary').click();
+    if (!await level.evaluate(el => el.open)) await level.locator('summary').click();
     const reference = level.getByLabel('From', {exact:true});
     await reference.focus();
     await tip.locator('svg').waitFor();

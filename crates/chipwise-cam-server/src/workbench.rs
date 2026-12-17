@@ -1138,6 +1138,18 @@ mod tests {
             "Flat-area stepover"
         );
         assert_eq!(field("contour", "side")["inherits"], "contourSide");
+        for kind in ["contour", "trace", "wrapped_trace"] {
+            let mode = field(kind, "multipleDepths");
+            assert_eq!(mode["default"], false, "{kind}");
+            assert_eq!(mode["editable"], true, "{kind}");
+            assert_eq!(mode["step"], "passes", "{kind}");
+            assert_eq!(
+                field(kind, "stepdown")["visibleWhen"],
+                json!({"key":"multipleDepths","truthy":true}),
+                "{kind}"
+            );
+        }
+        assert_eq!(field("flatFinish", "stepdown")["tier"], "hidden");
         for kind in ["facing", "flatFinish"] {
             assert_eq!(field(kind, "pattern")["default"], "zigzag");
         }

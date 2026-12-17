@@ -23,7 +23,6 @@ use serde_json::{Value, json};
 use super::{Compensation, Finishing, params};
 #[cfg(test)]
 use super::{NextPlanner, Planner};
-use crate::engine::PlanOperation;
 use crate::engine::spec::params::{
     FEED, FLOOR_Z, LEAVE_FLOORS, PLUNGE, Param, SPINDLE_RPM, STARTING_STOCK, STEPDOWN, STEPOVER,
     STICKOUT,
@@ -31,6 +30,10 @@ use crate::engine::spec::params::{
 use crate::engine::{
     NextPlanError, NextPlanInput, OperationExecution, PlanChain, PlannedOperation, input_error,
     leads::Leads,
+};
+use crate::engine::{
+    PlanOperation,
+    spec::heights::{self, Slot},
 };
 use crate::intent::{ProfileIntent, WallBandIntent, WallIntent};
 
@@ -232,9 +235,13 @@ pub(super) fn generate(
         ));
     }
 
-    let stepdown = positive(&STEPDOWN)?;
-    let full_depth = !operation.overrides().contains_key(STEPDOWN.key())
-        && input.job().prefs().full_depth_finish();
+    let full_depth = !params::multiple_depths(params::MULTIPLE_DEPTHS.get(operation.overrides()))
+        .map_err(error)?;
+    let stepdown = if full_depth {
+        flute_length
+    } else {
+        positive(&STEPDOWN)?
+    };
     let floor_stock = input.job().prefs().finish_allowance.values().1;
     let clearance = crate::engine::heights::clearance(operation).map_err(error)?;
     if clearance.is_some() {
@@ -492,6 +499,9 @@ fn resolve(
                 .ok_or_else(|| error("Floor depth must be finite.".into()))
         })
         .transpose()?;
+    let authored_bottom = heights::Heights::from_overrides(operation.overrides())
+        .map_err(error)?
+        .is_some_and(|heights| heights.get(Slot::Bottom).is_some());
     let wall_stock = input.job().prefs().finish_allowance.values().0;
     let radial_allowance_mm = allowance(&STARTING_STOCK, wall_stock)?;
     let mut faces = BTreeSet::new();
@@ -539,8 +549,34 @@ fn resolve(
                     ),
                 ));
             }
-            let floor = depth_override.map_or(band.floor_z, |z| z.max(band.floor_z));
-            if floor >= band.top_z {
+            let anchor = region["contour_z"].as_f64().unwrap_or(band.floor_z);
+            let heights = heights::resolve_for_contour(
+                operation.kind(),
+                operation.overrides(),
+                input.operation_setup,
+                Some(anchor),
+            )
+            .map_err(error)?;
+            let bottom = heights.as_ref().and_then(|levels| levels.at(Slot::Bottom));
+            let top = heights
+                .as_ref()
+                .and_then(|levels| levels.at(Slot::Top))
+                .map_or(band.top_z, |z| z.min(band.top_z));
+            let requested_floor_z = if authored_bottom {
+                bottom
+            } else {
+                depth_override
+            };
+            let floor = bottom
+                .or(depth_override)
+                .map_or(band.floor_z, |z| z.max(band.floor_z));
+            if floor >= top {
+                if region["contour_z"].is_number()
+                    && anchor >= band.top_z - LIMIT_EPSILON_MM
+                    && (floor - anchor).abs() <= LIMIT_EPSILON_MM
+                {
+                    return Err(error("The selected contour is at the wall top. Select the lower edge, set a lower Bottom height, or set Cutter side to follow just the selected edge.".into()));
+                }
                 continue;
             }
             let contour = Contour2::from_bulges(&band.profile, band.closed, tolerance)
@@ -549,7 +585,7 @@ fn resolve(
             if band_allowance.is_some() {
                 applied.insert(selector);
             }
-            if !cut_z.is_finite() || cut_z >= band.top_z {
+            if !cut_z.is_finite() || cut_z >= top {
                 return Err(wall_error(
                     operation.id(),
                     None,
@@ -595,8 +631,9 @@ fn resolve(
                 },
                 faces: band_faces,
                 floor_clearance_mm: clearance,
-                top_z: band.top_z,
+                top_z: top,
                 nominal_floor_z: band.floor_z,
+                requested_floor_z,
                 selected_floor_z: floor,
                 cut_z,
                 island_pocket,
@@ -623,12 +660,16 @@ fn resolve(
     {
         return Err(error("Both ways requires open contours.".into()));
     }
+    let requested_floor_z = bands
+        .iter()
+        .filter_map(|band| band.requested_floor_z)
+        .reduce(f64::min);
     Ok((
         WallIntent {
             frame: resolved,
             faces,
             bands,
-            requested_floor_z: depth_override,
+            requested_floor_z,
             floor_clearance_mm: floor_clearance,
             incoming_radial_stock_mm: radial_allowance_mm,
             final_offset_mm: radial_stock,
@@ -906,12 +947,14 @@ fn readouts(
             notes.extend(mesh_limit_note(i + 1, band.mesh_reserve_mm, tolerance));
         }
     }
-    if let Some(requested) = target.requested_floor_z
-        && let Some(limit) = target
-            .bands
-            .iter()
-            .filter(|band| requested < band.nominal_floor_z - LIMIT_EPSILON_MM)
-            .min_by(|a, b| a.nominal_floor_z.total_cmp(&b.nominal_floor_z))
+    if let Some((requested, limit)) = target
+        .bands
+        .iter()
+        .filter_map(|band| {
+            let requested = band.requested_floor_z?;
+            (requested < band.nominal_floor_z - LIMIT_EPSILON_MM).then_some((requested, band))
+        })
+        .min_by(|(_, a), (_, b)| a.nominal_floor_z.total_cmp(&b.nominal_floor_z))
     {
         let wall_floor = limit.nominal_floor_z;
         wall_finish["floorLimit"] = json!({

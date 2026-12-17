@@ -73,3 +73,32 @@ test('unsupported cycles and invalid exit choices do not persist a hidden depth'
     assert.ok(control.read({...through, breakThrough:depth}, {value:null}, ctx).error);
   }
 });
+
+test('contour defaults follow geometry without pinning the previous cut during unrelated edits', () => {
+  const context = {kind:{schema:{heights:{heights:[
+    {key:'top', supported:true, defaultFrom:'stockTop', defaultOffset:0},
+    {key:'feed', supported:true, defaultFrom:'contour', defaultOffset:5},
+    {key:'bottom', supported:true, defaultFrom:'contour', defaultOffset:0},
+  ]}}}, readouts:{heights:{bottom:{z:-8}, feed:{z:-3}}}};
+  const state = {value:{retraction:'minimum'}};
+  const parts = control.parts(state, context);
+  assert.equal(parts['bottom.from'], 'contour');
+  assert.equal(parts['feed.offset'], 5);
+  assert.deepEqual(control.read(parts, state, context), {same:true});
+  const moved = control.read({'bottom.offset':'0.15'}, state, context);
+  assert.deepEqual(moved.value, {retraction:'minimum', bottom:{from:'contour',offset:0.15}});
+  assert.deepEqual(control.read({'bottom.offset':0}, moved, context), state);
+  const pinned = {value:{feed:{from:'contour'}, bottom:{from:'origin',offset:-11}}};
+  assert.deepEqual(control.read({'top.offset':'2'}, pinned, context).value,
+    {...pinned.value, top:{from:'stockTop',offset:2}});
+  assert.deepEqual(control.read({'feed.from':'disabled'}, state, context).value,
+    {retraction:'minimum',feed:{from:'disabled'}});
+});
+
+test('switching a pinned absolute coordinate to a pick never reuses it as an incremental distance', () => {
+  const state = {value:{bottom:{from:'origin',offset:-18}}};
+  const parts = control.parts(state, ctx);
+  const point = [1,2,-11];
+  assert.deepEqual(control.pick(parts, state, ctx, point, 'bottom').value, {bottom:{from:'selection', point}});
+  assert.deepEqual(control.pickFrom(parts, state, ctx, 'modelBottom', 'bottom').value, {bottom:{from:'modelBottom'}});
+});

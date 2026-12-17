@@ -96,7 +96,12 @@ impl NextPlanner for Planner {
                 "Trace feeds and spindle speed must be positive".into(),
             ));
         }
-        let stepdown = number(&STEPDOWN)?;
+        let stepdown = super::spec::params::multiple_depths(
+            super::spec::params::MULTIPLE_DEPTHS.get(operation.overrides()),
+        )
+        .map_err(invalid)?
+        .then(|| number(&STEPDOWN))
+        .transpose()?;
         let ramp_angle = ramp_angle_deg(parameter(operation, &RAMP_ANGLE))
             .map_err(invalid)?
             .unwrap_or(DEFAULT_RAMP_ANGLE_DEG)

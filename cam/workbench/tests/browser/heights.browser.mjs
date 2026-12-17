@@ -54,6 +54,20 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     await heights.click();
     await tags.first().waitFor();
 
+    const row = (label) => page.locator('.hrow').filter({has:page.locator('summary b', {hasText:label})});
+    for (const [label, from, offset] of [['Feed height','contour',5], ['Top height','stockTop',0], ['Bottom height','contour',0]]) {
+      const datum = row(label).getByLabel('From', {exact:true});
+      await datum.waitFor();
+      assert.equal(await datum.inputValue(), from);
+      assert.equal(Number(await row(label).getByLabel('Offset', {exact:true}).inputValue()), offset);
+    }
+    const visible = await page.evaluate(() => {
+      const {S, viewport} = window.__workbench;
+      const paths = viewport.setups.get(viewport.active).paths;
+      return {selection:S.selected, ids:[...paths.ops].filter(([,p]) => p.edge.visible && p.core.visible).map(([id]) => id)};
+    });
+    assert.deepEqual(visible.ids, [visible.selection]);
+
     // A warning selects its own operation without following the clock.
     // Inject a marker so this UI check needs no failing machining plan.
     await page.evaluate(() => {
@@ -69,6 +83,22 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
       return S.doc.ops.get(S.selected)?.name === 'First face';
     });
     assert.deepEqual(await tags.allTextContents(), []);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => {
+      const {S, viewport} = window.__workbench;
+      const paths = viewport.setups.get(viewport.active).paths;
+      return !S.selected && paths.ops.size === 2 && [...paths.ops.values()].every(p => p.edge.visible && p.core.visible);
+    });
+    await page.getByRole('button', {name:/Profile/}).first().click();
+    await page.getByRole('tab', {name:/Passes/}).click();
+    const multiple = page.getByRole('checkbox', {name:/Multiple depths/});
+    const step = page.locator('input[id$="-stepdown"]');
+    assert.equal(await multiple.isChecked(), false);
+    assert.equal(await step.isVisible(), false);
+    await multiple.check();
+    await step.waitFor();
+    await multiple.uncheck();
+    await step.waitFor({state:'hidden'});
   } finally {
     await browser.close();
   }

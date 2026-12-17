@@ -459,6 +459,7 @@ pub fn axis_candidates(part: &Part) -> Vec<AxisCandidate> {
                 diameter: crate::Size::Grow(0.),
                 length: crate::Size::Grow(0.),
                 stick_out: [0.; 2],
+                place: None,
             }
             .measured(part);
             let across = match bar {
@@ -901,6 +902,7 @@ mod three_axis_tests {
                 diameter: Size::Fixed(16.),
                 length: Size::Grow(0.),
                 stick_out: [0.; 2],
+                place: None,
             },
             setups: vec![Setup { ..Setup::default() }],
             operations: kinds
@@ -949,6 +951,7 @@ mod three_axis_tests {
                 diameter: Size::Grow(1.),
                 length: Size::Grow(1.),
                 stick_out: [0.; 2],
+                place: None,
             },
             setups: vec![Setup {
                 three_axis,
@@ -983,6 +986,7 @@ mod three_axis_tests {
                 diameter: Size::Grow(1.),
                 length: Size::Grow(1.),
                 stick_out: [0.; 2],
+                place: None,
             },
             setups: vec![Setup {
                 chuck: Some(serde_json::from_value(serde_json::json!({})).unwrap()),
@@ -1039,6 +1043,7 @@ mod three_axis_tests {
                 diameter: Size::Grow(1.),
                 length: Size::Grow(1.),
                 stick_out: [0.; 2],
+                place: None,
             },
             setups: vec![Setup {
                 three_axis,
@@ -1189,6 +1194,7 @@ mod three_axis_tests {
             diameter: Size::Grow(grow),
             length: Size::Grow(0.),
             stick_out: [0.; 2],
+            place: None,
         };
         let radius = |stock: Stock| {
             stock

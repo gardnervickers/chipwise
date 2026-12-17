@@ -128,6 +128,19 @@ pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
 pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);
 pub const CLEARANCE: Param<f64> = Param::new(&settings::CLEARANCE);
+pub const MULTIPLE_DEPTHS: Param<bool> = Param::new(&settings::MULTIPLE_DEPTHS);
+
+/// Enable geometric depth levels explicitly. A stored stepdown can survive
+/// toggling the mode, but is read only when depth levels are active.
+pub(crate) fn multiple_depths(value: Option<&Value>) -> Result<bool, String> {
+    match value.filter(|value| !value.is_null()) {
+        None => Ok(false),
+        Some(value) => MULTIPLE_DEPTHS
+            .decode(Some(value))
+            .ok_or_else(|| "Choose whether to cut at multiple depths.".into()),
+    }
+}
+
 pub const STEPDOWN: Param<f64> = Param::new(&settings::STEPDOWN);
 pub const STEPOVER: Param<f64> = Param::new(&settings::STEPOVER);
 pub const PATTERN: Param<str> = Param::new(&settings::PATTERN);
@@ -151,7 +164,6 @@ pub const SPRING_PASSES: Param<f64> = Param::new(&settings::SPRING_PASSES);
 pub const FINISH_PASSES: Param<f64> = Param::new(&settings::FINISH_PASSES);
 pub const FINISH_STEPDOWN_MODE: Param<str> = Param::new(&settings::CONTOUR_FINISH_STEPDOWN_MODE);
 pub const FINISH_STEPOVER: Param<f64> = Param::new(&settings::FINISH_STEPOVER);
-pub const FULL_DEPTH_FINISH: Param<bool> = Param::new(&settings::FULL_DEPTH_FINISH);
 pub const ROUGHING_SPINDLE_RPM: Param<f64> = Param::new(&settings::ROUGHING_SPINDLE_RPM);
 pub const ROUGHING_FEED: Param<f64> = Param::new(&settings::ROUGHING_FEED);
 pub const ROUGHING_STEPDOWN: Param<f64> = Param::new(&settings::ROUGHING_STEPDOWN);

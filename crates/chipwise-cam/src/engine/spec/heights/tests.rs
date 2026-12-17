@@ -445,3 +445,58 @@ fn flat_finish_takes_top_and_bottom_as_its_height_band() {
     assert_eq!(map["height"], json!({"bottom": -12.0, "top": -2.0}));
     assert!(map.get("floor_z_mm").is_none());
 }
+
+#[test]
+fn contour_height_defaults_and_independent_wall_bands() {
+    let kind = OpKind::OutsideProfile;
+    let support = HeightSupport::for_spec(kind.spec());
+    let schema = support.describe();
+    for (slot, from, offset) in [
+        (Slot::Feed, "contour", 5.0),
+        (Slot::Top, "stockTop", 0.0),
+        (Slot::Bottom, "contour", 0.0),
+    ] {
+        let field = &schema["heights"][slot.index()];
+        assert_eq!(field["defaultFrom"], from);
+        assert_eq!(field["defaultOffset"], offset);
+        assert!(slot.references(support).contains(&Reference::Origin));
+    }
+    let walls = json!({"regions": [
+        {"wall_bands": [{"floor_z": -8.0}]},
+        {"wall_bands": [{"floor_z": -13.0}]},
+    ]});
+    let get = |heights: Value, geometry: &Value| {
+        resolve_for_target(kind, &overrides(heights), &upright(), geometry)
+    };
+    let defaults = get(json!({}), &walls).unwrap().unwrap();
+    assert_eq!(defaults.at(Slot::Bottom), Some(-13.0));
+    assert_eq!(defaults.at(Slot::Feed), Some(-3.0));
+    let chosen = json!({"bottom": {"from": "contour", "offset": 1.0}});
+    for z in [-8.0, -13.0] {
+        let per_band = resolve_for_contour(kind, &overrides(chosen.clone()), &upright(), Some(z))
+            .unwrap()
+            .unwrap();
+        assert_eq!(per_band.at(Slot::Bottom), Some(z + 1.0));
+        assert_eq!(per_band.at(Slot::Feed), Some(z + 5.0));
+    }
+
+    let guides = json!({"regions": [{"contour_z": -8.0}, {"contour_z": -13.0}]});
+    assert!(
+        get(chosen, &guides)
+            .unwrap_err()
+            .contains("different bottom")
+    );
+    let absolute = get(
+        json!({"bottom": {"from": "origin", "offset": -9.0}}),
+        &guides,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(absolute.at(Slot::Bottom), Some(-9.0));
+    assert_eq!(absolute.at(Slot::Feed), Some(-3.0));
+    let legacy = Map::from_iter([("floor_z_mm".into(), json!(-10.0))]);
+    let old = resolve_for_target(kind, &legacy, &upright(), &guides)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.at(Slot::Bottom), Some(-10.0));
+}

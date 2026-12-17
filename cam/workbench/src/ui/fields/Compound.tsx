@@ -77,11 +77,15 @@ function Part({c, control, part, label, unit = 'mm', placeholder}: {c: CompoundC
   </div>;
 }
 
-function PartSelect({c, control, part, label, list}: {c: CompoundCtx, control: any, part: string, label: string, list: [string, string][]}) {
+function PartSelect({c, control, part, label, list, onSelect}: {onSelect?: (value: string) => void, c: CompoundCtx, control: any, part: string, label: string, list: [string, string][]}) {
   const p = partsOf(c, control);
   const {id, description, card} = partHelp(c, part);
   return <div class="fld"><label for={id}>{label}</label>{card}
-    <select id={id} aria-describedby={description} class="input" disabled={!c.editable} value={p[part] ?? ''} onChange={(e) => change(c, control, {[part]:(e.currentTarget as HTMLSelectElement).value})}>
+    <select id={id} aria-describedby={description} class="input" disabled={!c.editable} value={p[part] ?? ''} onChange={(e) => {
+      const value = e.currentTarget.value;
+      if (onSelect) onSelect(value);
+      else change(c, control, {[part]:value});
+    }}>
       {list.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
     </select>
   </div>;
@@ -195,23 +199,29 @@ function Heights({c}: {c: CompoundCtx}) {
         <div class="hsum"><i class="sw" /><b>{row.label}</b><span class="num">{levelText(row)}</span><small>{row.source}</small></div>
       </div>;
       const from = p[`${slot.key}.from`];
-      const refs: [string, string][] = [['', 'Automatic'], ...slot.references.map((r: any) => [r.value, r.label] as [string, string])];
+      const refs: [string, string][] = slot.references.map((r: any) => [r.value, r.label]);
+      if (!slot.defaultFrom) refs.unshift(['', 'Automatic']);
       // A saved job may hold a reference no longer offered, such as an
       // absolute Z; it still reads as what it is until changed.
       if (from && !refs.some(([v]) => v === from)) refs.push([from, 'Fixed Z']);
+      const changeReference = (value: string) => change(c, control, control.referencePatch(p, ctx, slot.key, value));
       const point = c.state.value?.[slot.key]?.point;
       const picking = live && S.live.slot === slot.key;
       const level = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
       const name = point ? (() => { const n = S.pointNames.get(`${c.op.id}:${slot.key}`); return n && n.point.every((v: number, i: number) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; })() : null;
-      return <details key={row.key} class={cx('hrow', row.set && 'set', picking && 'live')} style={{'--hc':row.color} as any} open={picking || undefined}
+      return <details key={row.key} class={cx('hrow', row.set && 'set', picking && 'live')} style={{'--hc':row.color} as any} open={picking || Boolean(slot.defaultFrom) || undefined}
         onPointerEnter={() => hover(row.key)}>
         <summary><i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small></summary>
         <div class="fields">
-          <PartSelect c={c} control={control} part={`${slot.key}.from`} label="From" list={refs} />
-          {from && <Part c={c} control={control} part={`${slot.key}.offset`} label="Offset" placeholder={0} />}
+          <PartSelect c={c} control={control} part={`${slot.key}.from`} label="From" list={refs} onSelect={changeReference} />
+          {from && from !== 'disabled' && <Part c={c} control={control} part={`${slot.key}.offset`} label="Offset" placeholder={0} />}
           {CHAMFER.has(from) && <Part c={c} control={control} part={`${slot.key}.value`} label="Size" />}
           {from === SELECTION && <div class="fld"><label>Picked</label><p class="ro">{point ? name ?? 'A point on the part' : 'Nothing yet'}</p></div>}
-          {c.editable && <div class="acts"><button class={cx('btn small', picking && 'primary')} aria-pressed={picking}
+          {c.editable && <div class="acts">
+            {slot.defaultFrom && (row.set || from !== slot.defaultFrom) &&
+              <button type="button" class="btn small" aria-label={`Reset ${slot.label.toLowerCase()}`}
+                onClick={() => changeReference(slot.defaultFrom)}>Reset</button>}
+            <button class={cx('btn small', picking && 'primary')} aria-pressed={picking}
             onClick={() => opAction(c.op, 'live-field', {key:c.field.key, slot:slot.key, stop:picking})}>
             <Crosshair />{picking ? 'Picking on the part…' : 'Pick on the part'}</button></div>}
         </div>

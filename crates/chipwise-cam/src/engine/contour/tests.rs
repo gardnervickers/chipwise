@@ -1427,19 +1427,18 @@ fn contour_parameter_errors() {
             ),
             (
                 json!({
-                    "overrides": {"tabs": {"width": 1., "height": 1., "on_finishing": "bad"}},
-                    "calculated": {"full_depth_finish": "bad", "stepdown_mm": "bad"}
+                    "overrides": {"multiple_depths": true, "tabs": {"width": 1., "height": 1., "on_finishing": "bad"}},
+                    "calculated": {"stepdown_mm": "bad"}
                 }),
                 "test-op (Contour setup): Stepdown must be a finite number at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"stepdown_mm": "bad"}}),
+                json!({"overrides": {"multiple_depths": true, "stepdown_mm": "bad"}}),
                 "test-op (Contour setup): Stepdown must be a finite number at [0, 0, 0] mm",
             ),
             (
                 json!({
-                    "overrides": {"stepdown_mm": "bad", "feed_mm_min": "bad"},
-                    "calculated": {"full_depth_finish": true}
+                    "overrides": {"multiple_depths": false, "stepdown_mm": "bad", "feed_mm_min": "bad"}
                 }),
                 "test-op (Contour setup): Feed must be a finite number at [0, 0, 0] mm",
             ),
@@ -1879,11 +1878,12 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
     // Same nominal span in both cases. Inside runs forward at +Y with
     // climb cutting. Outside runs backward at -Y. A 2 mm tool leaves
     // an additional 0.25 mm on the work side of the offset.
-    for (side, expected, start, end, y, exit) in [
-        ("inside", Side::Inside, 1., 8.5, 5.25, 0.),
-        ("outside", Side::Outside, 8.5, 1., 2.75, 0.),
-        ("inside", Side::Inside, -4., 14., 5.25, 4.),
-        ("outside", Side::Outside, 12., -2., 2.75, 2.),
+    for (side, expected, start, end, y, exit, multiple_depths) in [
+        ("inside", Side::Inside, 1., 8.5, 5.25, 0., false),
+        ("inside", Side::Inside, 1., 8.5, 5.25, 0., true),
+        ("outside", Side::Outside, 8.5, 1., 2.75, 0., false),
+        ("inside", Side::Inside, -4., 14., 5.25, 4., false),
+        ("outside", Side::Outside, 12., -2., 2.75, 2., false),
     ] {
         let cuts = std::cell::RefCell::new(Vec::new());
         let geometry = json!({"guide_profile":[[2.,4.,0.],[8.,4.,0.]], "closed":false, "chain_side":side,
@@ -1894,7 +1894,8 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
             "params":{"floor_z_mm":{"value":-3.}},
             "overrides":{"tangential_extension_mm":1., "tangential_end_different":true,
                 "tangential_end_extension_mm":0.5, "cut_direction":"climb", "stock_exit_mm":exit,
-                "radial_allowance_mm":0.25, "bottom_allowance_mm":0.125},
+                "radial_allowance_mm":0.25, "bottom_allowance_mm":0.125,
+                "multiple_depths":multiple_depths, "stepdown_mm":1.},
             "calculated":{"stepdown_mm":5., "feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
         });
         let planned = crate::engine::next_floor::tests::plan_with_stub(
@@ -1946,11 +1947,18 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
         assert_eq!(target.nominal_floor_z, -3.);
         assert_eq!(target.cut_z, -2.875);
         let cuts = cuts.into_inner();
-        assert_eq!(cuts.len(), 1);
-        let (depth, from, to) = cuts[0];
-        assert_eq!(depth, target.cut_z);
-        assert!(from.distance(Point2::new(start, y)) < 1e-8);
-        assert!(to.distance(Point2::new(end, y)) < 1e-8);
+        assert_eq!(cuts.len(), if multiple_depths { 3 } else { 1 });
+        let mut previous = target.stock_top_z;
+        for (depth, from, to) in cuts {
+            assert!(depth < previous);
+            if multiple_depths {
+                assert!(previous - depth <= 1.);
+            }
+            previous = depth;
+            assert!(from.distance(Point2::new(start, y)) < 1e-8);
+            assert!(to.distance(Point2::new(end, y)) < 1e-8);
+        }
+        assert_eq!(previous, target.cut_z);
         let bytes = serde_json::to_vec(intent).unwrap();
         assert_eq!(
             &serde_json::from_slice::<crate::intent::MachiningIntent>(&bytes).unwrap(),
@@ -2015,5 +2023,111 @@ fn profile_intent_holds_tab_size_at_the_blank_bottom_across_breakthroughs() {
             depths.iter().copied().reduce(f64::max),
             Some(target.stock_bottom_z + tab.height)
         );
+    }
+}
+
+#[test]
+fn duplicated_contour_follows_a_new_step_rim() {
+    use crate::{ChainSide, GeometryChain, OperationTargets, Stock};
+    let part = analyse_step(CUBE).unwrap();
+    let rim = |level: f64| {
+        (0..part.mesh["faces"].as_array().unwrap().len())
+            .filter_map(|face| part.face_chains(face).ok())
+            .flatten()
+            .find(|wire| {
+                part.resolve_chain(wire)
+                    .unwrap()
+                    .iter()
+                    .all(|p| (p[2] - level).abs() < 1e-9)
+            })
+            .expect("cube rim")
+    };
+    let picks = |z| OperationTargets {
+        chains: vec![GeometryChain {
+            side: Some(ChainSide::Outside),
+            ..rim(z)
+        }],
+        ..Default::default()
+    };
+    let mut operation = crate::Operation::new(OpKind::OutsideProfile);
+    let original_id = "5398e9d8-8381-4ff9-9f6e-8cbf390cfa96";
+    operation.id = original_id.into();
+    operation.setup = "top".into();
+    operation.set_targets(picks(part.bbox.max[2]));
+    operation.overrides.insert("tool".into(), json!("em10"));
+    operation.overrides.insert(
+        "heights".into(),
+        json!({"bottom":{"from":"contour", "offset":0.25}}),
+    );
+    let mut blank_top = part.bbox.max;
+    blank_top[2] += 2.;
+    let mut planner = Planner::default();
+    let authored = Job {
+        setups: vec![Setup {
+            id: "top".into(),
+            ..Default::default()
+        }],
+        workholding: Some(crate::Workholding::None),
+        stock: Stock::Bounds {
+            min: part.bbox.min,
+            max: blank_top,
+        },
+        operations: vec![operation],
+        ..Default::default()
+    };
+    let first = planner.plan_preview(&part, authored).unwrap();
+    let original = first
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == original_id)
+        .unwrap();
+    assert!(!original.overrides.contains_key("floor_z_mm"));
+    let mut copied_job: Job = serde_json::from_value(json!(first.job)).unwrap();
+    let copy_id = copied_job.duplicate_operation(original_id).unwrap();
+    for op in &mut copied_job.operations {
+        op.enabled = op.id == copy_id;
+        if op.enabled {
+            op.set_targets(picks(part.bbox.min[2]));
+        }
+    }
+    let second = planner.plan_preview(&part, copied_job).unwrap();
+
+    for (result, id, rim_model_z) in [
+        (&first, original_id, part.bbox.max[2]),
+        (&second, copy_id.as_str(), part.bbox.min[2]),
+    ] {
+        let op = result.job.operations.iter().find(|op| op.id == id).unwrap();
+        let path = result
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .find(|path| path.op.0 == id)
+            .unwrap_or_else(|| panic!("{id}: {:?}", result.operation_outcomes));
+        let min_cut = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|mv| mv.kind == MoveKind::Cut)
+            .flat_map(|mv| [mv.curve.start().z, mv.curve.end().z])
+            .reduce(f64::min)
+            .unwrap();
+        assert!(
+            (min_cut - rim_model_z - 0.25).abs() < 1e-6,
+            "{id}: {min_cut}"
+        );
+        let origin = result.plan["setups"][0]["origin_model"][2]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (op.readouts["heights"]["feed"]["z"].as_f64().unwrap() - (rim_model_z - origin + 5.0))
+                .abs()
+                < 1e-4
+        );
+        assert!(!op.overrides.contains_key("floor_z_mm"));
     }
 }

@@ -1,6 +1,5 @@
-//! The plastic finishing rule for an outside profile: one full-depth pass
-//! and no spring passes. Calculated on the tall block coupon's outline, so
-//! nothing is planned.
+//! Contour depth modes and plastic spring-pass defaults. The tall block
+//! coupon exercises cutting-data resolution without planning motion.
 
 use super::*;
 use crate::{Job, JobPreferences, Planner, analyse_step, engine::NextRegistry};
@@ -111,20 +110,22 @@ fn acetal_finishes_the_wall_in_one_full_depth_pass_with_no_spring_passes() {
         json!({"value":0,"source":"job","valid":true})
     );
 
-    // Another material searches for its depth and gets no spring pass default.
+    // Contour defaults to one depth in both materials. The job preference
+    // changes spring passes separately.
     let aluminum = outside_profile("aluminum", &default_prefs(), json!({}));
     let result = aluminum.result.unwrap();
-    assert!(result["full_depth_finish"].is_null(), "{result}");
+    assert_eq!(result["full_depth_finish"], true);
+    assert_eq!(result["stepdown_mm"], aluminum.depth);
     assert!(aluminum.operation.params["spring_passes"].is_null());
 }
 
 #[test]
-fn the_plastic_finish_preference_overrides_the_material() {
+fn the_plastic_preference_controls_the_spring_pass_default() {
     let mut prefs = default_prefs();
-    assert!(!prefs.full_depth_finish());
+    assert!(!prefs.plastic_finish());
     prefs.plastic_finish = Some(false);
     let acetal = outside_profile("acetal", &prefs, json!({}));
-    assert!(acetal.result.unwrap()["full_depth_finish"].is_null());
+    assert_eq!(acetal.result.unwrap()["full_depth_finish"], true);
     assert!(acetal.operation.params["spring_passes"].is_null());
 
     prefs.plastic_finish = Some(true);
@@ -134,18 +135,20 @@ fn the_plastic_finish_preference_overrides_the_material() {
 }
 
 #[test]
-fn a_cutter_shorter_than_the_wall_is_refused_for_a_full_depth_finish() {
+fn a_cutter_shorter_than_the_wall_is_refused_for_a_plastic_finish() {
     // The 6 mm end mill's flute is shorter than the block's wall.
-    let wanted = json!({"tool":"em6"});
-    let aluminum = outside_profile("aluminum", &default_prefs(), wanted.clone());
-    let stepdown = aluminum.result.unwrap()["stepdown_mm"].as_f64().unwrap();
-    assert!(stepdown < aluminum.depth, "{stepdown}");
+    let stepped = outside_profile(
+        "aluminum",
+        &default_prefs(),
+        json!({"tool":"em6", "multiple_depths":true}),
+    );
+    assert!(stepped.result.unwrap()["stepdown_mm"].as_f64().unwrap() < stepped.depth);
 
-    let acetal = outside_profile("acetal", &full_depth_prefs(), wanted);
+    let acetal = outside_profile("acetal", &full_depth_prefs(), json!({"tool":"em6"}));
     let error = acetal.result.unwrap_err();
     assert!(
         error.starts_with(&format!(
-            "Full-depth wall finishing needs {:.2} mm of axial engagement, but the selected tool has {stepdown:.2} mm",
+            "Full-depth wall finishing needs {:.2} mm of axial engagement, but the selected tool has",
             acetal.depth
         )),
         "{error}"
@@ -154,12 +157,27 @@ fn a_cutter_shorter_than_the_wall_is_refused_for_a_full_depth_finish() {
 }
 
 #[test]
-fn an_authored_stepdown_turns_full_depth_off_and_keeps_the_wall_springless() {
-    let acetal = outside_profile("acetal", &full_depth_prefs(), json!({"stepdown_mm":5.0}));
-    let result = acetal.result.unwrap();
-    assert!(result["full_depth_finish"].is_null(), "{result}");
-    assert_eq!(result["stepdown_mm"], 5.0);
-    assert_eq!(acetal.operation.params["spring_passes"]["value"], 0);
+fn multiple_depths_uses_the_authored_stepdown_and_keeps_the_wall_springless() {
+    for enabled in [false, true] {
+        let acetal = outside_profile(
+            "acetal",
+            &full_depth_prefs(),
+            json!({"multiple_depths":enabled, "stepdown_mm":5.0}),
+        );
+        let result = acetal.result.unwrap();
+        if enabled {
+            assert!(result["full_depth_finish"].is_null(), "{result}");
+            assert_eq!(result["stepdown_mm"], 5.0);
+        } else {
+            assert_eq!(result["full_depth_finish"], true);
+            assert_eq!(result["stepdown_mm"], acetal.depth);
+        }
+        assert_eq!(acetal.operation.params["spring_passes"]["value"], 0);
+        let saved = serde_json::to_value(acetal.operation).unwrap();
+        let reopened: Operation = serde_json::from_value(saved).unwrap();
+        assert_eq!(reopened.overrides["multiple_depths"], enabled);
+        assert_eq!(reopened.overrides["stepdown_mm"], 5.0);
+    }
 }
 
 #[test]

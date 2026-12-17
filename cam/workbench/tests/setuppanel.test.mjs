@@ -1,8 +1,7 @@
-// The setup panel shows relative stock in the setup's axes and stores it
-// on the model's sides.
+// Stock placement is authored on model axes and displayed on setup axes when they align.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, setupValueProblem, defaultBarAxis, lineAxis, needsPartBody, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../contracts/setuppanel.js';
+import { barSize, boxRows, boxStock, minimumExtra, orientPlacement, alignStock, resizeStockPreview, stockFaceRate, stockMargins, stockRotation, setupValueProblem, defaultBarAxis, lineAxis, needsPartBody, reimportLines, rotaryWords, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../contracts/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -20,20 +19,59 @@ test('the first setup asks for the part only when several own solids remain', ()
   assert.equal(needsPartBody(newJob, {bodies:bodies.slice(1)}), false);
 });
 
-test('the default offset reads as centred allowances', () => {
-  assert.deepEqual(relativeRows({mode: 'offset', sides: 2, top: 1, bottom: 1}, I),
-    [{axis: 'X', side: 'c', amt: 2}, {axis: 'Y', side: 'c', amt: 2}, {axis: 'Z', side: 'c', amt: 1}]);
+const bounds = {min:[-10, -5, 2], max:[10, 10, 22]};
+
+test('a total extra and a placement survive dimension mode changes and reopen', () => {
+  const extra = {mode:'box', extra:[4, 4, 5], placement:[
+    {anchor:'center', offset:0}, {anchor:'center', offset:0}, {anchor:'plus', offset:1},
+  ]};
+  const absolute = JSON.parse(JSON.stringify(boxStock(extra, bounds, 'fixed')));
+  assert.deepEqual(absolute.size, [24, 19, 25]);
+  assert.deepEqual(boxStock(absolute, bounds, 'rel'), extra);
+  assert.deepEqual(stockMargins(absolute.size[2] - 20, absolute.placement[2]), [4, 1]);
+  absolute.size[2] = 30;
+  assert.deepEqual(stockMargins(absolute.size[2] - 20, absolute.placement[2]), [9, 1]);
+  assert.deepEqual([-1, 1].map(sign => stockFaceRate(absolute.placement[2], sign)), [1, 0]);
 });
 
-test('a one-sided allowance lands on the model side the setup axis points at', () => {
-  const rows = [{axis: 'X', side: 'c', amt: 2}, {axis: 'Y', side: 'p', amt: 3}, {axis: 'Z', side: 'p', amt: 1}];
-  // Setup +Y and +Z are model -Y and the bottom when flipped.
-  assert.deepEqual(relativeStock(rows, FLIP),
-    {mode: 'offset', perSide: {minX: 2, maxX: 2, minY: 3, maxY: 0}, bottom: 1, top: 0});
-  assert.deepEqual(relativeRows(relativeStock(rows, FLIP), FLIP), rows);
-  // Setup +Z is model -Y with the front face up; setup +Y is the top.
-  assert.deepEqual(relativeStock(rows, FRONT),
-    {mode: 'offset', perSide: {minX: 2, maxX: 2, minY: 1, maxY: 0}, bottom: 0, top: 3});
+test('asymmetric legacy allowances survive a different axis edit in a flipped setup', () => {
+  const legacy = {mode:'offset', sides:2, bottom:4, top:1};
+  const box = boxStock(legacy, bounds);
+  const rows = boxRows(legacy, bounds, FLIP);
+  assert.deepEqual(stockMargins(rows[2].value, rows[2].place), [1, 4]);
+  box.extra[rows[0].k] = 6;
+  assert.deepEqual(stockMargins(box.extra[2], box.placement[2]), [4, 1]);
+  const front = boxRows(box, bounds, FRONT);
+  assert.deepEqual(stockMargins(front[1].value, front[1].place), [4, 1]);
+  const aligned = alignStock(rows[2].value, rows[2].place, 'minus');
+  assert.deepEqual(orientPlacement(aligned, -1), {anchor:'plus', offset:0});
+  assert.deepEqual(stockMargins(rows[2].value, aligned), [0, 5]);
+  assert.deepEqual(alignStock(6, aligned, 'minus'), aligned);
+  assert.deepEqual(alignStock(6, aligned, 'plus', 4, 1), {anchor:'plus', offset:1});
+  assert.deepEqual(alignStock(6, aligned, 'center', 4, 1), {anchor:'center', offset:1});
+});
+
+test('a centered offset changes sign when flipped and an oblique setup uses model axes', () => {
+  const tilted = [[Math.SQRT1_2, Math.SQRT1_2, 0], [-Math.SQRT1_2, Math.SQRT1_2, 0], [0, 0, 1]];
+  const stock = {mode:'box', extra:[0, 8, 10], placement:[
+    {anchor:'center', offset:0}, {anchor:'minus', offset:2}, {anchor:'center', offset:-4},
+  ]};
+  assert.equal(stockRotation(tilted), null);
+  assert.deepEqual(boxRows(stock, bounds, tilted), boxRows(stock, bounds, I));
+  const row = boxRows(stock, bounds, FLIP)[2];
+  assert.deepEqual(row.place, {anchor:'center', offset:4});
+  assert.equal(minimumExtra(row.place), 8);
+  assert.deepEqual([-1, 1].map(sign => stockFaceRate(row.place, sign)), [0.5, 0.5]);
+});
+
+test('drag resizes the authored dimension without moving its anchored face', () => {
+  const base = {min:[-10, -5, -2], max:[10, 10, 23]};
+  const drag = {i:2, value:25, min:21, rate:1, lowRate:1, highRate:0, base};
+  assert.deepEqual(resizeStockPreview(drag, 5), {box:{min:[-10, -5, -7], max:base.max}, value:30});
+  assert.deepEqual(resizeStockPreview(drag, -10), {box:{min:bounds.min, max:base.max}, value:21});
+
+  const centered = {...drag, i:0, value:4, min:0, rate:0.5, lowRate:0.5, highRate:0.5};
+  assert.deepEqual(resizeStockPreview(centered, 1), {box:{min:[-11,-5,-2], max:[11,10,23]}, value:6});
 });
 
 test('sizes move between setup and model axes', () => {

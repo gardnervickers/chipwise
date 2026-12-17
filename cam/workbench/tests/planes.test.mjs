@@ -149,3 +149,14 @@ test('trimmed path length excludes changes in axis or lift', () => {
     {action:'trimmed', length_mm:2.1},
   ]}), [{title:'9.5 mm of cutting path trimmed', detail:'First trim'}]);
 });
+
+test('a default contour plane drags relative to the new contour, independent of stock and actual cutting clearance', () => {
+  const slot = {key:'bottom', supported:true, defaultFrom:'contour', defaultOffset:0,
+    references:[{value:'contour',label:'Selected contour(s)'}]};
+  for (const z of [-7,-18]) {
+    const [row] = heightLevels({heights:[slot]}, {}, {bottom:{z}, used:{bottom:{z:z + 0.2}}});
+    assert.equal(row.z, z);
+    assert.match(row.source, /selected contour/);
+    assert.deepEqual(movedBottom({}, 3, z, z + 0.25, slot), {bottom:{from:'contour', offset:0.25}});
+  }
+});

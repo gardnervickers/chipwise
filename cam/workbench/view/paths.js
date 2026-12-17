@@ -159,7 +159,7 @@ export class PathLayer {
     op.edge.geometry.dispose(); op.edge.material.dispose(); op.core.material.dispose();
     this.group.remove(op.edge, op.core);
     this.ops.delete(id);
-    if (this.focused === id) this.focused = null;
+    // Selection belongs to the editor and survives an empty replacement.
   }
 
   // Adds one op's path, or replaces it. A path in focus stays in focus, so
@@ -203,7 +203,7 @@ export class PathLayer {
     // How many times the path crosses its own box: how dense it reads.
     const passes = length/Math.max(1e-9, geometry.boundingBox.min.distanceTo(geometry.boundingBox.max));
     // Segments before `done` are behind the playhead.
-    const uniforms = {screen:this.screen, ratio:this.ratio, done:{value:this.ghost ? n : 0}, look:{value:new THREE.Vector3()}, lineScale:{value:1}};
+    const uniforms = {screen:this.screen, ratio:this.ratio, done:{value:this.focused == null ? n : 0}, look:{value:new THREE.Vector3()}, lineScale:{value:1}};
     this.style(uniforms, passes);
     // The whole path's keyline first, then its colours over it, so no
     // keyline crosses a colour of its own path.
@@ -213,7 +213,7 @@ export class PathLayer {
       mesh.renderOrder = PATH_ORDER+k;
       mesh.frustumCulled = false;
       mesh.raycast = () => {};
-      mesh.visible = this.ghost;
+      mesh.visible = this.focused == null;
       mesh.onBeforeRender = (renderer) => {
         renderer.getDrawingBufferSize(this.screen.value);
         this.ratio.value = renderer.getPixelRatio();
@@ -256,9 +256,14 @@ export class PathLayer {
     return op ? op.cumulative[op.n]*60 : 0;
   }
 
-  // Show one op's path, bright up to setup time t. A null op shows nothing (or, for a ghost, everything).
+  // No selection shows the whole setup. A selected path may still be pending.
   focus(id, t) {
-    if (this.focused && this.focused !== id) {
+    if ((this.focused == null) !== (id == null)) {
+      for (const op of this.ops.values()) {
+        op.edge.visible = op.core.visible = id == null;
+        if (id == null) op.uniforms.done.value = op.n;
+      }
+    } else if (this.focused != null && this.focused !== id) {
       const old = this.ops.get(this.focused);
       if (old) old.edge.visible = old.core.visible = false;
     }

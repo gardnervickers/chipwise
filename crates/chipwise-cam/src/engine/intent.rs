@@ -105,10 +105,11 @@ impl<'a> NextPlanInput<'a> {
         self.resolution
             .heights
             .get_or_init(|| {
-                spec::heights::resolve_for(
+                spec::heights::resolve_for_target(
                     self.operation.kind(),
                     self.operation.overrides(),
                     self.operation_setup,
+                    self.geometry,
                 )
             })
             .as_ref()

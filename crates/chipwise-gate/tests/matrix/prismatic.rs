@@ -142,7 +142,7 @@ fn trace(probe: &Probe<'_>) -> Observation {
         ),
         start_level: 0.25,
         final_level: 0.12,
-        stepdown: 0.25,
+        stepdown: Some(0.25),
         cut_feed_mm_min: FEED,
         plunge_entry_mm_min: None,
         ramp_angle_rad: None,

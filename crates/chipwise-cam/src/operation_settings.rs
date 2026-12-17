@@ -49,6 +49,7 @@ pub struct OperationPreferences {
     pub finish_allowance: FinishAllowance,
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
+    /// Prefer an exterior finish and omit spring passes unless requested.
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,
     /// Intent for explicit calculator requests: "gentle", "normal" or
@@ -81,7 +82,7 @@ impl OperationPreferences {
         }
     }
 
-    pub(crate) fn full_depth_finish(&self) -> bool {
+    pub(crate) fn plastic_finish(&self) -> bool {
         self.plastic_finish.unwrap_or(false)
     }
 

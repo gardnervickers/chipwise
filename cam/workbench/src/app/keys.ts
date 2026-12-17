@@ -30,7 +30,9 @@ export function onKey(e: KeyboardEvent) {
     closeInspection();
     return;
   }
-  if (target.closest?.('input,select,textarea,[role="slider"]')) return;
+  // Timeline markers live inside the slider. Escape still closes the
+  // operation a marker opened, while the slider owns its navigation keys.
+  if (target.closest?.('input,select,textarea') || (e.key !== 'Escape' && target.closest?.('[role="slider"]'))) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveJob(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();

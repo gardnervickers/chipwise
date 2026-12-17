@@ -18,7 +18,10 @@ use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
-use super::spec::params::{self, Param, SettingSource};
+use super::spec::{
+    heights::Slot,
+    params::{self, Param, SettingSource},
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{Leads, WEAR_LEAD_LINE_MM, outcomes_except, shape_set},
@@ -180,6 +183,10 @@ impl NextPlanner for Planner {
             to_chart.apply_point(PointIn::new(point)).into_inner()
         })
         .map_err(invalid)?;
+        let heights = input.resolved_heights().map_err(invalid)?;
+        let cut_top_z = heights
+            .and_then(|levels| levels.at(Slot::Top))
+            .unwrap_or(stock.max[2]);
         let (intent, schedule) = if let Some((walls, limits)) = prepared {
             let deepest = walls
                 .bands
@@ -196,6 +203,7 @@ impl NextPlanner for Planner {
                     .collect(),
                 stock_top_z: stock.max[2],
                 stock_bottom_z: stock.min[2],
+                cut_top_z,
                 nominal_floor_z: deepest.selected_floor_z,
                 breakthrough_mm: 0.,
                 floor_allowance_mm: deepest.floor_clearance_mm,
@@ -342,6 +350,7 @@ impl NextPlanner for Planner {
                 walls: None,
                 stock_top_z: top,
                 stock_bottom_z: stock.min[2],
+                cut_top_z,
                 nominal_floor_z,
                 breakthrough_mm: breakthrough,
                 floor_allowance_mm: allowance,
@@ -421,7 +430,7 @@ impl ProfileProcess {
         let to_chart = target.frame.frame.inverse();
         let compensation = target.compensation;
         let wear = compensation == Compensation::Wear;
-        let top = target.stock_top_z;
+        let top = target.cut_top_z;
         let floor = target.cut_z;
         let mut boundaries = target.boundaries.clone();
         let extension = target.start_extension_mm;
@@ -484,13 +493,14 @@ impl ProfileProcess {
             };
             tabs.seam_clearance = reach(lead_in).max(reach(lead_out));
         }
+        let multiple_depths =
+            params::multiple_depths(params::MULTIPLE_DEPTHS.get(&settings)).map_err(invalid)?;
+        let full_depth = !multiple_depths && input.geometry["wall_stock_preparation"] != true;
         let pattern = Contour {
             boundaries,
             top,
             floor,
-            stepdown: if params::FULL_DEPTH_FINISH.decode(params::FULL_DEPTH_FINISH.get(calculated))
-                == Some(true)
-            {
+            stepdown: if full_depth {
                 top - floor
             } else {
                 sizing(&params::STEPDOWN)?
@@ -541,7 +551,7 @@ impl ProfileProcess {
             .transpose()
             .map_err(invalid)?;
         if let Some(clearance) = clearance {
-            if clearance < top {
+            if clearance < target.stock_top_z {
                 return Err(invalid(
                     "Clearance height must be at or above the incoming stock".into(),
                 ));

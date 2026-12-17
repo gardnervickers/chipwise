@@ -18,6 +18,7 @@ import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
+import { resizeStockPreview } from '../../contracts/setuppanel.js';
 import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '../lib/geometryFlow.ts';
 import { axialCapabilities, axialRimAtWallEnd, axialRimPick, axialRimsShareHole, axialRimWalls, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
@@ -30,7 +31,7 @@ import { geometryAim, geometryClick, geometryGroups, geometryLive, partScene, po
 import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
 import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
-import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandles, stockNow, axisMapOf } from './setup.ts';
+import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandleGeometry, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { orient, withPending } from './edits.ts';
 import { num } from '../lib/format.ts';
 import { update } from './view.ts';
@@ -1135,8 +1136,11 @@ function stockBox() {
   const setup = panel || viewport.layers.stock && S.job?.setups.find((x) => x.id === viewport.active);
   if (!setup?.stockBounds) return [];
   const stock = stockNow();
+  if (panel && S.job?.setups[0]?.id === panel.id) {
+    return [{...stockHandleGeometry(setup, stock), ref:'stock'}];
+  }
   const axis = stock.mode === 'cylinder' ? axisMapOf(setup.frame?.rotation).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
-  return [{box:S.stockDrag?.box ?? setup.stockBounds, ref:'stock', axis}];
+  return [{box:setup.stockBounds, ref:'stock', axis}];
 }
 
 // What is under the cursor while picking a zero: the nearest snap on screen,
@@ -1204,29 +1208,17 @@ export function grabAt(x: number, y: number) {
   const at = nearestSnap(handles, viewport.projectAll(handles.map((hnd: any) => hnd.point)), {x:x - r.left, y:y - r.top});
   if (at == null) return null;
   const hnd = handles[at];
-  const dir = [0, 0, 0];
-  dir[hnd.i] = hnd.sign;
-  const [p0, p1] = viewport.projectAll([hnd.point, hnd.point.map((v: number, k: number) => v + dir[k] * 10)]);
-  return {...hnd, x, y, px:[(p1.x - p0.x) / 10, (p1.y - p0.y) / 10], base:setupOf()!.stockBounds};
+  const [p0, p1] = viewport.projectAll([hnd.point, hnd.next]);
+  return {...hnd, x, y, px:[(p1.x - p0.x) / 10, (p1.y - p0.y) / 10]};
 }
 
 export function onGrab({grab, x, y, done}: any) {
   const [px, py] = grab.px, len = px * px + py * py;
   if (len < 1e-6) return;
-  const value = Math.max(0, Math.round((grab.value + ((x - grab.x) * px + (y - grab.y) * py) / len) * 2) / 2);
-  const grow = value - grab.value;
-  const box = {min:[...grab.base.min], max:[...grab.base.max]};
-  if (grab.key === 'radial') {
-    // The bar's section grows all round its axis.
-    for (const k of [0, 1, 2].filter((k) => k !== grab.axis)) { box.min[k] -= grow; box.max[k] += grow; }
-  } else {
-    // A centred allowance moves both sides; the ends move together.
-    const both = grab.key === 'ends' || grab.side === 'c';
-    if (grab.sign > 0 || both) box.max[grab.i] += grow;
-    if (grab.sign < 0 || both) box.min[grab.i] -= grow;
-  }
+  const travel = ((x - grab.x) * px + (y - grab.y) * py) / len;
+  const {box, value} = resizeStockPreview(grab, travel);
   S.stockDrag = done ? null : {box, key:grab.key, value};
-  if (done && grow) panelNumber(grab.key, value);
+  if (done && value !== grab.value) panelNumber(grab.key, value);
   syncSnaps();
   redraw();
 }
@@ -1386,7 +1378,7 @@ export function dragBottom(e: PointerEvent) {
     const z = at(p);
     if (p.type !== 'pointerup' || Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) < 2 || z === start || z == null || S.jobId !== job ||
         S.job?.rev !== rev || openOp()?.id !== op.id || !stepOpen(field.step)) return;
-    const heights = movedBottom(value, readout.levels.stockTop, start, z);
+    const heights = movedBottom(value, readout.levels.stockTop, start, z, block.heights.find((slot: any) => slot.key === 'bottom'));
     S.drafts.delete(`${op.id}:${field.key}`);
     // The queue sends it to the job dragged on, or to the preview made of it.
     void previewEdit('Move bottom height', (id) => api.editOp(id, op.id, {params:{[field.key]:heights}}));
@@ -1440,8 +1432,10 @@ function heightHover(op: any, hit: any, detail: any) {
     return face ? pickName(face) : null;
   }
   const key = S.live.slot;
-  const draft = S.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
-  const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
+  const ctx = {kind:{schema:{heights:info.block}}};
+  const parts = S.drafts.get(`${op.id}:${info.field.key}`)?.parts ?? compound.heights.parts({value:info.value}, ctx);
+  const patch = compound.heights.referencePatch(parts, ctx, key, aim?.ref?.value ?? 'selection');
+  const offset = Number(patch[`${key}.offset`] ?? parts[`${key}.offset`]) || 0;
   const {at, what} = aim ?? snapHeight(info, hit);
   viewport.setHighlight(selectionFaces(), !aim && hit?.face != null ? [hit.face] : []);
   S.heightGhost = {op:op.id, key, z:at + offset};

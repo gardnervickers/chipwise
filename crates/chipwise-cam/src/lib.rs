@@ -1262,8 +1262,12 @@ fn clear_from_entry(setup: &mut Value, enclosure: Bounds) {
 
 /// Resolve an operation's Fusion-style heights in its own frame and write
 /// the plane levels its planner reads. Returns the resolved readout.
-fn apply_heights(operation: &mut Operation, setup: &Value) -> Result<Option<Value>, String> {
-    engine::spec::heights::apply(operation.kind, &mut operation.overrides, setup)
+fn apply_heights(
+    operation: &mut Operation,
+    setup: &Value,
+    target: &Value,
+) -> Result<Option<Value>, String> {
+    engine::spec::heights::apply_target(operation.kind, &mut operation.overrides, setup, target)
 }
 
 fn cutting_setup(setup: &Value) -> Value {
@@ -1367,7 +1371,7 @@ fn plan_job(
     let rough_up = job.setups.first().map_or(Ok([0., 0., 1.]), |setup| {
         setup.axes.rows().map(|rows| rows[2])
     })?;
-    let plastic_finish = job.prefs.full_depth_finish();
+    let plastic_finish = job.prefs.plastic_finish();
     let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, rough_up);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
@@ -1721,7 +1725,12 @@ fn plan_job(
                     }
                     (target, None)
                 };
-                apply_heights(&mut operation, operation_setup.as_ref().unwrap_or(&*setup)).ok()?;
+                apply_heights(
+                    &mut operation,
+                    operation_setup.as_ref().unwrap_or(&*setup),
+                    target,
+                )
+                .ok()?;
                 let chart = operation_setup.as_ref().map(cutting_setup);
                 job::CutContext {
                     setup: chart.as_ref().unwrap_or(&setup_inputs),
@@ -1760,7 +1769,7 @@ fn plan_job(
                     continue;
                 }
                 let mut operation = operation.clone();
-                if apply_heights(&mut operation, setup).is_err() {
+                if apply_heights(&mut operation, setup, target).is_err() {
                     continue;
                 }
                 inputs.update_operation(&mut operation, target);
@@ -1906,14 +1915,18 @@ fn plan_job(
                 ..cut_context
             };
             let heights = if operation.enabled && !target["refusal"].is_string() {
-                apply_heights(operation, operation_setup.as_ref().unwrap_or(&*setup))
-                    .unwrap_or_else(|reason| {
-                        outcome["diagnostic"] = json!({
-                            "code":"invalid_heights", "stage":"Selection", "detail":reason,
-                        });
-                        target["refusal"] = json!(reason);
-                        None
-                    })
+                apply_heights(
+                    operation,
+                    operation_setup.as_ref().unwrap_or(&*setup),
+                    target,
+                )
+                .unwrap_or_else(|reason| {
+                    outcome["diagnostic"] = json!({
+                        "code":"invalid_heights", "stage":"Selection", "detail":reason,
+                    });
+                    target["refusal"] = json!(reason);
+                    None
+                })
             } else {
                 None
             };

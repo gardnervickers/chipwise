@@ -44,3 +44,20 @@ export function shownFields(fields, values, ctx) {
   };
   return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'));
 }
+
+// A simple truthy visibility rule under a checkbox also places the visible
+// field beneath that checkbox. Keep compound predicates in their normal order.
+export function fieldGroups(fields) {
+  const byKey = new Map(fields.map((field) => [field.key, {field, children:[]}]));
+  const roots = [];
+  for (const row of byKey.values()) {
+    const rule = row.field.visibleWhen;
+    const parent = rule?.truthy === true ? byKey.get(rule.key) : undefined;
+    if (parent && parent !== row && parent.field.type === 'bool' && !parent.field.visibleWhen) {
+      parent.children.push(row.field);
+    } else {
+      roots.push(row);
+    }
+  }
+  return roots;
+}

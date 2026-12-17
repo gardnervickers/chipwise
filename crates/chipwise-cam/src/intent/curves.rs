@@ -54,6 +54,8 @@ pub struct ProfileIntent {
     /// Setup blank limits before any predecessor cuts.
     pub stock_top_z: f64,
     pub stock_bottom_z: f64,
+    /// Upper level for pass scheduling. Wall bands have their own upper limits.
+    pub cut_top_z: f64,
     /// Resolved floor before breakthrough and stock allowance.
     pub nominal_floor_z: f64,
     /// A positive breakthrough references the blank bottom instead.

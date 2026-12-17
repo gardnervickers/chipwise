@@ -197,7 +197,9 @@ test('focus bounds are the focused path box; dropping a path frees its geometry 
   for (const thing of [edge.geometry, edge.material, core.material]) thing.addEventListener('dispose', () => freed++);
   layer.set([path('b', 1)]);
   assert.equal(freed, 3);
-  assert.equal(layer.focused, null);
+  assert.equal(layer.focused, 'a'); // The requested path is pending.
+  assert.equal(layer.focusBounds(), null);
+  assert.equal(layer.ops.get('b').core.visible, false);
   assert.equal(layer.group.children.length, 2);
   assert.ok(!layer.group.children.includes(edge) && !layer.group.children.includes(core));
 });

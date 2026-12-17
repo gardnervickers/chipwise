@@ -594,6 +594,16 @@ impl StrategySpec {
     }
 
     pub fn visibility(&self, field: &Setting) -> Option<VisibleWhen> {
+        if field.client == settings::STEPDOWN.client
+            && self
+                .settings
+                .iter()
+                .any(|setting| setting.native == settings::MULTIPLE_DEPTHS.native)
+        {
+            return Some(VisibleWhen::Truthy {
+                key: settings::MULTIPLE_DEPTHS.client,
+            });
+        }
         self.parameter_condition
             .iter()
             .find_map(|&(native, condition)| {
@@ -1021,6 +1031,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&RAMP],
                 &[
                     &SIDE,
+                    &MULTIPLE_DEPTHS,
                     &STEPDOWN,
                     &STEPOVER,
                     &ROUGHING_STEPDOWN,
@@ -1385,6 +1396,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[
                     &FLOOR_Z,
+                    &MULTIPLE_DEPTHS,
                     &STEPDOWN,
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
@@ -1443,7 +1455,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &HEIGHTS, &TRACE_DEPTH]
+                &[&MULTIPLE_DEPTHS, &STEPDOWN, &HEIGHTS, &TRACE_DEPTH]
             ),
             capabilities::WRAPPED_TRACE,
             || Box::new(wrapped_trace::Planner),

@@ -871,6 +871,7 @@ fn geometry_without_chains(
         {
             continue;
         }
+        let mut contour_z = None;
         if let Some(edges) = contour_edges {
             if source_rules.accepts_preset(TargetPreset::AllOuterTopEdges)
                 && filter
@@ -891,7 +892,16 @@ fn geometry_without_chains(
                     .iter()
                     .map(|id| format!("edge-{id}"))
                     .collect::<Vec<_>>();
-                surface.part.edge_loop(&ids)?;
+                let points = surface.part.edge_loop(&ids)?;
+                if !targets.edges.is_empty() {
+                    let points = directed_curve::DirectedCurve {
+                        points,
+                        closed: true,
+                    }
+                    .in_frame(&crate::plan::setup_transform(surface.setup)?);
+                    points.planar_profile()?;
+                    contour_z = Some(points.points[0][2]);
+                }
             }
         }
         // A modeled seat is a separate cut even when every ordinary sharp
@@ -900,7 +910,12 @@ fn geometry_without_chains(
         if (filter_matches || no_targets) && !seat {
             matches.push(candidate.clone());
         } else if !exact.faces.is_empty() || !exact.edges.is_empty() || !exact.features.is_empty() {
-            matches.push(select(candidate, &exact)?);
+            let mut geometry = select(candidate, &exact)?;
+            if let Some(z) = contour_z {
+                geometry["contour_z"] = json!(z);
+                geometry["floor_z"] = json!(z);
+            }
+            matches.push(geometry);
         }
     }
     // Setup floors exclude bottoms assigned to dedicated operations. A face

@@ -225,11 +225,11 @@ fn wall_finish_parameter_errors() {
                 "test-op: bottom_allowance_mm must be finite and nonnegative.",
             ),
             (
-                json!({"params": {"stepdown_mm": {"value": "bad"}}}),
+                json!({"overrides":{"multiple_depths":true}, "params":{"stepdown_mm":{"value":"bad"}}}),
                 "test-op: stepdown_mm must be positive.",
             ),
             (
-                json!({"overrides": {"stepdown_mm": -1.}}),
+                json!({"overrides": {"multiple_depths": true, "stepdown_mm": -1.}}),
                 "test-op: stepdown_mm must be positive.",
             ),
             (
@@ -293,6 +293,21 @@ fn wall_finish_parameter_errors() {
             ),
         ],
     );
+    let mut single_depth = baseline.clone();
+    single_depth["overrides"] = json!({"multiple_depths": false, "stepdown_mm": "bad"});
+    let reached = std::cell::Cell::new(false);
+    engine::next_floor::tests::plan_with_stub(
+        &ParameterFixture { has_tool: true },
+        &geometry,
+        None,
+        &single_depth,
+        &|_, _| {
+            reached.set(true);
+            Ok(PlannedOperation::default())
+        },
+    )
+    .unwrap();
+    assert!(reached.get());
     assert_param_errors(
         &ParameterFixture { has_tool: false },
         &geometry,
@@ -377,29 +392,33 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     floor,
                     job.finish_tolerance_mm,
                 );
+                let plan_target =
+                    |operation: &Operation, stock: &engine::stock::JobStock, target: &Value| {
+                        engine::run(
+                            registry.planner(operation.kind.as_str()).unwrap(),
+                            engine::PlanOperation::unrecorded(operation),
+                            target,
+                            engine::JobInputs {
+                                part: &part,
+                                job,
+                                stock_bounds,
+                                library: &library,
+                                machine: &machine,
+                                setup,
+                                operation_setup: None,
+                                index: None,
+                                chain_geometry: &chain_geometry,
+                                cache_scope: None,
+                                production: false,
+                                contact_backend: Default::default(),
+                                cancellation: &cancellation,
+                            },
+                            stock,
+                            &engine::stock_reads::Reads::new(),
+                        )
+                    };
                 let plan = |operation: &Operation, stock: &engine::stock::JobStock| {
-                    engine::run(
-                        registry.planner(operation.kind.as_str()).unwrap(),
-                        engine::PlanOperation::unrecorded(operation),
-                        target,
-                        engine::JobInputs {
-                            part: &part,
-                            job,
-                            stock_bounds,
-                            library: &library,
-                            machine: &machine,
-                            setup,
-                            operation_setup: None,
-                            index: None,
-                            chain_geometry: &chain_geometry,
-                            cache_scope: None,
-                            production: false,
-                            contact_backend: Default::default(),
-                            cancellation: &cancellation,
-                        },
-                        stock,
-                        &engine::stock_reads::Reads::new(),
-                    )
+                    plan_target(operation, stock, target)
                 };
                 let start = Instant::now();
                 let result = plan(operation, &stock);
@@ -517,6 +536,73 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             && detail.contains("Rough this first"),
                         "{diagnostic}"
                     );
+                    let mut retargeted_job = job.clone();
+                    let upper = retargeted_job
+                        .operations
+                        .iter_mut()
+                        .find(|op| {
+                            op.setup == operation.setup && op.name == "Finish shoulder wall Z-11"
+                        })
+                        .unwrap();
+                    upper.overrides.insert(
+                        "heights".into(),
+                        json!({
+                            "bottom": {"from": "contour", "offset": 0.25},
+                        }),
+                    );
+                    let upper_id = upper.id.clone();
+                    let copies = [false, true].map(|automatic| {
+                        let id = retargeted_job.duplicate_operation(&upper_id).unwrap();
+                        let copy = retargeted_job
+                            .operations
+                            .iter_mut()
+                            .find(|op| op.id == id)
+                            .unwrap();
+                        copy.set_targets(crate::OperationTargets {
+                            faces: serde_json::from_value(target["target_faces"].clone()).unwrap(),
+                            ..Default::default()
+                        });
+                        if automatic {
+                            copy.overrides.remove("heights");
+                        }
+                        (id, if automatic { -18.0 } else { -17.75 })
+                    });
+                    let resolved = crate::Planner::default()
+                        .plan_preview_with_registry(
+                            &part,
+                            retargeted_job,
+                            &engine::NextRegistry::default(),
+                        )
+                        .unwrap();
+                    for (id, bottom) in copies {
+                        let copy = resolved
+                            .job
+                            .operations
+                            .iter()
+                            .find(|op| op.id == id)
+                            .unwrap();
+                        assert!(
+                            copy.overrides
+                                .get("heights")
+                                .is_none_or(|heights| heights["top"].is_null())
+                        );
+                        assert!(!copy.overrides.contains_key(FLOOR_Z.key()));
+                        let copy_target = resolved.plan["setups"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .flat_map(|setup| setup["operations"].as_array().unwrap())
+                            .find(|target| target["id"] == id)
+                            .unwrap();
+                        assert_eq!(copy.readouts["heights"]["bottom"]["z"], json!(bottom));
+                        assert_eq!(copy.readouts["heights"]["feed"]["z"], json!(-13.0));
+                        let path = plan_target(copy, &stock, copy_target).unwrap();
+                        assert_tip_reaches_target(&path);
+                        assert!(wall_target(&path).bands.iter().all(|band| {
+                            (band.floor_clearance_mm - 0.05).abs() < 1e-6
+                                && (band.cut_z - (bottom + 0.05)).abs() < 1e-6
+                        }));
+                    }
                     checked_blank = true;
                 }
                 let report = json!({"status":"generated","cut_mm":path.cutting_length(),"tool":path.tool.0,"wallFinish":readout});
@@ -588,6 +674,52 @@ fn wall_intent_keeps_open_ends_clear_sides_and_each_floor_through_spring_passes(
           "cut_direction":"conventional", "spring_passes":1., "stepover_mm":0.1, "stepdown_mm":5.},
         "calculated":{"feed_mm_min":100., "plunge_mm_min":50., "spindle_rpm":1000.}
     });
+    let mut rim_geometry = geometry.clone();
+    rim_geometry["contour_z"] = json!(0.);
+    let mut upper_rim = operation.clone();
+    upper_rim["overrides"]
+        .as_object_mut()
+        .unwrap()
+        .remove("floor_z_mm");
+    let refusal = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &rim_geometry,
+        Some(&tool),
+        &upper_rim,
+        &|_, _| panic!("an upper rim has no wall height at the selected level"),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        refusal
+            .to_string()
+            .contains("selected contour is at the wall top")
+    );
+
+    let mut relative = operation.clone();
+    relative["overrides"]
+        .as_object_mut()
+        .unwrap()
+        .remove("floor_z_mm");
+    relative["overrides"]["heights"] = json!({
+        "bottom": {"from": "contour", "offset": 0.5},
+        "top": {"from": "origin", "offset": -0.75},
+    });
+    let planned_relative = engine::next_floor::tests::plan_with_stub(
+        &Planner,
+        &geometry,
+        Some(&tool),
+        &relative,
+        &|_, _| Ok(PlannedOperation::default()),
+    )
+    .unwrap();
+    let relative_bands = &wall_target(&planned_relative).bands;
+    assert_eq!(relative_bands.len(), 2);
+    assert_eq!(relative_bands[0].top_z, -0.75);
+    assert_eq!(relative_bands[1].top_z, -0.75);
+    assert_eq!(relative_bands[0].cut_z, -3.375);
+    assert_eq!(relative_bands[1].cut_z, -1.375);
+
     let mut grouped = operation.clone();
     grouped["groupOverrides"] =
         json!([{"selector":{"faces":[13]}, "params":{"leaveFloors":0.375}}]);

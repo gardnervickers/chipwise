@@ -1610,6 +1610,25 @@ impl CutContext<'_> {
     ) -> Result<Value, CutDecline> {
         use CutKind::*;
 
+        let depth_mode = matches!(
+            operation.kind,
+            OpKind::OutsideProfile | OpKind::Trace | OpKind::WrappedTrace
+        ) && target["wall_stock_preparation"] != true;
+        let single_depth = depth_mode
+            && !crate::engine::spec::params::multiple_depths(
+                wanted.get(setting::MULTIPLE_DEPTHS.native),
+            )?;
+        let mut effective_inputs;
+        let wanted = if single_depth && wanted.get(setting::STEPDOWN.native).is_some() {
+            effective_inputs = wanted.clone();
+            effective_inputs
+                .as_object_mut()
+                .expect("operation settings")
+                .remove(setting::STEPDOWN.native);
+            &effective_inputs
+        } else {
+            wanted
+        };
         let coolant = match self.coolant {
             PostCoolant::Flood => CoolantMode::Flood,
             PostCoolant::Mist => CoolantMode::Mist,
@@ -1732,14 +1751,11 @@ impl CutContext<'_> {
         let diameter_mm = target["major"]
             .as_f64()
             .or_else(|| target["diameter"].as_f64());
-        let plastic_finish = self.preferences.full_depth_finish();
         let wall_stock_preparation = target["wall_stock_preparation"] == true;
-        let full_depth_finish = plastic_finish
-            && wanted.get(setting::STEPDOWN.native).is_none()
-            && !wall_stock_preparation;
         let wall_bands =
             model == CutModel::OutsideProfile && crate::engine::contour::has_walls(target);
         let outside_profile = model == CutModel::OutsideProfile && !wall_bands;
+        let full_depth_finish = single_depth && model == CutModel::OutsideProfile;
         // A generated exterior profile normally stops at its part target.
         // Tabs replace that continuous web with local bridges at stock bottom.
         let tabbed_stock_profile = outside_profile
@@ -1800,15 +1816,6 @@ impl CutContext<'_> {
         if wall_bands {
             let walls = self.preferences.finish_allowance.values().0;
             cut["engagement_woc_mm"] = json!(walls.max(0.01));
-            // A full-depth preference can fall back to stepped finishing when
-            // the total depth exceeds the exposed cutting length.
-            let reach = num(tool, "flute_length")?.min(num(tool, "stickout")?);
-            let floor = wanted[setting::FLOOR_Z.native].as_f64().or(floor);
-            cut["full_depth_finish"] = json!(
-                cut["full_depth_finish"] == true
-                    && wanted[setting::STEPDOWN.native].is_null()
-                    && floor.is_some_and(|floor| top - floor <= reach)
-            );
             settings.resolve(
                 setting::STARTING_STOCK.native,
                 wanted,
@@ -1873,7 +1880,7 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", default_floor, "calc");
             }
         }
-        if outside_profile && plastic_finish {
+        if outside_profile && self.preferences.plastic_finish() {
             settings.resolve("spring_passes", wanted, &json!(0), Value::Null);
         }
         if wall_stock_preparation {
@@ -1902,9 +1909,6 @@ impl CutContext<'_> {
             // Feeds model the wall material below the part top. The contour's
             // geometric level spans the stock top through the finish floor.
             cut["floor_z_mm"] = json!(finish_floor);
-            if full_depth_finish {
-                settings.set("stepdown_mm", json!(stock_top - finish_floor), "job");
-            }
         }
         if kind == Facing {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
@@ -2305,6 +2309,10 @@ impl CutContext<'_> {
             if let Some(value) = wanted.get(key).or_else(|| values.get(key)) {
                 cut[key] = value.clone();
             }
+        }
+        if full_depth_finish && let Some(floor) = cut["floor_z_mm"].as_f64() {
+            let cut_top = if outside_profile { stock_top } else { top };
+            cut[setting::STEPDOWN.native] = json!(cut_top - floor);
         }
         let (readouts, over_limit, measured) = if self.use_calculator(operation) {
             data.readouts(&cut, wanted, self.machine)

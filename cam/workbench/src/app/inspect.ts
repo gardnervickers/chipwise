@@ -44,7 +44,7 @@ export function opGroups(op: any) {
   const initialSettings = op.status === 'planning' && (!previous || previous.status === 'disabled');
   for (const f of fields) {
     const authored = geometryInput(f);
-    if (authored && f.editable && !(f.key in values) && f.default != null) {
+    if ((authored || f.type === 'bool') && f.editable && !(f.key in values) && f.default != null) {
       values[f.key] = {value:f.default, source:'default'};
     }
     // The plan can omit an inherited choice. Resolve it on the inspector copy
@@ -178,7 +178,7 @@ export function syncToolPreview() {
     tool = groups.find(({core}: any) => core.some(isTool))?.step.id === openStep(shown, groups);
   }
   const setup = tool && S.job?.setups.find((s) => s.ops.some((o) => o.id === shown!.id));
-  viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null);
+  viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null, S.adding ? S.selected : shown?.id ?? null);
 }
 
 // Opening a toolpath, its Tool tab or a tool for it while paused stands the

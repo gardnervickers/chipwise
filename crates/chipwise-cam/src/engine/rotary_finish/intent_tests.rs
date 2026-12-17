@@ -4,7 +4,10 @@ use crate::{
     Job, Part, analyse_step,
     engine::{
         next_floor::tests::plan_with_stub,
-        spec::{OpKind, params::LEAVE},
+        spec::{
+            OpKind,
+            params::{LEAVE, MULTIPLE_DEPTHS},
+        },
     },
     intent::{MachiningIntent, Target, WrappedStrokeSource},
 };
@@ -105,49 +108,58 @@ fn trace_keeps_individual_radial_stops_and_continuous_winding() {
             {"edges":["edge-9"],"closed":false,"reversed":true},
         ]
     });
-    let target = inspect(&part, OpKind::WrappedTrace, geometry, &|op, _| {
-        assert_eq!(op.depth, -1.25);
-        let ctx = PatternCtx {
-            op: &op.op,
-            chart: op.chart,
-            region: None,
-            stock: None,
-            cutter: &Cutter::new(CutterShape::Flat { diameter: 3. }, 8.).unwrap(),
-            tolerance: &ToleranceBudget::finishing(),
-            depth: op.depth,
-            cancellation: &Default::default(),
+    // Depth staging changes the number of visits, never either radial stop.
+    for (settings, count) in [(json!({}), 2), (json!({(MULTIPLE_DEPTHS.key()):true}), 4)] {
+        let target = inspect_with(
+            &part,
+            OpKind::WrappedTrace,
+            geometry.clone(),
+            settings,
+            &|op, _| {
+                assert_eq!(op.depth, -1.25);
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: None,
+                    stock: None,
+                    cutter: &Cutter::new(CutterShape::Flat { diameter: 3. }, 8.).unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                let passes = op.pattern.generate(&ctx)?;
+                assert_eq!(passes.len(), count);
+                for (i, expected) in [(0, 5.75), (count - 1, 4.75)] {
+                    let Pass::Poses { samples, .. } = &passes[i] else {
+                        panic!()
+                    };
+                    let end = samples.last().unwrap().tip;
+                    assert!((chipwise_trig::hypot(end.y, end.z) - expected).abs() < 1e-9);
+                    assert!((end.x - 1.).abs() < 1e-9);
+                }
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+        let Target::WrappedTrace(trace) = target else {
+            panic!()
         };
-        let passes = op.pattern.generate(&ctx)?;
-        assert_eq!(passes.len(), 4);
-        for (i, expected) in [(0, 5.75), (3, 4.75)] {
-            let Pass::Poses { samples, .. } = &passes[i] else {
-                panic!()
-            };
-            let end = samples.last().unwrap().tip;
-            assert!((chipwise_trig::hypot(end.y, end.z) - expected).abs() < 1e-9);
-            assert!((end.x - 1.).abs() < 1e-9);
-        }
-        Ok(PlannedOperation::default())
-    })
-    .unwrap();
-    let Target::WrappedTrace(trace) = target else {
-        panic!()
-    };
-    assert_eq!(trace.frame.axis, Unit3::X);
-    assert_eq!(trace.frame.seam, Unit3::Z);
-    let [outside, recessed] = &trace.strokes[..] else {
-        panic!()
-    };
-    assert!((outside.cut_level_mm + 0.25).abs() < 1e-9);
-    assert_eq!(recessed.cut_level_mm, -1.25);
-    assert_eq!(recessed.datum_radius_mm, 5.);
-    let WrappedStrokeSource::Chain(source) = &recessed.source else {
-        panic!()
-    };
-    assert!(source.reversed);
-    assert_eq!(source.edges, ["edge-9"]);
-    let points = outside.guide.points();
-    assert!((points[1].y - points[0].y - 12. * chipwise_trig::asin(0.6)).abs() < 1e-9);
+        assert_eq!(trace.frame.axis, Unit3::X);
+        assert_eq!(trace.frame.seam, Unit3::Z);
+        let [outside, recessed] = &trace.strokes[..] else {
+            panic!()
+        };
+        assert!((outside.cut_level_mm + 0.25).abs() < 1e-9);
+        assert_eq!(recessed.cut_level_mm, -1.25);
+        assert_eq!(recessed.datum_radius_mm, 5.);
+        let WrappedStrokeSource::Chain(source) = &recessed.source else {
+            panic!()
+        };
+        assert!(source.reversed);
+        assert_eq!(source.edges, ["edge-9"]);
+        let points = outside.guide.points();
+        assert!((points[1].y - points[0].y - 12. * chipwise_trig::asin(0.6)).abs() < 1e-9);
+    }
 }
 
 #[test]

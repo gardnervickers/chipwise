@@ -3,7 +3,7 @@
 // turn behind a plan and show as typed until a snapshot has them.
 import { api } from '../api.ts';
 import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
-import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
+import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, needsPartBody, boxRows, boxStock, minimumExtra, orientPlacement, alignStock, roundDiameter, roundStock, stockFaceRate, stockKind, stockRotation, stockMargins, stockSpan } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue, loadBodies, pickProduct } from './session.ts';
 import { closePanel, openPanel } from './select.ts';
@@ -52,26 +52,32 @@ export async function addSetup(side?: string) {
   });
 }
 
-// A round bar's diameter as the server sizes it (the box that holds the
-// bar in the setup's axes), else as the panel works it out.
-function barDiameterNow(setup: Setup, stock: any, bounds: any) {
-  const along = axisMap(setup.frame?.rotation).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
-  return setup.stockSize?.[(along + 1) % 3] ?? roundDiameter(stock, bounds);
-}
-
-// A round bar's length as the server sizes it, chuck stick-out included.
-function barLengthNow(setup: Setup, stock: any, fallback: number) {
-  const along = axisMap(setup.frame?.rotation).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
-  return setup.stockSize?.[along] ?? fallback;
-}
-
-// The shortest bar a turning setup can hold: the part, the jaws' grip and
-// the stick-out beyond them.
-export function shortestBar(setup: Setup, stock: any) {
-  const b = modelBounds();
-  if (!rotaryOf(setup).on || !b || stock.mode !== 'cylinder') return null;
+// Convert authored bar settings to total extra and model-relative placement.
+export function barFields(setup: Setup, stock: any) {
+  const bounds = modelBounds();
   const k = 'xyz'.indexOf(stock.axis ?? 'z');
-  return b.max[k] - b.min[k] + (setup.chuck?.grip ?? 0) + (setup.chuck?.stickOut ?? 0);
+  const partSize = stockSpan(bounds)[k];
+  const required = setup.chuck && !setup.threeAxis ? (setup.chuck.grip ?? 0) + (setup.chuck.stickOut ?? 0) : 0;
+  const dir = setup.rotaryAxis?.direction?.[k] ?? 1;
+  const heldHigh = (dir < 0) !== Boolean(setup.rotaryReversed);
+  const reserves = heldHigh ? [0, required] : [required, 0];
+  const extra = stock.extraLength ?? (stock.height != null ? Math.max(stock.height - partSize, 0) : 2 * (stock.ends ?? 0) + required);
+  const place = stock.axialPlacement ?? {anchor:'center', offset:(reserves[0] - reserves[1]) / 2};
+  const rot = stockRotation(setup.frame?.rotation);
+  const mapped = axisMap(rot).find(({k:axis}) => axis === k)!;
+  const measured = S.job?.file?.stockBaseDiameter;
+  const diameter = ((measured?.axis === stock.axis ? measured?.diameter : null) ?? setup.rotaryAxis?.candidates?.find((c: any) => c.axis === stock.axis)?.barDiameter
+    ?? roundDiameter({axis:stock.axis, grow:0}, bounds)) as number;
+  return {partSize, extra, place, sign:mapped.s, reserves, diameter};
+}
+
+function placedBar(setup: Setup, stock: any, mode: string) {
+  const bar = barFields(setup, stock);
+  const diameter = stock.diameter ?? bar.diameter + 2 * (stock.grow ?? 0);
+  return {mode:'cylinder', axis:stock.axis ?? 'z', axialPlacement:bar.place,
+    ...(mode === 'rel'
+      ? {grow:Math.max(0, (diameter - bar.diameter) / 2), extraLength:bar.extra}
+      : {diameter, height:bar.partSize + bar.extra})};
 }
 
 // An edit to the open setup.
@@ -87,7 +93,7 @@ export function editSetup(label: string, body: any) {
 
 // The job's stock: every key written, so one kind's values never linger
 // under another's.
-const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow'];
+const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'extra', 'placement', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow', 'extraLength', 'axialPlacement'];
 function setStock(label: string, stock: any) {
   const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
   const entry = {stock:{...body, ...stock}, done:false};
@@ -144,8 +150,8 @@ function turnOnBar(setup: Setup, axis: string, label: string) {
 function barStock(axis: string) {
   const stock = stockNow();
   if (stockKind(stock, S.bodies).kind === 'body') return;
-  const ends = stock.ends ?? 1;
   if (stock.mode === 'cylinder' && stock.axis === axis) return;
+  const ends = stock.ends ?? (stock.extraLength == null ? 1 : stock.extraLength / 2);
   const fixed = stock.mode === 'cylinder' && stock.grow == null;
   setStock('Round bar along the A axis', fixed ? roundStock({axis, mode:'fixed', diameter:stock.diameter}, modelBounds())
     : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
@@ -194,18 +200,27 @@ export function panelNumber(key: string, value: number) {
     void editSetup('Shift the zero', {origin:{...origin, offset}});
   } else if (name === 'chuck') {
     void editSetup('Chuck size', {chuck:{...setup.chuck, [at]:Math.max(0, value)}});
-  } else if (name === 'rel') {
-    const rows = relativeRows(stock, rot);
-    rows[+at].amt = Math.max(0, value);
-    setStock(`Stock ${rows[+at].axis} allowance`, relativeStock(rows, rot));
-  } else if (name === 'size') {
-    const size = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
-    size[+at] = Math.max(1, value);
-    setStock('Stock size', {mode:'box', size:setupToModel(size, rot)});
-  } else if (['radial', 'ends', 'diameter', 'length'].includes(name)) {
-    const mode = stock.grow != null ? 'rel' : 'fixed';
-    const round = {axis:stock.axis ?? 'z', mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds()), length:stock.height, [name]:Math.max(0, value)};
-    setStock(`Stock ${name}`, roundStock(round, modelBounds()));
+  } else if (['extra', 'size', 'place'].includes(name)) {
+    const bounds = modelBounds();
+    const box = boxStock(stock, bounds);
+    const row = boxRows(stock, bounds, rot)[+at];
+    if (name === 'place') {
+      box.placement[row.k] = orientPlacement({...row.place, offset:value}, row.s);
+    } else {
+      box[name][row.k] = value;
+    }
+    setStock(name === 'place' ? 'Stock placement' : 'Stock size', box);
+  } else if (['radial', 'ends', 'diameter', 'length', 'axialPlace'].includes(name)) {
+    const {mode} = stockKind(stock);
+    const round = placedBar(setup, stock, mode);
+    if (name === 'axialPlace') {
+      const bar = barFields(setup, stock);
+      const axialPlacement = {...bar.place, offset:bar.place.anchor === 'center' ? bar.sign * value : value};
+      setStock('Bar placement', {...round, axialPlacement});
+    } else {
+      const field = {radial:'grow', ends:'extraLength', diameter:'diameter', length:'height'}[name]!;
+      setStock('Bar size', {...round, [field]:name === 'radial' ? value / 2 : value});
+    }
   }
 }
 
@@ -326,37 +341,50 @@ export function panelAction(act: string, v?: any) {
     const now = stockKind(stock, S.bodies);
     const kind = act === 'skind' ? v : now.kind, mode = act === 'smode' ? v : now.mode || 'rel';
     if (kind === now.kind && mode === now.mode) return;
-    // A bar on the rotary runs along the setup's X, as the A axis does;
-    // otherwise along the part's longest side.
     if (kind === 'round') {
-      const b = modelBounds();
-      const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
+      const bounds = modelBounds();
       const {machine, on} = rotaryOf(setup);
-      const axis = stock.mode === 'cylinder' ? stock.axis ?? 'z' : on ? modelAxisOf('x', rot) : longest;
-      // Between relative and fixed the bar keeps its size.
-      const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
-      const round = stock.mode !== 'cylinder' ? {axis, mode}
-        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.ceil(barLengthNow(setup, stock, extent + 2 * (stock.ends ?? 1)))}
-        : {axis, mode, ends:Math.max(1, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
-      setStock('Round stock', roundStock(round, b));
-      // A 3-axis setup stays 3-axis: the bar is held still, not turned.
+      if (now.kind === 'round') {
+        if (mode === 'rel' && stock.diameter < barFields(setup, stock).diameter - 1e-7) {
+          toast('The diameter is smaller than the model needs.');
+          return;
+        }
+        setStock('Round stock size mode', placedBar(setup, stock, mode));
+      } else {
+        const span = stockSpan(bounds);
+        const longest = 'xyz'[span.indexOf(Math.max(...span))];
+        const axis = on ? modelAxisOf('x', rot) : longest;
+        setStock('Round stock', roundStock({axis, mode}, bounds));
+      }
       if (machine && !on && !setup.threeAxis) void editSetup('Hold the bar still', {threeAxis:true});
+    } else if (kind === 'box') {
+      const previous = now.kind === 'box' ? stock : {mode:'offset', sides:2, bottom:1, top:1};
+      setStock('Box stock size mode', boxStock(previous, modelBounds(), mode));
     }
-    else if (mode === 'fixed') setStock('Fixed stock size', {mode:'box', size:(setup.stockSize ?? [0, 0, 0]).map((x: number) => Math.ceil(x))});
-    else setStock('Stock relative to the part', {mode:'offset', sides:2, top:1, bottom:1});
     return;
   }
   if (act === 'raxis') {
-    const mode = stock.grow != null ? 'rel' : 'fixed';
-    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds())}, modelBounds()));
+    const {mode} = stockKind(stock);
+    const round = placedBar(setup, stock, mode);
+    setStock(`Round stock along ${v.toUpperCase()}`, {...round, axis:modelAxisOf(v, stockRotation(rot))});
     return;
   }
-  if (act.startsWith('side.')) {
-    const rows = relativeRows(stock, rot);
-    const i = +act.split('.')[1];
-    rows[i].side = v;
-    setStock(`Stock ${rows[i].axis} ${v === 'c' ? 'both sides' : v === 'p' ? 'plus side' : 'minus side'}`, relativeStock(rows, rot));
+  if (act.startsWith('anchor.')) {
+    const bounds = modelBounds();
+    const row = boxRows(stock, bounds, rot)[+act.split('.')[1]];
+    const box = boxStock(stock, bounds);
+    const extra = box.extra ? row.value : row.value - row.partSize;
+    box.placement[row.k] = orientPlacement(alignStock(extra, row.place, v), row.s);
+    setStock('Stock placement', box);
     return;
+  }
+  if (act === 'axialAnchor') {
+    const {mode} = stockKind(stock);
+    const bar = barFields(setup, stock);
+    const placed = orientPlacement(bar.place, bar.sign);
+    const reserves = bar.sign > 0 ? bar.reserves : [...bar.reserves].reverse();
+    const axialPlacement = orientPlacement(alignStock(bar.extra, placed, v, ...reserves as [number, number]), bar.sign);
+    setStock('Bar placement', {...placedBar(setup, stock, mode), axialPlacement});
   }
 }
 
@@ -365,29 +393,70 @@ export function panelStep(key: string, now: number, d: number) {
   panelNumber(key, Math.round((now + d) * 100) / 100);
 }
 
-// The handles that size relative stock by dragging, in the setup frame: one
-// on each side that has an allowance, or on a round bar its side and ends.
+// An oblique setup displays the stock's actual model-axis faces, transformed
+// into work coordinates with the same frame as the part.
+export function stockHandleGeometry(setup: Setup, stock = stockNow()) {
+  const rot = stockRotation(setup.frame?.rotation);
+  const {kind} = stockKind(stock, S.bodies);
+  const k = kind === 'round' ? 'xyz'.indexOf(stock.axis ?? 'z') : null;
+  const axis = k == null ? null : axisMap(rot).findIndex(({k:i}: any) => i === k);
+  const frame = !rot && setup.frame?.rotation && kind !== 'body' ? setup.frame : null;
+  if (S.stockDrag) return {box:S.stockDrag.box, frame, axis};
+  if (!frame) return {box:setup.stockBounds, frame, axis};
+
+  const part = modelBounds();
+  const sizes = stockSpan(part);
+  const bar = kind === 'round' ? barFields(setup, stock) : null;
+  const rectangle = kind === 'box' ? boxStock(stock, part) : null;
+  const margins = sizes.map((size: number, i: number) => {
+    if (bar) {
+      if (i === axis) return stockMargins(bar.extra, bar.place);
+      const diameter = stock.diameter ?? bar.diameter + 2 * (stock.grow ?? 0);
+      return stockMargins(diameter - size, {anchor:'center', offset:0});
+    }
+    return stockMargins(rectangle!.extra?.[i] ?? rectangle!.size[i] - size, rectangle!.placement[i]);
+  });
+  return {box:{min:part.min.map((v: number, i: number) => v - margins[i][0]),
+    max:part.max.map((v: number, i: number) => v + margins[i][1])}, frame, axis};
+}
+
+// Resize via the movable faces of the authored stock axes.
 export function stockHandles() {
   const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && S.job!.setups.indexOf(setupOf()!) === 0 ? setupOf() : null;
   if (!setup?.stockBounds || S.zeroPick) return [];
   const stock = stockNow();
   const {kind, mode} = stockKind(stock, S.bodies);
-  if (mode !== 'rel') return [];
-  const box = S.stockDrag?.box ?? setup.stockBounds, rot = setup.frame?.rotation;
+  const rot = stockRotation(setup.frame?.rotation);
+  if (kind === 'body') return [];
+  const {box, frame, axis} = stockHandleGeometry(setup, stock);
   const mid = [0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2);
-  const at = (i: number, end: number) => { const p = [...mid]; p[i] = end; return p; };
   const out: any[] = [];
+  function handles(i: number, key: string, value: number, min: number, place: any, radialAxis?: number) {
+    for (const sign of radialAxis == null ? [-1, 1] : [1]) {
+      const rate = stockFaceRate(place, sign);
+      if (!rate) continue;
+      const point = [...mid];
+      point[i] = sign > 0 ? box.max[i] : box.min[i];
+      const next = point.map((v, k) => v + (k === i ? sign * 10 : 0));
+      out.push({key, i, point:toWork(frame, point), next:toWork(frame, next), base:box, value, min, rate,
+        lowRate:stockFaceRate(place, -1), highRate:stockFaceRate(place, 1), radialAxis});
+    }
+  }
   if (kind === 'round') {
-    const axis = axisMap(rot).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
-    const side = [0, 1, 2].find((i) => i !== axis)!;
-    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.grow ?? 2});
-    for (const sign of [-1, 1]) out.push({key:'ends', i:axis, sign, point:at(axis, sign > 0 ? box.max[axis] : box.min[axis]), value:stock.ends ?? 1});
+    const bar = barFields(setup, stock);
+    const along = axis!;
+    const side = [0, 1, 2].find((i) => i !== along)!;
+    const relative = mode === 'rel';
+    handles(side, relative ? 'radial' : 'diameter', relative ? 2 * (stock.grow ?? 0) : stock.diameter,
+      relative ? 0 : bar.diameter, {anchor:'center'}, along);
+    handles(along, relative ? 'ends' : 'length', bar.extra + (relative ? 0 : bar.partSize),
+      minimumExtra(bar.place, ...bar.reserves as [number, number]) + (relative ? 0 : bar.partSize),
+      orientPlacement(bar.place, bar.sign));
   } else {
-    relativeRows(stock, rot).forEach((row: any, i: number) => {
-      for (const sign of [-1, 1]) {
-        if (row.side === (sign > 0 ? 'n' : 'p')) continue;
-        out.push({key:`rel.${i}`, i, sign, side:row.side, point:at(i, sign > 0 ? box.max[i] : box.min[i]), value:row.amt});
-      }
+    boxRows(stock, modelBounds(), rot).forEach((row: any, i: number) => {
+      const relative = mode === 'rel';
+      handles(i, `${relative ? 'extra' : 'size'}.${i}`, row.value,
+        minimumExtra(row.place) + (relative ? 0 : row.partSize), row.place);
     });
   }
   return out.map((hnd) => ({...hnd, kind:'corner', ref:'stock', label:'Drag to size the stock'}));

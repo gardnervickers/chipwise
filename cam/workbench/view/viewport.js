@@ -267,6 +267,7 @@ export class Viewport extends EventTarget {
       const s = {id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer(),trail:new Trail(),volume:null,
         center:new V3(),radius:80,frame:null,top:0};
       this.setups.set(id,s);
+      s.paths.focus(this.pathSelection ?? null, null);
       // The trail shows and hides with its setup's paths.
       s.paths.group.add(s.trail.group);
       group.add(s.paths.group);
@@ -709,7 +710,15 @@ export class Viewport extends EventTarget {
   // playhead again. null hands the tool back to the playhead. The tool
   // stands there only while held (`holdTool`); another toolpath shown is
   // not held.
-  previewTool(target) {
+  previewTool(target, selected = target?.op ?? null) {
+    // The open operation outlives its Tool tab and may have no simulation yet.
+    if (this.pathSelection !== selected) {
+      this.pathSelection = selected;
+      for (const s of this.setups.values()) {
+        s.paths.focus(selected, null);
+        this.drawTrail(s, null);
+      }
+    }
     const same = target && this.preview && target.setup === this.preview.setup && target.op === this.preview.op;
     if (!same) this.held = false;
     this.preview = target;
@@ -761,6 +770,7 @@ export class Viewport extends EventTarget {
   showPath(id, op) {
     const s = this.setups.get(id);
     if (!s) return;
+    if (this.pathSelection !== undefined && op !== this.pathSelection) return;
     s.paths.focus(op, null);
     this.drawTrail(s,null);
     this.dirty();
@@ -771,7 +781,8 @@ export class Viewport extends EventTarget {
   // context. Where the simulation does not reach (no head), and for a held
   // tool, a path shown whole or picking, the path is drawn as it is.
   drawTrail(s, head) {
-    const on = this.live && !this.held && !this.picking && head && s.trail.show(s.timeline,head);
+    const matches = this.pathSelection == null || this.pathSelection === this.playhead?.[2];
+    const on = matches && this.live && !this.held && !this.picking && head && s.trail.show(s.timeline,head);
     if (!on) s.trail.hide();
     s.paths.subdue(Boolean(on));
     this.dirty();
@@ -799,7 +810,8 @@ export class Viewport extends EventTarget {
     if (this.pinned && this.pinned !== id) { this.showTool(null); return; }
     if (id !== this.active) this.activate(id,true);
     s.volume?.setTime(t);
-    s.paths.focus(op,t);
+    const selected = this.pathSelection ?? null;
+    s.paths.focus(selected, this.live && selected === op ? t : null);
     const timeline = s.timeline;
     // One move at the playhead, on its own toolpath, places the tool, its
     // motion and its trail.
@@ -1301,10 +1313,14 @@ export class Viewport extends EventTarget {
     if (key === this.snapsKey) return;
     this.snapsKey = key;
     for (const child of [...this.snaps.children]) { this.snaps.remove(child); child.geometry?.dispose(); child.material?.dispose(); }
-    for (const {box, ref, axis} of boxes) {
+    for (const {box, ref, axis, frame} of boxes) {
       if (!box?.min || !box?.max) continue;
       const [a, b] = [box.min, box.max];
       const pts = axis == null ? boxEdges(a, b) : barEdges(a, b, axis);
+      if (frame) {
+        const transform = workFromModel(frame);
+        for (const p of pts) p.applyMatrix4(transform);
+      }
       const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
         new THREE.LineDashedMaterial({color:SNAP_COLORS[ref],dashSize:2.5,gapSize:2,transparent:true,opacity:.85,depthTest:false}));
       lines.computeLineDistances();

@@ -70,6 +70,7 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TRACE_DEPTH_FROM,
     &TRACE_DEPTH,
     &TRACE_DEPTH_TO,
+    &MULTIPLE_DEPTHS,
     &STEPDOWN,
     &RAMP_ANGLE,
     &LEAD_IN_RADIUS,
@@ -88,7 +89,8 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
 ];
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
-pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH, &STEPDOWN, &TOOL];
+pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] =
+    &[&TRACE_DEPTH, &MULTIPLE_DEPTHS, &STEPDOWN, &TOOL];
 pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
     &STEPDOWN,
     &STEPOVER,
@@ -237,7 +239,6 @@ pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &FLOOR_ENTRY,
     &RA,
     &STEPOVER,
-    &STEPDOWN,
     &PATTERN,
     &PASS_ANGLE,
     &CUT_DIRECTION,
@@ -268,6 +269,7 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &STOCK_EXIT,
     &CUT_DIRECTION,
     &CONTOUR_BOTH_WAYS,
+    &MULTIPLE_DEPTHS,
     &STEPDOWN,
     &FINISH_PASSES,
     &ROUGHING_STEPDOWN,
@@ -575,13 +577,6 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
                 key: "pattern",
                 values: &["parallel", "zigzag"],
             }),
-            ..STANDARD
-        },
-    ),
-    (
-        "stepdown",
-        SettingOverride {
-            label: Some("Finishing stepdown limit"),
             ..STANDARD
         },
     ),

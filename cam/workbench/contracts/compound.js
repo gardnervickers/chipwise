@@ -175,8 +175,10 @@ const heights = {
     const p = {retraction:v.retraction ?? '', tip:v.drillTipThroughBottom == null ? '' : v.drillTipThroughBottom ? 'through' : 'stop', breakThrough:v.breakThroughDepth ?? ''};
     for (const slot of this.slots(ctx)) {
       const one = v[slot.key] ?? {};
-      p[`${slot.key}.from`] = one.from ?? '';
-      p[`${slot.key}.offset`] = one.offset ?? '';
+      // A reference default remains live. Never copy a resolved Z out of the
+      // last plan when another height changes or the operation is duplicated.
+      p[`${slot.key}.from`] = one.from ?? slot.defaultFrom ?? '';
+      p[`${slot.key}.offset`] = one.offset ?? (one.from ? '' : slot.defaultOffset ?? '');
       p[`${slot.key}.value`] = one.value ?? '';
     }
     return p;
@@ -189,11 +191,12 @@ const heights = {
       if (!from) continue;
       const one = {from};
       const raw = String(parts[`${slot.key}.offset`] ?? '').trim();
-      if (raw !== '') {
+      if (from !== 'disabled' && raw !== '') {
         const offset = number(raw);
         if (!Number.isFinite(offset)) return {draft:parts, error:`Enter the ${slot.label.toLowerCase()} offset in mm, or leave it empty.`};
         if (offset) one.offset = offset;
       }
+      if (from === slot.defaultFrom && (one.offset ?? 0) === (slot.defaultOffset ?? 0)) continue;
       if (CHAMFER.has(from)) {
         const size = number(parts[`${slot.key}.value`]);
         if (!(size > 0)) return {draft:parts, error:'Enter the chamfer size in mm.'};
@@ -225,18 +228,28 @@ const heights = {
     if (!Object.keys(value).length) return state.value == null ? {same:true} : {reset:true};
     return same(value, state.value) ? {same:true} : {value};
   },
+  // A coordinate relative to the origin is not an incremental offset.
+  // Switching back to the strategy reference restores its offset, too.
+  referencePatch(parts, ctx, key, from) {
+    const slot = this.slots(ctx).find(s => s.key === key);
+    const patch = {[`${key}.from`]:from};
+    if (from === slot?.defaultFrom) patch[`${key}.offset`] = slot.defaultOffset ?? 0;
+    else if (from === 'origin' || from === 'disabled' || parts[`${key}.from`] === 'origin')
+      patch[`${key}.offset`] = 0;
+    return patch;
+  },
   // A point picked on the part (model frame). With a slot, that height now
   // comes from the picked point, keeping its offset; without one, every
   // height set from the selection takes the point.
   pick(parts, state, ctx, point, slot) {
-    if (slot) parts = {...parts, [`${slot}.from`]:SELECTION};
+    if (slot) parts = {...parts, ...this.referencePatch(parts, ctx, slot, SELECTION)};
     const keys = slot ? [slot] : this.slots(ctx).filter((s) => parts[`${s.key}.from`] === SELECTION).map((s) => s.key);
     return this.read(parts, state, {...ctx, picked:Object.fromEntries(keys.map((key) => [key, point]))});
   },
   // A height that now comes from a named reference (a snap on the stock or
   // model box), keeping its offset.
   pickFrom(parts, state, ctx, from, slot) {
-    return this.read({...parts, [`${slot}.from`]:from}, state, ctx);
+    return this.read({...parts, ...this.referencePatch(parts, ctx, slot, from)}, state, ctx);
   },
 };
 

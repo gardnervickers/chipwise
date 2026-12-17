@@ -16,7 +16,9 @@ pub(in crate::engine) fn assert_param_errors(
     let job = Job::default();
     let resolved_setup = json!({
         "origin_model": [0., 0., 0.],
-        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        "stock": {"min": [0., 0., 0.], "max": [10., 10., 5.]},
+        "part_bounds": {"min": [0., 0., 0.], "max": [10., 10., 5.]}
     });
     let (frame, axis) = environment::operation_frame(&resolved_setup).unwrap();
     let part = Part {
@@ -135,7 +137,7 @@ fn trace_parameter_errors() {
                 "test-op: Trace requires a finite spindle_rpm",
             ),
             (
-                json!({"calculated": {"stepdown_mm": "bad"}}),
+                json!({"overrides":{"multiple_depths":true}, "calculated": {"stepdown_mm": "bad"}}),
                 "test-op: Trace requires a finite stepdown_mm",
             ),
             (
@@ -164,7 +166,7 @@ fn trace_parameter_errors() {
             ),
             (
                 json!({
-                    "overrides": {"feed_mm_min": "bad"},
+                    "overrides": {"feed_mm_min": "bad", "multiple_depths":true},
                     "params": {"feed_mm_min": {"value": "bad"}},
                     "calculated": {"stepdown_mm": "bad"}
                 }),

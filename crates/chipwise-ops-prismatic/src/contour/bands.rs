@@ -249,7 +249,7 @@ impl BandedContour {
 
     fn contour(&self, guide: Boundary, band: &WallBand) -> Contour {
         let height = band.top - band.cut_z;
-        let stepdown = if self.options.full_depth && height <= self.options.flute_length_mm {
+        let stepdown = if self.options.full_depth {
             height
         } else {
             self.options.stepdown_mm.min(self.options.flute_length_mm)
@@ -351,6 +351,12 @@ impl BandedContour {
                 return Err(invalid(
                     "Supply a wall with a known clear side and a top above its floor clearance.",
                 ));
+            }
+            if options.full_depth && height > options.flute_length_mm + 1e-7 {
+                return Err(invalid(&format!(
+                    "Full-depth wall finishing needs {height:.2} mm of axial engagement, but the selected tool has {:.2} mm of usable flute length. Enable multiple depths or select a cutter with sufficient reach.",
+                    options.flute_length_mm,
+                )));
             }
             let seam_tolerance = ctx.tolerance.share(ToleranceStage::Fitting) / 8.0;
             let guide = if boundary.contour.is_closed() {
@@ -1028,16 +1034,21 @@ mod tests {
 
     #[test]
     fn full_depth_requires_usable_flute_and_stops_at_resolved_tip_height() {
-        for (flute, expected) in [(3.0, 1), (1.0, 3)] {
+        for (flute, full_depth, expected) in [(3.0, true, 1), (1.0, false, 3), (1.0, true, 0)] {
             let wall = wall(open_boundary(), |options| {
-                options.full_depth = true;
+                options.full_depth = full_depth;
                 options.flute_length_mm = flute;
                 options.radial_allowance_mm = 0.0;
                 options.spring_pass = false;
             });
-            let passes = plan(&wall).unwrap();
-            assert_eq!(passes.len(), expected);
-            assert_eq!(passes.last().unwrap().info().depth, -2.10);
+            let result = plan(&wall);
+            if expected == 0 {
+                assert!(result.unwrap_err().message.contains("usable flute length"));
+            } else {
+                let passes = result.unwrap();
+                assert_eq!(passes.len(), expected);
+                assert_eq!(passes.last().unwrap().info().depth, -2.10);
+            }
         }
     }
 

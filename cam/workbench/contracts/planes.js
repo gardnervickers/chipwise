@@ -65,6 +65,12 @@ export function heightLevels(block, value, readout) {
         return {key:slot.key, label:slot.label, color, set:true, z, high:null,
           source:`Set by you · ${definition(set, slot)}`, pending:z == null && !now};
       }
+      if (slot.defaultFrom) {
+        const z = now?.z ?? used?.z ?? null;
+        const source = definition({from:slot.defaultFrom, offset:slot.defaultOffset}, slot);
+        return {key:slot.key, label:slot.label, color, set:false, z, high:now?.high ?? (now?.z == null ? used?.high : null),
+          source:`Default · ${source}`, pending:z == null};
+      }
       const limit = slot.key === 'bottom' ? readout?.levels?.bottomLimit : null;
       if (Number.isFinite(limit)) {
         return {key:slot.key, label:slot.label, color, set:false, z:limit, high:null,
@@ -235,10 +241,11 @@ export function dragLevel(z, [a, b], dx, dy) {
 }
 
 // Moving an existing plane changes only its offset, including a plane
-// tied to a picked point. Anchor a newly authored one at stock top.
-export function movedBottom(heights, stockTop, start, end) {
-  const bottom = heights?.bottom ?? {from:'stockTop'};
-  const origin = heights?.bottom ? start - (bottom.offset ?? 0) : stockTop;
+// tied to a picked point. Keep the strategy's datum on the first drag.
+export function movedBottom(heights, stockTop, start, end, slot) {
+  const bottom = heights?.bottom ?? (slot?.defaultFrom
+    ? {from:slot.defaultFrom, offset:slot.defaultOffset ?? 0} : {from:'stockTop'});
+  const origin = heights?.bottom || slot?.defaultFrom ? start - (bottom.offset ?? 0) : stockTop;
   return {...heights, bottom:{...bottom, offset:Math.round((end - origin)*1000)/1000}};
 }
 

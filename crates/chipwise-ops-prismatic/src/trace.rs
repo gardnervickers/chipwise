@@ -45,8 +45,8 @@ pub struct Trace {
     pub start_level: f64,
     /// Final chart level, in signed millimetres, at or below the initial level.
     pub final_level: f64,
-    /// Maximum level change per cut in millimetres.
-    pub stepdown: f64,
+    /// Maximum level change per cut in millimetres. None cuts at the final level.
+    pub stepdown: Option<f64>,
     /// Tool-tip feed along the guide in millimetres per minute.
     pub cut_feed_mm_min: f64,
     /// Plunge each level straight down at its first point, from just above
@@ -233,7 +233,10 @@ impl Pattern for Trace {
                 "Supply finite trace levels with the final level at or below the start.",
             ));
         }
-        if !self.stepdown.is_finite() || self.stepdown <= 0.0 {
+        if self
+            .stepdown
+            .is_some_and(|step| !step.is_finite() || step <= 0.0)
+        {
             return Err(invalid("Trace stepdown must be finite and positive."));
         }
         if !self.cut_feed_mm_min.is_finite() || self.cut_feed_mm_min <= 0.0 {
@@ -253,7 +256,9 @@ impl Pattern for Trace {
             ));
         }
         let travel = self.start_level - self.final_level;
-        let levels = (travel / self.stepdown).ceil().max(1.0);
+        let levels = self
+            .stepdown
+            .map_or(1.0, |step| (travel / step).ceil().max(1.0));
         if levels >= MAX_TRACE_POINTS as f64 {
             return Err(trace_error(
                 ctx,
@@ -588,7 +593,7 @@ mod tests {
             path: TracePath::Continuous(Polyline2::new(points).unwrap()),
             start_level: 0.0,
             final_level,
-            stepdown: 0.1,
+            stepdown: Some(0.1),
             cut_feed_mm_min: 240.0,
             plunge_entry_mm_min: Some(80.0),
             ramp_angle_rad: None,
@@ -640,6 +645,22 @@ mod tests {
         );
         let line = stroke(&[[0.0, 0.0], [4.0, 0.0]], -0.3);
         let bend = stroke(&[[0.0, 2.0], [3.0, 2.0], [3.0, 4.0]], -0.15);
+        let (full, _) = engrave(
+            &plane,
+            &Engraving(vec![
+                Trace {
+                    stepdown: None,
+                    ..line.clone()
+                },
+                Trace {
+                    stepdown: None,
+                    ..bend.clone()
+                },
+            ]),
+        );
+        assert_eq!(full.len(), 2);
+        assert_eq!(full[0].1.last().unwrap().z, -0.3);
+        assert_eq!(full[1].1.last().unwrap().z, -0.15);
         let (passes, groove) = engrave(&plane, &Engraving(vec![line, bend]));
         let numbers: Vec<u32> = passes.iter().map(|pass| pass.0).collect();
         assert_eq!(numbers, [0, 1, 2, 3, 4]);

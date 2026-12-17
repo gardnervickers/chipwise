@@ -8,7 +8,7 @@ globalThis.document ??= {addEventListener() {}, querySelector() { return null; }
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const { S, setViewport } = await import('../src/app/state.ts');
 const { scrubTo, seek, togglePlay } = await import('../src/app/plan.ts');
-const { select } = await import('../src/app/select.ts');
+const { select, deselect } = await import('../src/app/select.ts');
 const { openTab, toolChosen } = await import('../src/app/inspect.ts');
 
 // One setup of two toolpaths, `face` then `finish`, each with a Tool tab;
@@ -43,10 +43,22 @@ test('playback moves the held tool to the toolpath it opens', () => {
 function recorder() {
   const calls = [];
   const known = {active:'top', motion:null, picking:false, layers:{}, setups:new Map(), pinned:null, revealed:false,
-    previewTool(target) { calls.push(['preview', target]); }, holdTool() { calls.push(['hold']); },
+    previewTool(target, selected) { calls.push(['preview', target, selected]); }, holdTool() { calls.push(['hold']); },
     setPlayhead(id, t) { calls.push(['playhead', t]); }, activate(id) { this.active = id; }};
   return {calls, view:new Proxy(known, {get:(o, key) => key in o ? o[key] : () => {}})};
 }
+
+test('closing the operation restores the overview, switching away from Tool keeps the same path', () => {
+  const {calls, view} = recorder();
+  setViewport(view);
+  twoToolpaths();
+  S.manifest.operationRoute.push({id:'geometry', targets:true});
+  select('finish');
+  openTab('geometry');
+  assert.deepEqual(calls.findLast(([k]) => k === 'preview'), ['preview', null, 'finish']);
+  deselect();
+  assert.deepEqual(calls.findLast(([k]) => k === 'preview'), ['preview', null, null]);
+});
 
 test('following playback, scrubbing and pausing never hold the tool; opening a toolpath does', () => {
   const {calls, view} = recorder();

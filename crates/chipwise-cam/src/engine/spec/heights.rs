@@ -35,6 +35,8 @@ pub enum Reference {
     StockBottom,
     ModelTop,
     ModelBottom,
+    /// The level of a selected guide or a wall band's lower boundary.
+    Contour,
     /// A picked model point, projected onto the operation axis.
     Selection,
     /// The operation's work origin: the offset is an absolute level.
@@ -62,6 +64,7 @@ impl Reference {
         Self::StockBottom,
         Self::ModelTop,
         Self::ModelBottom,
+        Self::Contour,
         Self::Selection,
         Self::Origin,
         Self::HoleTop,
@@ -82,6 +85,7 @@ impl Reference {
             Self::StockBottom => "stockBottom",
             Self::ModelTop => "modelTop",
             Self::ModelBottom => "modelBottom",
+            Self::Contour => "contour",
             Self::Selection => "selection",
             Self::Origin => "origin",
             Self::HoleTop => "holeTop",
@@ -103,6 +107,7 @@ impl Reference {
             Self::StockBottom => "Stock bottom",
             Self::ModelTop => "Model top",
             Self::ModelBottom => "Model bottom",
+            Self::Contour => "Selected contour(s)",
             Self::Selection => "Selection",
             Self::Origin => "Origin (absolute)",
             Self::HoleTop => "Hole top",
@@ -182,8 +187,9 @@ impl Slot {
             })
             .collect();
         refs.extend([StockTop, StockBottom, ModelTop, ModelBottom, Selection]);
-        // Heights are picks plus an offset. A saved absolute (`origin`)
-        // height still resolves, but it is no longer offered.
+        if support.contour {
+            refs.extend([Contour, Origin]);
+        }
         if support.holes {
             refs.extend([HoleTop, HoleBottom]);
         }
@@ -270,7 +276,7 @@ impl Heights {
         Ok(heights)
     }
 
-    fn get(&self, slot: Slot) -> Option<&Height> {
+    pub(crate) fn get(&self, slot: Slot) -> Option<&Height> {
         match slot {
             Slot::Clearance => self.clearance.as_ref(),
             Slot::Retract => self.retract.as_ref(),
@@ -369,6 +375,8 @@ pub struct HeightSupport {
     pub feed: bool,
     pub top: bool,
     pub bottom: bool,
+    /// Height references and defaults relative to selected contours.
+    pub contour: bool,
     /// Hole top and bottom references, per hole.
     pub holes: bool,
     /// Whether this cycle can deliberately stop at or pass the bottom.
@@ -386,6 +394,7 @@ impl HeightSupport {
         feed: true,
         top: false,
         bottom: false,
+        contour: false,
         holes: false,
         through_bottom: None,
         chamfer_depth: false,
@@ -397,6 +406,7 @@ impl HeightSupport {
         feed: true,
         top: false,
         bottom: true,
+        contour: false,
         holes: true,
         through_bottom: None,
         chamfer_depth: false,
@@ -410,6 +420,7 @@ impl HeightSupport {
         feed: false,
         top: false,
         bottom: false,
+        contour: false,
         holes: false,
         through_bottom: None,
         chamfer_depth: false,
@@ -421,6 +432,7 @@ impl HeightSupport {
         feed: false,
         top: false,
         bottom: false,
+        contour: false,
         holes: false,
         through_bottom: None,
         chamfer_depth: false,
@@ -447,7 +459,8 @@ impl HeightSupport {
         );
         // A height band limits from below as well as from above.
         support.bottom |= has(&settings::FLOOR_Z) || has(&settings::HEIGHT);
-        support.top |= has(&settings::HEIGHT);
+        support.contour = spec.native_kind == OpKind::OutsideProfile;
+        support.top |= has(&settings::HEIGHT) || support.contour;
         support
     }
 
@@ -471,19 +484,36 @@ impl HeightSupport {
         }
     }
 
+    fn contour_default(self, slot: Slot) -> Option<(Reference, f64)> {
+        if !self.contour {
+            return None;
+        }
+        match slot {
+            Slot::Feed => Some((Reference::Contour, DEFAULT_FEED_ABOVE_TOP)),
+            Slot::Top => Some((Reference::StockTop, 0.0)),
+            Slot::Bottom => Some((Reference::Contour, 0.0)),
+            _ => None,
+        }
+    }
+
     /// The registry description of this support for the settings pane.
     pub fn describe(self) -> Value {
         let heights: Vec<_> = Slot::ALL
             .into_iter()
             .map(|slot| {
-                json!({
+                let mut description = json!({
                     "key": slot.as_str(),
                     "label": slot.label(),
                     "supported": self.allows(slot),
                     "references": slot.references(self).iter().map(|r| json!({
                         "value": r.as_str(), "label": r.label(),
                     })).collect::<Vec<_>>(),
-                })
+                });
+                if let Some((reference, offset)) = self.contour_default(slot) {
+                    description["defaultFrom"] = json!(reference.as_str());
+                    description["defaultOffset"] = json!(offset);
+                }
+                description
             })
             .collect();
         json!({
@@ -720,6 +750,16 @@ impl Heights {
         support: HeightSupport,
         strategy: &str,
     ) -> Result<Resolved, String> {
+        self.resolve_at(frame, support, strategy, None)
+    }
+
+    fn resolve_at(
+        &self,
+        frame: &HeightFrame,
+        support: HeightSupport,
+        strategy: &str,
+        contour: Option<f64>,
+    ) -> Result<Resolved, String> {
         let not_used = |what: &str| format!("{what} is not used by {strategy} yet.");
         for slot in Slot::ALL {
             if self.get(slot).is_some() && !support.allows(slot) {
@@ -736,11 +776,14 @@ impl Heights {
             heights: self,
             frame,
             support,
+            contour,
             visiting: Vec::new(),
         };
         let mut levels = [None; 5];
         for slot in Slot::ALL {
-            if self.get(slot).is_some() {
+            if self.get(slot).is_some()
+                || (contour.is_some() && support.contour_default(slot).is_some())
+            {
                 levels[slot.index()] = Some(resolver.level(slot)?);
             }
         }
@@ -753,7 +796,7 @@ impl Heights {
             drill_tip_through_bottom: self.drill_tip_through_bottom,
             break_through_depth: self.break_through_depth,
         };
-        resolved.check_order()?;
+        resolved.check_order(support.contour)?;
         resolved.check_kinds()?;
         Ok(resolved)
     }
@@ -763,6 +806,7 @@ struct Resolver<'a> {
     heights: &'a Heights,
     frame: &'a HeightFrame,
     support: HeightSupport,
+    contour: Option<f64>,
     visiting: Vec<Slot>,
 }
 
@@ -790,6 +834,18 @@ impl Resolver<'_> {
 
     /// Fusion's defaults, used only when a set height refers to this one.
     fn default(&mut self, slot: Slot) -> Result<Level, String> {
+        if let Some((from, offset)) = self.support.contour_default(slot)
+            && self.contour.is_some()
+        {
+            return self.height(
+                slot,
+                &Height {
+                    from: Some(from),
+                    offset,
+                    ..Height::default()
+                },
+            );
+        }
         Ok(match slot {
             Slot::Clearance => self
                 .level(Slot::Retract)?
@@ -810,6 +866,15 @@ impl Resolver<'_> {
             Reference::ModelTop => Level::At(frame.model_top),
             Reference::ModelBottom => Level::At(frame.model_bottom),
             Reference::Origin => Level::At(0.0),
+            Reference::Contour => {
+                if !self.support.contour {
+                    return Err("Selected contour(s) is only available for 2D Contour.".into());
+                }
+                Level::At(
+                    self.contour
+                        .ok_or("Select a contour to resolve its height.")?,
+                )
+            }
             Reference::Selection => Level::At(frame.level_of(height.point.expect("checked"))),
             Reference::HoleTop | Reference::HoleBottom => {
                 if !self.support.holes {
@@ -864,7 +929,7 @@ impl Resolver<'_> {
 
 impl Resolved {
     /// Clearance ≥ retract ≥ feed ≥ top > bottom, where both are planes.
-    fn check_order(&self) -> Result<(), String> {
+    fn check_order(&self, contour: bool) -> Result<(), String> {
         let pairs = [
             (Slot::Clearance, Slot::Retract, false),
             (Slot::Retract, Slot::Feed, false),
@@ -877,6 +942,12 @@ impl Resolved {
             (Slot::Clearance, Slot::Bottom, true),
         ];
         for (upper, lower, strict) in pairs {
+            // A contour's feed transition can lie inside its cutting band.
+            if contour && upper == Slot::Feed && matches!(lower, Slot::Top | Slot::Bottom) {
+                continue;
+            }
+            // A stock-top guide may have no nominal stock above it.
+            let strict = strict && !(contour && upper == Slot::Top && lower == Slot::Bottom);
             let (Some(Level::At(high)), Some(Level::At(low))) = (self.get(upper), self.get(lower))
             else {
                 continue;
@@ -953,7 +1024,32 @@ pub fn resolve_for<'a>(
     overrides: impl super::params::SettingSource<'a>,
     setup: &Value,
 ) -> Result<Option<Resolved>, String> {
-    let own = Heights::from_overrides(overrides)?;
+    resolve_for_contour(kind, overrides, setup, None)
+}
+
+/// Resolve contour-dependent slots against one selected boundary in chart Z.
+pub(crate) fn resolve_for_contour<'a>(
+    kind: OpKind,
+    overrides: impl super::params::SettingSource<'a>,
+    setup: &Value,
+    contour: Option<f64>,
+) -> Result<Option<Resolved>, String> {
+    let mut own = Heights::from_overrides(overrides)?;
+    if kind == OpKind::OutsideProfile
+        && contour.is_some()
+        && let Some(bottom) = overrides
+            .setting(settings::FLOOR_Z.native)
+            .and_then(Value::as_f64)
+    {
+        let heights = own.get_or_insert_with(Heights::default);
+        if heights.get(Slot::Bottom).is_none() {
+            heights.bottom = Some(Height {
+                from: Some(Reference::Origin),
+                offset: bottom,
+                ..Height::default()
+            });
+        }
+    }
     // The setup's clearance and retract fill the slots the operation leaves
     // automatic.
     let defaults = setup
@@ -962,7 +1058,7 @@ pub fn resolve_for<'a>(
         .map(Heights::parse)
         .transpose()?;
     let heights = match (own, defaults) {
-        (None, None) => return Ok(None),
+        (None, None) if contour.is_none() => return Ok(None),
         (own, defaults) => {
             let mut heights = own.unwrap_or_default();
             if let Some(defaults) = defaults {
@@ -976,18 +1072,78 @@ pub fn resolve_for<'a>(
             heights
         }
     };
-    if heights.is_empty() {
+    if heights.is_empty() && contour.is_none() {
         return Ok(None);
     }
     let spec = kind.spec();
     let frame = HeightFrame::for_operation(kind, setup)?;
     heights
-        .resolve(
+        .resolve_at(
             &frame,
             HeightSupport::for_spec(spec),
             spec.ui_kinds[0].label,
+            contour,
         )
         .map(Some)
+}
+
+/// Resolve the path-wide heights after its target has been projected into
+/// the operation chart. Independent wall bands retain their own cut limits.
+pub(crate) fn resolve_for_target<'a>(
+    kind: OpKind,
+    overrides: impl super::params::SettingSource<'a>,
+    setup: &Value,
+    target: &Value,
+) -> Result<Option<Resolved>, String> {
+    if kind != OpKind::OutsideProfile {
+        return resolve_for(kind, overrides, setup);
+    }
+    let walls = super::super::contour::has_walls(target);
+    let mut anchors = crate::feature_groups::regions(target)
+        .iter()
+        .flat_map(|region| {
+            let selection = region["contour_z"].as_f64();
+            if walls {
+                return region["wall_bands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|band| selection.or_else(|| band["floor_z"].as_f64()))
+                    .collect::<Vec<_>>();
+            }
+            selection
+                .or_else(|| region["selected_floor_z"].as_f64())
+                .or_else(|| region["floor_z"].as_f64())
+                .into_iter()
+                .collect()
+        });
+    let Some(first) = anchors.next() else {
+        return resolve_for(kind, overrides, setup);
+    };
+    let mut resolved = resolve_for_contour(kind, overrides, setup, Some(first))?
+        .expect("contour heights have defaults");
+    for anchor in anchors {
+        let other = resolve_for_contour(kind, overrides, setup, Some(anchor))?
+            .expect("contour heights have defaults");
+        for slot in Slot::ALL {
+            if let (Some(a), Some(b)) = (resolved.at(slot), other.at(slot)) {
+                if !walls && matches!(slot, Slot::Top | Slot::Bottom) && (a - b).abs() > 1e-7 {
+                    return Err(format!(
+                        "Selected contours resolve to different {} levels. Set a common height or use separate operations.",
+                        slot.label().to_lowercase()
+                    ));
+                }
+                // The deepest wall bottom is a summary. Linked motion uses
+                // the highest transition so rapid is never extended downward.
+                resolved.levels[slot.index()] = Some(Level::At(if slot == Slot::Bottom {
+                    a.min(b)
+                } else {
+                    a.max(b)
+                }));
+            }
+        }
+    }
+    Ok(Some(resolved))
 }
 
 /// Write the plane heights an operation's planner already reads into its
@@ -998,9 +1154,50 @@ pub fn apply(
     overrides: &mut Map<String, Value>,
     setup: &Value,
 ) -> Result<Option<Value>, String> {
-    let Some(resolved) = resolve_for(kind, &*overrides, setup)? else {
+    apply_target(kind, overrides, setup, &Value::Null)
+}
+
+pub(crate) fn apply_target(
+    kind: OpKind,
+    overrides: &mut Map<String, Value>,
+    setup: &Value,
+    target: &Value,
+) -> Result<Option<Value>, String> {
+    let Some(resolved) = resolve_for_target(kind, &*overrides, setup, target)? else {
         return Ok(None);
     };
+    if kind == OpKind::OutsideProfile {
+        let authored = Heights::from_overrides(&*overrides)?.unwrap_or_default();
+        if authored.get(Slot::Bottom).is_some() {
+            if overrides
+                .get(settings::FLOOR_Z.native)
+                .is_some_and(|v| !v.is_null())
+            {
+                return Err(
+                    "Set the contour bottom once, in Heights or as a separate depth.".into(),
+                );
+            }
+            if overrides
+                .get(settings::BREAKTHROUGH.native)
+                .and_then(Value::as_f64)
+                .is_some_and(|depth| depth > 0.0)
+            {
+                return Err("Choose either Breakthrough or an explicit bottom height".into());
+            }
+        }
+        if let Some(z) = resolved.at(Slot::Clearance) {
+            overrides.insert(settings::CLEARANCE.native.into(), json!(z));
+        }
+        // Free guides share one explicit bottom; pass it through the sizing
+        // and vise checks. Wall bands resolve their own bottoms when planned.
+        if !super::super::contour::has_walls(target)
+            && authored.get(Slot::Bottom).is_some()
+            && let Some(z) = resolved.at(Slot::Bottom)
+        {
+            overrides.insert(settings::FLOOR_Z.native.into(), json!(z));
+        }
+        return Ok(Some(resolved.readout()));
+    }
     // Never overwrite a conflicting native setting with the nested height.
     // Applying the same resolved values twice is harmless.
     if let Some(enabled) = resolved.drill_tip_through_bottom
@@ -1023,7 +1220,10 @@ pub fn apply(
     // A strategy without its own floor Z takes Bottom as the low end of its
     // height band, as Top is the high end.
     let has = |setting: &Setting| {
-        kind.spec().settings.iter().any(|s| std::ptr::eq(*s, setting))
+        kind.spec()
+            .settings
+            .iter()
+            .any(|s| std::ptr::eq(*s, setting))
     };
     let band_bottom = !has(&settings::FLOOR_Z) && has(&settings::HEIGHT);
     let band = |overrides: &mut Map<String, Value>, key: &str, z: f64| {

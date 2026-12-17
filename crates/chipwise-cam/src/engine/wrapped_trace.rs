@@ -86,7 +86,12 @@ impl NextPlanner for Planner {
         let frame = WrapFrame::about_part_rotary(&machine, &mount, radius, seam)
             .map_err(|error| invalid(error.to_string()))?;
         // Authored chart points, or picked edges on the bar's surface unrolled.
-        let stepdown = number(&STEPDOWN)?;
+        let stepdown = super::spec::params::multiple_depths(
+            super::spec::params::MULTIPLE_DEPTHS.get(operation.overrides()),
+        )
+        .map_err(invalid)?
+        .then(|| number(&STEPDOWN))
+        .transpose()?;
         let given = match operation
             .overrides()
             .get(TRACE_DEPTH.key())

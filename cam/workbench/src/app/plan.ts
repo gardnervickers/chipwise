@@ -821,6 +821,7 @@ export function showCollision(stop: any) {
     seek(stop.t, false, false);
     S.pausedAt = restAt(S.pausedAt, stop);
   }
+  syncToolPreview();
   syncPlanes();
   renderErrors();
   redraw();
