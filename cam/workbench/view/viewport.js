@@ -1244,13 +1244,18 @@ export class Viewport extends EventTarget {
   }
 
   // Screen positions of setup-frame points given as arrays.
-  projectAll(points) { return points.map((p) => this.project(new V3(...p))); }
+  projectAll(points) { return points.map((p) => this.project(p)); }
 
-  // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
+  // Screen position in CSS pixels relative to the canvas, with the
+  // homogeneous divisor used to recover positions along projected edges.
   project(point, zeroAngle = false) {
-    const p = (Array.isArray(point) ? new V3(...point) : point.clone()).applyMatrix4(zeroAngle ? this.zeroAngleWorld() : this.work.matrixWorld).project(this.camera);
+    const [x, y, z] = Array.isArray(point) ? point : [point.x, point.y, point.z];
+    const p = new THREE.Vector4(x, y, z, 1)
+      .applyMatrix4(zeroAngle ? this.zeroAngleWorld() : this.work.matrixWorld)
+      .applyMatrix4(this.camera.matrixWorldInverse)
+      .applyMatrix4(this.camera.projectionMatrix);
     const r = this.canvas.getBoundingClientRect();
-    return {x:(p.x+1)/2*r.width, y:(1-p.y)/2*r.height, behind:p.z > 1};
+    return {x:(p.x/p.w+1)/2*r.width, y:(1-p.y/p.w)/2*r.height, behind:p.w <= 0 || p.z/p.w > 1, clipW:p.w};
   }
 
   stockLeft(point, normal) {

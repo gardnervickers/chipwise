@@ -15,7 +15,7 @@ import { chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
-import { chartToModel, dragLevel, movedBottom, heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
+import { chartToModel, dragLevel, movedBottom, heightLevels, heightSlots, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
 import { toModel, toWork } from '../../contracts/items.js';
 import { resizeStockPreview } from '../../contracts/setuppanel.js';
@@ -76,7 +76,8 @@ export function pickMode(op: any) {
 // toolpath has picked on it, whether or not a box takes clicks.
 export function syncPicking() {
   const op = openOp();
-  if (S.valuePick?.pick === 'polylineStation' && S.valuePick.rev !== S.job?.rev) S.valuePick = null;
+  if ((S.valuePick?.pick === 'polylineStation' || S.valuePick?.pick === 'operationPoint')
+      && S.valuePick.rev !== S.job?.rev) S.valuePick = null;
   const box = pickBox(op);
   if (box && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
   const shown = Boolean(box || op && S.geometryTab === op.id);
@@ -94,7 +95,8 @@ export function onPickStep(op: any) {
   S.geometryTab = op?.id ?? null;
   if (!op) S.geoHover = null;
   if (S.valuePick?.pick === 'axialPoint' && S.valuePick.op !== op?.id) cancelAxialPointPick(S.valuePick.op, false);
-  if (S.valuePick?.pick === 'polylineStation' && S.valuePick.op !== op?.id) S.valuePick = null;
+  if ((S.valuePick?.pick === 'polylineStation' || S.valuePick?.pick === 'operationPoint')
+      && S.valuePick.op !== op?.id) S.valuePick = null;
   // Leaving the Geometry tab ends any picking; a draft waits for the tab.
   if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
   syncPicking();
@@ -1024,6 +1026,7 @@ function valueAt(pick: string, detail: any): any {
     return {line:active.line, value:at.at, text:`${num(100 * at.at, 2)}% along`};
   }
   if (pick === 'axialPoint') return axialPointAt(detail);
+  if (pick === 'operationPoint') return operationPointAt(detail);
   if (pick === 'edgeAngle' || pick === 'startPoint') {
     const edge = edgeAtCursor(detail);
     if (!edge) return null;
@@ -1123,6 +1126,48 @@ export function startPolylineStationPick(op: any, key: string, points: number[][
   update();
 }
 
+const point3 = (value: any): value is [number, number, number] =>
+  Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+
+function operationPointFrames(op: any) {
+  if (!op || S.job?.planning || S.edits.size) return null;
+  const setup = S.job?.setups.find((item) => item.id === S.doc.opSetup.get(op.id))?.frame;
+  const chart = op.orientation ? op.readouts?.selectionFrame : setup;
+  const validFrame = (frame: any) => point3(frame?.originModel)
+    && Array.isArray(frame.rotation) && frame.rotation.length === 3 && frame.rotation.every(point3);
+  return validFrame(setup) && validFrame(chart) ? {setup, chart} : null;
+}
+
+export function startOperationPointPick(op: any, key: string, receive: (point: [number, number]) => void) {
+  const active = S.valuePick?.op === op.id && S.valuePick?.key === key
+    && S.valuePick.pick === 'operationPoint';
+  if (S.geometryTab !== op.id) return;
+  if (!active && !operationPointFrames(openOp())) {
+    toast('Waiting for the operation frame. Use the X and Y entries or pick after planning.', true);
+    return;
+  }
+  pauseChain();
+  S.cutLive = S.live = S.orientPick = S.heightGhost = null;
+  S.valuePick = active ? null : {op:op.id, pick:'operationPoint', key, rev:S.job?.rev, receive};
+  if (active) showPicks();
+  update();
+}
+
+function operationPointAt(detail: any) {
+  const op = openOp();
+  if (!op || S.geometryTab !== op.id || S.valuePick?.rev !== S.job?.rev) return null;
+  const frames = operationPointFrames(op);
+  if (!frames) return {why:'Waiting for the operation frame.'};
+  const edge = edgeAtCursor(detail);
+  const place = edge && pointOnEdge(edge.points, detail);
+  const hit = place ? null : viewport.pick(detail.x, detail.y);
+  const point = place?.point ?? hit?.point?.toArray();
+  if (!point3(point)) return null;
+  const [x, y] = toWork(frames.chart, toModel(frames.setup, point));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return {why:'That point could not be placed in the operation frame.'};
+  return {value:[x, y], edge:place && edge, face:faceAt(hit), text:`X ${num(x, 3)} · Y ${num(y, 3)}`};
+}
+
 function pickValue({op:opId, key, pick, receive}: any, detail: any) {
   const at = valueAt(pick, detail);
   if (!at) return;
@@ -1131,7 +1176,7 @@ function pickValue({op:opId, key, pick, receive}: any, detail: any) {
   viewport.setLines();
   viewport.setHighlight(selectionFaces());
   hideLens();
-  if (pick === 'axialPoint' || pick === 'polylineStation') { receive(at.value); update(); return; }
+  if (pick === 'axialPoint' || pick === 'polylineStation' || pick === 'operationPoint') { receive(at.value); update(); return; }
   const op = S.doc.ops.get(opId);
   const field = op && S.manifest!.fields(op.kind).find((f: any) => f.key === key);
   void previewEdit(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
@@ -1493,7 +1538,7 @@ export function dragBottom(e: PointerEvent) {
     const z = at(p);
     if (p.type !== 'pointerup' || Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) < 2 || z === start || z == null || S.jobId !== job ||
         S.job?.rev !== rev || openOp()?.id !== op.id || !stepOpen(field.step)) return;
-    const heights = movedBottom(value, readout.levels.stockTop, start, z, block.heights.find((slot: any) => slot.key === 'bottom'));
+    const heights = movedBottom(value, readout.levels.stockTop, start, z, heightSlots(block, readout).find((slot: any) => slot.key === 'bottom'));
     S.drafts.delete(`${op.id}:${field.key}`);
     // The queue sends it to the job dragged on, or to the preview made of it.
     void previewEdit('Move bottom height', (id) => api.editOp(id, op.id, {params:{[field.key]:heights}}));

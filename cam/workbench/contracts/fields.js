@@ -24,9 +24,10 @@ export function stateOf(raw) {
 }
 
 // A spec visibility predicate over sibling values: {key, equals}, {key, in},
-// {key, truthy}, {all:[...]} or {authoredOr:predicate}.
+// {key, truthy}, {all:[...]}, {not:predicate} or {authoredOr:predicate}.
 export function matchesVisibility(predicate, valueFor, authored = false) {
   if (!predicate) return true;
+  if (predicate.not) return !matchesVisibility(predicate.not, valueFor, authored);
   if (predicate.authoredOr) return authored || matchesVisibility(predicate.authoredOr, valueFor);
   if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor, authored));
   const value = valueFor(predicate.key);
@@ -45,15 +46,21 @@ export function shownFields(fields, values, ctx) {
   return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'));
 }
 
-// A simple truthy visibility rule under a checkbox also places the visible
-// field beneath that checkbox. Keep compound predicates in their normal order.
+// Put a checkbox's dependent controls under it, even when a child also
+// requires a particular choice such as tab placement.
 export function fieldGroups(fields) {
   const byKey = new Map(fields.map((field) => [field.key, {field, children:[]}]));
+  const checkboxParent = (rule) => {
+    const terms = rule?.all ?? [rule];
+    const parents = terms.filter((term) => term?.truthy === true)
+      .map((term) => byKey.get(term.key))
+      .filter((row) => row?.field.type === 'bool');
+    return parents.length === 1 ? parents[0] : undefined;
+  };
   const roots = [];
   for (const row of byKey.values()) {
-    const rule = row.field.visibleWhen;
-    const parent = rule?.truthy === true ? byKey.get(rule.key) : undefined;
-    if (parent && parent !== row && parent.field.type === 'bool' && !parent.field.visibleWhen) {
+    const parent = checkboxParent(row.field.visibleWhen);
+    if (parent && parent !== row && !checkboxParent(parent.field.visibleWhen)) {
       parent.children.push(row.field);
     } else {
       roots.push(row);

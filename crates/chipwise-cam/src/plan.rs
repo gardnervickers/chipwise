@@ -432,23 +432,15 @@ pub(crate) fn authored_facing(part: &crate::Part, setup: &Value) -> Result<Optio
     Ok(facing_template(&frame, top, &faces))
 }
 
-/// Flat floors recognized as an oriented operation's index frame sees them,
-/// given a setup document in that frame. Hole and slot recognition belong
-/// to the physical setup, so no floor is reserved for them here.
-pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
-    let rows: Rows =
-        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
-    let origin_model = v3(&setup["origin_model"])?;
-    let stock: Bounds =
-        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
-    let frame = Frame {
-        rows,
-        zeroed_on: "custom",
-        shift: scale(rotate(&rows, origin_model), -1.0),
-        stock: (stock.min, stock.max),
-        origin_model,
-        triangles: OnceCell::new(),
-    };
+/// Re-section in the operation's chart. A picked edge may refer to a wall,
+/// an exterior outline or the model silhouette. Their heights, sides and
+/// profiles must come from the same section as the guide.
+pub(crate) fn indexed_sections(
+    part: &crate::Part,
+    setup: &Value,
+    kind: OpKind,
+) -> Result<Vec<Value>, String> {
+    let frame = setup_frame(setup)?;
     let faces = part.analysis["faces"]
         .as_array()
         .into_iter()
@@ -481,7 +473,7 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
         .collect();
     let mut roughing = json!({
         "kind": strategy_targets::ROUGHING,
-        "top_z": r(stock.max[2]),
+        "top_z": r(frame.stock.1[2]),
         "floor_z": r(floor),
         "web_mm": 0.0,
         "surface_error_mm": (error * 1e4).ceil() / 1e4,
@@ -489,7 +481,8 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
         "indices": mesh["indices"].clone(),
         "face_ranges": mesh["faces"].clone(),
     });
-    let (operations, _) = operation_geometry::solids(
+    let contour = kind == OpKind::OutsideProfile;
+    let (operations, exterior) = operation_geometry::solids(
         mesh,
         &all,
         &frame,
@@ -500,8 +493,16 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
         &[],
         &[],
         &[],
-        false,
+        contour,
     );
+    if contour {
+        return Ok(operations
+            .into_iter()
+            .filter(|op| op["kind"] == OpKind::OutsideProfile)
+            .chain(exterior)
+            .chain([roughing])
+            .collect());
+    }
     Ok(operations
         .into_iter()
         .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)

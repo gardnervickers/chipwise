@@ -170,11 +170,11 @@ fn wall_finish_parameter_errors() {
             ),
             (
                 json!({"overrides": {"tabs": true}}),
-                "test-op: Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.",
+                "test-op: For holding tabs or breakthrough, select a profile and set the cutter side explicitly.",
             ),
             (
                 json!({"overrides": {"breakthrough_mm": 0.1}}),
-                "test-op: Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.",
+                "test-op: For holding tabs or breakthrough, select a profile and set the cutter side explicitly.",
             ),
             (
                 json!({"overrides": {"side": "outside"}}),

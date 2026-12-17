@@ -40,6 +40,47 @@ impl CurveSources {
     }
 }
 
+/// Which plane of the original blank a cut must reach between bridges.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabPlane {
+    /// The full bridge thickness is left above the underside of the stock.
+    StockBottom,
+    /// Opposing profiles each leave half the thickness on their side.
+    StockCenter,
+}
+
+impl TabPlane {
+    /// Always measured from the original blank in the operation's chart,
+    /// even after cuts from the other side.
+    pub fn level(self, bottom: f64, top: f64) -> f64 {
+        match self {
+            Self::StockBottom => bottom,
+            Self::StockCenter => bottom.midpoint(top),
+        }
+    }
+}
+
+/// Holding material specified on a contour, before adjusting for the actual
+/// depth of this cut or for the motion needed to enter and leave it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileTabs {
+    pub plane: TabPlane,
+    /// Height is the total retained thickness. Triangles measure their
+    /// base width on the selected plane, even when cuts overlap across it.
+    pub requested: Tabs,
+}
+
+impl ProfileTabs {
+    /// Height of the material on this side of the reference plane.
+    pub fn rise_mm(&self) -> f64 {
+        match self.plane {
+            TabPlane::StockBottom => self.requested.height,
+            TabPlane::StockCenter => self.requested.height / 2.,
+        }
+    }
+}
+
 /// Nominal guides, before cutter compensation, seam choice or pass scheduling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileIntent {
@@ -65,9 +106,7 @@ pub struct ProfileIntent {
     pub cut_z: f64,
     /// Stock remaining on compensated sides after finishing.
     pub wall_allowance_mm: f64,
-    /// Width and height at the blank bottom, before compensating for
-    /// breakthrough. Seam clearance comes from the generated leads.
-    pub tabs: Option<Tabs>,
+    pub tabs: Option<ProfileTabs>,
     /// Tangent distances before and after each open guide, in pick order.
     pub start_extension_mm: f64,
     pub end_extension_mm: f64,

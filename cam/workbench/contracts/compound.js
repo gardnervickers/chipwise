@@ -7,6 +7,7 @@
 // value: {value}, {reset:true} to go back to the calculated value, {same:true}
 // when nothing changed, or {draft, error?} while the entry is incomplete.
 import { geometryRole } from './geometry.js';
+import { heightSlots } from './planes.js';
 import { num } from '../src/lib/format.ts';
 
 // A boundary is a limit on top of the toolpath's own picks, stock and
@@ -151,6 +152,22 @@ const avoid = {
   },
 };
 
+const tabPositions = {
+  parts(state) {
+    const rows = Array.isArray(state.value) ? state.value : [];
+    return {rows:rows.map((row) => Array.isArray(row) ? [row[0] ?? '', row[1] ?? ''] : ['', ''])};
+  },
+  read(parts, state) {
+    const rows = parts.rows.map((row) => row.map(number));
+    if (rows.some((row) => !row.every(Number.isFinite))) {
+      const invalid = parts.rows.some((row) => row.some((raw) =>
+        String(raw ?? '').trim() !== '' && !Number.isFinite(number(raw))));
+      return {draft:parts, error:invalid ? 'Enter finite X and Y coordinates.' : undefined};
+    }
+    return same(rows, this.parts(state).rows) ? {same:true} : {value:rows};
+  },
+};
+
 // Operation heights (Fusion's clearance, retract, feed, top and bottom).
 // Each comes from a reference plus an offset along the toolpath's own axis.
 // Which heights and references a kind takes comes from its schema's heights
@@ -172,7 +189,7 @@ function resolved(r) {
 
 
 const heights = {
-  slots(ctx) { return (ctx.kind?.schema?.heights?.heights ?? []).filter((slot) => slot.supported); },
+  slots(ctx) { return heightSlots(ctx.kind?.schema?.heights, ctx.readouts?.heights).filter(slot => slot.supported); },
   parts(state, ctx) {
     const v = state.value ?? {};
     const p = {retraction:v.retraction ?? '', tip:v.drillTipThroughBottom == null ? '' : v.drillTipThroughBottom ? 'through' : 'stop', breakThrough:v.breakThroughDepth ?? ''};
@@ -256,4 +273,4 @@ const heights = {
   },
 };
 
-export const compound = {boundary, height, containment, avoid, heights};
+export const compound = {boundary, height, containment, avoid, heights, tabPositions};

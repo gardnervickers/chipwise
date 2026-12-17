@@ -43,7 +43,7 @@ export function opGroups(op: any) {
   const previous = S.planned.get(op.id);
   const initialSettings = op.status === 'planning' && (!previous || previous.status === 'disabled');
   for (const f of fields) {
-    const authored = geometryInput(f);
+    const authored = geometryInput(f) || f.family === 'tabs';
     if ((authored || f.type === 'bool') && f.editable && !(f.key in values) && f.default != null) {
       values[f.key] = {value:f.default, source:'default'};
     }
@@ -53,7 +53,7 @@ export function opGroups(op: any) {
         f.choices?.some((choice: any) => choice.value === f.default)) {
       // Reserve dependent rows on first load without presenting the
       // fallback as a calculated value or writing it to the job.
-      values[f.key] = initialSettings ? {value:undefined, visibilityDefault:f.default} : {value:f.default, source:'default'};
+      values[f.key] = initialSettings && !authored ? {value:undefined, visibilityDefault:f.default} : {value:f.default, source:'default'};
     }
     // A depth linked to a pick reads as the pick until a typed number replaces it.
     const linked = f.pickKey && !S.pendingFields.has(`${op.id}:${f.key}`) ? stateOf(op.params?.[f.pickKey]).value : null;
@@ -67,6 +67,10 @@ export function opGroups(op: any) {
   const lastContext = op.status === 'planning' && previous?.kind === op.kind ? previous.inspectorContext : undefined;
   const context = {...(op.inspectorContext ?? lastContext),
     kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)};
+  // A selected guide can be edited before the server classifies the contour.
+  if (chainRole(t)?.contourSide && op.targets?.chains?.length && !context.contourMode) {
+    context.contourMode = 'profile';
+  }
   const visible = shownFields(fields, values, {context}).filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
   // A blank operation side delegates to chains or geometry. A free guide

@@ -3486,7 +3486,15 @@ fn normalize_geometry(
                 settings::reframe_geometry(&operation, &frame, &transform)
                     .and_then(|source| user_geometry(operation.kind.as_str(), &source, roughing))
             } {
-                Ok(geometry) => {
+                Ok(mut geometry) => {
+                    if selected
+                        && index_surface.is_some()
+                        && operation.kind == spec::OpKind::OutsideProfile
+                    {
+                        // Both STEP picks and any supporting sections were
+                        // resolved in this index. Never mark inherited geometry.
+                        geometry["index_chart"] = json!(true);
+                    }
                     if !selected
                         && operation.orientation.is_none()
                         && operation.kind != strategy_targets::SWARF_FINISH
@@ -4134,7 +4142,15 @@ fn index_frame_templates(
     setup["rotation"] = json!(index_rows);
     setup["origin_model"] = json!(origin_model);
     setup["stock"] = json!({"min":min, "max":max});
-    let flats = plan::indexed_flats(part, &setup)?;
+    let sections = plan::indexed_sections(part, &setup, operation.kind)?;
+    if operation.kind == spec::OpKind::OutsideProfile {
+        // In particular do not mix in setup-frame wall bands. The same
+        // face IDs can bound a different section after indexing.
+        return Ok(IndexTemplates {
+            templates: sections,
+            setup,
+        });
+    }
     // Holes down the index axis are found in its chart. The setup's own
     // hole templates are placed in the setup's frame and are left out, so a
     // pick of a hole the setup also drills selects it in the chart.
@@ -4160,7 +4176,7 @@ fn index_frame_templates(
             }
             turned
         })
-        .chain(flats)
+        .chain(sections)
         .chain(holes)
         .chain(edges)
         .collect();

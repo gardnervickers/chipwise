@@ -75,3 +75,17 @@ The earlier Bridge trials omitted the STEP occurrence's 90° rotation about X. D
 The control uses two picked end faces per relief and repeats both pairs at A90° and A270°. G54 is at model X93. With the Ø4 flat end mill, the posted feeds cross the three gap centers at X18 and X74, Z−13, 0 and 13 in model coordinates. One direction reached the midplane and the other went 0.2 mm past. For each linear block reaching the 2 mm waist, compare its projected cutter disk with the straight tab sides and the R2.25 root fillets. Both endpoints stayed on the same side of each tab, within the convex region clear of its rounded roots. The smallest waist clearance was 0.347 mm. The pads remain attached. This check covers relief access and tab retention only. The center bar still needs finishing.
 
 Both jobs are review inputs. The checks assume nominal geometry and linear interpolation between decoded endpoints. They do not verify machine travel without measured offsets, initial axis position, controller-managed M6/G28, blending, cutting loads, tab strength or workholding.
+
+## Automatic holding tabs
+
+Open [drilled-plate.step](../../../fixtures/coupons/drilled-plate.step) with each saved job below. The 40 × 30 × 10 mm plate has no modeled tabs. These trials isolate separation, so the center hole is intentionally unmachined. All three use a 4 mm flat end mill, a 2 mm maximum stepdown and **2D Contour → Geometry → Holding tabs**. The requested bridges are 3 mm wide and 2 mm thick.
+
+| Job | Blank (mm) | Expected remaining material |
+| --- | --- | --- |
+| [Window](replays/window-tabs.chipwise.json) | 66 × 56 × 10 | Four bridges join the plate to its surrounding frame at the underside. |
+| [Rotary ends](replays/rotary-end-tabs.chipwise.json) | 72 × 30 × 10 | Two open guides at A0° and A180° leave two bridges on each end at Y ±7.5. Extending each end of the cut by 6 mm keeps the same spacing. |
+| [Rotary window](replays/rotary-window-tabs.chipwise.json) | 66 × 56 × 10 | Opposing closed profiles leave five centered bridges. Each cut overlaps the midplane by 0.25 mm. The odd count exposes a pattern that changes phase after indexing. |
+
+Check the final stock at model X ±22 along Y and, for the closed profiles, at Y ±17 along X. The window bridges span model Z 0–2 and the rotary bridges span Z 4–6. A rectangular bridge needs a 7 mm tool-center plateau for a 4 mm cutter to leave 3 mm of material. The [stock regression](../../../../crates/chipwise-cam/tests/centered_tabs.rs) counts the intervals on both sides of the bridge midplane and probes above and below them where stock exists.
+
+The rotary examples use an X axis through model (0, 0, 5). Both indexed operations are explicit. Keep the projected guides, physical side, cutter and tab settings matched when editing. Inspect the final stock after any other operations. The jobs omit real fixtures and provide no evidence of grip, bridge strength, machine travel or controller behavior.

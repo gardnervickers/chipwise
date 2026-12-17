@@ -1,4 +1,5 @@
 use axum::http::{Request, header};
+use chipwise_cam::spec::settings::{HOLDING_TABS, TAB_PLACEMENT, TAB_PLANE, TABS};
 use tower::ServiceExt;
 
 use crate::common::*;
@@ -17,9 +18,15 @@ async fn operation_kinds_match_the_workbench_fixture() {
             lines.insert(format!("native {native}"));
         }
         for field in kind["schema"]["fields"].as_array().unwrap() {
-            lines.insert(format!("setting {}", field["key"].as_str().unwrap()));
+            let key = field["key"].as_str().unwrap();
+            lines.insert(format!("setting {key}"));
             if let Some(native) = field["native"].as_str() {
-                lines.insert(format!("setting {native}"));
+                // Only top-level names belong to the setting literal guard.
+                if HOLDING_TABS[1..].iter().any(|member| member.client == key) {
+                    lines.insert(format!("member {}.{native}", TABS.native));
+                } else {
+                    lines.insert(format!("setting {native}"));
+                }
             }
         }
     }
@@ -34,6 +41,53 @@ async fn operation_kinds_match_the_workbench_fixture() {
         actual == expected,
         "operation kind names changed; diff against {}",
         path.display()
+    );
+
+    let manifest = get("/api/manifest").await;
+    let planes: Vec<_> = manifest["toolpathKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|kind| {
+            kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["key"] == TAB_PLANE.client)
+                .map(move |field| (&kind["id"], field))
+        })
+        .collect();
+    assert_eq!(planes.len(), 1);
+    let (kind, plane) = planes[0];
+    assert_eq!(kind, "contour");
+    assert_eq!(plane["step"], "geometry");
+    assert_eq!(plane["type"], "choice");
+    assert_eq!(plane["default"], "bottom");
+    assert_eq!(plane["native"], "plane");
+    assert_eq!(
+        plane["choices"],
+        json!([{"value":"bottom","label":"Stock bottom"},{"value":"center","label":"Stock center"}])
+    );
+    assert_eq!(
+        plane["visibleWhen"],
+        json!({"key":"holdingTabs","truthy":true})
+    );
+    assert_eq!(plane["help"]["figure"], "bridgePlane");
+    let contour = manifest["toolpathKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "contour")
+        .unwrap();
+    let placement = contour["schema"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == TAB_PLACEMENT.client)
+        .unwrap();
+    assert_eq!(
+        placement["choices"],
+        json!([{"value":"auto","label":"Number of tabs"},{"value":"spacing","label":"By distance"},{"value":"positions","label":"At positions"}])
     );
 }
 

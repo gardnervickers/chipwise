@@ -26,6 +26,14 @@ kind trace
 kind waterline
 kind wrapped_pocket
 kind wrapped_trace
+member tabs.count
+member tabs.height
+member tabs.placement
+member tabs.plane
+member tabs.positions
+member tabs.shape
+member tabs.spacing_mm
+member tabs.width
 native counterbore
 native drilling
 native edge_chamfer
@@ -88,7 +96,6 @@ setting contactOffset
 setting contact_offset_mm
 setting containment
 setting coolant
-setting count
 setting crossoverSlope
 setting crossover_slope_deg
 setting cutDirection
@@ -196,10 +203,8 @@ setting peck_mm
 setting pilot_diameter_mm
 setting pitch
 setting pitch_mm
-setting placement
 setting plunge
 setting plunge_mm_min
-setting positions
 setting profileStart
 setting ra
 setting radialEngagementPct
@@ -242,7 +247,6 @@ setting roughing_stepover_mm
 setting rpm
 setting runPast
 setting run_past_mm
-setting shape
 setting side
 setting slopeMax
 setting slopeMin
@@ -256,7 +260,6 @@ setting slotWidth
 setting slot_finish_end
 setting slot_start_end
 setting slot_width_mm
-setting spacing_mm
 setting spindle_rpm
 setting spot_diameter_mm
 setting springPasses
@@ -281,6 +284,7 @@ setting surface_finish_ra
 setting tabCount
 setting tabHeight
 setting tabPlacement
+setting tabPlane
 setting tabPositions
 setting tabShape
 setting tabSpacing
@@ -313,5 +317,4 @@ setting trace_depth_to
 setting traversal
 setting whenBlocked
 setting when_blocked
-setting width
 setting width_mm

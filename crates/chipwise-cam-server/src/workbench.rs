@@ -1187,9 +1187,15 @@ mod tests {
             field("contour", "startingStock")["visibleWhen"],
             json!({"authoredOr":{"key":"contourMode","equals":"wall"}})
         );
+        assert_eq!(
+            field("contour", "breakthrough")["visibleWhen"],
+            json!({"authoredOr":{"all":[
+                {"key":"contourMode","equals":"profile"},
+                {"not":{"all":[{"key":"holdingTabs","truthy":true},{"key":"tabPlane","equals":"center"}]}}
+            ]}})
+        );
         for key in [
             "holdingTabs",
-            "breakthrough",
             "roughingStepdown",
             "roughingStepover",
             "roughingFeed",

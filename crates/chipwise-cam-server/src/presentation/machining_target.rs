@@ -6,7 +6,7 @@ use chipwise::strategy::select::{Selection, Target as Scope};
 use chipwise_cam::intent::{
     Bands, ChamferIntent, ContourDirection, HoleIntent, HoleKind, HoleStop, MachiningIntent,
     ProfileIntent, RestSource, RotaryBandIntent, RoughingIntent, SlotEnd, SurfaceFinish,
-    SurfaceIntent, SwarfInput, Target, Traversal, WallIntent,
+    SurfaceIntent, SwarfInput, TabPlane, Target, Traversal, WallIntent,
 };
 use chipwise_geom::PointIn;
 use serde::Serialize;
@@ -446,7 +446,17 @@ fn profile(goal: &ProfileIntent) -> Readout {
         ]);
     }
     if let Some(tabs) = &goal.tabs {
-        facts.extend([mm("Tab width", tabs.width), mm("Tab height", tabs.height)]);
+        let plane = match tabs.plane {
+            TabPlane::StockBottom => "Stock bottom",
+            TabPlane::StockCenter => "Stock center",
+        };
+        let datum = tabs.plane.level(goal.stock_bottom_z, goal.stock_top_z);
+        facts.extend([
+            fact("Tab plane", plane),
+            mm("Tab width", tabs.requested.width),
+            mm("Tab height", tabs.requested.height),
+            mm("Tab top Z", datum + tabs.rise_mm()),
+        ]);
     }
     Readout::new(
         format!(

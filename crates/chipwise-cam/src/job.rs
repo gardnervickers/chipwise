@@ -1756,17 +1756,13 @@ impl CutContext<'_> {
             model == CutModel::OutsideProfile && crate::engine::contour::has_walls(target);
         let outside_profile = model == CutModel::OutsideProfile && !wall_bands;
         let full_depth_finish = single_depth && model == CutModel::OutsideProfile;
-        // A generated exterior profile normally stops at its part target.
-        // Tabs replace that continuous web with local bridges at stock bottom.
-        let tabbed_stock_profile = outside_profile
-            && target["target_key"] == "outside"
-            && matches!(
-                wanted[setting::SIDE.native].as_str(),
-                None | Some("outside")
-            )
-            && wanted[setting::TABS.native].is_object();
-        let floor = if tabbed_stock_profile {
-            Some(stock_bottom)
+        // Size tabbed profiles to the same default plane as Heights,
+        // irrespective of how the guide was selected. Explicit bottoms
+        // still go through the normal reach and fixture checks below.
+        let floor = if outside_profile
+            && let Some(plane) = params::tab_plane(&wanted[setting::TABS.native])?
+        {
+            Some(plane.level(stock_bottom, stock_top))
         } else {
             floor
         };

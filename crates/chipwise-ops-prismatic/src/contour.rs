@@ -8,6 +8,7 @@
 pub mod bands;
 mod metric;
 mod stock;
+mod tab_sites;
 #[cfg(test)]
 mod tests;
 
@@ -135,7 +136,8 @@ pub struct Finishing {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tabs {
     /// Count or physical spacing, or explicit centers on the source boundary
-    /// as chart positions. Arc-length centers refer to the offset contour.
+    /// as chart positions. Arc lengths follow the unextended authored open
+    /// boundary, or the offset contour for a closed boundary.
     pub placement: TabPlacement,
     /// Shape of the depth changes at either end.
     pub shape: TabShape,
@@ -145,7 +147,7 @@ pub struct Tabs {
     pub height: f64,
     /// Minimum distance from a tab to a non-tangent joint.
     pub corner_clearance: f64,
-    /// Extra distance from a tab to the start of the loop, beyond the cutter
+    /// Extra distance from a tab to the loop seam or either open endpoint, beyond the cutter
     /// radius the tab already keeps: the reach of a lead that enters or
     /// leaves there at full depth.
     pub seam_clearance: f64,
@@ -227,7 +229,8 @@ pub struct Contour {
     pub finishing: Option<Finishing>,
     /// Repeat the final tool-centre path at the floor.
     pub spring_pass: bool,
-    /// Optional holding tabs on closed paths.
+    /// Automatic placement is per boundary. Explicit XY positions each
+    /// select the closest nominal boundary and must be unambiguous.
     pub tabs: Option<Tabs>,
     /// Ordering of boundaries and axial levels.
     pub ordering: Ordering,
@@ -259,39 +262,71 @@ pub struct PreparedContour {
     pub notes: Vec<OffsetNote>,
 }
 
-struct ExtendedProfile<'a> {
+/// A contour with optional open travel and shared nominal tab placement.
+pub struct ContourPattern<'a> {
     profile: &'a Contour,
-    bounds: Aabb2,
-    distance: f64,
+    travel: Option<OpenTravel>,
+    nominal: Option<Tabs>,
 }
 
-impl Pattern for ExtendedProfile<'_> {
+struct OpenTravel {
+    bounds: Aabb2,
+    distance: Option<f64>,
+    start: f64,
+    end: f64,
+}
+
+impl ContourPattern<'_> {
+    /// Place automatic holding tabs from the specified nominal dimensions
+    /// before checking the actual cut and lead clearances of this setup.
+    pub fn with_part_frame_tabs(mut self, nominal: Option<&Tabs>) -> Self {
+        self.nominal = nominal.cloned();
+        self
+    }
+}
+
+impl Pattern for ContourPattern<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        if !matches!(
-            ctx.chart.standard(),
-            Some(chipwise_camcore::chart::StandardChart::Plane(_))
-        ) {
-            return Err(self.profile.error(
-                ctx,
-                PlanErrorKind::InvalidInput,
-                "Stock exits require a planar millimetre chart.",
-            ));
-        }
-        let window = self.bounds.expanded(self.distance);
-        if !positive(self.distance)
-            || !window.min.is_finite()
-            || !window.max.is_finite()
-            || !self.bounds.min.cmplt(self.bounds.max).all()
-        {
-            return Err(self.profile.error(
-                ctx,
-                PlanErrorKind::InvalidInput,
-                "Supply valid stock bounds and a positive exit distance.",
-            ));
-        }
+        let mode = if let Some(travel) = &self.travel {
+            if !matches!(
+                ctx.chart.standard(),
+                Some(chipwise_camcore::chart::StandardChart::Plane(_))
+            ) {
+                return Err(self.profile.error(
+                    ctx,
+                    PlanErrorKind::InvalidInput,
+                    "Stock exits require a planar millimetre chart.",
+                ));
+            }
+            let window = travel
+                .distance
+                .map(|distance| travel.bounds.expanded(distance));
+            if travel.distance.is_some_and(|distance| !positive(distance))
+                || !nonnegative(travel.start)
+                || !nonnegative(travel.end)
+                || window.is_some_and(|window| !window.min.is_finite() || !window.max.is_finite())
+                || !travel.bounds.min.is_finite()
+                || !travel.bounds.max.is_finite()
+                || !travel.bounds.min.cmplt(travel.bounds.max).all()
+            {
+                return Err(self.profile.error(
+                    ctx,
+                    PlanErrorKind::InvalidInput,
+                    "Supply valid stock bounds and nonnegative open travel distances.",
+                ));
+            }
+            ProfileMode::OpenTravel {
+                bounds: travel.bounds,
+                window,
+                start: travel.start,
+                end: travel.end,
+            }
+        } else {
+            ProfileMode::Cut
+        };
         Ok(self
             .profile
-            .prepare_profile(ctx, ProfileMode::BeyondStock(window), MAX_PASSES)?
+            .prepare_profile_impl(ctx, mode, MAX_PASSES, self.nominal.as_ref())?
             .passes)
     }
 }
@@ -327,10 +362,50 @@ impl Contour {
     /// millimetres past the blank rectangle in the operation's plane chart.
     /// Existing longer extensions are retained. Closed loops are unchanged.
     pub fn beyond_stock(&self, bounds: Aabb2, distance: f64) -> impl Pattern + '_ {
-        ExtendedProfile {
+        ContourPattern {
             profile: self,
-            bounds,
-            distance,
+            travel: Some(OpenTravel {
+                bounds,
+                distance: Some(distance),
+                start: 0.0,
+                end: 0.0,
+            }),
+            nominal: None,
+        }
+    }
+
+    /// Extend open cutter paths tangentially in authored endpoint order.
+    /// Holding tabs are placed on the original boundary within the nominal
+    /// stock bounds. A positive exit distance also extends the path beyond
+    /// those bounds. Closed boundaries are unchanged.
+    pub fn with_open_travel(
+        &self,
+        start: f64,
+        end: f64,
+        bounds: Aabb2,
+        distance: f64,
+    ) -> ContourPattern<'_> {
+        ContourPattern {
+            profile: self,
+            travel: Some(OpenTravel {
+                bounds,
+                distance: (distance != 0.0).then_some(distance),
+                start,
+                end,
+            }),
+            nominal: None,
+        }
+    }
+
+    /// Use the nominal guide and its part-frame orientation for
+    /// automatic tab placement. Supply the same nominal tab dimensions on
+    /// opposing setups. The actual passes still check their individual
+    /// cutter paths, tab lifts and entry clearances.
+    pub fn with_part_frame_tabs(&self, nominal: &Tabs) -> ContourPattern<'_> {
+        ContourPattern {
+            profile: self,
+            travel: None,
+            nominal: Some(nominal.clone()),
         }
     }
 
@@ -379,7 +454,15 @@ impl Contour {
     }
 
     fn prepare_complete(&self, ctx: &PatternCtx<'_>) -> Result<PreparedContour, PlanError> {
-        self.prepare_profile(ctx, ProfileMode::Cut, MAX_PASSES)
+        self.prepare_with_tab_sites(ctx, None)
+    }
+
+    fn prepare_with_tab_sites(
+        &self,
+        ctx: &PatternCtx<'_>,
+        nominal: Option<&Tabs>,
+    ) -> Result<PreparedContour, PlanError> {
+        self.prepare_profile_impl(ctx, ProfileMode::Cut, MAX_PASSES, nominal)
     }
 
     fn prepare_profile(
@@ -387,6 +470,16 @@ impl Contour {
         ctx: &PatternCtx<'_>,
         mode: ProfileMode,
         pass_limit: usize,
+    ) -> Result<PreparedContour, PlanError> {
+        self.prepare_profile_impl(ctx, mode, pass_limit, None)
+    }
+
+    fn prepare_profile_impl(
+        &self,
+        ctx: &PatternCtx<'_>,
+        mode: ProfileMode,
+        pass_limit: usize,
+        nominal: Option<&Tabs>,
     ) -> Result<PreparedContour, PlanError> {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let steps = self.levels(ctx, mode, pass_limit)?;
@@ -410,12 +503,21 @@ impl Contour {
             tolerance_mm: tolerance.clamp(1.0e-7, 0.01),
         };
 
-        for (boundary_index, boundary) in self.boundaries.iter().enumerate() {
+        let layouts = self.tabs_by_boundary(ctx, tolerance)?;
+        for (boundary_index, (boundary, layout)) in self.boundaries.iter().zip(layouts).enumerate()
+        {
             let at = |kind, message| boundary.error(ctx, self.floor, kind, message);
             let start = boundary.contour.segments()[0].from();
             let orientation = chart_orientation(ctx, start, self.floor)
                 .map_err(|message| at(PlanErrorKind::InvalidInput, message))?;
             let mut previous = None;
+            let mut fixed_tab_sites = None;
+            let nominal = nominal.filter(|tabs| {
+                matches!(
+                    tabs.placement,
+                    TabPlacement::Count(_) | TabPlacement::Spacing(_)
+                )
+            });
             for (level, step) in steps.iter().enumerate() {
                 ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                 let distance = if boundary.side == Side::On {
@@ -423,7 +525,7 @@ impl Contour {
                 } else {
                     radius + self.radial_stock + step.finish_stock
                 };
-                let tabs = self.tabs.as_ref().filter(|tabs| {
+                let tabs = layout.as_ref().filter(|tabs| {
                     (!step.finishing || tabs.on_finishing) && step.depth < self.floor + tabs.height
                 });
                 let frame = if distance > 0.0 || tabs.is_some() {
@@ -448,6 +550,48 @@ impl Contour {
                     continue;
                 };
                 let rings = &offset.rings;
+                if let Some(tabs) = tabs.filter(|_| !boundary.contour.is_closed()) {
+                    if rings.len() != 1 {
+                        return Err(boundary.tab_error(
+                            ctx,
+                            step.depth,
+                            frame,
+                            Plane2dError::Topology(
+                                "Holding tabs require one continuous open cutter path per boundary",
+                            ),
+                        ));
+                    }
+                    if fixed_tab_sites.is_none() {
+                        let mut layout = nominal.unwrap_or(tabs).clone();
+                        if nominal.is_some() {
+                            // Lead clearance belongs to the actual cutter path.
+                            layout.seam_clearance = 0.0;
+                        }
+                        fixed_tab_sites =
+                            Some(boundary.open_tab_sites(
+                                ctx, self.floor, &layout, radius, tolerance, mode,
+                            )?);
+                    }
+                } else if tabs.is_some()
+                    && let Some(nominal) = nominal
+                {
+                    if rings.len() != 1 {
+                        return Err(boundary.tab_error(
+                            ctx,
+                            step.depth,
+                            frame,
+                            Plane2dError::Topology(
+                                "Part-frame holding tabs require one closed cutter path per boundary",
+                            ),
+                        ));
+                    }
+                    if fixed_tab_sites.is_none() {
+                        fixed_tab_sites =
+                            Some(boundary.part_frame_tab_sites(
+                                ctx, self.floor, nominal, radius, tolerance,
+                            )?);
+                    }
+                }
                 if rings.is_empty() && !matches!(mode, ProfileMode::Inspect) {
                     return Err(boundary.error(
                         ctx, step.depth, PlanErrorKind::CutterTooLarge,
@@ -469,41 +613,55 @@ impl Contour {
                     } else {
                         ring.clone()
                     };
-                    let ring = if let ProfileMode::BeyondStock(window) = mode
-                        && !ring.is_closed()
-                    {
-                        boundary
-                            .extend_to_window(ring, window, tolerance)
-                            .map_err(|e| boundary.geometry_error(ctx, step.depth, e))?
-                    } else {
-                        ring
-                    };
                     let part_tabs = tabs
                         .map(|tabs| {
-                            let placement =
-                                if let TabPlacement::Positions(positions) = &tabs.placement {
-                                    let positions = positions
-                                        .iter()
-                                        .map(|&q| frame.physical(q))
-                                        .collect::<Vec<_>>();
-                                    TabPlacement::ArcLengths(tab_positions_on_path(
-                                        &offset.source,
-                                        &ring,
-                                        &positions,
-                                        tabs.width / 2.0,
-                                        distance + fitting_share,
-                                        tolerance,
-                                    )?)
-                                } else {
-                                    tabs.placement.clone()
-                                };
+                            let placement = if let Some(sites) = &fixed_tab_sites {
+                                project_fixed_tab_sites(
+                                    &offset.source,
+                                    &ring,
+                                    sites,
+                                    frame,
+                                    distance,
+                                    fitting_share,
+                                    tolerance,
+                                )?
+                            } else if let TabPlacement::Positions(positions) = &tabs.placement {
+                                let positions = positions
+                                    .iter()
+                                    .map(|&q| frame.physical(q))
+                                    .collect::<Vec<_>>();
+                                TabPlacement::ArcLengths(tab_positions_on_path(
+                                    &offset.source,
+                                    &ring,
+                                    &positions,
+                                    tabs.width / 2.0,
+                                    distance + fitting_share,
+                                    tolerance,
+                                )?)
+                            } else {
+                                tabs.placement.clone()
+                            };
                             tabs.for_ring(
                                 &ring, self.floor, step.depth, radius, tolerance, placement,
                             )
                         })
                         .transpose()
                         .map_err(|error| boundary.tab_error(ctx, step.depth, frame, error))?;
-                    let (mut contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    let (mut contour, mut tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    if let ProfileMode::OpenTravel {
+                        window, start, end, ..
+                    } = mode
+                        && !contour.is_closed()
+                    {
+                        let (start, end) = if reverse { (end, start) } else { (start, end) };
+                        let (extended, prefix) = boundary
+                            .extend_for_travel(contour, start, end, window, tolerance)
+                            .map_err(|e| boundary.geometry_error(ctx, step.depth, e))?;
+                        contour = extended;
+                        for tab in &mut tabs {
+                            tab.at += prefix;
+                        }
+                    }
                     if self.overlap > 0.0
                         && tabs.is_empty()
                         && contour.is_closed()
@@ -676,18 +834,6 @@ impl Contour {
                     "Supply positive tab sizes and placement, a tab top within the cut, and nonnegative corner clearance.",
                 ));
             }
-            if let Some(boundary) = self
-                .boundaries
-                .iter()
-                .find(|boundary| !boundary.contour.is_closed())
-            {
-                return Err(boundary.error(
-                    ctx,
-                    self.floor,
-                    PlanErrorKind::HoldingTabPlacement,
-                    "Holding tabs require closed boundaries.".into(),
-                ));
-            }
         }
         let reserve = finishing.stepover * finishing.count as f64;
         if !(reserve + self.radial_stock).is_finite() {
@@ -775,7 +921,12 @@ impl Contour {
 enum ProfileMode {
     Inspect,
     Cut,
-    BeyondStock(Aabb2),
+    OpenTravel {
+        bounds: Aabb2,
+        window: Option<Aabb2>,
+        start: f64,
+        end: f64,
+    },
     /// Known radial stock and maximum preparation increment, in mm.
     Band {
         allowance: f64,
@@ -838,22 +989,124 @@ impl Boundary {
         }
     }
 
-    fn extend_to_window(
+    fn open_tab_sites(
+        &self,
+        ctx: &PatternCtx<'_>,
+        floor: f64,
+        tabs: &Tabs,
+        radius: f64,
+        tolerance: f64,
+        mode: ProfileMode,
+    ) -> Result<Vec<Point2>, PlanError> {
+        let frame = MetricFrame::for_level(ctx.chart, self.contour.segments()[0].from(), floor)
+            .map_err(|message| {
+                self.error(ctx, floor, PlanErrorKind::HoldingTabPlacement, message)
+            })?;
+        let tab_error = |error| self.tab_error(ctx, floor, frame, error);
+        let (mut source, _) = frame
+            .to_physical(&self.contour, tolerance)
+            .map_err(tab_error)?;
+        let placement = match &tabs.placement {
+            TabPlacement::Count(_) | TabPlacement::Spacing(_) => {
+                // Use one physical direction even when travel alternates or a
+                // host supplies the same open boundary from the opposite end.
+                let chart_point = |point| {
+                    ctx.chart
+                        .lift(frame.chart(point), floor)
+                        .map(|at| at.point)
+                        .map_err(|error| {
+                            self.error(
+                                ctx,
+                                floor,
+                                PlanErrorKind::HoldingTabPlacement,
+                                error.to_string(),
+                            )
+                        })
+                };
+                let delta = chart_point(source.segments().last().unwrap().to())?
+                    - chart_point(source.segments()[0].from())?;
+                let dominant = delta.abs().max_element();
+                let sign = delta
+                    .to_array()
+                    .into_iter()
+                    .find(|component| component.abs() >= dominant - tolerance)
+                    .unwrap_or(0.0);
+                if sign < 0.0 {
+                    source = source.reversed();
+                }
+                tabs.placement.clone()
+            }
+            TabPlacement::Positions(positions) => TabPlacement::Positions(
+                positions
+                    .iter()
+                    .map(|&point| frame.physical(point))
+                    .collect(),
+            ),
+            _ => tabs.placement.clone(),
+        };
+        let plan = tabs
+            .plan(&source, radius, tolerance, placement)
+            .map_err(tab_error)?;
+        let mut sites = Vec::with_capacity(plan.intervals().len());
+        for (index, interval) in plan.intervals().iter().enumerate() {
+            let along = interval.start_mm.midpoint(interval.end_mm);
+            let point = source.point_at(along);
+            if let ProfileMode::OpenTravel { bounds, .. } = mode {
+                // OpenTravel requires a planar millimetre chart, so the
+                // authored material width is measured in the same plane.
+                let half = tabs.width / 2.0;
+                let span = source
+                    .sub_contour(along - half, along + half, tolerance)
+                    .map_err(tab_error)?
+                    .bounds();
+                let bounds = bounds.expanded(tolerance);
+                if !bounds.contains_point(frame.chart(span.min))
+                    || !bounds.contains_point(frame.chart(span.max))
+                {
+                    return Err(tab_error(Plane2dError::TabSite {
+                        number: index + 1,
+                        point: Some(point),
+                        reason:
+                            "The tab's material width extends outside the nominal stock bounds."
+                                .into(),
+                    }));
+                }
+            }
+            sites.push(frame.chart(point));
+        }
+        Ok(sites)
+    }
+
+    fn extend_for_travel(
         &self,
         contour: Contour2,
-        window: Aabb2,
+        mut start: f64,
+        mut end: f64,
+        window: Option<Aabb2>,
         tolerance: f64,
-    ) -> Result<Contour2, Plane2dError> {
-        let first = contour.segments()[0];
-        let last = *contour.segments().last().unwrap();
-        let start = exit_distance(window, first.from(), -first.tangent_at(0.)?.get());
-        let end = exit_distance(window, last.to(), last.tangent_at(1.)?.get());
-        Ok(Self {
+    ) -> Result<(Contour2, f64), Plane2dError> {
+        if let Some(window) = window {
+            let first = contour.segments()[0];
+            let last = *contour.segments().last().unwrap();
+            start = start.max(exit_distance(
+                window,
+                first.from(),
+                -first.tangent_at(0.)?.get(),
+            ));
+            end = end.max(exit_distance(window, last.to(), last.tangent_at(1.)?.get()));
+        }
+        let extended = Self {
             contour,
             side: self.side,
         }
         .extended(start, end, tolerance)?
-        .contour)
+        .contour;
+        let prefix = if start > 0.0 {
+            extended.segments()[0].length()
+        } else {
+            0.0
+        };
+        Ok((extended, prefix))
     }
 
     /// Run an open boundary on past its ends in a straight line along the
@@ -1010,6 +1263,45 @@ impl Boundary {
             material_on_right != climb
         }
     }
+}
+
+fn project_fixed_tab_sites(
+    source: &Contour2,
+    ring: &Contour2,
+    sites: &[Point2],
+    frame: MetricFrame,
+    distance: f64,
+    fitting_share: f64,
+    tolerance: f64,
+) -> Result<TabPlacement, Plane2dError> {
+    let points = sites
+        .iter()
+        .map(|&point| frame.physical(point))
+        .collect::<Vec<_>>();
+    let positions = tab_positions_on_path(
+        source,
+        ring,
+        &points,
+        fitting_share,
+        distance + fitting_share,
+        tolerance,
+    )?;
+    let allowed = fitting_share + tolerance;
+    for (index, (&point, &along)) in points.iter().zip(&positions).enumerate() {
+        let hit = ring.point_at(along);
+        if ((hit - point).length() - distance).abs() > allowed
+            || (source.closest_point(hit) - point).length() > allowed
+        {
+            return Err(Plane2dError::TabSite {
+                number: index + 1,
+                point: Some(point),
+                reason:
+                    "The offset cutter path does not preserve the tab site on its source boundary."
+                        .into(),
+            });
+        }
+    }
+    Ok(TabPlacement::ArcLengths(positions))
 }
 
 impl Tabs {

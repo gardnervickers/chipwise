@@ -82,6 +82,165 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() <= TOL, "{actual} != {expected}");
 }
 
+fn open_polyline(vertices: &[[f64; 3]]) -> Contour2 {
+    Contour2::from_bulges(vertices, false, TOL).unwrap()
+}
+
+#[test]
+fn open_line_tabs_use_midpoints_of_equal_intervals() {
+    let path = open_polyline(&[[0.0, 0.0, 0.0], [18.0, 0.0, 0.0], [36.0, 0.0, 0.0]]);
+    for path in [path.reversed(), path] {
+        for placement in [TabPlacement::Count(3), TabPlacement::Spacing(11.0)] {
+            let mut spec = options(placement, TabShape::Rectangle);
+            spec.corner_clearance_mm = 10.0;
+            spec.seam_clearance_mm = 2.0;
+            let plan = plan_tabs(&path, &spec, TOL).unwrap();
+            assert_eq!(plan.contour(), &path);
+            assert_eq!(plan.seam_offset_mm(), 0.0);
+            assert_eq!(plan.intervals().len(), 3);
+            for (tab, at) in plan.intervals().iter().zip([6.0, 18.0, 30.0]) {
+                close(tab.start_mm, at - 3.0);
+                close(tab.end_mm, at + 3.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn open_tabs_adapt_to_internal_corners_without_wrapping() {
+    let path = open_polyline(&[[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 40.0, 0.0]]);
+    let mut spec = options(
+        TabPlacement::Count(3),
+        TabShape::Trapezoid { rise_per_mm: 1.0 },
+    );
+    spec.height_mm = 2.0;
+    spec.seam_clearance_mm = 1.0;
+    spec.corner_clearance_mm = 5.0;
+    let plan = plan_tabs(&path, &spec, TOL).unwrap();
+    assert_eq!(plan.intervals().len(), 3);
+    assert!(plan.intervals()[0].start_mm - spec.height_mm >= 10.0);
+    assert!(plan.intervals()[2].end_mm + spec.height_mm <= 44.0);
+    for pair in plan.intervals().windows(2) {
+        assert!(pair[1].start_mm - pair[0].end_mm > 2.0 * spec.height_mm);
+    }
+    let profile = plan.depth_profile(-3.0, -3.0).unwrap();
+    for at in [0.0, 5.0, 45.0] {
+        close(profile.depth_at(at), -3.0);
+    }
+    spec.placement = TabPlacement::Count(4);
+    assert!(matches!(
+        plan_tabs(&path, &spec, TOL),
+        Err(Plane2dError::TabSite { .. })
+    ));
+
+    // The corner is 36.8 mm along the contour from this tab. Only
+    // wrapping past the end to the start would put it within clearance.
+    spec.shape = TabShape::Rectangle;
+    spec.seam_clearance_mm = 0.0;
+    spec.corner_clearance_mm = 6.0;
+    spec.placement = TabPlacement::ArcLengths(vec![41.8]);
+    let plan = plan_tabs(&path, &spec, TOL).unwrap();
+    close(plan.intervals()[0].start_mm, 38.8);
+
+    // The directions of the first and last segments also differ. They
+    // must not impose an artificial corner at the start of the path.
+    let path = open_polyline(&[[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [30.0, 15.0, 0.0]]);
+    spec.placement = TabPlacement::Count(4);
+    let plan = plan_tabs(&path, &spec, TOL).unwrap();
+    close(plan.intervals()[0].start_mm, 2.625);
+}
+
+#[test]
+fn open_arc_explicit_positions_preserve_the_path_in_both_directions() {
+    let radial = |at: f64| Point2::new(at.cos(), at.sin());
+    let arc = |radius| {
+        Contour2::new(
+            vec![Seg2::Arc {
+                from: Point2::X * radius,
+                to: Point2::Y * radius,
+                center: Point2::ZERO,
+                ccw: true,
+            }],
+            false,
+            TOL,
+        )
+        .unwrap()
+    };
+    let boundary = arc(18.0);
+    let path = arc(20.0);
+    let xy = [radial(0.8) * 18.0];
+    for (boundary, path, expected) in [
+        (boundary.reversed(), path.reversed(), 10.0 * PI - 16.0),
+        (boundary, path, 16.0),
+    ] {
+        let sites = tab_positions_on_path(&boundary, &path, &xy, 0.0, 2.0, TOL).unwrap();
+        for placement in [
+            TabPlacement::ArcLengths(sites),
+            TabPlacement::Positions(vec![radial(0.8) * 20.0]),
+        ] {
+            let plan = plan_tabs(&path, &options(placement, TabShape::Triangle), TOL).unwrap();
+            assert_eq!(plan.contour(), &path);
+            assert_eq!(plan.seam_offset_mm(), 0.0);
+            let [tab] = plan.intervals() else {
+                panic!("expected one tab")
+            };
+            close(tab.start_mm, expected - 2.0);
+            close(tab.end_mm, expected + 2.0);
+            let profile = plan.depth_profile(-3.0, -3.0).unwrap();
+            close(profile.depth_at(expected), 0.0);
+            close(profile.depth_at(expected - 3.0), -3.0);
+            close(profile.depth_at(expected + 3.0), -3.0);
+            let pieces = path.split_at(&profile.breakpoints_mm(), TOL).unwrap();
+            assert!(
+                pieces
+                    .iter()
+                    .all(|piece| matches!(piece.segments(), [Seg2::Arc { .. }]))
+            );
+        }
+    }
+}
+
+#[test]
+fn open_explicit_tabs_reject_endpoints_clearance_overlap_and_invalid_picks() {
+    let path = open_polyline(&[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0]]);
+    for (placement, expected) in [
+        (TabPlacement::ArcLengths(vec![0.0]), "endpoint"),
+        (TabPlacement::ArcLengths(vec![40.0]), "endpoint"),
+        (
+            TabPlacement::Positions(vec![Point2::new(20.0, 20.0)]),
+            "endpoint",
+        ),
+        (TabPlacement::ArcLengths(vec![6.5]), "endpoint"),
+        (TabPlacement::ArcLengths(vec![33.5]), "endpoint"),
+        (TabPlacement::ArcLengths(vec![40.1]), "outside"),
+        (TabPlacement::ArcLengths(vec![13.5]), "corner"),
+        (TabPlacement::ArcLengths(vec![26.5]), "corner"),
+        (TabPlacement::ArcLengths(vec![9.0, 9.0]), "overlaps tab 1"),
+        (
+            TabPlacement::Positions(vec![Point2::new(8.0, 5.0)]),
+            "too far",
+        ),
+    ] {
+        let mut spec = options(placement, TabShape::Trapezoid { rise_per_mm: 1.0 });
+        spec.seam_clearance_mm = 1.0;
+        spec.corner_clearance_mm = 1.0;
+        let error = plan_tabs(&path, &spec, TOL).unwrap_err();
+        assert!(
+            matches!(error, Plane2dError::TabSite { ref reason, .. } if reason.contains(expected)),
+            "{error}"
+        );
+    }
+    let error = plan_tabs(
+        &path,
+        &options(TabPlacement::ArcLengths(vec![40.0]), TabShape::Rectangle),
+        TOL,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, Plane2dError::TabSite { point: Some(point), .. } if point == Point2::new(20.0, 20.0))
+    );
+}
+
 /// Where a count of automatic tabs lands, as the middle of each plateau.
 fn tab_places(path: &Contour2, count: usize) -> Vec<Point2> {
     let plan = plan_tabs(

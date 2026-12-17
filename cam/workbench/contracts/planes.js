@@ -49,12 +49,22 @@ export function cutDepthComparison(readout, drill) {
   return `Deepest cut ${around ? 'R' : 'Z'} ${level(cut)} · ${level(Math.abs(delta))} mm ${direction} bottom`;
 }
 
+// A machining choice can change the live reference for an untouched
+// height. Use the same default for the editor, plane labels and dragging,
+// without mutating the shared kind or pinning a computed Z to the job.
+export function heightSlots(block, readout) {
+  return (block?.heights ?? []).map(slot => {
+    const from = readout?.[slot.key]?.defaultFrom;
+    return from ? {...slot, defaultFrom:from} : slot;
+  });
+}
+
 // One row per height the kind takes: its level now and where it came from.
 // About a rotary axis the plan's other levels show too, read-only. A row
 // for the safe surface between orientations follows when there is one.
 export function heightLevels(block, value, readout) {
   const around = radial(readout?.chart);
-  const rows = (block?.heights ?? []).map((slot, i) => ({slot, color:HEIGHT_COLORS[i % HEIGHT_COLORS.length]}))
+  const rows = heightSlots(block, readout).map((slot, i) => ({slot, color:HEIGHT_COLORS[i % HEIGHT_COLORS.length]}))
     .filter(({slot}) => slot.supported || around && readout?.used?.[slot.key])
     .map(({slot, color}) => {
       const set = value?.[slot.key];

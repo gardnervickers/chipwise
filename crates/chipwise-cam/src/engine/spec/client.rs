@@ -301,12 +301,13 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &RAMP_ANGLE,
     &TOOL,
     &TABS,
-    &TAB_COUNT,
+    &TAB_PLANE,
     &TAB_WIDTH,
     &TAB_HEIGHT,
-    &TAB_PLACEMENT,
-    &TAB_SPACING,
     &TAB_SHAPE,
+    &TAB_PLACEMENT,
+    &TAB_COUNT,
+    &TAB_SPACING,
     &TAB_POSITIONS,
 ];
 const DRILL_STROKE_FIELDS: &[&Setting] = &[
@@ -476,6 +477,13 @@ const CONTOUR_BLANK_FIELD: SettingOverride = SettingOverride {
     visible_when: Some(VisibleWhen::AuthoredOr(&CONTOUR_BLANK)),
     ..SettingOverride::EMPTY
 };
+const CENTERED_TABS: VisibleWhen = VisibleWhen::All(&[
+    VisibleWhen::Truthy { key: TABS.client },
+    VisibleWhen::Equals {
+        key: TAB_PLANE.client,
+        value: "center",
+    },
+]);
 
 pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
     (
@@ -502,22 +510,6 @@ pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
     ("roughingFeed", CONTOUR_BLANK_FIELD),
     ("rampAngle", CONTOUR_BLANK_FIELD),
     ("holdingTabs", CONTOUR_BLANK_FIELD),
-    ("tabCount", CONTOUR_BLANK_FIELD),
-    ("tabWidth", CONTOUR_BLANK_FIELD),
-    ("tabHeight", CONTOUR_BLANK_FIELD),
-    ("tabPlacement", CONTOUR_BLANK_FIELD),
-    ("tabShape", CONTOUR_BLANK_FIELD),
-    ("tabPositions", CONTOUR_BLANK_FIELD),
-    (
-        "tabSpacing",
-        SettingOverride {
-            visible_when: Some(VisibleWhen::AuthoredOr(&VisibleWhen::All(&[
-                CONTOUR_BLANK,
-                TAB_SPACING_VISIBLE,
-            ]))),
-            ..SettingOverride::EMPTY
-        },
-    ),
     (
         "startingStock",
         SettingOverride {
@@ -532,7 +524,11 @@ pub(super) const OUTSIDE_PROFILE: &[(&str, SettingOverride)] = &[
         "breakthrough",
         SettingOverride {
             tier: Some(Tier::Panel),
-            ..CONTOUR_BLANK_FIELD
+            visible_when: Some(VisibleWhen::AuthoredOr(&VisibleWhen::All(&[
+                CONTOUR_BLANK,
+                VisibleWhen::Not(&CENTERED_TABS),
+            ]))),
+            ..SettingOverride::EMPTY
         },
     ),
     ("compensation", PANEL),

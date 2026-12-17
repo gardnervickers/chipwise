@@ -336,19 +336,8 @@ impl Draft {
         // to one dimension or a reset keeps its siblings.
         if holding_tab(field) {
             let op = &self.engine.operations[self.operation_index(id)?];
-            if let Some(tabs) = op
-                .overrides
-                .get(fields::TABS.native)
-                .filter(|t| t.is_object())
-            {
-                let params = &mut self.ops.entry(id.into()).or_default().params;
-                params.insert(fields::TABS.client.into(), json!(true));
-                for child in fields::HOLDING_TABS.iter().skip(1) {
-                    if let Some(value) = tabs.get(child.native) {
-                        params.insert(child.client.into(), value.clone());
-                    }
-                }
-            } else if field.client != fields::TABS.client {
+            let edit = self.ops.entry(id.into()).or_default();
+            if !super::seed_holding_tabs(op, edit) && field.client != fields::TABS.client {
                 return Err("Enable holding tabs before editing their dimensions.".into());
             }
         }

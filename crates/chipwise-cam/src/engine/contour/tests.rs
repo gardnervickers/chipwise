@@ -1908,7 +1908,7 @@ fn tabs_and_wear_change_the_profile_motion() {
 
 #[test]
 fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
-    let tabs = super::tabs(&json!({
+    let tabs = super::bridges::tabs(&json!({
         "placement": "spacing", "spacing_mm": 40., "width": 3., "height": 1., "shape": "trapezoid"
     }))
     .unwrap()
@@ -1917,12 +1917,14 @@ fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
     assert!(
         matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.)
     );
-    assert!(super::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err());
+    assert!(
+        super::bridges::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err()
+    );
 }
 
 #[test]
 fn triangular_tab_shape_reaches_the_contour_pattern() {
-    let tabs = super::tabs(&json!({
+    let tabs = super::bridges::tabs(&json!({
         "placement": "spacing", "spacing_mm": 40., "width": 6., "height": 2., "shape": "triangle"
     }))
     .unwrap()
@@ -2124,7 +2126,7 @@ fn profile_intent_holds_tab_size_at_the_blank_bottom_across_breakthroughs() {
         assert_eq!(target.stock_bottom_z, -10.);
         assert_eq!(target.breakthrough_mm, through);
         assert_eq!(target.cut_z, -10. - through);
-        let tab = target.tabs.as_ref().unwrap();
+        let tab = &target.tabs.as_ref().unwrap().requested;
         assert_eq!((tab.width, tab.height), (1., 0.5));
         let depths = depths.into_inner();
         assert_eq!(depths.iter().copied().reduce(f64::min), Some(target.cut_z));

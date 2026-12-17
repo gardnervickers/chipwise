@@ -1975,7 +1975,11 @@ fn client_params(tags: &Map<String, Value>) -> Map<String, Value> {
                 if let Some(value) = tabs.get(setting.native) {
                     params.insert(
                         setting.client.into(),
-                        parameter(value.clone(), source, unit(setting.client)),
+                        parameter(
+                            client_param_value(setting.client, value),
+                            source,
+                            unit(setting.client),
+                        ),
                     );
                 }
             }
@@ -2008,6 +2012,7 @@ fn client_params(tags: &Map<String, Value>) -> Map<String, Value> {
 fn client_param_value(key: &str, value: &Value) -> Value {
     match (key, value.as_str()) {
         ("linking", Some("one-way")) => json!("oneWay"),
+        (key, Some("pick" | "typed")) if key == fields::TAB_PLACEMENT.client => json!("positions"),
         (_, _) => value.clone(),
     }
 }

@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import { changedFrom, groupSteps, nextNeeding, problemStep, roughingOrderLine, stepLine } from '../contracts/opsteps.js';
 import { Manifest } from '../contracts/manifest.js';
+import { fieldGroups } from '../contracts/fields.js';
 
 globalThis.document ??= {addEventListener() {}, querySelector() { return null; }, visibilityState:'hidden'};
 
@@ -244,4 +245,41 @@ test('first plan keeps authored geometry controls live while derived fields wait
   const pinned = {value:false, source:'override'};
   assert.deepEqual(opGroups({...op, params:{holdingTabs:pinned}}).values.holdingTabs, pinned);
   assert.deepEqual(op.params, {});
+});
+
+
+test('holding tabs group keeps the plane and active placement controls on a first contour edit', () => {
+  const enabled = {key:'holdingTabs', truthy:true};
+  const placement = (key, rule) => ({key, type:'number', visibleWhen:{all:[enabled, {key:'tabPlacement', ...rule}]}});
+  const choices = (key, value, options) => ({key, type:'choice', default:value,
+    choices:options.map(value => ({value})), visibleWhen:enabled});
+  const fields = [
+    {key:'holdingTabs', type:'bool', default:false,
+      visibleWhen:{authoredOr:{key:'contourMode', equals:'profile'}}},
+    choices('tabPlane', 'bottom', ['bottom', 'center']),
+    choices('tabPlacement', 'auto', ['auto', 'spacing', 'positions']),
+    placement('tabCount', {equals:'auto'}),
+    placement('tabSpacing', {equals:'spacing'}),
+    {...placement('tabPositions', {in:['positions', 'pick', 'typed']}), type:'compound'},
+  ].map(field => ({...field, family:'tabs', step:'geometry', editable:true, core:true}));
+  const targets = {geometry:{roles:[{id:'primary', inputs:['chain'], contourSide:true}]}};
+  S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'contour', schema:{fields, targets}}]});
+  for (const closed of [false, true]) {
+    const op = {id:'tabbed', kind:'contour', status:'planning',
+      targets:{chains:[{closed, edges:['edge-1']}]}};
+    const group = params => {
+      const {groups, values} = opGroups({...op, params});
+      const geometry = groups.find(g => g.step.id === 'geometry');
+      return {rows:fieldGroups(geometry.core), values};
+    };
+    assert.deepEqual(group({}).rows.map(({field, children}) => [field.key, children.length]), [['holdingTabs', 0]]);
+    for (const [mode, key] of [['auto', 'tabCount'], ['spacing', 'tabSpacing'], ['positions', 'tabPositions']]) {
+      const {rows, values} = group({holdingTabs:true, tabPlacement:mode});
+      assert.deepEqual(rows[0].children.map(f => f.key), ['tabPlane', 'tabPlacement', key]);
+      assert.deepEqual(values.tabPlane, {value:'bottom', source:'default'});
+      assert.ok(!values[key]?.awaitingInitialValue);
+    }
+    const plane = {value:'center', source:'override'};
+    assert.deepEqual(group({holdingTabs:true, tabPlane:plane, tabPlacement:'positions'}).values.tabPlane, plane);
+  }
 });

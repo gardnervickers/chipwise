@@ -992,6 +992,99 @@ test('inspecting the tab profiles keeps the active preview and the chosen shape'
   }
 });
 
+test('automatic contour tabs keep their placement and live bottom reference after Apply', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const {jobId, op} = await cube(page, {kind:'contour', toolId:'em6', name:'Window cut'});
+    const profile = j => j.setups[0].ops.find(x => x.id === op.id);
+    const edit = async () => {
+      await page.goto(`${url}#job=${jobId}`);
+      await page.getByRole('button', {name:/Window cut/}).click();
+      await page.getByRole('tab', {name:/Geometry/}).click();
+    };
+    await edit();
+    const tabs = page.getByRole('checkbox', {name:'Holding tabs'});
+    const plane = page.getByLabel('Tab plane', {exact:true});
+    const placement = page.getByLabel('Placement', {exact:true});
+    assert.equal(await plane.count(), 0);
+    await tabs.check();
+    const preview = await previewStarted(page);
+    await plane.waitFor();
+    assert.equal(await plane.inputValue(), 'bottom');
+    await plane.selectOption('center');
+    const centered = j => profile(j).readouts.heights?.bottom?.defaultFrom === 'stockCenter';
+    await jobWhen(page, url, preview.jobId, centered, 80);
+    await placement.selectOption('spacing');
+    await page.getByRole('textbox', {name:/Distance between tabs/}).waitFor();
+    assert.equal(await page.getByRole('textbox', {name:/^Count/}).count(), 0);
+    await placement.selectOption('auto');
+    const count = page.getByRole('textbox', {name:/^Count/});
+    await set(count, 3);
+    await jobWhen(page, url, preview.jobId, j => centered(j) && profile(j).params.tabCount?.value === 3, 80);
+    await applyPreview(page, url, preview);
+    await page.reload();
+    await edit();
+    assert.equal(await plane.inputValue(), 'center');
+    assert.equal(await count.inputValue(), '3');
+    await page.getByRole('tab', {name:/Heights/}).click();
+    const bottom = page.locator('details.hrow').filter({has:page.locator('summary b', {hasText:'Bottom height'})});
+    assert.equal(await bottom.getByRole('combobox', {name:'From'}).inputValue(), 'stockCenter');
+    assert.match(await bottom.locator('summary').textContent(), /Default · stock center/);
+    assert.equal(await page.getByRole('textbox', {name:/Breakthrough/}).count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('manual contour tabs use the picked index and survive Apply with typed positions', {skip:!url && 'set CHIPWISE_WB_URL', timeout:90000}, async () => {
+  const {browser, page} = await launch();
+  try {
+    const step = await readFile(new URL('../../../fixtures/coupons/drilled-plate.step', import.meta.url));
+    const saved = await readFile(new URL('../../../acceptance/trials/parts/replays/rotary-window-tabs.chipwise.json', import.meta.url), 'utf8');
+    const opened = await expectOk(await page.request.post(new URL('/api/jobs', url).href, {multipart:{
+      file:{name:'drilled-plate.step', mimeType:'application/step', buffer:step}, saved,
+    }}));
+    const {jobId} = await opened.json();
+    const op = job => job.setups[0].ops.at(-1);
+    const edit = async () => {
+      await page.goto(`${url}#job=${jobId}`);
+      await page.getByRole('button', {name:/Window contour · A180/}).click();
+      await page.getByRole('tab', {name:'Geometry'}).click();
+    };
+    await edit();
+    const placement = page.getByLabel('Placement', {exact:true});
+    await placement.selectOption('positions');
+    const preview = await previewStarted(page);
+    await jobWhen(page, url, preview.jobId, j => op(j).params.tabPlacement.value === 'positions', 80);
+    await page.getByRole('button', {name:'Pick on the part', exact:true}).click();
+    await page.getByRole('button', {name:/Picking on the part/}).waitFor();
+    // The setup sees Y -15. In the opposite index the same point is Y +15.
+    const {x, y} = await page.evaluate(() => {
+      const {viewport} = window.__workbench;
+      const p = viewport.project([1, -15, 5]), r = viewport.canvas.getBoundingClientRect();
+      return {x:r.left + p.x, y:r.top + p.y};
+    });
+    await page.mouse.click(x, y);
+    const field = name => page.getByRole('textbox', {name, exact:true});
+    const picked = Number(await field('X of tab 1').inputValue());
+    assert.ok(Math.abs(picked - 1) < 0.3, `perspective pick at X 1 landed at ${picked}`);
+    assert.equal(Number(await field('Y of tab 1').inputValue()), 15);
+    await page.getByRole('button', {name:'Add position'}).click();
+    await set(field('X of tab 2'), 10);
+    await set(field('Y of tab 2'), 15);
+    const planned = await jobWhen(page, url, preview.jobId, j => op(j).status === 'generated' && op(j).params.tabPositions.value.length === 2, 80);
+    assert.deepEqual(op(planned).params.tabPositions.value, [[picked, 15], [10, 15]]);
+    await applyPreview(page, url, preview);
+    await page.reload();
+    await edit();
+    assert.equal(await placement.inputValue(), 'positions');
+    assert.equal(Number(await field('X of tab 1').inputValue()), picked);
+    assert.equal(Number(await field('X of tab 2').inputValue()), 10);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Apply refuses a preview whose job changed elsewhere, keeping that change', {skip:!url && 'set CHIPWISE_WB_URL', timeout:120000}, async () => {
   const {browser, page} = await launch();
   try {

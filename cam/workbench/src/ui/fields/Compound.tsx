@@ -11,6 +11,7 @@ import { compound } from '../../../contracts/compound.js';
 import { cutDepthComparison, heightLevels, levelText, radial } from '../../../contracts/planes.js';
 import { S, redraw } from '../../app/state.ts';
 import { opAction } from '../../app/edits.ts';
+import { startOperationPointPick } from '../../app/picking.ts';
 import { num } from '../../lib/format.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 import { Crosshair } from './Fields.tsx';
@@ -261,8 +262,47 @@ function Heights({c}: {c: CompoundCtx}) {
 }
 
 // Each control by the logic object it draws, so no widget is named here.
+function TabPositions({c}: {c: CompoundCtx}) {
+  const control = compound.tabPositions;
+  const rows: [number | string, number | string][] = partsOf(c, control).rows;
+  const picking = S.valuePick?.op === c.op.id && S.valuePick?.key === c.field.key
+    && S.valuePick.pick === 'operationPoint';
+  const write = (rows: unknown[][]) => change(c, control, {rows});
+  return <div class="fields">
+    {rows.length > 0 && <table aria-label="Tab positions" style={{width:'100%', tableLayout:'fixed'}}>
+      <thead><tr><th scope="col">X (mm)</th><th scope="col">Y (mm)</th><td style={{width:'24px'}} /></tr></thead>
+      <tbody>
+        {rows.map((row, index) => <tr key={index}>
+          {(['X', 'Y'] as const).map((axis, axisIndex) => <td key={axis}>
+            <NumberBox value={shown(row[axisIndex])} label={`${axis} of tab ${index + 1}`} disabled={!c.editable || picking}
+              onCommit={(text) => {
+                if (text === shown(row[axisIndex])) return;
+                const next = [...row];
+                next[axisIndex] = text;
+                write(rows.map((previous, i) => i === index ? next : previous));
+              }} />
+          </td>)}
+          <td>{c.editable && <button type="button" class="reset" disabled={picking}
+            aria-label={`Remove tab ${index + 1}`} onClick={() => write(rows.filter((_, i) => i !== index))}>×</button>}</td>
+        </tr>)}
+      </tbody>
+    </table>}
+    <Error c={c} />
+    {c.editable && <div class="acts">
+      <button type="button" class="btn small" disabled={picking} onClick={() => write([...rows, ['', '']])}>Add position</button>
+      <button type="button" class={cx('btn small', picking && 'primary')} aria-pressed={picking}
+        onClick={() => startOperationPointPick(c.op, c.field.key, (point) => {
+          const current: typeof rows = partsOf(c, control).rows;
+          const empty = current.findIndex((row) => row.every((v) => v === ''));
+          write(empty < 0 ? [...current, point] : current.map((row, i) => i === empty ? point : row));
+        })}><Crosshair />{picking ? 'Picking on the part…' : 'Pick on the part'}</button>
+    </div>}
+  </div>;
+}
+
 const DRAWN = new Map<any, (props: {c: CompoundCtx}) => any>([
   [compound.boundary, Boundary], [compound.height, Height], [compound.containment, Containment], [compound.avoid, Avoid], [compound.heights, Heights],
+  [compound.tabPositions, TabPositions],
 ]);
 
 export function CompoundControl({c, widget}: {c: CompoundCtx, widget: string}) {

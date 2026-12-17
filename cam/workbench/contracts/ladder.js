@@ -244,8 +244,9 @@ export class Ladder {
     const closest = ({edge, i}) => {
       const a = edge.points[i-1], b = edge.points[i];
       const pa = project(a), pb = project(b);
-      const t = segmentParam(x, y, pa, pb);
-      return {x:pa.x + t*(pb.x-pa.x), y:pa.y + t*(pb.y-pa.y), point:a.map((v, k) => v + (b[k] - v)*t)};
+      const screen = segmentParam(x, y, pa, pb);
+      return {x:pa.x + screen*(pb.x-pa.x), y:pa.y + screen*(pb.y-pa.y),
+        point:pointBetween(a, b, edgeParam(screen, pa, pb))};
     };
     const first = near.find(item => seen(closest(item).point));
     if (!first) return [];
@@ -273,8 +274,8 @@ export class Ladder {
       if (seen) {
         const a = edge.points[i-1], b = edge.points[i];
         const pa = project(a), pb = project(b);
-        const t = segmentParam(x, y, pa, pb);
-        if (!seen(a.map((v, k) => v + (b[k] - v)*t))) continue;
+        const screen = segmentParam(x, y, pa, pb);
+        if (!seen(pointBetween(a, b, edgeParam(screen, pa, pb)))) continue;
       }
       first ??= edge;
       if (!prefer || prefer(edge, first)) return edge;
@@ -401,7 +402,7 @@ function angle(a, b) { return Math.acos(Math.max(-1, Math.min(1, a.reduce((s, v,
 
 // The point of an edge nearest a screen position, and how far along the
 // edge it is (0 at its first end, 1 at its last). `points` are the edge's
-// points and `seen` their screen positions, as {x, y, behind}.
+// points and `seen` their screen positions, as {x, y, behind, clipW?}.
 export function nearestOnEdge(points, seen, x, y) {
   const lengths = points.slice(1).map((p, i) => Math.hypot(...p.map((v, k) => v - points[i][k])));
   const total = lengths.reduce((sum, length) => sum + length, 0);
@@ -411,17 +412,28 @@ export function nearestOnEdge(points, seen, x, y) {
     const [a, b] = [seen[i-1], seen[i]];
     const length = lengths[i-1];
     if (!a.behind && !b.behind) {
-      const [dx, dy] = [b.x - a.x, b.y - a.y];
-      const along = dx * dx + dy * dy;
-      const t = along ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / along)) : 0;
-      const d = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+      const screen = segmentParam(x, y, a, b);
+      const d = Math.hypot(a.x + screen*(b.x-a.x) - x, a.y + screen*(b.y-a.y) - y);
       if (!best || d < best.d) {
-        best = {d, point:points[i-1].map((v, k) => v + t * (points[i][k] - v)), at:total ? (before + t * length) / total : 0};
+        const t = edgeParam(screen, a, b);
+        best = {d, point:pointBetween(points[i-1], points[i], t), at:total ? (before + t * length) / total : 0};
       }
     }
     before += length;
   }
   return best && {point:best.point, at:best.at};
+}
+
+const pointBetween = (a, b, t) => a.map((v, k) => v + (b[k] - v)*t);
+
+// Undo perspective division: the two screen weights must first be divided
+// by their endpoints' clip-space W, then normalized. An affine projection
+// and callers supplying plain screen points use the screen fraction as-is.
+function edgeParam(screen, a, b) {
+  const wa = a.clipW, wb = b.clipW;
+  if (wa === wb || !(Number.isFinite(wa) && wa > 0 && Number.isFinite(wb) && wb > 0)) return screen;
+  const right = screen / wb;
+  return right / ((1-screen) / wa + right);
 }
 
 function segmentParam(x, y, a, b) {

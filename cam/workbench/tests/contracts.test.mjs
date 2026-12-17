@@ -448,3 +448,20 @@ test('rotary direction labels show one revolution and carry rounding across zero
   assert.deepEqual([-450, -360, -37.5, 370.25, 359.99].map(rotaryDirection),
     ['270', '0', '322.5', '10.3', '0']);
 });
+
+
+test('tab positions write only complete finite coordinate pairs', async () => {
+  const { tabPositions } = (await import('../contracts/compound.js')).compound;
+  const state = {value:[[-22.125, 3.5], [5, -21.25]]};
+  assert.deepEqual(tabPositions.parts(state), {rows:state.value});
+  assert.deepEqual(tabPositions.read({rows:state.value}, state), {same:true});
+  const draft = {rows:[...state.value, ['6', '']]};
+  assert.deepEqual(tabPositions.read(draft, state), {draft, error:undefined});
+  const invalid = {rows:[['Infinity', '-1']]};
+  assert.deepEqual(tabPositions.read(invalid, state),
+    {draft:invalid, error:'Enter finite X and Y coordinates.'});
+  assert.deepEqual(tabPositions.read({rows:[...state.value, ['6', '-2,5']]}, state),
+    {value:[...state.value, [6, -2.5]]});
+  assert.deepEqual(tabPositions.read({rows:[state.value[1]]}, state), {value:[[5, -21.25]]});
+  assert.deepEqual(tabPositions.read({rows:[]}, state), {value:[]});
+});

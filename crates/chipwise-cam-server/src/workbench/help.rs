@@ -61,12 +61,12 @@ const SPRING: Card = Card(
 const TABS_PLAN: Card = Card(
     "Tab placement",
     "bridgePlan",
-    "Space the bridges by count or distance along the outline. To keep a bridge away from a particular feature, pick locations in the view or enter them in the positions table.",
+    "Number and distance apply to each selected contour. With At positions, only the contours you mark get tabs. Pick points on the part or enter X and Y in the operation frame.",
 );
 const TAB_HEIGHT_CARD: Card = Card(
     "Tab height",
     "bridgeHeight",
-    "Height runs from the bottom of the stock to the top of each bridge, even when the cut goes below the stock.",
+    "Height sets the full thickness of the bridge. For Stock bottom, it runs up from the underside shown here. For Stock center, the bridge extends half this height to each side of the center plane.",
 );
 const TANGENT: Card = Card(
     "Open ends",
@@ -537,7 +537,15 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Holding tabs",
             "bridgePlan",
-            "Leave small bridges between the part and the surrounding sheet. The cut follows the outline and keeps the outer frame in place.",
+            "Leave small bridges across the cut on a closed profile or a selected open chain.",
+        ),
+    ),
+    (
+        &TAB_PLANE,
+        Card(
+            "Tab plane",
+            "bridgePlane",
+            "Bottom height follows this plane unless you set it. Use Stock bottom for a through cut. For Stock center, cut the same profile from opposite sides with matching tool diameter and tab settings. Each cut leaves half the height. A negative Bottom height offset overlaps the cuts.",
         ),
     ),
     (&TAB_HEIGHT, TAB_HEIGHT_CARD),
@@ -963,7 +971,7 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
     }
     if key == TAB_SHAPE.client || key == TAB_WIDTH.client {
         let mut help = Card("Holding tab profiles", "tabSections",
-            "Measure width at the base of a triangular tab and across the top of the others. A flat cutter travels level for one tool diameter over a single peak.").value();
+            "Measure a triangular tab's width at the tab plane, which is the base of the one-sided section shown here. For rectangular and ramped tabs, measure across the flat top. A flat cutter travels level for one tool diameter over a single peak.").value();
         for choice in TAB_SHAPE.choices {
             help["labels"][choice.value] = json!(choice.label);
         }

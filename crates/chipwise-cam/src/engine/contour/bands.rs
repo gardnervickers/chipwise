@@ -157,7 +157,7 @@ pub(super) fn prepare(
         .map_err(error)?
             > 0.
     {
-        return Err(error("Tabs and breakthrough need a through profile. Select an outline and set the cutter side explicitly.".into()));
+        return Err(error("For holding tabs or breakthrough, select a profile and set the cutter side explicitly.".into()));
     }
     let (start, end) = super::tangential_extensions(&settings).map_err(error)?;
     if start > 0. || end > 0. || super::stock_exit(&settings).map_err(error)? > 0. {

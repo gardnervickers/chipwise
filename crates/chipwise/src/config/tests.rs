@@ -974,7 +974,7 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
             "edit",
             Some("profile"),
             &json!({"params":{
-                "holdingTabs":true,"tabPlacement":"positions","tabWidth":3,"tabHeight":1,
+                "holdingTabs":true,"tabPlane":"center","tabPlacement":"positions","tabWidth":3,"tabHeight":1,
                 "tabPositions":[[-20.,-40.],[20.,-40.]]
             }}),
             None,
@@ -985,7 +985,7 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     assert_eq!(
         native.operations[0].overrides["tabs"],
         json!({
-            "placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
+            "plane":"center","placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
         })
     );
     draft
@@ -995,10 +995,43 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     assert_eq!(
         native.operations[0].overrides["tabs"],
         json!({
-            "placement":"positions","width":3,"height":1,"shape":"triangle","positions":[[-20.,-40.],[20.,-40.]]
+            "plane":"center","placement":"positions","width":3,"height":1,"shape":"triangle","positions":[[-20.,-40.],[20.,-40.]]
         })
     );
     assert!(draft.limitations_details().is_empty());
+    draft
+        .edit_op(None, "profile", &json!({"reset":["tabPlane"]}))
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(
+        native.operations[0].overrides["tabs"],
+        json!({
+            "placement":"positions","width":3,"height":1,"shape":"triangle","positions":[[-20.,-40.],[20.,-40.]]
+        })
+    );
+    for (params, input) in [
+        (
+            json!({"tabPlacement":"spacing","tabSpacing":22}),
+            json!({"spacing_mm":22}),
+        ),
+        (
+            json!({"tabPlacement":"auto","tabCount":5}),
+            json!({"count":5}),
+        ),
+        (
+            json!({"tabPlacement":"positions"}),
+            json!({"positions":[[-20.,-40.],[20.,-40.]]}),
+        ),
+    ] {
+        draft
+            .edit_op(None, "profile", &json!({"params":params}))
+            .unwrap();
+        let native = draft.prepare(&part).unwrap();
+        let tabs = &native.operations[0].overrides["tabs"];
+        for key in ["spacing_mm", "count", "positions"] {
+            assert_eq!(tabs.get(key), input.get(key), "{params}");
+        }
+    }
     draft
         .edit(
             "edit",
@@ -1012,6 +1045,27 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     assert_eq!(
         native.operations[0].overrides.get("tabs"),
         Some(&Value::Null)
+    );
+}
+
+#[test]
+fn explicit_tab_plane_edit_preserves_native_spacing_without_placement() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let mut op = Operation {
+        id: "profile".into(),
+        ..Operation::new(OpKind::OutsideProfile)
+    };
+    op.overrides
+        .insert("tabs".into(), json!({"spacing_mm":22,"width":2,"height":3}));
+    draft.engine.operations.push(op);
+    draft
+        .edit_op(None, "profile", &json!({"params":{"tabPlane":"center"}}))
+        .unwrap();
+    let job = draft.prepare(&part).unwrap();
+    assert_eq!(
+        job.operations[0].overrides["tabs"],
+        json!({"plane":"center","placement":"spacing","spacing_mm":22,"width":2,"height":3,"shape":"rectangle"})
     );
 }
 

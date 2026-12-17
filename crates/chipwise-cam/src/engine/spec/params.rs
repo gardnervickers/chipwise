@@ -194,6 +194,23 @@ pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
 pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);
 
 pub const TABS: Param<bool> = Param::new(&settings::TABS);
+pub const TAB_PLANE: Param<str> = Param::new(&settings::TAB_PLANE);
+
+/// A holding-tab request changes the default profile bottom. Explicit
+/// depth, stock allowance and fixture limits are still applied separately.
+pub(crate) fn tab_plane(value: &Value) -> Result<Option<crate::intent::TabPlane>, &'static str> {
+    use crate::intent::TabPlane;
+    if !value.is_object() {
+        return Ok(None);
+    }
+    match TAB_PLANE.get(value) {
+        None => Ok(Some(TabPlane::StockBottom)),
+        Some(v) if v == "bottom" => Ok(Some(TabPlane::StockBottom)),
+        Some(v) if v == "center" => Ok(Some(TabPlane::StockCenter)),
+        Some(_) => Err("Choose Stock bottom or Stock center for the tab plane."),
+    }
+}
+
 pub const TAB_COUNT: Param<f64> = Param::new(&settings::TAB_COUNT);
 pub const TAB_PLACEMENT: Param<str> = Param::new(&settings::TAB_PLACEMENT);
 pub const TAB_SPACING: Param<f64> = Param::new(&settings::TAB_SPACING);

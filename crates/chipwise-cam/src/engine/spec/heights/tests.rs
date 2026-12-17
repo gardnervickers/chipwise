@@ -50,6 +50,51 @@ fn no_heights_leave_the_operation_untouched() {
 }
 
 #[test]
+fn stock_center_follows_the_original_blank_in_each_approach() {
+    let height = json!({"bottom": {"from":"stockCenter", "offset":-0.25}});
+    let bottom = |setup: Value| {
+        resolve(OpKind::OutsideProfile, &setup, height.clone())
+            .unwrap()
+            .at(Slot::Bottom)
+            .unwrap()
+    };
+    assert_eq!(bottom(upright()), -14.25);
+    assert_eq!(bottom(flipped()), -11.25);
+    // Model Z = -25 - chart Z after flipping.
+    assert_eq!((-25.0 - bottom(flipped())) - bottom(upright()), 0.5);
+    assert!(
+        !Slot::Clearance
+            .references(HeightSupport::TURNING)
+            .contains(&Reference::StockCenter)
+    );
+}
+
+#[test]
+fn tabs_change_the_default_height_without_overwriting_a_chosen_depth() {
+    let profile = OpKind::OutsideProfile;
+    let resolve = |value: &Value| {
+        resolve_for_contour(profile, value, &upright(), Some(-3.)).map(Option::unwrap)
+    };
+    let mut settings = json!({"tabs":{"plane":"center"}});
+    let centered = resolve(&settings).unwrap();
+    assert_eq!(centered.at(Slot::Bottom), Some(-14.));
+    assert_eq!(centered.readout()["bottom"]["defaultFrom"], "stockCenter");
+    settings["heights"] = json!({"bottom":{"from":"contour","offset":-0.5}});
+    assert_eq!(resolve(&settings).unwrap().at(Slot::Bottom), Some(-3.5));
+    settings["heights"] = Value::Null;
+    settings["floor_z_mm"] = json!(-14.1);
+    assert_eq!(resolve(&settings).unwrap().at(Slot::Bottom), Some(-14.1));
+    settings["floor_z_mm"] = Value::Null;
+    settings["breakthrough_mm"] = json!(0.2);
+    assert!(resolve(&settings).unwrap_err().contains("Breakthrough"));
+    settings["tabs"] = json!({"plane":"bottom"});
+    assert_eq!(resolve(&settings).unwrap().at(Slot::Bottom), Some(-30.));
+    settings["tabs"] = Value::Null;
+    settings["breakthrough_mm"] = Value::Null;
+    assert_eq!(resolve(&settings).unwrap().at(Slot::Bottom), Some(-3.));
+}
+
+#[test]
 fn references_and_offsets_resolve_along_the_operation_axis() {
     let resolved = resolve(
         ROUGHING,

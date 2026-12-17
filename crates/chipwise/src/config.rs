@@ -1354,6 +1354,9 @@ impl Draft {
                 if op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client {
                     reset_op_param(op, edit, fields::FLOOR_Z.client);
                 }
+                if fields::by_client(key).is_some_and(edits::holding_tab) {
+                    seed_holding_tabs(op, edit);
+                }
                 if value["source"] == "calc" && value.get("value").is_none()
                     || is_finish_setting(key) && setting.is_null()
                 {
@@ -2391,7 +2394,36 @@ fn companion_key(key: &str) -> Option<&'static str> {
         })
 }
 
+fn seed_holding_tabs(op: &Operation, edit: &mut OpEdit) -> bool {
+    let Some(tabs) = op
+        .overrides
+        .get(fields::TABS.native)
+        .filter(|v| v.is_object())
+    else {
+        return false;
+    };
+    edit.params
+        .entry(fields::TABS.client)
+        .or_insert(json!(true));
+    for setting in &fields::HOLDING_TABS[1..] {
+        if let Some(value) = tabs.get(setting.native) {
+            edit.params
+                .entry(setting.client)
+                .or_insert_with(|| value.clone());
+        }
+    }
+    if tabs.get(fields::TAB_SPACING.native).is_some() {
+        edit.params
+            .entry(fields::TAB_PLACEMENT.client)
+            .or_insert_with(|| json!("spacing"));
+    }
+    true
+}
+
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
+    if fields::by_client(key).is_some_and(edits::holding_tab) {
+        seed_holding_tabs(op, edit);
+    }
     let contour_bottom = op.kind == OpKind::OutsideProfile && key == fields::HEIGHTS.client;
     let companion = companion_key(key);
     let keep = |stored: &str| {
@@ -2489,29 +2521,20 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
                     (fields::TAB_HEIGHT.native):edit.params.get(fields::TAB_HEIGHT.client).cloned().unwrap_or(json!(1)),
                     (fields::TAB_PLACEMENT.native):placement,
                 });
+                if let Some(plane) = edit.params.get(fields::TAB_PLANE.client) {
+                    tabs[fields::TAB_PLANE.native] = plane.clone();
+                }
                 tabs[fields::TAB_SHAPE.native] = edit
                     .params
                     .get(fields::TAB_SHAPE.client)
                     .cloned()
                     .unwrap_or(json!("rectangle"));
-                if placement == "spacing" {
-                    tabs[fields::TAB_SPACING.native] = edit
-                        .params
-                        .get(fields::TAB_SPACING.client)
-                        .cloned()
-                        .unwrap_or(json!(50));
-                } else if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
-                    tabs[fields::TAB_COUNT.native] = count.clone();
-                } else if placement == "auto" {
-                    tabs[fields::TAB_COUNT.native] = json!(4);
-                }
-                if !matches!(placement, "auto" | "spacing") {
-                    tabs[fields::TAB_POSITIONS.native] = edit
-                        .params
-                        .get(fields::TAB_POSITIONS.client)
-                        .cloned()
-                        .unwrap_or(json!([]));
-                }
+                let (input, fallback) = match placement {
+                    "spacing" => (&fields::TAB_SPACING, json!(50)),
+                    "auto" | "evenly" | "auto evenly" => (&fields::TAB_COUNT, json!(4)),
+                    _ => (&fields::TAB_POSITIONS, json!([])),
+                };
+                tabs[input.native] = edit.params.get(input.client).cloned().unwrap_or(fallback);
                 op.overrides.insert(fields::TABS.native.into(), tabs);
             }
             Some(false) => {

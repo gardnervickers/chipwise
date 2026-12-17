@@ -291,6 +291,7 @@ pub enum VisibleWhen {
         key: &'static str,
     },
     All(&'static [Self]),
+    Not(&'static Self),
     /// Keep a pinned value visible so the user can inspect or clear it.
     AuthoredOr(&'static Self),
 }

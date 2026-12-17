@@ -88,11 +88,28 @@ const TANGENT_END_VISIBLE: VisibleWhen = VisibleWhen::All(&[
 ]);
 // A machining boundary's containment applies once a closed loop is picked.
 const CLOSED_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "closedChain" };
-// Tabs spaced by distance show their spacing; counted ones their count.
-pub(super) const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
-    key: TAB_PLACEMENT.client,
-    value: "spacing",
-};
+const TABS_ENABLED: VisibleWhen = VisibleWhen::Truthy { key: TABS.client };
+const TAB_COUNT_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    TABS_ENABLED,
+    VisibleWhen::Equals {
+        key: TAB_PLACEMENT.client,
+        value: "auto",
+    },
+]);
+const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    TABS_ENABLED,
+    VisibleWhen::Equals {
+        key: TAB_PLACEMENT.client,
+        value: "spacing",
+    },
+]);
+const TAB_POSITIONS_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    TABS_ENABLED,
+    VisibleWhen::In {
+        key: TAB_PLACEMENT.client,
+        values: &["positions", "pick", "typed"],
+    },
+]);
 // The workbench uses the presence of this parameter record even when unchecked.
 const CHIP_CLEARANCE_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
     key: "chipClearance",
@@ -262,13 +279,14 @@ settings! {
     // The catalog lists the tabs object. The remaining native keys are members
     // of that object, so none participates in the scalar key mapping.
     TABS = ("holdingTabs", "tabs", "Holding tabs", None, ValueKind::Bool("Choose whether to leave holding tabs."), Some(Bool(false)), Panel, maps = false, widget = Some(Widget::Tabs));
-    TAB_COUNT = ("tabCount", "count", "Count", Tabs, ValueKind::TabCount { max: 256 }, Some(Number(4.0)), Panel, maps = false);
-    TAB_WIDTH = ("tabWidth", "width", "Width", Mm, Positive, Some(Number(3.0)), Panel, maps = false);
-    TAB_HEIGHT = ("tabHeight", "height", "Height", Mm, Positive, Some(Number(1.0)), Panel, maps = false);
-    TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "spacing", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, choices = options!("auto" => "Number of tabs", "spacing" => "By distance", "pick" => "Pick in view", "typed" => "Typed positions table"));
+    TAB_PLANE = ("tabPlane", "plane", "Tab plane", None, Choice(&["bottom", "center"]), Some(Text("bottom")), Panel, maps = false, visible_when = Some(TABS_ENABLED), choices = options!("bottom" => "Stock bottom", "center" => "Stock center"));
+    TAB_COUNT = ("tabCount", "count", "Count", Tabs, ValueKind::TabCount { max: 256 }, Some(Number(4.0)), Panel, maps = false, visible_when = Some(TAB_COUNT_VISIBLE));
+    TAB_WIDTH = ("tabWidth", "width", "Width", Mm, Positive, Some(Number(3.0)), Panel, maps = false, visible_when = Some(TABS_ENABLED));
+    TAB_HEIGHT = ("tabHeight", "height", "Height", Mm, Positive, Some(Number(1.0)), Panel, maps = false, visible_when = Some(TABS_ENABLED));
+    TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "spacing", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, visible_when = Some(TABS_ENABLED), choices = options!("auto" => "Number of tabs", "spacing" => "By distance", "positions" => "At positions"));
     TAB_SPACING = ("tabSpacing", "spacing_mm", "Distance between tabs", Mm, Positive, Some(Number(50.0)), Panel, maps = false, visible_when = Some(TAB_SPACING_VISIBLE));
-    TAB_SHAPE = ("tabShape", "shape", "Shape", None, Choice(&["rectangle", "triangle", "trapezoid"]), Some(Text("rectangle")), Panel, maps = false, choices = options!("rectangle" => "Rectangular", "triangle" => "Triangular", "trapezoid" => "Ramped"));
-    TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false, widget = Some(Widget::TabPositions));
+    TAB_SHAPE = ("tabShape", "shape", "Shape", None, Choice(&["rectangle", "triangle", "trapezoid"]), Some(Text("rectangle")), Panel, maps = false, visible_when = Some(TABS_ENABLED), choices = options!("rectangle" => "Rectangular", "triangle" => "Triangular", "trapezoid" => "Ramped"));
+    TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false, visible_when = Some(TAB_POSITIONS_VISIBLE), widget = Some(Widget::TabPositions));
 }
 
 settings! {

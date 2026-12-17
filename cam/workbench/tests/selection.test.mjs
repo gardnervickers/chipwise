@@ -2,11 +2,13 @@
 // snapping, chains and grow lines, from feature lists alone.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Matrix4, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 
 import { Manifest } from '../contracts/manifest.js';
 import { Ladder, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/features.js';
 import { axialRimsShareHole } from '../src/lib/axialSelection.ts';
+import { Viewport } from '../view/viewport.js';
 
 const manifest = new Manifest({
   toolpathKinds: [
@@ -222,6 +224,44 @@ test('a start point is the point of the picked edge nearest the cursor, kept as 
   assert.deepEqual(nearestOnEdge(points, seen, -20, 0), {point:[0, 0, -2], at:0});
   // A segment behind the camera is not picked.
   assert.equal(nearestOnEdge(points, seen.map((p) => ({...p, behind:true})), 30, 4), null);
+});
+
+test('projected edge picks recover physical arc length with either camera and both edge directions', () => {
+  const points = [[1, -2, -7], [14, 5, -43], [1, 17, -56]];
+  const lengths = points.slice(1).map((p, i) => Math.hypot(...p.map((v, k) => v - points[i][k])));
+  const pathLength = lengths[0] + lengths[1];
+  const width = 800, height = 600;
+  const work = new Matrix4().makeTranslation(-1, 2, 0);
+  for (const camera of [new PerspectiveCamera(50, width/height, 1, 500), new OrthographicCamera(-20, 20, 15, -15, 1, 500)]) {
+    camera.position.set(1, 2, 1);
+    camera.lookAt(0, 0, -25);
+    camera.updateMatrixWorld();
+    const view = {
+      camera, work:{matrixWorld:work},
+      canvas:{getBoundingClientRect:() => ({width, height})},
+      project:Viewport.prototype.project,
+      projectAll:Viewport.prototype.projectAll,
+    };
+    for (const [leg, fraction] of [[0, 0.5], [1, 0.35]]) {
+      const expected = points[leg].map((v, k) => v + fraction*(points[leg+1][k] - v));
+      const along = ((leg === 0 ? 0 : lengths[0]) + fraction*lengths[leg]) / pathLength;
+      const ndc = new Vector3(...expected).applyMatrix4(work).project(camera);
+      const cursor = {x:(ndc.x+1)*width/2, y:(1-ndc.y)*height/2};
+      const samePoint = (point) => Math.hypot(...point.map((v, i) => v - expected[i])) < 1e-8;
+      for (const reversed of [false, true]) {
+        const order = reversed ? [...points].reverse() : points;
+        const projected = view.projectAll(order);
+        const place = nearestOnEdge(order, projected, cursor.x, cursor.y);
+        assert.ok(samePoint(place.point), `${camera.type} leg ${leg} reversed ${reversed}: ${place.point}`);
+        assert.ok(Math.abs(place.at - (reversed ? 1-along : along)) < 1e-10);
+        const edge = {id:'edge-99', kind:'f3', points:order};
+        const ladder = new Ladder(manifest, [edge]);
+        const project = (point) => view.project(point);
+        assert.equal(ladder.nearestEdge(project, cursor.x, cursor.y, null, 2, samePoint), edge);
+        assert.deepEqual(ladder.edgeStack(project, cursor.x, cursor.y, 2, samePoint), [edge]);
+      }
+    }
+  }
 });
 
 test('a 45° chamfer 0.5 mm wide reads 0.5 across its edge; level and upright faces are none', () => {

@@ -22,7 +22,7 @@ use chipwise_toolpath::{Feed, MoveKind};
 
 use super::{
     Boundary, Compensation, Contour, MAX_PASSES, MetricFrame, PreparedContour, Side, TabPlacement,
-    Tabs, positive,
+    Tabs, positive, project_fixed_tab_sites,
 };
 
 /// Stock beyond the wall, in cutter diameters, past which an outside profile
@@ -71,6 +71,7 @@ pub struct StockContour<'a> {
     /// Start every ramp above the top the profile was given, and none just
     /// above the stock.
     open_entries: bool,
+    nominal_tabs: Option<Tabs>,
     /// Whether a generation started a ramp just above the stock. Shared
     /// with the ramped form of this pattern.
     low_entry: Arc<AtomicBool>,
@@ -98,6 +99,7 @@ impl StockContour<'_> {
             lateral_leads: self.lateral_leads,
             ramp_angle: self.ramp_angle,
             open_entries: true,
+            nominal_tabs: self.nominal_tabs.clone(),
             low_entry: Arc::default(),
             report: OnceLock::new(),
         }
@@ -124,6 +126,13 @@ impl StockContour<'_> {
         self
     }
 
+    /// Use the nominal closed guide in part coordinates for automatic tabs.
+    /// Supply the same settings to each opposing setup.
+    pub fn with_part_frame_tabs(mut self, nominal: Option<&Tabs>) -> Self {
+        self.nominal_tabs = nominal.cloned();
+        self
+    }
+
     /// Ramp on the same cutter track when clipped entries cannot be linked.
     pub fn with_ramped_entries(&self) -> Self {
         Self {
@@ -134,6 +143,7 @@ impl StockContour<'_> {
             lateral_leads: self.lateral_leads,
             ramp_angle: self.ramp_angle,
             open_entries: self.open_entries,
+            nominal_tabs: self.nominal_tabs.clone(),
             low_entry: Arc::clone(&self.low_entry),
             report: OnceLock::new(),
         }
@@ -164,6 +174,7 @@ impl Pattern for StockContour<'_> {
             self.lateral_leads && !self.ramped_entries,
             self.ramp_angle,
             (!self.open_entries).then_some(&*self.low_entry),
+            self.nominal_tabs.as_ref(),
         )?;
         if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
             for pass in &mut prepared.passes {
@@ -219,6 +230,7 @@ impl Contour {
             lateral_leads: false,
             ramp_angle: DEFAULT_RAMP_ANGLE_DEG.to_radians(),
             open_entries: false,
+            nominal_tabs: None,
             low_entry: Arc::default(),
             report: OnceLock::new(),
         }
@@ -232,6 +244,7 @@ impl Contour {
         lateral_leads: bool,
         ramp_angle: f64,
         low_entry: Option<&AtomicBool>,
+        nominal: Option<&Tabs>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         if !(ramp_angle > 0.0 && ramp_angle < std::f64::consts::FRAC_PI_2) {
             return Err(self.error(
@@ -270,6 +283,7 @@ impl Contour {
             lateral_leads,
             levels_top,
             starts,
+            nominal,
         )
     }
 
@@ -331,9 +345,10 @@ impl Contour {
         lateral_leads: bool,
         levels_top: f64,
         starts: RampStarts<'_>,
+        nominal: Option<&Tabs>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
-            self.prepare_complete(ctx).map(|prepared| {
+            self.prepare_with_tab_sites(ctx, nominal).map(|prepared| {
                 (
                     prepared,
                     StockReport {
@@ -408,8 +423,9 @@ impl Contour {
         // and the actual stock section for roughing width and access.
         let cap = radius
             * (1.0 - (0.5 * (1.0 - cutting.rough_stepover.min(radius) / radius).acos()).cos());
+        let tab_layouts = self.tabs_by_boundary(ctx, tol)?;
         let mut layouts = Vec::with_capacity(self.boundaries.len());
-        for boundary in &self.boundaries {
+        for (boundary, layout) in self.boundaries.iter().zip(tab_layouts) {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
             let target = Region2::from_contours(vec![boundary.contour.clone()], tol)
@@ -453,7 +469,7 @@ impl Contour {
                 // Holding tabs need stock to hold on to, and a blank that
                 // runs well past the part is a plate the part is cut out
                 // of: one slot round the part, with the rest left standing.
-                let cut_out = self.tabs.is_some() || excess > CUT_OUT_WIDTHS * 2.0 * radius;
+                let cut_out = layout.is_some() || excess > CUT_OUT_WIDTHS * 2.0 * radius;
                 slotted = cut_out && excess > spacing;
                 let outer_span = if cut_out {
                     0.0
@@ -506,9 +522,9 @@ impl Contour {
                     }
                 }
             }
-            layouts.push((rings, slotted));
+            layouts.push((rings, slotted, layout));
         }
-        if layouts.iter().all(|(rings, _)| rings.is_empty()) {
+        if layouts.iter().all(|(rings, _, _)| rings.is_empty()) {
             return finishing_only();
         }
         let height = levels_top - self.floor;
@@ -524,12 +540,34 @@ impl Contour {
 
         let mut report = StockReport::default();
         let mut planned = Vec::new();
-        for (boundary, (rings, slotted)) in self.boundaries.iter().zip(layouts) {
+        for (boundary, (rings, slotted, layout)) in self.boundaries.iter().zip(layouts) {
             let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
+            let fixed_nominal = nominal.filter(|tabs| {
+                matches!(
+                    tabs.placement,
+                    TabPlacement::Count(_) | TabPlacement::Spacing(_)
+                )
+            });
             let tabs = if rings.is_empty() {
-                self.tabs.clone()
+                layout.clone()
+            } else if let (Some(nominal), Some(tabs)) = (fixed_nominal, &layout) {
+                if rings.len() != 1 {
+                    return Err(boundary.tab_error(
+                        ctx,
+                        self.floor,
+                        MetricFrame::IDENTITY,
+                        Plane2dError::Topology(
+                            "Part-frame holding tabs require one closed cutter path per boundary",
+                        ),
+                    ));
+                }
+                let sites = boundary.part_frame_tab_sites(ctx, self.floor, nominal, radius, tol)?;
+                Some(Tabs {
+                    placement: TabPlacement::Positions(sites),
+                    ..tabs.clone()
+                })
             } else {
-                self.tabs
+                layout
                     .as_ref()
                     .map(|tabs| anchored_tabs(self, boundary, tabs, radius, options, fitting_share))
                     .transpose()
@@ -632,6 +670,7 @@ impl Contour {
                                     tol,
                                     radius,
                                     tabs.as_ref(),
+                                    fixed_nominal.map(|_| fitting_share),
                                     starts,
                                     above,
                                     clear_above[index],
@@ -657,10 +696,11 @@ impl Contour {
 
             let mut finish = self.clone();
             finish.boundaries = vec![boundary.clone()];
+            finish.tabs = layout;
             let max_finish_depth = height / (height / finish.stepdown).ceil();
             report.finish_stepdown = report.finish_stepdown.max(max_finish_depth);
             if rings.is_empty() {
-                planned.extend(finish.prepare_complete(ctx)?.passes);
+                planned.extend(finish.prepare_with_tab_sites(ctx, fixed_nominal)?.passes);
                 continue;
             }
             // Finishing passes beside roughing rings are entered by a ramp
@@ -677,7 +717,7 @@ impl Contour {
             for index in (0..count).rev() {
                 finish.radial_stock = self.radial_stock + index as f64 * step;
                 finish.spring_pass = self.spring_pass && index == 0;
-                let mut prepared = finish.prepare_complete(ctx)?;
+                let mut prepared = finish.prepare_with_tab_sites(ctx, fixed_nominal)?;
                 for pass in &mut prepared.passes {
                     if let Pass::Chart {
                         info,
@@ -975,6 +1015,7 @@ fn rough_pass(
     tol: f64,
     radius: f64,
     tabs: Option<&Tabs>,
+    fixed_site_tolerance: Option<f64>,
     starts: RampStarts<'_>,
     above: Option<f64>,
     clear_above: Option<f64>,
@@ -984,7 +1025,20 @@ fn rough_pass(
     let closed = access.is_closed();
     let mut path = if let Some(tabs) = tabs.filter(|tabs| depth < profile.floor + tabs.height) {
         let tab_error = |error| boundary.tab_error(ctx, depth, MetricFrame::IDENTITY, error);
-        let placement = if let super::TabPlacement::Positions(positions) = &tabs.placement {
+        let placement = if let super::TabPlacement::Positions(positions) = &tabs.placement
+            && let Some(fitting_share) = fixed_site_tolerance
+        {
+            project_fixed_tab_sites(
+                &ring.source,
+                &ring.path,
+                positions,
+                MetricFrame::IDENTITY,
+                ring.distance,
+                fitting_share,
+                tol,
+            )
+            .map_err(tab_error)?
+        } else if let super::TabPlacement::Positions(positions) = &tabs.placement {
             super::TabPlacement::ArcLengths(
                 chipwise_geom::plane2d::tab_positions_on_path(
                     &ring.source,

@@ -421,6 +421,49 @@ nine edge parameters on each shared manifold edge, in degrees. A tangent pick ta
 through neighbors at or below the chosen angle. Missing measurements stop the
 chain. Edge records include their tessellated `points` in the requested setup.
 
+### Holding tabs on 2D Contour
+
+For a profile, choose the cutter side and enable **Geometry → Holding tabs**.
+Use a closed contour for a window or an open chain for a cut across the blank.
+Wall finishing with an inferred side and local wall depths has no through-cut
+plane. Select the profile edges and set the side for that use.
+
+For example, the workbench operation settings for two bridges on each end
+of an indexed blank can be sent together.
+
+```json
+{"params":{"holdingTabs":true,"tabPlane":"center","tabPlacement":"auto","tabCount":2,"tabWidth":3,"tabHeight":2,"tabShape":"rectangle"}}
+```
+
+The native job stores these settings under `overrides.tabs`.
+
+```json
+{"plane":"center","placement":"auto","count":2,"width":3,"height":2,"shape":"rectangle"}
+```
+
+- `auto` requests a count per contour. `spacing` uses a target pitch
+  (`tabSpacing`, native `spacing_mm`) to obtain a whole number of tabs.
+  Automatic placement respects corners, cutter radius, lead clearance and
+  open endpoints. Extending a chain does not extend its placement region.
+- `positions` uses `tabPositions` (native `positions`), an array of XY pairs
+  in the operation frame. Each point marks one guide. Unmarked guides receive
+  no tabs. Recompute coordinates for a different index or pick on the part.
+- Width and height describe the material in mm. Shapes are `rectangle`,
+  `triangle` and `trapezoid`. A new workbench request starts with four
+  rectangular tabs, 3 mm wide and 1 mm high.
+- `bottom` defaults Bottom height to the underside of the original stock.
+  `center` defaults it to the stock midpoint measured along the operation
+  axis. Explicit heights still apply. A floor above that plane leaves a
+  continuous web and prevents the tabbed cut. To overlap opposing cuts, use
+  a negative offset from `stockCenter` on Bottom height.
+
+For centered tabs, author both cuts on the same projected guide from opposing
+sides. Match the cutter, tab settings and physical cutting side. Each cut
+leaves half the specified thickness. Automatic locations are independent of
+the direction and seam of the matching guides. The planner neither creates
+the opposing operation nor reserves the bridges against later operations.
+See the [window and rotary examples](acceptance/trials/parts/rotary.md#automatic-holding-tabs).
+
 ### Machining boundaries and finishing limits
 
 Flat, parallel, waterline, scallop and roughing accept one

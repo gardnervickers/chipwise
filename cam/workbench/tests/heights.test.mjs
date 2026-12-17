@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { compound } from '../contracts/compound.js';
-import { heightLevels } from '../contracts/planes.js';
+import { heightLevels, movedBottom } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'retract', label:'Retract height'}, {value:'stockTop', label:'Stock top'}]},
@@ -73,6 +73,23 @@ test('unsupported cycles and invalid exit choices do not persist a hidden depth'
   for (const depth of ['-1', '1e867', 'bad']) {
     assert.ok(control.read({...through, breakThrough:depth}, {value:null}, ctx).error);
   }
+});
+
+test('a profile-specific bottom follows its reference through edits, reset and dragging', () => {
+  const schema = {heights:[{key:'bottom', supported:true, defaultFrom:'contour', defaultOffset:0,
+    references:[{value:'stockCenter', label:'Stock center'}, {value:'contour', label:'Selected contour(s)'}]}]};
+  const now = {bottom:{z:-6, defaultFrom:'stockCenter'}};
+  const context = {kind:{schema:{heights:schema}},readouts:{heights:now}};
+  const blank = {value:null};
+  const parts = control.parts(blank, context);
+  assert.equal(parts['bottom.from'], 'stockCenter');
+  assert.equal(heightLevels(schema, null, now)[0].source, 'Default · stock center');
+  assert.deepEqual(movedBottom(null, 2, -6, -6.25, control.slots(context)[0]),
+    {bottom:{from:'stockCenter',offset:-0.25}});
+  const edited = control.read({'bottom.from':'contour'}, blank, context);
+  assert.deepEqual(edited.value, {bottom:{from:'contour'}});
+  assert.deepEqual(control.read({'bottom.from':'stockCenter'}, edited, context), {reset:true});
+  assert.equal(control.parts(blank, {kind:context.kind})['bottom.from'], 'contour');
 });
 
 test('contour defaults follow geometry without pinning the previous cut during unrelated edits', () => {

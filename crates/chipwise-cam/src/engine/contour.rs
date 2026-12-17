@@ -1,6 +1,6 @@
 //! 2D Contour resolves every pick into directed guides. Wall geometry adds
-//! local axial limits, model clearance and incoming-stock proofs. A through
-//! profile can instead carry bridges and a blank-relative breakthrough.
+//! local axial limits, model clearance and incoming-stock proofs. Profiles
+//! can carry bridges referenced to the original blank.
 use chipwise_camcore::{
     link::{EntryStyle, LeadLog, LeadShape, LeadStyle},
     pattern::{Pass, Pattern, PatternCtx},
@@ -8,11 +8,11 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{
     Point2, Point3, PointIn, Vec3,
-    plane2d::{Contour2, Seg2, TabPlacement, TabShape},
+    plane2d::{Contour2, Seg2},
 };
 use chipwise_ops_prismatic::contour::{
     Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
-    Side, StockCutting, Tabs,
+    Side, StockCutting,
 };
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
@@ -27,9 +27,10 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{Leads, WEAR_LEAD_LINE_MM, outcomes_except, shape_set},
 };
-use crate::intent::ProfileIntent;
+use crate::intent::{ProfileIntent, TabPlane};
 
 pub(crate) mod bands;
+mod bridges;
 mod stock_links;
 
 /// An operation may carry multiple independently bounded wall runs.
@@ -319,25 +320,15 @@ impl NextPlanner for Planner {
             // An open chain's passes run on past its ends by the tangential
             // extension, and past its end by a distance of its own when asked.
             let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
-            let tabs =
-                tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
-            if tabs.is_some() {
-                let bottom = stock.min[2];
-                if floor > bottom + 1e-6 {
-                    let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
-                        .is_some_and(|limit| limit > bottom + 1e-6)
-                    {
-                        "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
-                    } else if allowance > 0.0 {
-                        "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
-                    } else {
-                        "Set the floor to the stock bottom or turn off holding tabs."
-                    };
-                    return Err(tab_error(format!(
-                        "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {bottom:.3} mm. {adjustment}"
-                    )));
-                }
-            }
+            let tabs = bridges::resolve(
+                params::TABS.get(&settings).unwrap_or(&Value::Null),
+                stock.min[2],
+                stock.max[2],
+                floor,
+                allowance,
+                crate::fixtures::lowest_side_depth(input.operation_setup),
+            )
+            .map_err(tab_error)?;
             let wear = compensation == Compensation::Wear;
             let diameter = input
                 .tool
@@ -436,7 +427,10 @@ impl ProfileProcess {
         let mut boundaries = target.boundaries.clone();
         let extension = target.start_extension_mm;
         let end_extension = target.end_extension_mm;
-        if extension > 0. || end_extension > 0. {
+        // Size the bridges on the selected edges. Travel beyond their ends
+        // must not move or add a tab, even with unequal lead extensions.
+        let open_tabs = target.tabs.is_some() && boundaries.iter().any(|b| !b.contour.is_closed());
+        if !open_tabs && (extension > 0. || end_extension > 0.) {
             for boundary in &mut boundaries {
                 *boundary = boundary
                     .clone()
@@ -476,15 +470,11 @@ impl ProfileProcess {
         } else {
             Ordering::ByDepth
         };
-        let mut tabs = target.tabs.clone();
+        let mut tabs = target
+            .tabs
+            .as_ref()
+            .map(|tabs| bridges::lift(tabs, target.stock_bottom_z, target.stock_top_z, floor));
         if let Some(tabs) = &mut tabs {
-            let bottom = target.stock_bottom_z;
-            let below_stock = (bottom - floor).max(0.);
-            if tabs.shape == TabShape::Triangle && below_stock > 0.0 {
-                // Keep the selected base width at the real blank's bottom.
-                tabs.width *= (tabs.height + below_stock) / tabs.height;
-            }
-            tabs.height += below_stock;
             // Keep the full-depth leads clear of these bridges.
             let reach = |lead: Lead| match lead {
                 Lead::Shape(shape) => shape.radius + shape.line_length,
@@ -638,11 +628,20 @@ impl ProfileProcess {
         let stock_ramp = cutting
             .map(|cutting| ramp.unwrap_or_else(|| entry_ramp(cutting.rough_feed.max(finish_feed))));
         let path_ramp = ramp.unwrap_or_else(|| entry_ramp(feed));
+        // Index, seam, entry clearance and floor overlap can all differ
+        // across opposing cuts. Position the bridges on their common guide
+        // before applying those setup-specific constraints.
+        let shared_sites = target
+            .tabs
+            .as_ref()
+            .filter(|tabs| tabs.plane == TabPlane::StockCenter)
+            .map(|tabs| &tabs.requested);
         // The feed the posted entry ramps run at, for the Ramp row.
         let ramp_used = stock_ramp.unwrap_or(path_ramp);
         let from_stock = cutting.zip(stock_ramp).map(|(cutting, stock_ramp)| {
             pattern
                 .from_stock(cutting)
+                .with_part_frame_tabs(shared_sites)
                 .with_feeds(finish_feed, stock_ramp)
                 .with_lateral_leads(lateral_leads)
                 .with_ramp_angle(ramp_angle)
@@ -671,21 +670,28 @@ impl ProfileProcess {
         } else {
             None
         };
+        let bounds = chipwise_geom::Aabb2 {
+            min: Vec3::from_array(stock.min).truncate(),
+            max: Vec3::from_array(stock.max).truncate(),
+        };
         let exit;
-        let strategy: &dyn Pattern = if target.stock_exit_mm > 0. {
+        let guided;
+        let strategy: &dyn Pattern = if open_tabs {
+            guided = pattern
+                .with_open_travel(extension, end_extension, bounds, target.stock_exit_mm)
+                .with_part_frame_tabs(shared_sites);
+            &guided
+        } else if target.stock_exit_mm > 0. {
             if pattern.boundaries.iter().all(|b| b.contour.is_closed()) {
                 return Err(invalid("Beyond stock bounds needs an open contour.".into()));
             }
-            exit = pattern.beyond_stock(
-                chipwise_geom::Aabb2 {
-                    min: Vec3::from_array(stock.min).truncate(),
-                    max: Vec3::from_array(stock.max).truncate(),
-                },
-                target.stock_exit_mm,
-            );
+            exit = pattern.beyond_stock(bounds, target.stock_exit_mm);
             &exit
         } else if let Some(profile) = &from_stock {
             profile
+        } else if let Some(nominal) = shared_sites {
+            guided = pattern.with_part_frame_tabs(nominal);
+            &guided
         } else if let Some(profile) = &local_top {
             profile
         } else {
@@ -1409,86 +1415,6 @@ fn picked_start(
     }
     let last = points[points.len() - 1];
     Ok(Point2::new(last.x, last.y))
-}
-
-fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
-    if value.is_null() || params::TABS.decode(Some(value)) == Some(false) {
-        return Ok(None);
-    }
-    let placement = match params::TAB_PLACEMENT
-        .decode(params::TAB_PLACEMENT.get(value))
-        .unwrap_or("auto")
-    {
-        "spacing" => TabPlacement::Spacing(number(
-            &params::TAB_SPACING,
-            params::TAB_SPACING.get(value),
-            "tab spacing",
-        )?),
-        "auto" | "evenly" | "auto evenly" => {
-            if let Some(spacing) = params::TAB_SPACING.get(value) {
-                TabPlacement::Spacing(number(&params::TAB_SPACING, Some(spacing), "tab spacing")?)
-            } else {
-                TabPlacement::Count(count(
-                    &params::TAB_COUNT,
-                    params::TAB_COUNT.get(value),
-                    "tab count",
-                )?)
-            }
-        }
-        "positions" | "pick" | "typed" => {
-            let positions = params::TAB_POSITIONS
-                .get(value)
-                .cloned()
-                .unwrap_or(Value::Null);
-            let points: Vec<[f64; 2]> = serde_json::from_value(positions)
-                .map_err(|error| format!("Tab positions must be setup XY coordinates: {error}"))?;
-            TabPlacement::Positions(points.into_iter().map(Point2::from_array).collect())
-        }
-        _ => return Err("Choose automatic spacing or setup XY positions for tabs".into()),
-    };
-    let width = number(
-        &params::TAB_WIDTH,
-        params::TAB_WIDTH
-            .get(value)
-            .or_else(|| params::TAB_WIDTH_MM.get(value)),
-        "tab width",
-    )?;
-    let height = number(
-        &params::TAB_HEIGHT,
-        params::TAB_HEIGHT
-            .get(value)
-            .or_else(|| params::TAB_HEIGHT_MM.get(value)),
-        "tab height",
-    )?;
-    let shape = match params::TAB_SHAPE.decode(params::TAB_SHAPE.get(value)) {
-        None | Some("rectangle") => TabShape::Rectangle,
-        Some("triangle") => TabShape::Triangle,
-        Some("trapezoid") => TabShape::Trapezoid {
-            rise_per_mm: optional_number(
-                &params::TAB_RISE,
-                params::TAB_RISE.get(value),
-                "tab ramp rise",
-                1.,
-            )?,
-        },
-        _ => return Err("Choose rectangular, triangular or ramped tabs".into()),
-    };
-    Ok(Some(Tabs {
-        placement,
-        shape,
-        width,
-        height,
-        corner_clearance: optional_number(
-            &params::TAB_CORNER_CLEARANCE,
-            params::TAB_CORNER_CLEARANCE.get(value),
-            "tab corner clearance",
-            0.,
-        )?,
-        seam_clearance: 0.,
-        on_finishing: params::TAB_ON_FINISHING
-            .decode(params::TAB_ON_FINISHING.get(value))
-            .unwrap_or(true),
-    }))
 }
 
 #[cfg(test)]

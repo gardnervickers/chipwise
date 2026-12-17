@@ -176,6 +176,7 @@ fn editing_one_tab_dimension_preserves_its_siblings() {
         (&settings::TABS, OptionValue::Flag(true)),
         (&settings::TAB_WIDTH, OptionValue::Number(2.5)),
         (&settings::TAB_HEIGHT, OptionValue::Number(1.75)),
+        (&settings::TAB_PLANE, OptionValue::Text("center".into())),
     ] {
         doc.apply(Edit::Set {
             operation: &id,
@@ -195,6 +196,24 @@ fn editing_one_tab_dimension_preserves_its_siblings() {
     let tabs = &doc.job().operations[0].overrides[settings::TABS.native];
     assert_eq!(tabs[settings::TAB_WIDTH.native], 3);
     assert_eq!(tabs[settings::TAB_HEIGHT.native], 1.75);
+    assert_eq!(tabs[settings::TAB_PLANE.native], "center");
+    assert!(
+        doc.apply(Edit::Set {
+            operation: &id,
+            setting: &settings::TAB_PLANE,
+            value: OptionValue::Text("top".into()),
+        })
+        .is_err()
+    );
+    doc.apply(Edit::Reset {
+        operation: &id,
+        setting: &settings::TAB_PLANE,
+    })
+    .unwrap();
+    let tabs = &doc.job().operations[0].overrides[settings::TABS.native];
+    assert!(tabs.get(settings::TAB_PLANE.native).is_none());
+    assert_eq!(tabs[settings::TAB_HEIGHT.native], 1.75);
+    assert_eq!(tabs[settings::TAB_COUNT.native], 4);
     doc.apply(Edit::Set {
         operation: &id,
         setting: &settings::TABS,

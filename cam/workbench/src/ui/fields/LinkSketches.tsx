@@ -118,6 +118,15 @@ export const linkSketches = {
     {stock('M93 24H110V36H93ZM182 24H199V36H182ZM93 82H110V94H93ZM182 82H199V94H182Z')}
     {note(143,64,'Bridges',gold)}
   </>),
+  bridgePlane: () => sketch(<>
+    {stock('M14 28H55V81H83V28H124V96H14Z')}
+    {arrow(69,12,69,74)}
+    {note(69,113,'Stock bottom')}
+    {stock('M159 28H200V54H230V28H271V96H230V70H200V96H159Z')}
+    {guide('M153 62H278')}
+    {arrow(215,12,215,48)}{arrow(215,103,215,76)}
+    {note(215,113,'Stock center')}
+  </>),
   bridgeHeight: () => sketch(<>
     {stock('M29 26H68V83H117V48H169V83H216V26H256V83H29Z')}
     {line('M68 97H109V48H177V97H216')}

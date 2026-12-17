@@ -8,7 +8,7 @@ use super::{Contour2, Plane2dError, Result, Seg2, check_tolerance};
 use crate::{GeomError, Point2};
 use serde::{Deserialize, Serialize};
 
-/// Specifies tab centers on a closed tool-center path.
+/// Specifies tab centers on a tool-center path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
@@ -58,7 +58,8 @@ pub struct TabOptions {
     /// longest ramp) and a non-tangent joint.
     pub corner_clearance_mm: f64,
     /// Minimum distance along the path between a tab (including its
-    /// longest ramp) and the start/end of the returned contour.
+    /// longest ramp) and either endpoint of an open contour or the seam of
+    /// the returned closed contour.
     pub seam_clearance_mm: f64,
     /// How to place tab centers.
     pub placement: TabPlacement,
@@ -75,7 +76,7 @@ pub struct TabInterval {
     pub end_mm: f64,
 }
 
-/// Holding-tab intervals on a closed tool-center contour.
+/// Holding-tab intervals on a tool-center contour.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TabPlan {
     contour: Contour2,
@@ -103,8 +104,8 @@ pub struct TabDepthProfile {
 }
 
 impl TabPlan {
-    /// Tool-center contour for these intervals. Explicit positions may have
-    /// moved its seam into a clear gap.
+    /// Tool-center contour for these intervals. Explicit positions on a
+    /// closed contour may have moved its seam into a clear gap.
     pub fn contour(&self) -> &Contour2 {
         &self.contour
     }
@@ -220,15 +221,13 @@ impl TabDepthProfile {
     }
 }
 
-/// Plans tabs on a closed contour. Placement reserves room for the plateaus,
-/// maximum ramp lengths and requested clearances, including across the seam.
+/// Plans tabs on a tool-center contour. Placement reserves room for the
+/// plateaus, maximum ramp lengths and requested clearances. Open contours
+/// keep their endpoints. Closed contours account for clearance across the seam.
 /// A joint is treated as a corner when the tangent mismatch times the
 /// shorter adjacent segment length exceeds `tol` (or roundoff if larger).
 pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<TabPlan> {
     check_tolerance(tol)?;
-    if !contour.is_closed() {
-        return Err(Plane2dError::Topology("tabs require a closed contour"));
-    }
     positive("tab width", options.width_mm)?;
     positive("tab height", options.height_mm)?;
     nonnegative("tool radius", options.tool_radius_mm)?;
@@ -259,35 +258,39 @@ pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<T
     let joints = segment_starts(contour)?;
     let length = contour.length();
     let corners = corner_positions(contour, &joints, tol)?;
-    let mut seam = 0.0;
-    let mut centers = match &options.placement {
-        TabPlacement::Count(count) => automatic_centers(
+    let automatic = |count| {
+        let anchor = if contour.is_closed() {
+            anchor(contour, &joints, tol)
+        } else {
+            None
+        };
+        automatic_centers(
             contour,
-            *count,
+            count,
             step,
             seam_reserve,
             &corners,
             corner_reserve,
-            anchor(contour, &joints, tol),
-        )?,
+            anchor,
+        )
+    };
+    let mut seam = 0.0;
+    let mut centers = match &options.placement {
+        TabPlacement::Count(count) => automatic(*count)?,
         TabPlacement::Spacing(spacing) => {
             positive("tab spacing", *spacing)?;
             let count = (length / spacing).round().max(1.0) as usize;
-            automatic_centers(
-                contour,
-                count,
-                step,
-                seam_reserve,
-                &corners,
-                corner_reserve,
-                anchor(contour, &joints, tol),
-            )?
+            automatic(count)?
         }
         placement => {
             let mut centers =
                 explicit_centers(contour, placement, length, options.width_mm, &joints, tol)?;
             centers.sort_by(|a, b| a.along.total_cmp(&b.along));
-            seam = explicit_seam(contour, &centers, step, seam_reserve, &joints, tol)?;
+            if contour.is_closed() {
+                seam = explicit_seam(contour, &centers, step, seam_reserve, &joints, tol)?;
+            } else {
+                check_open_endpoints(contour, &centers, step, seam_reserve)?;
+            }
             check_explicit_corners(contour, &centers, &corners, corner_reserve)?;
             centers.into_iter().map(|site| site.along).collect()
         }
@@ -459,9 +462,17 @@ fn segment_starts(contour: &Contour2) -> Result<Vec<f64>> {
 
 fn corner_positions(contour: &Contour2, joints: &[f64], tol: f64) -> Result<Vec<f64>> {
     let segments = contour.segments();
-    let incoming = segments.iter().cycle().skip(segments.len() - 1);
+    let first_joint = usize::from(!contour.is_closed());
+    let incoming = segments
+        .iter()
+        .cycle()
+        .skip(segments.len() - 1 + first_joint);
     let mut corners = Vec::new();
-    for ((&after, &before), &at) in segments.iter().zip(incoming).zip(joints) {
+    for ((&after, &before), &at) in segments[first_joint..]
+        .iter()
+        .zip(incoming)
+        .zip(&joints[first_joint..])
+    {
         let mismatch = before.tangent_at(1.0)?.get() - after.tangent_at(0.0)?.get();
         if norm(mismatch) * before.length().min(after.length()) > tol {
             corners.push(at);
@@ -544,7 +555,10 @@ fn automatic_centers(
     // Without an anchor they sit half a spacing from the start.
     let spacing = length / count as f64;
     let mut ideals: Vec<f64> = (0..count)
-        .map(|index| (anchor.unwrap_or(spacing / 2.0) + index as f64 * spacing) % length)
+        .map(|index| {
+            let at = anchor.unwrap_or(spacing / 2.0) + index as f64 * spacing;
+            if contour.is_closed() { at % length } else { at }
+        })
         .collect();
     ideals.sort_by(f64::total_cmp);
     let mut limit = length - seam;
@@ -552,16 +566,18 @@ fn automatic_centers(
     let mut lo = seam;
     // The last corner can constrain the start and the first corner can
     // constrain the end when their clearances reach across the seam.
-    if let Some(first) = corners.first() {
+    if contour.is_closed()
+        && let Some(first) = corners.first()
+    {
         lo = lo.max(corners[corners.len() - 1] - length + corner);
         limit = limit.min(length - (corner - first));
-        for &at in corners {
-            let hi = (at - corner).min(limit);
-            if lo <= hi {
-                ranges.push((lo, hi));
-            }
-            lo = lo.max(at + corner);
+    }
+    for &at in corners {
+        let hi = (at - corner).min(limit);
+        if lo <= hi {
+            ranges.push((lo, hi));
         }
+        lo = lo.max(at + corner);
     }
     if lo <= limit {
         ranges.push((lo, limit));
@@ -576,11 +592,16 @@ fn automatic_centers(
         let index = ranges.partition_point(|&(start, _)| start <= bound);
         if index == 0 {
             let ideal = ideals[count - 1 - placed];
+            let path = if contour.is_closed() {
+                "loop"
+            } else {
+                "open path"
+            };
             return Err(tab_site(
                 placed + 1,
                 Some(contour.point_at(ideal)),
                 format!(
-                    "Only {placed} of {count} tabs fit this loop with the requested width, ramps and clearances. The marker shows the next evenly spaced target."
+                    "Only {placed} of {count} tabs fit this {path} with the requested width, ramps and clearances. The marker shows the next evenly spaced target."
                 ),
             ));
         }
@@ -636,6 +657,13 @@ fn explicit_centers(
     joints: &[f64],
     tol: f64,
 ) -> Result<Vec<TabSite>> {
+    let along = |at: f64| {
+        if contour.is_closed() {
+            at.rem_euclid(length)
+        } else {
+            at
+        }
+    };
     match placement {
         TabPlacement::ArcLengths(positions) => {
             check_count(positions.len())?;
@@ -647,14 +675,19 @@ fn explicit_centers(
                     if (0.0..=length).contains(&at) {
                         Ok(TabSite {
                             number,
-                            along: at.rem_euclid(length),
+                            along: along(at),
                         })
                     } else {
+                        let path = if contour.is_closed() {
+                            "loop"
+                        } else {
+                            "open path"
+                        };
                         Err(tab_site(
                             number,
                             None,
                             format!(
-                                "The arc length {at:.3} mm falls outside the {length:.3} mm loop."
+                                "The arc length {at:.3} mm falls outside the {length:.3} mm {path}."
                             ),
                         ))
                     }
@@ -672,13 +705,40 @@ fn explicit_centers(
                         .map_err(|error| tab_site(number, Some(p), error.to_string()))?;
                     Ok(TabSite {
                         number,
-                        along: hit.along.rem_euclid(length),
+                        along: along(hit.along),
                     })
                 })
                 .collect()
         }
         TabPlacement::Count(_) | TabPlacement::Spacing(_) => unreachable!("automatic placement"),
     }
+}
+
+fn check_open_endpoints(
+    contour: &Contour2,
+    centers: &[TabSite],
+    step: f64,
+    reserve: f64,
+) -> Result<()> {
+    for &site in centers {
+        let gap = site.along.min(contour.length() - site.along);
+        if gap < reserve {
+            return Err(site.error(contour, format!(
+                "The center is {gap:.3} mm along the cutter path from an endpoint and needs {reserve:.3} mm."
+            )));
+        }
+    }
+    for pair in centers.windows(2) {
+        let gap = pair[1].along - pair[0].along;
+        if gap < step {
+            return Err(overlap(contour, pair[1], pair[0], gap, step));
+        }
+    }
+    Ok(())
+}
+
+fn overlap(contour: &Contour2, site: TabSite, other: TabSite, gap: f64, step: f64) -> Plane2dError {
+    site.error(contour, format!("Its reserved space overlaps tab {}. The centers are {gap:.3} mm apart and need {step:.3} mm.", other.number))
 }
 
 fn explicit_seam(
@@ -698,14 +758,11 @@ fn explicit_seam(
             format!("Its reserved space needs {step:.3} mm on a {length:.3} mm loop."),
         ));
     }
-    let overlap = |site: TabSite, other: TabSite, gap: f64| {
-        site.error(contour, format!("Its reserved space overlaps tab {}. The centers are {gap:.3} mm apart and need {step:.3} mm.", other.number))
-    };
     let mut largest = (last, (length - last) + first);
     for pair in centers.windows(2) {
         let gap = pair[1].along - pair[0].along;
         if gap < step {
-            return Err(overlap(pair[1], pair[0], gap));
+            return Err(overlap(contour, pair[1], pair[0], gap, step));
         }
         if gap > largest.1 {
             largest = (pair[0].along, gap);
@@ -713,9 +770,11 @@ fn explicit_seam(
     }
     if (length - last) + first < step {
         return Err(overlap(
+            contour,
             centers[0],
             centers[centers.len() - 1],
             (length - last) + first,
+            step,
         ));
     }
     if first >= seam_reserve && length - last >= seam_reserve {
@@ -759,12 +818,20 @@ fn check_explicit_corners(
         let center = site.along;
         let next = corners.partition_point(|&at| at < center);
         let before = if next == 0 {
-            (length - corners[corners.len() - 1]) + center
+            if contour.is_closed() {
+                (length - corners[corners.len() - 1]) + center
+            } else {
+                f64::INFINITY
+            }
         } else {
             center - corners[next - 1]
         };
         let after = if next == corners.len() {
-            (length - center) + corners[0]
+            if contour.is_closed() {
+                (length - center) + corners[0]
+            } else {
+                f64::INFINITY
+            }
         } else {
             corners[next] - center
         };

@@ -6,8 +6,9 @@ import { Manifest } from '../contracts/manifest.js';
 import { dialAxis, dialGeometry } from '../contracts/angledial.js';
 
 globalThis.document = {addEventListener() {}, querySelector() {}};
-const { S, jobState, lensSig, setViewport } = await import('../src/app/state.ts');
-const { aimAtCursor, click, hover, syncPicking, targetsOf } = await import('../src/app/picking.ts');
+const state = await import('../src/app/state.ts');
+const { S, jobState, lensSig, setViewport } = state;
+const { aimAtCursor, click, hover, startOperationPointPick, syncPicking, targetsOf } = await import('../src/app/picking.ts');
 const { api } = await import('../src/api.ts');
 
 const pointer = {x:0, y:0};
@@ -136,4 +137,35 @@ test('same plane uses the selected direction for floor height as well as eligibi
   S.cutLive.expand = 'plane';
   click(pointer);
   assert.deepEqual(targetsOf(op), {faces:['first','peer']});
+});
+
+
+test('position picks use the resolved index frame and refuse a missing or stale chart', () => {
+  const hit = face('top', [0,0,1], 'top');
+  const op = picker([hit], {kind:'rotary', a:90}, [[1,0,0], [0,0,1], [0,-1,0]]);
+  S.pending.delete(op.id);
+  state.viewport.pick = () => ({face:hit.id, point:{toArray:() => [5, 8, -4]}});
+  const picks = [];
+  const receive = point => picks.push(point);
+  startOperationPointPick(op, 'position-input', receive);
+  assert.equal(S.valuePick, null);
+  assert.deepEqual(picks, []);
+  op.readouts = {selectionFrame:{originModel:[30, 4, -10],
+    rotation:[[0,1,0], [0,0,-1], [-1,0,0]]}};
+  startOperationPointPick(op, 'position-input', receive);
+  hover(pointer);
+  assert.equal(lensSig.value.title, 'X 3 · Y -7');
+  click(pointer);
+  assert.deepEqual(picks, [[3, -7]]);
+  startOperationPointPick(op, 'position-input', receive);
+  S.job.rev += 1;
+  hover(pointer);
+  click(pointer);
+  assert.deepEqual(picks, [[3, -7]]);
+  syncPicking();
+  assert.equal(S.valuePick, null);
+  op.orientation = null;
+  startOperationPointPick(op, 'position-input', receive);
+  click(pointer);
+  assert.deepEqual(picks, [[3, -7], [5, 8]]);
 });

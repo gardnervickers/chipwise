@@ -444,3 +444,414 @@ fn stock_exit_extends_the_compensated_tangent_at_each_depth() {
     assert_eq!(exit_distance(bounds, Point2::new(31., 7.), Point2::X), 0.);
     assert_eq!(exit_distance(bounds, Point2::new(8., 7.), -Point2::X), 3.);
 }
+
+fn open_profile_tabs(placement: TabPlacement) -> Tabs {
+    Tabs {
+        placement,
+        shape: TabShape::Trapezoid { rise_per_mm: 4.0 },
+        width: 1.0,
+        height: 0.8,
+        corner_clearance: 0.5,
+        seam_clearance: 0.3,
+        on_finishing: true,
+    }
+}
+
+fn tab_plateaus(pass: &Pass, top: f64) -> Vec<Seg2> {
+    let path = chart_path(pass);
+    let depths = path.depths.as_ref().unwrap();
+    assert!((depths[0] - pass.info().depth).abs() < 1e-9);
+    assert!((depths[depths.len() - 1] - pass.info().depth).abs() < 1e-9);
+    path.segments
+        .iter()
+        .copied()
+        .zip(depths.windows(2))
+        .filter(|(_, z)| z.iter().all(|depth| (depth - top).abs() < 1e-9))
+        .map(|(segment, _)| segment)
+        .collect()
+}
+
+#[test]
+fn open_tab_sites_survive_offset_finishing_reversal_and_stock_exit() {
+    let boundary = Boundary {
+        contour: Contour2::from_bulges(&[[0., 0., 0.], [11., 0., 0.], [11., 12., 0.]], false, 0.)
+            .unwrap(),
+        side: Side::Outside,
+    };
+    let mut cut = profile(vec![boundary.clone()]);
+    cut.tabs = Some(open_profile_tabs(TabPlacement::Count(3)));
+    cut.direction = Direction::BothWays { climb_first: true };
+    cut.finishing = Some(Finishing {
+        count: 2,
+        stepover: 0.2,
+    });
+    cut.spring_pass = true;
+    let bounds = Aabb2 {
+        min: Point2::new(-2., -2.),
+        max: Point2::new(14., 15.),
+    };
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let expected = |cut: &Contour| {
+        with_context(cut, &chart, |ctx| {
+            let passes = cut
+                .with_open_travel(6., 2., bounds, 1.)
+                .generate(ctx)
+                .unwrap();
+            let mut starts = Vec::new();
+            for pass in &passes {
+                let mut sites = tab_plateaus(pass, -0.2)
+                    .iter()
+                    .map(|plateau| {
+                        assert!((plateau.length() - 1.5).abs() < 1e-7, "{plateau:?}");
+                        cut.boundaries[0]
+                            .contour
+                            .closest_point(plateau.point_at(0.5))
+                    })
+                    .collect::<Vec<_>>();
+                sites.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+                assert_eq!(sites.len(), 3);
+                starts.push(sites);
+            }
+            assert_eq!(passes.len(), 5);
+            for sites in &starts[1..] {
+                for (a, b) in sites.iter().zip(&starts[0]) {
+                    assert!(a.distance(*b) < 1e-7, "{a:?} and {b:?}");
+                }
+            }
+            (passes, starts.remove(0))
+        })
+    };
+    let (forward, sites) = expected(&cut);
+    for (index, pass) in forward.iter().enumerate() {
+        let path = chart_path(pass);
+        let mut ends = [path.segments[0].from(), path.segments.last().unwrap().to()];
+        assert_eq!(ends[0].x < ends[1].x, index % 2 == 1);
+        ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert!((ends[0].x + 6.).abs() < 1e-8, "{ends:?}");
+        assert!((ends[1].y - 16.).abs() < 1e-8, "{ends:?}");
+    }
+    cut.boundaries[0] = Boundary {
+        contour: boundary.contour.reversed(),
+        side: Side::Inside,
+    };
+    let (_, reverse_sites) = expected(&cut);
+    for (a, b) in sites.iter().zip(reverse_sites) {
+        assert!(a.distance(b) < 1e-7, "{a:?} and {b:?}");
+    }
+}
+
+#[test]
+fn on_center_open_tabs_keep_manual_sites_when_travel_reverses() {
+    let boundary = Boundary {
+        contour: Contour2::from_bulges(&[[2., 3., 0.], [9., 3., 0.]], false, 0.).unwrap(),
+        side: Side::On,
+    };
+    let mut cut = profile(vec![boundary]);
+    cut.radial_stock = 0.0;
+    cut.direction = Direction::BothWays { climb_first: true };
+    for placement in [
+        TabPlacement::Positions(vec![Point2::new(4., 3.)]),
+        TabPlacement::ArcLengths(vec![2.]),
+    ] {
+        cut.tabs = Some(open_profile_tabs(placement));
+        let prepared = prepare(&cut).unwrap();
+        for pass in &prepared.passes {
+            let plateau = tab_plateaus(pass, -0.2);
+            assert_eq!(plateau.len(), 1);
+            assert!(plateau[0].point_at(0.5).distance(Point2::new(4., 3.)) < 1e-8);
+            assert!((plateau[0].length() - 1.5).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn open_tabs_refuse_insufficient_wall_and_stock_even_with_long_travel() {
+    let boundary = |end| Boundary {
+        contour: Contour2::from_bulges(&[[0., 0., 0.], [end, 0., 0.]], false, 0.).unwrap(),
+        side: Side::On,
+    };
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let bounds = Aabb2 {
+        min: Point2::new(-1., -1.),
+        max: Point2::new(4.2, 1.),
+    };
+    for (end, placement) in [
+        (1., TabPlacement::Count(1)),
+        (8., TabPlacement::Positions(vec![Point2::new(-3., 0.)])),
+        (8., TabPlacement::Positions(vec![Point2::new(4., 0.)])),
+    ] {
+        let mut cut = profile(vec![boundary(end)]);
+        cut.radial_stock = 0.;
+        cut.tabs = Some(open_profile_tabs(placement));
+        let error = with_context(&cut, &chart, |ctx| {
+            cut.with_open_travel(6., 8., bounds, 1.)
+                .generate(ctx)
+                .unwrap_err()
+        });
+        assert_eq!(error.kind, PlanErrorKind::HoldingTabPlacement);
+    }
+}
+
+#[test]
+fn part_frame_tabs_match_on_reseamed_opposing_closed_guides() {
+    let vertices = [
+        [0., 0., 0.],
+        [22., 0., 0.],
+        [22., 6., 0.],
+        [13., 6., 0.],
+        [13., 15., 0.],
+        [0., 15., 0.],
+    ];
+    let sites_on_side = |opposed, nominal: &Tabs| {
+        let vertices = vertices.map(|[x, y, bulge]| {
+            if opposed {
+                [x, -y, -bulge]
+            } else {
+                [x, y, bulge]
+            }
+        });
+        let contour = Contour2::from_bulges(&vertices, true, 0.).unwrap();
+        let boundary = Boundary {
+            contour: if opposed { contour.reversed() } else { contour },
+            side: Side::Outside,
+        }
+        .with_start_near(
+            if opposed {
+                Point2::new(9., 0.)
+            } else {
+                Point2::new(4., 15.)
+            },
+            1e-8,
+        )
+        .unwrap();
+        let mut cut = profile(vec![boundary]);
+        cut.finishing = Some(Finishing {
+            count: 2,
+            stepover: 0.3,
+        });
+        cut.spring_pass = true;
+        cut.tabs = Some(nominal.clone());
+        if opposed {
+            cut.floor -= 0.2;
+            cut.stepdown = 0.7;
+            cut.tabs.as_mut().unwrap().height += 0.2;
+        }
+        let rotation = if opposed {
+            DQuat::from_rotation_x(std::f64::consts::PI)
+        } else {
+            DQuat::IDENTITY
+        };
+        let chart =
+            PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
+        with_context(&cut, &chart, |ctx| {
+            let passes = cut.with_part_frame_tabs(nominal).generate(ctx)?;
+            assert_eq!(passes.len(), 5);
+            let mut reference: Option<Vec<Point2>> = None;
+            for pass in &passes {
+                let mut groups: Vec<Vec<Seg2>> = Vec::new();
+                for plateau in tab_plateaus(pass, -0.2) {
+                    if let Some(group) = groups.last_mut()
+                        && group.last().unwrap().to() == plateau.from()
+                    {
+                        group.push(plateau);
+                    } else {
+                        groups.push(vec![plateau]);
+                    }
+                }
+                let mut sites = groups
+                    .into_iter()
+                    .map(|segments| {
+                        let plateau = Contour2::new(segments, false, 1e-8).unwrap();
+                        assert!((plateau.length() - 1.5).abs() < 1e-8);
+                        let xy = cut.boundaries[0]
+                            .contour
+                            .closest_point(plateau.point_at(plateau.length() / 2.0));
+                        ctx.chart.lift(xy, 0.).unwrap().point.truncate()
+                    })
+                    .collect::<Vec<_>>();
+                sites.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+                assert_eq!(sites.len(), 5);
+                if let Some(reference) = &reference {
+                    for (a, b) in sites.iter().zip(reference) {
+                        assert!(a.distance(*b) < 1e-7, "{a:?} and {b:?}");
+                    }
+                } else {
+                    reference = Some(sites);
+                }
+            }
+            Ok::<_, PlanError>(reference.unwrap())
+        })
+    };
+    for placement in [TabPlacement::Count(5), TabPlacement::Spacing(14.8)] {
+        let nominal = open_profile_tabs(placement);
+        let top = sites_on_side(false, &nominal).unwrap();
+        let bottom = sites_on_side(true, &nominal).unwrap();
+        for (a, b) in top.iter().zip(bottom) {
+            assert!(a.distance(b) < 1e-7, "{a:?} and {b:?}");
+        }
+    }
+    let error = sites_on_side(false, &open_profile_tabs(TabPlacement::Count(40))).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::HoldingTabPlacement);
+}
+
+#[test]
+fn manual_tabs_belong_to_one_selected_guide_before_offsetting() {
+    let line = |y| Boundary {
+        contour: Contour2::from_bulges(&[[10., y, 0.], [21., y, 0.]], false, 0.).unwrap(),
+        side: Side::Outside,
+    };
+    let mut cut = profile(vec![line(3.), rectangle(0.), line(7.)]);
+    let manual = |points| Some(open_profile_tabs(TabPlacement::Positions(points)));
+    cut.tabs = manual(vec![Point2::new(3., 0.), Point2::new(16., 3.)]);
+    let prepared = prepare(&cut).unwrap();
+    assert_eq!(prepared.passes.len(), 6);
+    for (i, x) in [(1, 16.), (3, 3.)] {
+        let tab = tab_plateaus(&prepared.passes[i], -0.2);
+        assert_eq!(tab.len(), 1);
+        assert!(((tab[0].from().x + tab[0].to().x) * 0.5 - x).abs() < 1e-8);
+    }
+    assert!(chart_path(&prepared.passes[5]).depths.is_none());
+
+    // A position cannot be copied onto two nearby guides or silently dropped.
+    cut.boundaries = vec![line(3.), line(3.8)];
+    for points in [
+        vec![Point2::new(14., 3.4)],
+        vec![Point2::new(16., -9.)],
+        vec![],
+    ] {
+        cut.tabs = manual(points);
+        assert_eq!(
+            prepare(&cut).unwrap_err().kind,
+            PlanErrorKind::HoldingTabPlacement
+        );
+    }
+}
+
+#[test]
+fn nominal_tabs_apply_to_mixed_guides_with_open_extensions() {
+    let open = Boundary {
+        contour: Contour2::from_bulges(&[[11., 1., 0.], [19., 1., 0.]], false, 0.).unwrap(),
+        side: Side::Outside,
+    };
+    let mut cut = profile(vec![rectangle(0.0), open]);
+    let nominal = open_profile_tabs(TabPlacement::Count(2));
+    cut.tabs = Some(Tabs {
+        height: 0.9,
+        seam_clearance: 0.6,
+        ..nominal.clone()
+    });
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let bounds = Aabb2 {
+        min: Point2::new(-2., -2.),
+        max: Point2::new(22., 8.),
+    };
+    with_context(&cut, &chart, |ctx| {
+        let plain = cut.with_part_frame_tabs(&nominal).generate(ctx).unwrap();
+        let travel = cut
+            .with_open_travel(2., 3., bounds, 1.)
+            .with_part_frame_tabs(Some(&nominal))
+            .generate(ctx)
+            .unwrap();
+        assert_eq!(plain.len(), 4);
+        assert_eq!(travel.len(), 4);
+        for (index, (plain, travel)) in plain.iter().zip(&travel).enumerate() {
+            if index < 2 {
+                assert_eq!(chart_path(plain), chart_path(travel));
+            } else {
+                let original = tab_plateaus(plain, -0.1);
+                let extended = tab_plateaus(travel, -0.1);
+                assert_eq!(original.len(), 2);
+                assert_eq!(extended.len(), 2);
+                for (a, b) in original.iter().zip(extended) {
+                    assert!(a.from().distance(b.from()) < 1e-8);
+                    assert!(a.to().distance(b.to()) < 1e-8);
+                }
+                let path = chart_path(travel);
+                let mut ends = [
+                    path.segments[0].from().x,
+                    path.segments.last().unwrap().to().x,
+                ];
+                ends.sort_by(f64::total_cmp);
+                assert!((ends[0] + 3.0).abs() < 1e-8 && (ends[1] - 23.0).abs() < 1e-8);
+            }
+        }
+    });
+}
+
+#[test]
+fn stock_roughing_and_finishing_share_nominal_tab_sites() {
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+
+    let wall = Region2::circle(Point2::ZERO, 4.).unwrap().components()[0]
+        .outer
+        .clone();
+    let mut cut = profile(vec![Boundary {
+        contour: wall.clone(),
+        side: Side::Outside,
+    }]);
+    cut.finishing = Some(Finishing {
+        count: 2,
+        stepover: 0.2,
+    });
+    let nominal = open_profile_tabs(TabPlacement::Count(3));
+    cut.tabs = Some(nominal.clone());
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let incoming = AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: Point3::new(0., 0., -2.),
+            end: Point3::ZERO,
+            radius: 6.,
+        },
+        0.02,
+    )
+    .unwrap();
+    let pattern = cut
+        .from_stock(StockCutting {
+            finish_stepover: 0.2,
+            rough_stepover: 0.25,
+            rough_stepdown: 0.5,
+            rough_feed: 50.,
+            slot_stepdown: 0.25,
+            slot_feed: 25.,
+        })
+        .with_part_frame_tabs(Some(&nominal));
+    with_context(&cut, &chart, |ctx| {
+        let ctx = PatternCtx {
+            stock: Some(&incoming),
+            ..*ctx
+        };
+        let passes = pattern.generate(&ctx).unwrap();
+        assert_eq!(pattern.report().rough_rings, 1);
+        let expected = cut.boundaries[0]
+            .part_frame_tab_sites(&ctx, cut.floor, &nominal, 0.25, 1e-6)
+            .unwrap();
+        let tabbed = passes
+            .iter()
+            .filter(|pass| pass.info().depth < -0.2)
+            .collect::<Vec<_>>();
+        assert!(tabbed.len() > 4);
+        for pass in tabbed {
+            let path = chart_path(pass);
+            let depths = path.depths.as_ref().unwrap();
+            for site in &expected {
+                assert!(
+                    path.segments
+                        .iter()
+                        .zip(depths.windows(2))
+                        .any(|(segment, z)| {
+                            z.iter().all(|depth| (depth + 0.2).abs() < 1e-8)
+                                && (segment.closest_point(*site).normalize() - site.normalize())
+                                    .length()
+                                    < 1e-8
+                        }),
+                    "no plateau at {site:?} on pass {:?}",
+                    pass.info()
+                );
+            }
+        }
+    });
+}

@@ -33,6 +33,8 @@ pub enum Reference {
     Bottom,
     StockTop,
     StockBottom,
+    /// Midplane of the original blank along the operation axis.
+    StockCenter,
     ModelTop,
     ModelBottom,
     /// The level of a selected guide or a wall band's lower boundary.
@@ -62,6 +64,7 @@ impl Reference {
         Self::Bottom,
         Self::StockTop,
         Self::StockBottom,
+        Self::StockCenter,
         Self::ModelTop,
         Self::ModelBottom,
         Self::Contour,
@@ -83,6 +86,7 @@ impl Reference {
             Self::Bottom => "bottom",
             Self::StockTop => "stockTop",
             Self::StockBottom => "stockBottom",
+            Self::StockCenter => "stockCenter",
             Self::ModelTop => "modelTop",
             Self::ModelBottom => "modelBottom",
             Self::Contour => "contour",
@@ -105,6 +109,7 @@ impl Reference {
             Self::Bottom => "Bottom height",
             Self::StockTop => "Stock top",
             Self::StockBottom => "Stock bottom",
+            Self::StockCenter => "Stock center",
             Self::ModelTop => "Model top",
             Self::ModelBottom => "Model bottom",
             Self::Contour => "Selected contour(s)",
@@ -186,7 +191,11 @@ impl Slot {
                     .find(|r| r.slot() == Some(other))
             })
             .collect();
-        refs.extend([StockTop, StockBottom, ModelTop, ModelBottom, Selection]);
+        refs.extend([StockTop, StockBottom]);
+        if support != HeightSupport::TURNING {
+            refs.push(StockCenter);
+        }
+        refs.extend([ModelTop, ModelBottom, Selection]);
         if support.contour {
             refs.extend([Contour, Origin]);
         }
@@ -715,6 +724,8 @@ fn round(value: f64) -> f64 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
     levels: [Option<Level>; 5],
+    /// Per-operation reference overriding the static contour default.
+    bottom_default: Option<Reference>,
     /// The surfaces the levels are on, with the rotary axis for cylinders.
     pub surface: HeightSurface,
     pub axis_point: [f64; 3],
@@ -740,6 +751,11 @@ impl Resolved {
             if let Some(level) = self.get(slot) {
                 out.insert(slot.as_str().into(), level.describe());
             }
+        }
+        if let Some(reference) = self.bottom_default
+            && let Some(bottom) = out.get_mut(Slot::Bottom.as_str())
+        {
+            bottom["defaultFrom"] = json!(reference.as_str());
         }
         Value::Object(out)
     }
@@ -793,6 +809,7 @@ impl Heights {
         }
         let resolved = Resolved {
             levels,
+            bottom_default: None,
             surface: frame.surface,
             axis_point: frame.origin,
             axis_direction: frame.axis,
@@ -867,6 +884,12 @@ impl Resolver<'_> {
         let base = match from {
             Reference::StockTop => Level::At(frame.stock_top),
             Reference::StockBottom => Level::At(frame.stock_bottom),
+            Reference::StockCenter => match frame.surface {
+                HeightSurface::Plane => Level::At(frame.stock_bottom.midpoint(frame.stock_top)),
+                HeightSurface::Cylinder => {
+                    return Err("Stock center requires a planar height.".into());
+                }
+            },
             Reference::ModelTop => Level::At(frame.model_top),
             Reference::ModelBottom => Level::At(frame.model_bottom),
             Reference::Origin => Level::At(0.0),
@@ -1080,6 +1103,35 @@ pub(crate) fn resolve_for_contour<'a>(
             });
         }
     }
+    // A tabbed profile cuts the gaps to its reference plane unless the
+    // operator has set a bottom. Keep explicit references live, including
+    // a deliberate choice to follow the selected contour.
+    let mut bottom_default = None;
+    if kind == OpKind::OutsideProfile
+        && let Some(tabs) = overrides.setting(settings::TABS.native)
+        && let Some(plane) = super::params::tab_plane(tabs)?
+    {
+        let reference = match plane {
+            crate::intent::TabPlane::StockBottom => Reference::StockBottom,
+            crate::intent::TabPlane::StockCenter => Reference::StockCenter,
+        };
+        if reference == Reference::StockCenter
+            && overrides
+                .setting(settings::BREAKTHROUGH.native)
+                .and_then(Value::as_f64)
+                .is_some_and(|distance| distance > 0.)
+        {
+            return Err("Breakthrough cuts past the stock bottom. Clear it and use a negative Bottom height offset from Stock center for overlap.".into());
+        }
+        bottom_default = Some(reference);
+        let heights = own.get_or_insert_with(Heights::default);
+        if heights.get(Slot::Bottom).is_none() {
+            heights.bottom = Some(Height {
+                from: Some(reference),
+                ..Height::default()
+            });
+        }
+    }
     // The setup's clearance and retract fill the slots the operation leaves
     // automatic.
     let defaults = setup
@@ -1107,14 +1159,14 @@ pub(crate) fn resolve_for_contour<'a>(
     }
     let spec = kind.spec();
     let frame = HeightFrame::for_operation(kind, setup)?;
-    heights
-        .resolve_at(
-            &frame,
-            HeightSupport::for_spec(spec),
-            spec.ui_kinds[0].label,
-            contour,
-        )
-        .map(Some)
+    let mut resolved = heights.resolve_at(
+        &frame,
+        HeightSupport::for_spec(spec),
+        spec.ui_kinds[0].label,
+        contour,
+    )?;
+    resolved.bottom_default = bottom_default;
+    Ok(Some(resolved))
 }
 
 /// Resolve the path-wide heights after its target has been projected into
