@@ -188,6 +188,11 @@ pub struct Locator<'m> {
 }
 
 impl<'m> Locator<'m> {
+    /// Profile used for contact, including any configured stock allowance.
+    pub fn offset_profile(&self) -> &Profile {
+        &self.offset
+    }
+
     /// Prepares a cutter for locate using the contact share of the budget.
     pub fn new(
         bvh: &'m Bvh<'m>,

@@ -8,9 +8,11 @@
 //! takes seconds. It decides what a rotary finish attempts; the pipeline's
 //! clearance check still decides what is safe.
 
+use std::collections::BTreeSet;
+
 use chipwise_contact::{ContactFeature, LocateQuery, Locator};
-use chipwise_cutter::SegmentRole;
-use chipwise_geom::{Point3, TriMesh, Unit3};
+use chipwise_cutter::{BandSurface, SegmentRole};
+use chipwise_geom::{FaceId, Point3, TriMesh, Unit3};
 
 /// Cosine of the widest angle between the tool and the surface at an edge
 /// or corner contact for that contact to count as on the face.
@@ -53,6 +55,7 @@ pub struct ReachMap {
     pub columns: usize,
     /// Row by row, column fastest.
     pub cells: Vec<Reach>,
+    pub(crate) flat_contact_faces: BTreeSet<u32>,
 }
 
 /// The rotary axis and the direction of arc zero about it.
@@ -88,6 +91,66 @@ pub struct ReachOptions {
     /// Sideways distance of each drop line from the axis, in millimetres,
     /// positive the way angles turn: the contact offset.
     pub offset: f64,
+}
+
+struct FaceEdge {
+    face: FaceId,
+    ends: [Point3; 2],
+    normals: [Unit3; 2],
+}
+
+impl FaceEdge {
+    fn touches_disc(&self, tip: Point3, axis: Unit3, z: f64, inner: f64, outer: f64) -> bool {
+        let axis = axis.get();
+        if self.normals.iter().any(|n| n.get().dot(axis) < FACING_COS) {
+            return false;
+        }
+        let scale = tip
+            .abs()
+            .max(self.ends[0].abs())
+            .max(self.ends[1].abs())
+            .max_element();
+        let pad = 64.0 * f64::EPSILON * scale.max(z.abs()).max(outer);
+        let [a, b] = self.ends.map(|point| point - tip);
+        let [za, zb] = [a.dot(axis), b.dot(axis)];
+        if (za - z).abs() > pad || (zb - z).abs() > pad {
+            return false;
+        }
+        let a = a - za * axis;
+        let b = b - zb * axis;
+        let step = b - a;
+        let t = (-a.dot(step) / step.length_squared()).clamp(0.0, 1.0);
+        (a + t * step).length() < outer - pad
+            && (inner == 0.0 || a.length().max(b.length()) > inner + pad)
+    }
+}
+
+fn interior_face_edges(mesh: &TriMesh) -> Vec<Vec<FaceEdge>> {
+    let mut edges: Vec<Vec<FaceEdge>> = (0..mesh.vertices().len()).map(|_| Vec::new()).collect();
+    for edge in mesh.edge_adjacency() {
+        let [a, b] = edge.uses.as_slice() else {
+            continue;
+        };
+        let face = mesh.face_of()[a.triangle as usize];
+        if a.forward == b.forward || mesh.face_of()[b.triangle as usize] != face {
+            continue;
+        }
+        let (Some(na), Some(nb)) = (
+            mesh.triangle_normal(a.triangle),
+            mesh.triangle_normal(b.triangle),
+        ) else {
+            continue;
+        };
+        let ends = edge.vertices.map(|v| mesh.vertices()[v as usize]);
+        for vertex in edge.vertices {
+            edges[vertex as usize].push(FaceEdge {
+                face,
+                ends,
+                normals: [na, nb],
+            });
+        }
+    }
+    edges
 }
 
 impl ReachMap {
@@ -128,6 +191,21 @@ impl ReachMap {
             })
             .collect();
         let faces = mesh.face_of();
+        let discs: Vec<_> = locator
+            .offset_profile()
+            .bands()
+            .into_iter()
+            .filter_map(|band| match band.surface {
+                BandSurface::Disc {
+                    z,
+                    r_inner,
+                    r_outer,
+                } if band.role == SegmentRole::Cutting => Some((z, r_inner, r_outer)),
+                _ => None,
+            })
+            .collect();
+        let face_edges = (!discs.is_empty()).then(|| interior_face_edges(mesh));
+        let mut flat_contact_faces = BTreeSet::new();
         let cells = locator
             .locate_batch(&queries)
             .into_iter()
@@ -140,16 +218,31 @@ impl ReachMap {
                 let facing = contact
                     .cc_normal
                     .is_some_and(|normal| normal.get().dot(query.axis.get()) >= FACING_COS);
+                // A flat cutting face can touch an entire edge at first contact.
+                // Record that evidence independently of which triangle owns
+                // the representative vertex witness.
+                let cutting = contact.role == SegmentRole::Cutting;
+                if cutting
+                    && let (Some(edges), ContactFeature::Vertex(vertex)) =
+                        (&face_edges, contact.feature)
+                    && let Some(edges) = edges.get(vertex as usize)
+                {
+                    for edge in edges {
+                        if discs.iter().any(|&(z, inner, outer)| {
+                            edge.touches_disc(contact.tip, query.axis, z, inner, outer)
+                        }) {
+                            flat_contact_faces.insert(edge.face.0);
+                        }
+                    }
+                }
                 Ok(Reach {
                     radius: contact.t,
                     face: contact
-                        .touched
-                        .then_some(contact.triangle)
-                        .flatten()
+                        .triangle
                         .and_then(|triangle| faces.get(triangle as usize))
                         .map(|face| face.0),
                     inside: contact.feature == ContactFeature::Facet || facing,
-                    cutting: contact.role == SegmentRole::Cutting,
+                    cutting,
                     // Only a touch inside a facet says how the surface leans;
                     // an edge's normal is an average across a corner.
                     tilt: contact
@@ -170,6 +263,7 @@ impl ReachMap {
             rows,
             columns,
             cells,
+            flat_contact_faces,
         })
     }
 
@@ -178,15 +272,15 @@ impl ReachMap {
         self.cells[row * self.columns + column % self.columns]
     }
 
-    /// Faces the cutter touches inside at least one of their triangles, by
-    /// increasing id. A face it only meets at an edge, or only with the
-    /// shank or holder, is not reached.
+    /// Faces reached by a cutting witness, by increasing ID. This
+    /// includes co-contact along an interior edge of a tessellated face.
     pub fn reached_faces(&self) -> Vec<u32> {
         let mut faces: Vec<u32> = self
             .cells
             .iter()
             .filter(|cell| cell.inside && cell.cutting)
             .filter_map(|cell| cell.face)
+            .chain(self.flat_contact_faces.iter().copied())
             .collect();
         faces.sort_unstable();
         faces.dedup();
@@ -204,6 +298,33 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn flat_contact_requires_overlap_on_an_interior_face_edge() {
+        let mesh = |second| {
+            TriMesh::new(
+                vec![Point3::ZERO, Point3::X, Point3::ONE.with_z(0.0), Point3::Y],
+                vec![[0, 1, 2], [0, 2, 3]],
+                vec![FaceId(0), second],
+                [FaceId(0), FaceId(1)]
+                    .map(|id| FaceInfo {
+                        id,
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .to_vec(),
+                MeshBuildOptions::default(),
+            )
+            .unwrap()
+        };
+        let joined = interior_face_edges(&mesh(FaceId(0)));
+        let edge = &joined[0][0];
+        let tip = Point3::new(0.5, 0.5, 0.0);
+        // Both vertices are beyond the disc, but the diagonal crosses it.
+        assert!(edge.touches_disc(tip, Unit3::Z, 0.0, 0.0, 0.2));
+        assert!(!edge.touches_disc(tip + 0.001 * Point3::Z, Unit3::Z, 0.0, 0.0, 0.2));
+        assert!(!edge.touches_disc(Point3::new(-0.25, 0.0, 0.0), Unit3::Z, 0.0, 0.0, 0.25));
+        assert!(interior_face_edges(&mesh(FaceId(1)))[0].is_empty());
+    }
 
     /// A round 6 in radius along X from -5 to 5, its side face 0 and its
     /// ends face 1, with a flat 1 deep on its +Z side as face 2.

@@ -425,6 +425,7 @@ mod tests {
             rows,
             columns: 8,
             cells: vec![reach; rows * 8],
+            flat_contact_faces: Default::default(),
         }
     }
 

@@ -6,6 +6,7 @@
 
 use super::{AxisMode::*, ChartKind::*, Claim, Expect, Expect::*, Machine::*};
 
+const ASSEMBLY_CONTACT: Expect = RefuseCode("plan.assembly_contact");
 const AXIS_POLICY_CONFLICT: Expect = RefuseCode("plan.axis_policy_conflict");
 const CLEARANCE: Expect = RefuseCode("plan.clearance");
 const ENTRY_BLOCKED: Expect = RefuseCode("plan.entry_blocked");
@@ -435,7 +436,7 @@ pub(super) const ROTARY_ROUGH: &[Claim] = &[
 
 // Finishing guides need a policy that evaluates them. On three axes the
 // radial guide is projected onto the spindle axis, legal for a flexible
-// request, and the modes then refuse or pass each in their own way.
+// request. The helix, sector, and one-way lines witness shank contact.
 pub(super) const ROTARY_FINISH: &[Claim] = &[
     (Cylinder, Radial, XyzaTable, Pass),
     (Cylinder, Radial, XyzacTableTable, Pass),
@@ -444,9 +445,9 @@ pub(super) const ROTARY_FINISH: &[Claim] = &[
         Radial,
         Xyz,
         Modes(&[
-            ("helix", CLEARANCE),
-            ("sector", RefuseCode("plan.assembly_contact")),
-            ("one-way lines", CLEARANCE),
+            ("helix", ASSEMBLY_CONTACT),
+            ("sector", ASSEMBLY_CONTACT),
+            ("one-way lines", ASSEMBLY_CONTACT),
             ("zigzag lines", RefuseCode("plan.contact_query")),
             ("offset helix", Pass),
         ]),

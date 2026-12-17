@@ -150,21 +150,44 @@ fn move_limits_return_unknown_and_allow_a_certified_near_miss() {
         tolerance: 6.0,
         ..options()
     };
-    let result = swept_clearance(&fixture, &tool, &path, stalled).unwrap();
+    // Coarse endpoint sampling alone cannot resolve the peak crossing.
+    // The retry requires a curve that exposes a fixed line.
+    let polyline = PolylineMove::new(&[path.pose(0.0), path.pose(1.0)], &tool).unwrap();
+    let result = swept_clearance(&fixture, &tool, &polyline, stalled).unwrap();
+    assert_eq!(result.evaluations, 2);
     assert!(
-        matches!(result.status, SweepStatus::Unknown { .. }),
+        matches!(
+            result.status,
+            SweepStatus::Unknown {
+                s_range: [0.0, 1.0]
+            }
+        ),
         "{result:?}"
     );
+
+    // A fixed straight move can refine the same crossing within its budget.
+    // At the midpoint its tip is at Z1.96 and the peak is at Z2.0.
+    let result = swept_clearance(&fixture, &tool, &path, stalled).unwrap();
+    assert!(
+        matches!(
+            &result.status,
+            SweepStatus::Violation { s: 0.5, report }
+            if (report.min_margin - (1.96 - 2.0)).abs() < 1e-9
+        ),
+        "{result:?}"
+    );
+    assert!(result.evaluations <= stalled.max_evaluations);
 
     let slab = floor();
     let fixture = clearance_support::fixture(&slab);
     let close = LinearMove::new(at(0.0, 0.0, 0.002), at(0.003, 0.0, 0.002), &tool).unwrap();
-    assert!(matches!(
-        swept_clearance(&fixture, &tool, &close, options())
-            .unwrap()
-            .status,
-        SweepStatus::Clear
-    ));
+    // The flat cutter stays 0.002 mm above the entire slab.
+    let result = swept_clearance(&fixture, &tool, &close, options()).unwrap();
+    assert!(matches!(result.status, SweepStatus::Clear), "{result:?}");
+    assert!(
+        result.lower_bound >= options().required_margin,
+        "{result:?}"
+    );
     let extra = SweepOptions {
         required_margin: 0.003,
         ..options()
