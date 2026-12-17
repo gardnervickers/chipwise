@@ -6,6 +6,8 @@ A blind trial asks whether a machinist can discover and use a control. A saved j
 
 ## Design a trial
 
+For efficiency complaints, capture the unaided first attempt before asking the persona to tune the cut. Have them review spindle speed, feed, radial engagement and depth of cut, adjust relevant values within the job constraints and simulate again. Compare time, motion and coverage for the same work. If the persona cannot tune the cut, record the obstacle and leave the efficiency verdict open.
+
 1. Pick one question. Write down a measurable machining requirement, a plausible wrong interpretation, a second geometry where they differ and a stopping condition. An angled outlet distinguishes travel along a wall from distance beyond the blank. A perpendicular outlet alone cannot.
 2. Give a fresh persona only the STEP, the initial brief and access to the rendered workbench. A browser driver can click, type, orbit, hover, capture screenshots and save downloads. Keep source, hidden state, network responses, reference jobs and the feature inventory out of view. Give no hints about control names or locations.
 3. Ask the persona to behave like a busy machinist familiar with Fusion. Scan likely controls first. Discover unfamiliar terms through normal interaction. Record the first pick, false starts, mistaken expectations and recoveries. After a few unsuccessful attempts, record the blocker and continue with independent work.

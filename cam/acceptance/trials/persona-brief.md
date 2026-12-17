@@ -15,6 +15,8 @@
 
 > ${challenge_text}
 
+If a toolpath seems inefficient, save your first result. Check spindle speed, feed, width of cut (radial engagement) and depth of cut for this cutter, material and machine. Try a reasonable adjustment within the job requirements and simulate again. Report the settings you changed, the effect on time and coverage, and what still bothers you. If you cannot make the adjustment, tell us what got in the way. Flag unsafe or incorrect motion immediately.
+
 Act as this machinist on a first visit to the workbench. Import the supplied STEP file. Choose the job material, a LinuxCNC machine profile, stock and workholding. Set up the operations needed to machine the part and meet the challenge, including outside profiling and pocket roughing where applicable. Simulate and verify the job, review findings and correct what you can through the workbench. Post for LinuxCNC and download the actual `.ngc` program files, setup sheet and saved job JSON. Preserve each downloaded program intact. Review the files you downloaded as you would before sending the job to the shop floor. If you reach a blocker or exhaust the budget, preserve the evidence and report how far you got.
 
 ## Workbench feature set
