@@ -14,7 +14,7 @@ import { syncView } from './view.ts';
 import { dial } from './angle.ts';
 import { markTargetEdit, noteTargetRevision, recordTarget } from './machiningTarget.ts';
 import type { Job } from '../types.ts';
-import type { Preview } from './state.ts';
+import type { EditStep, Preview, QueuedEdit } from './state.ts';
 
 export async function boot() {
   try {
@@ -414,9 +414,11 @@ export function leavePreview() {
 export function dropPreview(p: Preview, same: boolean) {
   const shown = p.jobId && S.jobId === p.jobId;
   closePreview(p, 'discarded');
-  // Picks and values on their way to the copy are not the job's.
   S.pending.clear();
-  for (const [token, owner] of S.edits) if (owner === p) S.edits.delete(token);
+  // With an empty Apply, any field edits still pending arrived during Apply
+  // and will start the next preview.
+  if (!same) S.pendingFields.clear();
+  for (const [token, edit] of S.edits) if (edit.preview === p) S.edits.delete(token);
   S.geoSave = null;
   if (shown) {
     showJob(p.baseJob, same, p.baseCut);
@@ -453,13 +455,16 @@ export function chain<T>(task: () => Promise<T>): Promise<T | undefined> {
 let queue: Promise<any> = Promise.resolve();
 // `step` counts what the edit does to an open preview: one more change, or
 // a change of it undone or done again.
-export function enqueue(label: string, run: (id: string) => Promise<any>, step: 'edit' | 'undo' | 'redo' = 'edit'): Promise<any> {
-  pauseForEdit();
+export function enqueue(label: string, run: (id: string) => Promise<any>, step: EditStep = 'edit'): Promise<any> {
   const p = S.preview, session = attached, shown = S.jobId;
+  const historyTarget = p && step !== 'edit' ? availableHistory(p, step) : undefined;
+  if (p && step !== 'edit' && !historyTarget) return Promise.resolve();
+  pauseForEdit();
   // Include time spent waiting for the preview copy and earlier edits.
   // Discard and reattachment can retire an edit before its reply comes in.
   const edits = S.edits, token = Symbol();
-  edits.set(token, p);
+  const pending: QueuedEdit = {preview:p, step, historyTarget};
+  edits.set(token, pending);
   markTargetEdit();
   redraw();
   // An edit made while a preview is open is the preview's. It goes to the
@@ -469,30 +474,39 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
   queue = queue.then(async () => {
     const job = target();
     if (!job || attached !== session) return;
+    // A rejected edit must not send Undo back to the preceding change.
+    if (p && step !== 'edit' && (p.state !== 'open' || historyOf(p)[step].at(-1) !== historyTarget)) return;
+    const current = () => attached === session && target() === job;
     try {
       // An edit that aims at features is checked against the last plan with
       // the same setups; while a change to the setups is being planned the
       // server says "too early", so wait for it and send again.
       let result;
       for (let attempt = 0; ; attempt++) {
-        if (attached !== session) return;
+        if (!current()) return;
         if (job === S.jobId) { markTargetEdit(); redraw(); }
         try { result = await run(job); break; } catch (error: any) {
           if (error.status !== 425 || attempt >= 3) throw error;
-          if (!await planSettled(job, session)) throw error;
+          if (!await planSettled(job, current)) throw error;
         }
       }
-      if (attached !== session) return;
-      if (p && job === p.jobId) {
-        if (step === 'edit') { p.steps++; p.undone = 0; p.labels = [...p.labels, label]; }
-        else if (step === 'undo') { p.steps--; p.undone++; }
-        else { p.steps++; p.undone--; }
+      if (!current()) return;
+      pending.step = null;
+      // Some actions first ask for feasibility and return without writing.
+      if (p && job === p.jobId && (result?.job || typeof result?.rev === 'number')) {
+        const history = historyOf(p);
+        advanceHistory(history, step, historyTarget ?? token);
+        p.steps = history.undo.length;
+        p.undone = history.redo.length;
+        if (step === 'edit') p.labels = [...p.labels, label];
       }
       if (result?.job) apply(result.job);
       else if (job === S.jobId) refreshSoon(0);
       return result;
     } catch (error: any) {
-      if (attached !== session) return;
+      if (!current()) return;
+      pending.step = null;
+      if (p) redraw();
       if (p && job === p.jobId) p.rejected++;
       if (p && job === p.jobId && error.status === 404) { previewLost(p); return; }
       if (job !== S.jobId) return;
@@ -501,19 +515,19 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
       else { toast(error.message || `${label} failed`, true); refreshSoon(0); }
     }
   }).finally(() => {
-    if (edits.delete(token) && edits === S.edits && !edits.size) redraw();
+    if (edits.delete(token) && edits === S.edits && (p || !edits.size)) redraw();
   });
   return queue;
 }
 
 // Resolves once the server has published a plan for the job's revision.
-async function planSettled(id: string, session: number, limit = 180000) {
+async function planSettled(id: string, current: () => boolean, limit = 180000) {
   const until = Date.now() + limit;
-  while (attached === session && Date.now() < until) {
+  while (current() && Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, 400));
-    if (attached !== session) return false;
+    if (!current()) return false;
     const job = await api.job(id, AbortSignal.timeout(15000)).catch(() => null);
-    if (attached !== session) return false;
+    if (!current()) return false;
     if (job) apply(job);
     if (job?.planError) throw new Error(job.planError.message);
     if (hasPlan(job)) return true;
@@ -529,13 +543,43 @@ function previewLost(p: Preview) {
   toast('The preview ended. Its changes were not applied.', true, 9000);
 }
 
-// In a preview, undo and redo step through the preview's own changes.
-export const canUndo = () => S.preview ? S.preview.steps > 0 : Boolean(S.job?.history?.undo);
-export const canRedo = () => S.preview ? S.preview.undone > 0 : Boolean(S.job?.history?.redo);
+// Use the same entry identities in the queued projection and the confirmed history.
+type EditHistory = {undo: symbol[], redo: symbol[]};
+const histories = new WeakMap<Preview, EditHistory>();
+
+function historyOf(p: Preview) {
+  let history = histories.get(p);
+  if (!history) {
+    history = {undo:[], redo:[]};
+    histories.set(p, history);
+  }
+  return history;
+}
+
+function advanceHistory(history: EditHistory, step: EditStep, entry: symbol) {
+  if (step === 'edit') { history.undo.push(entry); history.redo.length = 0; }
+  else if (history[step].at(-1) === entry) {
+    history[step].pop();
+    history[step === 'undo' ? 'redo' : 'undo'].push(entry);
+  }
+}
+
+function availableHistory(p: Preview, step: 'undo' | 'redo') {
+  if (p.applying) return undefined;
+  const history = historyOf(p);
+  const projected = {undo:[...history.undo], redo:[...history.redo]};
+  for (const [token, edit] of S.edits) {
+    if (edit.preview === p && edit.step) advanceHistory(projected, edit.step, edit.historyTarget ?? token);
+  }
+  return projected[step].at(-1);
+}
+
+export const canUndo = () => Boolean(S.preview ? availableHistory(S.preview, 'undo') : S.job?.history?.undo);
+export const canRedo = () => Boolean(S.preview ? availableHistory(S.preview, 'redo') : S.job?.history?.redo);
 
 export async function undo() {
   if (S.preview) {
-    if (S.preview.steps > 0) await enqueue('Undo', (id) => api.history(id, 'undo'), 'undo');
+    await enqueue('Undo', (id) => api.history(id, 'undo'), 'undo');
     return;
   }
   // Undoing a new version of the model opens the job as it was.
@@ -548,7 +592,7 @@ export async function undo() {
   void enqueue('Undo', (id) => api.history(id, 'undo'));
 }
 export function redo() {
-  if (S.preview) return S.preview.undone > 0 ? enqueue('Redo', (id) => api.history(id, 'redo'), 'redo') : Promise.resolve();
+  if (S.preview) return enqueue('Redo', (id) => api.history(id, 'redo'), 'redo');
   return enqueue('Redo', (id) => api.history(id, 'redo'));
 }
 

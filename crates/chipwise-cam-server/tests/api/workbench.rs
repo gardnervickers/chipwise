@@ -215,6 +215,18 @@ async fn built_toolpaths_follow_the_revision_being_planned() {
     job.plan(1).await;
     let built = get(&job.path("/built?rev=1")).await;
     assert_eq!(built["ops"], json!([]));
+    // An in-flight partial manifest must never receive the published
+    // volume of the same revision.
+    for endpoint in ["sim", "sim/volume"] {
+        json_request(
+            "GET",
+            &job.path(&format!("/{endpoint}?rev=1&built=1")),
+            Value::Null,
+            None,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
     json_request(
         "GET",
         &job.path("/built?rev=7"),

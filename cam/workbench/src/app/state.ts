@@ -57,8 +57,9 @@ export interface State {
   mark: any;
   focus: string | null;
   sel: any;
-  edits: Map<symbol, Preview | null>;
+  edits: Map<symbol, QueuedEdit>;
   pending: Map<string, any>;
+  pendingFields: Map<string, PendingField>;
   pointNames: Map<string, any>;
   typed: Map<string, any>;
   typedStock: any;
@@ -100,7 +101,8 @@ export function jobState(jobId: string | null) {
     // (`shownCut`), and the plan loaded whole, simulations and all (`planDone`).
     gen:null, published:null, targetRevision:null, targetEditRev:-1, shownCut:null, cut:null, planDone:null, planned:new Map(),
     anchor:null, mark:null, focus:null, sel:null,
-    edits:new Map<symbol, Preview | null>(), pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
+    edits:new Map<symbol, QueuedEdit>(), pending:new Map(), pendingFields:new Map<string, PendingField>(),
+    pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
     live:null, rung:null, made:new Map(), grown:null, items:null,
     stage:null, step:null, routeSetup:null, panel:null,
     orient:new Map(), armed:null, pendingX:null, bodies:null,
@@ -121,6 +123,19 @@ export function jobState(jobId: string | null) {
     stockHot:null, heightGhost:null, heightHover:null, ctxMenu:null,
     preview:null,
   };
+}
+
+interface PendingField {
+  value: any;
+  clear: boolean;
+  tool: boolean;
+}
+
+export type EditStep = 'edit' | 'undo' | 'redo';
+export interface QueuedEdit {
+  preview: Preview | null;
+  step: EditStep | null;
+  historyTarget: symbol | undefined;
 }
 
 // An edit of toolpaths made on a copy of the job, shown in its place until

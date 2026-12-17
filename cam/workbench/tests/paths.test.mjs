@@ -21,7 +21,7 @@ function run(id, lengths, moves) {
 }
 
 const bytes = (hex) => [hex >> 16 & 255, hex >> 8 & 255, hex & 255];
-const tints = (op) => Array.from({length:op.n}, (_, i) => [...op.edge.geometry.attributes.tint.array.slice(i*4, i*4 + 4)]);
+const tints = (op) => Array.from({length:op.n}, (_, i) => [...op.edge.geometry.attributes.tint.array.slice(i*16, i*16 + 4)]);
 
 test('a replaced path in focus is drawn straight away', () => {
   const layer = new PathLayer();
@@ -54,14 +54,20 @@ test('each segment takes its move colour as sRGB bytes; rapids are narrower; the
     [...bytes(MOVES.cut.color), 255], [...bytes(MOVES.plunge.color), 255], [...bytes(MOVES.rapid.color), weight(true)],
     [...bytes(MOVES.lead.color), 255], [...bytes(MOVES.cut.color), 255],
   ]);
-  // One quad per segment, its ends read from the given array: nothing copied, four bytes of colour each.
   const geometry = drawn.edge.geometry;
-  assert.equal(geometry.instanceCount, 5);
-  assert.equal(geometry.index.count, 6);
-  assert.equal(geometry.attributes.start.data.array, op.positions);
-  assert.equal(geometry.attributes.end.data.array, op.positions);
-  assert.equal(geometry.attributes.end.getX(4), 15);
-  assert.equal(geometry.attributes.tint.array.byteLength, 5*4);
+  const {start, end, tint, segment, position} = geometry.attributes;
+  for (let i = 0; i < drawn.n; i++) {
+    const v = i*4;
+    assert.deepEqual([...geometry.index.array.slice(i*6, i*6+6)], [v,v+1,v+2,v,v+2,v+3]);
+    for (let j = 0; j < 4; j++) {
+      const corner = v+j;
+      assert.equal(segment.getX(corner), i);
+      assert.deepEqual([position.getX(corner), position.getY(corner)], [[0,-1],[0,1],[1,1],[1,-1]][j]);
+      assert.deepEqual([...tint.array.slice(corner*4, corner*4+4)], tints(drawn)[i]);
+      assert.deepEqual([start.getX(corner), start.getY(corner), start.getZ(corner),
+        end.getX(corner), end.getY(corner), end.getZ(corner)], [...op.positions.slice(i*6,i*6+6)]);
+    }
+  }
   assert.equal(drawn.core.geometry, geometry);
 });
 
@@ -194,4 +200,17 @@ test('focus bounds are the focused path box; dropping a path frees its geometry 
   assert.equal(layer.focused, null);
   assert.equal(layer.group.children.length, 2);
   assert.ok(!layer.group.children.includes(edge) && !layer.group.children.includes(core));
+});
+
+test('long paths retain the last quad across the 16-bit primitive restart index', () => {
+  const layer = new PathLayer();
+  for (const n of [16383, 16384, 22382]) {
+    layer.put(path('many', n));
+    const {index, attributes} = layer.ops.get('many').edge.geometry;
+    assert.equal(index.count, 6*n);
+    assert.equal(index.getX(index.count-1), 4*n-1);
+    assert.equal(attributes.end.getZ(4*n-1), 6*n-1);
+    assert.equal(attributes.segment.getX(4*n-1), n-1);
+    assert.ok(index.array instanceof (n < 16384 ? Uint16Array : Uint32Array));
+  }
 });

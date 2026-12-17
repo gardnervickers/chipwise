@@ -1,0 +1,1594 @@
+{
+  "switchback": {
+    "before": {
+      "label": "low-seed",
+      "openMs": 52331.5,
+      "applyMs": 825.4,
+      "saveMs": 1193.8,
+      "reopenMs": 3094.2,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797476109153,
+          "ms": 4744.1
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 4740.5,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Undo",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Redo",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 233,
+            "p95FrameGapMs": 1005.2,
+            "maxFrameGapMs": 1589.9,
+            "frameGapsOver50Ms": 65,
+            "maxDispatchDelayMs": 661.8,
+            "maxInputToPaintUpperBoundMs": 1420,
+            "longTaskCount": 18,
+            "maxLongTaskMs": 1589
+          },
+          "publishedMs": 42350,
+          "renderCalls": 85,
+          "maxRenderMs": 1587.6,
+          "shaderQueries": 20,
+          "shaderWaitMs": 10615.2,
+          "firstBuiltMs": 8288.4,
+          "firstAvailableMs": 8288.4,
+          "firstPlayableMs": 14199.6,
+          "firstWriteMs": 28.0,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 1414.7,
+            "verifiedMs": 46893.1,
+            "requestMs": 41.6
+          },
+          "firstEditRequestMs": 53.6,
+          "firstEditHeadersMs": 72.2,
+          "responseBytes": 61738745,
+          "verifiedMs": 46905.1,
+          "serverMs": {
+            "plan_queued": 70.2,
+            "plan_started": 71.2,
+            "plan_completed": 42025.2,
+            "job_state_published": 42025.2,
+            "verification_started": 42543.2,
+            "verification_completed": 46748.2
+          }
+        },
+        {
+          "label": "first-direction-1",
+          "rev": 3,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 103,
+            "p95FrameGapMs": 977.5,
+            "maxFrameGapMs": 1147.6,
+            "frameGapsOver50Ms": 52,
+            "maxDispatchDelayMs": 0.2,
+            "maxInputToPaintUpperBoundMs": 479.5,
+            "longTaskCount": 12,
+            "maxLongTaskMs": 1035
+          },
+          "publishedMs": 25433.6,
+          "renderCalls": 68,
+          "maxRenderMs": 1033.9,
+          "shaderQueries": 15,
+          "shaderWaitMs": 2870.2,
+          "firstBuiltMs": 11635.7,
+          "firstAvailableMs": 11635.7,
+          "firstPlayableMs": 14190.5,
+          "firstWriteMs": 385.7,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 477,
+            "verifiedMs": 26768.9,
+            "requestMs": 1.9
+          },
+          "firstEditRequestMs": 385.7,
+          "firstEditHeadersMs": 393.7,
+          "responseBytes": 40305529,
+          "verifiedMs": 27152.7,
+          "serverMs": {
+            "plan_queued": 392.0,
+            "plan_started": 393.0,
+            "plan_completed": 25108.0,
+            "job_state_published": 25108.0,
+            "verification_started": 25590.0,
+            "verification_completed": 27019.0
+          }
+        },
+        {
+          "label": "restore-0",
+          "rev": 4,
+          "value": 0.9,
+          "responsiveness": {
+            "frames": 41,
+            "p95FrameGapMs": 1641.8,
+            "maxFrameGapMs": 2156,
+            "frameGapsOver50Ms": 27,
+            "maxDispatchDelayMs": 0.1,
+            "maxInputToPaintUpperBoundMs": 581.1,
+            "longTaskCount": 11,
+            "maxLongTaskMs": 2156
+          },
+          "publishedMs": 27445,
+          "renderCalls": 39,
+          "maxRenderMs": 2154.6,
+          "shaderQueries": 12,
+          "shaderWaitMs": 8446.8,
+          "firstBuiltMs": 580.2,
+          "firstAvailableMs": 580.2,
+          "firstPlayableMs": 6613,
+          "firstWriteMs": 9.3,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 577.6,
+            "verifiedMs": 29206.5,
+            "requestMs": 1.9
+          },
+          "firstEditRequestMs": 9.3,
+          "firstEditHeadersMs": 19.3,
+          "responseBytes": 47237511,
+          "verifiedMs": 29213.9,
+          "serverMs": {
+            "plan_queued": 17.4,
+            "plan_started": 18.4,
+            "plan_completed": 27021.4,
+            "job_state_published": 27021.4,
+            "verification_started": 27401.4,
+            "verification_completed": 29005.4
+          }
+        },
+        {
+          "label": "restore-1",
+          "rev": 5,
+          "value": 0.9,
+          "responsiveness": {
+            "frames": 9,
+            "p95FrameGapMs": 673.9,
+            "maxFrameGapMs": 673.9,
+            "frameGapsOver50Ms": 5,
+            "maxDispatchDelayMs": 0.6,
+            "maxInputToPaintUpperBoundMs": 645.3,
+            "longTaskCount": 4,
+            "maxLongTaskMs": 674
+          },
+          "publishedMs": 1320.6,
+          "renderCalls": 5,
+          "maxRenderMs": 346.7,
+          "shaderQueries": 5,
+          "shaderWaitMs": 555.0,
+          "firstBuiltMs": 1320.6,
+          "firstAvailableMs": 1320.6,
+          "firstPlayableMs": 3119,
+          "firstWriteMs": 284.9,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 641.4,
+            "verifiedMs": 2164.3,
+            "requestMs": 1.4
+          },
+          "firstEditRequestMs": 284.9,
+          "firstEditHeadersMs": 293.8,
+          "responseBytes": 17323616,
+          "verifiedMs": 2447.8,
+          "serverMs": {
+            "plan_queued": 291.5,
+            "plan_started": 293.5,
+            "plan_completed": 706.5,
+            "job_state_published": 706.5,
+            "verification_started": 863.5,
+            "verification_completed": 2297.5
+          }
+        },
+        {
+          "label": "burst",
+          "rev": 8,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 8,
+            "p95FrameGapMs": 1595.9,
+            "maxFrameGapMs": 1595.9,
+            "frameGapsOver50Ms": 4,
+            "maxDispatchDelayMs": 1425,
+            "maxInputToPaintUpperBoundMs": 2194.4,
+            "longTaskCount": 4,
+            "maxLongTaskMs": 1425
+          },
+          "publishedMs": 3847.7,
+          "renderCalls": 5,
+          "maxRenderMs": 1422.3,
+          "shaderQueries": 5,
+          "shaderWaitMs": 2178.9,
+          "firstBuiltMs": 3847.7,
+          "firstAvailableMs": 3847.7,
+          "firstPlayableMs": null,
+          "firstWriteMs": 6.8,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 1437.5,
+            "verifiedMs": 5085.9,
+            "requestMs": 1.4
+          },
+          "firstEditRequestMs": 6.8,
+          "firstEditHeadersMs": 18.5,
+          "responseBytes": 15478843,
+          "verifiedMs": 5091.3,
+          "serverMs": {
+            "plan_queued": 2263.0,
+            "plan_started": 2416.0,
+            "plan_completed": 2832.0,
+            "job_state_published": 2832.0,
+            "verification_started": 3035.0,
+            "verification_completed": 4471.0
+          },
+          "superseded": [
+            {
+              "rev": 6,
+              "canceled": true,
+              "started": true,
+              "completed": false
+            },
+            {
+              "rev": 7,
+              "canceled": true,
+              "started": true,
+              "completed": false
+            }
+          ]
+        },
+        {
+          "label": "Undo",
+          "rev": 9,
+          "value": 1.4,
+          "responsiveness": {
+            "frames": 257,
+            "p95FrameGapMs": 1125.5,
+            "maxFrameGapMs": 1333.3,
+            "frameGapsOver50Ms": 56,
+            "maxDispatchDelayMs": 0.7,
+            "maxInputToPaintUpperBoundMs": 204.7,
+            "longTaskCount": 18,
+            "maxLongTaskMs": 1330
+          },
+          "publishedMs": 39968,
+          "renderCalls": 75,
+          "maxRenderMs": 1327.7,
+          "shaderQueries": 19,
+          "shaderWaitMs": 8736.3,
+          "firstBuiltMs": 8482,
+          "firstAvailableMs": 8482,
+          "firstPlayableMs": 15381.8,
+          "firstWriteMs": 8.3,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 63562404,
+          "verifiedMs": 45258.3,
+          "serverMs": {
+            "plan_queued": 17.7,
+            "plan_started": 19.7,
+            "plan_completed": 39733.7,
+            "job_state_published": 39733.7,
+            "verification_started": 40298.7,
+            "verification_completed": 45090.7
+          }
+        },
+        {
+          "label": "Redo",
+          "rev": 10,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 48,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 700.4,
+            "frameGapsOver50Ms": 2,
+            "maxDispatchDelayMs": 0.7,
+            "maxInputToPaintUpperBoundMs": 576.3,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 137
+          },
+          "publishedMs": 569.4,
+          "renderCalls": 2,
+          "maxRenderMs": 11.2,
+          "shaderQueries": 3,
+          "shaderWaitMs": 9.3,
+          "firstBuiltMs": 569.4,
+          "firstAvailableMs": 569.4,
+          "firstPlayableMs": 1987.4,
+          "firstWriteMs": 10.4,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 23026010,
+          "verifiedMs": 2061.9,
+          "serverMs": {
+            "plan_queued": 20.9,
+            "plan_started": 22.9,
+            "plan_completed": 322.9,
+            "job_state_published": 323.9,
+            "verification_started": 509.9,
+            "verification_completed": 1890.9
+          }
+        }
+      ]
+    },
+    "final": {
+      "label": "low-seed",
+      "openMs": 49374.2,
+      "applyMs": 878.1,
+      "saveMs": 50.6,
+      "reopenMs": 3243.6,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797477059736,
+          "ms": 558.6
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 363,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Undo",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Redo",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 2596,
+            "p95FrameGapMs": 16.9,
+            "maxFrameGapMs": 112.2,
+            "frameGapsOver50Ms": 12,
+            "maxDispatchDelayMs": 8.5,
+            "maxInputToPaintUpperBoundMs": 195.4,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 56
+          },
+          "publishedMs": 39641.6,
+          "renderCalls": 41,
+          "maxRenderMs": 53.6,
+          "shaderQueries": 4,
+          "shaderWaitMs": 17.0,
+          "firstBuiltMs": 7178,
+          "firstAvailableMs": 7178,
+          "firstPlayableMs": 10005.9,
+          "firstWriteMs": 39.0,
+          "commit": {
+            "dispatchDelayMs": 0.2,
+            "nextPaintUpperBoundMs": 57.3,
+            "verifiedMs": 44276.3,
+            "requestMs": 38.7
+          },
+          "firstEditRequestMs": 53.5,
+          "firstEditHeadersMs": 60.5,
+          "responseBytes": 64207935,
+          "verifiedMs": 44291.1,
+          "serverMs": {
+            "plan_queued": 59.4,
+            "plan_started": 60.4,
+            "plan_completed": 39627.4,
+            "job_state_published": 39628.4,
+            "verification_started": 40120.4,
+            "verification_completed": 44151.4
+          }
+        },
+        {
+          "label": "first-direction-1",
+          "rev": 3,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 1512,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 72.8,
+            "frameGapsOver50Ms": 4,
+            "maxDispatchDelayMs": 0.1,
+            "maxInputToPaintUpperBoundMs": 22.5,
+            "longTaskCount": 2,
+            "maxLongTaskMs": 73
+          },
+          "publishedMs": 22909,
+          "renderCalls": 27,
+          "maxRenderMs": 71,
+          "shaderQueries": 4,
+          "shaderWaitMs": 29,
+          "firstBuiltMs": 8901.3,
+          "firstAvailableMs": 8901.3,
+          "firstPlayableMs": 11123.5,
+          "firstWriteMs": 7.2,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 19.9,
+            "verifiedMs": 25529.5,
+            "requestMs": 1.6
+          },
+          "firstEditRequestMs": 7.2,
+          "firstEditHeadersMs": 15.3,
+          "responseBytes": 49140659,
+          "verifiedMs": 25535.1,
+          "serverMs": {
+            "plan_queued": 13.4,
+            "plan_started": 14.4,
+            "plan_completed": 22892.4,
+            "job_state_published": 22893.4,
+            "verification_started": 23334.4,
+            "verification_completed": 25378.4
+          }
+        },
+        {
+          "label": "restore-0",
+          "rev": 4,
+          "value": 0.9,
+          "responsiveness": {
+            "frames": 1616,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 74.6,
+            "frameGapsOver50Ms": 6,
+            "maxDispatchDelayMs": 0.2,
+            "maxInputToPaintUpperBoundMs": 29,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 72
+          },
+          "publishedMs": 24665.2,
+          "renderCalls": 25,
+          "maxRenderMs": 70.2,
+          "shaderQueries": 2,
+          "shaderWaitMs": 12.1,
+          "firstBuiltMs": 194.8,
+          "firstAvailableMs": 194.8,
+          "firstPlayableMs": 1580.4,
+          "firstWriteMs": 8.5,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 26.1,
+            "verifiedMs": 27581,
+            "requestMs": 1.8
+          },
+          "firstEditRequestMs": 8.5,
+          "firstEditHeadersMs": 15.2,
+          "responseBytes": 64664044,
+          "verifiedMs": 27587.7,
+          "serverMs": {
+            "plan_queued": 13.6,
+            "plan_started": 14.6,
+            "plan_completed": 24647.6,
+            "job_state_published": 24648.6,
+            "verification_started": 25039.6,
+            "verification_completed": 27453.6
+          }
+        },
+        {
+          "label": "restore-1",
+          "rev": 5,
+          "value": 0.9,
+          "responsiveness": {
+            "frames": 105,
+            "p95FrameGapMs": 26.9,
+            "maxFrameGapMs": 52.4,
+            "frameGapsOver50Ms": 1,
+            "maxDispatchDelayMs": 0.2,
+            "maxInputToPaintUpperBoundMs": 17.9,
+            "longTaskCount": 0,
+            "maxLongTaskMs": 0
+          },
+          "publishedMs": 339.6,
+          "renderCalls": 8,
+          "maxRenderMs": 8.5,
+          "shaderQueries": 2,
+          "shaderWaitMs": 7.0,
+          "firstBuiltMs": 445.7,
+          "firstAvailableMs": 445.7,
+          "firstPlayableMs": 1855,
+          "firstWriteMs": 9.2,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 14.5,
+            "verifiedMs": 1854.3,
+            "requestMs": 2.2
+          },
+          "firstEditRequestMs": 9.2,
+          "firstEditHeadersMs": 23.7,
+          "responseBytes": 26381624,
+          "verifiedMs": 1861.3,
+          "serverMs": {
+            "plan_queued": 20.9,
+            "plan_started": 22.9,
+            "plan_completed": 323.9,
+            "job_state_published": 323.9,
+            "verification_started": 459.9,
+            "verification_completed": 1710.9
+          }
+        },
+        {
+          "label": "burst",
+          "rev": 8,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 109,
+            "p95FrameGapMs": 49.8,
+            "maxFrameGapMs": 87.8,
+            "frameGapsOver50Ms": 5,
+            "maxDispatchDelayMs": 0.8,
+            "maxInputToPaintUpperBoundMs": 70.6,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 58
+          },
+          "publishedMs": 492.3,
+          "renderCalls": 8,
+          "maxRenderMs": 56,
+          "shaderQueries": 2,
+          "shaderWaitMs": 11.7,
+          "firstBuiltMs": 595.4,
+          "firstAvailableMs": 595.4,
+          "firstPlayableMs": 2141,
+          "firstWriteMs": 9.9,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 67.1,
+            "verifiedMs": 2151.1,
+            "requestMs": 2.0
+          },
+          "firstEditRequestMs": 9.9,
+          "firstEditHeadersMs": 24.7,
+          "responseBytes": 15370341,
+          "verifiedMs": 2159.0,
+          "serverMs": {
+            "plan_queued": 88.8,
+            "plan_started": 241.8,
+            "plan_completed": 475.8,
+            "job_state_published": 475.8,
+            "verification_started": 676.8,
+            "verification_completed": 2000.8
+          },
+          "superseded": [
+            {
+              "rev": 6,
+              "canceled": true,
+              "started": true,
+              "completed": false
+            },
+            {
+              "rev": 7,
+              "canceled": true,
+              "started": false,
+              "completed": false
+            }
+          ]
+        },
+        {
+          "label": "Undo",
+          "rev": 9,
+          "value": 1.4,
+          "responsiveness": {
+            "frames": 2482,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 83.4,
+            "frameGapsOver50Ms": 6,
+            "maxDispatchDelayMs": 0.5,
+            "maxInputToPaintUpperBoundMs": 27.6,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 61
+          },
+          "publishedMs": 36970.7,
+          "renderCalls": 34,
+          "maxRenderMs": 59.1,
+          "shaderQueries": 4,
+          "shaderWaitMs": 24.1,
+          "firstBuiltMs": 7528.8,
+          "firstAvailableMs": 7528.8,
+          "firstPlayableMs": 10313.7,
+          "firstWriteMs": 8.3,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 65963149,
+          "verifiedMs": 41963.3,
+          "serverMs": {
+            "plan_queued": 13.9,
+            "plan_started": 14.9,
+            "plan_completed": 36946.9,
+            "job_state_published": 36946.9,
+            "verification_started": 37439.9,
+            "verification_completed": 41785.9
+          }
+        },
+        {
+          "label": "Redo",
+          "rev": 10,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 106,
+            "p95FrameGapMs": 30.6,
+            "maxFrameGapMs": 77.3,
+            "frameGapsOver50Ms": 3,
+            "maxDispatchDelayMs": 0.4,
+            "maxInputToPaintUpperBoundMs": 25.7,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 61
+          },
+          "publishedMs": 342.7,
+          "renderCalls": 6,
+          "maxRenderMs": 59,
+          "shaderQueries": 2,
+          "shaderWaitMs": 7,
+          "firstBuiltMs": 425.7,
+          "firstAvailableMs": 425.7,
+          "firstPlayableMs": 1931.8,
+          "firstWriteMs": 10.7,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 23026010,
+          "verifiedMs": 1942.1,
+          "serverMs": {
+            "plan_queued": 20.9,
+            "plan_started": 22.9,
+            "plan_completed": 307.9,
+            "job_state_published": 308.9,
+            "verification_started": 508.9,
+            "verification_completed": 1804.9
+          }
+        }
+      ]
+    }
+  },
+  "control": {
+    "before": {
+      "label": "low-seed",
+      "openMs": 2185.6,
+      "applyMs": 134.2,
+      "saveMs": 320.7,
+      "reopenMs": 1851.3,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797476279024,
+          "ms": 705.3
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 480.6,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": -2.8
+        },
+        {
+          "label": "Undo",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Redo",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 25,
+            "p95FrameGapMs": 180.6,
+            "maxFrameGapMs": 297.2,
+            "frameGapsOver50Ms": 7,
+            "maxDispatchDelayMs": 126.3,
+            "maxInputToPaintUpperBoundMs": 359.9,
+            "longTaskCount": 4,
+            "maxLongTaskMs": 292
+          },
+          "publishedMs": 785.2,
+          "renderCalls": 16,
+          "maxRenderMs": 211.9,
+          "shaderQueries": 8,
+          "shaderWaitMs": 418.0,
+          "firstBuiltMs": 445.3,
+          "firstAvailableMs": 445.3,
+          "firstPlayableMs": 1172.5,
+          "firstWriteMs": 17.7,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 355.1,
+            "verifiedMs": 1196.1,
+            "requestMs": 22.6
+          },
+          "firstEditRequestMs": 32.6,
+          "firstEditHeadersMs": 38.7,
+          "responseBytes": 6325998,
+          "verifiedMs": 1206.1,
+          "serverMs": {
+            "plan_queued": 37.1,
+            "plan_started": 39.1,
+            "plan_completed": 721.1,
+            "job_state_published": 721.1,
+            "verification_started": 762.1,
+            "verification_completed": 903.1
+          }
+        },
+        {
+          "label": "restore-0",
+          "rev": 3,
+          "value": 0.8,
+          "responsiveness": {
+            "frames": 5,
+            "p95FrameGapMs": 80.2,
+            "maxFrameGapMs": 80.2,
+            "frameGapsOver50Ms": 2,
+            "maxDispatchDelayMs": 0.1,
+            "maxInputToPaintUpperBoundMs": 49.1,
+            "longTaskCount": 0,
+            "maxLongTaskMs": 0
+          },
+          "publishedMs": 41.2,
+          "renderCalls": 2,
+          "maxRenderMs": 32.2,
+          "shaderQueries": 3,
+          "shaderWaitMs": 22.9,
+          "firstBuiltMs": 132.8,
+          "firstAvailableMs": 132.8,
+          "firstPlayableMs": null,
+          "firstWriteMs": 8.7,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 45.6,
+            "verifiedMs": 211.8,
+            "requestMs": 1.7
+          },
+          "firstEditRequestMs": 8.7,
+          "firstEditHeadersMs": 14.7,
+          "responseBytes": 5824125,
+          "verifiedMs": 218.8,
+          "serverMs": {
+            "plan_queued": 13.8,
+            "plan_started": 13.8,
+            "plan_completed": 22.8,
+            "job_state_published": 23.8,
+            "verification_started": 35.8,
+            "verification_completed": 43.8
+          }
+        },
+        {
+          "label": "burst",
+          "rev": 6,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 11,
+            "p95FrameGapMs": 150.6,
+            "maxFrameGapMs": 150.6,
+            "frameGapsOver50Ms": 6,
+            "maxDispatchDelayMs": 0.2,
+            "maxInputToPaintUpperBoundMs": 128.8,
+            "longTaskCount": 5,
+            "maxLongTaskMs": 152
+          },
+          "publishedMs": 214.8,
+          "renderCalls": 6,
+          "maxRenderMs": 148.8,
+          "shaderQueries": 7,
+          "shaderWaitMs": 298.9,
+          "firstBuiltMs": null,
+          "firstAvailableMs": 301.3,
+          "firstPlayableMs": 301.3,
+          "firstWriteMs": 6.8,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 126.3,
+            "verifiedMs": 520.5,
+            "requestMs": 1.3
+          },
+          "firstEditRequestMs": 6.8,
+          "firstEditHeadersMs": 12.8,
+          "responseBytes": 507933,
+          "verifiedMs": 526.0,
+          "serverMs": {
+            "plan_queued": 43.0,
+            "plan_started": 195.0,
+            "plan_completed": 204.0,
+            "job_state_published": 204.0,
+            "verification_started": 211.0,
+            "verification_completed": 221.0
+          },
+          "superseded": [
+            {
+              "rev": 4,
+              "canceled": true,
+              "started": true,
+              "completed": false
+            },
+            {
+              "rev": 5,
+              "canceled": true,
+              "started": false,
+              "completed": false
+            }
+          ]
+        },
+        {
+          "label": "Undo",
+          "rev": 7,
+          "value": 1.1,
+          "responsiveness": {
+            "frames": 41,
+            "p95FrameGapMs": 61.1,
+            "maxFrameGapMs": 130.2,
+            "frameGapsOver50Ms": 9,
+            "maxDispatchDelayMs": 0.6,
+            "maxInputToPaintUpperBoundMs": 59.7,
+            "longTaskCount": 3,
+            "maxLongTaskMs": 131
+          },
+          "publishedMs": 927.1,
+          "renderCalls": 28,
+          "maxRenderMs": 128,
+          "shaderQueries": 8,
+          "shaderWaitMs": 185.7,
+          "firstBuiltMs": 348.3,
+          "firstAvailableMs": 348.3,
+          "firstPlayableMs": 801.4,
+          "firstWriteMs": 8.6,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 11564226,
+          "verifiedMs": 1320.7,
+          "serverMs": {
+            "plan_queued": 12.3,
+            "plan_started": 13.3,
+            "plan_completed": 867.3,
+            "job_state_published": 867.3,
+            "verification_started": 916.3,
+            "verification_completed": 1167.3
+          }
+        },
+        {
+          "label": "Redo",
+          "rev": 8,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 8,
+            "p95FrameGapMs": 123.7,
+            "maxFrameGapMs": 123.7,
+            "frameGapsOver50Ms": 3,
+            "maxDispatchDelayMs": 0.4,
+            "maxInputToPaintUpperBoundMs": 64.6,
+            "longTaskCount": 3,
+            "maxLongTaskMs": 123
+          },
+          "publishedMs": 79.9,
+          "renderCalls": 4,
+          "maxRenderMs": 121.7,
+          "shaderQueries": 5,
+          "shaderWaitMs": 213.5,
+          "firstBuiltMs": 147.7,
+          "firstAvailableMs": 147.7,
+          "firstPlayableMs": null,
+          "firstWriteMs": 6.8,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 5705977,
+          "verifiedMs": 358.1,
+          "serverMs": {
+            "plan_queued": 12.1,
+            "plan_started": 13.1,
+            "plan_completed": 21.1,
+            "job_state_published": 21.1,
+            "verification_started": 33.1,
+            "verification_completed": 44.1
+          }
+        }
+      ]
+    },
+    "final": {
+      "label": "low-seed",
+      "openMs": 2426.8,
+      "applyMs": 428.9,
+      "saveMs": 120.4,
+      "reopenMs": 2540,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797477214258,
+          "ms": 465.5
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 461,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Undo",
+          "accepted": true,
+          "dy": 0.0
+        },
+        {
+          "label": "Redo",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 36,
+            "p95FrameGapMs": 120.3,
+            "maxFrameGapMs": 126.1,
+            "frameGapsOver50Ms": 6,
+            "maxDispatchDelayMs": 1.6,
+            "maxInputToPaintUpperBoundMs": 153.7,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 53
+          },
+          "publishedMs": 767.3,
+          "renderCalls": 25,
+          "maxRenderMs": 49.1,
+          "shaderQueries": 2,
+          "shaderWaitMs": 19.1,
+          "firstBuiltMs": 308.8,
+          "firstAvailableMs": 308.8,
+          "firstPlayableMs": 615,
+          "firstWriteMs": 17.2,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 23.6,
+            "verifiedMs": 1063.3,
+            "requestMs": 20.8
+          },
+          "firstEditRequestMs": 31.9,
+          "firstEditHeadersMs": 37.3,
+          "responseBytes": 11406094,
+          "verifiedMs": 1074.4,
+          "serverMs": {
+            "plan_queued": 35.3,
+            "plan_started": 36.3,
+            "plan_completed": 752.3,
+            "job_state_published": 752.3,
+            "verification_started": 790.3,
+            "verification_completed": 912.3
+          }
+        },
+        {
+          "label": "restore-0",
+          "rev": 3,
+          "value": 0.8,
+          "responsiveness": {
+            "frames": 4,
+            "p95FrameGapMs": 94.2,
+            "maxFrameGapMs": 94.2,
+            "frameGapsOver50Ms": 2,
+            "maxDispatchDelayMs": 0.1,
+            "maxInputToPaintUpperBoundMs": 142,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 94
+          },
+          "publishedMs": 53.4,
+          "renderCalls": 2,
+          "maxRenderMs": 92.3,
+          "shaderQueries": 2,
+          "shaderWaitMs": 54.4,
+          "firstBuiltMs": 53.4,
+          "firstAvailableMs": 53.4,
+          "firstPlayableMs": null,
+          "firstWriteMs": 9.0,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 138.4,
+            "verifiedMs": 193.9,
+            "requestMs": 1.6
+          },
+          "firstEditRequestMs": 9.0,
+          "firstEditHeadersMs": 13.5,
+          "responseBytes": 515771,
+          "verifiedMs": 201.3,
+          "serverMs": {
+            "plan_queued": 12.0,
+            "plan_started": 13.0,
+            "plan_completed": 25.0,
+            "job_state_published": 25.0,
+            "verification_started": 43.0,
+            "verification_completed": 50.0
+          }
+        },
+        {
+          "label": "burst",
+          "rev": 6,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 16,
+            "p95FrameGapMs": 72.6,
+            "maxFrameGapMs": 72.6,
+            "frameGapsOver50Ms": 3,
+            "maxDispatchDelayMs": 4.1,
+            "maxInputToPaintUpperBoundMs": 87.7,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 73
+          },
+          "publishedMs": 228.7,
+          "renderCalls": 8,
+          "maxRenderMs": 70.8,
+          "shaderQueries": 2,
+          "shaderWaitMs": 35.3,
+          "firstBuiltMs": 297.8,
+          "firstAvailableMs": 297.8,
+          "firstPlayableMs": null,
+          "firstWriteMs": 7.3,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 23.2,
+            "verifiedMs": 417.1,
+            "requestMs": 1.2
+          },
+          "firstEditRequestMs": 7.3,
+          "firstEditHeadersMs": 16.7,
+          "responseBytes": 5816274,
+          "verifiedMs": 423.2,
+          "serverMs": {
+            "plan_queued": 58.3,
+            "plan_started": 210.3,
+            "plan_completed": 217.3,
+            "job_state_published": 217.3,
+            "verification_started": 224.3,
+            "verification_completed": 239.3
+          },
+          "superseded": [
+            {
+              "rev": 4,
+              "canceled": true,
+              "started": true,
+              "completed": false
+            },
+            {
+              "rev": 5,
+              "canceled": true,
+              "started": false,
+              "completed": false
+            }
+          ]
+        },
+        {
+          "label": "Undo",
+          "rev": 7,
+          "value": 1.1,
+          "responsiveness": {
+            "frames": 63,
+            "p95FrameGapMs": 31.6,
+            "maxFrameGapMs": 53.6,
+            "frameGapsOver50Ms": 1,
+            "maxDispatchDelayMs": 0.8,
+            "maxInputToPaintUpperBoundMs": 15.1,
+            "longTaskCount": 0,
+            "maxLongTaskMs": 0
+          },
+          "publishedMs": 737.4,
+          "renderCalls": 9,
+          "maxRenderMs": 42.1,
+          "shaderQueries": 4,
+          "shaderWaitMs": 20,
+          "firstBuiltMs": 253.7,
+          "firstAvailableMs": 253.7,
+          "firstPlayableMs": 569.6,
+          "firstWriteMs": 8.1,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 11558135,
+          "verifiedMs": 1138.4,
+          "serverMs": {
+            "plan_queued": 13.3,
+            "plan_started": 14.3,
+            "plan_completed": 715.3,
+            "job_state_published": 715.3,
+            "verification_started": 756.3,
+            "verification_completed": 993.3
+          }
+        },
+        {
+          "label": "Redo",
+          "rev": 8,
+          "value": 1.2,
+          "responsiveness": {
+            "frames": 7,
+            "p95FrameGapMs": 50.5,
+            "maxFrameGapMs": 50.5,
+            "frameGapsOver50Ms": 1,
+            "maxDispatchDelayMs": 0.5,
+            "maxInputToPaintUpperBoundMs": 41.3,
+            "longTaskCount": 1,
+            "maxLongTaskMs": 51
+          },
+          "publishedMs": 45.1,
+          "renderCalls": 3,
+          "maxRenderMs": 48.9,
+          "shaderQueries": 2,
+          "shaderWaitMs": 13.2,
+          "firstBuiltMs": 108.1,
+          "firstAvailableMs": 108.1,
+          "firstPlayableMs": null,
+          "firstWriteMs": 6.2,
+          "firstEditRequestMs": null,
+          "firstEditHeadersMs": null,
+          "responseBytes": 5705957,
+          "verifiedMs": 211.0,
+          "serverMs": {
+            "plan_queued": 10.3,
+            "plan_started": 10.3,
+            "plan_completed": 20.3,
+            "job_state_published": 20.3,
+            "verification_started": 30.3,
+            "verification_completed": 39.3
+          }
+        }
+      ]
+    }
+  },
+  "estuary": {
+    "before": {
+      "label": "low-seed",
+      "openMs": 40994.8,
+      "applyMs": null,
+      "saveMs": null,
+      "reopenMs": null,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797476327938,
+          "ms": 2225.8
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 2221.1,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": -2.8
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 80,
+            "p95FrameGapMs": 1306.4,
+            "maxFrameGapMs": 1708.8,
+            "frameGapsOver50Ms": 48,
+            "maxDispatchDelayMs": 44.5,
+            "maxInputToPaintUpperBoundMs": 2319.3,
+            "longTaskCount": 12,
+            "maxLongTaskMs": 1409
+          },
+          "publishedMs": 33371.5,
+          "renderCalls": 60,
+          "maxRenderMs": 1404.4,
+          "shaderQueries": 16,
+          "shaderWaitMs": 4990.3,
+          "firstBuiltMs": 5224.7,
+          "firstAvailableMs": 5224.7,
+          "firstPlayableMs": 11092.9,
+          "firstWriteMs": 22.7,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 301.2,
+            "verifiedMs": 35371.7,
+            "requestMs": 25.3
+          },
+          "firstEditRequestMs": 34.9,
+          "firstEditHeadersMs": 43.9,
+          "responseBytes": 34193095,
+          "verifiedMs": 35381.3,
+          "serverMs": {
+            "plan_queued": 42.1,
+            "plan_started": 43.1,
+            "plan_completed": 33188.1,
+            "job_state_published": 33189.1,
+            "verification_started": 33462.1,
+            "verification_completed": 35245.1
+          }
+        }
+      ]
+    },
+    "final": {
+      "label": "low-seed",
+      "openMs": 37448.4,
+      "applyMs": null,
+      "saveMs": null,
+      "reopenMs": null,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797477259102,
+          "ms": 565.9
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 561.8,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 1.5,
+          "responsiveness": {
+            "frames": 1819,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 140.2,
+            "frameGapsOver50Ms": 10,
+            "maxDispatchDelayMs": 7.5,
+            "maxInputToPaintUpperBoundMs": 177.8,
+            "longTaskCount": 0,
+            "maxLongTaskMs": 0
+          },
+          "publishedMs": 29011.7,
+          "renderCalls": 35,
+          "maxRenderMs": 9.9,
+          "shaderQueries": 4,
+          "shaderWaitMs": 14.3,
+          "firstBuiltMs": 4399,
+          "firstAvailableMs": 4399,
+          "firstPlayableMs": 6293.2,
+          "firstWriteMs": 26.3,
+          "commit": {
+            "dispatchDelayMs": 0.1,
+            "nextPaintUpperBoundMs": 42.3,
+            "verifiedMs": 31309.8,
+            "requestMs": 29.4
+          },
+          "firstEditRequestMs": 40.8,
+          "firstEditHeadersMs": 49.3,
+          "responseBytes": 42447534,
+          "verifiedMs": 31321.2,
+          "serverMs": {
+            "plan_queued": 48,
+            "plan_started": 49,
+            "plan_completed": 28997,
+            "job_state_published": 28998,
+            "verification_started": 29256,
+            "verification_completed": 31157
+          }
+        }
+      ]
+    }
+  },
+  "dense": {
+    "before": {
+      "label": "low-seed",
+      "openMs": 83788.4,
+      "applyMs": null,
+      "saveMs": null,
+      "reopenMs": null,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797476777639,
+          "ms": 7185.9
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 11683.5,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": -2.8
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 0.6,
+          "responsiveness": {
+            "frames": 55,
+            "p95FrameGapMs": 3388.7,
+            "maxFrameGapMs": 3749.3,
+            "frameGapsOver50Ms": 32,
+            "maxDispatchDelayMs": 52.6,
+            "maxInputToPaintUpperBoundMs": 757.3,
+            "longTaskCount": 20,
+            "maxLongTaskMs": 3749
+          },
+          "publishedMs": 67455.6,
+          "renderCalls": 47,
+          "maxRenderMs": 3742.3,
+          "shaderQueries": 22,
+          "shaderWaitMs": 33830.7,
+          "firstBuiltMs": 13399.1,
+          "firstAvailableMs": 13399.1,
+          "firstPlayableMs": 23539.7,
+          "firstWriteMs": 25.1,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 751.5,
+            "verifiedMs": 72245.5,
+            "requestMs": 27.2
+          },
+          "firstEditRequestMs": 38.2,
+          "firstEditHeadersMs": 46.3,
+          "responseBytes": 73314312,
+          "verifiedMs": 72256.5,
+          "serverMs": {
+            "plan_queued": 44.4,
+            "plan_started": 45.4,
+            "plan_completed": 65820.4,
+            "job_state_published": 65821.4,
+            "verification_started": 66510.4,
+            "verification_completed": 72101.4
+          }
+        }
+      ]
+    },
+    "final": {
+      "label": "low-seed",
+      "openMs": 85291.9,
+      "applyMs": null,
+      "saveMs": null,
+      "reopenMs": null,
+      "errors": [],
+      "screenshots": [
+        {
+          "label": "first-direction-0",
+          "epochMs": 1797476939153,
+          "ms": 598.1
+        }
+      ],
+      "camera": [
+        {
+          "label": "camera",
+          "durationMs": 387.9,
+          "before": [
+            186.1,
+            -303.0,
+            218.4
+          ],
+          "after": [
+            79.9,
+            -280.2,
+            298.7
+          ]
+        }
+      ],
+      "clicks": [
+        {
+          "label": "first-direction-0 tab",
+          "accepted": true,
+          "dy": 0
+        },
+        {
+          "label": "first-direction-0 operation",
+          "accepted": true,
+          "dy": 0.0
+        }
+      ],
+      "phases": [
+        {
+          "label": "first-direction-0",
+          "rev": 2,
+          "value": 0.6,
+          "responsiveness": {
+            "frames": 3730,
+            "p95FrameGapMs": 16.8,
+            "maxFrameGapMs": 146.7,
+            "frameGapsOver50Ms": 41,
+            "maxDispatchDelayMs": 3.2,
+            "maxInputToPaintUpperBoundMs": 171.4,
+            "longTaskCount": 3,
+            "maxLongTaskMs": 122
+          },
+          "publishedMs": 58475.5,
+          "renderCalls": 41,
+          "maxRenderMs": 120.9,
+          "shaderQueries": 6,
+          "shaderWaitMs": 59.8,
+          "firstBuiltMs": 8797.4,
+          "firstAvailableMs": 8797.4,
+          "firstPlayableMs": 10904.9,
+          "firstWriteMs": 33.3,
+          "commit": {
+            "dispatchDelayMs": 0,
+            "nextPaintUpperBoundMs": 68.2,
+            "verifiedMs": 64896.9,
+            "requestMs": 57.9
+          },
+          "firstEditRequestMs": 78.9,
+          "firstEditHeadersMs": 97.0,
+          "responseBytes": 90602645,
+          "verifiedMs": 64917.9,
+          "serverMs": {
+            "plan_queued": 94.3,
+            "plan_started": 96.3,
+            "plan_completed": 58413.3,
+            "job_state_published": 58414.3,
+            "verification_started": 59059.3,
+            "verification_completed": 64742.3
+          }
+        }
+      ]
+    }
+  }
+}

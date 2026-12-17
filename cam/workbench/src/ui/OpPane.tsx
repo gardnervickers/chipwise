@@ -96,23 +96,17 @@ function Direction({op}: {op: any}) {
 // A draft shows no tool until the operator picks one.
 const chosenTool = (op: any) => op.toolSource === 'override' ? op.toolId : null;
 const openTools = (op: any) => opAction({...op, toolId:chosenTool(op)}, 'tool-drawer');
-function ToolPick({op, editable, id, choose}: {op: any, editable: boolean, id: string, choose: (toolId: string) => void}) {
+const toolLabel = (tool: any) => `T${tool.number} · ${tool.description ?? tool.name}`;
+
+function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) {
   const draft = draftOf(op);
   const shown = draft ? chosenTool(op) : op.toolId;
   const library = S.job!.toolLibrary ?? [];
   const t = shown && library.find((tool: any) => tool.id === shown);
-  const available = editable && draft && !shown ? jobToolChoices(library, S.job!.setups,
-    toolTypes(op), op.readouts?.toolFits) : [];
-  const name = (tool: any) => `T${tool.number} · ${tool.description ?? tool.name}`;
   return <div>
     <button type="button" id={id} class={cx('toolpick', draft && !t && 'need')} disabled={!editable} title="Choose from the tool library" onClick={() => openTools(op)}>
-      <span>{t ? name(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
+      <span>{t ? toolLabel(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
     </button>
-    {available.length > 0 && <div class="job-tools" role="group" aria-label="In this job">
-      <span class="label">In this job</span>
-      {available.map((tool: any) => <button type="button" key={tool.id} title={name(tool)}
-        onClick={() => { choose(tool.id); toolChosen(); }}>Use {name(tool)}</button>)}
-    </div>}
   </div>;
 }
 
@@ -262,8 +256,8 @@ export function OpPane({op: raw}: {op: any}) {
   const what = 'features';
   const cutLine = scope || [cutsCount ? `${cutsCount} ${cutsCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   const onEdit = (field: any, value: any, reset?: boolean) => edit({type:'toolpath', op:raw}, field, value, reset);
-  const widgets: FieldCtx['widgets'] = {tool:(f, s, {id, editable}) =>
-    <ToolPick op={op} editable={editable} id={id} choose={toolId => onEdit(f, toolId)} />};
+  const widgets: FieldCtx['widgets'] = {tool:(_f, _s, {id, editable}) =>
+    <ToolPick op={op} editable={editable} id={id} />};
   for (const name of Object.keys(compound)) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
@@ -285,6 +279,10 @@ export function OpPane({op: raw}: {op: any}) {
   if (group) {
     const {step, core, more} = group;
     const lead = core.filter(isTool);
+    const toolField = lead[0];
+    const available = toolField && toolField.editable !== false && !values[toolField.key]?.awaitingInitialValue
+      && draft && !chosenTool(op) ? jobToolChoices(S.job!.toolLibrary ?? [], S.job!.setups,
+        toolTypes(op), op.readouts?.toolFits) : [];
     const feeds = [...core, ...more].filter(inFeedTable);
     const rest = [...core.filter((f: any) => !lead.includes(f)), ...more].filter((f: any) => !feeds.includes(f));
     // The chip it actually cuts, after chip thinning: the feed per tooth it
@@ -294,17 +292,25 @@ export function OpPane({op: raw}: {op: any}) {
       {step.targets && <GeometryWorkflow op={op} />}
       {lead.length > 0 && <div class="sec">
         <Fields fields={lead} values={values} ctx={fctx} />
-        {!needs.tool && mount && <p class="note">{mount}</p>}
-        {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
       </div>}
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
-        {chosenTool(op) &&
-          <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
         <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live warningsBelow />
         {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
           {programmed.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         </details> : Number.isFinite(chip) && <p class="chipline">Chip {num(chip, 3)} {op.readouts.chipLoadUnit ?? 'mm/tooth'}</p>}
+      </div>}
+      {/* Tool-dependent actions must not move the feed inputs under the pointer. */}
+      {lead.length > 0 && (available.length > 0 || !needs.tool) && <div class="sec">
+        {available.length > 0 && <div class="job-tools" role="group" aria-label="In this job">
+          <span class="label">In this job</span>
+          {available.map((tool: any) => <button type="button" key={tool.id} title={toolLabel(tool)}
+            onClick={() => { onEdit(toolField, tool.id); toolChosen(); }}>Use {toolLabel(tool)}</button>)}
+        </div>}
+        {!needs.tool && mount && <p class="note">{mount}</p>}
+        {!needs.tool && <div class="acts"><button class="btn small quiet" onClick={() => opAction(op, 'shop-tool')} title="Change its size, stickout and holder">Edit this tool in the Shop</button></div>}
+        {feeds.length > 0 && chosenTool(op) &&
+          <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
       </div>}
       {rest.length > 0 && <div class="sec"><Fields fields={rest} values={values} ctx={fctx} /></div>}
     </>;

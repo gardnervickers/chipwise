@@ -214,6 +214,8 @@ details > summary:hover { color: var(--text); }
 .jobline .open { color: var(--text-2); text-decoration: underline; text-underline-offset: 3px; }
 .jobline .open:hover { color: var(--text); }
 .stock-accuracy { width: 100%; display: grid; gap: 5px; }
+/* Keep operation hit targets fixed while a new grid pitch is pending. */
+.stock-accuracy > div:first-child { min-height: 1lh; }
 .stock-accuracy > div:first-child, .stock-accuracy label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .stock-accuracy .seg > button { padding: 0 4px; }
 .stock-accuracy .input { margin-left: auto; width: 95px; text-align: right; }

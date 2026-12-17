@@ -86,6 +86,10 @@ unmatched. Use `--metric finish_s` to isolate the finishing operation.
 
 ## Interactive edits
 
+For the full editor loop use the [browser benchmark](research/editor/README.md).
+It times a saved job from input through incremental paths, simulation,
+publication and verification, with operation switching and camera motion.
+
 `crates/chipwise/examples/edit_latency.rs` writes one row per engine per edit.
 The first argument is the session engine's section cache budget in bytes. The
 `disabled` engine always uses the default, 0. The second argument requests

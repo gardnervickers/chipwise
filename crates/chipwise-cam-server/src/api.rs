@@ -759,7 +759,7 @@ async fn built_toolpaths(
     let (rev, base, part, mut paths) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        let paths: Vec<_> = if state.built.rev == state.rev {
+        let paths: Vec<_> = if state.working && state.built.rev == state.rev {
             state
                 .built
                 .ops
@@ -801,11 +801,8 @@ async fn built_toolpaths(
             && state.built.rev == rev
         {
             for (op, _, _, timed, _) in &paths {
-                if let Some((.., result)) = state.built.ops.iter_mut().find(|(id, ..)| id == op)
-                    && result.get("time").is_none()
-                    && timed.get("time").is_some()
-                {
-                    *result = timed.clone();
+                if let Some((.., result)) = state.built.ops.iter_mut().find(|(id, ..)| id == op) {
+                    cache_built_time(result, timed);
                 }
             }
         }
@@ -826,7 +823,32 @@ async fn built_toolpaths(
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
+// The same operation can be built again, or refused, while its first
+// path is being timed on another worker.
+fn cache_built_time(result: &mut Value, timed: &Value) {
+    if result["built"] == timed["built"]
+        && result.get("time").is_none()
+        && timed.get("time").is_some()
+    {
+        result["time"] = timed["time"].clone();
+        result["playbackTime"] = timed["playbackTime"].clone();
+    }
+}
+
 const TOOLPATH_CHUNK_BYTES: usize = 64 * 1024;
+
+#[test]
+fn late_built_time_belongs_only_to_the_path_that_was_timed() {
+    let timed = json!({"built":1, "time":13, "playbackTime":10});
+    for mut replacement in [json!({"built":2}), json!({"built":2, "refused":true})] {
+        let expected = replacement.clone();
+        cache_built_time(&mut replacement, &timed);
+        assert_eq!(replacement, expected);
+    }
+    let mut original = json!({"built":1});
+    cache_built_time(&mut original, &timed);
+    assert_eq!(original, timed);
+}
 
 struct ToolpathChunkSink(mpsc::Sender<io::Result<Bytes>>);
 
@@ -1695,12 +1717,30 @@ async fn with_playback<T: Send + 'static>(
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?
 }
 
-/// Whether this asks for the toolpaths made so far of a revision that is
-/// still being planned. Once the plan is published the whole one is served.
+/// An unversioned request can follow the latest playback. A volume or
+/// load report for a specific prefix cannot use the published plan.
 fn wants_partial(job: &Session, query: &SimulationQuery) -> Result<bool, ApiError> {
     let state = job.lock()?;
     check_rev(&state, query.rev)?;
+    if let Some(version) = query.built.filter(|v| *v != 0) {
+        check_partial(&state, version)?;
+    }
     Ok(query.built.is_some() && state.require_plan().is_err())
+}
+
+fn check_partial(state: &JobState, version: u64) -> Result<(), ApiError> {
+    if state.working
+        && state.built.rev == state.rev
+        && state.built.version == version
+        && !state.built.ops.is_empty()
+    {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Partial playback was replaced",
+        ))
+    }
 }
 
 /// Run `response` on the simulation of the toolpaths made so far.
@@ -1718,16 +1758,10 @@ async fn with_partial_simulation<T: Send + 'static>(
         let rev = state.rev;
         let part = state.read_part()?;
         let run = state.verification_run();
-        let partial = state.partial_simulation(app)?;
-        if query
-            .built
-            .is_some_and(|built| built != 0 && built != partial.version)
-        {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "More toolpaths were made since this simulation",
-            ));
+        if let Some(version) = query.built.filter(|v| *v != 0) {
+            check_partial(&state, version)?;
         }
+        let partial = state.partial_simulation(app)?;
         let setup = simulation_setup(&partial.planned, &query)?.to_owned();
         if !setup_has_toolpaths(&partial.planned, &setup) {
             return Ok(None);
@@ -1758,7 +1792,9 @@ async fn with_partial_simulation<T: Send + 'static>(
             .map_err(ApiError::invalid)
         })
         .await;
-    check_rev(&*job.lock()?, Some(rev))?;
+    let state = job.lock()?;
+    check_rev(&state, Some(rev))?;
+    check_partial(&state, version)?;
     result
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?

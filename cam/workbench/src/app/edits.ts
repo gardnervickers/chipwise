@@ -20,7 +20,7 @@ import { activeDial, closeDial, dialAvailable, openDial } from './angle.ts';
 
 export interface Target {type: string, op?: any, entity?: any, id?: string}
 
-// The op as the pane shows it: with clicks on the part that are not planned yet.
+// The op as the pane shows it, including inputs still in the edit queue.
 export function withPending(op: any) {
   // Made in the plan still being made: its new notes, or why it was refused,
   // ahead of the plan. A made path without notes has none.
@@ -34,7 +34,20 @@ export function withPending(op: any) {
   if (S.pending.has(op.id)) out = {...out, targets:targetsOf(op), resolvedTargets:null};
   for (const [key, entry] of S.pending) {
     const [id, field] = key.split(':');
-    if (id === op.id && field) out = {...out, params:{...out.params, [field]:{...stateOf(out.params?.[field]), value:entry.value, source:'override'}}};
+    if (id === op.id && field) out = {...out, params:{...out.params,
+      [field]:{...stateOf(out.params?.[field]), value:entry.value, source:'override'}}};
+  }
+  for (const [key, entry] of S.pendingFields) {
+    const [id, field] = key.split(':');
+    if (id !== op.id || !field) continue;
+    if (entry.tool && !entry.clear) {
+      const tool = S.job?.toolLibrary?.find((tool: any) => tool.id === entry.value);
+      out = {...out, toolId:entry.value, toolSource:'override', toolNumber:tool?.number, toolDescription:tool?.description ?? tool?.name};
+      continue;
+    }
+    const state = stateOf(out.params?.[field]);
+    const value = entry.clear ? state.calc ?? entry.value : entry.value;
+    out = {...out, params:{...out.params, [field]:{...state, value, source:entry.clear ? 'calc' : 'override'}}};
   }
   return out;
 }
@@ -57,15 +70,24 @@ export function edit(target: Target, field: any, value: any, reset = false) {
       queueGeometryField(op, field, reset || value?.source === 'calc' ? null : value);
       return;
     }
-    let body;
-    if (reset || value?.source === 'calc') body = {reset:[field.key]};
-    else if (widgetOf(field) === 'tool') body = {toolId:value};
-    else body = {params:{[field.key]:value}};
+    const clear = reset || value?.source === 'calc';
+    const tool = widgetOf(field) === 'tool';
+    const key = `${op.id}:${field.key}`;
+    const pending = S.pendingFields, previous = pending.get(key);
+    if (previous && !clear && !previous.clear && Object.is(previous.value, value)) return;
+    const entry = {value:clear ? field.default : value, clear, tool};
+    pending.set(key, entry);
+    const body = clear ? {reset:[field.key]} : tool ? {toolId:value} : {params:{[field.key]:value}};
     void previewEdit(`Change ${field.label}`, async (id) => {
       const result = await api.editOp(id, op.id, body);
-      if (result?.notice) toast(result.notice);
+      if (result?.notice && S.jobId === id) toast(result.notice);
       return result;
+    }).then(() => {
+      if (pending !== S.pendingFields || pending.get(key) !== entry) return;
+      pending.delete(key);
+      redraw();
     });
+    redraw();
     return;
   }
   const write = field.write;

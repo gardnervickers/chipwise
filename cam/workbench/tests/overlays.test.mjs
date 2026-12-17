@@ -210,3 +210,37 @@ test('a refusal marker follows its setup without stealing face picks or masking 
   view.setEditing(true);
   assert.equal(view.marker.visible, false);
 });
+
+test('snapshot refresh retains identical overlays and replaces changed geometry', () => {
+  const view = Object.create(Viewport.prototype);
+  view.snaps = new THREE.Group();
+  view.planes = new THREE.Group();
+  const setup = {radius:60, group:new THREE.Group()};
+  const update = z => {
+    view.placeOrigin(setup);
+    view.setSnaps([], null, [{box:{min:[0,0,0], max:[20,20,z]}, ref:'stock'}]);
+    view.setPlanes([{corners:[[0,0,z],[20,0,z],[20,20,z],[0,20,z]], color:0xffffff}]);
+    return [setup.origin, view.snaps.children[0], view.planes.children[0]];
+  };
+  const initial = update(10);
+  update(10).forEach((mesh, i) => assert.equal(mesh, initial[i]));
+  setup.radius = 100;
+  update(12).forEach((mesh, i) => assert.notEqual(mesh, initial[i]));
+  view.setSnaps();
+  view.setPlanes();
+  assert.equal(view.snaps.children.length + view.planes.children.length, 0);
+});
+
+test('retiring a timeline removes the obsolete stock from the scene', () => {
+  const view = Object.create(Viewport.prototype);
+  let disposed = 0;
+  const setup = {volume:{dispose() { disposed++; }}};
+  view.setup = () => setup;
+  view.setTimeline('top', {});
+  assert.equal(disposed, 0);
+  view.setTimeline('top', null);
+  view.setTimeline('top', null);
+  assert.equal(disposed, 1);
+  assert.equal(setup.volume, null);
+  assert.ok(view.need);
+});

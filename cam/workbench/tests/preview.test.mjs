@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { Manifest } from '../contracts/manifest.js';
+import { stateOf } from '../contracts/fields.js';
+import { typing } from '../src/lib/typing.ts';
 
 globalThis.document = {addEventListener() {}, querySelector() {}};
 globalThis.history = {replaceState() {}};
@@ -13,7 +15,7 @@ const {S, setViewport, toast, toastSig} = await import('../src/app/state.ts');
 after(() => toast('', false, 0));
 const {attach, canRedo, canUndo, enqueue, redo, refresh, saveJob, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview, previewEdit} = await import('../src/app/preview.ts');
-const {edit} = await import('../src/app/edits.ts');
+const {edit, withPending} = await import('../src/app/edits.ts');
 const {api, previewRefusal, PREVIEW_OPEN} = await import('../src/api.ts');
 
 setViewport({
@@ -127,6 +129,7 @@ test('the first toolpath edit makes a preview in place; the rest follow it in or
   edit(target('rough'), STEPOVER, 1.0);
   edit(target('rough'), STEPOVER, 1.4);
   edit(target('rough'), TOOL, 'T5');
+  assert.equal(withPending(opOf('rough')).toolId, 'T5');
   assert.equal(S.preview.state, 'forking');
   assert.equal(S.jobId, 'job');
   await settle();
@@ -441,8 +444,135 @@ test('Apply queued behind a rejected edit keeps the preview open with the actual
   assert.equal(opOf('rough').params.stepover, 0.8);
 });
 
+test('reopening a numeric field and typing its original value while the first edit is pending restores it', async (t) => {
+  const srv = await open(t);
+  const shown = () => stateOf(withPending(opOf('rough')).params.stepover).value;
+  // Leaving the tab ends one stretch of typing. A new box reads what the
+  // inspector shows and suppresses a commit that matches its initial text.
+  const enter = (text) => {
+    const box = typing(() => ({value:String(shown()), send:t => edit(target('rough'), STEPOVER, Number(t))}));
+    box.input(text);
+    box.done(text);
+  };
+  const path = 'PATCH /api/jobs/job~1/ops/rough';
+  const first = srv.hold(path);
+  enter('0.9');
+  await settle();
+  const reopened = shown();
+  const second = srv.hold(path);
+  enter('1.2');
+  first.resolve();
+  await settle();
+  const afterFirst = shown();
+  second.resolve();
+  await settle();
+  const sent = srv.writes('job~1').map(r => r.body.params.stepover);
+  const saved = opOf('rough').params.stepover;
+  discardPreview();
+  await settle();
+  assert.deepEqual({sent, reopened, afterFirst, saved}, {sent:[0.9, 1.2], reopened:0.9, afterFirst:1.2, saved:1.2});
+});
+
+test('Undo during the first preview edit waits for it and cannot run past the first change', async (t) => {
+  const srv = await open(t);
+  const held = srv.hold('PATCH /api/jobs/job~1/ops/rough');
+  edit(target('rough'), STEPOVER, 0.9);
+  await settle();
+  const offered = canUndo();
+  const first = undo();
+  const again = canUndo();
+  const extra = undo();
+  held.resolve();
+  await Promise.all([first, extra]);
+  await settle();
+  const writes = srv.writes('job~1').map(r => r.path);
+  const value = opOf('rough').params.stepover;
+  const redoAvailable = canRedo();
+  discardPreview();
+  await settle();
+  assert.deepEqual({offered, again, writes, value, redoAvailable}, {
+    offered:true, again:false, writes:['/api/jobs/job~1/ops/rough', '/api/undo'], value:1.2, redoAvailable:true});
+});
+
+test('Undo and Redo queued while the copy is being made settle before Apply', async (t) => {
+  const srv = await open(t);
+  const fork = srv.hold('POST /api/jobs/job/preview');
+  edit(target('rough'), STEPOVER, 0.9);
+  assert.equal(S.preview.state, 'forking');
+  const undoing = undo();
+  assert.equal(canUndo(), false);
+  assert.equal(canRedo(), true);
+  const redoing = redo();
+  assert.equal(canRedo(), false);
+  const applying = applyPreview();
+  fork.resolve();
+  await Promise.all([undoing, redoing, applying]);
+  assert.deepEqual(srv.writes('job~1').map(r => r.path), ['/api/jobs/job~1/ops/rough', '/api/undo', '/api/redo']);
+  assert.equal(S.preview, null);
+  assert.equal(opOf('rough').params.stepover, 0.9);
+});
+
+test('refusing a pending field edit clears its display and skips history that depended on it', async (t) => {
+  const srv = await open(t);
+  const answer = Promise.withResolvers();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => init?.method === 'PATCH' && new URL(url).pathname.endsWith('/rough')
+    ? answer.promise : original(url, init));
+  edit(target('rough'), STEPOVER, 0.9);
+  assert.equal(stateOf(withPending(opOf('rough')).params.stepover).value, 0.9);
+  const undoing = undo();
+  const redoing = redo();
+  answer.resolve(Response.json({error:'That stepover is unavailable'}, {status:422}));
+  await Promise.all([undoing, redoing]);
+  assert.equal(stateOf(withPending(opOf('rough')).params.stepover).value, 1.2);
+  assert.deepEqual(srv.writes('job~1'), []);
+  assert.equal(canUndo(), false);
+  assert.equal(canRedo(), false);
+  assert.match(toastSig.value.text, /That stepover is unavailable/);
+  discardPreview();
+  await settle();
+});
+
+test('Undo aimed at a refused edit leaves the preceding accepted edit in place', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 0.9);
+  await settle();
+  const answer = Promise.withResolvers();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init) => init?.method === 'PATCH' && new URL(url).pathname.endsWith('/finish')
+    ? answer.promise : original(url, init));
+  edit(target('finish'), STEPOVER, 0.3);
+  const undoing = undo();
+  const redoing = redo();
+  answer.resolve(Response.json({error:'That stepover is unavailable'}, {status:422}));
+  await Promise.all([undoing, redoing]);
+  assert.deepEqual(srv.writes('job~1').map(r => r.path), ['/api/jobs/job~1/ops/rough']);
+  assert.equal(opOf('rough').params.stepover, 0.9);
+  assert.equal(canUndo(), true);
+  assert.equal(canRedo(), false);
+  await undo();
+  assert.equal(opOf('rough').params.stepover, 1.2);
+  discardPreview();
+  await settle();
+});
+
+test('a field entered just after Apply goes into the next preview', async (t) => {
+  const srv = await open(t);
+  edit(target('rough'), STEPOVER, 0.9);
+  await settle();
+  const applying = applyPreview();
+  edit(target('rough'), STEPOVER, 1.5);
+  assert.equal(stateOf(withPending(opOf('rough')).params.stepover).value, 1.5);
+  await applying;
+  await settle();
+  assert.equal(srv.op(srv.jobs.get('job').snap, 'rough').params.stepover, 0.9);
+  assert.equal(S.preview.jobId, 'job~2');
+  assert.equal(opOf('rough').params.stepover, 1.5);
+  discardPreview();
+  await settle();
+});
+
 test('geometry toggles show the most recent click through a delayed reply and Apply', async (t) => {
-  const {withPending} = await import('../src/app/edits.ts');
   const srv = await open(t);
   const field = {step:'geometry', key:'reserveHoles', label:'Reserve holes', type:'bool', default:false};
   const pending = () => withPending(opOf('rough')).params.reserveHoles?.value;

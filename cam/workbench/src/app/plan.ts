@@ -25,10 +25,11 @@ export function track(event: any) {
   if (event.phase !== 'planning' || typeof event.op !== 'string') return;
   // Progress can arrive after its plan came back with the edit.
   if (!planningIsNews(event.rev, S.published)) return;
+  beginGen(event.rev);
+  if (!enterPass(event.rev, event.builtStart)) return;
   let p = S.progress;
   if (p && (event.rev < p.rev || event.rev === p.rev && event.pass < p.pass)) return;
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
-  beginGen(event.rev);
   if (p.current && p.current !== event.op) p.done.add(p.current);
   if (p.current !== event.op) p.since = Date.now();
   Object.assign(p, {current:event.op, index:event.done, total:event.total});
@@ -107,7 +108,8 @@ export function beginGen(rev: number) {
     else if (S.gen?.scale.has(span.op)) scale.set(span.op, S.gen.scale.get(span.op));
   }
   // Playback that a plan interrupts picks up again once the sim is new.
-  S.gen = {rev, paths:new Map(), placed:new Set(), prints:new Map(), guess, scale, playing:S.playing || Boolean(S.gen?.playing)};
+  S.gen?.reads?.abort();
+  S.gen = {rev, reads:new AbortController(), start:1, version:0, paths:new Map(), placed:new Set(), prints:new Map(), guess, scale, playing:S.playing || Boolean(S.gen?.playing)};
   S.planKey = S.planDone = null;
   S.controller?.abort();
   stopSimulatingBuilt();
@@ -115,11 +117,37 @@ export function beginGen(rev: number) {
   void builtSoFar(rev);
 }
 
+// A retry starts from the blank, even within one revision. Its first
+// version orders callbacks, in-flight /built reads and late subscribers.
+function enterPass(rev: number, start: number) {
+  const gen = S.gen;
+  if (gen?.rev !== rev || start < gen.start) return false;
+  if (start > gen.start) {
+    stopSimulatingBuilt();
+    gen.reads.abort();
+    gen.reads = new AbortController();
+    gen.start = start;
+    gen.version = start - 1;
+    gen.paths.clear();
+    gen.prints.clear();
+    gen.placed.clear();
+    S.progress = null;
+    for (const [id, sim] of S.sims) {
+      if (sim.rev !== rev || !sim.partial) continue;
+      S.sims.delete(id);
+      S.volumes.delete(id);
+      viewport.setTimeline(id, null);
+    }
+    rebuildTimeline();
+  }
+  return true;
+}
+
 // Toolpaths made before this page heard about the plan.
 async function builtSoFar(rev: number) {
   try {
     const gen = S.gen;
-    const ops = await api.built(S.jobId!, rev);
+    const ops = await api.built(S.jobId!, rev, undefined, gen.reads.signal);
     if (S.gen !== gen || !planningIsNews(rev, S.published)) return;
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
@@ -130,10 +158,10 @@ async function builtSoFar(rev: number) {
 export async function built(event: any) {
   if (!S.doc || !planningIsNews(event.rev, S.published)) return;
   if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
-  if (S.gen?.rev !== event.rev) return;
+  if (!enterPass(event.rev, event.builtStart)) return;
   try {
     const gen = S.gen;
-    const [op] = await api.built(S.jobId!, event.rev, event.op);
+    const [op] = await api.built(S.jobId!, event.rev, event.op, gen.reads.signal);
     if (S.gen !== gen || !planningIsNews(event.rev, S.published)) return;
     if (!op || !addBuilt(event.rev, op)) return;
     rebuildTimeline();
@@ -168,7 +196,23 @@ function stopSimulatingBuilt() {
 
 async function simulateBuilt() {
   const gen = S.gen;
-  if (!gen || !S.doc || !gen.paths.size) return;
+  if (!gen || !S.doc || !gen.paths.size || !planningIsNews(gen.rev, S.published)) return;
+  // Out-of-order reads can leave holes. A later setup needs every earlier
+  // operation, including refusals, before we know what it starts from.
+  const version = gen.version;
+  if (gen.paths.size !== version - gen.start + 1) {
+    // Let concurrent per-operation reads catch up. For a lost event or
+    // failed read, fetch the prefix at most once per observed version.
+    if (gen.gap !== version) {
+      gen.gap = version;
+      simulateBuiltSoon(200);
+    } else if (gen.recovered !== version) {
+      gen.recovered = version;
+      void builtSoFar(gen.rev);
+    }
+    return;
+  }
+  if (gen.placed.size !== gen.paths.size) return;
   if (partial.busy) { partial.again = true; return; }
   const setups = setupsToSimulate(S.job!.setups.map((s) => s.id), [...gen.paths.keys()], (id: string) => S.doc.opSetup.get(id), played);
   if (!setups.length) return;
@@ -184,9 +228,9 @@ async function simulateBuilt() {
     for (const id of setups) {
       if (!current()) break;
       try {
-        const url = `${api.simUrl(jobId, rev, id)}&built=0`;
+        const url = `${api.simUrl(jobId, rev, id)}&built=${version}`;
         const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
-        if (result.empty || !current()) continue;
+        if (result.empty || !current() || result.timeline.built !== version) continue;
         const reused = result.volume?.key && viewport.setups.get(id)?.volume?.key === result.volume.key;
         const decoded = !reused && result.volume && viewport.canRenderVolume
           ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
@@ -195,8 +239,8 @@ async function simulateBuilt() {
         // The stock goes in before the clock, so the two always agree.
         if (decoded) await viewport.setVolume(id, result.volume, decoded, signal);
         if (!current()) break;
-        const prints = new Map(result.timeline.ops.map((o: any) => [o.id, asked.get(o.id)]));
-        S.sims.set(id, {timeline:result.timeline, rev, partial:true, cut:{order, prints}});
+        S.volumes.delete(id);
+        S.sims.set(id, {timeline:result.timeline, rev, partial:true, cut:{order, prints:asked}});
         viewport.setTimeline(id, result.timeline);
         rebuildTimeline();
         seek(S.t, S.t > S.timeline.limit, false);
@@ -207,13 +251,14 @@ async function simulateBuilt() {
   } finally {
     partial.busy = false;
   }
-  if (partial.again && current()) { partial.again = false; simulateBuiltSoon(0); }
+  if (partial.again) { partial.again = false; simulateBuiltSoon(0); }
 }
 
 function addBuilt(rev: number, op: any) {
-  if (S.gen?.rev !== rev) return false;
+  const {built, builtStart} = op.result;
+  if (!enterPass(rev, builtStart) || S.gen.paths.get(op.id)?.result.built >= built) return false;
+  S.gen.version = Math.max(S.gen.version, built);
   S.gen.paths.set(op.id, op);
-  S.gen.prints.set(op.id, cutPrint(S.doc?.ops.get(op.id), op));
   S.gen.placed.delete(op.id);
   return placeBuilt();
 }
@@ -226,9 +271,11 @@ export function placeBuilt() {
     const setup = S.doc?.opSetup.get(id);
     if (S.gen.placed.has(id) || !setup) continue;
     viewport.putPath(setup, op);
+    S.gen.prints.set(id, cutPrint(S.doc.ops.get(id), op));
     S.gen.placed.add(id);
     any = true;
   }
+  if (any) simulateBuiltSoon(0);
   return any;
 }
 
@@ -254,8 +301,8 @@ function latestCut() {
 function played(id: string): Set<string> {
   const sim = S.sims.get(id), newest = S.gen?.rev ?? S.job!.rev;
   const ops: string[] = sim?.timeline?.ops?.map((o: any) => o.id) ?? [];
-  if (sim?.rev === newest) return new Set(ops);
-  if (!(sim?.rev < newest) || !sim.cut) return new Set();
+  if (sim?.rev === newest && !sim.partial) return new Set(ops);
+  if (!(sim?.rev <= newest) || !sim.cut) return new Set();
   const same = unchangedPrefix(sim.cut, latestCut());
   return new Set(ops.filter((op) => same.has(op)));
 }
@@ -291,6 +338,7 @@ export function showWorking() {
 let requests: PlaybackRequests | null = null;
 
 export function clearPlayback() {
+  S.gen?.reads?.abort();
   stopSimulatingBuilt();
   S.controller?.abort();
   dropRequests();
@@ -322,6 +370,7 @@ export async function loadPlan(job: Job) {
   if (key === S.planKey) return;
   S.planKey = key;
   S.published = Math.max(S.published ?? -1, job.rev);
+  S.gen?.reads?.abort();
   stopSimulatingBuilt();
   S.controller?.abort();
   const playback = playbackRequests(job.jobId, job.rev);
@@ -349,8 +398,9 @@ export async function loadPlan(job: Job) {
   const cut = S.cut = {order, prints};
   // Every toolpath of the plan is made and drawn: what is left is to simulate them.
   if (S.gen?.rev === job.rev) {
-    for (const [id, print] of prints) S.gen.prints.set(id, print);
-    for (const [id, op] of paths) if (!S.gen.paths.has(id)) { S.gen.paths.set(id, op); S.gen.placed.add(id); }
+    S.gen.prints = prints;
+    S.gen.paths = paths;
+    S.gen.placed = new Set(paths.keys());
   }
   rebuildTimeline();
   const volumes = new Map();
@@ -379,6 +429,7 @@ export async function loadPlan(job: Job) {
     const sim = S.sims.get(id);
     if (sim?.rev === job.rev && !sim.partial) continue;
     S.sims.delete(id);
+    S.volumes.delete(id);
     viewport.setTimeline(id, null);
   }
   rebuildTimeline();
@@ -448,8 +499,8 @@ export function rebuildTimeline() {
   const newest = S.gen?.rev ?? S.job!.rev;
   const sims = new Map();
   for (const [id, sim] of S.sims) {
-    if (sim.rev === newest) sims.set(id, sim);
-    else if (sim.rev < newest && sim.cut) sims.set(id, {...sim, same:unchangedPrefix(sim.cut, latestCut())});
+    if (sim.rev === newest && !sim.partial) sims.set(id, sim);
+    else if (sim.rev <= newest && sim.cut) sims.set(id, {...sim, same:unchangedPrefix(sim.cut, latestCut())});
   }
   const preview = S.gen ? genPreview() : null;
   const timeline = Timeline.fromDocument(doc, sims, {preview, only:S.focus});

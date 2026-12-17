@@ -149,7 +149,7 @@ export class Viewport extends EventTarget {
     // Faces picked in an edit not yet kept.
     this.draftMaterial = this.highlight.clone();
     this.draftMaterial.color.set(LOOKS.draft);
-    // Faces of the toolpath the planner is calculating now; it breathes.
+    // A steady highlight lets an idle scene sleep between planning updates.
     this.workingMaterial = this.highlight.clone();
     this.workingMaterial.color.set(0xffb547);
     this.faceLook = {saved:this.highlight, hover:this.hoverMaterial, draft:this.draftMaterial, working:this.workingMaterial};
@@ -306,8 +306,13 @@ export class Viewport extends EventTarget {
 
   // The work origin: X, Y and Z arrows at the setup's zero, named by its offset.
   placeOrigin(s, wcs) {
-    if (s.origin) { s.group.remove(s.origin); dispose(s.origin); }
     const size = Math.max(10, Math.min(30, s.radius*.22));
+    // The frame is applied by the parent. Recreating the last users of a
+    // shader on every snapshot would force a synchronous WebGL relink.
+    if (s.origin && s.originSize === size && s.originLabel === wcs) return;
+    if (s.origin) { s.group.remove(s.origin); dispose(s.origin); }
+    s.originSize = size;
+    s.originLabel = wcs;
     const origin = new THREE.Group();
     const r = size*.045;
     [[1,0,0,0xff6b6b],[0,1,0,0x7ee081],[0,0,1,0x8fd6ff]].forEach(([x,y,z,color]) => {
@@ -664,6 +669,10 @@ export class Viewport extends EventTarget {
     const volume = new StockVolume(this.renderer);
     volume.setHeat(this.heat);
     await volume.upload(metadata,decoded,signal);
+    if (signal?.aborted) {
+      volume.dispose();
+      signal.throwIfAborted();
+    }
     s.volume?.dispose();
     s.volume = volume;
     s.group.add(volume.mesh);
@@ -684,6 +693,11 @@ export class Viewport extends EventTarget {
   setTimeline(id, timeline) {
     const s = this.setup(id);
     s.timeline = timeline;
+    if (s.volume && !timeline) {
+      s.volume.dispose();
+      s.volume = null;
+      this.dirty();
+    }
     if (s.volume) s.volume.timeline = timeline;
     if (this.playhead?.[0] === id) this.redrawTrail();
     if (this.preview?.setup === id) this.previewTool(this.preview);
@@ -1249,6 +1263,9 @@ export class Viewport extends EventTarget {
   // color, label, strong, ghost}]. A strong plane is the one being looked
   // at; a ghost is a level being picked, drawn dashed.
   setPlanes(planes = []) {
+    const key = JSON.stringify([planes]);
+    if (key === this.planesKey) return;
+    this.planesKey = key;
     for (const child of [...this.planes.children]) { this.planes.remove(child); dispose(child); }
     // A plane is four corners; a cylinder or sphere brings its own
     // triangles, outline loops and lines.
@@ -1280,6 +1297,9 @@ export class Viewport extends EventTarget {
   // index of the one under the cursor. Each box is outlined dashed; markers
   // keep one size on screen and draw over the part.
   setSnaps(snaps = [], hot = null, boxes = []) {
+    const key = JSON.stringify([snaps, hot, boxes]);
+    if (key === this.snapsKey) return;
+    this.snapsKey = key;
     for (const child of [...this.snaps.children]) { this.snaps.remove(child); child.geometry?.dispose(); child.material?.dispose(); }
     for (const {box, ref, axis} of boxes) {
       if (!box?.min || !box?.max) continue;
@@ -1415,7 +1435,6 @@ export class Viewport extends EventTarget {
       this.need = true;
     }
     if (this.transition) { this.stepTransition(now); this.placeTool(); this.need = true; }
-    if (this.working.length) { this.workingMaterial.opacity = .3 + .25*Math.sin(now/260); this.need = true; }
     // The camera follows its lock target smoothly, so switching or moving never jumps.
     const want = this.lock === 'tool' ? this.tool.position : new V3();
     if (this.off.distanceToSquared(want) > 1e-4) { this.off.lerp(want,Math.min(1,dt*9)); this.need = true; }

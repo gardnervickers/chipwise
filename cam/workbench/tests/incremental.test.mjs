@@ -45,7 +45,8 @@ globalThis.Worker = class {
     await held(`sim ${job} ${setup}`);
     const ops = model.opsOf(job, setup).filter((op) => !partial || model.jobs.get(job).built.has(op));
     let t = 0;
-    const timeline = {ops:ops.map((op) => ({id:op, t0:t, t1:t += 10})), total:t, verified:true, problems:[],
+    const timeline = {built:partial ? Number(u.searchParams.get('built')) : undefined,
+      ops:ops.map((op) => ({id:op, t0:t, t1:t += 10})), total:t, verified:true, problems:[],
       kinematics:{workFromPart:[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], rotary:[]}, jointIndex:{}, tools:[]};
     this.#listen.get('message')({data:{id, value:ops.length ? {timeline} : {empty:true}}});
   }
@@ -149,6 +150,8 @@ function server() {
       Object.assign(snap, {rev:snap.rev + 1, planning:true, planRevision:null});
       for (const op of snap.setups.flatMap((s) => s.ops)) op.status = 'planning';
       entry.built.clear();
+      entry.start = 1;
+      entry.pass = 0;
       return Response.json({job:clone(snap)});
     }
     return fail(400);
@@ -163,10 +166,12 @@ function server() {
       if (snap.planRevision !== rev) throw Object.assign(new Error('Moved on'), {status:409});
       return OPS[setup].map((op) => ({id:op, positions:pathOf(snap, op)}));
     },
-    async built(id, rev, op) {
+    async built(id, rev, op, signal) {
+      if (op) model.pathSignal = signal;
       const entry = jobs.get(id);
       if (entry.snap.rev !== rev || !entry.snap.planning) return [];
-      const paths = [...entry.built].filter((o) => !op || o === op).map((o) => ({id:o, positions:pathOf(entry.snap, o), result:{}}));
+      const paths = [...entry.built].map((o, i) => ({id:o, positions:pathOf(entry.snap, o),
+        result:{builtStart:entry.start, built:entry.start + i}})).filter((o) => !op || o.id === op);
       await held(`built ${op}`);
       return paths;
     },
@@ -183,8 +188,21 @@ function server() {
     holdRequest:hold,
     holdSim:(job, setup) => hold(`sim ${job} ${setup}`),
     // The planner starts on a toolpath, then makes it.
-    starts:(id, op) => send(id, {type:'phase', rev:jobs.get(id).snap.rev, phase:'planning', pct:10, op, done:0, total:3, pass:0}),
-    makes(id, op) { const entry = jobs.get(id); entry.built.add(op); send(id, {type:'built', rev:entry.snap.rev, op, pass:0}); },
+    retry(id) {
+      const entry = jobs.get(id);
+      entry.start += entry.built.size;
+      entry.pass++;
+      entry.built.clear();
+    },
+    starts(id, op) {
+      const entry = jobs.get(id);
+      send(id, {type:'phase', rev:entry.snap.rev, phase:'planning', pct:10, op, done:0, total:3, pass:entry.pass, builtStart:entry.start});
+    },
+    makes(id, op) {
+      const entry = jobs.get(id);
+      entry.built.add(op);
+      send(id, {type:'built', rev:entry.snap.rev, op, pass:entry.pass, builtStart:entry.start});
+    },
     publish(id) {
       const {snap} = jobs.get(id);
       Object.assign(snap, {planning:false, planRevision:snap.rev});
@@ -353,6 +371,97 @@ test('a second edit before the first is planned plays on from what the first mad
   await settle();
 });
 
+test('a retry in the same revision drops the old prefix, late path and stock', async () => {
+  const srv = await open(), id = 'job~1';
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  srv.makes(id, 'face');
+  srv.makes(id, 'rough');
+  await until(() => simOf('top')?.built === 2, 'top simulated');
+  const latePath = srv.holdRequest('built rough');
+  srv.makes(id, 'rough');
+  await until(() => !holds.has('built rough'), 'first attempt path requested');
+  const lateStock = srv.holdSim(id, 'bottom');
+  srv.makes(id, 'drill');
+  await until(() => S.gen.prints.has('drill'), 'drill made');
+  await quiet();
+  assert.ok(!holds.has('sim job~1 bottom'));
+  srv.retry(id);
+  srv.starts(id, 'face');
+  assert.deepEqual(pending(), {face:true, rough:true, drill:true});
+  const face = srv.holdRequest('built face');
+  const catchUp = srv.holdRequest('built undefined');
+  srv.makes(id, 'face');
+  srv.makes(id, 'rough');
+  await until(() => S.gen.paths.get('rough')?.result.built === 5, 'retry path');
+  const replacement = S.gen.paths.get('rough');
+  lateStock.resolve();
+  latePath.resolve();
+  await quiet();
+  assert.equal(S.gen.paths.get('rough'), replacement);
+  assert.equal(S.gen.paths.has('drill'), false);
+  assert.notEqual(S.sims.get('bottom')?.rev, 4);
+  assert.equal(reads.filter((r) => r === 'sim job~1 4 top built').length, 1, 'wait for the missing prefix');
+  face.resolve();
+  catchUp.resolve();
+  await until(() => S.gen.prints.has('face'), 'retry face');
+  await quiet();
+  await until(() => simOf('top')?.built === 5, 'the replacement prefix simulated');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:true});
+});
+
+test('a missing built event is recovered by reading the complete prefix', async () => {
+  const srv = await open(), id = 'job~1';
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  await settle();
+  srv.jobs.get(id).built.add('face'); // lost event
+  srv.makes(id, 'rough');
+  await until(() => S.gen.paths.has('rough'), 'rough received');
+  assert.equal(S.gen.paths.has('face'), false);
+  mock.timers.tick(0);
+  await quiet();
+  await until(() => simOf('top')?.built === 2, 'the gap repaired and simulated');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:true});
+});
+
+test('a path received before its setup metadata starts playback once placed', async () => {
+  const srv = await open(), id = 'job~1';
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  await settle();
+  S.doc.opSetup.delete('rough');
+  srv.makes(id, 'face');
+  srv.makes(id, 'rough');
+  await until(() => S.gen.paths.has('rough'), 'rough received');
+  await quiet();
+  assert.equal(S.gen.placed.has('rough'), false);
+  assert.deepEqual(reads, []);
+  await refresh();
+  await until(() => simOf('top')?.built === 2, 'playback after placement');
+});
+
+test('publication fences a different path and all its successors until replay catches up', async () => {
+  const srv = await open(), id = 'job~1';
+  edit(target('rough'), STEPOVER, 2);
+  await until(() => S.gen?.rev === 4, 'the edit planned');
+  for (const op of ['face', 'rough', 'drill']) srv.makes(id, op);
+  await until(() => S.gen.prints.has('drill'), 'the first paths');
+  await quiet();
+  assert.equal(simOf('top').built, 3);
+  assert.equal(simOf('bottom').built, 3);
+  const top = srv.holdSim(id, 'top'), bottom = srv.holdSim(id, 'bottom');
+  srv.jobs.get(id).snap.setups[0].ops.find((op) => op.id === 'rough').params.stepover = 3;
+  srv.publish(id);
+  await refresh();
+  await until(() => reads.includes('sim job~1 4 top'), 'published replay');
+  assert.deepEqual(pending(), {face:false, rough:true, drill:true});
+  top.resolve();
+  bottom.resolve();
+  await until(() => S.planDone === 'job~1:4', 'the revision loaded');
+  assert.deepEqual(pending(), {face:false, rough:false, drill:false});
+});
+
 test('the previous clock spans fork, queued edits, discard and the base playback load', async () => {
   const srv = await open();
   S.selected = 'rough';
@@ -406,6 +515,7 @@ test('late incremental geometry cannot replace a published path during playback 
   srv.publish('job~1');
   await refresh();
   await until(() => reads.includes('sim job~1 4 top'), 'the published simulation requested');
+  assert.equal(model.pathSignal.aborted, true, 'release the superseded response body');
   const published = S.gen.paths.get('rough');
   assert.ok(published);
   late.resolve();

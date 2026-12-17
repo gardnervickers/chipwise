@@ -53,7 +53,7 @@ const RETAINED_PREVIEWS: usize = 4;
 /// How long a preview nothing has read or edited is kept.
 const PREVIEW_IDLE: Duration = Duration::from_secs(30 * 60);
 
-pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
+pub(crate) fn log_timing(rev: u64, stage: impl std::fmt::Display, started: Instant) {
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
         eprintln!(
             "chipwise-cam server timing: revision {rev} {stage} {:.3} ms",
@@ -1028,6 +1028,10 @@ impl App {
                             if current {
                                 state.cancellation = Arc::default();
                                 state.in_flight = None;
+                                // The retried plan starts counting passes at zero.
+                                state.built.pass = None;
+                                state.stop_partial();
+                                state.built.ops.clear();
                             }
                             current
                         });
@@ -1178,6 +1182,7 @@ impl App {
     }
 
     fn plan(&self, job: &Arc<Session>, rev: u64, editing: bool) -> Result<Option<Value>, String> {
+        let plan_started = Instant::now();
         let mut state = job.lock().map_err(|error| error.message)?;
         if !state.accepts_revision(rev) {
             return Ok(None);
@@ -1249,7 +1254,11 @@ impl App {
         let plan = if let Some(plan) = prior.or(import_plan).or(disk_hit) {
             plan
         } else {
+            // A global planner permit can be granted while this part is
+            // still finishing an operation for an earlier revision.
+            let waiting = Instant::now();
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
+            log_timing(rev, format_args!("{} part planner wait", job.id), waiting);
             // Another revision can supersede a request while it waits for this
             // part's planner. Only an operation that actually started may finish.
             if cancellation.is_cancelled()
@@ -1279,7 +1288,7 @@ impl App {
             let observer = Arc::downgrade(job);
             engine.set_built(Some(Box::new(move |built| {
                 if let Some(job) = observer.upgrade() {
-                    job.plan_built(rev, built);
+                    job.plan_built(rev, built, plan_started);
                 }
             })));
             engine.set_cancellation((*cancellation).clone());
@@ -1289,6 +1298,13 @@ impl App {
             engine.set_built(None);
             engine.set_cancellation(CancellationToken::default());
             drop(engine);
+            if cancellation.is_cancelled() {
+                log_timing(
+                    rev,
+                    format_args!("{} plan to canceled return", job.id),
+                    plan_started,
+                );
+            }
             if !job.lock().is_ok_and(|state| state.accepts_revision(rev)) {
                 return Ok(None);
             }
@@ -1799,6 +1815,9 @@ pub(crate) struct JobState {
 pub(crate) struct BuiltPaths {
     pub rev: u64,
     pub ops: Vec<BuiltPath>,
+    pass: Option<usize>,
+    /// First version in this attempt. A retry replans the entire job.
+    start: u64,
     /// Counts every change, so a preview simulation knows which paths it has.
     pub version: u64,
     /// Each operation's setup.
@@ -1826,6 +1845,29 @@ pub(crate) struct PartialSimulation {
 }
 
 impl JobState {
+    /// Progress may be skipped for a refusal, so both callbacks enter the
+    /// pass. Never replay the previous attempt's tail after a new prefix.
+    fn enter_pass(&mut self, pass: usize) -> u64 {
+        if self.built.rev != self.rev || self.built.pass != Some(pass) {
+            self.stop_partial();
+            let version = if self.built.rev == self.rev {
+                // Even a preempted attempt that only announced progress
+                // owns its first number. Its late events must stay old.
+                self.built.version.max(self.built.start)
+            } else {
+                0
+            };
+            self.built = BuiltPaths {
+                rev: self.rev,
+                pass: Some(pass),
+                start: version + 1,
+                version,
+                ..BuiltPaths::default()
+            };
+        }
+        self.built.start
+    }
+
     // Closing a preview leaves its revision unchanged. Both must agree
     // before a queued worker starts or reports anything to that session.
     fn accepts_revision(&self, rev: u64) -> bool {
@@ -2605,13 +2647,14 @@ impl Session {
         if reusable {
             state.track_operation(progress.operation);
         }
+        let start = state.enter_pass(progress.pass);
         // 100 announces the published plan.
         let pct = (100 * progress.done / progress.total.max(1)).min(99);
         state.events.retain(|event| event["op"].is_null());
         self.event(
             &mut state,
             json!({"type":"phase", "rev":rev, "phase":"planning", "pct":pct, "op":progress.operation,
-                "done":progress.done, "total":progress.total, "pass":progress.pass}),
+                "done":progress.done, "total":progress.total, "pass":progress.pass, "builtStart":start}),
         );
         true
     }
@@ -2643,7 +2686,7 @@ impl Session {
         );
     }
 
-    fn plan_built(&self, rev: u64, built: PlanBuilt) {
+    fn plan_built(&self, rev: u64, built: PlanBuilt, plan_started: Instant) {
         let Ok(frame) = crate::geometry::Frame::from_setup(built.setup) else {
             return;
         };
@@ -2652,7 +2695,7 @@ impl Session {
         if !state.accepts_revision(rev) || !state.working {
             return;
         }
-        let result = presentation::built_result(
+        let mut result = presentation::built_result(
             &state.draft,
             built.kind,
             built.outcome,
@@ -2660,12 +2703,7 @@ impl Session {
             built.path.map(|path| &**path),
             frame,
         );
-        if state.built.rev != rev {
-            state.built = BuiltPaths {
-                rev,
-                ..BuiltPaths::default()
-            };
-        }
+        let start = state.enter_pass(built.pass);
         if let Some(setup) = built.setup["id"].as_str() {
             state
                 .built
@@ -2673,6 +2711,8 @@ impl Session {
                 .insert(built.operation.to_owned(), setup.to_owned());
         }
         state.built.version += 1;
+        result["built"] = json!(state.built.version);
+        result["builtStart"] = json!(start);
         let ops = &mut state.built.ops;
         match ops.iter_mut().find(|(id, ..)| id == built.operation) {
             Some(entry) => *entry = (built.operation.to_owned(), frame, path, result),
@@ -2680,10 +2720,25 @@ impl Session {
         }
         // Live only: a client that joins later asks /built for all of them,
         // so these never push earlier events out of the replay buffer.
+        let version = state.built.version;
         drop(state);
-        let _ = self
-            .channel
-            .send(json!({"type":"built", "rev":rev, "op":built.operation, "pass":built.pass}));
+        let _ = self.channel.send(
+            json!({"type":"built", "rev":rev, "op":built.operation, "pass":built.pass,
+                "builtStart":start}),
+        );
+        let result = if built.path.is_some() {
+            "path"
+        } else {
+            "refusal"
+        };
+        log_timing(
+            rev,
+            format_args!(
+                "{} plan to built {result} {version} pass {}",
+                self.id, built.pass
+            ),
+            plan_started,
+        );
     }
 
     pub fn deviation_url(&self, rev: u64) -> String {
@@ -3310,7 +3365,21 @@ mod tests {
             "{simulated:?} {built:?}"
         );
         assert!(manifest["total"].as_f64().unwrap() > 0.);
-        job.lock().unwrap().cancellation.cancel();
+        {
+            // A whole-job retry of this revision cannot inherit any
+            // earlier path or lend its stock to a new prefix.
+            let mut state = job.lock().unwrap();
+            let first = state.built.version;
+            assert_eq!(state.built.ops.last().unwrap().3["built"], first);
+            assert_eq!(state.enter_pass(0), 1);
+            let old = state.partial.as_ref().unwrap().simulations.clone();
+            assert!(old.is_current());
+            assert_eq!(state.enter_pass(1), first + 1);
+            assert!(!old.is_current());
+            assert!(state.built.ops.is_empty());
+            assert!(state.partial_simulation(&app).is_err());
+            state.cancellation.cancel();
+        }
         finish.send(()).unwrap();
     }
 
@@ -3869,6 +3938,17 @@ mod tests {
             ]
         );
         assert_eq!(events.last().unwrap()["by_revision"], 2);
+    }
+
+    #[test]
+    fn preemption_before_the_first_path_still_advances_the_attempt() {
+        let job = Session::new("test".into(), 1, Draft::new("test.step", ""), None);
+        let mut state = job.lock().unwrap();
+        assert_eq!(state.enter_pass(0), 1);
+        assert_eq!(state.enter_pass(0), 1);
+        state.built.pass = None;
+        assert_eq!(state.enter_pass(0), 2);
+        assert_eq!(state.enter_pass(1), 3);
     }
 
     #[test]

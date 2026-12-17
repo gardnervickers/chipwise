@@ -124,7 +124,7 @@ export async function request(path: string, {method = 'GET', body, format = 'jso
 // A toolpath made while its plan is still being made also carries what the
 // published toolpath will say of it: its collision notes, and for a refused
 // edit, `refused` and its `refusal` with no path.
-const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal'];
+const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal', 'built', 'builtStart'];
 
 export interface DecodedPath {
   id: string;
@@ -137,7 +137,11 @@ export interface DecodedPath {
 
 export function decodeToolpaths({ops}: {ops: any[]}): DecodedPath[] {
   return ops.map(({id, segments, kinds, motions, toolAxis, ...rest}) => {
-    const bytes = Uint8Array.from(atob(segments ?? ''), (c) => c.charCodeAt(0));
+    // TypedArray.from(string, map) materializes the entire character
+    // iterator before mapping it. Copy directly into the segment buffer.
+    const binary = atob(segments ?? '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const result = Object.fromEntries(BUILT.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]]));
     return {id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis, result};
   });

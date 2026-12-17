@@ -174,6 +174,16 @@ A retry can replace it. Clear provisional data on disconnect, plan failure
 or publication and use the current snapshot when available. A cache hit
 may provide only the retained readout.
 
+During planning, `GET /built?rev=R` returns the current attempt's provisional
+paths and refusals. Add `op` for a single operation. Each result has a
+one-based sequence number `built`, increasing across retries within revision
+`R`. Its `builtStart` is the first number of that attempt, also sent on
+operation progress and live `built` events. Discard earlier attempts when
+`builtStart` advances. To simulate a complete prefix through `N`, request
+`/sim?rev=R&built=N` and use its volume URL. A positive `built` on simulation,
+volume or load requests returns **409** once that prefix has changed or
+the plan has been published.
+
 Mesh, feature and toolpath requests accept an optional `rev` to read geometry
 for the displayed job revision. A mismatch returns **409** with the current
 job revision in `details.rev`.

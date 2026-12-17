@@ -56,7 +56,7 @@ export function opGroups(op: any) {
       values[f.key] = initialSettings ? {value:undefined, visibilityDefault:f.default} : {value:f.default, source:'default'};
     }
     // A depth linked to a pick reads as the pick until a typed number replaces it.
-    const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
+    const linked = f.pickKey && !S.pendingFields.has(`${op.id}:${f.key}`) ? stateOf(op.params?.[f.pickKey]).value : null;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
     const state = stateOf(values[f.key]);
     if (initialSettings && !authored && f.editable && !isTool(f) && state.value == null && state.source !== 'override') {

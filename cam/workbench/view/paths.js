@@ -47,7 +47,7 @@ const glsl = (n) => n.toFixed(4);
 const vec3 = (hex) => `vec3(${[16, 8, 0].map((shift) => glsl((hex >> shift & 255)/255))})`;
 export const NAVY = vec3(KEYLINE);
 
-// Each segment is one instance of a quad whose corners the vertex shader
+// Each segment is a quad whose corners the vertex shader
 // places on screen: at the segment's start (x = 0) or end (x = 1), either
 // side of it (y = ±1), reaching a pixel past the line's edge for its soft
 // edge and half its width past each end so corners close. A segment through
@@ -100,6 +100,38 @@ export function segmentQuad(geometry) {
   return geometry;
 }
 
+// Small instances can cost as much as separate draws in software WebGL.
+// Give both passes a continuous triangle stream with the same four corners,
+// endpoint pairs, and shade per segment. Keep the dynamic trail independent.
+function pathGeometry(positions, tint) {
+  const n = positions.length/6;
+  const ends = new Float32Array(n*24), colors = new Uint8Array(n*16);
+  const corners = new Int8Array(n*12), order = new Float32Array(n*4);
+  const indices = n*4 < 65536 ? new Uint16Array(n*6) : new Uint32Array(n*6);
+  for (let i = 0; i < n; i++) {
+    const v = i*4, o = i*6;
+    for (let j = 0; j < 4; j++) {
+      const k = v+j;
+      order[k] = i;
+      corners[k*3] = j >= 2 ? 1 : 0;
+      corners[k*3+1] = j === 1 || j === 2 ? 1 : -1;
+      for (let d = 0; d < 6; d++) ends[k*6+d] = positions[o+d];
+      for (let d = 0; d < 4; d++) colors[k*4+d] = tint[v+d];
+    }
+    indices[o] = v; indices[o+1] = v+1; indices[o+2] = v+2;
+    indices[o+3] = v; indices[o+4] = v+2; indices[o+5] = v+3;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(new THREE.BufferAttribute(indices,1));
+  geometry.setAttribute('position',new THREE.BufferAttribute(corners,3));
+  const pairs = new THREE.InterleavedBuffer(ends,6);
+  geometry.setAttribute('start',new THREE.InterleavedBufferAttribute(pairs,3,0));
+  geometry.setAttribute('end',new THREE.InterleavedBufferAttribute(pairs,3,3));
+  geometry.setAttribute('tint',new THREE.BufferAttribute(colors,4,true));
+  geometry.setAttribute('segment',new THREE.BufferAttribute(order,1));
+  return geometry;
+}
+
 export class PathLayer {
   constructor({ghost = false} = {}) {
     this.group = new THREE.Group();
@@ -138,7 +170,6 @@ export class PathLayer {
     const n = positions.length/6;
     if (!n) return;
     const tint = new Uint8Array(n*4);
-    const order = new Float32Array(n);
     const cumulative = new Float64Array(n+1);
     // Each display segment's share of its op's time, from its length and feed.
     const feeds = new Float32Array(n).fill(1000);
@@ -161,20 +192,12 @@ export class PathLayer {
       const t = i*4;
       tint[t] = hex >> 16 & 255; tint[t+1] = hex >> 8 & 255; tint[t+2] = hex & 255;
       tint[t+3] = rapid || move === 'rapid' ? RAPID_WEIGHT : 255;
-      order[i] = i;
       const o = i*6;
       const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);
       cumulative[i+1] = cumulative[i]+len/(rapid ? RAPID_FEED : feeds[i]);
       length += len;
     }
-    // One quad drawn once per segment, its ends read from the path's own positions.
-    const geometry = segmentQuad(new THREE.InstancedBufferGeometry());
-    const ends = new THREE.InstancedInterleavedBuffer(positions,6,1);
-    geometry.setAttribute('start',new THREE.InterleavedBufferAttribute(ends,3,0));
-    geometry.setAttribute('end',new THREE.InterleavedBufferAttribute(ends,3,3));
-    geometry.setAttribute('tint',new THREE.InstancedBufferAttribute(tint,4,true));
-    geometry.setAttribute('segment',new THREE.InstancedBufferAttribute(order,1));
-    geometry.instanceCount = n;
+    const geometry = pathGeometry(positions, tint);
     geometry.boundingBox = new THREE.Box3().setFromArray(positions);
     geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
     // How many times the path crosses its own box: how dense it reads.

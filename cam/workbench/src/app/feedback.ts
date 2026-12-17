@@ -19,7 +19,7 @@ function announcedRevision() {
 }
 
 function replacingPlan() {
-  return Boolean(S.edits.size || S.pending.size || S.job && (announcedRevision() > S.job.rev || S.gen?.rev > S.job.rev));
+  return Boolean(S.edits.size || S.pending.size || S.pendingFields.size || S.job && (announcedRevision() > S.job.rev || S.gen?.rev > S.job.rev));
 }
 
 // Times and field warnings come from the snapshot. The timeline must
@@ -62,7 +62,7 @@ function stepOf(op: any) {
   const id = op.id, gen = S.gen;
   // Even a fresh incremental result belongs to the previous edit when a
   // newer one is queued.
-  if (S.edits.size || S.pending.size) return 'sending';
+  if (S.edits.size || S.pending.size || S.pendingFields.size) return 'sending';
   const rev = Math.max(gen?.rev ?? -1, S.job?.rev ?? -1);
   if (S.ready > rev) return 'loading';
   if (announcedRevision() > rev || gen && gen.rev < rev) return 'queued';
