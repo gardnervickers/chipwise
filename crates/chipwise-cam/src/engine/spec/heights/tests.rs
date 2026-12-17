@@ -451,16 +451,14 @@ fn contour_height_defaults_and_independent_wall_bands() {
     let kind = OpKind::OutsideProfile;
     let support = HeightSupport::for_spec(kind.spec());
     let schema = support.describe();
-    for (slot, from, offset) in [
-        (Slot::Feed, "contour", 5.0),
-        (Slot::Top, "stockTop", 0.0),
-        (Slot::Bottom, "contour", 0.0),
-    ] {
+    for (slot, from, offset) in [(Slot::Feed, "contour", 5.0), (Slot::Bottom, "contour", 0.0)] {
         let field = &schema["heights"][slot.index()];
         assert_eq!(field["defaultFrom"], from);
         assert_eq!(field["defaultOffset"], offset);
         assert!(slot.references(support).contains(&Reference::Origin));
     }
+    assert!(schema["heights"][Slot::Top.index()]["defaultFrom"].is_null());
+    assert!(Slot::Top.references(support).contains(&Reference::StockTop));
     let walls = json!({"regions": [
         {"wall_bands": [{"floor_z": -8.0}]},
         {"wall_bands": [{"floor_z": -13.0}]},
@@ -499,4 +497,26 @@ fn contour_height_defaults_and_independent_wall_bands() {
         .unwrap()
         .unwrap();
     assert_eq!(old.at(Slot::Bottom), Some(-10.0));
+}
+
+#[test]
+fn contour_top_authorship_protects_explicit_levels_and_references() {
+    let mut setup = upright();
+    for height in [
+        json!({"top":{"from":"stockTop"}}),
+        json!({"top":{"from":"origin","offset":-4.0}}),
+        json!({"feed":{"from":"top","offset":5.0}}),
+    ] {
+        assert!(!automatic_contour_top(&overrides(height), &setup).unwrap());
+    }
+    assert!(automatic_contour_top(&Map::new(), &setup).unwrap());
+    setup["heights"] = json!({"clearance":{"from":"top","offset":7.0}});
+    assert!(!automatic_contour_top(&Map::new(), &setup).unwrap());
+    assert!(
+        automatic_contour_top(
+            &overrides(json!({"clearance":{"from":"stockTop","offset":7.0}})),
+            &setup,
+        )
+        .unwrap()
+    );
 }

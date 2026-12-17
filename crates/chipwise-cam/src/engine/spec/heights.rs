@@ -509,7 +509,11 @@ impl HeightSupport {
                         "value": r.as_str(), "label": r.label(),
                     })).collect::<Vec<_>>(),
                 });
-                if let Some((reference, offset)) = self.contour_default(slot) {
+                // A contour's unedited Top is an automatic schedule input.
+                // Stock top remains available as a deliberate reference.
+                if slot != Slot::Top
+                    && let Some((reference, offset)) = self.contour_default(slot)
+                {
                     description["defaultFrom"] = json!(reference.as_str());
                     description["defaultOffset"] = json!(offset);
                 }
@@ -1025,6 +1029,32 @@ pub fn resolve_for<'a>(
     setup: &Value,
 ) -> Result<Option<Resolved>, String> {
     resolve_for_contour(kind, overrides, setup, None)
+}
+
+/// Whether planning can substitute a stock-proven local wall top. Heights
+/// authored in terms of Top keep their resolved reference for the whole plan.
+pub(crate) fn automatic_contour_top<'a>(
+    overrides: impl super::params::SettingSource<'a>,
+    setup: &Value,
+) -> Result<bool, String> {
+    let authored = Heights::from_overrides(overrides)?.unwrap_or_default();
+    let defaults = setup
+        .get("heights")
+        .filter(|value| !value.is_null())
+        .map(Heights::parse)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(authored.get(Slot::Top).is_none()
+        && !Slot::ALL.into_iter().any(|slot| {
+            let inherited = || match slot {
+                Slot::Clearance | Slot::Retract => defaults.get(slot),
+                _ => None,
+            };
+            authored
+                .get(slot)
+                .or_else(inherited)
+                .is_some_and(|height| height.from == Some(Reference::Top))
+        }))
 }
 
 /// Resolve contour-dependent slots against one selected boundary in chart Z.

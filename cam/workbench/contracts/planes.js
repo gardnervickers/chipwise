@@ -71,6 +71,10 @@ export function heightLevels(block, value, readout) {
         return {key:slot.key, label:slot.label, color, set:false, z, high:now?.high ?? (now?.z == null ? used?.high : null),
           source:`Default · ${source}`, pending:z == null};
       }
+      if (Number.isFinite(now?.z) && now.how) {
+        return {key:slot.key, label:slot.label, color, set:false, z:now.z, high:now.high ?? null,
+          source:`Auto · ${now.how}`, pending:false};
+      }
       const limit = slot.key === 'bottom' ? readout?.levels?.bottomLimit : null;
       if (Number.isFinite(limit)) {
         return {key:slot.key, label:slot.label, color, set:false, z:limit, high:null,

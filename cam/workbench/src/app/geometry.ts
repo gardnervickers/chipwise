@@ -590,7 +590,7 @@ export function geometryClick(op: any, detail: any) {
   }
   else if (aim.wallRun) next = pickWallRun(draft, aim.wallRun);
   else if (aim.wallFloor) next = {...draft, wallFloor:aim.wallFloor, message:undefined};
-  else next = pickChain(draft, aim.plan!.chain);
+  else next = pickChain(draft, aim.plan!.chain, geometryCaps(op));
   setGeometryEditor(op, {...editor, draft:next});
   geometryAim(op, detail);
 }

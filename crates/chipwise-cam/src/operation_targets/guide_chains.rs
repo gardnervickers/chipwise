@@ -5,7 +5,7 @@ mod fins;
 mod placement;
 mod profile;
 mod slot;
-use chipwise_geom::{Point2, plane2d::Contour2};
+use chipwise_geom::{Point2, Point3, plane2d::Contour2};
 use serde_json::{Value, json};
 
 use super::{DirectedCurve, SurfaceTargets};
@@ -100,6 +100,12 @@ pub(super) fn geometry(
                 if let Some(side) = chain.side {
                     region["chain_side"] = json!(side.as_str());
                 }
+                if !chain.has_extensions()
+                    && chain.offset == 0.0
+                    && let Some(top) = local_wall_top(surface, chain, &guide, &transform)
+                {
+                    region["local_wall_top_z"] = json!(top);
+                }
                 // The section only qualifies the physical wall. A changed
                 // side, moved guide or extension keeps the side hint and
                 // becomes a profile at the selected level.
@@ -160,6 +166,90 @@ pub(super) fn geometry(
         }
     }
     combine_regions(regions)
+}
+
+/// Find a level upper rim across the selected run on one vertical planar face.
+/// The selected edge can carry an explicit cutter side without opting in to
+/// the wall-band finishing strategy.
+fn local_wall_top(
+    surface: &SurfaceTargets<'_>,
+    chain: &crate::GeometryChain,
+    guide: &DirectedCurve,
+    transform: &impl Fn([f64; 3]) -> [f64; 3],
+) -> Option<f64> {
+    const EPS: f64 = 0.002;
+    let [edge] = chain.edges.as_slice() else {
+        return None;
+    };
+    if guide.closed {
+        return None;
+    }
+    let side = chain.side?;
+    let side = if chain.flip_side {
+        side.opposite()
+    } else {
+        side
+    };
+    let first = Point3::from_array(*guide.points.first()?);
+    let last = Point3::from_array(*guide.points.last()?);
+    let run = last.truncate() - first.truncate();
+    if run.length() <= EPS {
+        return None;
+    }
+    let along = run.normalize();
+    let outward = match side {
+        crate::ChainSide::Inside => along.perp(),
+        crate::ChainSide::Outside => -along.perp(),
+        crate::ChainSide::On => return None,
+    };
+    let across = |p: Point3| (p.truncate() - first.truncate()).dot(outward);
+    if guide
+        .points
+        .iter()
+        .any(|&p| across(Point3::from_array(p)).abs() > EPS)
+    {
+        return None;
+    }
+    let edge = edge.strip_prefix("edge-")?.parse::<usize>().ok()?;
+    let owners = surface.part.mesh["edge_face_ids"].get(edge)?.as_array()?;
+    let origin = Point3::from_array(transform([0.; 3]));
+    let mut candidates = owners.iter().filter_map(|id| {
+        let id = id.as_u64()? as usize;
+        let face = surface.part.analysis["faces"].get(id)?;
+        if face["kind"] != "plane" {
+            return None;
+        }
+        let normal = Point3::from_array(transform(
+            serde_json::from_value(face["direction"].clone()).ok()?,
+        )) - origin;
+        if normal.truncate().dot(outward) < 0.999999 || normal.z.abs() > 1e-6 {
+            return None;
+        }
+        let wires = surface.part.face_chains(id).ok()?;
+        let [wire] = wires.as_slice() else {
+            return None;
+        };
+        let wire = surface.part.resolve_curve(wire).ok()?.in_frame(transform);
+        let top = wire.points.iter().map(|p| p[2]).reduce(f64::max)?;
+        if top <= first.z + EPS || wire.points.iter().any(|p| p[2] < first.z - EPS) {
+            return None;
+        }
+        // A rim covering both ends establishes the full run's height.
+        wire.points
+            .iter()
+            .zip(wire.points.iter().cycle().skip(1))
+            .any(|(&a, &b)| {
+                let [a, b] = [a, b].map(Point3::from_array);
+                let [lo, hi] = [a, b].map(|p| (p.truncate() - first.truncate()).dot(along));
+                (a.z - top).abs() <= EPS
+                    && (b.z - top).abs() <= EPS
+                    && lo.min(hi) <= EPS
+                    && lo.max(hi) >= run.length() - EPS
+            })
+            .then_some(top)
+    });
+    let top = candidates.next()?;
+    candidates.next().is_none().then_some(top)
 }
 
 pub(super) fn combine_regions(mut regions: Vec<Value>) -> Result<Value, String> {

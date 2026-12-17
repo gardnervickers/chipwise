@@ -3,6 +3,7 @@
 // edit keeps the other items and every target it does not own.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { planEdgePick } from '../src/lib/chainRoute.ts';
 
 import { CHANGED, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
   flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, pickWallRun, placeDraft, placementWords, ready, redoPick, removeRow,
@@ -544,6 +545,43 @@ test('a placed chain reads its side and offset, never its ids', () => {
 // ---------- the draft's own pick history ----------
 
 const path = (...n) => ({edges:n.map((i) => `edge-${i}`), closed:false, reversed:false});
+
+test('replacing the last contour edge retains placement while following the new route', () => {
+  const edges = [
+    {id:'edge-4', vertices:[0, 1], points:[[0, 0, 0], [10, 0, 0]]},
+    {id:'edge-8', vertices:[2, 3], points:[[0, 0, -4], [0, 10, -4]]},
+  ];
+  const original = {...path(4), reversed:true, waypoints:['edge-4'], side:'inside', offset:0, endExtension:2};
+  const targets = {chains:[original, loop4]};
+  const items = itemsOf(targets, null);
+  const draft = startDraft(items, 'chain', 0);
+  const remove = planEdgePick(edges, draft.chain, [], 'edge-4', true);
+  const empty = pickChain(draft, remove.chain, contour);
+  assert.equal(empty.chain, null);
+  assert.equal(ready(empty, contour), false);
+  assert.deepEqual(undoPick(empty).chain, original);
+  const replacement = planEdgePick(edges, empty.chain, [], 'edge-8', true).chain;
+  const updated = pickChain(redoPick(undoPick(empty)), replacement, contour);
+  const expected = {...path(8), waypoints:['edge-8'], side:'inside', offset:0, endExtension:2};
+  assert.deepEqual(updated.chain, expected);
+  assert.deepEqual(redoPick(undoPick(updated)).chain, expected);
+  assert.deepEqual(applyDraft(targets, items, updated).targets.chains, [expected, loop4]);
+  assert.deepEqual(targets.chains[0], original);
+});
+
+test('repairing an unavailable chain retains only settings supported by the replacement', () => {
+  const original = {...path(4), reversed:true, side:'outside', flipSide:true, offset:-1, startExtension:2};
+  const items = itemsOf({chains:[original]}, null);
+  const missing = startDraft(items, 'chain', 0, {edges:new Set(['edge-8'])});
+  const repaired = pickChain(missing, path(8), contour);
+  assert.deepEqual(repaired.chain, {...path(8), side:'outside', flipSide:true, offset:-1, startExtension:2});
+  assert.equal(placementWords(repaired.chain).side, 'Left');
+  assert.deepEqual(pickChain(missing, path(8), area).chain, path(8));
+  const closed = pickChain(missing, loop4, contour);
+  assert.deepEqual(closed.chain, loop4);
+  assert.match(closed.message, /now closed/);
+  assert.deepEqual(pickChain(undoPick(closed), path(8), contour).chain, repaired.chain);
+});
 
 test('a chain pick undone can be redone, a routed path as one step, until a new pick branches', () => {
   const items = itemsOf({chains:[loop4]}, null);

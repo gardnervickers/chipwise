@@ -48,7 +48,7 @@ export const takesChain = (caps: Caps, chain: Chain) => caps.chains.includes(cha
 // An area loop bounds material; only a followed or open chain has a direction.
 export const directed = (caps: Caps, chain: Chain) => !chain.closed || !caps.closures.length;
 const extended = (chain: Chain) => Boolean(chain.startExtension || chain.endExtension);
-const placed = (chain: Chain) => chain.side != null || chain.offset != null || Boolean(chain.flipSide);
+const placed = (chain: Pick<Chain, 'side' | 'offset' | 'flipSide'>) => chain.side != null || chain.offset != null || Boolean(chain.flipSide);
 // A side or offset this toolpath cannot take (one saved before it was
 // indexed, say): it must be cleared before the chain can be applied.
 export const misplaced = (caps: Caps, chain: Chain) => placed(chain) && !caps.placement;
@@ -163,10 +163,12 @@ export function flipChainSide(chain: Chain): Chain {
 // `steps` are the picks to go back through and `redo` the picks undone, to
 // go forward through, latest last. Both are the draft's own: the job's
 // history sees only the item added or saved.
-export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null, restorePlacement?: boolean}
+type ChainSettings = Pick<Chain, 'closed' | 'side' | 'offset' | 'flipSide' | 'startExtension' | 'endExtension'>;
+export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null, emptyChainSettings?: ChainSettings, restorePlacement?: boolean}
 export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
+  emptyChainSettings?: ChainSettings,
   message?: string,
   loops?: LoopFilter,
   fromFaceContours?: boolean,
@@ -197,7 +199,15 @@ export function startDraft(items: Items, kind: ItemKind, index: number | null = 
   }
   const chain = items.chains[index];
   if (!chain) return empty;
-  return {...empty, index, base:JSON.stringify(chain), chain:missingEdges(chain, known.edges ?? null) ? null : {...chain}};
+  const existing = {...empty, index, base:JSON.stringify(chain)};
+  return missingEdges(chain, known.edges ?? null)
+    ? {...existing, emptyChainSettings:chainSettings(chain)} : {...existing, chain:{...chain}};
+}
+
+// An empty chain can retain choices, without carrying the old route's
+// direction, edges or waypoints into a new pick.
+function chainSettings({closed, side, offset, flipSide, startExtension, endExtension}: Chain): ChainSettings {
+  return {closed, side, offset, flipSide, startExtension, endExtension};
 }
 
 // The new path keeps the draft's choices. The path's own fields (edges,
@@ -222,14 +232,16 @@ function onPath(path: Chain, from: Chain | null): {chain: Chain, cleared: boolea
 const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now ${closed ? 'closed' : 'open'}.`;
 
 const current = (draft: Draft, restorePlacement?: boolean): Step => ({kind:draft.kind, faces:draft.faces, chain:draft.chain,
+  emptyChainSettings:draft.emptyChainSettings,
   ...(restorePlacement ? {restorePlacement} : {})});
 
 // A new pick: the picks undone before it can no longer be redone.
 function stepped(draft: Draft, faces: FaceId[], path: Chain | null, restorePlacement?: boolean): Draft {
   const steps = [...draft.steps, current(draft, restorePlacement)];
-  if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined};
+  if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined,
+    emptyChainSettings:draft.chain ? chainSettings(draft.chain) : draft.emptyChainSettings};
   const {chain, cleared} = onPath(path, draft.chain);
-  return {...draft, faces, chain, steps, redo:[], message:cleared ? CLEARED(chain.closed) : undefined};
+  return {...draft, faces, chain, steps, redo:[], emptyChainSettings:undefined, message:cleared ? CLEARED(chain.closed) : undefined};
 }
 
 // What other items hold, so a pick cannot take it twice.
@@ -320,8 +332,26 @@ export function pickFaces(draft: Draft, ids: FaceId[], held: Set<string>): Draft
 }
 
 // The chain a pick planned (null when the pick took the last edge away).
-export function pickChain(draft: Draft, chain: Chain | null): Draft {
-  return stepped(draft, draft.faces, chain);
+export function pickChain(draft: Draft, chain: Chain | null, caps?: Caps): Draft {
+  const prior = draft.emptyChainSettings;
+  if (!chain || !prior) return stepped(draft, draft.faces, chain);
+  if (prior.closed !== chain.closed) {
+    const next = stepped(draft, draft.faces, chain);
+    return placed(prior) ? {...next, message:CLEARED(chain.closed)} : next;
+  }
+  const retained: Partial<ChainSettings> = {};
+  if (!caps || takesChain(caps, chain)) {
+    if (caps?.placement !== false) {
+      if (prior.side != null) retained.side = prior.side;
+      if (prior.offset != null) retained.offset = prior.offset;
+      if (prior.flipSide) retained.flipSide = true;
+    }
+    if (!chain.closed && caps?.extensions !== false) {
+      if (prior.startExtension != null) retained.startExtension = prior.startExtension;
+      if (prior.endExtension != null) retained.endExtension = prior.endExtension;
+    }
+  }
+  return stepped(draft, draft.faces, {...retained, ...chain});
 }
 
 // Convert only on request. Keep the face recipe's base and loop filter so
@@ -352,7 +382,7 @@ function restore(draft: Draft, step: Step): Step {
   const chain = !step.restorePlacement && then && now && now.closed === then.closed
     ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed,
       waypoints:then.waypoints ?? (now.waypoints && [])}, now).chain : then;
-  return {kind:step.kind, faces:step.faces, chain};
+  return {kind:step.kind, faces:step.faces, chain, emptyChainSettings:step.emptyChainSettings};
 }
 
 // Back one pick, kept to redo.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { compound } from '../contracts/compound.js';
+import { heightLevels } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'retract', label:'Retract height'}, {value:'stockTop', label:'Stock top'}]},
@@ -76,12 +77,13 @@ test('unsupported cycles and invalid exit choices do not persist a hidden depth'
 
 test('contour defaults follow geometry without pinning the previous cut during unrelated edits', () => {
   const context = {kind:{schema:{heights:{heights:[
-    {key:'top', supported:true, defaultFrom:'stockTop', defaultOffset:0},
+    {key:'top', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
     {key:'feed', supported:true, defaultFrom:'contour', defaultOffset:5},
     {key:'bottom', supported:true, defaultFrom:'contour', defaultOffset:0},
   ]}}}, readouts:{heights:{bottom:{z:-8}, feed:{z:-3}}}};
   const state = {value:{retraction:'minimum'}};
   const parts = control.parts(state, context);
+  assert.equal(parts['top.from'], '');
   assert.equal(parts['bottom.from'], 'contour');
   assert.equal(parts['feed.offset'], 5);
   assert.deepEqual(control.read(parts, state, context), {same:true});
@@ -89,8 +91,17 @@ test('contour defaults follow geometry without pinning the previous cut during u
   assert.deepEqual(moved.value, {retraction:'minimum', bottom:{from:'contour',offset:0.15}});
   assert.deepEqual(control.read({'bottom.offset':0}, moved, context), state);
   const pinned = {value:{feed:{from:'contour'}, bottom:{from:'origin',offset:-11}}};
-  assert.deepEqual(control.read({'top.offset':'2'}, pinned, context).value,
+  assert.deepEqual(control.read({'top.from':'stockTop', 'top.offset':'2'}, pinned, context).value,
     {...pinned.value, top:{from:'stockTop',offset:2}});
+  const stock = control.read({'top.from':'stockTop'}, pinned, context);
+  assert.deepEqual(stock.value, {...pinned.value, top:{from:'stockTop'}});
+  assert.deepEqual(control.read({'top.from':''}, stock, context).value, pinned.value);
+  const schema = context.kind.schema.heights;
+  const wall = {top:{z:-6, how:'selected wall top'}, used:{top:{z:-9, how:'highest cut'}}};
+  const auto = heightLevels(schema, {}, wall)[0];
+  assert.deepEqual([auto.z, auto.source], [-6, 'Auto · selected wall top']);
+  const explicit = heightLevels(schema, stock.value, {top:{z:0}})[0];
+  assert.deepEqual([explicit.z, explicit.source], [0, 'Set by you · stock top']);
   assert.deepEqual(control.read({'feed.from':'disabled'}, state, context).value,
     {retraction:'minimum',feed:{from:'disabled'}});
 });

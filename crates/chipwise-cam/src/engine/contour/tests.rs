@@ -64,6 +64,115 @@ const WARM_PLAN_TRIALS: usize = 3;
 const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
 
 #[test]
+fn local_wall_levels_require_a_clear_upper_cutter_track() {
+    use super::LocalWallLevels;
+    use chipwise_camcore::{
+        chart::PlaneChart,
+        pattern::{Pattern, PatternCtx},
+        pipeline::CancellationToken,
+    };
+    use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
+    use chipwise_ops_prismatic::contour::{Compensation, Contour, Direction, Ordering};
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+    use chipwise_toolpath::OpId;
+    use chipwise_tools::{Geometry, Tool, ToolKind};
+    use std::sync::Mutex;
+
+    let assembly = ToolDefinition {
+        definition: Tool {
+            id: "endmill".into(),
+            kind: ToolKind::FlatEndmill,
+            geometry: Geometry {
+                diameter: Some(4.),
+                flute_length: Some(12.),
+                shank_diameter: Some(4.),
+                ..Default::default()
+            },
+            stickout: Some(15.),
+            ..Default::default()
+        },
+        holder: None,
+        tool_number: 1,
+    }
+    .assembly()
+    .unwrap();
+    let geometry = json!({"guide_profile":[[2.,1.,0.],[20.,1.,0.]],"guide_side":"inside"});
+    let contour = Contour {
+        boundaries: boundaries(&geometry, &Value::Null, 1e-6).unwrap(),
+        top: 1.,
+        floor: -12.,
+        stepdown: 3.,
+        radial_stock: 0.,
+        direction: Direction::BothWays { climb_first: true },
+        finishing: None,
+        spring_pass: false,
+        tabs: None,
+        ordering: Ordering::ByDepth,
+        compensation: Compensation::Computer,
+        overlap: 0.,
+    };
+    let levels = LocalWallLevels {
+        contour: &contour,
+        wall_top: -6.,
+        proven_top: Mutex::new(None),
+    };
+    for stock_top in [-6.2, -5.47, -2.9] {
+        let blank = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(-5., -5., -15.),
+                max: Point3::new(25., 8., stock_top),
+            }),
+            0.01,
+        )
+        .unwrap();
+        let stock = DexelStock::from_analytic(
+            &blank,
+            DexelSettings {
+                spacing: Some(0.2),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap();
+        let ctx = PatternCtx {
+            chart: &PlaneChart::new(
+                Rigid::from_rotation_translation(chipwise_geom::glam::DQuat::IDENTITY, Vec3::ZERO)
+                    .unwrap(),
+            ),
+            op: &OpId("wall".into()),
+            region: None,
+            stock: Some(&stock),
+            cutter: assembly.cutter(),
+            tolerance: &ToleranceBudget::finishing(),
+            depth: -12.,
+            cancellation: &CancellationToken::default(),
+        };
+        let depths = levels
+            .generate(&ctx)
+            .unwrap()
+            .iter()
+            .map(|p| p.info().depth)
+            .collect::<Vec<_>>();
+        let top = *levels.proven_top.lock().unwrap();
+        assert_eq!(depths.last(), Some(&-12.));
+        if stock_top < -6.0 {
+            assert_eq!(top, Some(-6.0));
+            assert_eq!(depths, [-9., -12.]);
+        } else if stock_top < -3.0 {
+            let top = top.unwrap();
+            assert!(
+                top >= stock_top && top - stock_top <= 0.02,
+                "top={top}, stock={stock_top}"
+            );
+            assert_eq!(depths.len(), 3);
+            assert!(top - depths[0] <= contour.stepdown);
+        } else {
+            assert_eq!(top, None);
+            assert_eq!(depths.len(), 5);
+        }
+    }
+}
+
+#[test]
 fn side_and_travel_apply_independently_to_the_generated_open_contour_pass() {
     use chipwise_camcore::{
         chart::PlaneChart,

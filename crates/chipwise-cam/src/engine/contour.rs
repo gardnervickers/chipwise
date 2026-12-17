@@ -3,12 +3,12 @@
 //! profile can instead carry bridges and a blank-relative breakthrough.
 use chipwise_camcore::{
     link::{EntryStyle, LeadLog, LeadShape, LeadStyle},
-    pattern::Pattern,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
+    pattern::{Pass, Pattern, PatternCtx},
+    pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection, Stage},
 };
 use chipwise_geom::{
     Point2, Point3, PointIn, Vec3,
-    plane2d::{Contour2, TabPlacement, TabShape},
+    plane2d::{Contour2, Seg2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
     Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
@@ -16,10 +16,11 @@ use chipwise_ops_prismatic::contour::{
 };
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
+use std::sync::Mutex;
 
 use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::{
-    heights::Slot,
+    heights::{Slot, automatic_contour_top},
     params::{self, Param, SettingSource},
 };
 use super::{
@@ -646,6 +647,30 @@ impl ProfileProcess {
                 .with_lateral_leads(lateral_leads)
                 .with_ramp_angle(ramp_angle)
         });
+        let auto_top = multiple_depths
+            && automatic_contour_top(settings, input.operation_setup).map_err(invalid)?;
+        let local_top = if auto_top
+            && compensation == Compensation::Computer
+            && pattern.finishing.is_none()
+            && pattern.tabs.is_none()
+            && extension == 0.0
+            && end_extension == 0.0
+            && let [boundary] = pattern.boundaries.as_slice()
+            && !boundary.contour.is_closed()
+            && boundary.side != Side::On
+            && let [region] = regions(input.geometry)
+            && let Some(wall_top) = region["local_wall_top_z"].as_f64()
+            && floor < wall_top
+            && wall_top < top
+        {
+            Some(LocalWallLevels {
+                contour: &pattern,
+                wall_top,
+                proven_top: Mutex::new(None),
+            })
+        } else {
+            None
+        };
         let exit;
         let strategy: &dyn Pattern = if target.stock_exit_mm > 0. {
             if pattern.boundaries.iter().all(|b| b.contour.is_closed()) {
@@ -660,6 +685,8 @@ impl ProfileProcess {
             );
             &exit
         } else if let Some(profile) = &from_stock {
+            profile
+        } else if let Some(profile) = &local_top {
             profile
         } else {
             &pattern
@@ -755,6 +782,15 @@ impl ProfileProcess {
                 notes: Vec::new(),
             });
         execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+        if auto_top {
+            if let Some(heights) = input.resolved_heights().map_err(invalid)? {
+                let top_readout = local_top.as_ref().and_then(LocalWallLevels::top_readout);
+                let mut heights = heights.readout();
+                heights["top"] =
+                    top_readout.unwrap_or_else(|| json!({"z": top, "how": "stock top"}));
+                execution.readouts["heights"] = heights;
+            }
+        }
         if let Some((readout, note)) = depth {
             execution.readouts[DEPTH_READOUT] = readout;
             execution.notes.extend(note);
@@ -767,6 +803,109 @@ impl ProfileProcess {
         );
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
+    }
+}
+
+struct LocalWallLevels<'a> {
+    contour: &'a Contour,
+    wall_top: f64,
+    proven_top: Mutex<Option<f64>>,
+}
+
+impl LocalWallLevels<'_> {
+    fn top_readout(&self) -> Option<Value> {
+        let top = (*self.proven_top.lock().expect("local contour top"))?;
+        let source = if top > self.wall_top {
+            "stock clearance above selected wall"
+        } else {
+            "selected wall top"
+        };
+        Some(json!({"z": top, "how": source}))
+    }
+
+    fn clear_top(
+        &self,
+        resolution: f64,
+        clear: impl Fn(f64) -> Result<bool, PlanError>,
+    ) -> Result<Option<f64>, PlanError> {
+        if clear(self.wall_top)? {
+            return Ok(Some(self.wall_top));
+        }
+        let mut low = self.wall_top;
+        let mut high = (low + self.contour.stepdown).min(self.contour.top);
+        if high < self.contour.top && !clear(high)? {
+            return Ok(None);
+        }
+        // Only move the upper endpoint on a new certificate. Material
+        // contact and an unknown answer both retain the previous proof.
+        for _ in 0..12 {
+            if high - low <= resolution {
+                break;
+            }
+            let mid = low.midpoint(high);
+            if clear(mid)? {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        Ok((high < self.contour.top).then_some(high))
+    }
+}
+
+impl Pattern for LocalWallLevels<'_> {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        *self.proven_top.lock().expect("local contour top") = None;
+        let mut candidate = Contour {
+            top: self.wall_top,
+            ..self.contour.clone()
+        };
+        if let Some(stock) = ctx.stock
+            && matches!(
+                ctx.chart.standard(),
+                Some(chipwise_camcore::chart::StandardChart::Plane(_))
+            )
+            && candidate.stepdown <= ctx.cutter.flute_length()
+            && let Some(passes) = candidate.generate(ctx).ok()
+            && let Some(Pass::Chart { path, .. }) = passes.first()
+            && let [Seg2::Line { from, to }] = path.segments.as_slice()
+            && let (Ok(a), Ok(b)) = (
+                ctx.chart.lift(*from, self.wall_top),
+                ctx.chart.lift(*to, self.wall_top),
+            )
+        {
+            // This track has the same footprint at every level. Certify the
+            // whole skipped height over it, including stock near its ends.
+            // A residual skin can raise the effective top by at most one
+            // stepdown before the ordinary stock-top schedule takes over.
+            let tolerance = ctx.tolerance.total();
+            let clear = |top| {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                // The stock probe may ignore penetration within its
+                // tolerance. Pad both caps and the radius so that allowed
+                // penetration cannot mask stock in the skipped volume.
+                let raise = a.normal.get() * (top - self.wall_top - tolerance);
+                let sweep = chipwise_stockview::Region::FlatCutterSweep {
+                    from: a.point + raise,
+                    to: b.point + raise,
+                    axis: a.normal,
+                    radius: ctx.cutter.profile().max_radius() + tolerance,
+                    flute: self.contour.top - top + 2.0 * tolerance,
+                };
+                Ok(stock.proves_clear(&sweep, tolerance))
+            };
+            if let Some(top) = self.clear_top(tolerance, clear)? {
+                let passes = if top == self.wall_top {
+                    passes
+                } else {
+                    candidate.top = top;
+                    candidate.generate(ctx)?
+                };
+                *self.proven_top.lock().expect("local contour top") = Some(top);
+                return Ok(passes);
+            }
+        }
+        self.contour.generate(ctx)
     }
 }
 
