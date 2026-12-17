@@ -50,8 +50,9 @@ impl ChamferSurface {
     }
 
     fn load(&self) -> Result<specify_core::part::LoadedPart, String> {
-        File::of_shared(Path::new("part STEP"), self.source.clone())
-            .and_then(|file| file.load(Some(self.product)))
+        let file = File::of_shared(Path::new("part STEP"), self.source.clone())
+            .map_err(|e| e.to_string())?;
+        chipwise_part_insight::load_placed_product(&file, Some(self.product))
             .map_err(|e| e.to_string())
     }
 

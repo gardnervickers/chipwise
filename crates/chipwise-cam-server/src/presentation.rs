@@ -1699,9 +1699,9 @@ fn operation_geometry_groups(
     };
     let base_axial_stock = read("leaveFloors").and_then(Value::as_f64).unwrap_or(0.0);
     let inherited_opening_width = match read("openingMode").and_then(Value::as_str) {
-        Some("over" | "overAndInto") => {
-            read(CUT_OVER_HOLES).and_then(Value::as_f64).unwrap_or(50.0)
-        }
+        Some("over" | "overAndInto") => read(CUT_OVER_HOLES)
+            .and_then(Value::as_f64)
+            .unwrap_or_default(),
         _ => 0.0,
     };
     groups

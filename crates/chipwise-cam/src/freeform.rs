@@ -31,7 +31,7 @@ impl SourceKey {
             sha256,
             product,
             loader: specify_core::part::LOADER_VERSION,
-            evaluator: 2,
+            evaluator: 3, // Evaluate the placed occurrence in document coordinates.
         }
     }
 }

@@ -767,7 +767,7 @@ pub(super) fn located(
             .move_lines
             .iter()
             .position(|entry| entry.lines.is_some_and(|r| r.contains(line)))
-            .and_then(|i| plan.moves.get(i).copied())
+            .and_then(|i| plan.moves.get(plan.first_move + i).copied())
             .or_else(|| {
                 plan.posted
                     .item_lines
@@ -778,13 +778,13 @@ pub(super) fn located(
                             .get(item)
                             .copied()
                             .flatten()
-                            .map(|m| (item, m))
+                            .map(|m| (plan.first_item + item, m))
                     })
             })
     });
     error(
         request,
-        mapped.or_else(|| plan.moves.first().copied()),
+        mapped.or_else(|| plan.moves.get(plan.first_move).copied()),
         line,
         kind,
         message,

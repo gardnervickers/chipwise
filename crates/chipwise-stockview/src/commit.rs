@@ -1551,14 +1551,28 @@ fn lower(
                     previous = Some(returned);
                 }
             }
-            Span::Reposition { from, to, .. } => {
-                if from != to {
-                    items(0).push(
+            Span::Reposition { from, to, via, .. } => {
+                // This requests clearance, not a straight cut across two
+                // endpoints. Use the same part-frame route as fixture replay.
+                // Its straight legs are constructed in air, not fitted cuts.
+                let sampling = options.budget.share(ToleranceStage::Fitting) * 0.25;
+                let legs = via
+                    .replay_legs(*from, *to, sampling, MAX_MOVES - replay.moves.len())
+                    .map_err(|e| match e {
+                        chipwise_toolpath::clearance::RouteError::Geometry(reason) => {
+                            StockError::InvalidInput(reason)
+                        }
+                        chipwise_toolpath::clearance::RouteError::Budget => {
+                            StockError::LimitExceeded(e.message())
+                        }
+                    })?;
+                for leg in legs {
+                    items(leg.item).push(
                         &mut replay,
-                        [*from, *to],
-                        MoveKind::Rapid,
+                        [leg.from, leg.to],
+                        leg.kind,
                         Feed::Rapid,
-                        from.tip.distance(to.tip),
+                        leg.from.tip.distance(leg.to.tip),
                     )?;
                 }
             }

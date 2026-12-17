@@ -336,10 +336,7 @@ impl Renumber<'_> {
 pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
     // Slot addresses only have meaning in the job's original import.
     if (!job.step.sha256.is_empty() && job.step.sha256 != matches.old.sha256)
-        || job
-            .step
-            .product
-            .is_some_and(|product| product != crate::bodies::product(matches.old))
+        || job.check_step_frame(matches.old).is_err()
     {
         return vec![Detached {
             kind: "job",
@@ -429,6 +426,7 @@ pub fn renumber(job: &mut Job, matches: &Matches) -> Vec<Detached> {
     if detached.is_empty() {
         candidate.step.sha256.clone_from(&matches.new.sha256);
         candidate.step.product = Some(crate::bodies::product(matches.new));
+        candidate.step.frame = matches.new.step_frame();
         *job = candidate;
     }
     detached

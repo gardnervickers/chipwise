@@ -281,6 +281,10 @@ impl PartModel {
             .expect("STEP identity uses only strings, integers and booleans")
     }
 
+    pub(crate) fn placed(&self) -> bool {
+        self.identity.placed
+    }
+
     pub(crate) fn identity_key(&self) -> [u8; 32] {
         self.identity_key
     }

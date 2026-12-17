@@ -1432,7 +1432,11 @@ static SPECS: &[StrategySpec] = &[
         ])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET.as_str()),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &HEIGHTS]),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&STEPDOWN, &STEPOVER, &LEAVE_WALLS, &HEIGHTS]
+            ),
             capabilities::WRAPPED_POCKET,
             || Box::new(wrapped_pocket::Planner),
         )

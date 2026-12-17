@@ -512,6 +512,7 @@ details > summary:hover { color: var(--text); }
 .hrow .num { color: var(--text); }
 .hrow small { grid-column: 2 / -1; color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hrow.set small { color: var(--accent); }
+.hrow small + small { white-space: normal; overflow-wrap: anywhere; }
 .hrow > .fields { padding: 4px 8px 10px; }
 .stops summary { color: var(--amber-ink); }
 .ico.on, .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }

@@ -4,7 +4,7 @@
 mod grip;
 pub(crate) use grip::grip_findings;
 
-use crate::{Bounds, Operation, SetupProgram, fixtures, plan};
+use crate::{BarBlank, Bounds, Operation, SetupProgram, fixtures, plan};
 use chipwise_finding::{Class, Code, Finding, Severity, code};
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Unit3, Vec2};
 use chipwise_stockview::StockSnapshot;
@@ -442,9 +442,9 @@ pub(crate) struct Assessment {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
     seat_source: &'static str,
-    support_contact_mm2: f64,
-    footprint_mm2: f64,
-    support_percent: f64,
+    support_contact_mm2: Option<f64>,
+    footprint_mm2: Option<f64>,
+    support_percent: Option<f64>,
     support_polygon_mm: Vec<Point2>,
     cog_projection_mm: Option<Point2>,
     cog_source: &'static str,
@@ -827,48 +827,148 @@ impl Paths<'_> {
     }
 }
 
-/// Longest bar, as a multiple of its diameter, a chuck holds without a
-/// tailstock before it is reported as lightly held.
+// A shop screening limit for a blank sticking out of the chuck.
 const MAX_CHUCK_STICK_OUT_DIAMETERS: f64 = 4.;
 
-/// How a setup turning on the rotary is held, when a chuck holds it: held
-/// between the chuck and tailstock, held by the chuck alone, or sticking
-/// too far out of the chuck without a tailstock.
-fn chuck_held(setup: &Value) -> Option<(Classification, String, Vec<Finding>)> {
-    let fixtures: Vec<&str> = rows(&setup["fixtures"])
-        .filter_map(|item| item["id"].as_str())
-        .collect();
-    if !fixtures.contains(&"chuck") {
-        return None;
+fn chuck_assessment(
+    setup: &Value,
+    setup_id: &str,
+    stock: Bounds,
+    part_to_work: &dyn Fn([f64; 3]) -> [f64; 3],
+    round_blank: Option<BarBlank>,
+) -> Assessment {
+    let chuck_fixture = |id: &str| {
+        rows(&setup["fixtures"]).find(|item| item["source"] == "chuck" && item["id"] == id)
+    };
+    let read_point = |value: &Value| <[f64; 3]>::deserialize(value).ok().map(Point3::from_array);
+    let has_jaws =
+        rows(&setup["fixtures"]).any(|item| item["source"] == "chuck" && item["partOf"] == "chuck");
+    let has_tailstock = setup["chuck"]["tailstock"] == true;
+    let tip = chuck_fixture("tailstock").and_then(|item| read_point(&item["liveCentre"]["tip"]));
+    let from_blank = setup["incoming_stock_source"] == "blank";
+    let round_ends = round_blank.filter(|_| from_blank).map(|bar| {
+        (
+            [bar.start, bar.end].map(|p| Point3::from_array(part_to_work(p))),
+            bar.radius,
+        )
+    });
+
+    let mut tailstock_misses = false;
+    let mut summary = String::from("Chuck holding capacity is unrated.");
+    if !has_jaws {
+        summary.push_str(" No chuck grip band was resolved.");
     }
-    let line = &setup["rotary_line"];
-    let along: [f64; 2] = serde_json::from_value(line["along"].clone()).ok()?;
-    let diameter = 2. * line["stock_radius"].as_f64()?;
-    let length = along[1] - along[0];
-    Some(if fixtures.contains(&"tailstock") {
-        (
-            Classification::Ok,
-            format!("Held in the chuck and supported by the tailstock ({length:.1} mm of bar)."),
-            Vec::new(),
-        )
-    } else if length > MAX_CHUCK_STICK_OUT_DIAMETERS * diameter {
-        let detail = format!(
-            "The bar sticks out {length:.1} mm from the chuck, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm diameter. Support its end with the tailstock."
-        );
-        let finding = threshold(
-            code::CHUCK_OVERHANG,
-            length,
-            MAX_CHUCK_STICK_OUT_DIAMETERS * diameter,
-            detail.clone(),
-        );
-        (Classification::Warn, detail, vec![finding])
-    } else {
-        (
-            Classification::Ok,
-            format!("Held in the chuck ({length:.1} mm of Ø{diameter:.1} mm bar)."),
-            Vec::new(),
-        )
-    })
+    if has_tailstock {
+        // Only the round blank describes exact end faces here. Even a point
+        // on a face does not establish seating in a centre hole or preload.
+        let support = match (tip, round_ends) {
+            (Some(tip), Some(([a, b], radius))) => {
+                let axis = (b - a).normalize();
+                let touches_end = [a, b].into_iter().any(|end| {
+                    let offset = tip - end;
+                    let axial = offset.dot(axis);
+                    axial.abs() <= CONTACT_TOLERANCE_MM
+                        && (offset - axial * axis).length() <= radius + CONTACT_TOLERANCE_MM
+                });
+                tailstock_misses = !touches_end;
+                if touches_end {
+                    " The modeled tailstock tip meets a blank end face. Tailstock seating is unverified."
+                } else {
+                    " The modeled tailstock tip misses both blank end faces."
+                }
+            }
+            (Some(tip), None) => {
+                // The blank envelope also bounds carried material. Rounded
+                // carried face bounds cannot prove that a tip misses it.
+                tailstock_misses = bounds(&setup["stock"])
+                    .or_else(|| from_blank.then_some(stock))
+                    .is_some_and(|blank| {
+                        let tolerance = Point3::splat(CONTACT_TOLERANCE_MM);
+                        let lo = Point3::from_array(blank.min) - tolerance;
+                        let hi = Point3::from_array(blank.max) + tolerance;
+                        !(tip.cmpge(lo).all() && tip.cmple(hi).all())
+                    });
+                if tailstock_misses {
+                    " The modeled tailstock tip falls outside the blank envelope."
+                } else {
+                    " Tailstock contact is unverified."
+                }
+            }
+            (None, _) => " The tailstock tip location is unresolved.",
+        };
+        summary.push_str(support);
+    }
+
+    let overhang = || {
+        if !from_blank || !has_jaws || (has_tailstock && !tailstock_misses) {
+            return None;
+        }
+        let cylinder = &chuck_fixture("chuck")?["cylinder"];
+        let front = read_point(&cylinder["end"])?;
+        let axis = (front - read_point(&cylinder["start"])?).try_normalize()?;
+        let (reach, diameter, dimension) = if let Some(([a, b], radius)) = round_ends {
+            // Only a coaxial, cylindrical blank supplies the axial bar
+            // dimensions for this check.
+            let along = [a, b].map(|centre| (centre - front).dot(axis));
+            if [a, b]
+                .into_iter()
+                .zip(along)
+                .any(|(centre, t)| (centre - front - t * axis).length() > CONTACT_TOLERANCE_MM)
+            {
+                return None;
+            }
+            (along[0].max(along[1]), 2. * radius, "bar diameter")
+        } else {
+            // Use the swept envelope as the scale for other blanks. It
+            // bounds the width but cannot establish section stiffness.
+            let line = &setup["rotary_line"];
+            let point = read_point(&line["point"])?;
+            let direction = read_point(&line["direction"])?;
+            let [_, far] = <[f64; 2]>::deserialize(&line["along"]).ok()?;
+            let end = Point3::from_array(part_to_work((point + far * direction).to_array()));
+            let diameter = 2. * line["stock_radius"].as_f64()?;
+            ((end - front).dot(axis), diameter, "swept stock diameter")
+        };
+        let limit = MAX_CHUCK_STICK_OUT_DIAMETERS * diameter;
+        (diameter > 0. && reach > limit).then(|| {
+            threshold(
+                code::CHUCK_OVERHANG,
+                reach,
+                limit,
+                format!(
+                    "Stock reaches {reach:.1} mm beyond the modeled jaws, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm {dimension}. Check end support."
+                ),
+            )
+        })
+    };
+    let mut findings = Vec::new();
+    if let Some(mut finding) = overhang() {
+        summary.push(' ');
+        summary.push_str(&finding.text());
+        finding.setup = Some(setup_id.into());
+        findings.push(finding);
+    }
+    Assessment {
+        classification: if findings.is_empty() {
+            Classification::Unrated
+        } else {
+            Classification::Warn
+        },
+        summary,
+        findings,
+        seat_source: "not applicable",
+        support_contact_mm2: None,
+        footprint_mm2: None,
+        support_percent: None,
+        support_polygon_mm: Vec::new(),
+        cog_projection_mm: None,
+        cog_source: "not applicable",
+        cog_margin_mm: None,
+        overhang_mm: None,
+        axial_overhang_mm: None,
+        safety_factor: None,
+        heaviest_operation: None,
+    }
 }
 
 pub(crate) fn assess(
@@ -878,9 +978,19 @@ pub(crate) fn assess(
     tools: &Value,
     material: &str,
     carried_center: Option<[f64; 3]>,
+    round_blank: Option<BarBlank>,
 ) -> Option<Assessment> {
     let stock = bounds(&setup["incoming_stock"])?;
     let part_to_work = plan::setup_transform(setup).ok()?;
+    if setup["chuck"].is_object() {
+        return Some(chuck_assessment(
+            setup,
+            &program.setup,
+            stock,
+            &part_to_work,
+            round_blank,
+        ));
+    }
     let footprint = stock;
     let (cog, cog_source) = if let Some(center) = carried_center {
         (
@@ -1145,10 +1255,6 @@ pub(crate) fn assess(
     if tabs {
         summary.push_str(" Tab strength is outside this check.");
     }
-    // Turned work held in a chuck does not rest on a seat: what holds it is
-    // the chuck and, between centres, the tailstock.
-    let (classification, summary, mut findings) =
-        chuck_held(setup).unwrap_or((classification, summary, findings));
     for finding in &mut findings {
         finding.setup = Some(program.setup.clone());
     }
@@ -1157,9 +1263,9 @@ pub(crate) fn assess(
         summary,
         findings,
         seat_source: seat.source,
-        support_contact_mm2: seat.contact_area_mm2,
-        footprint_mm2: seat.footprint_mm2,
-        support_percent,
+        support_contact_mm2: Some(seat.contact_area_mm2),
+        footprint_mm2: Some(seat.footprint_mm2),
+        support_percent: Some(support_percent),
         support_polygon_mm: seat.polygon,
         cog_projection_mm: cog,
         cog_source,
@@ -1214,6 +1320,7 @@ mod tests {
             &Value::Null,
             "aluminum",
             None,
+            None,
         )
         .unwrap();
         assert!(
@@ -1240,30 +1347,118 @@ mod tests {
         (Seat::resolve(&setup, bounds), bounds)
     }
 
-    /// A bar between the chuck and tailstock is held; a long bar in the
-    /// chuck alone asks for the tailstock; a setup without a chuck is
-    /// assessed on its seat.
+    // An off-centre setup origin and reversed work X put the jaws near the
+    // positive end of the work chart and the tailstock near zero.
+    fn rotary_setup(length: f64, radius: f64, tip: Option<[f64; 3]>) -> Value {
+        let mut setup = json!({
+            "incoming_stock": {"min": [0., -16., -16.], "max": [length, 16., 16.]},
+            "incoming_stock_source": "blank",
+            "origin_model": [93., 0., 0.],
+            "rotation": [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]],
+            "chuck": {"tailstock": tip.is_some()},
+            "rotary_line": {
+                "point": [46., 0., 0.], "direction": [1., 0., 0.],
+                "along": [47. - length, 47.], "stock_radius": radius,
+            },
+            "fixtures": [
+                {"source": "chuck", "id": "chuck",
+                 "cylinder": {"start": [length + 60., 0., 0.], "end": [length - 10., 0., 0.]}},
+                {"source": "chuck", "id": "chuck-jaw-0", "partOf": "chuck"},
+            ],
+        });
+        if let Some(tip) = tip {
+            setup["fixtures"].as_array_mut().unwrap().push(json!({
+                "source": "chuck", "id": "tailstock", "liveCentre": {"tip": tip},
+            }));
+        }
+        setup
+    }
+
+    fn rotary_report(setup: &Value, bar: Option<BarBlank>) -> Assessment {
+        assess(
+            setup,
+            &program(ValidatedPaths::default()),
+            &HashMap::new(),
+            &Value::Null,
+            "aluminum",
+            None,
+            bar,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn a_chuck_and_tailstock_hold_turned_work() {
-        let setup = |ids: &[&str], length: f64| {
-            json!({
-                "fixtures": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>(),
-                "rotary_line": {"along": [0., length], "stock_radius": 12.},
-            })
+    fn square_blank_with_a_tailstock_has_no_planar_seat_or_rated_support() {
+        let setup = rotary_setup(129., 16. * 2_f64.sqrt(), Some([0., 0., 0.]));
+        let report = rotary_report(&setup, None);
+        assert_eq!(report.classification, Classification::Unrated);
+        assert!(report.summary.contains("Tailstock contact is unverified"));
+        assert!(report.findings.is_empty());
+        let serialized = json!(report);
+        assert_eq!(serialized["seatSource"], "not applicable");
+        assert!(serialized["supportPercent"].is_null());
+        assert!(serialized["supportContactMm2"].is_null());
+        assert!(serialized["safetyFactor"].is_null());
+    }
+
+    #[test]
+    fn round_blank_checks_end_face_placement_without_rating_capacity() {
+        let bar = BarBlank {
+            start: [-57., 0., 0.],
+            end: [93., 0., 0.],
+            radius: 12.,
         };
-        let held = |value: &Value| chuck_held(value).map(|(class, _, _)| class);
+        let setup = rotary_setup(150., 12., Some([0., 0., 0.]));
+        let report = rotary_report(&setup, Some(bar));
+        assert_eq!(report.classification, Classification::Unrated);
+        assert!(report.summary.contains("meets a blank end face"));
+        assert!(report.summary.contains("Tailstock seating is unverified"));
+
+        let mut missing = setup.clone();
+        missing["fixtures"].as_array_mut().unwrap().pop();
+        let report = rotary_report(&missing, Some(bar));
+        assert_eq!(report.classification, Classification::Unrated);
+        assert!(report.summary.contains("tip location is unresolved"));
+
+        let displaced = rotary_setup(150., 12., Some([0., 13., 0.]));
+        let report = rotary_report(&displaced, Some(bar));
+        assert_eq!(report.classification, Classification::Warn);
+        assert!(report.summary.contains("misses both blank end faces"));
+        assert_eq!(report.findings[0].code, code::CHUCK_OVERHANG);
+        assert_eq!(report.findings[0].observed, Some(140.));
+        assert_eq!(report.findings[0].limit, Some(96.));
+        assert_eq!(report.findings[0].setup.as_deref(), Some("top"));
+    }
+
+    #[test]
+    fn chuck_reach_starts_at_the_jaw_front_for_round_and_prismatic_blanks() {
+        let bar = |length| BarBlank {
+            start: [93. - length, 0., 0.],
+            end: [93., 0., 0.],
+            radius: 12.,
+        };
+        for (length, class) in [
+            (106., Classification::Unrated),
+            (107., Classification::Warn),
+        ] {
+            let setup = rotary_setup(length, 12., None);
+            assert_eq!(
+                rotary_report(&setup, Some(bar(length))).classification,
+                class
+            );
+        }
+        let mut setup = rotary_setup(210., 16. * 2_f64.sqrt(), None);
+        let report = rotary_report(&setup, None);
+        assert_eq!(report.classification, Classification::Warn);
+        assert_eq!(report.findings[0].observed, Some(200.));
+        close(report.findings[0].limit.unwrap(), 4. * 32. * 2_f64.sqrt());
+        assert!(report.summary.contains("swept stock diameter"));
+
+        setup["incoming_stock_source"] = json!("carried");
         assert_eq!(
-            held(&setup(&["chuck", "tailstock"], 150.)),
-            Some(Classification::Ok)
+            rotary_report(&setup, None).classification,
+            Classification::Unrated
         );
-        assert_eq!(held(&setup(&["chuck"], 90.)), Some(Classification::Ok));
-        let (class, text, findings) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
-        assert_eq!(findings[0].code, code::CHUCK_OVERHANG);
-        assert_eq!(findings[0].observed, Some(150.));
-        assert_eq!(findings[0].limit, Some(96.));
-        assert_eq!(class, Classification::Warn);
-        assert!(text.contains("tailstock"), "{text}");
-        assert_eq!(held(&setup(&["vise"], 150.)), None);
     }
 
     #[test]

@@ -23,6 +23,49 @@ export interface Raster {
   wholeCutMm3: number | null;
 }
 
+export function gridPitch(pitch?: readonly number[]): number | null {
+  return pitch?.length === 3 && pitch.every(n => Number.isFinite(n) && n > 0) ? Math.max(...pitch) : null;
+}
+
+export function gridMm(pitch: number): string {
+  return `${Number(pitch.toPrecision(4))} mm`;
+}
+
+export function stockReadout(thickness: number | null, pitch: number | null) {
+  if (thickness === null || !Number.isFinite(thickness) || thickness < 0) return null;
+  if (thickness === 0) return {
+    text:pitch === null ? 'No excess detected in the sample' : `No excess detected on the ${gridMm(pitch)} grid`,
+    nearGrid:false,
+  };
+  if (pitch === null) return {text:'Stock sampled here', nearGrid:false};
+  // Use the decimal scale of the grid, even if the ray crosses a much
+  // smaller fraction of a cell. This is a display threshold, not an error bound.
+  const exponent = Math.max(-12, Math.floor(Math.log10(pitch)));
+  const step = 10 ** exponent;
+  const rounded = Number((Math.round(thickness / step) * step).toFixed(Math.max(0, -exponent)));
+  const amount = thickness < step ? `<${step}` : `≈${rounded}`;
+  return {text:`${amount} mm stock estimate`, nearGrid:Math.min(thickness, rounded) <= pitch};
+}
+
+export function stockSectionError(message: string, {span, clock}: Pick<Section, 'span' | 'clock'>): string {
+  // The section endpoint wraps local failures in the same envelope as full
+  // playback errors. Match the section diagnostics before narrowing the scope.
+  const detail = message.replace(/^Simulation unavailable: /, '');
+  const moveBudget = detail === 'Stock inspection exceeds the playback move budget at this time';
+  const localBudget = /^Stock inspection exceeds the local (?:grid|sweep) budget(?: for (?:compiled paths|ray work))?$/.test(detail);
+  const subdivision = detail.startsWith('Stock inspection could not subdivide this motion within its budget: ');
+  if (!moveBudget && !localBudget && !subdivision) return message;
+
+  // A move-prefix limit does not depend on the requested plane or its width.
+  const changes: string[] = [];
+  if (!moveBudget && span < 100) changes.push('a wider section');
+  if (localBudget) changes.push('a different section position');
+  if (clock > 0) changes.push('an earlier playhead position');
+  const last = changes.pop();
+  const retry = last ? ` Try ${changes.length ? changes.join(', ') + ' or ' : ''}${last}.` : '';
+  return `Stock section unavailable. ${detail}.${retry}`;
+}
+
 // The tool center can sit entirely in the air inside a bore. Give a
 // full-width slot half a cutter diameter of context on either side.
 export function openingSpan(diameter: number | undefined): number {

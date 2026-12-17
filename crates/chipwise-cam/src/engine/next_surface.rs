@@ -1251,6 +1251,9 @@ fn authored_boundary(value: &Value, part: &crate::Part) -> Result<Boundary, Stri
                 .collect();
             BoundaryGeometry::Part(Polyline3::new(points).map_err(|err| err.to_string())?)
         }
+        BoundarySource::ParallelLimits { .. } => {
+            return Err("Parallel limits require Adaptive Roughing.".into());
+        }
     };
     Ok(Boundary {
         geometry,

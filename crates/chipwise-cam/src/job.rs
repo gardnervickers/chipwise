@@ -2006,12 +2006,14 @@ impl CutContext<'_> {
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
             settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(false));
-            settings.resolve("opening_mode", wanted, &Value::Null, json!("keep"));
+            // Preserving a small opening can strand floor between its rim and
+            // a wall. Bridge up to one cutter width unless the user opts out.
+            settings.resolve("opening_mode", wanted, &Value::Null, json!("over"));
             settings.resolve(
                 "cut_over_holes_mm",
                 wanted,
                 &Value::Null,
-                json!(crate::cutting::DEFAULT_CUT_OVER_HOLES_MM),
+                json!(diameter(tool)),
             );
         }
         if !matches!(kind, Drilling | ThreadMill | Tapping | Bore | Slot) {

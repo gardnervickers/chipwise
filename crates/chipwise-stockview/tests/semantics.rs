@@ -402,6 +402,73 @@ fn tilted_and_simultaneous_lowering_matches_native_replay() {
 }
 
 #[test]
+fn reposition_sweeps_the_clearance_route_and_its_actual_obstacles() {
+    let tools = table(&[("t", flat(0.5, 4.0))]);
+    let replay = |from, to, via, min, max| {
+        let path = path(
+            "transfer",
+            "t",
+            vec![Span::Reposition {
+                from,
+                to,
+                via,
+                reason: RepositionReason::BetweenPasses,
+            }],
+        );
+        let stock = DexelStock::new(StockBlank::Box(bounds(min, max)), settings(0.1)).unwrap();
+        let done = commit(&stock, &path, &tools);
+        let record = done.last_commit().unwrap();
+        if record.collisions.is_empty() {
+            assert_eq!(record.removed_mm3, 0.);
+        }
+        !record.collisions.is_empty()
+    };
+    let from = Pose {
+        tip: Point3::Y * 6.,
+        axis: Unit3::Y,
+    };
+    let to = Pose {
+        tip: Point3::Z * 6.,
+        axis: Unit3::Z,
+    };
+    let cylinder = Clearance::Cylinder {
+        point: Point3::ZERO,
+        axis: Unit3::X,
+        radius: 6.,
+    };
+    // The straight chord goes through the first box and misses the second.
+    assert!(!replay(from, to, cylinder, p(-1., 2., 2.), p(1., 4., 4.)));
+    assert!(replay(from, to, cylinder, p(-1., 4.4, 4.4), p(1., 5., 5.)));
+    assert!(!replay(
+        from,
+        Pose {
+            tip: -from.tip,
+            axis: Unit3::NEG_Y
+        },
+        Clearance::Sphere {
+            center: Point3::ZERO,
+            radius: 6.
+        },
+        p(-1., -1., -1.),
+        p(1., 1., 1.)
+    ));
+    let up = |x| Pose {
+        tip: p(x, 0., 0.),
+        axis: Unit3::Z,
+    };
+    assert!(!replay(
+        up(-3.),
+        up(3.),
+        Clearance::Plane {
+            point: Point3::Z * 3.,
+            normal: Unit3::Z
+        },
+        p(-1., -1., 0.),
+        p(1., 1., 2.)
+    ));
+}
+
+#[test]
 fn cycles_arcs_helices_repositions_and_events_keep_a_monotone_clock() {
     let stock = DexelStock::new(engagement_blank(-4.0), settings(0.2)).unwrap();
     let tools = table(&[("t", flat(0.5, 4.0))]);

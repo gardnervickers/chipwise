@@ -55,3 +55,13 @@ test('an edge loop needs a picked loop; a picked one survives a cutter change', 
   assert.deepEqual(control.read({cutter:'center'}, loop, ctx), {value:{...loop.value, mode:'center'}});
   assert.deepEqual(control.read({mode:'none'}, loop, ctx), {reset:true});
 });
+
+test('between limits requires two model references and preserves them through containment edits', () => {
+  assert.deepEqual(control.read({mode:'parallelLimits'}, unset, ctx), {same:true});
+  const value = {source:{kind:'parallelLimits', picks:['face-12', 'edge-31']}, mode:'inside', offset:0};
+  const saved = {value};
+  assert.equal(control.parts(saved, ctx).mode, 'parallelLimits');
+  assert.deepEqual(control.read({cutter:'center', offset:'0.25'}, saved, ctx),
+    {value:{...value, mode:'center', offset:0.25}});
+  assert.deepEqual(control.read({mode:'none'}, saved, ctx), {reset:true});
+});

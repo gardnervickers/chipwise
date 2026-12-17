@@ -254,7 +254,7 @@ export function rotaryWords(axis) {
 // Round stock already has an axis. Otherwise the explicit 4th-axis
 // command starts along X, independent of faces, holes and proportions.
 export function defaultBarAxis(stock) {
-  return stock?.mode === 'cylinder' && stock.axis ? stock.axis : 'x';
+  return stock?.mode === 'cylinder' ? stock.axis ?? 'z' : 'x';
 }
 
 // The model axis a line runs along, or null when it runs at an angle.

@@ -109,6 +109,30 @@ impl Context<'_> {
         Ok(())
     }
 
+    /// An inter-operation traverse with stationary rotaries has no linker
+    /// certificate. Clear the setup along the actual tool axis, even when
+    /// both endpoints are low beside a tall fixture. A turn still needs
+    /// the separate swept clearance in reposition_trace.
+    pub(super) fn start_clearance(&self, from: &State, to: &State) -> Clearance {
+        match (&self.options.setup_envelope, self.orientation(from.joints)) {
+            (Some(setup), Some(normal))
+                if from.joints[3..] == to.joints[3..]
+                    && (to.pose.tip - from.pose.tip).cross(normal.get()).length() > PHANTOM =>
+            {
+                let height = setup
+                    .top(normal)
+                    .max(normal.get().dot(from.pose.tip))
+                    .max(normal.get().dot(to.pose.tip))
+                    + self.options.rewind_distance_mm;
+                Clearance::Plane {
+                    point: normal.get() * height,
+                    normal,
+                }
+            }
+            _ => self.generated_clearance(from.pose, to.pose),
+        }
+    }
+
     pub(super) fn generated_clearance(&self, from: Pose, to: Pose) -> Clearance {
         let pivot = from.tip.midpoint(to.tip);
         let distance = self.options.rewind_distance_mm;

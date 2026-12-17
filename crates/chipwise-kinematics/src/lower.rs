@@ -590,6 +590,16 @@ pub struct TcpMove {
 }
 
 impl TcpMove {
+    /// Commanded tip speed relative to the part, in mm/min. A rapid has
+    /// no cutting feed and a per-revolution command needs spindle speed.
+    pub fn tip_feed_mm_min(&self) -> Option<f64> {
+        match self.feed {
+            Feed::PerMinute(feed) => Some(feed),
+            Feed::PerRevolution(feed) => Some(feed * self.spindle_rpm?),
+            Feed::Rapid => None,
+        }
+    }
+
     /// Exact-stop duration in seconds, with a velocity-only fallback for older data.
     pub fn achievable_duration_s(&self) -> f64 {
         self.achievable_duration_s.unwrap_or(self.duration_s)
@@ -1158,7 +1168,7 @@ impl<'a> Env<'a> {
                         .as_ref()
                         .filter(|state| entry_clearance.is_none() && !state.matches(&entry.state))
                     {
-                        let via = context.generated_clearance(previous.pose, entry.state.pose);
+                        let via = context.start_clearance(previous, &entry.state);
                         let reason = if context.changes_winding(previous, &entry.state) {
                             RepositionReason::Rewind
                         } else {

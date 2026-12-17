@@ -812,7 +812,10 @@ fn station(span: &Span, contact: &StockContact) -> Option<(f64, Point3)> {
                 _ => None,
             }
         }
-        Span::Reposition { from, to, .. } => on_line(from.tip, to.tip),
+        // A clearance request may contain several legs. Even if a leg
+        // overlaps the endpoint chord, its fraction on that chord is not
+        // a station on the replayed route. Keep the phase and exact witness.
+        Span::Reposition { .. } => None,
         Span::Spline { .. } | Span::Event(_) => None,
     }
 }
@@ -1062,7 +1065,8 @@ mod size_tests {
             view: Arc::default(),
         }
         .remember(&mut cache, &held);
-        let Ok(restored) = cache.get_or_commit(key, "cut", || panic!("expected live record")) else {
+        let Ok(restored) = cache.get_or_commit(key, "cut", || panic!("expected live record"))
+        else {
             panic!("restoration failed");
         };
         assert_eq!(restored.commits, 2);
@@ -1396,6 +1400,31 @@ mod contact_tests {
         let at = finding.at.unwrap();
         assert_eq!(at.frame, Frame::Part);
         Point3::from_array(at.xyz)
+    }
+
+    #[test]
+    fn clearance_contact_preserves_the_phase_without_inventing_a_chord_station() {
+        use chipwise_toolpath::{Clearance, Pose, RepositionReason};
+        let pose = |z| Pose {
+            tip: Point3::new(4., 2., z),
+            axis: Unit3::Z,
+        };
+        let lift = path(vec![Span::Reposition {
+            from: pose(1.),
+            to: pose(5.),
+            via: Clearance::Plane {
+                point: pose(10.).tip,
+                normal: Unit3::Z,
+            },
+            reason: RepositionReason::BetweenPasses,
+        }]);
+        for (phase, height) in [(0, 2.), (2, 8.)] {
+            let point = pose(height).tip;
+            let finding = contact_finding(&lift, &contact(0, phase, 0.5, point));
+            assert_eq!(finding.source.unwrap().index, phase as u32);
+            assert_eq!(station(&finding), None);
+            assert_eq!(witness(&finding), point);
+        }
     }
 
     /// A line out and the same line back pass every point twice. A contact

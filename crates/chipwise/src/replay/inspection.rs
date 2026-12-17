@@ -238,12 +238,22 @@ impl Playback {
             active = prior.motion.moves.len();
         }
         let original = window(blank, direction, location, span_mm)?;
-        let mut swept = stage.sweep_window(original, active, canceled)?;
-        for (next, transform, count) in stages.into_iter().rev() {
-            let transfer = StockTransfer::new(&swept, transform)
-                .ok_or("Stock inspection could not remount the local window")?;
-            swept = next.sweep_window(StockWindow::remount(transfer)?, count, canceled)?;
-        }
+        let grid = original.grid();
+        // In the original frame, every sample on a disjoint plane fails
+        // material_at's half-open grid test before it can observe a ray.
+        let swept = if stages.is_empty()
+            && (location[normal] < grid.min[normal] || location[normal] >= grid.max[normal])
+        {
+            None
+        } else {
+            let mut swept = stage.sweep_window(original, active, canceled)?;
+            for (next, transform, count) in stages.into_iter().rev() {
+                let transfer = StockTransfer::new(&swept, transform)
+                    .ok_or("Stock inspection could not remount the local window")?;
+                swept = next.sweep_window(StockWindow::remount(transfer)?, count, canceled)?;
+            }
+            Some(swept)
+        };
         check()?;
 
         let mut stock = vec![0; SIZE * SIZE];
@@ -262,15 +272,17 @@ impl Playback {
             for j in 0..SIZE {
                 let index = j * SIZE + i;
                 point[v] = coordinate(v, j);
-                match swept.material_at(point, clock) {
-                    Material::Stock => stock[index] = 1,
-                    Material::Removed { source, .. } => {
-                        let removal = swept.removal(source);
-                        if !removal.is_contact() {
-                            removed_by[index] = removal.op();
+                if let Some(swept) = &swept {
+                    match swept.material_at(point, clock) {
+                        Material::Stock => stock[index] = 1,
+                        Material::Removed { source, .. } => {
+                            let removal = swept.removal(source);
+                            if !removal.is_contact() {
+                                removed_by[index] = removal.op();
+                            }
                         }
+                        Material::Air => {}
                     }
-                    Material::Air => {}
                 }
                 if j == 0 || v != 2 {
                     crossings = part.crossings([point[0], point[1]]);
@@ -283,7 +295,7 @@ impl Playback {
         check()?;
         Ok(StockSection {
             size: SIZE,
-            pitch_mm: swept.grid().pitch,
+            pitch_mm: swept.as_ref().map_or(grid, SweptStock::grid).pitch,
             stock,
             removed_by,
             target,

@@ -2,6 +2,8 @@
 
 The [external part collection](real-parts.md) provides drawing-led and STEP-only pilot jobs, mid-job revisions and a pinned download manifest. These pilots run separately from the scored round.
 
+The [four-axis shop trials](parts/rotary.md) exercise indexed and continuous cuts on round and prismatic blanks. The saved jobs there are for replay after a blind trial.
+
 For a saved job, the [offline motion review](#offline-motion-review) estimates productive time, continuous cuts and short returns worth watching in playback.
 
 A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Judge the job against the feature set captured from that server and score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)

@@ -199,11 +199,15 @@ For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
   `(w² r + 2 w v) / 8` for angular travel `w`, tip travel `v` and distance
   `r` from the pivot, plus the tool lever when the rotary carries the tool.
   Readback recomputes it for every block.
-- **Feed.** A block that turns a rotary uses inverse time. Its time is the
-  lowered feed time for that part of the move, stretched to what an
-  exact-stop block needs under the profile's joint velocity and acceleration
-  limits. A block with the rotaries still keeps `G94` and the canonical feed,
-  because the programmed path then has the tip's own length.
+- **Feed.** A block that turns a rotary uses inverse time. Its rounded carriage
+  and rotary words bound tip speed relative to the work. The post limits
+  peak speed by the requested feed and respects the lowered time and joint
+  limits. Replay recovers the cruise speed from the block time using the
+  same exact-stop acceleration. It still checks the resulting tip speed
+  against the planned feed independently. The acceleration profile is a
+  simulation assumption. G93 specifies time and leaves the ramps to the
+  controller. A block with the rotaries still keeps `G94` and the canonical
+  feed because the programmed path then has the tip's own length.
 - **Arcs and cycles.** An arc stays `G2`/`G3` only where the kinematics leave
   it in a principal plane, which for a table rotary is at zero angle.
   Elsewhere it is chorded. Canned cycles are written as their expanded moves.

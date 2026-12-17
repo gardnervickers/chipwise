@@ -44,7 +44,7 @@ export async function addSetup(side?: string) {
     return;
   }
   const create = S.manifest!.entity('setup').create;
-  const body = side ? {[create.field]:side} : {};
+  const body = {threeAxis:true, ...(side ? {[create.field]:side} : {})};
   void enqueue('Add a setup', (id) => api.addSetup(id, body)).then((result) => {
     const added = result?.setup?.id ?? result?.setupId;
     if (!added || S.jobId !== jobId) return;
@@ -81,23 +81,37 @@ function placedBar(setup: Setup, stock: any, mode: string) {
 }
 
 // An edit to the open setup.
-export function editSetup(label: string, body: any) {
+export function editSetup(label: string, body: any, stock?: any) {
   const id = S.panel?.id;
   if (!id) return Promise.resolve();
+  const stockEdit = stock && pendingStock(stock);
   const entry = {body:{...S.typedSetups.get(id)?.body, ...body}, done:false};
   S.typedSetups.set(id, entry);
   redraw();
   // Turning the setup re-poses the part; the camera stays put (Home fits it).
-  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; });
+  return enqueue(label, (job) => api.editSetup(job, id, stockEdit ? {...body, stock:stockEdit.stock} : body)).then((result) => {
+    entry.done = true;
+    if (!result && S.typedSetups.get(id) === entry) S.typedSetups.delete(id);
+    if (stockEdit) {
+      stockEdit.done = true;
+      if (!result && S.typedStock === stockEdit) S.typedStock = null;
+    }
+    redraw();
+  });
 }
 
 // The job's stock: every key written, so one kind's values never linger
 // under another's.
 const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'extra', 'placement', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow', 'extraLength', 'axialPlacement'];
-function setStock(label: string, stock: any) {
+function pendingStock(stock: any) {
   const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
   const entry = {stock:{...body, ...stock}, done:false};
   S.typedStock = entry;
+  return entry;
+}
+
+function setStock(label: string, stock: any) {
+  const entry = pendingStock(stock);
   redraw();
   void enqueue(label, (id) => api.settings(id, {stock:entry.stock})).then(() => { entry.done = true; });
 }
@@ -135,26 +149,20 @@ function barOrigin(setup: Setup) {
 }
 
 // The part held on the rotary as a bar along one of its own axes: the A
-// axis through the middle of the part, the setup's X along it, a chuck and
-// tailstock instead of the vise, and stock a round bar along it.
+// axis through the middle of the part, the setup's X along it, and a chuck
+// and tailstock instead of the vise. An existing round blank turns with its
+// axis, while box stock and picked stock bodies retain their authored shape.
 function turnOnBar(setup: Setup, axis: string, label: string) {
   const candidate = setup.rotaryAxis?.candidates?.find((c: any) => c.axis === axis);
   if (!candidate) return;
   const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  void editSetup(label, {threeAxis:false, ...barOrigin(setup), ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
-  barStock(axis);
-}
-
-// Round stock along the bar's axis.
-function barStock(axis: string) {
   const stock = stockNow();
-  if (stockKind(stock, S.bodies).kind === 'body') return;
-  if (stock.mode === 'cylinder' && stock.axis === axis) return;
-  const ends = stock.ends ?? (stock.extraLength == null ? 1 : stock.extraLength / 2);
-  const fixed = stock.mode === 'cylinder' && stock.grow == null;
-  setStock('Round bar along the A axis', fixed ? roundStock({axis, mode:'fixed', diameter:stock.diameter}, modelBounds())
-    : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
+  const reoriented = setup.id === S.job?.setups[0]?.id
+    && stockKind(stock, S.bodies).kind === 'round' && (stock.axis ?? 'z') !== axis
+    ? {...stock, axis}
+    : undefined;
+  void editSetup(label, {threeAxis:false, ...barOrigin(setup), ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck}, reoriented);
 }
 
 // The A axis from a picked round face or edge, with the setup's X along
@@ -163,9 +171,6 @@ export async function aFromPick(setup: Setup, pick: string) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   await editSetup('A axis from the part', {threeAxis:false, ...barOrigin(setup), x:{pick}, rotaryAxis, fixture:'none', chuck});
-  // A bar follows its axis when that runs along one of the part's.
-  const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
-  if (axis) barStock(axis);
 }
 
 // A setup on the job's rotary: whether the machine has one, whether the
@@ -262,10 +267,13 @@ export function panelAction(act: string, v?: any) {
   if (act === 'role') { S.panel = {...panel, role:v}; redraw(); return; }
   if (act === 'body' || act === 'unbody') {
     const role = act === 'body' ? panel.role! : v;
-    // Another product of the file as the part is another model; another
-    // instance of the part's own is the part already.
+    // The remount API names a product. Only occurrence zero can be addressed.
     const product = act === 'body' && role === 'part' ? S.bodies?.bodies?.find((b: any) => b.id === v && b.product != null) : null;
-    if (product) { if (product.product !== S.bodies.product) void pickProduct(product.product, product.name); return; }
+    if (product) {
+      if (product.canMachine === false) toast('Only the first occurrence of a product can be machined.');
+      else if (product.product !== S.bodies.product) void pickProduct(product.product, product.name);
+      return;
+    }
     const selection = {...(S.bodies?.selection ?? {})};
     for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === v) selection[r] = null;
     selection[role] = act === 'body' ? v : null;
@@ -309,11 +317,9 @@ export function panelAction(act: string, v?: any) {
   if (act === 'wcs') { void editSetup(`Work offset ${v}`, {wcs:v}); return; }
   if (act === 'axes') {
     disarm();
-    // Back in the first workholding the manifest offers, zeroed on the
-    // stock's top front-left corner.
+    // Remove the rotary hardware and zero on the stock's top corner.
     if (v === '3') {
-      const fixture = fixtureKindField()?.choices?.[0]?.value ?? null;
-      void editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
+      void editSetup('3-axis setup', {threeAxis:true, chuck:null, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
     turnOnBar(setup, defaultBarAxis(stock), '4th-axis setup');
@@ -335,7 +341,10 @@ export function panelAction(act: string, v?: any) {
     if (preset && !own.length) changeItems(setup, {op:'add', preset});
     return;
   }
-  if (act === 'hold') { void editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {chuck:{...setup.chuck, tailstock:v === 'tail'}}); return; }
+  if (act === 'hold') {
+    void editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {fixture:'none', chuck:{...setup.chuck, tailstock:v === 'tail'}});
+    return;
+  }
   if (act === 'ax0') { void editSetup(`X0 at the ${v === 'center' ? 'middle' : v === 'min' ? 'left end' : 'right end'}`, {origin:{x:v, y:'center', z:'center', ref:'stock', offset:setup.origin?.offset}}); return; }
   if (act === 'skind' || act === 'smode') {
     const now = stockKind(stock, S.bodies);
@@ -343,7 +352,7 @@ export function panelAction(act: string, v?: any) {
     if (kind === now.kind && mode === now.mode) return;
     if (kind === 'round') {
       const bounds = modelBounds();
-      const {machine, on} = rotaryOf(setup);
+      const {machine, on, axis:rotaryAxis} = rotaryOf(setup);
       if (now.kind === 'round') {
         if (mode === 'rel' && stock.diameter < barFields(setup, stock).diameter - 1e-7) {
           toast('The diameter is smaller than the model needs.');
@@ -353,10 +362,15 @@ export function panelAction(act: string, v?: any) {
       } else {
         const span = stockSpan(bounds);
         const longest = 'xyz'[span.indexOf(Math.max(...span))];
-        const axis = on ? modelAxisOf('x', rot) : longest;
-        setStock('Round stock', roundStock({axis, mode}, bounds));
+        const axis = on ? lineAxis(rotaryAxis?.direction) : longest;
+        if (!axis) { toast('Round stock needs an A axis along a model axis.', true); return; }
+        const round = roundStock({axis, mode}, bounds);
+        if (machine && !on && !setup.threeAxis) {
+          void editSetup('Round stock', {threeAxis:true}, round);
+        } else {
+          setStock('Round stock', round);
+        }
       }
-      if (machine && !on && !setup.threeAxis) void editSetup('Hold the bar still', {threeAxis:true});
     } else if (kind === 'box') {
       const previous = now.kind === 'box' ? stock : {mode:'offset', sides:2, bottom:1, top:1};
       setStock('Box stock size mode', boxStock(previous, modelBounds(), mode));

@@ -9,6 +9,70 @@ use super::{ErrorKind, Job, Options, at, line, movement, mutate};
 
 const PIVOT: &str = "linuxcnc-pivot";
 
+#[test]
+fn inverse_time_recovers_the_tip_feed_on_slow_and_acceleration_limited_cuts() {
+    use chipwise_sim::motion::{OperationLines, decode_with_tools};
+    use chipwise_toolpath::Feed;
+
+    // A quarter-degree turn at R20 with the tool directly over the table axis.
+    // With no axial motion the 400 deg/s² limit gives a 0.05 s minimum
+    // stop-to-stop time. The requested 150 mm/min is between its mean
+    // and peak speeds. Adding 2.5 mm of axial motion makes feed dominate.
+    for x in [0.0, 2.5] {
+        let turn = 0.25_f64.to_radians();
+        let radius = 20.0;
+        let from = [0., 0., 40., 0., 0., 0.];
+        let to = [
+            x,
+            radius * turn.sin(),
+            20. + radius * turn.cos(),
+            0.25,
+            0.,
+            0.,
+        ];
+        let feed = 150.;
+        let mut cut = movement(TcpMotion::Linear, from, to);
+        cut.feed = Feed::PerMinute(feed);
+        cut.duration_s = x.hypot(2. * radius * (turn / 2.).sin()) * 60. / feed;
+        let job = Job::new("xyza-table", vec![LoweredItem::Move(cut)]);
+        let post = job.post(PIVOT, &Options::default());
+        let lines = post.move_lines[0].lines.unwrap();
+        assert_eq!(lines.first, lines.last);
+        let block = post.text.lines().nth(lines.first - 1).unwrap();
+        assert!(block.contains("G93"), "{block}");
+        // Independent exact-stop time: travel at feed plus the time lost
+        // on the two ramps. Use surface travel, not a change in XYZ words.
+        let distance = x.hypot(radius * turn);
+        let cruise = feed / (60. * distance);
+        let acceleration = 1600_f64.min(1000. / x);
+        let seconds = cruise.recip() + cruise / acceleration;
+        let actual = 60. / words(block, 'F').unwrap();
+        assert!(
+            (actual - seconds).abs() < 1e-7,
+            "{block}: {actual} vs {seconds}"
+        );
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        let replay = decode_with_tools(
+            &post.text,
+            &post.machine_config,
+            kin.as_ref(),
+            &[OperationLines {
+                first: lines.first,
+                last: lines.last,
+                op: 0,
+                planned_feed: Some(feed),
+            }],
+            None,
+            &post.gauge_lengths,
+        );
+        assert!(
+            (replay.max_tip_feed_ratio - 1.).abs() < 1e-6,
+            "{block}: {:?}",
+            replay.findings
+        );
+    }
+}
+
 /// The tip stays at one point of the part while the table turns a quarter
 /// turn, then cuts along the axis with the table still.
 fn quarter_turn() -> Job {
@@ -409,7 +473,10 @@ fn a_wrapped_table_posts_angles_modulo_a_turn_signed_by_their_direction() {
     // 400 degrees back ends at 320 modulo a turn, written negative.
     assert_eq!(back.last(), Some(&-40.0));
     let forward = turns(1);
-    assert!(forward.iter().all(|a| (0.0..360.0).contains(a)), "{forward:?}");
+    assert!(
+        forward.iter().all(|a| (0.0..360.0).contains(a)),
+        "{forward:?}"
+    );
     assert_eq!(forward.last(), Some(&340.0));
 }
 

@@ -132,7 +132,7 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
   const shownMode = choosing ?? mode;
   const editableMode = shownMode !== 'savedScope' && capability.modes.includes(shownMode);
   const updating = Boolean(S.job?.planning || S.pending.has(op.id));
-  const disabled = updating || Boolean(S.preview?.applying);
+  const disabled = Boolean(S.preview?.applying);
   const shown = editorGeometry(op, updating);
   const picking = S.cutLive?.op === op.id;
   const pickingRims = picking && S.pickType?.op === op.id && S.pickType.value === axialRimPick;
@@ -257,7 +257,7 @@ export function AxialGeometry({op, geometry, children}: {op: any, geometry: Geom
           onPick={(order) => save({order})} disabled={disabled} /></div>
       <Check checked={Boolean(settings.reverse)} disabled={disabled} onChange={(reverse) => save({reverse})}>Reverse Order</Check>
     </>}
-    {!choosing && <ResolvedSites op={op} shown={shown} query={query} disabled={disabled} updating={updating}
+    {!choosing && <ResolvedSites op={op} shown={shown} query={query} disabled={disabled || updating} updating={updating}
       exclude={(id) => save({exclude:[...new Set([...(settings.exclude ?? []), id])]})}
       clear={query && settings.exclude?.length ? {count:settings.exclude.length, run:() => save({exclude:[]})} : undefined} />}
   </section>;

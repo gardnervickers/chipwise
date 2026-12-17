@@ -17,7 +17,8 @@
 //! allowance shortens the resulting depth.
 //!
 //! The R plane follows the highest incoming material under the local tool
-//! footprint. The linker certifies the whole approach and each rapid.
+//! footprint. The linker can certify a lower, local R plane for drilling
+//! when the larger shank footprint raised the automatic plane.
 //! A bore larger than the tool enters on an overlapping inner helix and
 //! widens with radial cuts at each level. It then finishes the wall at full
 //! depth with tangent arc leads and returns to the centre for withdrawal.
@@ -251,6 +252,7 @@ struct Cut {
     center: Point2,
     mouth_level: f64,
     r_level: f64,
+    local_descent: f64,
     tip_level: f64,
     mode: CutMode,
 }
@@ -600,11 +602,18 @@ impl PreparedHoles {
                 ));
             }
             orientation_mm = orientation_mm.max(axis_error);
+            let local_descent = if self.target.kind == HoleKind::Drilling && self.r_plane.is_none()
+            {
+                r_level - (surface + self.retract_mm)
+            } else {
+                0.0
+            };
             cuts.push(Cut {
                 mouth: hole.mouth,
                 center,
                 mouth_level,
                 r_level,
+                local_descent,
                 tip_level,
                 mode,
             });
@@ -657,6 +666,7 @@ impl PreparedHoles {
                 .ok_or_else(|| invalid(job, None, "No hole motion was planned."))?
         } else {
             let initial = self.initial_plane(job, env, zero.point, &cuts)?;
+            let local_descent: Vec<_> = cycles.iter().map(|(cut, _)| cut.local_descent).collect();
             let targets = cycles
                 .into_iter()
                 .map(|(cut, cycle)| {
@@ -681,6 +691,16 @@ impl PreparedHoles {
                     Err(PlanError::machine(&job.op, Stage::Linking, hit))
                 })
                 .and_then(|()| match blocked {
+                    contacts if local_descent.iter().any(|&distance| distance > 0.0) => linker
+                        .link_cycles_with_local_approaches(
+                            self.target.axis,
+                            &targets,
+                            finish_at,
+                            job,
+                            env,
+                            &local_descent,
+                            contacts,
+                        ),
                     Some(contacts) => linker.preview_cycles(
                         self.target.axis,
                         &targets,

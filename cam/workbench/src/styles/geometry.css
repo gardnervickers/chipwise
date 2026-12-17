@@ -2,8 +2,8 @@
    on the part and the item being picked orange; the swatches match, and
    their shape is the item's: a face set a square, an open chain a line, a
    closed chain a ring. */
-.geo { --geo-saved: var(--accent); --geo-draft: #ff9a3c; --geo-draft-bg: rgba(255, 154, 60, .10); --geo-draft-line: rgba(255, 154, 60, .55);
-  display: grid; gap: 8px; min-width: 0; }
+.geo, .geometry-confirm { --geo-draft: #ff9a3c; --geo-draft-bg: rgba(255, 154, 60, .10); --geo-draft-line: rgba(255, 154, 60, .55); }
+.geo { --geo-saved: var(--accent); display: grid; gap: 8px; min-width: 0; }
 /* A selection with nothing to list or add leaves no section behind. */
 .sec:empty { display: none; }
 /* Picker choices can move to another line when the pane narrows. */
@@ -67,10 +67,14 @@
 .geo-opts .fields { flex-basis: 100%; }
 .geo-opts .plus { margin-left: 6px; color: var(--text-3); font-size: 11px; }
 .geo-item.draft .msg { margin: 0; color: var(--amber-ink); font-size: 12px; }
-/* Keep the commit buttons beside the pick count. Optional selection
-   shortcuts can come and go or wrap below without moving the target. */
-.draft-actions { display: flex; flex-wrap: wrap-reverse; gap: 6px; align-items: center; }
-.draft-actions .acts { min-width: 0; justify-content: flex-end; margin-left: auto; }
+/* Pin geometry actions below the tabs, before the scrolling options. */
+.geometry-confirm { flex: none; display: grid; gap: 4px; min-width: 0; margin: 0; padding: 6px 12px 8px;
+  border: 0; border-bottom: 1px solid var(--geo-draft-line); background: var(--geo-draft-bg); }
+.geometry-confirm-state { color: var(--geo-draft); font-size: 11.5px; font-weight: 600; }
+.geometry-confirm .acts { justify-content: flex-end; }
+.geometry-confirm .btn { height: auto; min-height: var(--h); padding-block: 3px; white-space: normal; overflow-wrap: anywhere; }
+.geometry-confirm .btn.primary { background: var(--geo-draft); border-color: var(--geo-draft); color: var(--accent-ink); }
+.geometry-confirm .btn.primary:hover:not(:disabled) { background: #ffb46d; border-color: #ffb46d; }
 .guide-stations { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
 
 .feature-allowance { min-width: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg-0); }

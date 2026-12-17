@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
     select::ToolContainment,
 };
-use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, plane2d::EdgeKind};
+use chipwise_geom::{BooleanOp, OffsetOptions, Point2, PointIn, Region2, VecIn, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
     RoughingParams, air_margin,
@@ -13,10 +13,77 @@ use chipwise_ops_prismatic::adaptive::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::operation_targets::roughing::PickedBore;
 pub use crate::operation_targets::roughing::{extend_open_mouth, min_bore_diameter};
+use crate::operation_targets::{RoughingLimit, roughing::PickedBore};
 
 use super::NextPlanInput;
+
+/// Resolve two infinite model limits against this index and close their
+/// outline in air beyond both stock ends. Closing at the stock itself would
+/// create unwanted end walls when tool containment shrinks the outline.
+pub fn parallel_limit_outline(
+    part: &crate::Part,
+    picks: &[String; 2],
+    frame: super::OperationFrame,
+    stock: crate::Bounds,
+    end_margin: f64,
+) -> Result<Region2, String> {
+    let stock = stock.validate("Parallel limits stock")?;
+    let inverse = frame.frame.inverse();
+    let line = |pick: &str| -> Result<(Point2, Point2), String> {
+        let direction = |v| inverse.apply_vec(VecIn::new(v)).into_inner();
+        let (point, normal) = match part.roughing_limit(pick)? {
+            RoughingLimit::Plane { point, normal } => {
+                let normal = direction(normal.normalize());
+                if normal.z.abs() > 1e-6 {
+                    return Err("Pick a limit face parallel to the tool axis at this index.".into());
+                }
+                (point, normal.truncate().normalize())
+            }
+            RoughingLimit::Line { point, along } => {
+                let along = direction(along).truncate();
+                if along.length() <= 1e-6 {
+                    return Err("A picked limit edge projects to a point at this index.".into());
+                }
+                (point, along.normalize().perp())
+            }
+        };
+        let point = inverse
+            .apply_point(PointIn::new(point))
+            .into_inner()
+            .truncate();
+        Ok((point, normal))
+    };
+    let (first, normal) = line(&picks[0])?;
+    let (second, other) = line(&picks[1])?;
+    if normal.perp_dot(other).abs() > 1e-6 {
+        return Err("The two limits must be parallel in the operation plane.".into());
+    }
+    let mut sides = [normal.dot(first), normal.dot(second)];
+    sides.sort_by(f64::total_cmp);
+    if sides[1] - sides[0] <= 1e-6 {
+        return Err("The two limits lie on the same line.".into());
+    }
+    let tangent = normal.perp();
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for x in [stock.min[0], stock.max[0]] {
+        for y in [stock.min[1], stock.max[1]] {
+            let end = tangent.dot(Point2::new(x, y));
+            low = low.min(end);
+            high = high.max(end);
+        }
+    }
+    let corners = [
+        normal * sides[0] + tangent * (low - end_margin),
+        normal * sides[1] + tangent * (low - end_margin),
+        normal * sides[1] + tangent * (high + end_margin),
+        normal * sides[0] + tangent * (high + end_margin),
+    ];
+    let vertices = corners.map(|point| [point.x, point.y, 0.0]);
+    chipwise_geom::plane2d::Contour2::from_bulges(&vertices, true, 1e-6)
+        .and_then(|ring| Region2::from_contours(vec![ring], 1e-6))
+        .map_err(|error| format!("Building the area between the two limits: {error}"))
+}
 
 /// The triangles, in the part frame, of every authored setup keep-out that
 /// applies to this operation and of the chuck holding the setup's bar.
@@ -423,6 +490,80 @@ impl LevelFamily for PickedFamily<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_limit_picks_follow_the_index_and_open_past_offset_stock() {
+        use chipwise_geom::{Point3, Rigid, Unit3};
+        use serde_json::json;
+
+        let stock = crate::Bounds {
+            min: [-103., -24., -16.],
+            max: [-1., 9., 16.],
+        };
+        let part = crate::Part {
+            model: None,
+            sha256: String::new(),
+            bbox: stock,
+            analysis: json!({"faces":[
+                {"kind":"plane","centroid":[6., 2., 5.],"direction":[1., 0., 0.]},
+                {"kind":"plane","centroid":[18., 2., 5.],"direction":[-1., 0., 0.]}
+            ]}),
+            mesh: json!({
+                "edges":[[18., 3., 0., 18., 3., 14.], [6., 3., 0., 8., 3., 7., 6., 3., 14.]],
+                "edge_vertices":[[0, 1], [2, 3]],
+            }),
+        };
+        let frame = super::super::OperationFrame {
+            frame: Rigid::from_axes(Point3::new(31., 4., 10.), Unit3::X, Unit3::Z, 1e-9).unwrap(),
+            axis: Unit3::new(-Point3::Y).unwrap(),
+        };
+        let mode = ToolContainment::Inside;
+        let limit =
+            json!({"source":{"kind":"parallelLimits","picks":["face-0","edge-0"]},"mode":"inside"});
+        let issues = |kind| {
+            crate::finish_selection::issues(kind, Some(&part), |key| {
+                (key == "boundary").then_some(&limit)
+            })
+        };
+        assert!(issues("roughing").is_empty());
+        let rejected = issues("flat_finish");
+        assert!(
+            matches!(
+                &rejected[..],
+                [("boundary", reason)] if reason.contains("does not support parallel limits")
+            ),
+            "{rejected:?}"
+        );
+        let resolve = |picks: [&str; 2], frame| {
+            let margin = air_margin(2., 0.3) + mode.center_limit_offset(2., 0.).abs();
+            parallel_limit_outline(&part, &picks.map(str::to_owned), frame, stock, margin)
+        };
+        let outline = resolve(["face-0", "edge-0"], frame).unwrap();
+        let bounds = outline.bounds();
+        assert!((bounds.min.x + 25.).abs() < 1e-7 && (bounds.max.x + 13.).abs() < 1e-7);
+        assert_eq!(outline, resolve(["face-0", "face-1"], frame).unwrap());
+        let (_, centers) =
+            roughing_boundary_regions(&outline, mode, 0., 4., &json!({ "stock":stock })).unwrap();
+        for end in [-25., 10.] {
+            assert!(centers.signed_clearance(Point2::new(-19., end)) > 0.0);
+            assert!(centers.signed_clearance(Point2::new(-24., end)) < 0.0);
+            assert!(centers.signed_clearance(Point2::new(-14., end)) < 0.0);
+        }
+        assert!(
+            resolve(["face-0", "edge-1"], frame)
+                .unwrap_err()
+                .contains("straight edge")
+        );
+        let changed = super::super::OperationFrame {
+            frame: Rigid::from_axes(Point3::ZERO, Unit3::Y, Unit3::Z, 1e-9).unwrap(),
+            axis: Unit3::X,
+        };
+        assert!(
+            resolve(["face-0", "edge-0"], changed)
+                .unwrap_err()
+                .contains("parallel to the tool axis")
+        );
+    }
     use chipwise_ops_prismatic::facing::CutDirection;
     use serde_json::json;
 

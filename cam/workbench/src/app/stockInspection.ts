@@ -1,7 +1,12 @@
 import { atTime, jointsAt, poseAt } from '../../sim.js';
-import { axes, openingSpan, type Inspection } from '../lib/stockSection.ts';
+import { axes, gridPitch, openingSpan, type Inspection } from '../lib/stockSection.ts';
 import { S, lensSig, redraw, viewport } from './state.ts';
 import { pauseForEdit } from './plan.ts';
+
+export function overlayGridPitch() {
+  const volume = viewport?.setups.get(viewport.active)?.volume;
+  return gridPitch(volume?.pitch?.toArray());
+}
 
 // A playhead can be showing a prior job revision or an incomplete setup
 // during a replan. Neither has the requested setup's removal clock.

@@ -262,6 +262,9 @@ fn kept_stretches_hold_a_locked_rapid_to_its_clearance_as_a_fresh_readback_does(
         };
         let refusal = fresh(&job).unwrap_err();
         assert_eq!(refusal.kind, ErrorKind::Readback, "{dialect}: {refusal}");
+        assert_eq!(refusal.operation.as_deref(), Some("op-1"), "{dialect}");
+        assert_eq!(refusal.item, Some(end), "{dialect}");
+        assert_eq!(refusal.location, Some([x - 20., y, z].into()), "{dialect}");
         assert!(
             refusal.message.contains("has no clearance certificate"),
             "{dialect}: {refusal}"

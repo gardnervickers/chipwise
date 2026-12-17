@@ -6,8 +6,9 @@
 // asks `read` for the new value: a value, a reset, nothing new, or a draft
 // with a note while the entry is incomplete.
 import { geometryRole } from '../../../contracts/geometry.js';
+import { geometrySpec } from '../../lib/geometryFlow.ts';
 import { compound } from '../../../contracts/compound.js';
-import { heightLevels, levelText, radial } from '../../../contracts/planes.js';
+import { cutDepthComparison, heightLevels, levelText, radial } from '../../../contracts/planes.js';
 import { S, redraw } from '../../app/state.ts';
 import { opAction } from '../../app/edits.ts';
 import { num } from '../../lib/format.ts';
@@ -22,6 +23,7 @@ export interface CompoundCtx {
   editable: boolean;
   bounds: any;
   kind: any;
+  currentPath?: boolean;
   onEdit: (field: any, value: any, reset?: boolean) => void;
 }
 
@@ -100,14 +102,32 @@ function Boundary({c}: {c: CompoundCtx}) {
   const control = compound.boundary;
   const p = partsOf(c, control);
   const saved = c.state.value?.source;
-  const sources = control.sources.filter(([k]) => k !== 'edgeLoop' || saved?.kind === 'edgeLoop')
+  const picking = S.live?.op === c.op.id && S.live.key === c.field.key && S.live.parallel;
+  const between = picking || p.mode === 'parallelLimits';
+  const canPickLimits = geometrySpec(c.kind?.schema?.targets)?.parallelLimits;
+  const sources = control.sources.filter(([k]) =>
+    (k !== 'edgeLoop' || saved?.kind === 'edgeLoop') && (k !== 'parallelLimits' || canPickLimits))
     .map(([k, l]) => [k, k === 'edgeLoop' ? `${l} · ${saved.edges?.length ?? 0} edges` : l] as [string, string]);
   const stockContours = geometryRole(c.kind?.schema?.targets, 'stockOutline');
-  const cutter = stockContours ? control.cutters.filter(([key]) => key !== 'on') : control.cutters;
+  const cutter = control.cutters.filter(([key]) =>
+    (!(stockContours || between) || key !== 'on') && (!between || key !== 'exterior_only'));
+  const pick = () => {
+    S.drafts.delete(draftKey(c));
+    opAction(c.op, 'live-field', {key:c.field.key, parallel:true});
+  };
   return <div class="fields">
-    <PartSelect c={c} control={control} part="mode" label="Limit" list={sources} />
-    {p.mode === 'rectangle' && RECT.map(([k, l]) => <Part key={k} c={c} control={control} part={k} label={l} />)}
-    {p.mode !== 'none' && <>
+    <PartSelect c={c} control={picking ? {...control, parts:() => ({mode:'parallelLimits'})} : control}
+      part="mode" label="Limit" list={sources} onSelect={(mode) => {
+        if (mode === 'parallelLimits') { pick(); return; }
+        if (picking) opAction(c.op, 'live-field', {key:c.field.key, parallel:true, stop:true});
+        change(c, control, {mode});
+      }} />
+    {picking && <p class="note" role="status">{picking.first ? 'Pick the opposing face or edge' : 'Pick the first face or edge'}</p>}
+    {canPickLimits && !picking && <div class="acts">
+      <button type="button" class="btn small" disabled={!c.editable} onClick={pick}>Pick two limits</button>
+    </div>}
+    {!picking && p.mode === 'rectangle' && RECT.map(([k, l]) => <Part key={k} c={c} control={control} part={k} label={l} />)}
+    {!picking && p.mode !== 'none' && <>
       <PartSelect c={c} control={control} part="cutter" label="Tool containment" list={cutter} />
       <Part c={c} control={control} part="offset" label="Additional offset" />
     </>}
@@ -182,6 +202,7 @@ function Heights({c}: {c: CompoundCtx}) {
   if (!block || !slots.length) return <p class="note">Heights are automatic for this toolpath.</p>;
   const p = partsOf(c, control);
   const now = c.op.readouts?.heights ?? {};
+  const cutDepth = c.currentPath && !block.throughBottom ? cutDepthComparison(now) : '';
   const live = S.live?.op === c.op.id && S.live.key === c.field.key;
   const hover = (key: string) => opAction(c.op, 'height-hover', {key});
   const bore = block.throughBottom === 'flatEnd';
@@ -211,7 +232,9 @@ function Heights({c}: {c: CompoundCtx}) {
       const name = point ? (() => { const n = S.pointNames.get(`${c.op.id}:${slot.key}`); return n && n.point.every((v: number, i: number) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; })() : null;
       return <details key={row.key} class={cx('hrow', row.set && 'set', picking && 'live')} style={{'--hc':row.color} as any} open={picking || Boolean(slot.defaultFrom) || undefined}
         onPointerEnter={() => hover(row.key)}>
-        <summary><i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small></summary>
+        <summary><i class="sw" /><b>{slot.label}</b><span class="num">{level}</span><small>{row.source}</small>
+          {slot.key === 'bottom' && cutDepth && <small>{cutDepth}</small>}
+        </summary>
         <div class="fields">
           <PartSelect c={c} control={control} part={`${slot.key}.from`} label="From" list={refs} onSelect={changeReference} />
           {from && from !== 'disabled' && <Part c={c} control={control} part={`${slot.key}.offset`} label="Offset" placeholder={0} />}

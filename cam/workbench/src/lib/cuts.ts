@@ -40,7 +40,8 @@ export function compoundChips(widget: string, v: any, geo?: any): {label: string
     if (!source) return [];
     const named = source.kind === 'edgeLoop' ? geo?.loopName(source.edges ?? []) : null;
     const label = named ? geo.label(named) : source.kind === 'edgeLoop' ? `Edge loop · ${source.edges?.length ?? 0} edges`
-      : source.kind === 'rectangle' ? `Box · ${num(source.maxX - source.minX, 1)} × ${num(source.maxY - source.minY, 1)} mm` : 'Silhouette of the part';
+      : source.kind === 'rectangle' ? `Box · ${num(source.maxX - source.minX, 1)} × ${num(source.maxY - source.minY, 1)} mm`
+      : source.kind === 'parallelLimits' ? 'Between two limits' : 'Silhouette of the part';
     return [{label, op:'clear'}];
   }
   if (control === compound.containment) return v ? [{label:`Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`, op:'clear'}] : [];

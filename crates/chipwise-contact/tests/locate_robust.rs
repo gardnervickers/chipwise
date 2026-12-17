@@ -23,6 +23,33 @@ fn mesh(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> TriMesh {
 }
 
 #[test]
+fn bottom_disk_follows_the_prepared_profile_and_allowance() {
+    let part = mesh(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![[0, 1, 2]]);
+    let bvh = Bvh::new(&part);
+    for (shape, radius) in [
+        (CutterShape::Flat { diameter: 6.0 }, Some(3.0)),
+        (
+            CutterShape::Bull {
+                diameter: 6.0,
+                corner_radius: 1.0,
+            },
+            Some(2.0),
+        ),
+        (CutterShape::Ball { diameter: 6.0 }, None),
+    ] {
+        let cutter = Cutter::new(shape, 10.0).unwrap();
+        for allowance in [0.0, 0.25] {
+            let locator =
+                Locator::new(&bvh, &cutter, allowance, &ToleranceBudget::finishing()).unwrap();
+            assert_eq!(
+                locator.cutting_bottom_disk(),
+                radius.map(|r| (-allowance, r))
+            );
+        }
+    }
+}
+
+#[test]
 fn pose_maps_tip_and_axis_and_stabilizes_near_both_poles() {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<ContactError>();

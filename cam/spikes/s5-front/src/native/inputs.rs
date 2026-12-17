@@ -1581,6 +1581,13 @@ fn roughing_boundary(
 ) -> Result<(Region2, Region2), String> {
     let spec: BoundarySpec = serde_json::from_value(value.clone())
         .map_err(|err| format!("Invalid roughing boundary: {err}"))?;
+    // The legacy Adaptive spelling already permitted overhang. New edits
+    // use the same explicit names as finishing.
+    let mode = if value["mode"] == "outside" {
+        ToolContainment::Overhang
+    } else {
+        spec.mode
+    };
     spec.validate()?;
     let invalid = |err| format!("Building the roughing boundary: {err}");
     let area = match spec.source {
@@ -1616,13 +1623,19 @@ fn roughing_boundary(
             let contour = Contour2::from_bulges(&vertices, true, 1e-6).map_err(invalid)?;
             Region2::from_contours(vec![contour], 1e-6).map_err(invalid)?
         }
-    };
-    // The legacy Adaptive spelling already permitted overhang. New edits
-    // use the same explicit names as finishing.
-    let mode = if value["mode"] == "outside" {
-        ToolContainment::Overhang
-    } else {
-        spec.mode
+        BoundarySource::ParallelLimits { picks } => {
+            let stock = serde_json::from_value(input.operation_setup["stock"].clone())
+                .map_err(|_| "Parallel limits require stock bounds in the operation frame.")?;
+            let radius = 0.5 * diameter;
+            let pitch = input.stock_sampling_pitch().unwrap_or(0.);
+            // Keep the caps clear even after tool containment moves the
+            // outline and when a coarser stock snapshot supplies the material.
+            let end_margin = chipwise_ops_prismatic::adaptive::air_margin(radius, pitch)
+                + mode.center_limit_offset(radius, spec.offset).abs();
+            chipwise_cam::engine::roughing_picks::parallel_limit_outline(
+                input.part, &picks, frame, stock, end_margin,
+            )?
+        }
     };
     roughing_boundary_regions(&area, mode, spec.offset, diameter, input.operation_setup)
 }

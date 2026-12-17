@@ -1,9 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { moveWindow, openingSpan, raster } from '../src/lib/stockSection.ts';
+import { gridMm, gridPitch, moveWindow, openingSpan, raster, stockReadout, stockSectionError } from '../src/lib/stockSection.ts';
 
 const w = {job:'A', rev:4, setup:'right', center:[10,20,-5], span:4, plane:'XZ', clock:7.5};
 const reply = { ...w, size:2, source:'planned', pitchMm:[.02, .01, .02], pixels:btoa('\x01\x00\x00\x01') };
+
+test('a thin stock estimate stays distinct from zero detected excess and missing data', () => {
+  const coarse = gridPitch([.4141, .4, .41]);
+  const local = gridPitch([.188, .185, .184]);
+  assert.equal(gridMm(coarse), '0.4141 mm');
+  assert.equal(gridMm(local), '0.188 mm');
+  assert.deepEqual(stockReadout(0, coarse), {text:'No excess detected on the 0.4141 mm grid', nearGrid:false});
+  assert.deepEqual(stockReadout(0, null), {text:'No excess detected in the sample', nearGrid:false});
+  assert.equal(stockReadout(null, coarse), null);
+  assert.deepEqual(stockReadout(.037, coarse), {text:'<0.1 mm stock estimate', nearGrid:true});
+  assert.deepEqual(stockReadout(.4141, coarse), {text:'≈0.4 mm stock estimate', nearGrid:true});
+  assert.deepEqual(stockReadout(.4142, coarse), {text:'≈0.4 mm stock estimate', nearGrid:true});
+  assert.deepEqual(stockReadout(.46, coarse), {text:'≈0.5 mm stock estimate', nearGrid:false});
+  assert.deepEqual(stockReadout(.2, local), {text:'≈0.2 mm stock estimate', nearGrid:false});
+  assert.deepEqual(stockReadout(1.84, coarse), {text:'≈1.8 mm stock estimate', nearGrid:false});
+  assert.equal(gridPitch([.4141, 0, .41]), null);
+  assert.equal(stockReadout(.037, null).text, 'Stock sampled here');
+  assert.equal(stockReadout(NaN, coarse), null);
+});
+
+test('section errors retain their diagnostics and suggest retries relevant to the request', () => {
+  const sweep = 'Stock inspection exceeds the local sweep budget for ray work';
+  assert.equal(stockSectionError('Simulation unavailable: ' + sweep, w),
+    'Stock section unavailable. ' + sweep +
+    '. Try a wider section, a different section position or an earlier playhead position.');
+  const moves = 'Stock inspection exceeds the playback move budget at this time';
+  assert.equal(stockSectionError(moves, w), 'Stock section unavailable. ' + moves + '. Try an earlier playhead position.');
+  const subdivision = 'Stock inspection could not subdivide this motion within its budget: Line 2628 exceeds the sweep subdivision limit or has invalid sampling inputs';
+  assert.equal(stockSectionError('Simulation unavailable: ' + subdivision, {...w, span:100, clock:0}),
+    'Stock section unavailable. ' + subdivision + '.');
+  const unknown = 'Simulation unavailable: The original blank could not be loaded';
+  assert.equal(stockSectionError(unknown, w), unknown);
+  assert.equal(stockSectionError('Section does not match this playback.', w), 'Section does not match this playback.');
+});
 
 test('the opening window includes the cutter and context within the supported range', () => {
   assert.equal(openingSpan(10), 20);

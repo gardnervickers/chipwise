@@ -524,6 +524,72 @@ fn new_workbench_setup_uses_stock_and_preserves_distinct_saved_offsets() {
 }
 
 #[test]
+fn rotary_axis_and_round_stock_replacement_apply_as_one_edit() {
+    use chipwise_cam::{BarAxis, Size, Stock};
+
+    let part = example_part();
+    let centre: [f64; 3] = std::array::from_fn(|i| (part.bbox.min[i] + part.bbox.max[i]) / 2.);
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.settings["machine"]["profileId"] = json!("xyza-table");
+    draft.add_setup("top", Some("vise")).unwrap();
+    draft
+        .edit(
+            "setupEdit",
+            Some("top"),
+            &json!({
+                "fixture":"none", "chuck":{}, "threeAxis":false,
+                "rotaryAxis":{"point":centre,"direction":[1,0,0]},
+                "stock":{"mode":"cylinder","axis":"x","grow":2,"ends":1}
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let previous = draft.settings["stock"].clone();
+    let too_narrow = draft.edit(
+        "setupEdit",
+        Some("top"),
+        &json!({
+            "x":{"direction":[0,1,0]},
+            "rotaryAxis":{"point":centre,"direction":[0,1,0]},
+            "stock":{"mode":"cylinder","axis":"y","diameter":0.001}
+        }),
+        None,
+        &part,
+    );
+    assert!(too_narrow.unwrap_err().contains("narrower than the part"));
+    assert_eq!(draft.settings["stock"], previous);
+    assert_eq!(
+        draft.setup_settings["top"]["rotaryAxis"]["direction"],
+        json!([1, 0, 0])
+    );
+    draft
+        .edit(
+            "setupEdit",
+            Some("top"),
+            &json!({
+                "x":{"direction":[0,1,0]},
+                "rotaryAxis":{"point":centre,"direction":[0,1,0]},
+                "stock":{"mode":"cylinder","axis":"y","grow":2,"ends":1}
+            }),
+            None,
+            &part,
+        )
+        .unwrap();
+    let job = draft.prepare(&part).unwrap();
+    assert!(matches!(
+        job.stock,
+        Stock::Round {
+            axis: BarAxis::Y,
+            diameter: Size::Grow(2.),
+            ..
+        }
+    ));
+    assert_eq!(job.setups[0].rotary_axis.unwrap().direction, [0., 1., 0.]);
+    assert!(job.setups[0].chuck.is_some());
+}
+
+#[test]
 fn workholding_picker_projects_native_modes_and_preserves_setup_overrides() {
     use chipwise_cam::Workholding;
 

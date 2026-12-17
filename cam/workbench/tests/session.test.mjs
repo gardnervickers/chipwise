@@ -13,7 +13,7 @@ const {api, ApiError} = await import('../src/api.ts');
 const turn = () => new Promise(setImmediate);
 const viewport = {
   active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
-  clearSetups() {}, placeSetup() {}, setPart() {}, layoutMachine() {}, home() {}, setOpen() {},
+  clearSetups() {}, placeSetup() {}, setPart() {}, setFixtures() {}, layoutMachine() {}, home() {}, setOpen() {},
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
   emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
   setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
@@ -277,4 +277,77 @@ test('assembly product picks review lost body roles and ignore superseded compar
   assert.equal(await applying, false);
   assert.equal(S.jobId, 'other');
   assert.equal(S.reimport, null);
+});
+
+test('job fragments switch the edit target, reject stale replies and restore a declined address', async t => {
+  const {openAddress} = await import('../src/app/session.ts');
+  const root = {inert:false};
+  const oldLocation = globalThis.location;
+  globalThis.location = {hash:'#job=original'};
+  document.getElementById = () => root;
+  t.after(() => {
+    globalThis.location = oldLocation;
+    delete document.getElementById;
+    S.geo = null;
+  });
+  t.mock.method(history, 'replaceState', (_, __, hash) => { location.hash = hash; });
+  const pending = Promise.withResolvers();
+  api.job = async id => {
+    if (id === 'slow') return pending.promise;
+    if (id === 'missing') throw new Error('Missing job');
+    return snapshot(id, 1, false);
+  };
+  await attach('original');
+  location.hash = '#job=slow';
+  const slow = openAddress();
+  assert.equal(root.inert, true);
+  location.hash = '#job=new';
+  await openAddress();
+  pending.resolve(snapshot('slow'));
+  await slow;
+  assert.equal(root.inert, false);
+  assert.equal(S.jobId, 'new');
+  let target;
+  await enqueue('edit', async id => { target = id; return {job:snapshot(id, 2, false)}; });
+  assert.equal(target, 'new');
+  location.hash = '#job=missing';
+  await openAddress();
+  assert.equal(location.hash, '#job=new');
+  assert.equal(S.jobId, 'new');
+  hideStart();
+  S.geo = {editor:{draft:{kind:'faces'}}};
+  location.hash = '#job=original';
+  await openAddress();
+  assert.equal(location.hash, '#job=new');
+  assert.equal(S.geo.editor.draft.kind, 'faces');
+  assert.equal(root.inert, false);
+});
+
+test('a late setup geometry reply cannot replace the newer scene', async t => {
+  const job = (id, rev) => {
+    const value = snapshot(id, rev, false);
+    value.setups[0].frame = {originModel:[rev, 0, 0]};
+    return value;
+  };
+  const previousFeatures = Promise.withResolvers();
+  t.mock.method(api, 'job', async id => job(id, 1));
+  t.mock.method(api, 'mesh', async (_id, _what, _setup, rev) => rev);
+  t.mock.method(api, 'features', async (_id, _setup, rev) =>
+    rev === 2 ? previousFeatures.promise : [rev]);
+  const parts = [];
+  t.mock.method(viewport, 'setPart', (_setup, payload) => parts.push(payload));
+
+  await attach('setup-scene');
+  await turn();
+  apply(job('setup-scene', 2));
+  await turn();
+  apply(job('setup-scene', 3));
+  await turn();
+  const key = S.sceneKey;
+  assert.ok(key);
+  previousFeatures.resolve([2]);
+  await turn();
+  assert.deepEqual(parts, [1, 3]);
+  assert.deepEqual(S.features.get('top'), [3]);
+  assert.equal(S.sceneKey, key);
 });

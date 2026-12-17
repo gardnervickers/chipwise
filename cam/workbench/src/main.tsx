@@ -47,7 +47,7 @@ if (viewport) {
   viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags(); });
   viewport.grab = grabAt;
   viewport.setHeat(stored('chipwise.workbench.heat') === '1');
-  window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', event => { if (!root.inert) onKey(event); });
   (window as any).__workbench = {S, viewport, redraw};
   void boot();
 }

@@ -87,6 +87,12 @@ fn validation_and_degenerate_cleanup_are_explicit() {
     assert_eq!(retained.triangle_normal(0), None);
     assert_eq!(retained.triangle_normal(1), None);
     assert_eq!(retained.triangle_area(1), Some(0.0));
+    let all_edges = retained.edge_adjacency();
+    for vertex in [0, 1, 2, 3, 4, u32::MAX] {
+        let mut expected = all_edges.clone();
+        expected.retain(|edge| edge.vertices.contains(&vertex));
+        assert_eq!(retained.incident_edges(vertex), expected);
+    }
     let dropped = build(indices, vec![FREE.id; 3], vec![FREE], true).unwrap();
     assert_eq!(dropped.triangles(), &[[0, 1, 2]]);
 }

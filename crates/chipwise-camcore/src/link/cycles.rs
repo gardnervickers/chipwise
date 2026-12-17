@@ -23,6 +23,12 @@ use super::{
     stock::{LocalStock, corners},
 };
 
+#[derive(Default)]
+struct CycleApproaches<'a> {
+    local_descent: &'a [f64],
+    blocked: Option<&'a mut Vec<(usize, usize, PlanError)>>,
+}
+
 impl StandardLinker<'_> {
     /// Link ordered fixed-axis holes using checked R-plane or initial-plane transfers.
     ///
@@ -39,7 +45,14 @@ impl StandardLinker<'_> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        self.link_cycle_strokes(axis, cycles, finish_at, job, env, None)
+        self.link_cycle_strokes(
+            axis,
+            cycles,
+            finish_at,
+            job,
+            env,
+            CycleApproaches::default(),
+        )
     }
 
     /// Keep blocked plunges for inspection. Every rapid, transfer and
@@ -54,7 +67,45 @@ impl StandardLinker<'_> {
         env: &PlanEnv<'_>,
         blocked: &mut Vec<(usize, usize, PlanError)>,
     ) -> Result<Vec<Span>, PlanError> {
-        self.link_cycle_strokes(axis, cycles, finish_at, job, env, Some(blocked))
+        self.link_cycle_strokes(
+            axis,
+            cycles,
+            finish_at,
+            job,
+            env,
+            CycleApproaches {
+                blocked: Some(blocked),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Try a lower R plane at each hole by extending its axial rapid approach.
+    /// Each requested descent is measured from the corresponding target's
+    /// existing R plane. Keep that plane if the lower approach cannot be
+    /// certified. Adjusted holes transfer at the original initial plane.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_cycles_with_local_approaches(
+        &self,
+        axis: Unit3,
+        cycles: &[(HoleCycle, HoleTarget)],
+        finish_at: Option<Point3>,
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+        local_descent: &[f64],
+        blocked: Option<&mut Vec<(usize, usize, PlanError)>>,
+    ) -> Result<Vec<Span>, PlanError> {
+        self.link_cycle_strokes(
+            axis,
+            cycles,
+            finish_at,
+            job,
+            env,
+            CycleApproaches {
+                local_descent,
+                blocked,
+            },
+        )
     }
 
     fn link_cycle_strokes(
@@ -64,7 +115,10 @@ impl StandardLinker<'_> {
         finish_at: Option<Point3>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        mut blocked: Option<&mut Vec<(usize, usize, PlanError)>>,
+        CycleApproaches {
+            local_descent,
+            mut blocked,
+        }: CycleApproaches<'_>,
     ) -> Result<Vec<Span>, PlanError> {
         env.cancellation.check(&job.op, Stage::Linking)?;
         let Some((_, first)) = cycles.first() else {
@@ -84,6 +138,9 @@ impl StandardLinker<'_> {
             return Err(invalid(
                 "Supply valid linking options and a finite, nonnegative allowance.",
             ));
+        }
+        if !local_descent.is_empty() && local_descent.len() != cycles.len() {
+            return Err(invalid("Supply one local approach distance per hole."));
         }
         if env.pose_obstacles.is_some() {
             return Err(invalid("Hole cycles require fixed part-frame obstacles."));
@@ -191,6 +248,41 @@ impl StandardLinker<'_> {
             travel_clearance: super::stock::travel_clearance(Some(stock), env.tolerance.total()),
         };
 
+        let adjusted = local_descent
+            .iter()
+            .zip(cycles)
+            .map(|(&descent, &(_, hole))| {
+                if !descent.is_finite() || descent <= CURVE_EPS || descent >= hole.depth {
+                    return Ok(None);
+                }
+                let top = hole.top - axis.get() * descent;
+                let home = return_tip(hole, axis);
+                checks.reset_avoid();
+                let route = rapid_route(&checks, home, top, home, axis)?;
+                let margin = checks.travel_margin(self.options.stock.margin);
+                let clear = checks
+                    .station_air(ToolPose { tip: top, axis }, margin)
+                    .and_then(|clear| {
+                        if clear {
+                            checks.exterior_transfer(&route)
+                        } else {
+                            Ok(false)
+                        }
+                    });
+                match clear {
+                    Ok(true) => Ok(Some(HoleTarget {
+                        top,
+                        depth: hole.depth - descent,
+                        retract: hole.retract + descent,
+                    })),
+                    Ok(false) => Ok(None),
+                    Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .collect::<Result<Vec<_>, PlanError>>()?;
+        let adjusted_at = |index| adjusted.get(index).copied().flatten();
+
         // A transfer floor keeps moves between holes at or above it: only
         // holes whose R planes already reach it move between them at R.
         // Without one, any checked R-plane transfer is used.
@@ -201,12 +293,14 @@ impl StandardLinker<'_> {
                 .is_none_or(|plane| (top - plane).dot(axis.get()) >= -CURVE_EPS)
         };
         let mut near = Vec::with_capacity(cycles.len().saturating_sub(1));
-        for pair in cycles.windows(2) {
+        for (index, pair) in cycles.windows(2).enumerate() {
             env.cancellation.check(&job.op, Stage::Linking)?;
             let from = pair[0].1.top;
             let to = pair[1].1.top;
             near.push(
-                reaches_minimum(from)
+                adjusted_at(index).is_none()
+                    && adjusted_at(index + 1).is_none()
+                    && reaches_minimum(from)
                     && reaches_minimum(to)
                     && checks
                         .try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
@@ -219,7 +313,7 @@ impl StandardLinker<'_> {
             checks.reset_avoid();
             let near_before = index > 0 && near[index - 1];
             let near_after = near.get(index).copied().unwrap_or(false);
-            let mut hole = spec;
+            let mut hole = adjusted_at(index).unwrap_or(spec);
             if near_before || near_after {
                 hole.retract = 0.0;
             }

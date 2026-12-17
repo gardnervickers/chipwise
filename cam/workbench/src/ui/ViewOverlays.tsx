@@ -7,10 +7,12 @@ import { InspectionControl, SectionMarker } from './StockInspection.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
 import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
+import { overlayGridPitch } from '../app/stockInspection.ts';
 import { setFocus } from '../app/select.ts';
 import { dragBottom, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
 import { consequenceWords, dismissConsequences, liveStatus } from '../app/feedback.ts';
 import { store } from '../lib/format.ts';
+import { gridMm, stockReadout } from '../lib/stockSection.ts';
 import '../styles/feedback.css';
 import { Icon, IconButton, cx } from './kit.tsx';
 
@@ -43,14 +45,14 @@ function Nav() {
 }
 
 // The stock-left colours: how thick the stock stands over the part, in mm.
-function Scale() {
-  version.value;
+function Scale({pitch}: {pitch: number}) {
   const stops = STOCK_SCALE.map(({mm, color}: any) => `${color} ${(scalePosition(mm) * 100).toFixed(1)}%`).join(',');
-  return <div class="scale" title="Estimated thickness of stock over the part, limited by the playback grid resolution.">
-    <div class="ramp" style={{background:`linear-gradient(90deg,${stops})`}} />
+  return <div class="scale stock-depth-scale" role="group" aria-label="Stock thickness legend">
+    <small title="Red also covers stock where the sampled directions found no model.">Estimated stock thickness (mm)</small>
+    <div class="ramp" aria-hidden="true" style={{background:`linear-gradient(90deg,${stops})`}} />
     <div class="ticks num">{STOCK_SCALE.map(({mm, unlabelled}: any, k: number) => unlabelled ? null :
       <span key={k} style={{left:`${(scalePosition(mm) * 100).toFixed(1)}%`}}>{k === STOCK_SCALE.length - 1 ? `${mm}+` : mm}</span>)}</div>
-    <small>mm of stock left</small>
+    <small title="Coarsest spacing of the 3D playback grid. Thin features can be missed or exaggerated.">3D grid {gridMm(pitch)} · Thin stock uncertain</small>
   </div>;
 }
 
@@ -73,14 +75,16 @@ function Layers() {
     set((n) => n + 1);
   };
   const stock = viewport.layers.stock !== false;
+  const pitch = stock && viewport.heat && !viewport.transition ? overlayGridPitch() : null;
   return <div class="layers">
-    <InspectionControl display={open} toggleDisplay={() => setOpen(!open)} />
+    <InspectionControl display={open} showThickness={pitch !== null} toggleDisplay={() => setOpen(!open)} />
+    {!open && pitch !== null && <Scale pitch={pitch} />}
     {open && <div class="pop" role="group" aria-label="Show or hide">
       {S.manifest.layers.filter((l: any) => l.id !== 'part').map((l: any) => <>
         <button key={l.id} class={cx('row', l.accent === 'amber' && 'amber')} aria-pressed={viewport.layers[l.id] !== false} onClick={() => toggle(l.id)}><i />{l.label}</button>
         {l.id === 'stock' && stock && <>
           <button class="row sub" aria-pressed={viewport.heat} onClick={heat} title="Colour the stock by how thick it stands over the part"><i />By thickness</button>
-          {viewport.heat && <Scale />}
+          {pitch !== null && <Scale pitch={pitch} />}
         </>}
       </>)}
     </div>}
@@ -146,11 +150,13 @@ function Lens() {
     return () => { observer.disconnect(); unsubscribe(); };
   }, [showing]);
   if (!lens) return null;
+  const pitch = lens.left == null ? null : overlayGridPitch();
+  const stock = lens.left == null ? null : stockReadout(lens.left, pitch);
   return <div class="lens" ref={box}>
     {lens.kind === 'tag' ? <>
       {lens.title && <div class={cx('what', lens.on && 'on')}><b>{lens.title}</b>{lens.word && <span class="rung">{lens.word}{lens.step ? ` ${lens.step}` : ''}</span>}</div>}
       {lens.no && <span class="no">{lens.no}</span>}
-      {lens.left != null && (lens.left > 0 ? <div class="left"><b>{lens.left < .01 ? '<0.01' : '≈' + lens.left.toFixed(lens.left < .1 ? 2 : 1)} mm</b> of stock left here</div> : <div>No stock detected here</div>)}
+      {stock && <div class="left">{stock.text}{stock.nearGrid && pitch !== null && <span class="sub"> · Near {gridMm(pitch)} grid scale</span>}</div>}
     </> : lens.kind === 'why' ? <span class="no">{lens.title}</span> : <>
       <div class="what"><b>{lens.title}</b></div>
       {lens.sub && <div class="sub">{lens.sub}</div>}

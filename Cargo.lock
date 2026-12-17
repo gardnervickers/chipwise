@@ -781,6 +781,7 @@ name = "chipwise-toolpath"
 version = "0.1.0"
 dependencies = [
  "chipwise-geom",
+ "chipwise-trig",
  "serde",
  "serde_json",
 ]

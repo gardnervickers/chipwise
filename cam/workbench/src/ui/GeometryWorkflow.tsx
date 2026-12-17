@@ -16,7 +16,7 @@ import { activeChain } from '../app/chains.ts';
 import { canPickWallRun, chooseScope, choosePicking, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
   geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
-import { GeometryEditor } from './GeometryEditor.tsx';
+import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
 import { GroupAllowances } from './GeometryGroups.tsx';
 import { SwarfGuides } from './SwarfGeometry.tsx';
@@ -100,6 +100,14 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
     saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
     coplanar={coplanarPicks(op)} seats={seatPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
     onLoops={(loops) => setContourLoops(op, loops)} onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
+}
+
+export function GeometrySelectionActions({op}: {op: any}) {
+  const editor = geometryEditor(op);
+  if (!editor.draft) return null;
+  return <GeometryDraftActions editor={editor} targets={targetsOf(op)} items={geometryItems(op)} caps={geometryCaps(op)}
+    seats={seatPicks(op)} saving={geometrySaving(op)} onEditor={(next) => setGeometryEditor(op, next)}
+    onTargets={(e) => geometryTargets(op, e)} onHover={(hover) => geometryListHover(op, hover)} />;
 }
 
 // The recognized features a click takes. Under a selection's head it has

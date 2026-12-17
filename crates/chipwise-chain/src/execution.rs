@@ -648,8 +648,8 @@ mod tests {
         machine: &MachineModel,
         setup: &Setup,
         index: Option<Joints>,
-        axis: Unit3,
-        certified: [bool; 2],
+        paths: &[Toolpath],
+        scene: &ClearanceScene<'_>,
         held: Option<Option<f64>>,
     ) -> Result<(LowerOutput, tcp::Posted), ChainError> {
         let stock = chipwise_stockview::AnalyticStock::new(BLOCK, 0.01).unwrap();
@@ -672,19 +672,18 @@ mod tests {
                 axis_lever_mm: None,
             },
         )]);
-        let paths = [crossings(axis, certified)];
-        let indexes: BTreeMap<_, _> = index
-            .map(|joints| ("rough".to_owned(), joints))
-            .into_iter()
+        let indexes: BTreeMap<_, _> = paths
+            .iter()
+            .filter_map(|path| index.map(|joints| (path.op.0.clone(), joints)))
             .collect();
         let incoming = BTreeMap::new();
         let mut output = lower_program(
             LowerInput {
-                paths: &paths,
+                paths,
                 machine,
                 setup,
                 tolerance: ToleranceBudget::finishing(),
-                scene: &ClearanceScene::new(),
+                scene,
                 stock: &stock,
                 tools: &tools,
             },
@@ -741,7 +740,16 @@ mod tests {
         // The level is along the tool axis from the work origin.
         let origin = machine.kinematics(setup).unwrap().forward([0.; 6]).tip;
         let level = BLOCK.support_height(axis) + 11. - axis.get().dot(Vec3::from_array(origin));
-        let post = |certified, held| post_crossings(machine, setup, index, axis, certified, held);
+        let post = |certified, held| {
+            post_crossings(
+                machine,
+                setup,
+                index,
+                &[crossings(axis, certified)],
+                &ClearanceScene::new(),
+                held,
+            )
+        };
         let posts = |result: Result<_, ChainError>| match result {
             Ok((output, _)) => output,
             Err(error) => panic!("{name}: {error}"),
@@ -832,6 +840,61 @@ mod tests {
                     assert!(floor.normal.angle_to(&axis) < 1e-9, "{name}");
                 }
             }
+        }
+    }
+
+    /// The two operations end and start well clear of the block. A jaw
+    /// beside them stands higher, even though the index does not change.
+    #[test]
+    fn same_index_transfer_clears_the_jaw_in_the_tool_direction() {
+        use chipwise_kinematics::LoweredItem;
+        let machine = bodiless("xyza-table");
+        let setup = Setup::default();
+        let mesh = chuck(0., true, rigs()[0].chuck);
+        let mut scene = ClearanceScene::new();
+        scene
+            .add_mesh("jaw", ObstacleKind::Fixture, &mesh, 2.)
+            .unwrap();
+        for angle in [90., -90.] {
+            let index = [0., 0., 0., angle, 0., 0.];
+            let axis = Unit3::new(Vec3::from_array(
+                machine.kinematics(&setup).unwrap().forward(index).axis,
+            ))
+            .unwrap();
+            let path = crossings(axis, [true; 2]);
+            let mut first = path.clone();
+            first.op = OpId("first".into());
+            let Span::ConstantAxis { moves, .. } = &mut first.spans[0] else {
+                unreachable!()
+            };
+            moves.truncate(3);
+            let paths = [first, path];
+            let post = |request| {
+                post_crossings(&machine, &setup, Some(index), &paths, &scene, Some(request))
+            };
+            let (output, _) = post(None).unwrap();
+            let link = output
+                .lowered
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    LoweredItem::Reposition(r) => {
+                        r.expanded.iter().find(|m| m.semantic == MoveKind::Link)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            // The first jaw reaches 38 mm along +Y. In -Y only the
+            // 30 mm body reaches that direction. Keep 2 mm plus 10 mm.
+            let expected = if axis.get().y > 0. { 50. } else { 42. };
+            for end in [link.from, link.to] {
+                assert!((end[1] * axis.get().y - expected).abs() < 1e-8, "{end:?}");
+                assert_eq!(end[3], angle);
+            }
+            assert!(link.tag.is_none());
+            assert!(
+                matches!(post(Some(60.)), Err(ChainError::Post(e)) if e.kind == tcp::ErrorKind::Readback)
+            );
         }
     }
 

@@ -259,6 +259,11 @@ impl<'a> NextPlanInput<'a> {
         self.chain.stock.is_some()
     }
 
+    /// The recorded incoming stock's largest cell pitch, if it is sampled.
+    pub fn stock_sampling_pitch(&self) -> Option<f64> {
+        self.chain.stock.and_then(StockView::sampling_pitch)
+    }
+
     /// The heights authored on this operation, as levels along its own
     /// axis, for a planner that links its own motion.
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {

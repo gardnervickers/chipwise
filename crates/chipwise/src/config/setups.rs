@@ -8,7 +8,7 @@ use super::{Draft, compat, native_origin, object, string};
 
 /// Edit keys that turn the part or set its heights. The rest are the
 /// setup's settings.
-const SETUP_KEYS: [&str; 11] = [
+const SETUP_KEYS: [&str; 12] = [
     "faceUp",
     "axes",
     "x",
@@ -20,6 +20,7 @@ const SETUP_KEYS: [&str; 11] = [
     "threeAxis",
     "chuck",
     "rotaryReversed",
+    "stock",
 ];
 
 /// The setup's heights after an edit: each of clearance and retract is
@@ -229,6 +230,20 @@ impl Draft {
         if setup.three_axis && !before.three_axis {
             settings.insert("rotaryAxis".into(), Value::Null);
         }
+        // A round blank can move with its setup axis. Validate the replacement
+        // stock and setup as one state so a failed edit leaves both intact.
+        let old_stock = if let Some(stock) = fields.get("stock") {
+            if index != 0 {
+                return Err("Edit the starting stock from the first setup.".into());
+            }
+            object(stock, "stock")?;
+            Some(std::mem::replace(
+                &mut self.settings["stock"],
+                stock.clone(),
+            ))
+        } else {
+            None
+        };
         self.engine.setups[index] = setup;
         let applied = if settings.is_empty() {
             self.prepare(part).map(drop)
@@ -244,6 +259,9 @@ impl Draft {
         };
         if let Err(reason) = applied {
             self.engine.setups[index] = before;
+            if let Some(stock) = old_stock {
+                self.settings["stock"] = stock;
+            }
             return Err(reason);
         }
         Ok(json!({"setupId":id}))

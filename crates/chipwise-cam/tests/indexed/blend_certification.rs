@@ -445,3 +445,19 @@ fn a_machine_with_bodies_posts_exact() {
     assert_eq!(options.path_mode, Some(PathMode::Exact));
     assert!(options.operation_blend_caps_mm.is_empty());
 }
+
+#[test]
+fn controller_rounding_with_machine_bodies_reports_the_missing_sweep() {
+    let machine = profiles::named("xyz").unwrap();
+    let options = certified(&machine, None, |options| options.path_mode = None);
+    assert_eq!(options.path_mode, None);
+    assert!(options.operation_blend_caps_mm.is_empty());
+    assert_eq!(options.unchecked_blends.len(), 1);
+    let warning = &options.unchecked_blends[0];
+    assert_eq!(warning.operation, OP);
+    assert_eq!(warning.at, None);
+    assert_eq!(
+        warning.reason,
+        "corner sweeps do not include the configured machine bodies"
+    );
+}

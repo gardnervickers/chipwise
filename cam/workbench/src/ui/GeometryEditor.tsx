@@ -42,6 +42,45 @@ export interface GeometryEditorProps {
   onHover: (hover: GeometryHover | null) => void,
 }
 
+type DraftActionsProps = Pick<GeometryEditorProps,
+  'targets' | 'items' | 'caps' | 'editor' | 'seats' | 'saving' | 'onEditor' | 'onTargets' | 'onHover'>;
+
+// The action row is outside the scrolling Geometry panel. Keep the draft's
+// target edit here, including the explicit choice between partial and full seats.
+export function GeometryDraftActions(p: DraftActionsProps) {
+  const {targets, items, caps, editor, seats, saving} = p;
+  const draft = editor.draft;
+  if (!draft) return null;
+  const partial = seats && extentOf(seats);
+  const apply = (complete = false) => {
+    const next = complete && seats ? pickFaces(draft, seats.extra, heldFaces(items, draft)) : draft;
+    const set = (next: Draft) => p.onEditor({...editor, draft:next});
+    if (!next) { set({...draft, message:'In another face set'}); return; }
+    const result = applyDraft(targets, items, next);
+    if ('error' in result) set({...next, message:result.error});
+    else {
+      // Keep the submitted pick available for undo if the save is refused.
+      if (next !== draft) set(next);
+      p.onTargets({...result, applied:next});
+    }
+  };
+  const cancel = () => { p.onHover(null); p.onEditor({...editor, draft:null}); };
+  const showFull = () => p.onHover({faces:seats!.extra});
+  const hideFull = () => p.onHover(null);
+  return <fieldset class="geometry-confirm" aria-label="Geometry selection" disabled={saving}
+    onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
+    <span class="geometry-confirm-state" role="status">{saving ? 'Saving selection…' : 'Selection pending'}</span>
+    <div class="acts">
+      <button type="button" class="btn quiet" onClick={cancel}>Cancel</button>
+      {partial ? <>
+        <button type="button" class="btn" onClick={() => apply()}>Use {partial.partial} only</button>
+        <button type="button" class="btn" onClick={() => apply(true)}
+          onPointerEnter={showFull} onPointerLeave={hideFull} onFocus={showFull} onBlur={hideFull}>Use full 360°</button>
+      </> : <button type="button" class="btn primary" disabled={!ready(draft, caps)} onClick={() => apply()}>{commitLabel(draft, targets)}</button>}
+    </div>
+  </fieldset>;
+}
+
 const CLOSURES: Record<string, string> = {tangent:'Tangent', closest:'Closest boundary', parallel:'Parallel', join:'Join the ends'};
 
 export function GeometryEditor(p: GeometryEditorProps) {
@@ -180,7 +219,7 @@ function SavedRow({row, joined, caps, busy, role, onHover, onEdit, onReverse, on
 // and shape, with its own picks' undo and redo beside them. After the first
 // pick a chain shows its options.
 function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
-  const {draft, caps, targets, items, editor, closures = [], saving} = p;
+  const {draft, caps, items, editor, closures = [], saving} = p;
   const id = useId();
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
@@ -190,20 +229,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const stray = Boolean(chain && misplaced(caps, chain));
   const message = draft.message || refused || (stray ? 'This toolpath takes no side or offset.' : '')
     || (p.row?.missing ? `${p.row.missing} missing ${draft.kind === 'chain' ? 'edge' : 'face'}${p.row.missing === 1 ? '' : 's'} will be dropped` : '');
-  // A STEP seam can make one click cover half a wall. Offer both scopes
-  // at the commit point. Neither changes the saved selection on hover.
   const partial = p.seats && extentOf(p.seats);
-  const apply = (complete = false) => {
-    const next = complete && p.seats ? pickFaces(draft, p.seats.extra, heldFaces(items, draft)) : draft;
-    if (!next) { set(null, 'In another face set'); return; }
-    const result = applyDraft(targets, items, next);
-    if ('error' in result) set({...next, message:result.error});
-    else {
-      // Keep the submitted pick available for undo if the save is refused.
-      if (next !== draft) set(next);
-      p.onTargets({...result, applied:next});
-    }
-  };
   const cancel = () => { p.onHover(null); p.onEditor({...editor, draft:null}); };
   const preview = (route: Chain | null) => p.onHover(route && {chain:route, closing:true});
   const words = chain && placementWords(chain);
@@ -258,17 +284,6 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
           {p.faceSources?.map((source, i) => <option key={i} value={i}>{source.label}</option>)}
         </select>
       </div>}
-      <div class="draft-actions">
-        <div class="acts">
-          <button type="button" class="btn small quiet" onClick={cancel}>Cancel</button>
-          {partial && p.seats ? <>
-            <button type="button" class="btn small" onClick={() => apply()}>Use {partial.partial} only</button>
-            <button type="button" class="btn small" onClick={() => apply(true)}
-              onPointerEnter={() => p.onHover({faces:p.seats!.extra})} onPointerLeave={() => p.onHover(null)}
-              onFocus={() => p.onHover({faces:p.seats!.extra})} onBlur={() => p.onHover(null)}>Use full 360°</button>
-          </> : <button type="button" class="btn small primary" disabled={!ready(draft, caps) || saving} onClick={() => apply()}>{commitLabel(draft, targets)}</button>}
-        </div>
-      </div>
       {chain && <div class="geo-opts">
         {caps.extensions && !chain.closed && <div class="fields" role="group" aria-label="Tangential extensions">
           <span class="flabel" title="Along the chain tangent, measured from each picked end">Along tangent</span>

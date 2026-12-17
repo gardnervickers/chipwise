@@ -132,6 +132,23 @@ struct Level {
 }
 
 impl WrappedPocket {
+    // A centreline slot uses the flanks of the tool as both finished
+    // walls. Never substitute it for an offset path with stock to leave.
+    fn require_full_width_cut(&self, ctx: &PatternCtx<'_>) -> Result<(), PlanError> {
+        if self.wall_allowance > 0. {
+            return Err(Self::error(
+                ctx,
+                None,
+                PlanErrorKind::CutterTooLarge,
+                format!(
+                    "The cutter cannot leave {} mm on each wall here. Set Leave on walls to zero for a full-width slot.",
+                    self.wall_allowance
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn error(
         ctx: &PatternCtx<'_>,
         location: Option<Point3>,
@@ -415,21 +432,19 @@ impl WrappedPocket {
             .offset(-margin, OffsetOptions::default())
             .map_err(invalid)?
             .region;
-        // A groove as wide as the cutter is a slot: one row down its middle
-        // cuts both walls, as a wrapped slot does (#364). Its walls keep no
-        // allowance.
+        // A groove as wide as the cutter can take a single centreline row.
         let slot = eroded.components().is_empty();
         if slot {
             eroded = region
                 .offset(-(cutter - SLOT_FIT_MM), OffsetOptions::default())
                 .map_err(invalid)?
                 .region;
-        }
-        if eroded.components().is_empty() {
-            if let Some(mut carried) = carried {
-                self.finish_rows(ctx, level, &mut carried.samples, passes)?;
+            if eroded.components().is_empty() {
+                // Let the caller report an unreachable level. Finishing
+                // a carried row here would count a cut at the wrong depth.
+                return Ok(None);
             }
-            return Ok(None);
+            self.require_full_width_cut(ctx)?;
         }
         // Rows run round the part. A region that winds round it, as a
         // helical groove does, and a slot have them run along it instead
@@ -1110,6 +1125,44 @@ fn next_id(ctx: &PatternCtx<'_>, passes: &[Pass]) -> Result<u32, PlanError> {
             "Too many pocket passes.",
         )
     })
+}
+
+/// Independent footprints on one cylinder. Finish a pocket's row stream
+/// before starting another. All transfers go through the ordinary linker.
+pub struct WrappedPockets(pub Vec<WrappedPocket>);
+
+impl Pattern for WrappedPockets {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        if self.0.is_empty() {
+            return Err(WrappedPocket::error(
+                ctx,
+                None,
+                PlanErrorKind::RegionEmpty,
+                "No wrapped pockets selected.",
+            ));
+        }
+        let mut passes = Vec::new();
+        for pocket in &self.0 {
+            for mut pass in pocket.generate(ctx)? {
+                let id = next_id(ctx, &passes)?;
+                match &mut pass {
+                    Pass::Chart { info, .. }
+                    | Pass::Guide { info, .. }
+                    | Pass::Poses { info, .. } => info.id = id,
+                }
+                passes.push(pass);
+            }
+        }
+        Ok(passes)
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/wrapped-pockets");
+        h.write_u64(self.0.len() as u64);
+        for pocket in &self.0 {
+            pocket.fingerprint(h);
+        }
+    }
 }
 
 impl Pattern for WrappedPocket {

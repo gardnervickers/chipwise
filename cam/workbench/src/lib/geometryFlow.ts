@@ -27,6 +27,7 @@ export interface GeometryRole {
 export interface GeometrySpec {
   label: string;
   absence: 'scope' | 'required' | 'settings';
+  parallelLimits?: boolean;
   scope?: {id: string, label: string, filter?: string};
   roles: GeometryRole[];
   alternatives?: string[][];

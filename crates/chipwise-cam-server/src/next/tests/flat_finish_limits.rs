@@ -50,6 +50,8 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
     )
     .await;
     let op = &depth["op"];
+    assert_eq!(op["params"]["openingMode"]["value"], "over");
+    assert_eq!(op["params"]["cutOverHoles"]["value"], 12.0);
     assert_eq!(op["params"]["stepdown"]["max"], 0.6, "{op}");
     // The raw top skin is more than the floor finish takes but within what
     // the cutter can: it plans, and the stepdown carries the warning.

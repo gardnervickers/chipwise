@@ -24,7 +24,7 @@ import { toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
-import { GeometryWorkflow, light } from './GeometryWorkflow.tsx';
+import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
@@ -260,7 +260,8 @@ export function OpPane({op: raw}: {op: any}) {
     <ToolPick op={op} editable={editable} id={id} />};
   for (const name of Object.keys(compound)) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
-      c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
+      c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit,
+        currentPath:op === raw && op.status === 'generated' && !S.job!.planning && !S.edits.size}} />;
   }
   const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context, warningsBelow:true,
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
@@ -345,6 +346,7 @@ export function OpPane({op: raw}: {op: any}) {
       return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(draft ? need && 'need' : warned ? 'warn' : dot && 'changed')} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
+    {group?.step.targets && <GeometrySelectionActions op={op} />}
     <div class="pbody">
       {body}
       {currentPath && pathNotes(op.readouts).map(({title, detail}) =>

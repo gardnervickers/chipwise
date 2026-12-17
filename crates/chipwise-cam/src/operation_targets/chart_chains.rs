@@ -17,7 +17,7 @@ pub(crate) fn picked_rotary_faces(geometry: &Value) -> Result<Vec<u32>, String> 
 
 /// Part-space samples and their authored STEP sources stay paired through
 /// the shared resolver. Cylindrical projection happens after reading the mount.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub(crate) struct ResolvedChains {
     #[serde(rename = "resolved_chains")]
     pub chains: Vec<crate::GeometryChain>,
@@ -32,13 +32,18 @@ impl ResolvedChains {
         }
         let resolved = Self::deserialize(geometry)
             .map_err(|error| format!("Invalid resolved rotary chains: {error}"))?;
-        if resolved.chains.is_empty()
-            || resolved.chains.len() != resolved.paths.len()
-            || resolved.paths.iter().any(|path| path.len() < 2)
+        resolved.validate()?;
+        Ok(Some(resolved))
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.chains.is_empty()
+            || self.chains.len() != self.paths.len()
+            || self.paths.iter().any(|path| path.len() < 2)
         {
             return Err("Each rotary chain needs its own path.".into());
         }
-        Ok(Some(resolved))
+        Ok(())
     }
 }
 
@@ -84,11 +89,24 @@ pub(crate) fn retained_geometry(kind: OpKind, source: &Value) -> Option<Value> {
     (!retained.is_empty()).then_some(Value::Object(retained))
 }
 
+fn floor_trims(part: &crate::Part, face: u64) -> Result<Option<ResolvedChains>, String> {
+    let Some(chains) = part.wrapped_floor_chains(face as usize, true)? else {
+        return Ok(None);
+    };
+    Ok(Some(ResolvedChains {
+        paths: resolve_paths(part, &chains)?
+            .into_iter()
+            .map(|path| path.into_iter().map(Point3::from_array).collect())
+            .collect(),
+        chains,
+    }))
+}
+
 pub(crate) fn wrapped_floor_geometry(part: &crate::Part, face: u64) -> Result<Value, String> {
     let mut geometry = json!({"target_faces": [face]});
-    if let Some(chains) = part.wrapped_floor_chains(face as usize, true)? {
-        geometry["part_chains"] = json!(resolve_paths(part, &chains)?);
-        geometry["resolved_chains"] = json!(chains);
+    if let Some(trims) = floor_trims(part, face)? {
+        geometry["part_chains"] = json!(trims.paths);
+        geometry["resolved_chains"] = json!(trims.chains);
     }
     Ok(geometry)
 }
@@ -214,25 +232,19 @@ fn rotary(
                     .ok_or("The picked floor needs resolved trims to limit it by a chain.")?;
                 geometry["floor_paths"] = json!(resolve_paths(surface.part, &wires)?);
             }
-            [_, _, _] if !explicit_chains => {
-                let wires = faces
+            _ if !explicit_chains => {
+                // Keep every selected face's own outer loop and islands together.
+                // Editing rows do not define pockets. The resolved rotary frame
+                // determines whether a face is a floor or part of a rounded slot.
+                let trims = faces
                     .iter()
-                    .map(|face| {
-                        let mut wires = surface.part.face_chains(*face as usize)?;
-                        if wires.len() != 1 {
-                            return Err("Each slot floor must have one boundary.".into());
-                        }
-                        Ok(wires.remove(0))
-                    })
+                    .map(|&face| floor_trims(surface.part, face))
                     .collect::<Result<Vec<_>, String>>()?;
-                geometry["floor_paths"] = json!(resolve_paths(surface.part, &wires)?);
-            }
-            [_, _, _] => {
-                return Err("Pick the three whole slot floors without a separate boundary.".into());
+                geometry["floor_trims"] = json!(trims);
             }
             _ => {
                 return Err(
-                    "Pick one groove floor, optionally with its two semicircular end floors."
+                    "A separate boundary can limit one wrapped floor. Pick whole floors together or limit each in its own operation."
                         .into(),
                 );
             }

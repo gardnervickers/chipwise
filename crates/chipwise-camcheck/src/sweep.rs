@@ -22,7 +22,7 @@ use chipwise_sim::verdict::{
     RemovalAuthorization, Simulation, simulate_poses_with_transfer_and_removal,
 };
 use chipwise_toolpath::{
-    CubicSpline, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span,
+    CubicSpline, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span, clearance::AxisArc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -458,7 +458,7 @@ impl SpanReplay<'_> {
         let axes = AxisArc::new(from.axis, to.axis, turn_hint).ok_or_else(|| {
             self.invalid("Supply an intermediate tool axis between opposite samples")
         })?;
-        let degrees = axes.angle.to_degrees();
+        let degrees = axes.angle().to_degrees();
         let distance = (to.tip - from.tip).length();
         if distance == 0.0 && degrees == 0.0 {
             return Ok(());
@@ -467,7 +467,7 @@ impl SpanReplay<'_> {
         if !intent.kind.is_cutting() || distance == 0.0 {
             duration = duration.max(degrees / RAPID_AXIS_DEG_S);
         }
-        let pieces = (axes.angle / FRAC_PI_2).ceil().max(1.0) as usize;
+        let pieces = (axes.angle() / FRAC_PI_2).ceil().max(1.0) as usize;
         let start = self.motion.cycle_time_s;
         let rate = degrees / duration;
         let mut previous = from;
@@ -592,49 +592,4 @@ impl SpanReplay<'_> {
 
 fn pose(tip: Point3, axis: Unit3) -> Pose {
     Pose { tip, axis }
-}
-
-struct AxisArc {
-    from: Unit3,
-    to: Unit3,
-    tangent: Vec3,
-    angle: f64,
-}
-
-impl AxisArc {
-    fn new(from: Unit3, to: Unit3, turn_hint: Option<Vec3>) -> Option<Self> {
-        let a = from.get().normalize();
-        let b = to.get().normalize();
-        let cross = a.cross(b);
-        let sine = cross.x.hypot(cross.y).hypot(cross.z);
-        let cosine = a.dot(b);
-        let angle = sine.atan2(cosine);
-        let tangent = if sine > 0.0 {
-            (cross / sine).cross(a)
-        } else if cosine > 0.0 {
-            Vec3::ZERO
-        } else {
-            let hint = turn_hint?;
-            Unit3::new(hint - a * hint.dot(a))
-                .unwrap_or_else(|| from.any_orthonormal_pair().0)
-                .get()
-        };
-        Some(Self {
-            from,
-            to,
-            tangent,
-            angle,
-        })
-    }
-
-    fn at(&self, fraction: f64) -> Unit3 {
-        if fraction <= 0.0 {
-            return self.from;
-        }
-        if fraction >= 1.0 {
-            return self.to;
-        }
-        let (sin, cos) = (fraction * self.angle).sin_cos();
-        Unit3::new(self.from.get() * cos + self.tangent * sin).unwrap_or(self.from)
-    }
 }

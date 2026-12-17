@@ -65,6 +65,8 @@ impl std::fmt::Display for EdgeReference {
 /// An unresolved or ambiguous slot has no reference.
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct GeometryIdentity {
+    // Required even for identity, so old unplaced imports are cache misses.
+    pub(crate) placed: bool,
     pub(crate) product: usize,
     pub(crate) faces: Vec<Option<ImportedEntity>>,
     pub(crate) edges: Vec<Option<ImportedEntity>>,
@@ -103,6 +105,7 @@ impl GeometryIdentity {
         }));
         Self {
             product: loaded.binding.part,
+            placed: loaded.placements[0] != haecceity::step::IDENTITY,
             faces,
             edges: unique_entities(edges),
             host_faces: Vec::new(),

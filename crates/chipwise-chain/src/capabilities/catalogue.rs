@@ -444,9 +444,9 @@ pub(super) const ROTARY_FINISH: &[Claim] = &[
         Radial,
         Xyz,
         Modes(&[
-            ("helix", CLEARANCE),
+            ("helix", RefuseCode("plan.assembly_contact")),
             ("sector", RefuseCode("plan.assembly_contact")),
-            ("one-way lines", CLEARANCE),
+            ("one-way lines", RefuseCode("plan.assembly_contact")),
             ("zigzag lines", RefuseCode("plan.contact_query")),
             ("offset helix", Pass),
         ]),

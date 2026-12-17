@@ -172,11 +172,13 @@ fn read_saved_draft(bytes: &[u8]) -> Result<draft::Draft, ApiError> {
 fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::Draft>), String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if !file["engine"].is_object() {
-        return chipwise_cam::authoring::read_job_value(file)
-            .map(|job| (job, None))
-            .map_err(|error| error.to_string());
+        let job =
+            chipwise_cam::authoring::read_job_value(file).map_err(|error| error.to_string())?;
+        job.check_step_frame(part)?;
+        return Ok((job, None));
     }
     let draft = draft::read_draft(file).map_err(|error| error.to_string())?;
+    draft.engine.check_step_frame(part)?;
     let limitations = draft.limitations_details();
     if !limitations.is_empty() {
         return Err(limitations

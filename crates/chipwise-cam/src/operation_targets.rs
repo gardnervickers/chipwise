@@ -30,6 +30,8 @@ mod feature_chains;
 pub use face_contours::{FaceContourLoops, FaceContours};
 pub(crate) use feature_chains::{level_circle_center, rim_chains as feature_rims};
 mod guide_chains;
+mod roughing_limit;
+pub(crate) use roughing_limit::RoughingLimit;
 pub use area_chains::OpenClosure;
 mod edge_faces;
 mod edge_loop;

@@ -47,37 +47,49 @@ impl<'a> Floors<'a> {
         )
     }
 
-    /// Coplanar model faces also occupy the mouth. A hole in the selection
-    /// can exist simply because another flat at that level was omitted.
-    pub(super) fn coplanar_material(
+    /// A hole in a selected floor may be a boss or an unselected flat.
+    /// Only project material at or above the rim: a descending side wall
+    /// must leave the mouth open to the lower floor.
+    pub(super) fn opening_obstacles(
         &self,
         level: &Level,
         near: Aabb2,
         options: OffsetOptions,
     ) -> Result<Region2, chipwise_geom::plane2d::Plane2dError> {
         let rim: BTreeSet<_> = level.triangles.iter().copied().collect();
-        let triangles = self
+        let mut triangles = Vec::new();
+        for (index, (triangle, face)) in self
             .mesh
             .triangles()
             .iter()
             .zip(self.mesh.face_of())
             .enumerate()
-            .filter_map(|(index, (triangle, face))| {
-                if rim.contains(&index) {
-                    return None;
+        {
+            if rim.contains(&index) {
+                continue;
+            }
+            let vertices = triangle.map(|vertex| self.local[vertex as usize]);
+            let epsilon = if self.tilted_planes.contains_key(face) {
+                TILTED_PLANE_SPREAD_MM
+            } else {
+                self.epsilon
+            };
+            let projected = vertices.map(Point3::truncate);
+            if !has_area(projected) || !near.intersects(&Aabb2::from_points(projected)) {
+                continue;
+            }
+            if vertices.iter().all(|p| p.z >= level.z - epsilon) {
+                triangles.push(projected);
+            } else if vertices.iter().any(|p| p.z > level.z + self.epsilon) {
+                let clipped = clip(&vertices, level.z, true);
+                for i in 2..clipped.len() {
+                    let tri = [clipped[0], clipped[i - 1], clipped[i]].map(Point3::truncate);
+                    if has_area(tri) {
+                        triangles.push(tri);
+                    }
                 }
-                let vertices = triangle.map(|vertex| self.local[vertex as usize]);
-                let epsilon = if self.tilted_planes.contains_key(face) {
-                    TILTED_PLANE_SPREAD_MM
-                } else {
-                    self.epsilon
-                };
-                let projected = vertices.map(Point3::truncate);
-                (vertices.iter().all(|p| (p.z - level.z).abs() <= epsilon)
-                    && has_area(projected)
-                    && near.intersects(&Aabb2::from_points(projected)))
-                .then_some(projected)
-            });
+            }
+        }
         Region2::from_projected_triangles(triangles, options.tolerance_mm)
     }
 
@@ -1032,7 +1044,7 @@ mod tests {
             cancellation: &Default::default(),
         };
         let geometry = Floors::new(&mesh, frame.inverse());
-        for fill in [0., 5.] {
+        for fill in [0., 3.9, 4., 5.] {
             let level = geometry
                 .levels(
                     ctx.op,
@@ -1051,14 +1063,14 @@ mod tests {
                 areas
                     .iter()
                     .any(|(centres, _)| centres.signed_clearance(in_opening) > 0.),
-                fill > 0.
+                fill >= 4.
             );
             assert_eq!(
                 areas
                     .iter()
                     .filter_map(|(_, extension)| extension.as_ref())
                     .any(|extension| extension.signed_clearance(Point2::new(11.4, 8.5)) > 0.),
-                fill > 0.
+                fill >= 4.
             );
         }
     }
@@ -1153,6 +1165,17 @@ mod tests {
                 )
                 .unwrap()
                 .remove(0);
+            // Check the mouth itself. The later cutter shadow can hide an
+            // erroneous cap over a boss but cannot undo its coverage demand.
+            let options = OffsetOptions::default();
+            let outline = geometry.outline(&level.triangles, options).unwrap();
+            let caps =
+                super::super::openings::caps(&geometry, &level, &outline, fill, options).unwrap();
+            assert_eq!(
+                caps.len(),
+                usize::from(open),
+                "insert {insert:?}, fill {fill}"
+            );
             let region = geometry
                 .regions(
                     &ctx,
@@ -1191,6 +1214,48 @@ mod tests {
                 .opening_floor_faces(fill, None, &budget, ctx.op, ctx.cancellation)
                 .unwrap();
             assert_eq!(added.contains(&FaceId(2)), open && insert == Some(-2.0));
+        }
+    }
+
+    #[test]
+    fn a_boss_and_a_recess_on_one_floor_have_independent_mouths() {
+        let budget = ToleranceBudget::finishing();
+        let op = OpId("mixed-mouths".into());
+        let target = Target::Faces((0..5).map(FaceId).collect());
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let cancellation = CancellationToken::default();
+        // Both 4 mm squares fit the width limit. The left is a raised boss.
+        // At the right, a slope reaches rim height at x=12 or x=13. Only
+        // the latter projects above the mouth, blocking the lower floor.
+        for (crossing, open) in [(12., true), (13., false)] {
+            let mut slope = rectangle(crossing - 1., crossing + 1., 5., 7., -1.);
+            slope[0].z = 1.;
+            slope[3].z = 1.;
+            let mesh = patches(&[
+                rectangle(0., 20., 0., 4., 0.),
+                rectangle(0., 20., 8., 12., 0.),
+                rectangle(0., 4., 4., 8., 0.),
+                rectangle(8., 12., 4., 8., 0.),
+                rectangle(16., 20., 4., 8., 0.),
+                rectangle(4., 8., 4., 8., 3.),
+                rectangle(12., 16., 4., 8., -2.),
+                slope,
+            ]);
+            let source = super::super::FloorResolution::resolve(
+                &mesh,
+                frame,
+                budget.total(),
+                &target,
+                None,
+                0.,
+                &op,
+                &cancellation,
+            )
+            .unwrap();
+            let added = source
+                .opening_floor_faces(4., None, &budget, &op, &cancellation)
+                .unwrap();
+            assert_eq!(added.contains(&FaceId(6)), open, "crossing {crossing}");
         }
     }
 

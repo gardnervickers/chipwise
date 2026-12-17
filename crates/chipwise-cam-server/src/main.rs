@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-use chipwise_cam::{Job, Part, analyse_step};
+use chipwise_cam::{Job, Part, analyse_step_product};
 use chipwise_cam_server::{
     plan_for_part, post_for_part, post_job_file_for_part, read_job_file, router_with_event_log,
     write_aligned_job_parts, write_atomic,
@@ -98,12 +98,29 @@ enum Action {
     },
 }
 
-fn read_part(step: &Path) -> Result<(Part, String), Box<dyn Error>> {
+fn read_part(step: &Path, job: Option<&[u8]>) -> Result<(Part, String), Box<dyn Error>> {
     let filename = step
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Expected a UTF-8 STEP filename")?;
-    let part = analyse_step(&fs::read(step)?)?;
+    // Load the product named by the saved job before interpreting its picks.
+    // The versioned reader still validates the complete job against that part.
+    let file = job
+        .map(serde_json::from_slice::<serde_json::Value>)
+        .transpose()?;
+    let product = file
+        .as_ref()
+        .and_then(|file| {
+            let job = if file["engine"].is_object() {
+                &file["engine"]
+            } else {
+                file
+            };
+            job["step"]["product"].as_u64()
+        })
+        .map(usize::try_from)
+        .transpose()?;
+    let part = analyse_step_product(&fs::read(step)?, product)?;
     Ok((part, filename.into()))
 }
 
@@ -150,17 +167,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
             axum::serve(listener, routes).await?;
         }
         Action::Plan { step, job, out } => {
-            let (part, filename) = read_part(&step)?;
+            let job = job.map(fs::read).transpose()?;
+            let (part, filename) = read_part(&step, job.as_deref())?;
             let job = match job {
-                Some(path) => read_job_file(&part, &fs::read(path)?)?,
+                Some(bytes) => read_job_file(&part, &bytes)?,
                 None => Job::default(),
             };
             let planned = plan_for_part(&part, &filename, job)?;
             write_atomic(&out, &serde_json::to_vec_pretty(&planned)?)?;
         }
         Action::AlignedPart { step, job, out } => {
-            let (part, filename) = read_part(&step)?;
-            write_aligned_job_parts(&part, &filename, &fs::read(job)?, &out)?;
+            let job = fs::read(job)?;
+            let (part, filename) = read_part(&step, Some(&job))?;
+            write_aligned_job_parts(&part, &filename, &job, &out)?;
         }
         Action::Post {
             step,
@@ -168,11 +187,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
             post,
             out,
         } => {
-            let (part, filename) = read_part(&step)?;
+            let job = job.map(fs::read).transpose()?;
+            let (part, filename) = read_part(&step, job.as_deref())?;
             let posted = match job {
-                Some(path) => {
-                    post_job_file_for_part(&part, &filename, &fs::read(path)?, post.as_deref())?
-                }
+                Some(bytes) => post_job_file_for_part(&part, &filename, &bytes, post.as_deref())?,
                 None => {
                     let mut job = Job::default();
                     if let Some(post) = post {

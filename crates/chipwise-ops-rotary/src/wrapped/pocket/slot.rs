@@ -170,6 +170,7 @@ impl WrappedPocket {
                 "The selected end floors must be below the start level.",
             ));
         }
+        self.require_full_width_cut(ctx)?;
         // Fit the complete centreline against the two side walls on the
         // floor. The same scaled footprint that trims ordinary rows defines
         // the part that can descend below the flat ends.
@@ -366,7 +367,7 @@ mod tests {
         let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 19., Unit3::Y).unwrap();
         let mut loops = slot_loops();
         let (floor, ends) = frame.rounded_slot(&loops, 0.01).unwrap();
-        let pocket = WrappedPocket {
+        let mut pocket = WrappedPocket {
             region: floor.region,
             start_level: 0.,
             final_level: floor.level,
@@ -379,7 +380,7 @@ mod tests {
             around: false,
             slot_ends: Some(ends),
         };
-        let run = |diameter| {
+        let run = |pocket: &WrappedPocket, diameter| {
             pocket.generate(&PatternCtx {
                 op: &OpId("groove".into()),
                 chart: frame.chart(),
@@ -391,7 +392,15 @@ mod tests {
                 cancellation: &Default::default(),
             })
         };
-        let passes = run(8.).unwrap();
+        pocket.wall_allowance = 0.2;
+        assert!(
+            run(&pocket, 8.)
+                .unwrap_err()
+                .to_string()
+                .contains("each wall")
+        );
+        pocket.wall_allowance = 0.;
+        let passes = run(&pocket, 8.).unwrap();
         let [Pass::Poses { samples, info }] = passes.as_slice() else {
             panic!("one continuous slot")
         };
@@ -415,7 +424,7 @@ mod tests {
         }
         assert!(deep);
         for diameter in [6., 9.] {
-            assert!(run(diameter).is_err())
+            assert!(run(&pocket, diameter).is_err())
         }
         for p in &mut loops[0] {
             p.x += 1.;

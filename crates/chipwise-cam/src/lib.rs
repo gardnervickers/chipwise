@@ -63,8 +63,8 @@ pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
     OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Place, Reference, RotaryLine, Setup,
-    SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepReference, Stock, StockAccuracy,
-    ToolLibrary, Workholding,
+    SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepFrame, StepReference, Stock,
+    StockAccuracy, ToolLibrary, Workholding,
 };
 pub use settings::{
     CoolantCause, CoolantMissing, CoolantRequest, JobPreferences, MachineOverrides, ToolSelection,
@@ -200,8 +200,8 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
 
 /// Analyse one product of a STEP file: the one named, or for a file of
 /// several (an assembly of one product per body) the one with the most
-/// faces. The file's other products are listed among the part's bodies,
-/// placed in its frame, so they can be picked as stock or fixture.
+/// faces. Machine its first occurrence in STEP document coordinates.
+/// Other occurrences and products use the same frame for stock and fixtures.
 pub fn analyse_step_product(bytes: &[u8], product: Option<usize>) -> Result<Part, String> {
     analyse_product(bytes, product, DEFAULT_MESH_LIMIT_MM)
 }
@@ -227,8 +227,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
         let file = part::File::of_bytes(std::path::Path::new("uploaded STEP"), bytes.to_vec())
             .map_err(|error| error.to_string())?;
         let product = product.unwrap_or_else(|| bodies::default_product(&file));
-        let loaded = file
-            .load(Some(product))
+        let loaded = chipwise_part_insight::load_placed_product(&file, Some(product))
             .map_err(|error| error.to_string())?;
         (file, loaded)
     };
@@ -259,7 +258,7 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
         plan::join_prongs(&mut analysis, &mesh)?;
     }
     let product = loaded.binding.part;
-    let others = bodies::other_products(&file, &loaded, &mesh, limit_mm)?;
+    let others = bodies::other_products(&file, product, limit_mm)?;
     analysis["product"] = json!(product);
     analysis["default_product"] = json!(bodies::default_product(&file));
     analysis["geometry_identity"] = json!(&identity);
@@ -1303,6 +1302,10 @@ fn plan_job(
     scope: PlanScope<'_>,
     assemblies: &job_policy::SetupAssemblies,
 ) -> Result<Planned, String> {
+    if !job.step.sha256.is_empty() {
+        job.check_step_frame(part)?;
+    }
+    job.step.frame = part.step_frame();
     for op in &mut job.operations {
         finish_selection::normalize_slopes(&mut op.overrides);
     }
@@ -1521,10 +1524,8 @@ fn plan_job(
     let outline = !matches!(scope, PlanScope::Paths { .. });
     let total = job.operations.iter().filter(|op| op.enabled).count();
     let mut done = 0;
-    let bar = job
-        .stock
-        .bar(part.bbox)?
-        .map(|bar| (bar.start, bar.end, bar.radius));
+    let bar_blank = job.stock.bar(part.bbox)?;
+    let bar = bar_blank.map(|bar| (bar.start, bar.end, bar.radius));
     let stock_builder = cache
         .stock_builder
         .clone()
@@ -2364,6 +2365,7 @@ fn plan_job(
                 operation.readouts["selectionFrame"] = json!({
                     "rotation": frame["rotation"],
                     "originModel": frame["origin_model"],
+                    "stockBounds": frame["stock"],
                 });
             }
             if let Some((planned, published)) = planned {
@@ -2841,6 +2843,7 @@ fn plan_job(
                 &library,
                 &job.material,
                 carried_centers.get(&program.setup).copied(),
+                bar_blank,
             ) else {
                 continue;
             };

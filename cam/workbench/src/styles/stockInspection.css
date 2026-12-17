@@ -1,5 +1,12 @@
 .section-switches { display: flex; gap: 6px; }
 .section-switches button:disabled { opacity: .52; }
+.section-switches .section-inspect { color: var(--accent); }
+.layers > .stock-depth-scale {
+  max-width: calc(100% - 12px); padding: 6px 10px; border-radius: 7px;
+  border: 1px solid var(--line); background: rgba(13,24,41,.94);
+}
+.stock-depth-scale small { color: var(--text-2); }
+.layers:has(.stock-section) > .stock-depth-scale { display: none; }
 .section-marker { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .section-marker path { fill: none; stroke: #ceefff; stroke-width: 1.5; filter: drop-shadow(0 0 2px #08111f); }
 .stock-section {
@@ -34,6 +41,7 @@
   position: absolute; pointer-events: none; max-width: 96%; border-radius: 5px;
   padding: 4px 7px; background: #0b182aef; color: #fff; font-size: 11px;
 }
+.section-image output small, .section-scale small { display: block; font-size: 10.5px; color: var(--text-2); }
 .section-rule circle { fill: #10213b; }
 .section-image svg { pointer-events: none; stroke: #f1f7ff; fill: none; stroke-width: 1.5; filter: drop-shadow(0 1px 1.5px #08111f); }
 .section-image text { font-size: 11px; letter-spacing: .02em; font-weight: 600; fill: #fff; stroke: none; }

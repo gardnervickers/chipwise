@@ -17,7 +17,7 @@ const {applyHold, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await imp
 const {edit, opAction} = await import('../src/app/edits.ts');
 const {changeKindOf, openActiveAdder, openAdder, pickKind, select, setFocus} = await import('../src/app/select.ts');
 const {setTargets} = await import('../src/app/picking.ts');
-const {chooseScope, editorGeometry, geometryEditor, geometryTargets, setGeometryEditor} = await import('../src/app/geometry.ts');
+const {cancelSurfaceAssignment, chooseScope, currentSurfaceAssignment, editorGeometry, geometryEditor, geometryTargets, setGeometryEditor, startSurfaceAssignment, surfaceGroupsWaiting} = await import('../src/app/geometry.ts');
 const {issuesHead} = await import('../src/app/menus.ts');
 const {idleEditor, itemsOf, startDraft} = await import('../src/lib/geometryEdit.ts');
 const {api} = await import('../src/api.ts');
@@ -30,9 +30,11 @@ const TOOL = {key:'toolId', label:'Tool', widget:'tool', editable:true};
 S.manifest = new Manifest({
   toolpathKinds:[
     {id:'face', name:'Face', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['planarUp'], edges:[], minCount:0,
-      geometry:{label:'Faces', absence:'scope', scope:{id:'model', label:'Setup model'}, roles:[{id:'primary', inputs:['faces']}]}}}},
+      geometry:{label:'Faces', absence:'scope', scope:{id:'model', label:'Setup model'}, roles:[{id:'primary', inputs:['faces']},
+        {id:'surfaceGroups', membership:'modelFaces', actions:['machine']}]}}}},
     {id:'slot', name:'Slot', schema:{fields:[TOOL], targets:{featureKinds:['pocket'], faces:['floor'], edges:[], minCount:1,
-      geometry:{label:'Slots', absence:'scope', scope:{id:'recognized-slots', label:'All slots', filter:'allSlots'}, roles:[{id:'primary', inputs:['faces','chain']}]}}}},
+      geometry:{label:'Slots', absence:'scope', scope:{id:'recognized-slots', label:'All slots', filter:'allSlots'}, roles:[{id:'primary', inputs:['faces','chain']},
+        {id:'surfaceGroups', membership:'resolvedGroups', actions:['machine']}]}}}},
     {id:'swarf', name:'Swarf', schema:{fields:[TOOL], targets:{featureKinds:[], faces:['surface'], edges:[], minCount:0, geometry:{label:'Surfaces', absence:'required', roles:[{id:'primary', inputs:['faces']}]}}}},
   ],
   featureKinds:[{id:'pocket', label:'Pocket'}], entityKinds:{setup:{label:'Setup', fields:[]}},
@@ -576,6 +578,19 @@ test('a surface row stays available for display during planning and follows the 
   assert.equal(editorGeometry(opOf('rough'), false).geometryGroups[0].params.additionalAxialStock, 0.2);
 });
 
+test('planning leaves model-based surface assignment available and guards resolved groups', async (t) => {
+  const srv = await open(t);
+  const initial = srv.jobs.get('job').snap;
+  apply({...clone(initial), rev:initial.rev + 1, planning:true, surfaceFaces:[42]});
+  const op = opOf('rough');
+  select(op.id);
+  S.geometryTab = op.id;
+  assert.equal(surfaceGroupsWaiting(op), false);
+  assert.equal(surfaceGroupsWaiting({...op, kind:'slot'}), true);
+  startSurfaceAssignment(op, 'machine');
+  assert.ok(currentSurfaceAssignment());
+  cancelSurfaceAssignment();
+});
 test('drafts belong to their preview: Discard and another job forget them', async (t) => {
   const srv = await open(t);
   srv.add('other', 1);

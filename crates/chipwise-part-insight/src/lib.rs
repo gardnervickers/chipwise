@@ -4,6 +4,7 @@ mod diff;
 mod features;
 mod geometry;
 mod model;
+mod placement;
 mod setup;
 mod text;
 mod threads;
@@ -19,6 +20,7 @@ use specify_core::part::LoadedPart;
 pub use diff::{Change, Diff, diff};
 pub use geometry::sampled_face_access;
 pub use model::*;
+pub use placement::load_placed_product;
 pub use text::{diff_text, report_text};
 pub use threads::{
     inferred_thread_depth, near_nominal_metric, recognize_thread_diameter, recognized_threads,
@@ -67,7 +69,8 @@ pub fn report_file(
     library: Option<&ToolLibrary>,
     options: Options,
 ) -> Result<Report, Error> {
-    let loaded = specify_core::part::load(path, None).map_err(|e| Error::Import(e.to_string()))?;
+    let file = specify_core::part::File::read(path).map_err(|e| Error::Import(e.to_string()))?;
+    let loaded = load_placed_product(&file, None)?;
     report_loaded(&loaded, library, options)
 }
 
@@ -78,8 +81,9 @@ pub fn report_bytes(
     library: Option<&ToolLibrary>,
     options: Options,
 ) -> Result<Report, Error> {
-    let loaded =
-        specify_core::part::load_bytes(source, bytes).map_err(|e| Error::Import(e.to_string()))?;
+    let file = specify_core::part::File::of_bytes(Path::new(source), bytes)
+        .map_err(|e| Error::Import(e.to_string()))?;
+    let loaded = load_placed_product(&file, None)?;
     report_loaded(&loaded, library, options)
 }
 

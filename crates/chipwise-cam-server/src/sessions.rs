@@ -1137,7 +1137,7 @@ impl App {
         if !state.accepts_revision(rev) {
             return Ok(());
         }
-        let draft = state.draft.clone();
+        let mut draft = state.draft.clone();
         job.phase(&mut state, "reading", 100);
         job.phase(&mut state, "features", 0);
         drop(state);
@@ -1151,6 +1151,14 @@ impl App {
                 return Err(message);
             }
         };
+        if let Err(message) = draft.engine.check_step_frame(&analyzed.part) {
+            let mut state = job.lock().map_err(|error| error.message)?;
+            if state.accepts_revision(rev) {
+                state.read_error = Some(message.clone());
+            }
+            return Err(message);
+        }
+        draft.engine.step.frame = analyzed.part.step_frame();
         let started = Instant::now();
         // The plan reports any error here with its operation context.
         let outline = draft.prepare_for_plan(&analyzed.part).and_then(|input| {
@@ -1167,6 +1175,7 @@ impl App {
         if !state.accepts_revision(rev) {
             return Ok(());
         }
+        state.draft.engine.step.frame = draft.engine.step.frame;
         state.part = Some(analyzed.part.clone());
         state.analyzed = Some(analyzed);
         if let Ok(planned) = outline {
@@ -3949,6 +3958,40 @@ mod tests {
         state.built.pass = None;
         assert_eq!(state.enter_pass(0), 2);
         assert_eq!(state.enter_pass(1), 3);
+    }
+
+    #[test]
+    fn document_placement_is_recorded_on_import_and_required_on_saved_setups() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let bytes = include_str!("../../../cam/fixtures/coupons/one-part-assembly.step").replace(
+            "#16 = CARTESIAN_POINT('',(0.,0.,0.))",
+            "#16 = CARTESIAN_POINT('',(6.,7.,8.))",
+        );
+        let sha = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        let job = Session::new("new".into(), 1, Draft::new("plate.step", &sha), None);
+        app.analyze(&job, 1, &sha, bytes.as_bytes()).unwrap();
+        let state = job.lock().unwrap();
+        let mut draft = state.draft.clone();
+        let part = state.read_part().unwrap();
+        assert_eq!(part.bbox.min, [-14., -8., 8.]);
+        assert_eq!(json!(draft.engine.step)["frame"], "document");
+        draft.engine.setups.push(chipwise_cam::Setup::default());
+        let read_cli = |job: &chipwise_cam::Job| {
+            crate::read_job_file(&part, &serde_json::to_vec(job).unwrap())
+        };
+        read_cli(&draft.engine).unwrap();
+        draft.engine.step.frame = None;
+        let error = read_cli(&draft.engine).err().unwrap();
+        assert!(error.contains("placement"));
+        let stale = Session::new("old".into(), 1, draft, None);
+        assert_eq!(
+            app.analyze(&stale, 1, &sha, bytes.as_bytes()).unwrap_err(),
+            error
+        );
+        assert_eq!(
+            stale.lock().unwrap().read_part().err().unwrap().message,
+            error
+        );
     }
 
     #[test]

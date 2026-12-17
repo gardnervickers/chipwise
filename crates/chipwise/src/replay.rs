@@ -47,7 +47,6 @@ use chipwise_sim::{
     playback,
     verdict::{RemovalAuthorization, Simulation, Unjudged, simulate_with_tiles, sweep_with_tiles},
 };
-use chipwise_toolpath::Feed;
 use chipwise_verify::{
     Context, axis_findings,
     clearance::{self, GougeMemo},
@@ -1252,11 +1251,7 @@ fn planned_feed(item: &LoweredItem) -> Option<f64> {
     let LoweredItem::Move(movement) = item else {
         return None;
     };
-    match movement.feed {
-        Feed::PerMinute(feed) => Some(feed),
-        Feed::PerRevolution(feed) => Some(feed * movement.spindle_rpm?),
-        Feed::Rapid => None,
-    }
+    movement.tip_feed_mm_min()
 }
 
 /// A setup lowered so that it can be viewed, and what that took.

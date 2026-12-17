@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
-use crate::intent::{RotaryBoundary, RotaryFrame, WrappedPocketIntent};
+use crate::intent::{RotaryBoundary, RotaryFrame, WrappedFloorIntent, WrappedPocketIntent};
 use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
 
 /// Ramp into each level no steeper than this.
@@ -84,6 +84,155 @@ struct PocketGeometry {
     around: Option<bool>,
     region: Option<Vec<Vec<[f64; 2]>>>,
     floor_paths: Option<Vec<Vec<Point3>>>,
+    floor_trims: Option<Vec<Option<ResolvedChains>>>,
+}
+
+fn resolve_floors(
+    input: &NextPlanInput<'_>,
+    frame: &WrapFrame,
+    authored: PocketGeometry,
+) -> Result<Vec<WrappedFloorIntent>, NextPlanError> {
+    let invalid = |message: String| super::input_error(input.operation, message);
+    let geometry = input.geometry;
+    let faces: Vec<_> = picked_rotary_faces(geometry)
+        .map_err(invalid)?
+        .into_iter()
+        .map(FaceId)
+        .collect();
+    let resolved = ResolvedChains::read(geometry).map_err(invalid)?;
+    let paths = resolved.as_ref().map(|resolved| resolved.paths.as_slice());
+    let floor_paths = authored.floor_paths.as_deref();
+    let floor_loops = |paths: &[Vec<Point3>]| {
+        frame
+            .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
+            .map_err(|error| invalid(error.to_string()))
+    };
+    let to_floor = |floor: WrappedFloor, faces, chains, slot_ends| WrappedFloorIntent {
+        faces,
+        boundary: RotaryBoundary {
+            region: floor.region,
+            around: floor.around,
+            chains,
+        },
+        floor_level_mm: floor.level,
+        slot_ends,
+    };
+    if let Some(trims) = authored.floor_trims {
+        if faces.len() < 2
+            || trims.len() != faces.len()
+            || resolved.is_some()
+            || floor_paths.is_some()
+            || authored.region.is_some()
+            || authored.floor_level_mm.is_some()
+            || authored.around.is_some()
+        {
+            return Err(invalid(
+                "Each picked wrapped pocket must keep its own floor trims.".into(),
+            ));
+        }
+        for trim in trims.iter().flatten() {
+            trim.validate().map_err(invalid)?;
+        }
+        // A rounded slot has exactly one cylindrical floor and two
+        // geometrically matched half-discs. Three independent cylinders
+        // cannot satisfy this test. Never group picks by count alone.
+        if let [Some(a), Some(b), Some(c)] = trims.as_slice()
+            && let ([one], [two], [three]) =
+                (a.paths.as_slice(), b.paths.as_slice(), c.paths.as_slice())
+            && let Ok((floor, ends)) = frame.rounded_slot(
+                &[one.clone(), two.clone(), three.clone()],
+                FLOOR_FACE_TOLERANCE_MM,
+            )
+        {
+            let chains = trims.into_iter().flatten().flat_map(|t| t.chains).collect();
+            return Ok(vec![to_floor(floor, faces, chains, Some(ends))]);
+        }
+        return faces
+            .into_iter()
+            .zip(trims)
+            .map(|(face, trims)| {
+                let (floor, chains) = match trims {
+                    None => (
+                        frame
+                            .floor_face(
+                                input.part_mesh().map_err(invalid)?,
+                                face,
+                                FLOOR_FACE_TOLERANCE_MM,
+                            )
+                            .map_err(|error| invalid(error.to_string()))?,
+                        Vec::new(),
+                    ),
+                    Some(trims) => (floor_loops(&trims.paths)?, trims.chains),
+                };
+                Ok(to_floor(floor, vec![face], chains, None))
+            })
+            .collect();
+    }
+    let floor = if let Some(loops) = authored.region {
+        if !faces.is_empty() || paths.is_some() || floor_paths.is_some() {
+            return Err(invalid(
+                "Choose either picked STEP geometry or an authored pocket region.".into(),
+            ));
+        }
+        WrappedFloor {
+            region: region(loops).map_err(invalid)?,
+            level: authored
+                .floor_level_mm
+                .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
+            around: authored.around.unwrap_or(false),
+        }
+    } else {
+        if authored.floor_level_mm.is_some() || authored.around.is_some() {
+            return Err(invalid(
+                "A chart floor level and full turn flag require an authored pocket region.".into(),
+            ));
+        }
+        match (faces.as_slice(), paths, floor_paths) {
+            ([], Some(paths), None) | ([_], Some(paths), None) => floor_loops(paths)?,
+            ([face], None, None) => frame
+                .floor_face(
+                    input.part_mesh().map_err(invalid)?,
+                    *face,
+                    FLOOR_FACE_TOLERANCE_MM,
+                )
+                .map_err(|error| invalid(error.to_string()))?,
+            ([_], Some(boundary), Some(trims)) => {
+                let mut floor = floor_loops(trims)?;
+                let (boundary, around) = frame
+                    .project_loops(boundary)
+                    .map_err(|error| invalid(error.to_string()))?;
+                // Use the authored branch to keep a seam crossing local,
+                // including when the selected floor runs a full turn.
+                if boundary != floor.region {
+                    floor.region = chipwise_camcore::select::intersect_chart_regions(
+                        frame.chart(),
+                        &boundary,
+                        &floor.region,
+                        Default::default(),
+                    )
+                    .map_err(|error| invalid(error.to_string()))?;
+                }
+                if floor.region.components().is_empty() {
+                    return Err(invalid(
+                        "The selected chains miss the wrapped pocket floor.".into(),
+                    ));
+                }
+                floor.around &= around;
+                floor
+            }
+            _ => {
+                return Err(invalid(
+                    "Wrapped pocket needs a floor or a closed region.".into(),
+                ));
+            }
+        }
+    };
+    Ok(vec![to_floor(
+        floor,
+        faces,
+        resolved.map_or_else(Vec::new, |resolved| resolved.chains),
+        None,
+    )])
 }
 
 impl NextPlanner for Planner {
@@ -160,134 +309,59 @@ impl NextPlanner for Planner {
                 ));
             }
         }
-        let faces: Vec<_> = picked_rotary_faces(geometry)
-            .map_err(invalid)?
-            .into_iter()
-            .map(FaceId)
-            .collect();
-        let resolved = ResolvedChains::read(geometry).map_err(invalid)?;
-        let paths = resolved.as_ref().map(|resolved| resolved.paths.as_slice());
-        let floor_paths = authored.floor_paths.as_deref();
-        let floor_loops = |paths: &[Vec<Point3>]| {
+        let wrap_face = authored.wrap_face;
+        let top_level_mm = authored.top_level_mm.unwrap_or(0.0);
+        let floors = resolve_floors(&input, &frame, authored)?;
+        for floor in &floors {
+            let bounds = floor.boundary.region.bounds();
             frame
-                .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
-                .map_err(|error| invalid(error.to_string()))
-        };
-        let mut slot_ends = None;
-        let WrappedFloor {
-            region,
-            level: floor,
-            around,
-        } = if let Some(loops) = authored.region {
-            if !faces.is_empty() || paths.is_some() || floor_paths.is_some() {
-                return Err(invalid(
-                    "Choose either picked STEP geometry or an authored pocket region.".into(),
-                ));
-            }
-            WrappedFloor {
-                region: region(loops).map_err(invalid)?,
-                level: authored
-                    .floor_level_mm
-                    .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
-                around: authored.around.unwrap_or(false),
-            }
-        } else {
-            if authored.floor_level_mm.is_some() || authored.around.is_some() {
-                return Err(invalid(
-                    "A chart floor level and full turn flag require an authored pocket region."
-                        .into(),
-                ));
-            }
-            match (faces.as_slice(), paths, floor_paths) {
-                ([], Some(paths), None) | ([_], Some(paths), None) => floor_loops(paths)?,
-                ([face], None, None) => frame
-                    .floor_face(
-                        input.part_mesh().map_err(invalid)?,
-                        *face,
-                        FLOOR_FACE_TOLERANCE_MM,
-                    )
-                    .map_err(|error| invalid(error.to_string()))?,
-                ([_], Some(boundary), Some(trims)) => {
-                    let mut floor = floor_loops(trims)?;
-                    let (boundary, around) = frame
-                        .project_loops(boundary)
-                        .map_err(|error| invalid(error.to_string()))?;
-                    // Use the authored branch to keep a seam crossing local,
-                    // including when the selected floor runs a full turn.
-                    if boundary != floor.region {
-                        floor.region = chipwise_camcore::select::intersect_chart_regions(
-                            frame.chart(),
-                            &boundary,
-                            &floor.region,
-                            Default::default(),
-                        )
-                        .map_err(|error| invalid(error.to_string()))?;
-                    }
-                    if floor.region.components().is_empty() {
-                        return Err(invalid(
-                            "The selected chains miss the wrapped pocket floor.".into(),
-                        ));
-                    }
-                    floor.around &= around;
-                    floor
-                }
-                ([_, _, _], None, Some(trims)) => {
-                    let (floor, ends) = frame
-                        .rounded_slot(trims, FLOOR_FACE_TOLERANCE_MM)
-                        .map_err(|error| invalid(error.to_string()))?;
-                    slot_ends = Some(ends);
-                    floor
-                }
-                _ => {
-                    return Err(invalid(
-                        "Wrapped pocket needs a floor or a closed region.".into(),
-                    ));
-                }
-            }
-        };
-        let bounds = region.bounds();
-        frame
-            .check_reachable(
-                &machine,
-                &mount,
-                bounds.min.y..=bounds.max.y,
-                REACH_TOLERANCE_RAD,
-            )
-            .map_err(|error| invalid(error.to_string()))?;
+                .check_reachable(
+                    &machine,
+                    &mount,
+                    bounds.min.y..=bounds.max.y,
+                    REACH_TOLERANCE_RAD,
+                )
+                .map_err(|error| invalid(error.to_string()))?;
+        }
         let stepdown = required(&STEPDOWN)?;
         let stepover = required(&STEPOVER)?;
         let intent = WrappedPocketIntent {
             frame: RotaryFrame::resolved(&frame, seam),
-            wrap_face: authored.wrap_face,
-            floor_faces: faces,
-            boundary: RotaryBoundary {
-                region,
-                around,
-                chains: resolved.map_or_else(Vec::new, |resolved| resolved.chains),
-            },
-            top_level_mm: authored.top_level_mm.unwrap_or(0.0),
-            floor_level_mm: floor,
+            wrap_face,
+            floors,
+            top_level_mm,
             wall_allowance_mm: number(&LEAVE_WALLS).unwrap_or(0.0),
-            slot_ends,
         };
         input.plan_intent(tool, intent, chain, |target| {
             let frame = target
                 .frame
                 .wrap()
                 .map_err(|err| invalid(err.to_string()))?;
-            let pattern = WrappedPocket {
-                region: target.boundary.region.clone(),
-                start_level: target.top_level_mm,
-                final_level: target.floor_level_mm,
-                stepdown,
-                stepover,
-                wall_allowance: target.wall_allowance_mm,
-                ramp_angle: RAMP_ANGLE_DEG.to_radians(),
-                wall_pass: true,
-                cut_feed_mm_min: feed,
-                around: target.boundary.around,
-                slot_ends: target.slot_ends,
-            };
+            let depth = target
+                .floors
+                .iter()
+                .map(|f| f.floor_level_mm)
+                .reduce(f64::min)
+                .ok_or_else(|| invalid("No wrapped floors selected.".into()))?;
+            let pattern = pocket::WrappedPockets(
+                target
+                    .floors
+                    .iter()
+                    .map(|floor| WrappedPocket {
+                        region: floor.boundary.region.clone(),
+                        start_level: target.top_level_mm,
+                        final_level: floor.floor_level_mm,
+                        stepdown,
+                        stepover,
+                        wall_allowance: target.wall_allowance_mm,
+                        ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+                        wall_pass: true,
+                        cut_feed_mm_min: feed,
+                        around: floor.boundary.around,
+                        slot_ends: floor.slot_ends,
+                    })
+                    .collect(),
+            );
             let mut planned = chain(
                 &OpInput {
                     op: OpId(operation.id().to_owned()),
@@ -300,7 +374,7 @@ impl NextPlanner for Planner {
                     fit_located_arcs: false,
                     collision_response: CollisionResponse::Fail,
                     allowance: 0.0,
-                    depth: target.floor_level_mm,
+                    depth,
                     feeds: MoveFeeds {
                         cut: feed,
                         lead: feed,

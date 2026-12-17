@@ -152,7 +152,33 @@ fn move_limits_return_unknown_and_allow_a_certified_near_miss() {
     };
     let result = swept_clearance(&fixture, &tool, &path, stalled).unwrap();
     assert!(
-        matches!(result.status, SweepStatus::Unknown { .. }),
+        matches!(&result.status, SweepStatus::Violation { s, report }
+            if *s == 0.5 && (report.min_margin + 0.04).abs() < 1e-12),
+        "{result:?}"
+    );
+
+    // Lowering the tip at the middle makes this a two-leg move. The
+    // fixed-line refinement cannot resolve it at the coarse tolerance.
+    let kink = PolylineMove::new(
+        &[path.pose(0.0), at(0.13, 0.0, 1.94), path.pose(1.0)],
+        &tool,
+    )
+    .unwrap();
+    let result = swept_clearance(&fixture, &tool, &kink, stalled).unwrap();
+    assert_eq!(result.evaluations, 2);
+    assert!(
+        matches!(
+            result.status,
+            SweepStatus::Unknown {
+                s_range: [0.0, 1.0]
+            }
+        ),
+        "{result:?}"
+    );
+    let result = swept_clearance(&fixture, &tool, &kink, options()).unwrap();
+    assert!(
+        matches!(&result.status, SweepStatus::Violation { s, report }
+            if *s == 0.5 && report.min_margin < 0.0),
         "{result:?}"
     );
 

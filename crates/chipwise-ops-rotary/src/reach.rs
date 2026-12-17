@@ -8,9 +8,11 @@
 //! takes seconds. It decides what a rotary finish attempts; the pipeline's
 //! clearance check still decides what is safe.
 
+use std::collections::HashMap;
+
 use chipwise_contact::{ContactFeature, LocateQuery, Locator};
 use chipwise_cutter::SegmentRole;
-use chipwise_geom::{Point3, TriMesh, Unit3};
+use chipwise_geom::{EdgeAdjacency, Point3, TriMesh, Unit3};
 
 /// Cosine of the widest angle between the tool and the surface at an edge
 /// or corner contact for that contact to count as on the face.
@@ -128,6 +130,8 @@ impl ReachMap {
             })
             .collect();
         let faces = mesh.face_of();
+        let bottom = locator.cutting_bottom_disk();
+        let mut fans = HashMap::new();
         let cells = locator
             .locate_batch(&queries)
             .into_iter()
@@ -140,16 +144,37 @@ impl ReachMap {
                 let facing = contact
                     .cc_normal
                     .is_some_and(|normal| normal.get().dot(query.axis.get()) >= FACING_COS);
+                let face = contact
+                    .touched
+                    .then_some(contact.triangle)
+                    .flatten()
+                    .and_then(|triangle| faces.get(triangle as usize))
+                    .map(|face| face.0);
+                let cutting = contact.role == SegmentRole::Cutting;
+                let mut inside = contact.feature == ContactFeature::Facet || facing;
+                if cutting
+                    && !inside
+                    && let Some(face) = face
+                    && let Some((z, radius)) = bottom
+                    && let ContactFeature::Vertex(vertex) = contact.feature
+                {
+                    let edges = fans
+                        .entry(vertex)
+                        .or_insert_with(|| mesh.incident_edges(vertex));
+                    inside = simultaneous_flat_support(
+                        mesh,
+                        edges,
+                        face,
+                        contact.tip + query.axis.get() * z,
+                        query.axis,
+                        radius,
+                    );
+                }
                 Ok(Reach {
                     radius: contact.t,
-                    face: contact
-                        .touched
-                        .then_some(contact.triangle)
-                        .flatten()
-                        .and_then(|triangle| faces.get(triangle as usize))
-                        .map(|face| face.0),
-                    inside: contact.feature == ContactFeature::Facet || facing,
-                    cutting: contact.role == SegmentRole::Cutting,
+                    face,
+                    inside,
+                    cutting,
                     // Only a touch inside a facet says how the surface leans;
                     // an edge's normal is an average across a corner.
                     tilt: contact
@@ -178,9 +203,8 @@ impl ReachMap {
         self.cells[row * self.columns + column % self.columns]
     }
 
-    /// Faces the cutter touches inside at least one of their triangles, by
-    /// increasing id. A face it only meets at an edge, or only with the
-    /// shank or holder, is not reached.
+    /// Faces touched in their interior by the cutting part, by increasing id.
+    /// A shared rim on its own does not establish reach.
     pub fn reached_faces(&self) -> Vec<u32> {
         let mut faces: Vec<u32> = self
             .cells
@@ -194,6 +218,57 @@ impl ReachMap {
     }
 }
 
+/// A flat bottom can touch a whole line while the locator reports only one
+/// endpoint on a sharp rim. Check the line at that same assembly pose.
+fn simultaneous_flat_support(
+    mesh: &TriMesh,
+    edges: &[EdgeAdjacency],
+    face: u32,
+    center: Point3,
+    axis: Unit3,
+    radius: f64,
+) -> bool {
+    edges.iter().any(|edge| {
+        // The edge must run through the same source face. A shared rim,
+        // open edge or non-manifold fan cannot establish an interior touch.
+        let [a, b] = edge.uses.as_slice() else {
+            return false;
+        };
+        if a.forward == b.forward
+            || ![a, b].iter().all(|side| {
+                mesh.face_of()[side.triangle as usize].0 == face
+                    && mesh
+                        .triangle_normal(side.triangle)
+                        .is_some_and(|normal| normal.get().dot(axis.get()) >= FACING_COS)
+            })
+        {
+            return false;
+        }
+        let [first, last] = edge.vertices.map(|i| mesh.vertices()[i as usize]);
+        let start = first - center;
+        let end = last - center;
+        let scale = first
+            .abs()
+            .max(last.abs())
+            .max(center.abs())
+            .max_element()
+            .max(radius);
+        let eps = 16.0 * f64::EPSILON * scale;
+        if start.dot(axis.get()).abs() > eps || end.dot(axis.get()).abs() > eps {
+            return false;
+        }
+        let edge = end - start;
+        let length_squared = edge.length_squared();
+        if length_squared <= eps * eps {
+            return false;
+        }
+        let along = (-start.dot(edge) / length_squared).clamp(0.0, 1.0);
+        // Strict overlap with the disk gives a point in the edge's
+        // interior, even if the closest point happens to be an endpoint.
+        (start + along * edge).length() < radius - eps
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
@@ -204,6 +279,38 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_tangent_point_or_a_shared_rim_is_not_interior_support() {
+        // Two slopes meeting along X at Y=3. The disk lies in the XZ plane.
+        let center = Vec3::Y * 3.0;
+        let corners = vec![
+            center - Vec3::X,
+            center + Vec3::X,
+            center - Vec3::Z - Vec3::Y * 0.2,
+            center + Vec3::Z - Vec3::Y * 0.2,
+        ];
+        let supports = |other_face, point| {
+            let mesh = TriMesh::new(
+                corners.clone(),
+                vec![[0, 1, 2], [1, 0, 3]],
+                vec![FaceId(0), FaceId(other_face)],
+                (0..=1)
+                    .map(|id| FaceInfo {
+                        id: FaceId(id),
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .collect(),
+                MeshBuildOptions::default(),
+            )
+            .unwrap();
+            simultaneous_flat_support(&mesh, &mesh.incident_edges(0), 0, point, Unit3::Y, 1.0)
+        };
+        assert!(supports(0, center - 1.99 * Vec3::X));
+        assert!(!supports(0, center - 2.0 * Vec3::X));
+        assert!(!supports(0, center + 1e-6 * Vec3::Y));
+        assert!(!supports(1, center));
+    }
 
     /// A round 6 in radius along X from -5 to 5, its side face 0 and its
     /// ends face 1, with a flat 1 deep on its +Z side as face 2.

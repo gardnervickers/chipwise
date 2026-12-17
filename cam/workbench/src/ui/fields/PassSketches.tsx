@@ -94,6 +94,14 @@ export const passSketches = {
     {note(137,35,'Earlier layers',grey)}{note(134,75,'Skim',gold)}
   </>),
   rowPaths: () => sketch(rowPair(),92),
+  floorOpenings: () => sketch(<>
+    {[0,140].map((x,i) => <g key={x} transform={`translate(${x+16} 10)`}>
+      {part('M0 12H31V55H77V12H108V68H0Z')}
+      {i ? arrow(3,9,105,9) : <>{arrow(3,9,29,9)}{arrow(79,9,105,9)}</>}
+      {span(31,35,77,35)}
+      {note(54,88,i ? 'Machine over' : 'Keep openings')}
+    </g>)}
+  </>,110),
   floorPaths: () => sketch(<>
     {rowPair()}
     {[0,140].map((x,i) => <g key={x} transform={`translate(${x+18} 95)`}>

@@ -149,6 +149,18 @@ impl Joints<'_> {
         // The inspection path compiles the entire program in a single call.
         // Bound remote curved segments as well as sweeps retained in the slab.
         let mut remaining = INSPECTION_SEGMENTS;
+        let mut work_left = INSPECTION_SWEEP_WORK;
+        let mut charged = 0;
+        let mut charge = |sweeps: &SweepCompiler<'_>| -> Result<(), SweepError> {
+            sweeps.charge_local_sweeps(
+                charged,
+                INSPECTION_SWEEP_BYTES,
+                &mut work_left,
+                canceled,
+            )?;
+            charged = sweeps.sweep_count();
+            Ok(())
+        };
         for (offset, movement) in self.moves.iter().enumerate() {
             let index = offset + first;
             sweeps.check_canceled(canceled)?;
@@ -217,14 +229,15 @@ impl Joints<'_> {
                 for (i, (layer, from, to)) in pieces.into_iter().enumerate() {
                     if i % 64 == 0 {
                         sweeps.check_canceled(canceled)?;
+                        if INSPECTION {
+                            charge(sweeps)?;
+                        }
                     }
                     sweeps.layer_span(tool, layer, span(from.f, to.f, from.pose, to.pose))?;
                 }
             }
-            if INSPECTION && sweeps.sweep_count() > INSPECTION_SWEEPS {
-                return Err("Stock inspection exceeds the local sweep budget"
-                    .to_owned()
-                    .into());
+            if INSPECTION {
+                charge(sweeps)?;
             }
         }
         Ok(())
@@ -235,7 +248,8 @@ impl Joints<'_> {
 // also generate ray intersections in the local window.
 const INSPECTION_SEGMENTS: usize = 1_048_576;
 const INSPECTION_MOVE_SEGMENTS: usize = 65_536;
-const INSPECTION_SWEEPS: usize = 16_384;
+const INSPECTION_SWEEP_BYTES: usize = 8 << 20;
+const INSPECTION_SWEEP_WORK: usize = 16 << 20;
 
 /// A bounded, uncached local replay. Keep the same kinematics, attribution
 /// and clock even for moves that turn out to miss the requested section.

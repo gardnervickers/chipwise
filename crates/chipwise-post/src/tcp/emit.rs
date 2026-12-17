@@ -231,6 +231,9 @@ pub(super) struct Plan<'a> {
     pub pieces: Vec<Piece>,
     /// Every move of the program, with its item, in execution order.
     pub moves: &'a [(usize, &'a TcpMove)],
+    /// Program offsets of this stretch's local item and move line maps.
+    pub first_item: usize,
+    pub first_move: usize,
     pub dwells: Vec<(usize, f64)>,
     pub frame: Frame,
     pub kin: Box<dyn Kinematics>,
@@ -570,6 +573,7 @@ pub(super) fn emit<'a>(
         .iter()
         .map(|(&key, &index)| (key, &request.lowered.splines[index]))
         .collect();
+    let first_move = moves.partition_point(|(item, _)| *item < stretch.items.0);
     let mut writer = Writer {
         blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
         request,
@@ -592,7 +596,7 @@ pub(super) fn emit<'a>(
         pending_m6: None,
         stretch,
         line: 0,
-        move_index: moves.partition_point(|(item, _)| *item < stretch.items.0),
+        move_index: first_move,
         at: first.map(|(item, motion)| At { item, motion }),
         native_splines,
         spline_sources,
@@ -603,6 +607,8 @@ pub(super) fn emit<'a>(
             kin,
             tool_table,
             moves,
+            first_item: stretch.items.0,
+            first_move,
             multi,
             pivot: switch == Some(Switch::Pivot),
             vector: multi && options.orientation == Orientation::Vector,
@@ -2227,7 +2233,12 @@ impl<'a> Writer<'a> {
                     joints(previous, self.angles),
                     joints(target, rotary),
                     nominal,
-                );
+                    gauge,
+                    motion
+                        .tip_feed_mm_min()
+                        .ok_or_else(|| self.bad("Missing pivot feed"))?,
+                )
+                .ok_or_else(|| self.bad("Invalid turning feed or rotary geometry"))?;
                 if !(nominal > 0.0 && seconds.is_finite() && seconds > 0.0) {
                     return Err(self.bad("A turning feed move has no positive duration"));
                 }

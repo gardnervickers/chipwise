@@ -279,6 +279,22 @@ const COMMON: &[(&Setting, Card)] = &[
         ),
     ),
     (&PATTERN, ROWS),
+    (
+        &FLOOR_OPENINGS,
+        Card(
+            "Crossing openings",
+            "floorOpenings",
+            "Keep openings excludes the cutter center and can leave a strip beside a wall. Machine over lets the cutter cross at floor height. Over and into also targets eligible lower floors.",
+        ),
+    ),
+    (
+        &CUT_OVER_HOLES,
+        Card(
+            "Maximum opening width",
+            "floorOpenings",
+            "An opening qualifies when the largest circle that fits inside it is no wider than this limit. The default follows the tool diameter. Set zero to keep openings.",
+        ),
+    ),
     (&LINKING, ROWS),
     (
         &PASS_ANGLE,
@@ -712,7 +728,7 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         Card(
             "Floor pattern",
             "floorPaths",
-            "Rows cross the floor at a fixed angle. One-way keeps the stroke direction. Alternating rows reverse it. Offsets follow the outline, working out from the middle or in from the edge.",
+            "Rows cross the floor at a fixed angle. One-way keeps the stroke direction. Alternating rows reverse it. For a winding channel, try offsets to follow the bends and reduce re-entry.",
         ),
     ),
     (

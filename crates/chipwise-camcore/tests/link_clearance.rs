@@ -121,6 +121,34 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
     assert_eq!(returns, [3.5, 3.5, 3.5], "{raised:?}");
     assert_eq!(floored(0.5), spans);
 
+    // One lower station clears the stock, one enters it. Both retain the
+    // original drilling depth, and transfers involving the lower station
+    // use the common initial plane.
+    let local = linker
+        .link_cycles_with_local_approaches(
+            Unit3::Z,
+            &holes,
+            None,
+            &job,
+            &env,
+            &[0.75, 1.75, 0.0],
+            None,
+        )
+        .unwrap();
+    let targets: Vec<_> = local
+        .iter()
+        .flat_map(|span| match span {
+            Span::Cycle { holes, .. } => holes.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[0].top.z, -0.25);
+    assert_eq!(targets[1].top.z, holes[1].1.top.z);
+    assert_eq!(targets[2].top.z, holes[2].1.top.z);
+    assert!(targets.iter().all(|hole| hole.top.z - hole.depth == -2.0));
+    assert!(targets.iter().all(|hole| hole.top.z + hole.retract == 4.0));
+
     // A valid approach can still drive the drill through the part.
     holes[0].1.depth = 4.0;
     let gouge = linker

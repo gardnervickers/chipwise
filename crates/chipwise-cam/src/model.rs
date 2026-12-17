@@ -16,6 +16,50 @@ pub struct StepReference {
     /// faces when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product: Option<usize>,
+    /// Required where product definition and document coordinates differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<StepFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepFrame {
+    Document,
+}
+
+impl crate::Part {
+    /// The source digest and product already identify the exact placement.
+    /// Only placed products need to distinguish jobs authored in the old
+    /// product-definition coordinates from jobs authored in the file frame.
+    pub fn step_frame(&self) -> Option<StepFrame> {
+        self.model
+            .as_ref()
+            .is_some_and(crate::PartModel::placed)
+            .then_some(StepFrame::Document)
+    }
+}
+
+impl Job {
+    /// Check before resolving any saved coordinates, picks or setup axes.
+    pub fn check_step_frame(&self, part: &crate::Part) -> Result<(), String> {
+        if self
+            .step
+            .product
+            .is_some_and(|product| product != crate::bodies::product(part))
+        {
+            return Err("Job names a different STEP product".into());
+        }
+        if self.step.frame != part.step_frame()
+            && (self.step.frame.is_some()
+                || !self.setups.is_empty()
+                || !self.operations.is_empty()
+                || !self.bodies.is_empty()
+                || !self.fixtures.boxes().is_empty())
+        {
+            return Err("This job does not confirm the STEP document placement. Reopen the STEP and recreate the setups and toolpaths in the placed model.".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

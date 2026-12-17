@@ -259,14 +259,15 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
             facts.extend(rotary_band(&goal.band));
             Readout::new(span.into(), facts)
         }
-        Target::WrappedPocket(goal) => Readout::new(
-            format!("Wrap R{} mm", number(goal.frame.radius_mm)),
-            vec![
-                mm("Top level", goal.top_level_mm),
-                mm("Floor level", goal.floor_level_mm),
-                mm("Wall stock", goal.wall_allowance_mm),
-            ],
-        ),
+        Target::WrappedPocket(goal) => {
+            let datum = goal.frame.radius_mm;
+            wrapped_radii(
+                datum,
+                goal.top_level_mm,
+                goal.wall_allowance_mm,
+                goal.floors.iter().map(|floor| floor.floor_level_mm),
+            )
+        }
         Target::WrappedTrace(goal) => Readout::new(
             count(goal.strokes.len(), "wrapped trace"),
             vec![mm("Wrap radius", goal.frame.radius_mm)],
@@ -293,6 +294,36 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
         "summary": view.summary,
         "groups": view.groups,
     }))
+}
+
+// Heights and inspection use absolute radii. The wrap reference need not
+// be the stock surface or any of the selected floors.
+fn wrapped_radii(
+    datum: f64,
+    top: f64,
+    wall_stock: f64,
+    floors: impl Iterator<Item = f64>,
+) -> Readout {
+    let radii: Vec<_> = floors.map(|level| datum + level).collect();
+    let summary = match &radii[..] {
+        [one] => format!("Floor R{} mm", number(*one)),
+        [first, rest @ ..] if rest.iter().all(|r| r == first) => {
+            format!("{} · R{} mm", count(radii.len(), "floor"), number(*first))
+        }
+        _ => count(radii.len(), "floor"),
+    };
+    Readout::new(
+        summary,
+        vec![
+            mm("Top radius", datum + top),
+            mm("Wall stock", wall_stock),
+            mm("Wrap reference radius", datum),
+        ],
+    )
+    .sites(
+        radii.into_iter().map(|r| vec![mm("Floor radius", r)]),
+        |i| format!("Floor {}", i + 1),
+    )
 }
 
 fn holes(group: &HoleIntent) -> Readout {
@@ -654,6 +685,20 @@ fn rotary_band(band: &RotaryBandIntent) -> Vec<Fact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_readout_distinguishes_each_cut_radius_from_the_wrap_datum() {
+        let view = |floors: &[f64]| wrapped_radii(21., 1., 0.15, floors.iter().copied());
+        let one = view(&[-4.]);
+        assert_eq!(one.summary, "Floor R17 mm");
+        assert_eq!(one.groups[0].facts[0].value, 22.);
+        assert_eq!(one.groups[0].facts[2].value, 21.);
+        assert_eq!(view(&[-4., -4.]).summary, "2 floors · R17 mm");
+        let mixed = view(&[-4., -2.5]);
+        assert_eq!(mixed.summary, "2 floors");
+        assert_eq!(mixed.groups[1].facts[0].value, 17.);
+        assert_eq!(mixed.groups[2].facts[0].value, 18.5);
+    }
 
     #[test]
     fn one_different_site_keeps_every_identity_even_below_display_precision() {

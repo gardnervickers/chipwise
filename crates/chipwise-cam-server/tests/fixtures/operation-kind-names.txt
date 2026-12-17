@@ -177,6 +177,8 @@ setting modelBoreDepth
 setting modelBoreEndZ
 setting model_bore_depth_mm
 setting model_bore_end_z_mm
+setting multipleDepths
+setting multiple_depths
 setting nearRuledTolerance
 setting near_ruled_tolerance_mm
 setting offsetPasses

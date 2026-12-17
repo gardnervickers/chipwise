@@ -1026,10 +1026,15 @@ async fn mutate(
             // with the same setups, so picking goes on while a plan is made.
             // Accepting a finding needs that finding's own plan. Any other edit
             // replaces the plan in progress.
-            let picks = match edit.action {
-                "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
-                "batch" => workbench::batch_needs_plan(&edit.body),
-                _ => false,
+            let picks = if edit.action == "batch" {
+                workbench::batch_needs_plan(state.editable_draft(), &edit.body)
+            } else {
+                workbench::needs_pick_plan(
+                    state.editable_draft(),
+                    edit.action,
+                    edit.target.as_deref(),
+                    &edit.body,
+                )
             };
             let prior = if picks && !edits_geometry_groups {
                 state.pick_plan(&part)
@@ -1346,6 +1351,11 @@ async fn reimport(
                     .await
                     .map_err(|error| ApiError::new(error.status(), error.body_text()))?
                     == "true";
+            }
+            Some("occurrence" | "instance" | "body") => {
+                return Err(ApiError::invalid(
+                    "Only the first occurrence of a STEP product can be machined",
+                ));
             }
             Some("product") => {
                 let text = field

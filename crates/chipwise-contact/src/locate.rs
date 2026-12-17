@@ -277,6 +277,15 @@ impl<'m> Locator<'m> {
         })
     }
 
+    /// Axial position relative to the programmed tip and radius of the
+    /// prepared envelope's lowest cutting disk, including any allowance.
+    /// A point contact or a noncutting bottom has no such disk.
+    pub fn cutting_bottom_disk(&self) -> Option<(f64, f64)> {
+        let first = self.pieces.first()?;
+        let radius = first.low.cap_radius();
+        (first.role == SegmentRole::Cutting && radius > 0.0).then(|| (first.low.lowest_z(), radius))
+    }
+
     /// Selects the scalar reference or detected SIMD backend for batches.
     pub fn with_backend(mut self, backend: ContactBackend) -> Self {
         self.backend = backend;

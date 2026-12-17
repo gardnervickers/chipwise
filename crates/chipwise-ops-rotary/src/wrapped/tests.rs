@@ -324,7 +324,7 @@ mod pocket {
         )
         .unwrap();
         let period = std::f64::consts::TAU * RADIUS;
-        let groove = |lead: f64, width: f64| {
+        let groove = |lead: f64, width: f64, wall_allowance: f64| {
             let turns = 1.2;
             let rise = lead * turns;
             let loops = vec![vec![
@@ -347,6 +347,7 @@ mod pocket {
                 .collect();
             WrappedPocket {
                 region: Region2::from_contours(contours, 1e-9).unwrap(),
+                wall_allowance,
                 ..pocket()
             }
             .generate(&PatternCtx {
@@ -360,7 +361,7 @@ mod pocket {
                 cancellation: &Default::default(),
             })
         };
-        let helix = |lead: f64| groove(lead, 4.0);
+        let helix = |lead: f64| groove(lead, 4.0, 0.);
         let passes = helix(14.0).unwrap();
         // Every piece of rows ramps in from above the bar, so the tool can
         // reach its start whatever the level above left there (#354). Wall
@@ -406,7 +407,10 @@ mod pocket {
         // middle at each level, the same distance from both walls (#364).
         // Across its slant it is as wide as the cutter.
         let width = 2.0 * CUTTER / 0.97;
-        let slot = groove(14.0, width).unwrap();
+        let too_tight = groove(14., width, 0.1).unwrap_err();
+        assert!(too_tight.to_string().contains("each wall"));
+        assert!(groove(14., width + 1., 0.1).is_ok());
+        let slot = groove(14.0, width, 0.).unwrap();
         let cuts: Vec<&PoseSample> = slot
             .iter()
             .flat_map(|pass| match pass {
@@ -437,7 +441,7 @@ mod pocket {
             let offset = off(turn).min(off(1.0 - turn));
             assert!(offset < 0.1, "{offset} at {:?}", sample.tip);
         }
-        assert!(groove(14.0, 2.0 * CUTTER - 0.3).is_err());
+        assert!(groove(14.0, 2.0 * CUTTER - 0.3, 0.).is_err());
     }
 }
 

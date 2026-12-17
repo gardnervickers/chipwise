@@ -120,6 +120,7 @@ impl Document {
     /// reference is set to this part's hash.
     pub fn new(part: Part, mut job: Job) -> Self {
         job.step.sha256 = part.sha256().to_owned();
+        job.step.frame = part.inner().step_frame();
         Self {
             part,
             job,
@@ -137,6 +138,8 @@ impl Document {
                 "The job was saved for a different part.".into(),
             ));
         }
+        job.check_step_frame(part.inner())
+            .map_err(Error::InvalidJob)?;
         Ok(Self::new(part, job))
     }
 
@@ -168,11 +171,13 @@ impl Document {
         struct RestorePartBinding<'a> {
             job: &'a mut Job,
             sha256: String,
+            frame: Option<chipwise_cam::StepFrame>,
         }
 
         impl Drop for RestorePartBinding<'_> {
             fn drop(&mut self) {
                 self.job.step.sha256 = std::mem::take(&mut self.sha256);
+                self.job.step.frame = self.frame;
             }
         }
 
@@ -181,6 +186,7 @@ impl Document {
         let binding = RestorePartBinding {
             job: &mut self.job,
             sha256: self.part.sha256().to_owned(),
+            frame: self.part.inner().step_frame(),
         };
         change(binding.job);
         rev

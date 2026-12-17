@@ -12,7 +12,7 @@ const turn = () => new Promise(setImmediate);
 
 setViewport({
   active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
-  clearSetups() {}, placeSetup() {}, setPart() {}, layoutMachine() {}, home() {}, setOpen() {},
+  clearSetups() {}, placeSetup() {}, setPart() {}, setFixtures() {}, layoutMachine() {}, home() {}, setOpen() {},
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
   emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
   setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},

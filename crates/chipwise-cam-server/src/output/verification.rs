@@ -1,6 +1,7 @@
 //! Locate and group lowered replay findings while retaining their IDs.
 //!
-//! Planning leftovers explain intentional residual stock alongside replay findings.
+//! Verification progress tracks replay completion. The leftover count covers
+//! reported findings. The deviation mesh shows the remaining stock.
 
 use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;

@@ -182,12 +182,95 @@ fn pocket_crossing_the_seam_preserves_the_inner_island_and_levels() {
         panic!()
     };
     assert_eq!(pocket.frame.radius_mm, 7.);
-    assert!(!pocket.boundary.around);
-    let region = &pocket.boundary.region;
+    let [floor] = &pocket.floors[..] else {
+        panic!()
+    };
+    assert!(!floor.boundary.around);
+    let region = &floor.boundary.region;
     assert_eq!(region.bounds().min.to_array(), [0., -6.]);
     assert_eq!(region.bounds().max.to_array(), [8., 6.]);
     assert_eq!(region.components()[0].holes.len(), 1);
-    assert_eq!([pocket.top_level_mm, pocket.floor_level_mm], [0.25, -0.75]);
+    assert_eq!([pocket.top_level_mm, floor.floor_level_mm], [0.25, -0.75]);
+}
+
+#[test]
+fn whole_wrapped_floors_keep_independent_levels_seams_and_passes() {
+    let part = bar();
+    // Independent cylinders, including one crossing the seam. Three faces
+    // must not turn this selection into a groove with rounded ends.
+    let trim = |x: f64, y: f64, z: f64, edge: &str| {
+        json!({
+            "resolved_chains":[{"edges":[edge],"closed":true}],
+            "part_chains":[[
+                [x, -y, z], [x+8., -y, z], [x+8., y, z], [x, y, z], [x, -y, z]
+            ]]
+        })
+    };
+    let trims = [
+        trim(0., 3., 4., "edge-1"),
+        trim(12., 3.6, -4.8, "edge-2"),
+        trim(24., 3.3, 4.4, "edge-3"),
+    ];
+    for n in [2, 3] {
+        let target = inspect(
+            &part,
+            OpKind::WrappedPocket,
+            json!({"target_faces": &[4, 6, 8][..n], "floor_trims":&trims[..n]}),
+            &|op, _| {
+                assert!((op.depth + 2.).abs() < 1e-9);
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: None,
+                    stock: None,
+                    cutter: &Cutter::new(CutterShape::Flat { diameter: 3. }, 8.).unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                let mut deepest = vec![f64::INFINITY; n];
+                for (i, pass) in op.pattern.generate(&ctx)?.iter().enumerate() {
+                    let Pass::Poses { info, samples } = pass else {
+                        panic!()
+                    };
+                    assert_eq!(info.id, i as u32);
+                    let j = (samples[0].tip.x / 12.).floor() as usize;
+                    // A single prepared cut must never bridge the land.
+                    assert!(
+                        samples
+                            .iter()
+                            .all(|s| (0.0..=8.).contains(&(s.tip.x - j as f64 * 12.)))
+                    );
+                    deepest[j] = deepest[j].min(info.depth);
+                }
+                for (actual, expected) in deepest.into_iter().zip([-2., -1., -1.5]) {
+                    assert!((actual - expected).abs() < 1e-9);
+                }
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+        let Target::WrappedPocket(pocket) = target else {
+            panic!()
+        };
+        assert_eq!(pocket.floors.len(), n);
+        for (i, floor) in pocket.floors.iter().enumerate() {
+            assert_eq!(floor.faces, [FaceId(4 + i as u32 * 2)]);
+            assert_eq!(floor.boundary.chains[0].edges, [format!("edge-{}", i + 1)]);
+            let b = floor.boundary.region.bounds();
+            assert!(b.max.y - b.min.y < 10.);
+            assert!(floor.slot_ends.is_none());
+        }
+    }
+    let mut bad = trims[1].clone();
+    bad["part_chains"][0][1][2] = json!(-2.);
+    let result = inspect(
+        &part,
+        OpKind::WrappedPocket,
+        json!({"target_faces":[4,6], "floor_trims":[trims[0],bad]}),
+        &|_, _| panic!("must not cut only the good floor"),
+    );
+    assert!(result.is_err());
 }
 
 #[test]

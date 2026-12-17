@@ -77,6 +77,18 @@ Follow the copy's event stream while editing. The server can reclaim unattended 
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
+Model coordinates use the STEP document frame in millimetres. The selected
+product's first occurrence is machined. Other occurrences share that frame
+and can serve as stock or fixtures. The bodies response marks additional
+occurrences with `canMachine:false`. A product change loads its first
+occurrence. Missing or ambiguous assembly placements fail import.
+
+When that occurrence has a nonidentity placement, a saved job records
+`step.frame:"document"` under the engine job. Opening an older job with
+setups, operations or body selections for that product requires recreating
+them against the placed model. Its STEP checksum alone cannot distinguish
+coordinates authored before placement was applied.
+
 Model comparison reports `faces` and `edges` in the original model's numbering.
 Each has `kept`, `moved` and `lost` counts. Resized selections are counted
 separately by the length of `resizedIds`. Empty ID lists are omitted.
@@ -346,6 +358,15 @@ wall pass with tangent arc leads. The default is 0.15 mm, capped at half the
 tool-center orbit radius. Set it to zero to omit the separate finish pass.
 `leaveWalls` and `leaveFloors` set stock remaining after machining.
 
+Wrapped Pocket accepts several cylindrical floors about the same rotary axis
+in `targets.faces`. Each floor keeps its own boundary, angular extent and
+bottom radius, including across the zero angle. The wrap radius is the
+reference cylinder for measuring arc length. The operation shares the tool,
+stepdown, stepover and `params.leaveWalls` across floors. Use separate
+operations for different allowances. A slot matching one cylindrical floor
+and two half-round ends is cut as one region. A cutter that just fits the
+slot cannot also leave positive stock on both walls.
+
 `targetsAuthored` distinguishes an explicit request, including an intentional clear, from the absence of a request. Send `{"targets":{"empty":true}}` to clear the primary selection. Include any independent limits to keep. The operation waits for geometry even if its method supports whole-part scope. The saved job keeps the selection once, in `engine.operations[].targets`. Parallel, waterline and scallop finishes report their contact faces in `planFaces` when resolved.
 
 ### Geometry groups
@@ -378,7 +399,11 @@ An adjustment may be negative if its total stays finite and nonnegative.
 An explicit `cutOverHoles` value gives the maximum enclosed opening width
 for a cap on that row. Zero keeps the opening. The cap defines pass geometry.
 The operation opening policy supplies the default when the row has no cap
-setting.
+setting. Flat finish defaults to machining over enclosed openings up to one
+tool diameter wide. Changing the tool updates the inherited width. An explicit
+width stays fixed. Keep openings excludes tool centers from openings, which
+can leave narrow crescents beside walls. Crossing a mouth does not select
+its floor for machining.
 
 Preserve the order and authored settings of other rows. Send only local
 settings in the patch. Remove a field to inherit its operation value and
@@ -411,6 +436,15 @@ including after indexing. Other sources are `{"kind":"silhouette"}` (the
 projected target triangles for finishing, or the whole part mesh for
 roughing and automatic finishing) and
 `{"kind":"rectangle","minX":0,"maxX":40,"minY":5,"maxY":30}` (operation XY).
+Adaptive Roughing also accepts
+`{"kind":"parallelLimits","picks":["face-12","edge-31"]}`. In the workbench,
+choose **Pick two limits** under Geometry. Pick planar faces parallel to the
+tool axis, or straight edges that project to lines in operation XY. The two
+projected lines must be distinct and parallel. The cutting area spans the
+stock along those lines, with the ends open for entry. The saved picks
+resolve again at the current index and work origin. This source accepts
+`inside`, `center`, and `overhang` containment.
+
 `offset` is signed in millimetres and defaults to zero. Positive tightens
 `inside` and expands the outline in the other modes. Each mode acts on the
 filled region, including any inner loops. Expanding the region moves its

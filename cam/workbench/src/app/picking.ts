@@ -21,6 +21,7 @@ import { toModel, toWork } from '../../contracts/items.js';
 import { resizeStockPreview } from '../../contracts/setuppanel.js';
 import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '../lib/geometryFlow.ts';
 import { axialCapabilities, axialRimAtWallEnd, axialRimPick, axialRimsShareHole, axialRimWalls, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
+import { limitLine, limitOverlay, limitPair } from '../lib/parallelLimits.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
@@ -32,7 +33,7 @@ import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geom
 import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandleGeometry, stockHandles, stockNow, axisMapOf } from './setup.ts';
-import { orient, withPending } from './edits.ts';
+import { edit, orient, withPending } from './edits.ts';
 import { num } from '../lib/format.ts';
 import { update } from './view.ts';
 
@@ -117,6 +118,8 @@ export function pickChip(): PickChip | null {
     return {what, state};
   }
   if (box !== 'cut') {
+    const parallel = parallelPick(op);
+    if (parallel) return {what:'Between limits', state:parallel.first ? 'Pick the opposing face or edge' : 'Pick the first face or edge'};
     const live = liveField(op);
     if (!live) return null;
     const chips = compoundChips(widgetOf(live.field), live.state.value);
@@ -482,6 +485,13 @@ export function hover(detail: any) {
   }
   if (!detail) {
     hideLens();
+    const parallel = parallelPick(openOp());
+    if (parallel) {
+      parallel.hover = null;
+      showPicks();
+      syncPlanes();
+      viewport.canvas.style.cursor = 'grab';
+    }
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
     if (S.hover || S.geoAim) { S.hover = S.geoAim = null; showPicks(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
@@ -509,6 +519,9 @@ export function hover(detail: any) {
   if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
   if (stockHover(detail)) return;
   if (zeroPicking()) { zeroHover(detail); return; }
+  const limitOp = openOp();
+  const parallel = parallelPick(limitOp);
+  if (parallel) { hoverParallel(limitOp, parallel, detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
     const hit = viewport.pick(detail.x, detail.y);
@@ -583,6 +596,8 @@ export function click(detail: any) {
   if (zeroPicking()) { pickZero(detail); return; }
   // When no pick box is armed, a click can inspect a feature's allowances.
   const open = openOp();
+  const parallel = parallelPick(open);
+  if (parallel) { pickParallel(open, parallel, detail); return; }
   if (open && !pickBox(open) && !S.live?.slot) {
     if (surfaceAssignmentDraft(open)) {
       const faces = pointSurfaceAssignmentFace(open, detail);
@@ -802,6 +817,77 @@ function refreshPicks(op: any) {
 
 // ---------- pick lists other than Cuts ----------
 
+function parallelPick(op: any) {
+  return op && S.geometryTab === op.id && S.live?.op === op.id ? S.live.parallel : null;
+}
+
+function limitFrame(op: any) {
+  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  const chart = op.orientation ? !S.job?.planning && op.readouts?.selectionFrame : setup?.frame;
+  return setup?.frame && chart ? {setup, chart, stock:op.orientation ? chart.stockBounds : setup.stockBounds} : null;
+}
+
+function limitFeature(id: string) {
+  const ladder = ladderOf(viewport.active);
+  return id.startsWith('face-') ? ladder?.faceOf.get(id) : ladder?.edges.find((edge: any) => edge.id === id);
+}
+
+function aimParallel(op: any, draft: any, detail: any) {
+  const frame = limitFrame(op);
+  if (!frame) return {why:'Waiting for the operation frame'};
+  const ladder = ladderOf(viewport.active);
+  const hit = viewport.pick(detail.x, detail.y);
+  const face = hit && ladder?.faceOf.get(hit.face);
+  const p = canvasPoint(detail);
+  const edge = ladder?.nearestEdge((point: any) => viewport.project(point), p.x, p.y, hit?.face, 12, (point: any) => viewport.seen(point));
+  const first = draft.first && limitLine(limitFeature(draft.first), frame.setup.frame, frame.chart);
+  if (typeof first === 'string') return {why:first};
+  let why: string | undefined;
+  // An edge near the cursor can supply the limit when the visible face is a floor.
+  for (const feature of detail.alt ? [edge, face] : [face, edge]) {
+    if (!feature) continue;
+    const line = limitLine(feature, frame.setup.frame, frame.chart);
+    const pick = typeof line === 'string' ? line : first ? limitPair(first, line) : null;
+    if (typeof pick !== 'string') return {feature};
+    why ??= pick;
+  }
+  return {why};
+}
+
+function hoverParallel(op: any, draft: any, detail: any) {
+  const {feature, why} = aimParallel(op, draft, detail);
+  draft.hover = feature?.id ?? null;
+  S.hover = null;
+  showPicks(feature?.shape === 'plane' ? feature.faces : [], feature?.points ? [feature.points] : []);
+  lensText(detail, why ?? (feature?.shape === 'plane' ? 'Limit face' : feature ? 'Limit edge' : null), why ? 'why' : 'text');
+  viewport.canvas.style.cursor = feature ? 'crosshair' : why ? 'not-allowed' : 'grab';
+  syncPlanes();
+}
+
+function pickParallel(op: any, draft: any, detail: any) {
+  const {feature, why} = aimParallel(op, draft, detail);
+  if (!feature) { if (why) toast(why, true); return; }
+  if (!draft.first) {
+    draft.first = feature.id;
+    draft.hover = null;
+    update();
+    return;
+  }
+  const live = liveField(op);
+  if (!live) return;
+  const value = {...limitContainment(live.state.value), source:{kind:'parallelLimits', picks:[draft.first, feature.id]}};
+  S.live = null;
+  hideLens();
+  showPicks();
+  edit({type:'toolpath', op}, live.field, value);
+  update();
+}
+
+function limitContainment(saved: any) {
+  return saved?.source?.kind === 'parallelLimits' && ['inside', 'center', 'overhang'].includes(saved.mode)
+    ? {mode:saved.mode, offset:saved.offset ?? 0} : {mode:'inside', offset:0};
+}
+
 // The open toolpath's live compound field, when it is not Cuts: its control,
 // and its value including clicks not yet planned.
 export function liveField(op: any) {
@@ -809,8 +895,10 @@ export function liveField(op: any) {
   const field = S.manifest!.fields(op.kind).find((f: any) => f.key === S.live.key);
   const control = field && compound[widgetOf(field)];
   if (!control?.toggle && !control?.pick) return null;
-  const pending = S.pending.get(`${op.id}:${field.key}`);
-  return {field, control, state:pending ? {value:pending.value} : stateOf(op.params?.[field.key])};
+  const key = `${op.id}:${field.key}`;
+  const pending = S.pending.get(key);
+  const shown = S.pendingFields.has(key) ? withPending(op) : op;
+  return {field, control, state:pending ? {value:pending.value} : stateOf(shown.params?.[field.key])};
 }
 
 // A point picked for the heights set from the selection (work frame array), saved in the model frame.
@@ -985,7 +1073,7 @@ function valueAt(pick: string, detail: any): any {
 }
 
 export function startAxialPointPick(op: any, target: 'start' | 'bottom', receive: (point: [number, number, number]) => void) {
-  if (S.geometryTab !== op.id || S.job?.planning) return;
+  if (S.geometryTab !== op.id || op.orientation) return;
   pauseChain();
   S.cutLive = S.live = S.orientPick = null;
   S.valuePick = {op:op.id, pick:'axialPoint', target, receive};
@@ -1001,10 +1089,10 @@ export function cancelAxialPointPick(opId: string, redraw = true) {
 
 function axialPointAt(detail: any) {
   const op = openOp();
-  if (!op || S.geometryTab !== op.id || S.job?.planning) return null;
+  if (!op || S.geometryTab !== op.id || op.orientation) return null;
   const setupId = S.doc.opSetup.get(op.id);
   const setup = S.job?.setups.find((record) => record.id === setupId);
-  const frame = op.orientation ? op.readouts?.selectionFrame : setup?.frame;
+  const frame = setup?.frame;
   if (!setup?.frame || !frame?.rotation) return {why:'Waiting for the operation frame'};
   const hit = viewport.pick(detail.x, detail.y);
   const point: number[] | undefined = hit?.point.toArray();
@@ -1272,17 +1360,44 @@ export function heightsOf(op: any) {
     readout:op.readouts?.[field.key], frame:setup?.frame};
 }
 
-function rectanglePlane(op: any) {
-  if (!op || op.orientation || S.doc.opSetup.get(op.id) !== viewport.active) return [];
+function limitPlanes(op: any) {
+  if (!op || S.doc.opSetup.get(op.id) !== viewport.active) return [];
   const field = S.manifest!.fields(op.kind).find((f: any) => compound[widgetOf(f)]?.editor && f.editable);
   if (!field || !stepOpen(opPickStep())) return [];
-  const rect = stateOf(withPending(op).params?.[field.key]).value;
+  const current = withPending(op);
+  const saved = stateOf(current.params?.[field.key]).value;
+  const frame = limitFrame(op);
+  if (!frame) return [];
+  const {setup, chart, stock} = frame;
+  const work = (points: any[]) => points.map(point => toWork(setup.frame, toModel(chart, point)));
+  const draft = parallelPick(op);
+  const source = saved?.source;
+  if (draft || source?.kind === 'parallelLimits') {
+    if (!stock) return [];
+    const first = draft ? draft.first ?? draft.hover : source.picks?.[0];
+    const next = draft ? draft.first && draft.hover : source.picks?.[1];
+    if (!first) return [];
+    const a = limitLine(limitFeature(first), setup.frame, chart);
+    const b = next ? limitLine(limitFeature(next), setup.frame, chart) : null;
+    if (typeof a === 'string' || typeof b === 'string') return [];
+    const tool = S.job!.toolLibrary?.find((entry: any) => entry.id === current.toolId);
+    const {mode, offset} = limitContainment(saved);
+    const overlay = limitOverlay(a, b, stock, mode, offset, tool?.diameter / 2);
+    if (!overlay) return [];
+    const {lines, centers, corners} = overlay;
+    return [
+      {corners:work(lines.flat()), triangles:[], loops:[], lines:lines.map(work),
+        color:'#f6be6c', label:'Picked limits', strong:true},
+      ...(corners.length ? [{corners:work(corners), loops:[], lines:centers.map(work),
+        color:'#8fd6ff', label:'Cutter-center limits'}] : []),
+    ];
+  }
+  const rect = source?.kind === 'rectangle' ? source : saved;
   if (!rect || ![rect.minX, rect.maxX, rect.minY, rect.maxY].every(Number.isFinite)) return [];
-  const setup = S.job!.setups.find((s) => s.id === viewport.active);
-  const z = setup?.partBounds?.max?.[2];
+  const z = stock?.max?.[2] ?? setup.partBounds?.max?.[2];
   if (!Number.isFinite(z)) return [];
-  const corners = [[rect.minX, rect.minY, z], [rect.maxX, rect.minY, z], [rect.maxX, rect.maxY, z], [rect.minX, rect.maxY, z]];
-  return [{corners, triangles:[], color:'#8fd6ff', label:'Cutter-center limits', text:'Setup XY'}];
+  const corners = work([[rect.minX, rect.minY, z], [rect.maxX, rect.minY, z], [rect.maxX, rect.maxY, z], [rect.minX, rect.maxY, z]]);
+  return [{corners, triangles:[], color:'#8fd6ff', label:source ? 'Machining boundary' : 'Cutter-center limits'}];
 }
 
 // While the step holding the open toolpath's heights is open, its planes cross
@@ -1291,7 +1406,7 @@ function rectanglePlane(op: any) {
 export function syncPlanes() {
   const op = S.doc && S.selected && !S.panel && !S.adding && S.doc.ops.get(S.selected);
   const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
-  const limits = rectanglePlane(op);
+  const limits = limitPlanes(op);
   if (syncDial()) {
     viewport.setPlanes([]);
     S.planeTags = [];

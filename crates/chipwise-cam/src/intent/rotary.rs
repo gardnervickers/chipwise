@@ -84,17 +84,25 @@ pub struct RotaryFinishIntent {
     pub ridge_mm: f64,
 }
 
-/// The effective pocket footprint includes islands and any intersection
-/// between picked floor trims and authored boundaries.
+/// Floors share a rotary datum and cutting settings. Each owns its trims,
+/// continuous branch around the seam, and level at the bottom of the cut.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WrappedPocketIntent {
     pub frame: RotaryFrame,
     pub wrap_face: Option<FaceId>,
-    pub floor_faces: Vec<FaceId>,
-    pub boundary: RotaryBoundary,
     pub top_level_mm: f64,
-    pub floor_level_mm: f64,
     pub wall_allowance_mm: f64,
+    pub floors: Vec<WrappedFloorIntent>,
+}
+
+/// The effective footprint includes islands and any intersection between
+/// picked floor trims and an authored boundary. Rounded ends belong to
+/// the same floor as the groove they close.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WrappedFloorIntent {
+    pub faces: Vec<FaceId>,
+    pub boundary: RotaryBoundary,
+    pub floor_level_mm: f64,
     pub slot_ends: Option<SlotEnds>,
 }
 

@@ -385,9 +385,10 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
-  async setPart(id, bytes) {
+  async setPart(id, bytes, current = () => true) {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);
+    if (!current()) { dispose(scene); return; }
     if (s.part) { s.group.remove(s.part); dispose(s.part); }
     for (const face of s.faces?.values() ?? []) {
       if (face.mesh) { s.group.remove(face.mesh); face.mesh.geometry.dispose(); }
@@ -638,19 +639,20 @@ export class Viewport extends EventTarget {
     this.setHighlight(...this.lit);
   }
 
-  async setFixtures(id, bytes) {
+  async setFixtures(id, bytes, current = () => true) {
     const s = this.setup(id);
-    const scene = await this.loadMesh(bytes);
+    const scene = bytes == null ? null : await this.loadMesh(bytes);
+    if (!current()) { if (scene) dispose(scene); return; }
     dispose(s.fixtures);
     s.fixtures.clear();
-    scene.updateMatrixWorld(true);
-    scene.traverse((node) => {
+    scene?.updateMatrixWorld(true);
+    scene?.traverse((node) => {
       if (!node.isMesh) return;
       const mesh = new THREE.Mesh(node.geometry.clone().applyMatrix4(node.matrixWorld),this.fixtureMaterial);
       mesh.userData = {...node.geometry.userData};
       s.fixtures.add(mesh);
     });
-    dispose(scene);
+    if (scene) dispose(scene);
     this.syncVisibility();
   }
 

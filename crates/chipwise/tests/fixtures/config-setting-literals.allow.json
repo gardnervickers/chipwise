@@ -3,5 +3,6 @@
   {"file": "crates/chipwise/src/config.rs", "literal": "coolant", "count": 3, "reason": "Initialize and read the job-wide coolant setting."},
   {"file": "crates/chipwise/src/config.rs", "literal": "cutDirection", "count": 4, "reason": "Initialize, validate, and check compatibility of the job-wide cutting preference."},
   {"file": "crates/chipwise/src/config.rs", "literal": "height", "count": 1, "reason": "Read the cylindrical stock height."},
+  {"file": "crates/chipwise/src/config.rs", "literal": "placement", "count": 1, "reason": "Read the three axes of box stock placement, independent of the contour tab placement setting."},
   {"file": "crates/chipwise/src/config.rs", "literal": "tool", "count": 1, "reason": "Route tool edits to the tool library endpoint."}
 ]

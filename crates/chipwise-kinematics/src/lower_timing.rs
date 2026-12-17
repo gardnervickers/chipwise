@@ -494,7 +494,10 @@ impl Profile {
         }
     }
 
-    /// Stretch time to the given duration when slower than this profile.
+    /// Reconstruct the exact-stop profile for a longer block time. Keep
+    /// the available acceleration, as in [Rates::profile]. Scaling the
+    /// fastest triangle in time would assume a lower acceleration and
+    /// could report nearly twice the intended cruise speed.
     pub fn slow_to(self, requested: f64) -> Self {
         if requested <= self.duration() {
             return self;
@@ -503,17 +506,15 @@ impl Profile {
             Self::Linear { .. } => Self::Linear {
                 duration: requested,
             },
-            Self::Trapezoid {
-                acceleration,
-                ramp_fraction,
-                peak_speed,
-                duration,
-            } => {
-                let factor = duration / requested;
+            Self::Trapezoid { acceleration, .. } => {
+                // For unit travel T = 1/v + v/a. Use the smaller root
+                // (v <= sqrt(a)), rationalized for long cruise intervals.
+                let ratio = (2.0 / acceleration.sqrt()) / requested;
+                let peak_speed = (2.0 / requested) / (1.0 + (1.0 - ratio * ratio).max(0.).sqrt());
                 Self::Trapezoid {
-                    acceleration: acceleration * factor * factor,
-                    ramp_fraction,
-                    peak_speed: peak_speed * factor,
+                    acceleration,
+                    ramp_fraction: 0.5 * (peak_speed / acceleration) * peak_speed,
+                    peak_speed,
                     duration: requested,
                 }
             }
@@ -828,5 +829,29 @@ mod rate_tests {
         let profile = rates.profile(f64::INFINITY);
         assert!(matches!(profile, Profile::Linear { .. }));
         assert_eq!(profile.peak_speed(), 2.0);
+    }
+
+    #[test]
+    fn inverse_time_recovers_feed_limited_ramps_from_duration_alone() {
+        for velocity in [1., 4., f64::INFINITY] {
+            let rates = Rates {
+                max_fraction_velocity: velocity,
+                max_fraction_acceleration: 16.,
+                accel_known: true,
+            };
+            let fastest = rates.profile(f64::INFINITY);
+            for requested in [0.0001, 0.25, 1., 3.9, 4., 10.] {
+                let planned = rates.profile(requested);
+                let replay = fastest.slow_to(planned.duration());
+                assert_eq!(replay.duration(), planned.duration());
+                assert!((replay.peak_speed() - planned.peak_speed()).abs() < 1e-12);
+                for f in [0., 0.01, 0.25, 0.5, 0.9, 1.] {
+                    assert!((replay.time_at(f) - planned.time_at(f)).abs() < 1e-10);
+                }
+            }
+            assert_eq!(fastest.slow_to(0.001).duration(), fastest.duration());
+        }
+        let fallback = Profile::Linear { duration: 0.1 }.slow_to(2.);
+        assert_eq!(fallback.speed_at(0.75), 0.5);
     }
 }

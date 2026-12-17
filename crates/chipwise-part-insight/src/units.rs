@@ -4,7 +4,7 @@ use step_io::parser::{Attribute, RawEntity};
 
 use crate::{Confidence, Evidence, Point, Units};
 
-fn attributes<'a>(entity: &'a RawEntity, kind: &str) -> Option<&'a [Attribute]> {
+pub(super) fn attributes<'a>(entity: &'a RawEntity, kind: &str) -> Option<&'a [Attribute]> {
     match entity {
         RawEntity::Simple {
             name, attributes, ..
@@ -41,9 +41,10 @@ fn uniform_contexts(bytes: &[u8]) -> bool {
         }
         contexts.insert(assigned_lengths);
     }
-    // The geometry kernel applies one file-level factor. Multiple declarations using
-    // different length entities require context-aware import, even when names agree.
-    contexts.len() <= 1
+    // Exporters can give each component a distinct but equivalent unit
+    // entity. The same kernel as the importer qualifies every 3D context
+    // and refuses disagreement on the physical conversion factor.
+    contexts.len() <= 1 || haecceity::step::read_part_definitions_with_units(bytes).is_ok()
 }
 
 pub(crate) fn inspect(bytes: &[u8], center: Point, size: Point) -> (Units, bool) {
@@ -107,6 +108,15 @@ mod tests {
         assert!(uniform);
         assert!((inch.mm_per_step_unit.unwrap() - 25.4).abs() < 1e-9);
         assert!(inch.looks_like_inches && inch.converted_to_mm);
+    }
+
+    #[test]
+    fn independent_assembly_contexts_can_agree_on_scale() {
+        let assembly = include_str!("../../../cam/fixtures/coupons/one-part-assembly.step")
+            .replace(".MILLI.,.METRE.", ".CENTI.,.METRE.");
+        let (units, uniform) = inspect(assembly.as_bytes(), [0.; 3], [400., 300., 100.]);
+        assert!(uniform);
+        assert_eq!(units.mm_per_step_unit, Some(10.));
     }
 
     #[test]

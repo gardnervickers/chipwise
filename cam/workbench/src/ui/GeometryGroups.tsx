@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { S } from '../app/state.ts';
-import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, editorGeometry, geometryEditor, geometryListHover, geometrySaving, moveSurfaceAssignment, reuseSurfaceAssignmentFaces, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft, surfaceGroupActions, surfaceGroupFaces, surfaceGroupRole, surfaceMembership } from '../app/geometry.ts';
+import { cancelSurfaceAssignment, clearGeometryGroup, editGeometryGroup, editorGeometry, geometryEditor, geometryListHover, geometrySaving, moveSurfaceAssignment, reuseSurfaceAssignmentFaces, saveSurfaceAssignment, selectedGeometryGroup, selectGeometryGroup, startSurfaceAssignment, surfaceAssignmentDraft, surfaceGroupActions, surfaceGroupFaces, surfaceGroupRole, surfaceGroupsWaiting, surfaceMembership } from '../app/geometry.ts';
 import { ADDITIONAL_AXIAL_STOCK, ADDITIONAL_CLEARANCE, groupValue, hasDuplicateGroup, matchesGroupRow, surfaceAction, surfaceActions, surfaceKey, type GeometryGroup, type GroupOverride } from '../lib/geometryGroups.ts';
 import { faceKey } from '../lib/geometryEdit.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
@@ -24,7 +24,8 @@ function location(group: GeometryGroup, centers: Map<string, number[]>) {
 
 export function GroupAllowances({op}: {op: any}) {
   const job = S.job!;
-  const shown = editorGeometry(op, job.planning);
+  const waiting = surfaceGroupsWaiting(op);
+  const shown = editorGeometry(op, waiting);
   const groups: GeometryGroup[] = shown.geometryGroups ?? [];
   const saved: GroupOverride[] = shown.groupOverrides ?? [];
   const label = useId();
@@ -43,7 +44,7 @@ export function GroupAllowances({op}: {op: any}) {
     const point = f.centroid ?? f.planePoint;
     if (point && f.faces?.length === 1 && f.id === f.faces[0]) centers.set(faceKey(f.id), point);
   }
-  const disabled = Boolean(job.planning || S.edits.size || S.preview?.applying || geometryEditor(op).draft || geometrySaving(op) || pickBox(op) || S.live || S.orientPick || S.valuePick);
+  const disabled = Boolean(waiting || S.edits.size || S.preview?.applying || geometryEditor(op).draft || geometrySaving(op) || pickBox(op) || S.live || S.orientPick || S.valuePick);
   const duplicate = assignment && hasDuplicateGroup(saved, {selector:{faces:assignment.faces}, role:assignment.role}, assignment.entry);
   const sources = assignment ? faceSources(job.setups, op.id).filter((source) => surfaceMembership(op, source.faces)) : [];
   const row = (group: GeometryGroup, entry?: GroupOverride) =>
@@ -87,7 +88,7 @@ export function GroupAllowances({op}: {op: any}) {
         const role = surfaceAction(entry);
         return <li key={`unavailable:${surfaceKey(entry)}:${index}`} class="feature-allowance">
         <div class="allowance-head">
-          <span>{wallBands ? 'Inactive wall group' : `${surfaceActions[role]} surfaces unavailable`}</span>
+          <span>{job.planning && !waiting ? `${surfaceActions[role]} surface assignment` : wallBands ? 'Inactive wall group' : `${surfaceActions[role]} surfaces unavailable`}</span>
           <span class="allowance-detail">Faces {entry.selector.faces.join(', ')}</span>
           <IconButton class="allowance-clear" icon="close" label="Remove surface assignment" small disabled={disabled || !!assignment}
             onClick={() => clearGeometryGroup(op, entry, job)} />

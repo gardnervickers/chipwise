@@ -163,16 +163,17 @@ impl NextPlanner for Planner {
                 .decode(Some(value))
                 .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
         })?;
+        let diameter = tool["diameter"].as_f64().unwrap_or(0.0);
         let opening_mode = match parameter(op, &FLOOR_OPENINGS).map(Value::as_str) {
-            None | Some(Some("keep")) => FloorOpeningMode::Keep,
-            Some(Some("over")) => FloorOpeningMode::Over,
+            Some(Some("keep")) => FloorOpeningMode::Keep,
+            None | Some(Some("over")) => FloorOpeningMode::Over,
             Some(Some("overAndInto")) => FloorOpeningMode::OverAndInto,
             _ => return Err(error("Choose how to machine floor openings.".into())),
         };
         let cut_over_holes_mm = if opening_mode == FloorOpeningMode::Keep {
             0.0
         } else {
-            let width = number(&CUT_OVER_HOLES, crate::cutting::DEFAULT_CUT_OVER_HOLES_MM)?;
+            let width = number(&CUT_OVER_HOLES, diameter)?;
             if width < 0.0 {
                 return Err(error(format!(
                     "{} must be nonnegative.",
@@ -204,7 +205,6 @@ impl NextPlanner for Planner {
         };
         let clearance = super::heights::clearance(op).map_err(error)?;
         let leads = Leads::of(op, 0.0).map_err(error)?;
-        let diameter = tool["diameter"].as_f64().unwrap_or(0.0);
         // Bind triangles to the chain's mesh, including any surface hints
         // present for other operations in this job.
         let env = input.planning_geometry().map_err(error)?;

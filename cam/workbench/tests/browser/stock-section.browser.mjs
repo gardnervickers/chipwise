@@ -22,13 +22,28 @@ test('inspection follows paused playback without changing job accuracy or retain
     const slider = page.getByRole('slider', {name:'Position in the job'});
     const inspector = page.getByRole('region', {name:'Stock inspection'});
     const canvas = inspector.locator('canvas');
+    const legend = page.getByRole('group', {name:'Stock thickness legend'});
     const queries = () => requests.filter(u => u.includes('/sim/section?')).map(u => new URL(u).searchParams);
     assert.equal(queries().length, 0);
     await slider.press('Home');
+    await page.waitForFunction(() => {
+      const {viewport} = window.__workbench;
+      return viewport.hasVolume(viewport.active);
+    });
+    await button('Display').click();
+    const heat = button('By thickness');
+    if (await heat.getAttribute('aria-pressed') === 'false') await heat.click();
+    await legend.waitFor();
+    await button('Display').click();
+    assert.equal(await button('Display').getAttribute('aria-expanded'), 'false');
+    await legend.waitFor();
+    assert.match(await legend.textContent(), /3D grid [\d.]+ mm · Thin stock uncertain/);
     await button('Play the job').click();
     await button('Inspect stock').click();
     await button('Play the job').waitFor();
     await canvas.waitFor();
+    assert.match(await inspector.locator('.section-scale').textContent(), /Local grid [\d.]+ mm/);
+    await legend.waitFor({state:'hidden'});
     assert.equal(await canvas.getAttribute('aria-label'), 'XZ stock section');
     assert.equal(queries().at(-1).get('rev'), String(original.rev));
     assert.equal(queries().at(-1).get('setup'), 'top');
@@ -48,6 +63,11 @@ test('inspection follows paused playback without changing job accuracy or retain
     await page.mouse.up();
     const ruler = inspector.getByLabel('Section ruler');
     assert.equal(await ruler.textContent(), '0.4 mm · ΔX 0.4 · ΔZ 0');
+    await page.mouse.move(box.x + 32, box.y + 128);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 35, box.y + 128);
+    await page.mouse.up();
+    assert.match(await ruler.textContent(), /Cursor span near grid scale/);
     assert.equal(queries().length, count);
 
     // A slow preview must not continue showing the wrong plane or overwrite

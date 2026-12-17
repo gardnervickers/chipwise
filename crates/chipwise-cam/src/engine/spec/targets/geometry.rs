@@ -312,6 +312,9 @@ pub struct GeometryScope {
 pub struct GeometryDeclaration {
     pub label: &'static str,
     pub absence: GeometryAbsence,
+    /// A pair of projected model references can bound an open strip.
+    #[serde(skip_serializing_if = "is_false")]
+    pub parallel_limits: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<GeometryScope>,
     pub roles: &'static [GeometryRole],
@@ -343,6 +346,7 @@ fn declared(roles: &'static [GeometryRole]) -> GeometryDeclaration {
     GeometryDeclaration {
         label: roles[0].label,
         absence: Required,
+        parallel_limits: false,
         scope: None,
         roles,
         alternatives: &[],
@@ -368,7 +372,10 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
 
     match kind {
         Facing => scoped(&[FACING, STOCK_OUTLINE], "part-top", "Part top"),
-        Roughing => scoped(&[ROUGHING, STOCK_OUTLINE], "setup-model", "Setup model"),
+        Roughing => GeometryDeclaration {
+            parallel_limits: true,
+            ..scoped(&[ROUGHING, STOCK_OUTLINE], "setup-model", "Setup model")
+        },
         Rest | RestRough | Pencil => scoped(&[SURFACE], "setup-model", "Setup model"),
         ParallelFinish | WaterlineFinish | SteepShallowFinish => scoped(
             &[SURFACE, SURFACE_GROUPS],

@@ -11,8 +11,8 @@
 use std::time::{Duration, Instant};
 
 use chipwise_cam::{
-    Job, OperationTargets, Part, Planner, analyse_step, engine::NextRegistry,
-    spec::targets::ROTARY_FINISH,
+    Job, OperationTargets, Part, Planner, analyse_step, analyse_step_with_mesh_limit,
+    engine::NextRegistry, intent::Target, spec::targets::ROTARY_FINISH,
 };
 use serde_json::{Value, json};
 
@@ -134,13 +134,16 @@ impl OmittedFaces {
 /// independently. These limit notes report counts. Changing the picks tests
 /// which specific faces contribute to each omission.
 fn finishes(name: &str, step: &[u8], tool: &str, across: &[u64], unreached: &[u64]) {
-    let part = coupon(step);
+    finishes_part(name, &coupon(step), tool, across, unreached);
+}
+
+fn finishes_part(name: &str, part: &Part, tool: &str, across: &[u64], unreached: &[u64]) {
     let stepover = if tool == "bm3" { 0.5 } else { 2.0 };
-    let (job, id) = finish_job(&part, tool, Some(stepover));
+    let (job, id) = finish_job(part, tool, Some(stepover));
     let registry = NextRegistry::with_builtin_strategies();
     let started = Instant::now();
     let planned = Planner::default()
-        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .plan_preview_with_registry(part, job.clone(), &registry)
         .unwrap();
     let outcome = outcome(&planned, &id, started.elapsed());
     assert_eq!(outcome.status, "planned", "{name}: {}", outcome.reason);
@@ -166,6 +169,18 @@ fn finishes(name: &str, step: &[u8], tool: &str, across: &[u64], unreached: &[u6
         "{name} ({tool}): {:?}",
         outcome.notes
     );
+    let intent = planned.operation_outcomes[0].intent().unwrap();
+    let Target::RotaryFinish(finish) = &intent.target else {
+        panic!("{name}: unexpected machining intent {intent:?}");
+    };
+    let ids = |faces: &[chipwise_geom::FaceId]| {
+        faces
+            .iter()
+            .map(|face| u64::from(face.0))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&finish.band.across_axis), across, "{name} ({tool})");
+    assert_eq!(ids(&finish.band.unreached), unreached, "{name} ({tool})");
 
     for (removed, expected) in [
         (
@@ -194,7 +209,7 @@ fn finishes(name: &str, step: &[u8], tool: &str, across: &[u64], unreached: &[u6
             .faces
             .retain(|face| !removed.contains(face));
         let estimates = Planner::default()
-            .rotary_finish_estimates(&part, &subset, &id, &[tool.to_owned()], &registry)
+            .rotary_finish_estimates(part, &subset, &id, &[tool.to_owned()], &registry)
             .unwrap();
         let estimate = &estimates[0];
         assert_eq!(estimate["status"], "estimated", "{name}: {estimate}");
@@ -218,7 +233,16 @@ fn coupon_rotary_finish_eccentric_ball_mill() {
 
 #[test]
 fn coupon_rotary_finish_eccentric_flat_end_mill() {
+    // The collar's 3 mm tangent line can touch inside the 6 mm flat
+    // even when the locator reports only its endpoint on the shoulder.
     finishes("eccentric", ECCENTRIC, "em6", &[1, 2, 4], &[]);
+}
+
+#[test]
+fn coupon_rotary_finish_eccentric_finer_mesh_and_smaller_flat() {
+    let part = analyse_step_with_mesh_limit(ECCENTRIC, 0.005).unwrap();
+    assert_ne!(part.mesh["indices"], coupon(ECCENTRIC).mesh["indices"]);
+    finishes_part("remeshed eccentric", &part, "em4", &[1, 2, 4], &[]);
 }
 
 #[test]

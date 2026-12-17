@@ -98,12 +98,32 @@ fn batch_commands(body: &Value) -> Result<&Vec<Value>, String> {
     Ok(commands)
 }
 
+/// An edit can change the interpretation of existing picks without resending them.
+pub(super) fn needs_pick_plan(
+    draft: &Draft,
+    action: &str,
+    target: Option<&str>,
+    body: &Value,
+) -> bool {
+    matches!(action, "add" | "edit") && crate::draft::has_explicit_targets(&body["targets"])
+        || action == "edit" && target.is_some_and(|id| draft.edits_contour_depth(id, body))
+}
+
 /// Whether any command refers to geometry of a finished plan.
-pub(super) fn batch_needs_plan(body: &Value) -> bool {
+pub(super) fn batch_needs_plan(draft: &Draft, body: &Value) -> bool {
     batch_commands(body).is_ok_and(|commands| {
         commands.iter().any(|command| {
-            matches!(command["action"].as_str(), Some("add" | "edit"))
-                && crate::draft::has_explicit_targets(&command["body"]["targets"])
+            // Adds supply their own picks. Duplicates inherit the source's.
+            let target = command["target"].as_str().or_else(|| {
+                let index = usize::try_from(command["targetFrom"].as_u64()?).ok()?;
+                commands.get(index)?["target"].as_str()
+            });
+            needs_pick_plan(
+                draft,
+                command["action"].as_str().unwrap_or_default(),
+                target,
+                &command["body"],
+            )
         })
     })
 }
@@ -1013,6 +1033,8 @@ mod tests {
                 .unwrap()
         };
         let figure = |kind, key| &field(kind, key)["help"]["figure"];
+        assert_eq!(figure("flatFinish", FLOOR_OPENINGS.client), "floorOpenings");
+        assert_eq!(figure("flatFinish", CUT_OVER_HOLES.client), "floorOpenings");
         assert_eq!(figure("adaptive", STEPDOWN.client), "levelDrop");
         assert_eq!(figure("flatFinish", LEAVE_WALLS.client), "wallFoot");
         assert_eq!(figure("contour", LEAVE_FLOORS.client), "floorFoot");

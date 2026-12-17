@@ -3,7 +3,7 @@ import { atTime } from '../../sim.js';
 import { api } from '../api.ts';
 import { S, clockSig, toast, version, viewport } from '../app/state.ts';
 import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection } from '../app/stockInspection.ts';
-import { axes, moveWindow, raster, type Inspection, type Plane, type Raster, type Section } from '../lib/stockSection.ts';
+import { axes, gridMm, gridPitch, moveWindow, raster, stockSectionError, type Inspection, type Plane, type Raster, type Section } from '../lib/stockSection.ts';
 import { clock } from '../lib/format.ts';
 import { Icon, IconButton, NumberBox, Seg, Select } from './kit.tsx';
 import '../styles/stockInspection.css';
@@ -25,7 +25,9 @@ function useSection(q: Section | null) {
         const data = await api.stockSection(q.job, q.rev, q.setup, q.plane, q.center, q.span, q.clock, q.op, controller.signal);
         if (!controller.signal.aborted) set({key, image:raster(q, data)});
       } catch (error) {
-        if (!controller.signal.aborted) set({key, error:error instanceof Error ? error.message : 'Stock section unavailable.'});
+        if (!controller.signal.aborted) set({
+          key, error:error instanceof Error ? stockSectionError(error.message, q) : 'Stock section unavailable.',
+        });
       }
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -63,6 +65,8 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
   };
   const du = ruler ? (ruler.to[0]-ruler.from[0]) * w.span : 0;
   const dv = ruler ? (ruler.from[1]-ruler.to[1]) * w.span : 0;
+  const distance = Math.hypot(du,dv);
+  const samplingPitch = Math.max(gridPitch(image.pitch) ?? 0, w.span / image.size);
   // This is a screen ruler. It measures two cursor positions and never
   // interprets a boundary pixel as an exact machined surface.
   const length = (n: number) => String(+Math.abs(n).toFixed(w.span < 1 ? 4 : 3));
@@ -95,7 +99,8 @@ function SectionImage({image, w}: {image: Raster, w: Inspection}) {
       </g>}
     </svg>
     {ruler && <output class="num" aria-label="Section ruler" style={ruler.from[1] + ruler.to[1] < .4 ? {bottom:'24%'} : {top:'4%'}}>
-      {length(Math.hypot(du,dv))} mm · Δ{'XYZ'[u]} {length(du)} · Δ{'XYZ'[v]} {length(dv)}
+      {length(distance)} mm · Δ{'XYZ'[u]} {length(du)} · Δ{'XYZ'[v]} {length(dv)}
+      {distance <= samplingPitch && <small>Cursor span near grid scale</small>}
     </output>}
   </>;
 }
@@ -110,7 +115,8 @@ function Inspector({w}: {w: Inspection}) {
     ({value:op.id, label:(i + 1) + ' · ' + op.name}));
   const result = useSection(!playing && at ? {...w, clock:at.index + at.fraction, op:highlight || undefined} : null);
   const image = result?.image;
-  const pitch = image && Math.max(...image.pitch);
+  const pitch = gridPitch(image?.pitch);
+  const pixel = image ? w.span / image.size : null;
   const which = S.job?.setups.findIndex(s => s.id === w.setup) ?? -1;
   const change = (i: number, text: string) => {
     const n = Number(text);
@@ -141,7 +147,7 @@ function Inspector({w}: {w: Inspection}) {
         <span role="status">{playing ? 'Pause to inspect stock' : result?.error || 'Sampling stock…'}</span>}
     </div>
     <div class="section-legend">
-      <span><i />Stock</span><span><i />Excess</span><span><i />Model</span>
+      <span><i />Stock</span><span title="Stock sampled outside the model"><i />Excess</span><span><i />Model edge</span>
       {image?.uncertain && <span title="The model boundary is unresolved at these samples."><i />Unknown</span>}
     </div>
     {choices.length > 0 && <div class="section-bar section-removal"
@@ -164,8 +170,9 @@ function Inspector({w}: {w: Inspection}) {
       </label>)}
     </div>
     <div class="section-bar section-scale">
-      <span class="num" title="Coarsest local replay grid spacing. Approximate material at the paused playhead.">
-        {pitch ? Number((pitch * 1000).toPrecision(3)) + ' µm grid' : '–'}
+      <span class="num" title="Coarsest local replay grid spacing. Thin material can be missed or exaggerated.">
+        {pitch ? `Local grid ${gridMm(pitch)}` : '–'}
+        {pitch && pixel !== null && pixel > pitch && <small>{`Pixels ${gridMm(pixel)}`}</small>}
       </span>
       <IconButton small label="Zoom out of stock section" icon="zoomOut" disabled={w.span >= 100}
         onClick={() => setSection(moveWindow(w, .5, .5, 2))} />
@@ -176,7 +183,7 @@ function Inspector({w}: {w: Inspection}) {
   </section>;
 }
 
-export function InspectionControl({display, toggleDisplay}: {display: boolean, toggleDisplay: () => void}) {
+export function InspectionControl({display, showThickness, toggleDisplay}: {display: boolean, showThickness: boolean, toggleDisplay: () => void}) {
   version.value;
   const source = sectionSource();
   const w = inspectionHere();
@@ -185,7 +192,7 @@ export function InspectionControl({display, toggleDisplay}: {display: boolean, t
   return <>
     <div class="section-switches">
       <button class="vchip" aria-expanded={display} onClick={() => { if (w) closeInspection(); toggleDisplay(); }}><Icon name="eye" />Display</button>
-      {S.timeline.total > 0 && <button class="vchip" disabled={!enabled} aria-expanded={!!w}
+      {S.timeline.total > 0 && <button class={showThickness && enabled ? 'vchip section-inspect' : 'vchip'} disabled={!enabled} aria-expanded={!!w}
         title={!source ? 'Available with a completed setup playback' : enabled
           ? 'Pause and inspect a fine section of the stock. Click the model to reposition it.'
           : 'Requires round or axis-aligned box stock, aligned setup changes and playback of each preceding setup.'}

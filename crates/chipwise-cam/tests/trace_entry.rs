@@ -1,5 +1,5 @@
-//! A trace along the profile coupon's top outside edge with a chamfer mill
-//! plans over several levels, as the same edge does with a flat end mill.
+//! Trace takes the chosen depth in one pass unless multiple depths are
+//! explicitly enabled. A dormant stepdown must not change the cut.
 
 use std::time::{Duration, Instant};
 
@@ -28,8 +28,16 @@ fn quiet_job(part: &chipwise_cam::Part) -> Job {
 }
 
 /// The trace's outcome, its plan and how long planning took.
-fn trace(part: &chipwise_cam::Part, tool: &str) -> (Value, Planned, String, Duration) {
+fn trace(
+    part: &chipwise_cam::Part,
+    tool: &str,
+    multiple: bool,
+) -> (Value, Planned, String, Duration) {
     let mut job = quiet_job(part);
+    let mut overrides = json!({"tool": tool, "trace_depth_mm": 0.2, "stepdown_mm": 0.1});
+    if multiple {
+        overrides["multiple_depths"] = json!(true);
+    }
     // Edge 6 is one of the top rim's corner arcs.
     let id = job
         .add_operation(
@@ -40,7 +48,7 @@ fn trace(part: &chipwise_cam::Part, tool: &str) -> (Value, Planned, String, Dura
                 ..Default::default()
             },
             None,
-            serde_json::from_value(json!({"tool": tool, "trace_depth_mm": 0.2})).unwrap(),
+            serde_json::from_value(overrides).unwrap(),
         )
         .unwrap();
     let start = Instant::now();
@@ -84,12 +92,23 @@ fn cutting_levels(planned: &Planned, id: &str) -> Vec<f64> {
 #[test]
 fn a_chamfer_mill_trace_on_the_top_edge_plans_several_levels() {
     let part = analyse_step(PROFILE).unwrap();
-    let (em2, _, _, _) = trace(&part, "em2");
-    assert_eq!(em2["status"], "planned", "{em2}");
-
-    let (cm, planned, id, elapsed) = trace(&part, "cm4-long");
-    assert_eq!(cm["status"], "planned", "{cm}");
-    let levels = cutting_levels(&planned, &id);
-    assert!(levels.len() > 1, "{levels:?}");
-    assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    for tool in ["em2", "cm4-long"] {
+        for multiple in [false, true] {
+            let (op, planned, id, elapsed) = trace(&part, tool, multiple);
+            assert_eq!(op["status"], "planned", "{op}");
+            let levels = cutting_levels(&planned, &id);
+            // The picked edge is at Z8. The multiple-depth entry starts
+            // at the stock top (Z9), then descends to 0.2 below the edge.
+            let count = if multiple { 12 } else { 1 };
+            assert_eq!(levels.len(), count, "{tool} {multiple}: {levels:?}");
+            for (index, actual) in levels.iter().enumerate() {
+                let target = 7.8 + 0.1 * (count - index - 1) as f64;
+                assert!(
+                    (actual - target).abs() < 1e-3,
+                    "{tool} {multiple}: {levels:?}"
+                );
+            }
+            assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+        }
+    }
 }

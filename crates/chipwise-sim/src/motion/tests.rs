@@ -229,6 +229,35 @@ fn feed_fallback_paces_three_axis_and_checks_interior_arc_limits() {
 }
 
 #[test]
+fn inverse_time_can_exceed_planned_feed_even_when_its_mean_is_lower() {
+    let machine = Xyz::with_joints(
+        IDENTITY,
+        names().map(|joint| Joint {
+            max_acceleration: Some(4.0),
+            ..joint
+        }),
+    )
+    .unwrap();
+    let range = OperationLines {
+        first: 2,
+        last: 2,
+        op: 3,
+        planned_feed: Some(80.),
+    };
+    // 1 mm in 1.025 s, with a = 4 mm/s², peaks at 1.6 mm/s.
+    let result = decode(
+        "G21 G90 G93\nG1 X1 F58.53658536585366\nM2",
+        &MachineConfig::default(),
+        &machine,
+        &[range],
+        None,
+    );
+    near(result.max_tip_feed_ratio, 1.2);
+    assert_eq!(result.findings[0].code, "tip_feed");
+    assert_eq!(result.findings[0].line, Some(2));
+}
+
+#[test]
 fn compares_coupled_tip_speed_with_planned_feed() {
     let machine = pm728();
     let config = MachineConfig {

@@ -190,6 +190,8 @@ fn leads_left_out_say_where_and_that_stock_was_in_the_way() {
         .find(|op| op.id == profile)
         .unwrap();
     for (key, value) in [
+        ("multiple_depths", json!(true)),
+        ("stepdown_mm", json!(2.0)),
         ("lead_in_radius_mm", json!(5.0)),
         ("lead_in_sweep_deg", json!(10.0)),
         ("lead_in_line_mm", json!(8.0)),

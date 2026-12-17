@@ -258,7 +258,7 @@ POST /api/jobs/{id}/ops/{opId}/duplicate → {rev, op}     DELETE /api/jobs/{id}
 POST /api/jobs/{id}/ops/reorder      {setup, order:[opIds]} → {rev}
 POST /api/jobs/{id}/setups           {side:"bottom", fixture:"vise"} → {rev, setup}
 POST /api/jobs/{id}/verify           {} → 202; result on SSE then GET /verify
-GET  /api/jobs/{id}/verify           → {rev, current:true, problems:[{id:1, kind:"collision|gouge|left|limit", severity:"error|warning|note", blocksPost?,
+GET  /api/jobs/{id}/verify           → {rev, current:true, pct:100, leftoverCount, problems:[{id:1, kind:"collision|gouge|left|limit", severity:"error|warning|note", blocksPost?,
                                         op:"op-8", line:1482, moveIndex, xyz:[0,30,-6], what:"holder", with:"C2", depth:0.31,
                                         fix?{label:"Raise clearance to Z 25", patch:{op:"op-8", params:{clearance:25}}}, accepted:false}],
                                         deviationMesh:"/api/jobs/{id}/verify/stock"}
@@ -272,6 +272,8 @@ GET/PUT /api/jobs/{id}/file          → job JSON (save/restore all edits)
 GET  /api/materials | /api/machines | /api/tools   → libraries for the pickers
 POST /api/undo | /api/redo  {jobId}  → {rev, label}
 ```
+
+On a completed verification response, `pct` gives request progress. A value of 100 means the request finished, even when findings remain. The optional `leftoverCount` counts outstanding material-left findings that qualify for review. Material can remain where no such finding is reported. Inspect the final stock mesh from `deviationMesh` for the remaining stock.
 
 **Job snapshot shape (sketch):**
 ```

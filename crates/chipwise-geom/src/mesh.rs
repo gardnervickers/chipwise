@@ -453,9 +453,30 @@ impl TriMesh {
 
     /// Builds edge adjacency in ascending edge and triangle index order.
     pub fn edge_adjacency(&self) -> Vec<EdgeAdjacency> {
+        self.collect_edges(0..self.triangles.len(), None)
+    }
+
+    /// The subset of [Self::edge_adjacency] touching one vertex. Visits only
+    /// its incident triangles. An unknown or unused vertex has no edges.
+    pub fn incident_edges(&self, vertex: u32) -> Vec<EdgeAdjacency> {
+        let uses = self.incident_triangles(vertex).unwrap_or_default();
+        // A retained degenerate triangle can mention a vertex more than once.
+        let triangles = uses.chunk_by(|a, b| a == b).map(|run| run[0] as usize);
+        self.collect_edges(triangles, Some(vertex))
+    }
+
+    fn collect_edges(
+        &self,
+        triangles: impl Iterator<Item = usize>,
+        incident: Option<u32>,
+    ) -> Vec<EdgeAdjacency> {
         let mut edges: BTreeMap<[u32; 2], Vec<EdgeUse>> = BTreeMap::new();
-        for (triangle, &[a, b, c]) in self.triangles.iter().enumerate() {
+        for triangle in triangles {
+            let [a, b, c] = self.triangles[triangle];
             for (from, to) in [(a, b), (b, c), (c, a)] {
+                if incident.is_some_and(|vertex| from != vertex && to != vertex) {
+                    continue;
+                }
                 let vertices = [from.min(to), from.max(to)];
                 edges.entry(vertices).or_default().push(EdgeUse {
                     triangle: triangle as u32,

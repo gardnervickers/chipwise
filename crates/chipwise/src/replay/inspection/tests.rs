@@ -552,7 +552,7 @@ fn repeated_local_sweeps_refuse_before_ray_allocation() {
     let Err(ReplayError::Failed(finding)) = result else {
         panic!("expected refusal for too many overlapping local sweeps");
     };
-    assert!(finding.detail.as_deref().unwrap().contains("sweep budget"));
+    assert!(finding.detail.as_deref().unwrap().contains("ray work"));
     play.motion
         .moves
         .resize(MAX_MOVES + 1, play.motion.moves[0]);
@@ -569,4 +569,91 @@ fn repeated_local_sweeps_refuse_before_ray_allocation() {
         panic!("expected refusal for too long a prefix");
     };
     assert!(finding.detail.as_deref().unwrap().contains("move budget"));
+}
+
+#[test]
+fn narrow_overlapping_sweeps_fit_without_changing_first_removal() {
+    let mut stroke = pass(1, [-0.035, 0.], [0.035, 0.]);
+    stroke.op = Some(0);
+    let mut play = playback(vec![stroke]);
+    let section = |play: &Playback| {
+        play.inspect_stock(
+            SectionPlane::Xy,
+            CENTER,
+            1.5,
+            play.motion.moves.len() as f64,
+            &NEVER_CANCELED,
+        )
+        .unwrap()
+    };
+    let first = section(&play);
+    assert!(first.removed_by.contains(&Some(0)));
+    let mut repeated = stroke;
+    repeated.op = Some(1);
+    play.motion.moves.resize(16_385, repeated);
+    let clock = play.motion.moves.len() as f64;
+    let native_window = window(BOX, 2, CENTER, 1.5).unwrap();
+    assert!(
+        play.sweep_window(native_window, clock as usize, &NEVER_CANCELED)
+            .unwrap()
+            .sweep_count()
+            > 16_384
+    );
+    let result = section(&play);
+    assert_eq!(result.stock, first.stock);
+    assert_eq!(result.removed_by, first.removed_by);
+    assert_eq!(result.target, first.target);
+    assert_eq!(result.pitch_mm, first.pitch_mm);
+
+    play.motion.moves.resize(40_000, repeated);
+    let Err(ReplayError::Failed(finding)) =
+        play.inspect_stock(SectionPlane::Xy, CENTER, 1.5, 40_000., &NEVER_CANCELED)
+    else {
+        panic!("narrow spans still consume compiled record space");
+    };
+    assert!(
+        finding
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("compiled paths")
+    );
+}
+
+#[test]
+fn disjoint_plane_has_no_stock_but_still_samples_the_target() {
+    let shape = StockShape::Box {
+        min: [-1., -1., -0.5],
+        max: [1., 1., -0.125],
+    };
+    let mut play = playback_on(shape, vec![pass(0, [-1., 0.], [1., 0.])]);
+    play.motion.moves.resize(16_385, play.motion.moves[0]);
+    let clock = play.motion.moves.len() as f64;
+    let upper_boundary = [0., 0., -0.125];
+    let section = play
+        .inspect_stock(
+            SectionPlane::Xy,
+            upper_boundary,
+            0.5,
+            clock,
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    assert!(section.stock.iter().all(|&sample| sample == 0));
+    assert!(section.removed_by.iter().all(Option::is_none));
+    assert!(section.target.contains(&1));
+    assert!(section.target.contains(&0));
+    assert!(
+        section
+            .pitch_mm
+            .iter()
+            .all(|&pitch| pitch <= 0.5 / CELLS as f64)
+    );
+    let last_inside = [0., 0., -0.126];
+    let Err(ReplayError::Failed(finding)) =
+        play.inspect_stock(SectionPlane::Xy, last_inside, 0.5, clock, &NEVER_CANCELED)
+    else {
+        panic!("the neighboring interior plane still needs stock replay");
+    };
+    assert!(finding.detail.as_deref().unwrap().contains("sweep budget"));
 }

@@ -208,12 +208,12 @@ export function opAction(op: any, name: string, data: any = {}) {
     // A click on a selection box switches its picking on. As in Fusion, a
     // click on the box already live leaves it live: Esc, Done or another
     // box ends it. `stop` ends it from a button that started it.
-    const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive?.op === op.id && !S.chain;
+    const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') && Boolean(S.live.parallel) === Boolean(data.parallel) : S.cutLive?.op === op.id && !S.chain;
     if (was && !data.stop) return;
     pauseChain();
     S.valuePick = S.orientPick = null;
     S.cutLive = !data.key && !data.stop ? {op:op.id} : null;
-    S.live = data.key && !data.stop ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
+    S.live = data.key && !data.stop ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {}), ...(data.parallel ? {parallel:{}} : {})} : null;
     S.heightGhost = null;
     update();
     return;

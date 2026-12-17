@@ -7,7 +7,10 @@ use std::sync::{Arc, atomic::AtomicBool};
 use chipwise_geom::array::Pose;
 use serde::{Deserialize, Serialize};
 
-use super::{Grid, RecordedSweep, SweepError, SweepMeta, append_span, check_batch, check_canceled};
+use super::{
+    Grid, RecordedSweep, SweepError, SweepMeta, append_span, axes, broad_references, check_batch,
+    check_canceled,
+};
 use crate::tool::Layer;
 
 /// Identifies the move or sample in its canonical motion span.
@@ -202,6 +205,58 @@ impl SweepCompiler<'_> {
     /// Sweeps retained on this grid after clipping the compiled spans.
     pub fn sweep_count(&self) -> usize {
         self.sweeps.len()
+    }
+
+    /// Charge new inspection spans before the replay allocates any ray grids.
+    /// Budgets cover the retained records and conservative bounds on binning,
+    /// transverse row preparation, and ray visits, even when the stock is air.
+    pub fn charge_local_sweeps(
+        &self,
+        first: usize,
+        retained_bytes: usize,
+        work_left: &mut usize,
+        canceled: &AtomicBool,
+    ) -> Result<(), SweepError> {
+        if size_of_val(self.sweeps.as_slice()) > retained_bytes {
+            return Err(
+                "Stock inspection exceeds the local sweep budget for compiled paths"
+                    .to_owned()
+                    .into(),
+            );
+        }
+        for (index, record) in self.sweeps[first..].iter().enumerate() {
+            if index.is_multiple_of(64) {
+                self.check_canceled(canceled)?;
+            }
+            let min = self.grid.coord_index(record.sweep.min);
+            let max = self.grid.coord_index(record.sweep.max);
+            // Same clipped cells and center test as the dense ray bins.
+            let centers: [usize; 3] = std::array::from_fn(|axis| {
+                let inside = |index| {
+                    let center = self.grid.coordinate(axis, index);
+                    center >= record.sweep.min[axis] && center <= record.sweep.max[axis]
+                };
+                let mut indices = min[axis]..=max[axis];
+                let Some(first) = indices.find(|&index| inside(index)) else {
+                    return 0;
+                };
+                indices.rfind(|&index| inside(index)).unwrap_or(first) - first + 1
+            });
+            let mut cost = 0;
+            for axis in 0..3 {
+                let (u, v) = axes(axis);
+                cost += centers[u] * centers[v];
+                // Charge the bin and its later visit, including broad edge
+                // cells. A prepared transverse section solves at most one
+                // row per cell across either of the two transverse axes.
+                cost += 2 * broad_references(axis, min, max);
+                cost += max[u] - min[u] + 1 + max[v] - min[v] + 1;
+            }
+            *work_left = work_left.checked_sub(cost).ok_or_else(|| {
+                "Stock inspection exceeds the local sweep budget for ray work".to_owned()
+            })?;
+        }
+        Ok(())
     }
 
     /// The smallest grid pitch, in millimetres.

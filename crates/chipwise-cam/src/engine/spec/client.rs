@@ -88,7 +88,7 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 // The rotary methods: radial steps, the picked band and its offsets.
-pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
+pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &LEAVE_WALLS, &TOOL];
 pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] =
     &[&TRACE_DEPTH, &MULTIPLE_DEPTHS, &STEPDOWN, &TOOL];
 pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[

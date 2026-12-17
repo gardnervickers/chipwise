@@ -196,6 +196,10 @@ export function surfaceGroupRole(op: any) {
   return geometrySpec(S.manifest?.kind(op.kind)?.schema?.targets)?.roles.find((role) => role.id === 'surfaceGroups');
 }
 
+export function surfaceGroupsWaiting(op: any) {
+  return Boolean(S.job?.planning && surfaceGroupRole(op)?.membership !== 'modelFaces');
+}
+
 export function surfaceGroupActions(op: any): SurfaceAction[] {
   return surfaceGroupRole(op)?.actions?.filter((role): role is SurfaceAction => Object.hasOwn(surfaceActions, role)) ?? [];
 }
@@ -241,9 +245,10 @@ let surfaceAssignment: {
 } | null = null;
 
 export function currentSurfaceAssignment() {
-  if (surfaceAssignment && S.job &&
+  const op = surfaceAssignment && S.doc?.ops.get(surfaceAssignment.op);
+  if (surfaceAssignment && op && S.job &&
       (surfaceAssignment.jobId === S.job.jobId || surfaceAssignment.jobId === S.preview?.baseId && S.job.jobId === S.preview.jobId) &&
-      surfaceAssignment.rev === S.job.rev && !S.job.planning) return surfaceAssignment;
+      surfaceAssignment.rev === S.job.rev && !surfaceGroupsWaiting(op)) return surfaceAssignment;
   return null;
 }
 
@@ -254,7 +259,7 @@ export function surfaceAssignmentDraft(op: any) {
 
 export function startSurfaceAssignment(op: any, role: SurfaceAction, entry?: GroupOverride) {
   const job = S.job;
-  if (!job || job.planning || !surfaceGroupActions(op).includes(role) || !surfaceGroupFaces(op).length) return;
+  if (!job || surfaceGroupsWaiting(op) || !surfaceGroupActions(op).includes(role) || !surfaceGroupFaces(op).length) return;
   const faces = entry ? surfaceMembership(op, entry.selector.faces) ?? [] : [];
   takeClicks();
   surfaceAssignment = {jobId:job.jobId, rev:job.rev, op:op.id, role, entry, faces};
@@ -357,7 +362,7 @@ export function clearGeometryGroup(op: any, entry: GroupOverride, shown: Job) {
 }
 
 function writeGeometryGroups(op: any, groupOverrides: GroupOverride[], label: string, shown: Job) {
-  if (S.jobId !== shown.jobId || S.job?.rev !== shown.rev || S.job.planning || S.edits.size || S.preview?.applying) return;
+  if (S.jobId !== shown.jobId || S.job?.rev !== shown.rev || surfaceGroupsWaiting(op) || S.edits.size || S.preview?.applying) return;
   // The preview fork preserves revision IDs. Using the revision that was
   // rendered prevents the list patch from replacing newer assignments.
   return previewEdit(label, (id) => api.editOp(id, op.id, {groupOverrides}, shown.rev));

@@ -7,5 +7,6 @@ description = "Canonical part-frame toolpath, validation, and serialization"
 
 [dependencies]
 chipwise-geom = { path = "../chipwise-geom" }
+chipwise-trig = { path = "../chipwise-trig" }
 serde.workspace = true
 serde_json.workspace = true

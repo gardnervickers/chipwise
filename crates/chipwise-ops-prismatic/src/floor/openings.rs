@@ -29,7 +29,7 @@ pub(super) fn caps(
     {
         return Ok(Vec::new());
     }
-    let coplanar = geometry.coplanar_material(rim, outline.bounds(), options)?;
+    let obstacles = geometry.opening_obstacles(rim, outline.bounds(), options)?;
     let mut caps = Vec::new();
     for hole in outline.components().iter().flat_map(|part| &part.holes) {
         let opening = Region2::from_contours(vec![hole.clone()], options.tolerance_mm)?;
@@ -45,7 +45,7 @@ pub(super) fn caps(
         }
         let interior = opening.offset(-options.tolerance_mm, options)?.region;
         if !interior
-            .boolean(&coplanar, BooleanOp::Intersection, options)?
+            .boolean(&obstacles, BooleanOp::Intersection, options)?
             .region
             .components()
             .is_empty()

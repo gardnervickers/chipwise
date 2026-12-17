@@ -26,14 +26,43 @@ export async function boot() {
     return;
   }
   redraw();
-  const fromHash = new URLSearchParams(location.hash.slice(1)).get('job');
+  window.addEventListener('hashchange', followJobAddress);
   let stored: string | null = null;
   try { stored = sessionStorage.getItem(STORE); } catch { /* storage unavailable */ }
-  const id = fromHash || stored;
-  if (id) {
-    try { await attach(id); return; } catch { /* fall through to the start screen */ }
+  await openAddress(stored);
+}
+
+let addressRequest = 0;
+function followJobAddress() { void openAddress(); }
+
+// A fragment change reuses the document. Keep the old editor inert until
+// the requested job takes over, including when Back races a slow job read.
+export async function openAddress(fallback: string | null = null) {
+  const id = new URLSearchParams(location.hash.slice(1)).get('job') || fallback;
+  const request = ++opening;
+  addressRequest = request;
+  const root = document.getElementById('root')!;
+  const current = S.preview?.baseId ?? S.jobId;
+  root.inert = true;
+  try {
+    if (!id || current === id) {
+      if (!current) showStart();
+      return;
+    }
+    if (S.preview?.applying || S.edits.size) {
+      toast('Finish saving before switching jobs.', true);
+      return;
+    }
+    await attach(id, request);
+  } catch (error: any) {
+    if (request === opening) showStart(error.message);
+  } finally {
+    if (request === addressRequest) {
+      root.inert = false;
+      const active = S.preview?.baseId ?? S.jobId;
+      if (active && active !== id) history.replaceState(null, '', `#job=${encodeURIComponent(active)}`);
+    }
   }
-  showStart();
 }
 
 // Closing Open or choosing another job invalidates an outstanding read.
@@ -87,7 +116,6 @@ export async function create(input: string | File) {
 export async function attach(id: string, request = ++opening, model?: object) {
   // The job being previewed is the job open.
   if (S.preview && id === S.preview.baseId) { hideStart(); return; }
-  if (!leavePreview()) return;
   let job;
   try { job = await api.job(id); }
   catch (error) {
@@ -95,6 +123,8 @@ export async function attach(id: string, request = ++opening, model?: object) {
     throw error;
   }
   if (request !== opening || (model && S.reimport !== model)) return;
+  if (!S.preview?.steps && S.geo?.editor.draft && !globalThis.confirm?.('Discard the unfinished geometry selection?')) return;
+  if (!leavePreview()) return;
   const session = ++attached;
   S.unsubscribe?.();
   clearTimeout(refreshTimer);
@@ -281,36 +311,59 @@ export function apply(job: Job) {
 
 // Part, fixtures and features only change when setups or the part do; another
 // part of an assembly picked as the part changes its bounds and its bodies.
+let geometryLoad: {jobId:string, rev:number, key:string} | null = null;
+
 async function loadGeometry(job: Job) {
-  const model = JSON.stringify(job.file?.modelBounds ?? null);
+  const model = JSON.stringify([job.file?.sha256, job.file?.modelBounds]);
   const key = JSON.stringify([model, job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures, s.wcs])]);
-  if (key === S.sceneKey) return;
+  const {jobId, rev} = job;
+  if (key === S.sceneKey && !geometryLoad) return;
+  if (geometryLoad?.jobId === jobId && geometryLoad.rev === rev && geometryLoad.key === key) return;
   if (S.sceneKey && JSON.parse(S.sceneKey)[0] !== model) void loadBodies();
-  S.sceneKey = key;
+  const loading = job.setups.length ? {jobId, rev, key} : null;
+  geometryLoad = loading;
+  // The scene key belongs to a completed load. Another snapshot can retry
+  // the same geometry after a transient response during a setup edit.
+  S.sceneKey = null;
   viewport.clearSetups(job.setups.map((s) => s.id));
-  if (!job.setups.length) { void loadModel(job); return; }
+  if (!loading) { S.sceneKey = key; void loadModel(job); return; }
   for (const setup of job.setups) viewport.placeSetup(setup.id, setup);
-  const rev = job.rev, session = attached;
-  const current = () => session === attached && key === S.sceneKey;
-  await Promise.all(job.setups.map(async (setup) => {
+  const session = attached;
+  const current = () => session === attached && loading === geometryLoad && S.job?.jobId === jobId && S.job.rev === rev;
+  const transient = (error: any) => error.status === 409 || error.status === 425;
+  const loaded = await Promise.all(job.setups.map(async (setup) => {
     try {
       const [part, fixtures, features] = await Promise.all([
-        api.mesh(job.jobId, 'part', setup.id), api.mesh(job.jobId, 'fixtures', setup.id).catch(() => null),
-        api.features(job.jobId, setup.id)]);
-      if (!current()) return;
-      await viewport.setPart(setup.id, part);
-      if (!current()) return;
-      if (fixtures) await viewport.setFixtures(setup.id, fixtures);
-      if (current()) S.features.set(setup.id, features);
+        api.mesh(jobId, 'part', setup.id, rev),
+        api.mesh(jobId, 'fixtures', setup.id, rev).catch((error) => {
+          if (transient(error)) throw error;
+          return null;
+        }),
+        api.features(jobId, setup.id, rev)]);
+      if (!current()) return false;
+      await viewport.setPart(setup.id, part, current);
+      if (!current()) return false;
+      await viewport.setFixtures(setup.id, fixtures, current);
+      if (!current()) return false;
+      S.features.set(setup.id, features);
+      return true;
     } catch (error: any) {
-      if (error.status !== 409 && error.status !== 425) console.warn('geometry', setup.id, error);
+      if (current()) {
+        if (transient(error)) refreshSoon(400);
+        else console.warn('geometry', setup.id, error);
+      }
+      return false;
     }
   }));
-  if (!current()) return;
+  const accepted = current();
+  if (geometryLoad === loading) geometryLoad = null;
+  if (!accepted || !loaded.every(Boolean)) return;
+  S.sceneKey = key;
   // An empty job has nothing to frame yet; its first setup does.
   if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
-  if (S.job?.rev === rev) { syncView(); redraw(); }
+  syncView();
+  redraw();
 }
 
 // A job with no setups yet shows the part as modelled, so the machine and
@@ -329,7 +382,7 @@ async function loadModel(job: Job) {
       // No setup, so no zero to show yet.
       const shown = viewport.setup(MODEL_VIEW);
       if (shown.origin) shown.origin.visible = false;
-      await viewport.setPart(MODEL_VIEW, part);
+      await viewport.setPart(MODEL_VIEW, part, () => S.job?.jobId === job.jobId && !S.job.setups.length);
       if (S.jobId !== job.jobId || S.job?.setups.length) return;
       viewport.activate(MODEL_VIEW, false);
       viewport.home(false);

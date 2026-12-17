@@ -589,10 +589,12 @@ test('roughing stepover sets the bite until an independent limit is pinned', {sk
   }
 });
 
-test('changing the loop filter before the next redraw preserves contour picks and undo', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+test('Face Contours keeps its picks, undo and explicit confirmation in a short panel', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
+    await page.setViewportSize({width:1100, height:480});
     const {jobId} = await cube(page, {kind:'contour', name:'Rims', toolId:'em6'});
+    const original = await documentOf(page, url, jobId);
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Rims/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
@@ -602,12 +604,17 @@ test('changing the loop filter before the next redraw preserves contour picks an
       return S.features.get(viewport.active)?.length && S.geo?.editor.draft?.kind === 'faceContours';
     });
     const filter = page.getByLabel('Loops', {exact:true});
+    const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const confirm = selection.getByRole('button', {name:'Add Face Contours', exact:true});
+    assert.equal(await confirm.isDisabled(), true);
     // Deliver a viewport pick and a filter change before Preact commits
     // another render. The select still has the previous render's handler.
     const picked = await filter.evaluate((select) => {
       const {S, viewport} = window.__workbench;
+      const {min, max} = S.job.setups[0].partBounds;
+      const top = viewport.project([(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, max[2]]);
       const r = viewport.canvas.getBoundingClientRect();
-      const detail = {x:r.left + r.width / 2, y:r.top + r.height / 2};
+      const detail = {x:r.left + top.x, y:r.top + top.y};
       viewport.dispatchEvent(new CustomEvent('click', {detail}));
       const faces = S.geo.editor.draft.faces;
       select.value = 'outer';
@@ -622,9 +629,30 @@ test('changing the loop filter before the next redraw preserves contour picks an
     assert.deepEqual(await state(), {faces:picked, loops:'outer'});
     await page.getByRole('button', {name:'Undo pick'}).click();
     assert.deepEqual(await state(), {faces:[], loops:'outer'});
+    assert.equal(await confirm.isDisabled(), true);
     await page.getByRole('button', {name:'Redo pick'}).click();
     await filter.selectOption('all');
     assert.deepEqual(await state(), {faces:picked, loops:'all'});
+    assert.equal(await selection.getByRole('status').textContent(), 'Selection pending');
+    assert.equal(await shownPreview(page), null);
+    const before = await confirm.boundingBox();
+    const scrolled = await page.locator('.right .pbody').evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    assert.ok(scrolled > 0, 'the geometry options extend below the short panel');
+    assert.deepEqual(await confirm.boundingBox(), before);
+    await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+    const preview = await previewStarted(page);
+    const saved = await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return S.geo?.editor.draft?.message || !S.geo?.editor.draft;
+    });
+    assert.equal(await saved.jsonValue(), true);
+    const changed = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops[0].targets?.faceContours?.faces?.length === 1);
+    assert.equal(changed.setups[0].ops[0].targets.faceContours.loops, 'all');
+    await selection.waitFor({state:'detached'});
+    await assertBaseUntouched(page, url, preview, original);
   } finally {
     await browser.close();
   }
@@ -639,13 +667,17 @@ test('adding the last coplanar face keeps the draft commit target in place', {sk
     await page.getByRole('button', {name:/Pads/}).click();
     await page.getByRole('tab', {name:/Geometry/}).click();
     const extra = page.getByRole('button', {name:'Add 1 coplanar face', exact:true});
-    const apply = page.getByRole('button', {name:'Preview changes', exact:true});
+    const selection = page.getByRole('group', {name:'Geometry selection', exact:true});
+    const apply = selection.getByRole('button', {name:'Preview changes', exact:true});
     await extra.hover();
     assert.deepEqual(await page.evaluate(() => window.__workbench.S.geoHover.faces), ['face-26']);
     await page.getByRole('button', {name:'Edit 2 faces', exact:true}).waitFor();
     await extra.click();
     assert.equal(await page.locator('.geo-item.draft .tally-count').textContent(), '3 faces');
     assert.equal(await page.evaluate(() => window.__workbench.S.preview), null);
+    await selection.getByRole('button', {name:'Cancel', exact:true}).click();
+    await page.getByRole('button', {name:'Edit 2 faces', exact:true}).waitFor();
+    await extra.click();
     await page.getByRole('button', {name:'Undo pick'}).click();
     await extra.waitFor();
     const before = await apply.boundingBox();
@@ -1064,7 +1096,7 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     assert.deepEqual((await draft()).chain, firstEdge);
     await page.getByRole('button', {name:'Redo pick'}).click();
     assert.deepEqual((await draft()).chain, edgeRun);
-    await page.locator('.geo .draft').getByRole('button', {name:'Cancel'}).click();
+    await page.getByRole('group', {name:'Geometry selection', exact:true}).getByRole('button', {name:'Cancel', exact:true}).click();
     const [x,y] = await page.evaluate(() => {
       const {viewport} = window.__workbench;
       const r = viewport.canvas.getBoundingClientRect(), p = viewport.project([16,14,-12]);
@@ -1076,7 +1108,7 @@ test('an open wall chain follows the slot floor and keeps editable ends', {skip:
     const choice = page.getByRole('button', {name:'Open wall chain · 3 edges'});
     await choice.click();
     assert.deepEqual((await draft()).chain, {edges:['edge-20','edge-21','edge-18'], reversed:true, closed:false, side:'inside'});
-    await page.locator('.geo .draft').getByRole('button', {name:'Cancel'}).click();
+    await page.getByRole('group', {name:'Geometry selection', exact:true}).getByRole('button', {name:'Cancel', exact:true}).click();
     await page.getByRole('button', {name:'Face Contours', exact:true}).click();
     await page.mouse.click(x,y);
     await choice.hover();

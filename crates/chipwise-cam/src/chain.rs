@@ -751,25 +751,33 @@ fn certify<'scene>(
     if leave_rotary_rounding_unchecked(&lowering.machine, paths, options) {
         return;
     }
-    let stock = stock.distance_source();
-    let swept = lowering.machine.bodies().is_empty()
-        && stock.is_ok_and(|source| {
-            scene
-                .add_source("original blank", ObstacleKind::Stock, source, 0.0, 0.0)
-                .is_ok()
-        });
-    let kinematics = lowering.machine.kinematics(lowering.setup());
-    let Some(kinematics) = kinematics.ok().filter(|_| swept) else {
-        if controller {
-            leave_blending_unchecked(
-                paths,
-                options,
-                "the machine bodies or the stock cannot be swept",
-            );
-        } else {
-            options.path_mode = Some(chipwise_post::PathMode::Exact);
+    let scene_ready = if lowering.machine.bodies().is_empty() {
+        stock
+            .distance_source()
+            .map_err(|_| "the stock boundary is unavailable for the corner sweep")
+            .and_then(|source| {
+                scene
+                    .add_source("original blank", ObstacleKind::Stock, source, 0.0, 0.0)
+                    .map_err(|_| "the stock cannot be added to the corner sweep scene")
+            })
+    } else {
+        Err("corner sweeps do not include the configured machine bodies")
+    };
+    let kinematics = match scene_ready.and_then(|()| {
+        lowering
+            .machine
+            .kinematics(lowering.setup())
+            .map_err(|_| "the setup kinematics are unavailable for the corner sweep")
+    }) {
+        Ok(kinematics) => kinematics,
+        Err(reason) => {
+            if controller {
+                leave_blending_unchecked(paths, options, reason);
+            } else {
+                options.path_mode = Some(chipwise_post::PathMode::Exact);
+            }
+            return;
         }
-        return;
     };
     // The tool axis the physical rotaries give, in the part frame like the
     // tip and the scene. Candidates hold their rotaries, so a move sweeps

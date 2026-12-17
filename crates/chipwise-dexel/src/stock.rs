@@ -712,6 +712,33 @@ fn compare_intervals(a: &Interval, b: &Interval) -> std::cmp::Ordering {
     compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
 }
 
+/// A continuation starts with its predecessor's ordered removal history.
+/// A short cut often appends only a few new removals and live intervals.
+/// Bound the number of shifts through that history, then fall back to the
+/// general stable sort for larger batches or uncertain prefix order.
+fn order_intervals(entries: &mut [Interval]) {
+    const MAX_INSERTIONS: usize = 8;
+    if entries.len() >= 4 * MAX_INSERTIONS {
+        // Strictly increasing lower endpoints suffice for compare_intervals,
+        // without assuming that tied or signed-zero endpoints are ordered.
+        let mut sorted = 1;
+        while sorted < entries.len() && entries[sorted - 1].range.low < entries[sorted].range.low {
+            sorted += 1;
+        }
+        if entries.len() - sorted <= MAX_INSERTIONS {
+            for i in sorted..entries.len() {
+                let entry = entries[i];
+                // Insert after ties, preserving first-removal ownership.
+                let pos = entries[..i].partition_point(|e| !compare_intervals(e, &entry).is_gt());
+                entries.copy_within(pos..i, pos + 1);
+                entries[pos] = entry;
+            }
+            return;
+        }
+    }
+    entries.sort_by(compare_intervals);
+}
+
 impl Ray {
     /// A single sweep can splice one sorted interval archive in place order.
     /// Keep all first-removal sources and the regular replay's bound cache.
@@ -1013,7 +1040,7 @@ impl RaySweep {
                 range,
                 source: UNCUT,
             }));
-        self.removed.sort_by(compare_intervals);
+        order_intervals(&mut self.removed);
         let live_check = LiveCheck::new(&self.removed, live_count, exact_envelope);
         Ray::new(
             Archive::new(self.removed, compact),
@@ -2576,6 +2603,51 @@ mod tests {
         let mut b = a.clone();
         b.material.as_mut().unwrap().high = 2.0_f64.next_up();
         assert!(!a.same_history(&b));
+    }
+
+    #[test]
+    fn short_archive_tails_preserve_stable_order_and_endpoint_bits() {
+        let key = |i: &Interval| (i.range.low.to_bits(), i.range.high.to_bits(), i.source);
+        for prefix in [20, 31, 32, 128] {
+            for tail in 0..=10 {
+                let mut entries: Vec<_> = (0..prefix)
+                    .map(|i| Interval {
+                        range: Range::new(f64::from(i), f64::from(i + 1)),
+                        source: i,
+                    })
+                    .collect();
+                // Transferred placeholders tie on both endpoints. Include
+                // insertions at the start, at the end and within the run.
+                for i in 0..tail {
+                    let endpoint = [-0.0, 0.0, 7.0, 150.0][i % 4];
+                    entries.push(Interval {
+                        range: Range::new(endpoint, endpoint),
+                        source: 200 + i as u32,
+                    });
+                }
+                let mut reference = entries.clone();
+                reference.sort_by(compare_intervals);
+                order_intervals(&mut entries);
+                assert!(entries.iter().map(key).eq(reference.iter().map(key)));
+            }
+        }
+    }
+
+    #[test]
+    fn continued_long_history_matches_single_splits_at_snapped_edges() {
+        let mut ray = Ray::uncut(Some(Range::new(0.0, 100.0)));
+        for source in 0..80 {
+            // Each fresh cut belongs before the entire removed history.
+            let edge = 99.0 - f64::from(source);
+            let cut = Range::new(edge, edge + 1.0 - RAY_SNAP_MM / 2.0);
+            let reference = ray.general_single_removal(cut, source, true);
+            let mut continued = RaySweep::from_ray(&ray);
+            continued.remove(cut, source);
+            ray = continued.finish(true);
+            assert_eq!(ray, reference);
+            assert_eq!(ray.bytes(), reference.bytes());
+            assert_eq!(ray.at(edge + 1.0), Some(source));
+        }
     }
 
     #[test]

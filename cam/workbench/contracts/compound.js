@@ -11,7 +11,7 @@ import { num } from '../src/lib/format.ts';
 
 // A boundary is a limit on top of the toolpath's own picks, stock and
 // placement, so its empty choice is no limit, never a scope.
-const SOURCES = [['none','None'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
+const SOURCES = [['none','None'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop'],['parallelLimits','Between limits']];
 const CUTTER = [['inside','Tool inside boundary'],['center','Tool center on boundary'],['overhang','Tool outside boundary (overhang)'],['exterior_only','Exterior only'],['on','Trace the boundary']];
 const RECT = [['minX','Min X'],['maxX','Max X'],['minY','Min Y'],['maxY','Max Y']];
 
@@ -56,6 +56,9 @@ const boundary = {
       source = {...source, ...rect};
     } else if (parts.mode === 'edgeLoop') {
       if (!saved?.source?.edges?.length) return {draft:parts, error:'Pick the edges of one closed loop.'};
+      source = saved.source;
+    } else if (parts.mode === 'parallelLimits') {
+      if (saved?.source?.kind !== 'parallelLimits') return {same:true};
       source = saved.source;
     }
     const value = {source, mode:parts.cutter, offset};

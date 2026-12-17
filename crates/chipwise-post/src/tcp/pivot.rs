@@ -10,7 +10,8 @@
 #![forbid(unsafe_code)]
 
 use chipwise_kinematics::{
-    Joints, Kinematics, MachineModel, Point, add, cross, lower::timing::Rates, norm, scale, sub,
+    JointName, Joints, Kinematics, MachineModel, Point, add, cross, lower::timing::Rates, norm,
+    scale, sub,
 };
 use chipwise_tools::RotarySide;
 
@@ -103,16 +104,49 @@ pub(super) fn chord_bound(
     (angular * angular * radius + 2.0 * angular * speed) / 8.0
 }
 
-/// Time, in seconds, that one exact-stop block needs to move every joint
-/// linearly between two states, when it would take `nominal` seconds at the
-/// requested feed with unlimited acceleration. The simulator times a block
-/// with the same model and refuses an inverse-time word it cannot achieve.
+/// Upper bound on part-relative tip speed per unit of block progress.
+/// Evaluate the actual rounded carriage words, including unwrapped turns.
+fn tip_speed_bound(kin: &dyn Kinematics, from: Joints, to: Joints, gauge: f64) -> Option<f64> {
+    let [axis] = kin.rotary() else { return None };
+    let i = JointName::parse(&axis.name)?.index();
+    let turn = (to[i] - from[i]).to_radians() * axis.sign;
+    let omega = scale(axis.axis, turn);
+    let delta = sub(xyz(to), xyz(from));
+    match axis.moves {
+        RotarySide::Table => {
+            // Inverse rotation preserves the norm of c' - omega x (c-p).
+            // This vector is affine, so its norm peaks at an endpoint.
+            let speed = |q| norm(sub(delta, cross(omega, sub(xyz(q), axis.center))));
+            Some(speed(from).max(speed(to)))
+        }
+        RotarySide::Head => {
+            // The carriage is affine. Only the rotating gauge lever adds
+            // curvature. A derivative with Lipschitz bound L differs from
+            // its mean (the tip chord) by at most L/2 over a unit interval.
+            let lever = sub([0., 0., -gauge], axis.center);
+            let curvature = norm(cross(omega, cross(omega, lever)));
+            let tip = |q| kin.forward_with_gauge(q, gauge).tip;
+            Some(norm(sub(tip(to), tip(from))) + curvature * 0.5)
+        }
+    }
+}
+
+/// Exact-stop time for a turning block. The lowered duration is a floor,
+/// and feed constrains peak tip speed even when joint acceleration alone
+/// would already make the mean speed lower than the requested feed.
 pub(super) fn exact_stop_seconds(
     kin: &dyn Kinematics,
     from: Joints,
     to: Joints,
     nominal: f64,
-) -> f64 {
+    gauge: f64,
+    feed_mm_min: f64,
+) -> Option<f64> {
+    let travel = tip_speed_bound(kin, from, to, gauge)?;
+    if !travel.is_finite() || !feed_mm_min.is_finite() || feed_mm_min <= 0. {
+        return None;
+    }
+    let requested = nominal.max(60. * travel / feed_mm_min).recip();
     let mut rates = Rates::default();
     for &joint in kin.joints() {
         let i = joint.name.index();
@@ -121,11 +155,12 @@ pub(super) fn exact_stop_seconds(
     let limited = rates.profile(f64::INFINITY).duration();
     // A block held to a joint's limit keeps a small margin, so rounding of
     // the programmed coordinates cannot push the decoded block over it.
-    if limited >= nominal {
-        limited * (1.0 + RATE_MARGIN)
-    } else {
-        rates.profile(nominal.recip()).duration()
-    }
+    Some(
+        rates
+            .profile(requested)
+            .duration()
+            .max(limited * (1.0 + RATE_MARGIN)),
+    )
 }
 
 /// Relative margin kept below a joint's velocity limit on a rate-limited block.
@@ -136,4 +171,53 @@ const RATE_MARGIN: f64 = 1e-3;
 pub(super) fn pieces(bound: f64, tolerance: f64) -> Option<usize> {
     let count = (bound / tolerance).sqrt().ceil().max(1.0);
     (count.is_finite() && count <= MAX_PIECES).then_some(count as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_kinematics::{IDENTITY, Joint, RotaryChain};
+    use chipwise_tools::RotaryAxis;
+
+    #[test]
+    fn bounds_forward_tip_travel_on_skew_tables_and_heads_across_a_turn() {
+        for side in [RotarySide::Table, RotarySide::Head] {
+            let rotary = RotaryAxis {
+                name: "B".into(),
+                axis: [1., 2., -3.],
+                parallel_to: None,
+                moves: side,
+                center: [-5., 7., 13.],
+                sign: -1.,
+                wrapped: false,
+                min: -720.,
+                max: 720.,
+                continuous: false,
+                winding_limit_deg: None,
+                prefer_unwound: false,
+                max_velocity: Some(100.),
+                max_acceleration: Some(400.),
+            };
+            let linear = [JointName::X, JointName::Y, JointName::Z].map(Joint::new);
+            let kin = RotaryChain::new(IDENTITY, linear, vec![rotary]).unwrap();
+            let from = [-20., 6., 3., 0., 357., 0.];
+            let to = [-18., 5., 4., 0., 362., 0.];
+            for gauge in [0., 63.] {
+                let bound = tip_speed_bound(&kin, from, to, gauge).unwrap();
+                let mut prev = kin.forward_with_gauge(from, gauge).tip;
+                let mut peak = 0_f64;
+                for i in 1..=512 {
+                    let joints =
+                        std::array::from_fn(|j| from[j] + (to[j] - from[j]) * i as f64 / 512.);
+                    let tip = kin.forward_with_gauge(joints, gauge).tip;
+                    peak = peak.max(512. * norm(sub(tip, prev)));
+                    prev = tip;
+                }
+                assert!(
+                    peak <= bound + 1e-9 && bound < 1.1 * peak,
+                    "{side:?} {gauge}: {peak} vs {bound}"
+                );
+            }
+        }
+    }
 }

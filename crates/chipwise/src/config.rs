@@ -716,6 +716,42 @@ impl Draft {
         }
     }
 
+    /// A pinned cutter side changes wall finishing to profile cutting. Removing
+    /// a common depth can also make previously compatible picks disagree.
+    /// Hosts need the same setup geometry as for an explicit pick in either case.
+    pub fn edits_contour_depth(&self, id: &str, body: &Value) -> bool {
+        if body.get("targets").is_some() {
+            return false; // Replacing or clearing picks is checked separately.
+        }
+        let Ok(index) = self.operation_index(id) else {
+            return false;
+        };
+        let op = &self.engine.operations[index];
+        if op.kind != OpKind::OutsideProfile
+            || !op.targets.as_ref().is_some_and(|t| {
+                t.face_contours.is_some()
+                    || t.chain_source.is_some()
+                    || !t.chains.is_empty()
+                    || !t.faces.is_empty()
+                    || !t.face_references.is_empty()
+                    || !t.features.is_empty()
+            })
+        {
+            return false;
+        }
+        body["reset"] == "all"
+            || [&fields::SIDE, &fields::FLOOR_Z, &fields::HEIGHTS]
+                .iter()
+                .any(|field| {
+                    body["params"].get(field.client).is_some()
+                        || body["params"].get(field.native).is_some()
+                        || body["reset"].as_array().is_some_and(|keys| {
+                            keys.iter()
+                                .any(|key| key == field.client || key == field.native)
+                        })
+                })
+    }
+
     pub fn edit(
         &mut self,
         action: &str,
@@ -862,7 +898,7 @@ impl Draft {
                 let id = op_id.ok_or("missing operation ID")?;
                 let notice = self.edit_op(Some(part), id, body)?;
                 if body["targets"]["empty"] != true
-                    && has_targets(&body["targets"])
+                    && (has_targets(&body["targets"]) || self.edits_contour_depth(id, body))
                     && let Some(plan) = prior
                 {
                     plan.validate_target_edit(self.prepare(part)?, id, part)?;

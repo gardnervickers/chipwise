@@ -123,42 +123,26 @@ pub(crate) fn default_product(file: &specify_core::part::File) -> usize {
 /// indices}}`, for drawing, stock and workholding.
 pub(crate) fn other_products(
     file: &specify_core::part::File,
-    loaded: &specify_core::part::LoadedPart,
-    part_mesh: &Value,
+    selected: usize,
     limit_mm: f64,
 ) -> Result<(Vec<Body>, Value), String> {
-    const IDENTITY: Placement = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
-    let own = loaded.placements.first().copied().unwrap_or(IDENTITY);
-    // An instance's frame in the part's: R_own^T (R p + t - t_own).
-    let to_part = |m: &Placement| -> Placement {
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                (0..3)
-                    .map(|k| own[k][i] * if j < 3 { m[k][j] } else { m[k][3] - own[k][3] })
-                    .sum()
-            })
-        })
-    };
     let summaries = file.parts();
     let mut bodies = Vec::new();
     let mut meshes = serde_json::Map::new();
     for (product, summary) in summaries.iter().enumerate() {
         // The part's own product is its first instance; any others are
         // bodies like the other products'.
-        let is_part = product == loaded.binding.part;
+        let is_part = product == selected;
         if is_part && summary.instances < 2 {
             continue;
         }
-        let (read, stitched);
-        let (other, mesh) = if is_part {
-            (loaded, part_mesh)
-        } else {
-            read = file
-                .load(Some(product))
-                .map_err(|error| error.to_string())?;
-            stitched = crate::stitched_mesh(&read, limit_mm)?;
-            (&read, &stitched)
-        };
+        // The primary mesh is already placed. Keep shared product
+        // meshes in definition coordinates, including repeated instances
+        // of the selected product, and apply each document placement once.
+        let other = file
+            .load(Some(product))
+            .map_err(|error| error.to_string())?;
+        let mesh = crate::stitched_mesh(&other, limit_mm)?;
         let positions: Vec<f64> = mesh["positions"]
             .as_array()
             .map(|values| values.iter().filter_map(Value::as_f64).collect())
@@ -171,14 +155,12 @@ pub(crate) fn other_products(
             product.to_string(),
             json!({"positions": mesh["positions"], "indices": mesh["indices"]}),
         );
-        let placements = if other.placements.is_empty() {
-            vec![IDENTITY]
-        } else {
-            other.placements.clone()
-        };
+        let placements = &other.placements;
+        if placements.is_empty() {
+            return Err(format!("Missing STEP placement for product {product}"));
+        }
         let several = placements.len() > 1;
         for (instance, placement) in placements.iter().enumerate().skip(usize::from(is_part)) {
-            let placement = to_part(placement);
             bodies.push(Body {
                 id: if several {
                     format!("{product}@{instance}")
@@ -187,9 +169,9 @@ pub(crate) fn other_products(
                 },
                 name: summary.name.clone(),
                 faces: Vec::new(),
-                bounds: placed_bounds(&placement, &corners),
+                bounds: placed_bounds(placement, &corners),
                 product: Some(product),
-                placement: Some(placement),
+                placement: Some(*placement),
             });
         }
     }
@@ -348,11 +330,15 @@ pub fn summary(part: &Part) -> Value {
     json!(
         bodies(part)
             .iter()
-            .enumerate()
-            .map(
-                |(_, body)| json!({"id":body.id, "name":body.name, "faces":body.faces.len(),
-                "bounds":body.bounds, "product":body.product})
-            )
+            .map(|body| {
+                // A product remount can only address the first occurrence.
+                let can_machine = body
+                    .id
+                    .split_once('@')
+                    .is_none_or(|(_, instance)| instance == "0");
+                json!({"id":body.id, "name":body.name, "faces":body.faces.len(),
+                    "bounds":body.bounds, "product":body.product, "canMachine":can_machine})
+            })
             .collect::<Vec<_>>()
     )
 }
@@ -720,6 +706,184 @@ mod tests {
         assert_eq!(part.bbox.min, [-20., -15., 0.]);
         assert_eq!(part.bbox.max, [20., 15., 10.]);
         assert_eq!(bodies(&part).len(), 1);
+    }
+
+    const NESTED: &str = include_str!("../../../cam/fixtures/coupons/one-part-assembly.step");
+
+    #[test]
+    fn nested_document_placement_survives_picking_meshing_cache_and_reopening() {
+        // The two levels place a 40 x 30 x 10 plate in centimetres.
+        // Parent rotates +90 degrees around X, child translates (4,5,6).
+        let bytes = NESTED
+            .replace(
+                "#16 = CARTESIAN_POINT('',(0.,0.,0.))",
+                "#16 = CARTESIAN_POINT('',(1.,2.,3.))",
+            )
+            .replace(
+                "#17 = DIRECTION('',(0.,0.,1.))",
+                "#17 = DIRECTION('',(0.,-1.,0.))",
+            )
+            .replace(
+                "#34 = CARTESIAN_POINT('',(0.,0.,0.))",
+                "#34 = CARTESIAN_POINT('',(4.,5.,6.))",
+            )
+            .replace(".MILLI.,.METRE.", ".CENTI.,.METRE.")
+            .into_bytes();
+        let part = analyse_step(&bytes).unwrap();
+        let expected = Bounds {
+            min: [-150., -140., -70.],
+            max: [250., -40., 230.],
+        };
+        assert_eq!(part.bbox, expected);
+        let top = part
+            .model
+            .as_ref()
+            .unwrap()
+            .faces()
+            .find(|face| face.direction == Some([0., -1., 0.]) && face.centroid[1] == -140.)
+            .unwrap()
+            .id;
+        let edge = part
+            .model
+            .as_ref()
+            .unwrap()
+            .polylines()
+            .position(|line| {
+                line.is_some_and(|line| line.iter().all(|p| p[1] == -140. && p[0] == -150.))
+            })
+            .unwrap();
+        let restored = Part::from_cached_import(
+            std::sync::Arc::new(bytes),
+            part.sha256.clone(),
+            part.bbox,
+            part.analysis.clone(),
+            part.mesh.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            restored.face_slot(&part.face_reference(top).unwrap()),
+            Some(top)
+        );
+        assert_eq!(
+            restored.edge_slot(&part.edge_reference(edge).unwrap()),
+            Some(edge)
+        );
+        let lazy = restored.chamfer_surface().unwrap();
+        assert_eq!(lazy.geometry().unwrap().bounds().min, expected.min);
+        for mesh in [
+            lazy.mesh(&restored).unwrap(),
+            &crate::engine::environment::part_mesh(&restored).unwrap(),
+        ] {
+            assert!(mesh.vertices().iter().any(|p| p.to_array() == expected.min));
+            assert!(mesh.vertices().iter().any(|p| p.to_array() == expected.max));
+        }
+        let mut job = Job {
+            setups: vec![Setup::default()],
+            ..Job::default()
+        };
+        job.step.sha256 = part.sha256.clone();
+        assert!(
+            job.check_step_frame(&part)
+                .unwrap_err()
+                .contains("placement")
+        );
+        job.step.frame = part.step_frame();
+        assert_eq!(json!(job.step)["frame"], "document");
+        job.check_step_frame(&restored).unwrap();
+    }
+
+    #[test]
+    fn oblique_first_instance_does_not_move_other_occurrences_on_product_change() {
+        let bytes = include_str!("../../../cam/fixtures/coupons/instances-assembly.step")
+            .replace(
+                "#16 = CARTESIAN_POINT('',(0.,0.,0.))",
+                "#16 = CARTESIAN_POINT('',(10.,20.,30.))",
+            )
+            .replace(
+                "#17 = DIRECTION('',(0.,0.,1.))",
+                "#17 = DIRECTION('',(12.,16.,15.))",
+            )
+            .replace(
+                "#18 = DIRECTION('',(1.,0.,-0.))",
+                "#18 = DIRECTION('',(4.,-3.,0.))",
+            );
+        let plate = analyse_step(bytes.as_bytes()).unwrap();
+        // R columns (4,-3,0)/5, (9,12,-20)/25, (12,16,15)/25.
+        let check_bounds = |bounds: Bounds| {
+            for i in 0..3 {
+                assert!(
+                    (bounds.min[i] - [-11.4, 0.8, 18.][i]).abs() < 1e-6,
+                    "{bounds:?}"
+                );
+                assert!(
+                    (bounds.max[i] - [36.2, 45.6, 48.][i]).abs() < 1e-6,
+                    "{bounds:?}"
+                );
+            }
+        };
+        check_bounds(plate.bbox);
+        assert!(
+            plate
+                .model
+                .as_ref()
+                .unwrap()
+                .faces()
+                .any(|face| face.kind == "plane" && face.direction == Some([0.48, 0.64, 0.6]))
+        );
+        let found = bodies(&plate);
+        let twin = found.iter().find(|b| b.id.ends_with("@1")).unwrap();
+        assert_eq!(twin.bounds.unwrap().min, [30., -15., 0.]);
+        assert_eq!(
+            triangles(&plate, twin)
+                .0
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::NEG_INFINITY, f64::max),
+            70.
+        );
+        let other = found
+            .iter()
+            .find(|b| b.product.is_some_and(|p| p != product(&plate)))
+            .unwrap();
+        let remounted = crate::analyse_step_product(bytes.as_bytes(), other.product).unwrap();
+        assert_eq!(remounted.bbox, other.bounds.unwrap());
+        let found = bodies(&remounted);
+        check_bounds(
+            found
+                .iter()
+                .find(|b| b.id.ends_with("@0"))
+                .unwrap()
+                .bounds
+                .unwrap(),
+        );
+        assert_eq!(
+            found.iter().find(|b| b.id == twin.id).unwrap().bounds,
+            twin.bounds
+        );
+        for item in summary(&remounted).as_array().unwrap() {
+            assert_eq!(item["canMachine"], item["id"] != twin.id);
+        }
+    }
+
+    #[test]
+    fn unresolved_or_ambiguous_occurrences_do_not_become_identity() {
+        for invalid in [
+            NESTED.replace("#42 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#43,#45);", ""),
+            NESTED.replace(
+                "#17 = DIRECTION('',(0.,0.,1.))",
+                "#17 = DIRECTION('',(1.,0.,0.))",
+            ),
+            NESTED.replace(
+                "#42 = ",
+                "#900 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#43,#45);\n#42 = ",
+            ),
+            NESTED.replace("RELATIONSHIP('','',#32,#10)", "RELATIONSHIP('','',#55,#10)"),
+        ] {
+            let error = analyse_step(invalid.as_bytes())
+                .err()
+                .expect("refuse bad placement");
+            assert!(error.contains("placement"), "{error}");
+        }
     }
 
     /// A product placed twice: the part is its first instance, and the

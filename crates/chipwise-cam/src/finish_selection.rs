@@ -380,8 +380,23 @@ fn validate_setting(
         "boundary" => {
             let boundary = BoundarySpec::deserialize(value).map_err(invalid)?;
             boundary.validate()?;
-            if let (Some(part), BoundarySource::EdgeLoop { edges }) = (part, &boundary.source) {
-                part.edge_loop(edges)?;
+            match &boundary.source {
+                BoundarySource::EdgeLoop { edges } => {
+                    if let Some(part) = part {
+                        part.edge_loop(edges)?;
+                    }
+                }
+                BoundarySource::ParallelLimits { picks } => {
+                    if !kind.parse().is_ok_and(|kind| spec::targets::geometry_declaration(kind).parallel_limits) {
+                        return Err("This toolpath does not support parallel limits.".into());
+                    }
+                    if let Some(part) = part {
+                        for pick in picks {
+                            part.roughing_limit(pick)?;
+                        }
+                    }
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -441,6 +456,10 @@ pub enum BoundarySource {
     EdgeLoop {
         edges: Vec<String>,
     },
+    /// Two model references, projected in the consuming operation's chart.
+    ParallelLimits {
+        picks: [String; 2],
+    },
     Silhouette {},
 }
 
@@ -466,6 +485,19 @@ impl BoundarySpec {
                     return Err("Pick distinct edge IDs forming one closed boundary loop.".into());
                 }
                 Ok(())
+            }
+            BoundarySource::ParallelLimits { picks }
+                if picks[0] == picks[1]
+                    || picks.iter().any(|id| {
+                        pick_id(id, "face-").is_none() && pick_id(id, "edge-").is_none()
+                    }) =>
+            {
+                Err("Pick two distinct model faces or edges for the limits.".into())
+            }
+            BoundarySource::ParallelLimits { .. }
+                if matches!(self.mode, ToolContainment::Outside | ToolContainment::On) =>
+            {
+                Err("Choose inside, center or overhang for parallel limits.".into())
             }
             _ => Ok(()),
         }

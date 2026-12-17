@@ -10,7 +10,7 @@ import { axisMap, barSize, boxRows, lineAxis, minimumExtra, needsPartBody, orien
 import { PLACES, PRESETS, clearOfEverything, fixtureSeat, forSetup, inWork } from '../../../contracts/items.js';
 import { originWords } from '../../../contracts/snaps.js';
 import { stateOf, widgetOf } from '../../../contracts/fields.js';
-import { S, version } from '../../app/state.ts';
+import { S, toast, version } from '../../app/state.ts';
 import { compareModel, useModel } from '../../app/session.ts';
 import { closePanel } from '../../app/select.ts';
 import { materialChosen, materialRecords } from '../../app/shop.ts';
@@ -49,7 +49,9 @@ function Sec({label, aside, children, class:className}: {label?: ComponentChildr
 
 // A size with − and +. While a stock handle is dragged in the view, the
 // size it would set shows here as it moves.
-function Stepper({label, k, value, step = 0.5, min = null, unit = 'mm'}: {label: string, k: string, value: number, step?: number, min?: number | null, unit?: string}) {
+function Stepper({label, k, value, step = 0.5, min = null, minContext = '', unit = 'mm'}: {
+  label: string, k: string, value: number, step?: number, min?: number | null, minContext?: string, unit?: string,
+}) {
   version.value;
   const live = S.stockDrag?.key === k ? S.stockDrag.value : value ?? 0;
   const shown = mm(live);
@@ -60,7 +62,11 @@ function Stepper({label, k, value, step = 0.5, min = null, unit = 'mm'}: {label:
       const decimal = text.trim().replace(',', '.');
       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)) return false;
       const n = Number(decimal);
-      if (!Number.isFinite(n) || (min != null && n < min)) return false;
+      if (!Number.isFinite(n)) return false;
+      if (min != null && n < min) {
+        toast(`${label} must be at least ${num(min, 6)} ${unit}${minContext}.`);
+        return false;
+      }
       if (text !== shown) panelNumber(k, n);
     }} />
     <button type="button" class="ico small" aria-label={`More ${label}`} title={`+${step} ${unit}`} onClick={() => panelStep(k, live, step)}>+</button>
@@ -262,10 +268,12 @@ function BodiesPanel() {
           {(S.bodies?.bodies ?? []).map((b: any) => {
             // The assembly part the job read is the part while no solid is picked.
             const read = sel.part == null && b.product == null && !!b.name;
+            const unavailable = role === 'part' && b.canMachine === false;
             const has = ROLES.find(([r]) => sel[r] === b.id || r === 'part' && read);
             return <button type="button" key={b.id} class={cx('jp-card sm', (sel[role] === b.id || role === 'part' && read) && 'on', S.bodyHot === b.id && 'hot')}
+              disabled={unavailable} title={unavailable ? 'Only the first occurrence of a product can be machined.' : undefined}
               onMouseEnter={() => hoverBody(b.id)} onClick={act('body', b.id)}>
-              <span><b>{bodyName(b.id)}</b><small class="num">{size(b)} mm · {b.product != null ? 'Assembly part' : `${b.faces} faces`}</small></span>
+              <span><b>{bodyName(b.id)}</b><small class="num">{size(b)} mm · {unavailable ? 'Stock or fixture only' : b.product != null ? 'Assembly part' : `${b.faces} faces`}</small></span>
               {has && <span class="tag info">{has[1]}</span>}
             </button>;
           })}
@@ -435,14 +443,16 @@ function StockTab({setup, index, rotary}: {setup: any, index: number, rotary: an
     const axis = setupAxisOf(stock.axis ?? 'z', rot);
     const place = orientPlacement(bar.place, bar.sign);
     const min = minimumExtra(bar.place, ...bar.reserves as [number, number]);
+    const minContext = setup.chuck && !setup.threeAxis
+      ? ' with the current placement, chuck grip and stick-out' : ' with the current placement';
     dimensions = <>
       {!rotary.on && <Row label={frame ? 'Model axis' : 'Setup axis'}><Choices name="raxis" value={axis} label="Bar axis" items={AX.map((a) => [a.toLowerCase(), a])} /></Row>}
       {relative ? <>
         <Row label="Extra diameter"><Stepper label="Extra diameter" k="radial" value={2 * (stock.grow ?? 0)} min={0} /></Row>
-        <Row label="Extra length"><Stepper label="Extra length" k="ends" value={bar.extra} min={min} /></Row>
+        <Row label="Extra length"><Stepper label="Extra length" k="ends" value={bar.extra} min={min} minContext={minContext} /></Row>
       </> : <>
         <Row label="Diameter"><Stepper label="Diameter" k="diameter" value={stock.diameter ?? 0} step={1} min={0.0001} /></Row>
-        <Row label="Length"><Stepper label="Length" k="length" value={bar.partSize + bar.extra} step={1} min={bar.partSize + min} /></Row>
+        <Row label="Length"><Stepper label="Length" k="length" value={bar.partSize + bar.extra} step={1} min={bar.partSize + min} minContext={minContext} /></Row>
       </>}
     </>;
     placement = <Placement axis={axis.toUpperCase()} action="axialAnchor" keyName="axialPlace" place={place} />;
@@ -596,7 +606,9 @@ function HoldFields({setup}: {setup: any}) {
 
 function HoldTab({setup, rotary}: {setup: any, rotary: any}) {
   version.value;
-  if (rotary.on) return <Chuck chuck={setup.chuck} />;
+  if (rotary.on) return setup.chuck ? <Chuck chuck={setup.chuck} /> : <Sec label="Holding">
+    <button type="button" class="btn small" onClick={act('hold', 'chuck')}>Mount chuck</button>
+  </Sec>;
   const body = S.bodies?.selection?.fixture;
   if (body != null) {
     return <Sec label="Workholding">

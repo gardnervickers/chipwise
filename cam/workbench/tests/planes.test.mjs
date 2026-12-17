@@ -42,6 +42,7 @@ test('a bottom the cuts do not reach says where they stop', () => {
   assert.equal(rows.at(-1).z, -24.5);
   assert.equal(cutDepthComparison(readout), 'Deepest cut Z -22.95 · 1.55 mm above bottom');
   assert.equal(cutDepthComparison({bottom:{z:-5}, used:{bottom:{z:-4.8}}}), 'Deepest cut Z -4.8 · 0.2 mm above bottom');
+  assert.equal(cutDepthComparison({bottom:{z:-9.8}, used:{bottom:{z:-9.75}}}), 'Deepest cut Z -9.75 · 0.05 mm above bottom');
   assert.equal(cutDepthComparison({chart:{surface:'cylinder'}, bottom:{z:12}, used:{bottom:{z:11.95}}}), 'Deepest cut R 11.95 · 0.05 mm inside bottom');
   assert.equal(cutDepthComparison({bottom:{z:-5}, used:{bottom:{z:-5.00001}}}), '');
   assert.equal(cutDepthComparison({bottom:{z:-5}}), '');
