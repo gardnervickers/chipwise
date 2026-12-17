@@ -103,6 +103,10 @@ impl NativeAdapter {
             clearance_margin,
             rapid_floor,
             heights: input.authored_heights().map_err(invalid)?,
+            stay_down_limit: {
+                let limit = chipwise_cam::spec::params::STAY_DOWN;
+                limit.decode(limit.get(op.overrides()))
+            },
             timing: &timing,
             rapid_feed,
             gaps: Mutex::new(None),
@@ -188,6 +192,7 @@ struct LivePattern<'a> {
     /// `None` for travel just above the stock along the operation's axis.
     rapid_floor: f64,
     heights: chipwise_cam::engine::AuthoredHeights,
+    stay_down_limit: Option<f64>,
     timing: &'a TransferTiming,
     /// Nominal rapid rate for the opt-in traversal comparison.
     rapid_feed: f64,
@@ -479,6 +484,7 @@ impl LivePattern<'_> {
             retract: self.heights.retract,
             feed: self.heights.feed,
             retraction: self.heights.retraction,
+            stay_down_limit: self.stay_down_limit,
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
             rates: self.rates(),

@@ -15,6 +15,8 @@ Chipwise is an embeddable Rust CAM kernel for desktop three-, four- and five-axi
 
 ## Tests
 
+Before optimizing a surprising toolpath, check the closest [archived Fusion case](docs/research/roughing-breadth/README.md). Compare geometry, tool, allowances, engagement, feeds and linking policy. State whether Chipwise is materially worse, comparable, or making a reasonable tradeoff. If the comparison is inconclusive, identify the missing evidence. Stop at parity unless there is a concrete opportunity for substantial improvement. A persona's surprise alone is a reason to investigate. Correctness, safety and explicit user intent take priority over matching Fusion.
+
 Prefer small coupons with independently known answers. Test the layer that makes the decision. Use invariants, deliberate refusals and boundary cases. Reserve goldens for intentional formats or lists. Avoid whole-part snapshots. A faster result must still meet the same quality and safety constraints. [Validation reference](docs/integration.md)
 
 ## Product

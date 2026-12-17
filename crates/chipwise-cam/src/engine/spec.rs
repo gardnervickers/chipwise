@@ -773,6 +773,7 @@ static SPECS: &[StrategySpec] = &[
                     &OUTSIDE_ONLY,
                     &RAMP_ANGLE,
                     &ADAPTIVE_TRAVERSAL,
+                    &STAY_DOWN,
                 ],
                 CLEARANCE_LAST,
             ),

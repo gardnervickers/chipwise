@@ -1040,6 +1040,10 @@ mod tests {
                 .contains("previous cut")
         );
         let between = |kind| &field(kind, HEIGHTS.client)["partHelp"]["retraction"];
+        let limit = field("adaptive", chipwise_cam::spec::settings::STAY_DOWN.client);
+        assert_eq!(limit["step"], "linking");
+        assert_eq!(limit["editable"], true);
+        assert_eq!(limit["help"]["figure"], "lowTransfer");
         assert_eq!(between("adaptive")["figure"], "lowTransfer");
         assert_ne!(between("adaptive")["text"], between("flatFinish")["text"]);
         assert_eq!(

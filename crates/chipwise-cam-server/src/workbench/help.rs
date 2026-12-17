@@ -862,6 +862,14 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         return;
     }
     use chipwise_cam::spec::{HoleCycle, operation_report};
+    if kind == adaptive::KIND && key == STAY_DOWN.client {
+        field["help"] = Card(
+            "Stay down within",
+            "lowTransfer",
+            "Limit the distance the tool travels along a low return, including bends. Longer crossings lift clear of the blank. Leave blank for no distance limit. Up to retract always lifts.",
+        ).value();
+        return;
+    }
     if key == DEPTH.client
         && field["editable"] != true
         && matches!(
@@ -932,7 +940,7 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
             field["partHelp"]["retraction"] = Card(
                 "Between passes",
                 "lowTransfer",
-                "Stay low follows a clear route at cutting depth even when it takes longer. Automatic compares travel time and can lift to take a shortcut. Up to retract lifts between passes.",
+                "Stay low prefers a clear path at cutting depth, even on a long detour. Use Stay down within on Linking to limit that distance. Automatic compares travel times. Up to retract always lifts.",
             ).value();
         }
         return;

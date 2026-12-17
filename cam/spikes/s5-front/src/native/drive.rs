@@ -98,8 +98,10 @@ pub(super) struct Heights<'a> {
     /// The operation's feed height: no rapid descends below it.
     pub(super) feed: Option<f64>,
     /// Full: every transfer lifts. Minimum: a floor route goes first
-    /// however long, then the lowest lift. Unset: the quickest way first.
+    /// within the distance limit, then the lowest lift. Unset: the quickest way first.
     pub(super) retraction: Option<Retraction>,
+    /// Maximum lateral travel below a full transfer, measured along the route.
+    pub(super) stay_down_limit: Option<f64>,
     /// Fresh entries only from outside the stock: no helix, and every way
     /// down onto a level lands outside the stock's footprint on it
     /// ([outside_footprint]). Staying on the floor is not an entry.
@@ -286,7 +288,12 @@ fn choose(
         }
     }
     let retracts = lifts.len();
+    // A hop travels straight across. A floor return can wrap around
+    // material, so price its actual polyline against the same limit below.
+    let within = |distance: f64| heights.stay_down_limit.is_none_or(|limit| distance <= limit);
+    let short_crossing = from.is_none_or(|p| within((p.x - to[0]).hypot(p.y - to[1])));
     if let Some(previous) = from
+        && short_crossing
         && !heights.full_retraction()
     {
         // The local hop may run into a higher terrace. Try the nearest
@@ -341,18 +348,21 @@ fn choose(
             .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
             .sum::<f64>()
     };
-    let floor = floor.map(|route| {
+    let floor = floor.and_then(|route| {
         let length = length(&route);
+        if !within(length) {
+            return None;
+        }
         // A route no longer than a hop is tried first whatever the rates.
         let hop = length <= HOP_RADII * level.tool_radius;
-        (route, hop)
+        Some((route, hop))
     });
     let choice = Choice {
         from,
         lifts,
         retracts,
         floor,
-        stay_low: heights.retraction == Some(Retraction::Minimum),
+        stay_low: short_crossing && heights.retraction == Some(Retraction::Minimum),
         tight: Vec::new(),
     };
     if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
@@ -890,6 +900,7 @@ mod tests {
             retract: None,
             feed: None,
             retraction: None,
+            stay_down_limit: None,
             outside_only: false,
             ramp_angle: DEFAULT_RAMP_ANGLE,
             rates: Rates {
@@ -1287,6 +1298,35 @@ mod tests {
         assert!(bent > straight);
         assert_eq!(bent, rates.path_seconds(None, &[start, turn, end]));
         assert_eq!(rates.path_seconds(None, &[turn]), 0.);
+    }
+
+    #[test]
+    fn stay_down_limit_measures_each_candidate_and_keeps_the_boundary() {
+        let from = Some(at([0., 0.], -5., MoveKind::Cut));
+        let end = [0., 4.];
+        // The return around the obstruction is 10 mm, a local hop is 4.
+        let detour = [[3., 0.], [3., 4.], end];
+        for policy in [None, Some(Retraction::Minimum)] {
+            let routes = |limit| {
+                let h = Heights {
+                    retraction: policy,
+                    stay_down_limit: Some(limit),
+                    ..heights()
+                };
+                arrivals(from, end, -5., &level(), h, Some(&detour))
+            };
+            let lowest = |limit| {
+                routes(limit)
+                    .iter()
+                    .map(|route| route.iter().find(|p| p.xy() == end).unwrap().z_chart_depth)
+                    .reduce(f64::min)
+                    .unwrap()
+            };
+            assert_eq!(lowest(10.), -5.);
+            assert_eq!(lowest(4.), HOP_MARGIN);
+            assert_eq!(lowest(3.99), heights().above_blank);
+            assert_eq!(lowest(0.), heights().above_blank);
+        }
     }
 
     /// #283: a hop stays down. A floor route longer than a hop goes first
