@@ -1,5 +1,7 @@
 # Chipwise kernel map
 
+[Engineering handoff](handoff.md) · [Worked example of wall extension and stock clearance](trials/channel-trials.md#measure-the-posted-path)
+
 A host should be able to change how a surface is swept without taking responsibility for machine motion, stock history or permission to post. The [indexed slicer client](../crates/chipwise/examples/slicer_client.rs) exercises that boundary. It changes facing direction and rotary index separately, then compares edited and fresh plans on two machines.
 
 ## Authoring and cutting data

@@ -1,0 +1,2 @@
+# Each saved job identifies its STEP by the SHA-256 of the original CAD export.
+*.step -text -diff

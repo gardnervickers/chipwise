@@ -1,5 +1,7 @@
 # Persona trial verdicts
 
+For unaided discovery and mid-job edits, see [blind CAM trials and replayable jobs](channel-trials.md). The rules below apply to scripted feature-inventory rounds.
+
 Judge each job against the IDs and labels in the round's `feature-set.json` and `feature-set.md`. The harness captures them from the pinned server and includes them in every persona brief.
 
 | Verdict | Rule |

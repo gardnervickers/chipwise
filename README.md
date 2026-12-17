@@ -2,6 +2,8 @@
 
 Chipwise is a Rust CAM kernel for three-, four- and five-axis machines. The local STEP workbench and embedded clients share planning, stock, verification and posting. See the [kernel map](docs/kernel.md), [public library](crates/chipwise/src/lib.rs) and [standalone calculator](docs-feeds-and-speeds.md).
 
+[Engineering handoff and independent projects](docs/handoff.md) · [Blind CAM trials and replayable jobs](docs/trials/channel-trials.md)
+
 - `crates/chipwise-feeds/`: pure Rust calculations and the `chipwise-feeds-native` JSONL executable.
 - `mymill_feeds/`: profiles, catalog tools, calculator adapters and command-line interfaces.
 - `docs/feeds/` and `tests/`: calculation contracts and source/headless validation with frozen offline fixtures.
