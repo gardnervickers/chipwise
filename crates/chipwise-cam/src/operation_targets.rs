@@ -1934,7 +1934,9 @@ mod tests {
             .push(feature.to_owned());
         let result = geometry(&spot, &[], &surface).unwrap();
         assert_eq!(result["features"], json!([feature]));
-        assert!(result["depth_z"].as_f64().unwrap() < result["top_z"].as_f64().unwrap());
+        assert!(result["bottom_z"].as_f64().unwrap() < result["top_z"].as_f64().unwrap());
+        assert_eq!(result["axialSites"][0]["bottomZ"], result["bottom_z"]);
+        assert!(result.get("depth_z").is_none());
     }
 
     #[test]

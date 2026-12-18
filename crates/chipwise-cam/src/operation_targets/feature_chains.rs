@@ -1435,7 +1435,11 @@ mod tests {
         let arcs = chain_of(&arc_spot);
         assert!(arcs.len() > 1 && arcs.iter().all(|c| !c.closed));
         assert_eq!(arc_spot["top_z"], -1.0);
-        assert_eq!(arc_spot["depth_z"], -1.8);
+        assert!(arc_spot.get("depth_z").is_none());
+        assert_eq!(
+            arc_spot["bottom_z"],
+            arc_spot["axialSites"][0]["segmentBottomZ"]
+        );
         let spotted = resolve(
             kinds::SPOT.as_str(),
             OperationTargets {
@@ -1444,13 +1448,10 @@ mod tests {
             },
         );
         assert_eq!(spotted["centers"], arc_spot["centers"]);
-        assert_eq!(spotted["depth_z"], arc_spot["depth_z"]);
+        assert_eq!(spotted["bottom_z"], arc_spot["bottom_z"]);
         let pilot_spot = from_feature(kinds::SPOT.as_str());
         assert_eq!(pilot_spot["top_z"], upper["floor_z"]);
-        assert_eq!(
-            pilot_spot["depth_z"],
-            plan::r(upper["floor_z"].as_f64().unwrap() - 0.8)
-        );
+        assert_eq!(pilot_spot["bottom_z"], inner["bottom_z"]);
 
         let arc_operation = Operation {
             targets: Some(OperationTargets {

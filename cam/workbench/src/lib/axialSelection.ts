@@ -52,6 +52,21 @@ export interface AxialSite {
   bottomZ: number;
 }
 
+/** Geometry lives here. The actual cut depth belongs to the planned heights. */
+export function axialLevels(site: AxialSite): string[] {
+  const span = (top: number, bottom: number) => `${num(top)} to ${num(bottom)}`;
+  const selected = span(site.topZ, site.bottomZ);
+  if (!site.feature) return [`Z ${selected}`];
+  const levels = [`Mouth Z ${num(site.topZ)}`, `Base Z ${num(site.bottomZ)}`];
+  const {segmentTopZ, segmentBottomZ, holeTopZ, holeBottomZ} = site;
+  if (segmentTopZ == null || segmentBottomZ == null || holeTopZ == null || holeBottomZ == null) return levels;
+  const segment = span(segmentTopZ, segmentBottomZ);
+  const hole = span(holeTopZ, holeBottomZ);
+  if (segment !== selected && segment !== hole) levels.push(`Segment ${segment}`);
+  if (hole !== selected) levels.push(`Whole hole ${hole}`);
+  return levels;
+}
+
 interface AxialCapabilities {
   modes: readonly AxialMode[];
   rimEdges?: boolean;

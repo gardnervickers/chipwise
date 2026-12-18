@@ -197,6 +197,11 @@ pub(crate) fn geometry(
         .collect();
     let mut candidates = Vec::new();
     let mut inaccessible = HashSet::new();
+    let openings = if operation.kind == OpKind::Spot {
+        spot::Openings::new(cx.mesh, &faces, all_features, |p| cx.frames[name].point(p))
+    } else {
+        spot::Openings::default()
+    };
     for feature in all_features
         .iter()
         .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
@@ -216,9 +221,9 @@ pub(crate) fn geometry(
             continue;
         }
         match hole_approach(feature, &cx, requested.get(id), true, false)? {
-            Ok((_, hole, _)) => {
-                candidates.extend(stages(hole, feature, &cx, name, operation, selection)?)
-            }
+            Ok((_, hole, _)) => candidates.extend(stages(
+                hole, feature, &cx, name, operation, selection, &openings,
+            )?),
             Err(_) => {
                 inaccessible.insert(id.to_owned());
                 inaccessible.extend(members.into_iter().map(face_id));
@@ -367,6 +372,7 @@ fn stages(
     setup: &str,
     operation: &Operation,
     selection: &AxialSelection,
+    openings: &spot::Openings<'_>,
 ) -> Result<Vec<Candidate>, String> {
     let center = serde_json::from_value::<[f64; 2]>(hole.center.clone())
         .map_err(|error| format!("Invalid hole center: {error}"))?;
@@ -488,7 +494,7 @@ fn stages(
                     } else {
                         group.as_object_mut()?.remove("seat");
                     }
-                    group = operation_geometry::spots(&[group]).pop()?;
+                    group = openings.spots(&[group]).pop()?;
                 }
                 if threading {
                     if !pilot {
@@ -513,12 +519,9 @@ fn stages(
                 }
                 group["hole_faces"] = json!({(hole.feature.clone()): &seed_faces});
                 let top_z = group["top_z"].as_f64()?;
-                let bottom_z = group[if kind == OpKind::Spot {
-                    "depth_z"
-                } else {
-                    "bottom_z"
-                }]
-                .as_f64()?;
+                // These are the selected geometry's limits. The mounted
+                // point and Heights determine the actual spot stroke.
+                let bottom_z = group["bottom_z"].as_f64()?;
                 Some(Candidate {
                     site: AxialSite {
                         id,
@@ -528,7 +531,7 @@ fn stages(
                         diameter: Some(match_segment.0),
                         segment_top_z: Some(match_segment.1),
                         segment_bottom_z: Some(match_segment.2),
-                        hole_top_z: Some(whole_top),
+                        hole_top_z: Some(whole_top.max(top_z)),
                         hole_bottom_z: Some(hole.bottom_z),
                         top_z,
                         bottom_z,

@@ -72,6 +72,16 @@ pub(crate) fn validate_tap_mode(operation: PlanOperation<'_>) -> Result<(), Stri
     }
 }
 
+fn stock_levels(setup: &Value) -> Result<[f64; 2], &'static str> {
+    let stock_top = setup["stock"]["max"][2]
+        .as_f64()
+        .ok_or("missing setup stock top")?;
+    let stock_bottom = setup["stock"]["min"][2]
+        .as_f64()
+        .ok_or("missing setup stock bottom")?;
+    Ok([stock_bottom, stock_top])
+}
+
 /// The tool library: which tool cuts what.
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
@@ -389,13 +399,14 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
         wanted: &Value,
-        [stock_bottom, stock_top]: [f64; 2],
+        setup: &Value,
         material: &str,
         machine: &MachineProfile,
         coolant: CoolantMode,
         roughing_allowance: f64,
         roughing_engagement: f64,
     ) -> Result<(&'a Value, CutKind, CutModel), CutDecline> {
+        let [stock_bottom, stock_top] = stock_levels(setup)?;
         let kind = operation.kind;
         let CuttingSpec {
             model,
@@ -828,11 +839,17 @@ impl<'a> Library<'a> {
                     CutModel::Spot => {
                         let seat = |tool: &Value| seat_fit(tool, target).is_ok();
                         self.preferred(shapes, |tool| {
-                            let top = target["top_z"].as_f64().unwrap_or(stock_top);
-                            let point = cutting::drill_tip_length(tool).unwrap_or(f64::INFINITY);
                             seat(tool)
-                                && tool["flute_length"].as_f64().unwrap_or(0.)
-                                    >= stock_top - top + point
+                                && crate::engine::drilling_depth(
+                                    operation,
+                                    target,
+                                    tool,
+                                    setup,
+                                    self.breakthrough,
+                                )
+                                .is_ok_and(|(tip, _)| {
+                                    tool["flute_length"].as_f64().unwrap_or(0.) >= stock_top - tip
+                                })
                         })
                         .or_else(|| {
                             // If no spot drill reaches from the original blank,
@@ -1635,12 +1652,7 @@ impl CutContext<'_> {
             PostCoolant::Air => CoolantMode::Air,
             PostCoolant::Off => CoolantMode::Off,
         };
-        let stock_top = self.setup["stock"]["max"][2]
-            .as_f64()
-            .ok_or("missing setup stock top")?;
-        let stock_bottom = self.setup["stock"]["min"][2]
-            .as_f64()
-            .ok_or("missing setup stock bottom")?;
+        let [stock_bottom, stock_top] = stock_levels(self.setup)?;
         if CuttingSpec::for_operation(operation.kind).model == CutModel::Tapping {
             validate_tap_mode(PlanOperation::unrecorded(operation))?;
             if !self.rigid_tap {
@@ -1656,7 +1668,7 @@ impl CutContext<'_> {
             operation,
             target,
             wanted,
-            [stock_bottom, stock_top],
+            self.setup,
             self.job_material,
             self.machine,
             coolant,
@@ -1725,17 +1737,7 @@ impl CutContext<'_> {
                 .or_else(|| target["width"].as_f64())
                 .unwrap_or(0.25)
         };
-        let (depth, reference) = if model == CutModel::Spot {
-            let width = target["diameter"]
-                .as_f64()
-                .unwrap_or(diameter(tool))
-                .min(diameter(tool));
-            let point = chipwise_ops_prismatic::holes::point_height(
-                width,
-                Some(num(tool, "point_angle")?.to_radians()),
-            );
-            (Some(top - point), "tip")
-        } else if kind == Drilling {
+        let (depth, reference) = if kind == Drilling {
             let (z, reference) =
                 crate::engine::drilling_depth(operation, target, tool, self.setup, breakthrough)?;
             (Some(z), reference)
@@ -2504,6 +2506,11 @@ mod calculation_target_ties {
 }
 
 #[cfg(test)]
+fn blank(bottom: f64) -> Value {
+    json!({"stock":{"min":[0.,0.,bottom],"max":[0.,0.,0.]}})
+}
+
+#[cfg(test)]
 mod bore_tools {
     use super::*;
 
@@ -2527,7 +2534,7 @@ mod bore_tools {
                 &operation,
                 &json!({"diameter": diameter, "top_z": 0., "bottom_z": -2.}),
                 &wanted,
-                [-2., 0.],
+                &blank(-2.),
                 cutting::DEFAULT_MATERIAL,
                 &machine,
                 CoolantMode::Flood,
@@ -2625,7 +2632,7 @@ mod bore_tools {
                     &Operation::new(OpKind::Holes),
                     &target,
                     &wanted,
-                    [0., 0.],
+                    &blank(0.),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2672,7 +2679,7 @@ mod bore_tools {
                     &Operation::new(kind),
                     &target,
                     &wanted,
-                    [-66., 0.],
+                    &blank(-66.),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2687,6 +2694,10 @@ mod bore_tools {
         let pilot = json!({"diameter":6.6, "top_z":-49., "bore_top_z":-55.5, "bottom_z":-61., "bottom":"through"});
         assert_eq!(pick(OpKind::Holes, pilot.clone(), json!({})), "em6");
         assert_eq!(pick(OpKind::Holes, pilot, json!({"tool":"em4"})), "em4");
+        // A Ø2 spot with a 90° tool uses only the first millimetre of
+        // its point. A 9 mm flute reaches from stock top to that tip.
+        let small = json!({"diameter":2., "top_z":-7.8});
+        assert_eq!(pick(OpKind::Spot, small, json!({})), "spot1");
         let spot = json!({"diameter":6.6,"top_z":-55.5});
         assert_eq!(pick(OpKind::Spot, spot.clone(), json!({})), "spot-long");
         assert_eq!(pick(OpKind::Spot, spot, json!({"tool":"spot1"})), "spot1");
@@ -2736,7 +2747,7 @@ mod bore_tools {
                     &Operation::new(OpKind::Spot),
                     target,
                     &wanted,
-                    [-10., 0.],
+                    &blank(-10.),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2924,7 +2935,7 @@ mod bore_tools {
                     &Operation::new(OpKind::Holes),
                     &json!({"diameter":6.6, "top_z":0., "bottom_z":-depth, "bottom":"through"}),
                     &wanted,
-                    [-depth, 0.],
+                    &blank(-depth),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -2966,7 +2977,7 @@ mod bore_tools {
                     &operation,
                     &geometry,
                     &wanted,
-                    [0., 0.],
+                    &blank(0.),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -3004,7 +3015,7 @@ mod bore_tools {
                     &Operation::new(OpKind::OutsideProfile),
                     &geometry,
                     &json!({}),
-                    [-20., 0.],
+                    &blank(-20.),
                     cutting::DEFAULT_MATERIAL,
                     &machine,
                     CoolantMode::Flood,
@@ -3039,7 +3050,7 @@ mod trace_tools {
                 &operation,
                 &geometry,
                 &json!({}),
-                [0., 0.],
+                &blank(0.),
                 cutting::DEFAULT_MATERIAL,
                 &machine,
                 CoolantMode::Flood,

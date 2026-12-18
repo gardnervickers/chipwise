@@ -15,6 +15,7 @@ mod operation_geometry;
 mod picked_holes;
 mod prongs;
 pub(crate) mod spline_walls;
+mod spot;
 mod through_exit;
 pub use operation_geometry::indexed_roughing_floors;
 pub(crate) use operation_geometry::{
@@ -718,7 +719,15 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
         }
         drills.push(drill);
     }
-    let mut templates = operation_geometry::spots(&drills);
+    let openings = spot::Openings::new(
+        Some(&part.mesh),
+        &faces,
+        part.analysis["features"]
+            .as_array()
+            .map_or(&[], Vec::as_slice),
+        setup_transform(setup)?,
+    );
+    let mut templates = openings.spots(&drills);
     for (spot, drill) in templates.iter_mut().zip(&drills) {
         for key in ["hole_faces", "index_chart"] {
             spot[key] = drill[key].clone();
@@ -2950,7 +2959,10 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let drill_ops = hole_operations(holes);
         // Clear a seat before spotting the narrower pilot on its floor.
         let mut hole_ops = counterbore_operations(holes);
-        hole_ops.extend(operation_geometry::spots(&drill_ops));
+        if !drill_ops.is_empty() {
+            let openings = spot::Openings::new(mesh, &faces, all_features, |p| frame.point(p));
+            hole_ops.extend(openings.spots(&drill_ops));
+        }
         hole_ops.extend(drill_ops);
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
@@ -3404,7 +3416,7 @@ mod seat_tests {
             .unwrap()
             .unwrap();
         let csink = hole.csink;
-        let spots = operation_geometry::spots(&hole_operations(&[hole]));
+        let spots = spot::Openings::default().spots(&hole_operations(&[hole]));
         (spots[0].clone(), csink)
     }
 
@@ -3444,11 +3456,11 @@ mod seat_tests {
         // elsewhere on the axis, is not this bore's seat: a plain spot.
         assert_eq!(
             cut(&spot(bore(2.), &[countersink(7.5, 90., 5.)]).0),
-            [json!(-2.), json!(3.5), Value::Null, json!(-2.35)]
+            [json!(-2.), json!(3.5), Value::Null, Value::Null]
         );
         assert_eq!(
             cut(&spot(bore(2.5), &[seat]).0),
-            [json!(-2.5), json!(3.5), Value::Null, json!(-2.85)]
+            [json!(-2.5), json!(3.5), Value::Null, Value::Null]
         );
     }
 
@@ -3473,7 +3485,7 @@ mod seat_tests {
             let (target, unmachined) = spot(other, &[]);
             assert_eq!(
                 cut(&target),
-                [json!(-2.), json!(3.5), Value::Null, json!(-2.35)]
+                [json!(-2.), json!(3.5), Value::Null, Value::Null]
             );
             assert!(unmachined);
         }

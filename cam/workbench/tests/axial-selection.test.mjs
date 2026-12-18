@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axialCapabilities, axialFeatureRows, axialPoint, axialQueryMode, axialRimAtWallEnd, axialSettings, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
+import { axialCapabilities, axialFeatureRows, axialLevels, axialPoint, axialQueryMode, axialRimAtWallEnd, axialSettings, diameterRange, withAxialSettings } from '../src/lib/axialSelection.ts';
 import { explicitTargets } from '../contracts/construct.js';
+
+test('resolved axial geometry shows each distinct range once at the displayed precision', () => {
+  const site = {feature:'hole', topZ:4, bottomZ:-2, holeTopZ:4, holeBottomZ:-2, segmentTopZ:3.75, segmentBottomZ:-2};
+  assert.deepEqual(axialLevels(site), ['Mouth Z 4', 'Base Z -2', 'Segment 3.75 to -2']);
+  assert.deepEqual(axialLevels({...site, topZ:3.75}), ['Mouth Z 3.75', 'Base Z -2', 'Whole hole 4 to -2']);
+  assert.deepEqual(axialLevels({...site, segmentTopZ:3.999}), ['Mouth Z 4', 'Base Z -2']);
+  assert.deepEqual(axialLevels({topZ:1, bottomZ:-9}), ['Z 1 to -9']);
+});
 
 test('a circular arc midway along a hole wall is not a rim seed', () => {
   const ring = (z) => [[2, 0, z], [0, 2, z], [-2, 0, z], [0, -2, z]];

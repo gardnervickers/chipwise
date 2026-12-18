@@ -252,9 +252,12 @@ pub(super) fn match_components(
     Ok(region)
 }
 
-pub(super) enum IntegerPathUse {
+pub(super) enum IntegerPathUse<'a> {
     Boolean,
-    Offset(f64),
+    Offset {
+        delta: f64,
+        collapsed_outers: Option<&'a mut Paths64>,
+    },
 }
 
 pub(super) const INTEGER_GRID_FLOOR_MM: f64 = 1e-8;
@@ -266,10 +269,10 @@ pub(super) fn integer_paths(
     origin: Point2,
     grid: f64,
     chord: f64,
-    path_use: IntegerPathUse,
+    mut path_use: IntegerPathUse<'_>,
 ) -> Result<Paths64> {
-    let quantize = |contour: &Contour2, hole: bool| {
-        let (path, mut sagitta) = snap_path(contour, origin, grid, chord)?;
+    let mut quantize = |contour: &Contour2, hole: bool| {
+        let (mut path, mut sagitta) = snap_path(contour, origin, grid, chord)?;
         // A crossing can have cancelling signed area. Leave such paths to
         // the clipping kernel's winding rule.
         if has_noncollinear_vertices(&path) {
@@ -286,18 +289,40 @@ pub(super) fn integer_paths(
             if has_noncollinear_vertices(&refined) {
                 return Ok(Some(refined));
             }
+            path = refined;
             sagitta = error;
         }
-        match path_use {
+        match &mut path_use {
             IntegerPathUse::Boolean => Ok(None),
-            IntegerPathUse::Offset(delta) => {
+            IntegerPathUse::Offset {
+                delta,
+                collapsed_outers,
+            } => {
                 // All snapped vertices lie on one line (or point). Chords
                 // stay within one grid spacing of it, and arcs add at most
                 // their sagitta. No larger disk fits inside this strip, so a
                 // contraction beyond its half-width necessarily vanishes.
-                // Expanding the same ring could create a substantial feature.
-                let contraction = if hole { delta } else { -delta };
-                if contraction > grid + sagitta + contour.roundoff() {
+                let uncertainty = grid + sagitta + contour.roundoff();
+                let contraction = if hole { *delta } else { -*delta };
+                if contraction > uncertainty {
+                    Ok(None)
+                } else if !hole
+                    && *delta > 2.0 * uncertainty
+                    && let Some(carriers) = collapsed_outers
+                    && let (Some(min), Some(max)) = (
+                        path.iter().min_by_key(|p| (p.x, p.y)),
+                        path.iter().max_by_key(|p| (p.x, p.y)),
+                    )
+                {
+                    // The snapped loop traverses its entire collinear span.
+                    // Dilation of that span is a capsule (a disk for a point).
+                    // Its distance error includes the snap and chord errors.
+                    let carrier = if min == max {
+                        vec![*min]
+                    } else {
+                        vec![*min, *max]
+                    };
+                    carriers.push(carrier);
                     Ok(None)
                 } else {
                     Err(Plane2dError::Resolution(COLLAPSED_OFFSET_BOUNDARY))
@@ -308,7 +333,7 @@ pub(super) fn integer_paths(
     let mut paths = Vec::new();
     for component in region.components() {
         let Some(outer) = quantize(&component.outer, false)? else {
-            // The component's holes have no enclosing filled area on this grid.
+            // The component's holes fit in the same collapsed strip.
             continue;
         };
         paths.push(outer);

@@ -31,7 +31,7 @@
 mod helix;
 mod parameters;
 mod target;
-pub use target::{PreparedHoles, ResolvedHole, ResolvedHoles, point_height};
+pub use target::{PreparedHoles, ResolvedHole, ResolvedHoles, SpotCut, point_height};
 mod stock;
 
 use chipwise_camcore::{

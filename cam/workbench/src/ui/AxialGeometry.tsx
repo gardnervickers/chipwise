@@ -4,7 +4,7 @@ import { opAction } from '../app/edits.ts';
 import { editorGeometry, geometryListHover } from '../app/geometry.ts';
 import { cancelAxialPointPick, edgeLines, pickName, setTargets, showPicks, startAxialPointPick, targetsOf, untarget } from '../app/picking.ts';
 import { S, version } from '../app/state.ts';
-import { axialCapabilities, axialFacePick, axialFeatureRows, axialPoint, axialQueryMode, axialRimPick, axialSettings, diameterRange, withAxialSettings,
+import { axialCapabilities, axialFacePick, axialFeatureRows, axialLevels, axialPoint, axialQueryMode, axialRimPick, axialSettings, diameterRange, withAxialSettings,
   type AxialMode, type AxialOrder, type AxialPoint, type AxialReference, type AxialSettings, type AxialSite } from '../lib/axialSelection.ts';
 import { num, plural } from '../lib/format.ts';
 import { readText } from '../lib/values.ts';
@@ -270,14 +270,9 @@ function ResolvedSites({op, shown, query, disabled, updating, exclude, clear}: {
   const sites: AxialSite[] | undefined = shown.resolvedTargets?.axialSites;
   const omitted: {id: string; reason: string}[] = shown.resolvedTargets?.axialOmissions ?? [];
   const visible = Boolean(sites || clear);
-  const span = (top: number | undefined, bottom: number | undefined) => `${num(top, 2)} to ${num(bottom, 2)}`;
   const rows = (sites ?? []).map((site) => {
-    const bounds = site.segmentTopZ != null && site.segmentBottomZ != null && site.holeTopZ != null && site.holeBottomZ != null
-      && (site.segmentTopZ !== site.holeTopZ || site.segmentBottomZ !== site.holeBottomZ);
-    const height = [`Z ${span(site.topZ, site.bottomZ)}`];
-    if (bounds) height.push(`Segment ${span(site.segmentTopZ, site.segmentBottomZ)}`, `Whole hole ${span(site.holeTopZ, site.holeBottomZ)}`);
     return {id:site.id, faces:site.faces, label:site.diameter == null ? 'Hole point' : `Ø${num(site.diameter, 2)} mm`,
-      detail:[position(site.center), ...height].join(' · ')};
+      detail:[position(site.center), ...axialLevels(site)].join(' · ')};
   });
   const reasons: Record<string, string> = {missingSeed:'Missing seed', ambiguousSeed:'Ambiguous seed', missingExclusion:'Missing exclusion',
     inaccessible:'Inaccessible from this setup', occluded:'Occluded', outsideContainment:'Outside containment boundary', excluded:'Excluded'};

@@ -18,6 +18,62 @@ pub fn point_height(diameter_mm: f64, angle_rad: Option<f64>) -> f64 {
     }
 }
 
+/// A spot's depth and its actual diameter at the entrance plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotCut {
+    /// Inward travel from the mouth after axial allowance.
+    pub tip_travel_mm: f64,
+    /// Width of the cutter at the mouth at the end of the stroke.
+    pub diameter_mm: f64,
+}
+
+impl SpotCut {
+    /// Bind either a requested tip or a width to the mounted point. With
+    /// neither specified, fill at most the allowed pilot or the tool width.
+    pub fn resolve(
+        opening_mm: f64,
+        tool_mm: f64,
+        point_angle_rad: Option<f64>,
+        width_mm: Option<f64>,
+        tip_mm: Option<f64>,
+        axial_stock_mm: f64,
+    ) -> Result<Self, &'static str> {
+        if width_mm.is_some() && tip_mm.is_some() {
+            return Err("Choose either a spot diameter or a bottom height.");
+        }
+        if !opening_mm.is_finite()
+            || !tool_mm.is_finite()
+            || !axial_stock_mm.is_finite()
+            || axial_stock_mm < 0.
+        {
+            return Err("Check the spot dimensions and stock to leave.");
+        }
+        let maximum = opening_mm.min(tool_mm);
+        let width = width_mm.unwrap_or(maximum);
+        if !width.is_finite() || width <= 0. || width > maximum {
+            return Err("The spot diameter exceeds the cutter or allowable hole opening.");
+        }
+        let point = point_height(tool_mm, point_angle_rad);
+        if point_angle_rad.is_some_and(|angle| angle <= 0.) || !point.is_finite() || point <= 0. {
+            return Err("Spotting needs a pointed tool.");
+        }
+        let tip_travel_mm =
+            tip_mm.unwrap_or_else(|| point_height(width, point_angle_rad)) - axial_stock_mm;
+        if !tip_travel_mm.is_finite() || tip_travel_mm <= 0. {
+            return Err("Set the spot tip below the hole mouth after stock to leave.");
+        }
+        let diameter_mm = if tip_mm.is_none() && axial_stock_mm == 0. {
+            width
+        } else {
+            tool_mm * (tip_travel_mm / point).min(1.)
+        };
+        Ok(Self {
+            tip_travel_mm,
+            diameter_mm,
+        })
+    }
+}
+
 /// Desired removal at one site. The feature depth and the tool's travel can
 /// differ at *both* ends of a drilled or threaded interval.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,16 +169,30 @@ impl Holes {
                 0.
             };
             let allowed_diameter_mm = hole.diameter_mm - 2. * self.radial_stock_mm;
-            let cut_diameter_mm = match self.kind {
-                HoleKind::Bore => allowed_diameter_mm,
-                HoleKind::SpotDrill => self.spot_diameter(job, &hole)?,
-                HoleKind::ThreadMill => hole.thread.map_or(allowed_diameter_mm, |thread| {
-                    thread.major_diameter_mm - 2. * self.radial_stock_mm
-                }),
-                _ => self.tool_diameter_mm,
+            let (cut_diameter_mm, tip_travel_mm) = if self.kind == HoleKind::SpotDrill {
+                let spot = SpotCut::resolve(
+                    allowed_diameter_mm,
+                    self.tool_diameter_mm,
+                    point_angle_rad,
+                    self.spot_diameter_mm,
+                    hole.tip_depth_mm,
+                    self.axial_stock_mm,
+                )
+                .map_err(|err| super::invalid(job, Some(hole.mouth), err))?;
+                (spot.diameter_mm, spot.tip_travel_mm)
+            } else {
+                let diameter = match self.kind {
+                    HoleKind::Bore => allowed_diameter_mm,
+                    HoleKind::ThreadMill => hole.thread.map_or(allowed_diameter_mm, |thread| {
+                        thread.major_diameter_mm - 2. * self.radial_stock_mm
+                    }),
+                    _ => self.tool_diameter_mm,
+                };
+                (
+                    diameter,
+                    self.tip_depth(job, &hole, point_angle_rad, tap_lead_mm)?,
+                )
             };
-            let tip_travel_mm =
-                self.tip_depth(job, &hole, point_angle_rad, tap_lead_mm, cut_diameter_mm)?;
             let full_diameter_depth_mm = (self.kind == HoleKind::Drilling).then(|| {
                 (tip_travel_mm - point_height(self.tool_diameter_mm, point_angle_rad)).max(0.)
             });
@@ -190,5 +260,44 @@ impl ResolvedHoles {
                     .then_some((site.hole, full))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spot_footprint_follows_tip_angle_and_axial_stock() {
+        // Axial travel to produce a 1 mm radius for each included angle.
+        for (degrees, travel) in [
+            (60_f64, 3_f64.sqrt()),
+            (90., 1.),
+            (120., 1. / 3_f64.sqrt()),
+            (142., 0.34432761328966527),
+        ] {
+            let angle = degrees.to_radians();
+            let bind = |width, tip, stock| SpotCut::resolve(4., 6., Some(angle), width, tip, stock);
+            let automatic = bind(None, None, 0.).unwrap();
+            assert_eq!(automatic.diameter_mm, 4.);
+            assert!((automatic.tip_travel_mm - 2. * travel).abs() < 1e-9);
+            for cut in [
+                bind(Some(2.), None, 0.),
+                bind(None, None, travel),
+                bind(None, Some(travel), 0.),
+            ] {
+                let cut = cut.unwrap();
+                assert!((cut.diameter_mm - 2.).abs() < 1e-9);
+                assert!((cut.tip_travel_mm - travel).abs() < 1e-9);
+            }
+            assert_eq!(bind(None, Some(4. * travel), 0.).unwrap().diameter_mm, 6.);
+            assert!(bind(Some(2.), Some(travel), 0.).is_err());
+            assert!(bind(Some(4.01), None, 0.).is_err());
+            assert!(bind(None, Some(travel), travel).is_err());
+        }
+        assert!(SpotCut::resolve(4., 6., None, None, Some(0.5), 0.).is_err());
+        let right = Some(std::f64::consts::FRAC_PI_2);
+        assert!(SpotCut::resolve(f64::NAN, 6., right, None, None, 0.).is_err());
+        assert!(SpotCut::resolve(4., 6., right, None, None, -0.1).is_err());
     }
 }

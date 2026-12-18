@@ -69,7 +69,9 @@ impl Region2 {
     ///
     /// Circular geometry survives the analytic construction. Numerical failures
     /// and short-edge input use a round integer fallback with reported chord and
-    /// grid error. An erosion may split a component or remove it entirely.
+    /// grid error. An outer ring that snaps to a line or point can be dilated
+    /// along that support when the requested radius is resolvable. An erosion
+    /// may split a component or remove it entirely.
     pub fn offset(&self, delta: f64, options: OffsetOptions) -> Result<Offset2> {
         let tol = options.checked_tolerance()?;
         check_delta(delta)?;
@@ -177,27 +179,30 @@ impl Region2 {
     fn integer_offset(&self, delta: f64, tol: f64, origin: Point2) -> Result<Self> {
         let grid = (tol / 128.0).max(kernel::INTEGER_GRID_FLOOR_MM);
         let chord = if self.has_arcs() { tol / 8.0 } else { 0.0 };
-        let paths_at_grid = |grid| {
+        let paths_at_grid = |grid, collapsed_outers| {
             kernel::integer_paths(
                 self,
                 origin,
                 grid,
                 chord,
-                kernel::IntegerPathUse::Offset(delta),
+                kernel::IntegerPathUse::Offset {
+                    delta,
+                    collapsed_outers,
+                },
             )
         };
-        let (paths, grid) = match paths_at_grid(grid) {
-            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
-                if grid > kernel::INTEGER_GRID_FLOOR_MM =>
-            {
+        let mut carriers = Vec::new();
+        let (paths, grid) = match paths_at_grid(grid, None) {
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY)) => {
                 let grid = kernel::INTEGER_GRID_FLOOR_MM;
-                (paths_at_grid(grid)?, grid)
+                (paths_at_grid(grid, Some(&mut carriers))?, grid)
             }
             paths => (paths?, grid),
         };
         let round_join = tol / 4.0;
         let mut offset = ClipperOffset::new(2.0, round_join / grid, false, false);
         offset.add_paths(&paths, JoinType::Round, EndType::Polygon);
+        offset.add_paths(&carriers, JoinType::Round, EndType::Round);
         let mut paths = Vec::new();
         offset.execute(delta / grid, &mut paths);
         if offset.error_code() != 0 {
@@ -208,6 +213,35 @@ impl Region2 {
         approximation.quantization_grid_mm += grid;
         let mut result = kernel::integer_result(paths, origin, grid, tol, approximation)?;
         self.check_offset(&mut result, delta, tol)?;
+        if !carriers.is_empty() {
+            // Boundary probes cannot detect a missing capsule. Require the
+            // entire carrier to have the expected interior clearance, less
+            // the same error allowed by the boundary guard.
+            let local_error =
+                result.approximation().total_error_mm() - self.approximation().total_error_mm();
+            let minimum = delta - tol - local_error.max(0.0);
+            for carrier in carriers {
+                let point =
+                    |p: clipper2_rust::Point64| origin + grid * Point2::new(p.x as f64, p.y as f64);
+                let from = point(carrier[0]);
+                let retained = if let Some(&end) = carrier.get(1) {
+                    super::edges::clearance_within(
+                        &result,
+                        Seg2::Line {
+                            from,
+                            to: point(end),
+                        },
+                        minimum,
+                        f64::INFINITY,
+                    )?
+                } else {
+                    result.signed_clearance(from) >= minimum
+                };
+                if minimum <= 0.0 || !retained {
+                    return Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY));
+                }
+            }
+        }
         Ok(result)
     }
 
@@ -451,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn offset_collapsed_diagonal_island_is_erased_only_by_erosion() {
+    fn offset_collapsed_diagonal_island_grows_along_its_whole_span() {
         // Both coordinate spans are larger than the offset. Only the
         // transverse thickness vanishes when the vertices land on a line.
         let islands =
@@ -460,15 +494,48 @@ mod tests {
         let cut = offset(-0.25).unwrap();
         assert_eq!(cut.components().len(), 1);
         assert!((cut.area() - 4.5 * 4.5).abs() < 1e-6);
-        assert!(matches!(
-            offset(0.25),
-            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
-        ));
+        let grown = offset(0.25).unwrap();
+        assert_eq!(grown.components().len(), 2);
+        let normal = Point2::new(-1.0, 1.0).normalize();
+        let end = Point2::ONE.normalize();
+        for point in [
+            Point2::splat(4.0) + 0.24 * normal,
+            Point2::splat(6.0) + 0.24 * end,
+            Point2::splat(2.0) - 0.24 * end,
+        ] {
+            assert!(grown.signed_clearance(point) > 0.0, "{point:?}");
+        }
+        assert!(grown.signed_clearance(Point2::splat(4.0) + 0.26 * normal) < 0.0);
+        assert!(grown.signed_clearance(Point2::new(2.0, 6.0)) < 0.0);
         // A sub-grid contraction alone is insufficient evidence.
         assert!(matches!(
             offset(-1e-12),
             Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
         ));
+        assert!(matches!(
+            offset(1e-12),
+            Err(Plane2dError::Resolution(kernel::COLLAPSED_OFFSET_BOUNDARY))
+        ));
+    }
+
+    #[test]
+    fn a_collapsed_island_inside_a_hole_dilates_to_a_disk() {
+        let region = Region2::from_contours(
+            vec![
+                square(0.0, 10.0, true),
+                square(1.0, 9.0, false),
+                sliver(5.0, 2e-11),
+            ],
+            0.0,
+        )
+        .unwrap();
+        let grown = region
+            .offset(0.25, OffsetOptions::default())
+            .unwrap()
+            .region;
+        assert_eq!(grown.components().len(), 2);
+        assert!(grown.signed_clearance(Point2::new(5.24, 5.0)) > 0.0);
+        assert!(grown.signed_clearance(Point2::new(5.26, 5.0)) < 0.0);
     }
 
     /// A dilation that loses a hole wider than twice the distance leaves no

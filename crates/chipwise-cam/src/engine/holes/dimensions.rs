@@ -3,8 +3,8 @@
 //! at a milled exit is bound later, against the actual predecessor stock.
 
 use super::{
-    BoreExit, HoleAnchor, HoleKind, HoleStop, Level, Operation, PlanOperation, Resolved, Slot,
-    Thread, Value, axial_stock, explicit_number, heights, params,
+    BoreExit, HoleAnchor, HoleKind, HoleStop, Level, OpKind, Operation, PlanOperation, Resolved,
+    Slot, Thread, Value, axial_stock, explicit_number, heights, params,
 };
 
 /// A drill's reach for tool sizing and cutting data. The calculator wants
@@ -21,11 +21,15 @@ pub(crate) fn drilling_depth(
     let heights = heights::resolve_for(operation.kind(), operation.overrides(), setup)?;
     let diameter = crate::job::num(tool, "diameter")?;
     let angle = Some(crate::job::num(tool, "point_angle")?.to_radians());
-    let point = chipwise_ops_prismatic::holes::point_height(diameter, angle);
+    let kind = if operation.kind() == OpKind::Spot {
+        HoleKind::SpotDrill
+    } else {
+        HoleKind::Drilling
+    };
     let dims = Dimensions::read(
         group,
         operation,
-        HoleKind::Drilling,
+        kind,
         setup["stock"]["min"][2]
             .as_f64()
             .ok_or("The setup stock has no bottom level.")?,
@@ -39,6 +43,21 @@ pub(crate) fn drilling_depth(
     let leave = explicit_number(operation, &params::LEAVE_FLOORS)?
         .or(explicit_number(operation, &params::STOCK_TO_LEAVE)?)
         .unwrap_or_default();
+    if kind == HoleKind::SpotDrill {
+        let radial = explicit_number(operation, &params::LEAVE_WALLS)?
+            .or(explicit_number(operation, &params::STOCK_TO_LEAVE)?)
+            .unwrap_or_default();
+        let cut = chipwise_ops_prismatic::holes::SpotCut::resolve(
+            dims.diameter - 2. * radial,
+            diameter,
+            angle,
+            explicit_number(operation, &params::SPOT_DIAMETER)?,
+            dims.tip_depth,
+            leave,
+        )?;
+        return Ok((dims.top - cut.tip_travel_mm, "tip"));
+    }
+    let point = chipwise_ops_prismatic::holes::point_height(diameter, angle);
     let tip = dims.tip_depth.unwrap_or(dims.depth + point);
     let tip_z = dims.top - tip + leave;
     let full = matches!(
@@ -98,7 +117,7 @@ impl Dimensions {
             .as_f64()
             .or_else(|| group["floor_z"].as_f64());
         let depth = if spot {
-            diameter
+            floor.map_or(diameter, |z| top - z)
         } else {
             top - floor.ok_or("Hole geometry needs a bottom level.")?
         };
@@ -154,6 +173,19 @@ impl Dimensions {
                 .zip(floor)
                 .is_none_or(|(selected, exit)| selected <= exit);
         let explicit_tip = point_bottom.or(explicit_number(operation, &params::DEPTH_Z)?);
+        // Spotting has no shoulder to put on a selected floor. Like an
+        // explicit tip Z, Bottom positions the point directly.
+        let explicit_tip = if spot && let Some(bottom) = selected_floor {
+            if explicit_tip.is_some() {
+                return Err("Choose either a spot bottom height or an explicit tip depth.".into());
+            }
+            if bottom >= top - 1e-9 {
+                return Err("Set the spot tip below the hole mouth.".into());
+            }
+            Some(bottom)
+        } else {
+            explicit_tip
+        };
         let chamfer = matches!(
             heights.and_then(|h| h.get(Slot::Bottom)),
             Some(Level::Chamfer { .. })
@@ -355,7 +387,11 @@ impl Dimensions {
             } else {
                 group["axial_site"]["segmentBottomZ"].as_f64().or(floor)
             },
-            bottom: selected_floor.or(floor),
+            bottom: if spot {
+                floor
+            } else {
+                selected_floor.or(floor)
+            },
             stop,
             depth,
             diameter,

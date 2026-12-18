@@ -543,6 +543,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn floor_clearance_keeps_a_diagonal_shadow_that_collapses_on_the_grid() {
+        let ledge = [
+            Point3::new(2.0, 2.0, 1.0),
+            Point3::new(8.0, 8.0, 1.0),
+            Point3::new(2.0, 2.0 + 1e-10, 2.0),
+        ];
+        let mesh = TriMesh::new(
+            ledge.to_vec(),
+            vec![[0, 1, 2]],
+            vec![FaceId(1)],
+            vec![FaceInfo {
+                id: FaceId(1),
+                hint: SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &ToleranceBudget::finishing(),
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        let window = Region2::rectangle(Point2::ZERO, Point2::splat(10.0)).unwrap();
+        let reachable = geometry
+            .reachable(&ctx, window, 0.0, 0.0, 0.15, OffsetOptions::default())
+            .unwrap();
+        let normal = Point2::new(-1.0, 1.0).normalize();
+        assert!(reachable.signed_clearance(Point2::splat(5.0) + 1.149 * normal) < 0.0);
+        assert!(reachable.signed_clearance(Point2::splat(5.0) + 1.151 * normal) > 0.0);
+        assert!(reachable.signed_clearance(Point2::new(2.0, 8.0)) > 0.0);
+    }
+
+    #[test]
     fn floor_shadow_uses_bull_corner_at_the_programmed_axial_allowance() {
         // A short ledge above the floor intersects the torus, below the flank.
         let rectangle = |x0, x1, z| {

@@ -287,6 +287,74 @@ fn choosing_the_same_blind_bottom_preserves_the_point_limit() {
 }
 
 #[test]
+fn spot_bottom_stops_the_point_in_each_holes_frame() {
+    let setup = upright_setup();
+    let tool = json!({"diameter": 6., "point_angle": 120.});
+    let mut op = Operation::new(OpKind::Spot);
+    for top in [0., -0.25] {
+        let group = json!({"diameter": 4., "top_z": top, "bottom_z": -8.});
+        for (bottom, expected) in [
+            (json!({"from":"stockTop","offset":-2.65}), -0.65),
+            (json!({"from":"holeTop","offset":-0.45}), top - 0.45),
+            (json!({"from":"holeBottom","offset":7.3}), -0.7),
+        ] {
+            op.overrides
+                .insert(heights::KEY.into(), json!({"bottom":bottom}));
+            let heights = heights::resolve_for(op.kind, &op.overrides, &setup).unwrap();
+            let dims = Dimensions::read(
+                &group,
+                PlanOperation::unrecorded(&op),
+                HoleKind::SpotDrill,
+                -30.,
+                Some(-25.),
+                6.,
+                Some(120_f64.to_radians()),
+                1.,
+                heights.as_ref(),
+            )
+            .unwrap();
+            let HoleStop::Tip { level_z } = dims.stop else {
+                panic!("the spot bottom must control the point: {:?}", dims.stop);
+            };
+            assert!((level_z - expected).abs() < 1e-9);
+            assert!((top - dims.tip_depth.unwrap() - expected).abs() < 1e-9);
+            let (z, reference) =
+                dimensions::drilling_depth(&op, &group, &tool, &setup, 1.).unwrap();
+            assert_eq!(reference, "tip");
+            assert!((z - expected).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn spot_depth_has_one_source_and_must_reach_the_mouth() {
+    let setup = upright_setup();
+    let group = json!({"diameter": 4., "top_z": -1., "bottom_z": -8.});
+    let tool = json!({"diameter": 6., "point_angle": 90.});
+    let mut op = Operation::new(OpKind::Spot);
+    let tip = |op: &Operation| dimensions::drilling_depth(op, &group, &tool, &setup, 1.);
+    assert!((tip(&op).unwrap().0 + 3.).abs() < 1e-9);
+    op.overrides
+        .insert(params::SPOT_DIAMETER.key().into(), json!(1.));
+    assert!((tip(&op).unwrap().0 + 1.5).abs() < 1e-9);
+    op.overrides.insert(
+        heights::KEY.into(),
+        json!({"bottom":{"from":"holeTop","offset":-0.8}}),
+    );
+    assert!(tip(&op).is_err());
+    op.overrides.remove(params::SPOT_DIAMETER.key());
+    op.overrides
+        .insert(params::DEPTH_Z.key().into(), json!(-2.));
+    assert!(tip(&op).is_err());
+    op.overrides.remove(params::DEPTH_Z.key());
+    op.overrides.insert(
+        heights::KEY.into(),
+        json!({"bottom":{"from":"stockTop","offset":-2.}}),
+    );
+    assert!(tip(&op).is_err());
+}
+
+#[test]
 fn sizing_and_generation_bind_the_same_per_mouth_drill_stop() {
     let setup = upright_setup();
     let tool = json!({"diameter": 4., "point_angle": 90.});

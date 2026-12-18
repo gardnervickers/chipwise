@@ -131,42 +131,18 @@ impl Holes {
                 .is_some_and(|mill| mill.form == ThreadMillForm::MultiForm)
     }
 
-    pub(super) fn spot_diameter(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
-        let maximum = (hole.diameter_mm - 2.0 * self.radial_stock_mm).min(self.tool_diameter_mm);
-        let diameter = self.spot_diameter_mm.unwrap_or(maximum);
-        if !positive(diameter) || diameter > maximum {
-            return Err(invalid(
-                job,
-                Some(hole.mouth),
-                "The spot diameter exceeds the cutter or allowable hole opening.",
-            ));
-        }
-        Ok(diameter)
-    }
-
     pub(super) fn tip_depth(
         &self,
         job: &OpInput<'_>,
         hole: &Hole,
         point_angle: Option<f64>,
         tap_lead_mm: f64,
-        cut_diameter_mm: f64,
     ) -> Result<f64, PlanError> {
         let point_height = |diameter| super::point_height(diameter, point_angle);
         let depth = if let Some(explicit) = hole.tip_depth_mm {
             explicit
         } else {
             match self.kind {
-                HoleKind::SpotDrill => {
-                    if point_angle.is_none_or(|angle| angle == PI) {
-                        return Err(invalid(
-                            job,
-                            Some(hole.mouth),
-                            "Spotting needs a pointed tool.",
-                        ));
-                    }
-                    point_height(cut_diameter_mm)
-                }
                 HoleKind::Drilling => {
                     let extra = if hole.through {
                         self.breakthrough_mm

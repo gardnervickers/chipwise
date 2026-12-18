@@ -692,7 +692,70 @@ fn spot_enters_the_pilot_below_the_counterbore() {
     }
     let geometry = coupon::geometry(&planned, TAP);
     assert_eq!(geometry["top_z"], -5., "{geometry}");
-    assert!(geometry["depth_z"].as_f64().unwrap() < -5.);
+    assert_eq!(geometry["bottom_z"], -13.);
+    let tips = spot_tips(&planned);
+    // The pilot starts at part Z8. Its 6 mm, 90° spot is 3 mm deep.
+    assert_eq!(tips.len(), 1);
+    assert!((tips[0] - 5.).abs() < 1e-9);
+}
+
+fn spot_tips(planned: &chipwise_cam::Planned) -> Vec<f64> {
+    planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .filter(|path| path.op.0 == TAP)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::Cycle { holes, .. } => Some(holes),
+            _ => None,
+        })
+        .flatten()
+        .map(|hole| hole.top.z - hole.depth)
+        .collect()
+}
+
+#[test]
+fn spot_bottom_edits_change_both_cycles_and_undo_restores_the_automatic_depth() {
+    let coupon = Coupon::open(HOLES);
+    let setup = chipwise_cam::Setup::default();
+    let mut job = chipwise_cam::Job {
+        stock: chipwise_cam::Stock::grown([0.; 3], [0.; 3]),
+        workholding: Some(chipwise_cam::Workholding::None),
+        operations: vec![Operation {
+            id: TAP.into(),
+            setup: setup.id.clone(),
+            targets: Some(paired_holes(&coupon)),
+            overrides: [("tool".into(), json!("spot1"))].into_iter().collect(),
+            ..Operation::new(OpKind::Spot)
+        }],
+        setups: vec![setup],
+        ..Default::default()
+    };
+    let mut planner = Planner::default();
+    // Both Ø5 holes start on the plate at part Z10. With the 90° point,
+    // full width takes 2.5 mm while a chosen Bottom stops the point there.
+    for (bottom, expected) in [
+        (None, 7.5),
+        (Some(json!({"from":"stockTop","offset":-0.65})), 9.35),
+        (Some(json!({"from":"holeBottom","offset":9.})), 9.),
+        (None, 7.5),
+    ] {
+        let settings = &mut job.operations[0].overrides;
+        if let Some(value) = bottom {
+            settings.insert("heights".into(), json!({"bottom":value}));
+        } else {
+            settings.remove("heights");
+        }
+        let planned = coupon.plan_with(&mut planner, job.clone());
+        let tips = spot_tips(&planned);
+        assert_eq!(tips.len(), 2, "{}", outcome(&planned, TAP));
+        assert!(tips.iter().all(|z| (z - expected).abs() < 1e-8), "{tips:?}");
+        assert_eq!(
+            tips,
+            spot_tips(&coupon.plan_with(&mut Planner::default(), job.clone()))
+        );
+    }
 }
 
 #[test]
