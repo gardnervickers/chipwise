@@ -333,6 +333,97 @@ const POCKET_COUPON: Pocket = Pocket {
     direction: 1.,
 };
 
+#[tokio::test]
+async fn unselected_roughing_shows_live_starting_parameters() {
+    let pocket = &POCKET_COUPON;
+    let mut draft = draft_without_cutting(pocket).await;
+    draft["settings"]["prefs"]["finishAllowance"] = json!({"walls": 0.4, "floors": 0.1});
+    draft["settings"]["prefs"]["maxEngagementPct"] = json!(12.5);
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, plan) = upload(&app, pocket.filename, pocket.step, Some(&draft)).await;
+    let created = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"rev":plan["rev"], "kind":chipwise_cam::spec::adaptive::KIND,
+            "setup":pocket.setup, "toolId":pocket.tool, "enabled":false}),
+        StatusCode::OK,
+    )
+    .await;
+    let route = format!("{job}/ops/{}", created["op"]["id"].as_str().unwrap());
+    let params = &created["op"]["params"];
+    for (key, expected) in [
+        ("leaveWalls", 0.4),
+        ("leaveFloors", 0.1),
+        ("radialEngagementPct", 12.5),
+    ] {
+        assert_eq!(params[key]["value"], expected, "{params}");
+        assert_eq!(params[key]["source"], "job", "{params}");
+    }
+    let invalid = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":created["rev"], "params":{"radialEngagementPct":0}}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(
+        invalid["details"]["fields"][0]["field"],
+        "radialEngagementPct"
+    );
+    let drafted = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":created["rev"], "params":{"leaveWalls":0.0,"radialEngagementPct":14.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let params = &drafted["op"]["params"];
+    assert_eq!(params["leaveWalls"]["value"], 0.0);
+    assert_eq!(params["leaveWalls"]["source"], "override");
+    assert_eq!(params["leaveWalls"]["calc"], 0.4);
+    assert_eq!(params["radialEngagementPct"]["value"], 14.0);
+    assert_eq!(params["radialEngagementPct"]["source"], "override");
+
+    let updated = call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"rev":drafted["rev"],"prefs":{"finishAllowance":0.25,"maxEngagementPct":11.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = drafted["op"]["id"].as_str().unwrap();
+    let current = super::coupon_jobs::op(&updated["job"], id);
+    let params = &current["params"];
+    assert_eq!(params["leaveWalls"]["value"], 0.0);
+    assert_eq!(params["leaveWalls"]["calc"], 0.25);
+    assert_eq!(params["leaveFloors"]["value"], 0.25);
+    assert_eq!(params["leaveFloors"]["source"], "job");
+    assert_eq!(params["radialEngagementPct"]["value"], 14.0);
+    assert_eq!(params["radialEngagementPct"]["calc"], 11.0);
+
+    let planned = call(
+        &app,
+        "PATCH",
+        &route,
+        json!({"rev":updated["rev"], "reset":["radialEngagementPct"], "enabled":true,
+            "targets":{"faces":[pocket.floor_face]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &planned["op"];
+    assert_eq!(op["status"], "generated", "{op}");
+    let params = &op["params"];
+    assert_eq!(params["leaveWalls"]["value"], 0.0);
+    assert_eq!(params["leaveWalls"]["source"], "override");
+    assert_eq!(params["leaveFloors"], current["params"]["leaveFloors"]);
+    assert_eq!(params["radialEngagementPct"]["value"], 11.0);
+    assert_eq!(params["radialEngagementPct"]["source"], "job");
+}
+
 /// The bores coupon as the part a bore is picked on.
 const BORES_COUPON: Pocket = Pocket {
     filename: "bores.step",

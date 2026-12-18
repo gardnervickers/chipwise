@@ -1,6 +1,73 @@
 use super::{Operation, Setting, Value, settings as fields, spec};
+use crate::operation_settings::{NO_STOCK_ALLOWANCE_MM, roughing_engagement_for_width};
+use crate::{JobPreferences, cutting::CutKind};
 use serde_json::json;
-use spec::CalculatedParams;
+use spec::{CalculatedParams, CutModel, CuttingSpec};
+
+/// Cutting settings that have a starting value before there is a target.
+/// The planner can refine these once it knows the feature and incoming stock.
+pub fn starting_parameters(
+    op: &Operation,
+    preferences: &JobPreferences,
+    tool: &Value,
+    mut add: impl FnMut(&'static Setting, f64, &'static str),
+) {
+    // The registered cutting model owns the starting allowance. A wrapped
+    // pocket, for example, uses roughing data despite having its own planner.
+    let model = CuttingSpec::for_operation(op.kind).model;
+    let mut exposed = |field: &'static Setting, value, source| {
+        if op
+            .kind
+            .spec()
+            .settings
+            .iter()
+            .any(|s| s.native == field.native)
+        {
+            add(field, value, source);
+        }
+    };
+    match model {
+        CutModel::Roughing
+        | CutModel::Fixed(CutKind::Roughing)
+        | CutModel::Smallest(CutKind::Roughing) => {
+            let (walls, floors) = preferences.finish_allowance.values();
+            exposed(&fields::LEAVE_WALLS, walls, "job");
+            exposed(&fields::LEAVE_FLOORS, floors, "job");
+            if model == CutModel::Roughing
+                && let Some(diameter) = tool["diameter"].as_f64()
+            {
+                let width = match op.overrides.get(fields::STEPOVER.native) {
+                    Some(raw) => raw.as_f64(),
+                    None => op
+                        .recipe
+                        .or_else(|| crate::cutting::CutRecipe::for_tool(tool).ok())
+                        .map(|recipe| recipe.stepover),
+                };
+                if let Some(width) = width
+                    && let Ok(automatic) = roughing_engagement_for_width(diameter, Some(width))
+                {
+                    let (percent, source) = preferences
+                        .max_engagement_pct
+                        .map_or((automatic, "auto"), |percent| (percent, "job"));
+                    exposed(&fields::ENGAGEMENT, percent, source);
+                }
+            }
+        }
+        CutModel::FlatFinish
+        | CutModel::Slot
+        | CutModel::OutsideProfile
+        | CutModel::Fixed(CutKind::Swarf) => {
+            exposed(&fields::LEAVE_WALLS, NO_STOCK_ALLOWANCE_MM, "auto");
+            exposed(&fields::LEAVE_FLOORS, NO_STOCK_ALLOWANCE_MM, "auto");
+        }
+        CutModel::Facing => exposed(
+            &fields::LEAVE_FLOORS,
+            crate::job::FacingHandoff::default().facing_allowance_mm,
+            "auto",
+        ),
+        _ => {}
+    }
+}
 
 /// Values derived from the planned geometry, entry moves and selected tool.
 /// Use as defaults before applying native parameter tags and fixture limits.

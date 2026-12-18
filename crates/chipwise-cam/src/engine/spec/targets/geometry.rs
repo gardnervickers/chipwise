@@ -41,6 +41,7 @@ enum FeatureMode {
 enum FaceCompletion {
     Seat,
     Cylinder,
+    WrappedEnds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -219,6 +220,7 @@ const TRACE: GeometryRole = GeometryRole {
 const WRAPPED_POCKET: GeometryRole = GeometryRole {
     label: "Pocket floor",
     inputs: &[Chain, Faces, FaceContours],
+    face_completion: Some(FaceCompletion::WrappedEnds),
     chain_kinds: CLOSED,
     ..EMPTY
 };

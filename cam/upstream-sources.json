@@ -8,7 +8,7 @@
     "patches": [
       {
         "path": "patches/haecceity-uniform-units-v1.patch",
-        "sha256": "da0f271cd1bebaeb6f03bd6456e1406eaf8b54478ee1d08839fc289d230cadb6"
+        "sha256": "3478fb4b6f61b28e18c448d05f0833a9d6958142862a3e5b954984b651d7e138"
       },
       {
         "path": "patches/haecceity-single-loop-area.patch",

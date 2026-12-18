@@ -261,6 +261,14 @@ pub struct Fixtures {
 pub struct Chuck {
     pub tailstock: bool,
     pub grip: Option<f64>,
+    pub grip_on: String,
+    pub sleeve: Option<SupportSleeve>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SupportSleeve {
+    pub grip: f64,
+    pub diameter: f64,
 }
 
 #[derive(Debug, Default, Deserialize)]

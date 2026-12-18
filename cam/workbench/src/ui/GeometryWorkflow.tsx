@@ -14,7 +14,7 @@ import { draftOf } from '../app/construct.ts';
 import { featureById, geoOf, pickMode, showPicks, targetsOf, untarget } from '../app/picking.ts';
 import { activeChain } from '../app/chains.ts';
 import { canPickWallRun, chooseScope, choosePicking, chooseWallRun, closingRoutes, coplanarPicks, geometryCaps, geometryEditor, geometryItems, geometryKnown, geometryListHover, geometryLive, geometrySaving,
-  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns } from '../app/geometry.ts';
+  geometrySources, geometryTargets, geometryWorkflow, resumeGeometry, seatPicks, setContourLoops, setGeometryEditor, setWallPicking, wallRuns, wrappedEndPicks } from '../app/geometry.ts';
 import { faceSources } from '../lib/reuseFaces.ts';
 import { GeometryDraftActions, GeometryEditor } from './GeometryEditor.tsx';
 import { AxialGeometry } from './AxialGeometry.tsx';
@@ -98,7 +98,7 @@ function Items({op, chainRoles, chainTitle}: {op: any, chainRoles?: readonly str
     sources={chainRoles ? [] : geometrySources(op)} closures={closingRoutes(op)} wallRuns={wallRuns(op)} onWallRun={(run) => chooseWallRun(op.id, run)}
     onWallPicking={canPickWallRun(op) ? (enabled) => setWallPicking(op, enabled) : undefined}
     saving={geometrySaving(op)} picking={geometryLive(op)} chainRoles={chainRoles} chainTitle={chainTitle}
-    coplanar={coplanarPicks(op)} seats={seatPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
+    coplanar={coplanarPicks(op)} seats={seatPicks(op)} ends={wrappedEndPicks(op)} onEditor={(next) => setGeometryEditor(op, next)} onTargets={(e) => geometryTargets(op, e)}
     onLoops={(loops) => setContourLoops(op, loops)} onHover={(hover) => geometryListHover(op, hover)} onResume={() => resumeGeometry(op)} />;
 }
 

@@ -290,6 +290,67 @@ test('Finish walls shows partial cylinders and completes only their connected st
   assert.equal(geo.seatPicks(op), undefined);
 });
 
+test('Wrapped Pocket previews tangent ends and saves only the requested face set', async (t) => {
+  // The mock acknowledges revisions but never serves a completed plan.
+  t.mock.timers.enable({apis:['setTimeout']});
+  const op = open();
+  const targets = S.manifest.kind(op.kind).schema.targets;
+  targets.geometry = geometry('wrapped', 'Pocket floor', {faceCompletion:'wrappedEnds'});
+  targets.faces = ['surface'];
+  const ends = ['face-6','face-2'];
+  const floor = {...face('face-0', null, 'curved'), shape:'cylinder', wrappedEnds:{faces:ends, diameter:7.25}};
+  S.features.set('top', [face(ends[1], [0,1,0], 'upright'), floor, face(ends[0], [0,0,1], 'up'), features[0]]);
+  const sent = [];
+  t.mock.method(api, 'commands', async (id, commands) => {
+    sent.push(commands[0].body);
+    op.targets = structuredClone(commands[0].body.targets);
+    return {rev:sent.length + 1};
+  });
+  const toggle = (ids) => {
+    const items = geo.geometryItems(op);
+    const draft = draftOf(op) ?? startDraft(items, 'faces', 0);
+    geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft:pickFaces(draft, ids, heldFaces(items, draft))});
+  };
+  start(op,'faces');
+  view.under = floor.id;
+  click(pointer(1,1));
+  hover(null);
+  const offer = {diameter:7.25, selected:[], missing:ends};
+  assert.deepEqual(geo.wrappedEndPicks(op), offer);
+  assert.equal(geo.seatPicks(op), undefined);
+  geo.geometryListHover(op, {faces:offer.missing});
+  assert.deepEqual(view.lit, [ends, [], [floor.id]]);
+  toggle(ends);
+  geo.geometryHistory(op, false);
+  assert.deepEqual(draftOf(op).faces, [floor.id]);
+  add(op);
+  await flush();
+  assert.deepEqual(sent, [{targets:{faces:[floor.id]}}]);
+  assert.deepEqual(geo.wrappedEndPicks(op), offer);
+  toggle([ends[1]]);
+  const partial = geo.wrappedEndPicks(op);
+  assert.deepEqual(partial, {diameter:7.25, selected:[ends[1]], missing:[ends[0]]});
+  toggle(partial.missing);
+  add(op);
+  await flush();
+  assert.deepEqual(sent[1], {targets:{faces:[floor.id, ends[1], ends[0]]}});
+  op.targets = {faces:[2,0,'face-6']};
+  const all = geo.wrappedEndPicks(op);
+  assert.deepEqual(all, {diameter:7.25, selected:ends, missing:[]});
+  toggle(all.selected);
+  assert.deepEqual(draftOf(op).faces, [0]);
+  geo.cancelGeometry(op);
+  assert.deepEqual(op.targets.faces, [2,0,'face-6']);
+  for (const selection of [{faces:[0,1]}, {faces:[0,2], faceSetSizes:[1,1]}, {faces:[0], chainSource:'other'},
+    {faces:[0], chains:[{closed:true, edges:['edge-0']}]}, {faceContours:{faces:[0]}}, {faces:[2,6]}]) {
+    op.targets = selection;
+    assert.equal(geo.wrappedEndPicks(op), undefined);
+  }
+  op.targets = {faces:[0]};
+  delete targets.geometry.roles[0].faceCompletion;
+  assert.equal(geo.wrappedEndPicks(op), undefined);
+});
+
 test('a rejected multi-floor contour stays editable with the exact cause, and Apply stops', async (t) => {
   t.mock.timers.enable({apis:['setTimeout']});
   const op = open();

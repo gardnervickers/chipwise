@@ -44,6 +44,12 @@ test('wrapped engraving offers compatible tools and clears the cutter on reset',
     assert.equal(op.toolId, 'em2');
     assert.ok(snapshot.toolLibrary.some(t => t.id === 'bm3' && t.type === 'ball_mill'));
     await page.goto(`${url}#job=${jobId}`);
+    // Navigation loads the shell before the job. Keep the short interaction
+    // timeout for picking a tool once this revision is on screen.
+    await page.waitForFunction(({jobId, rev}) => {
+      const current = window.__workbench?.S.job;
+      return current?.jobId === jobId && current.rev === rev && !current.planning;
+    }, {jobId, rev:snapshot.rev}, {timeout:20000});
     await page.getByRole('button',{name:/Engrave rim/}).click();
     await page.locator('.toolpick').click();
     await page.locator('.drow').first().waitFor();

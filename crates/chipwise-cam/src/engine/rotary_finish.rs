@@ -376,11 +376,11 @@ impl PickedBand {
         if axial[0] >= axial[1] {
             if ends.contains(&"tailstock") {
                 return Err(invalid(format!(
-                    "The tailstock leaves no room for {verb} on the picked faces. Check the live centre dimensions or choose a different tool."
+                    "The tailstock leaves no room for {verb} on the picked faces. Check the support dimensions or choose a different tool."
                 )));
             }
             return Err(invalid(format!(
-                "The chuck leaves no room for {verb}: the tool would reach its jaws everywhere on the picked faces. Stick the bar out further or pick a shorter tool"
+                "The chuck leaves no room for {verb}. The tool would reach its jaws everywhere on the picked faces. Check the grip or choose a different tool."
             )));
         }
         self.chuck_note = Some(

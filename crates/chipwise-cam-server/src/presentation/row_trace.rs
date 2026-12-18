@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::BTreeMap};
 
 use chipwise_cam::{
-    Operation,
+    JobPreferences, Operation,
     traces::{TraceStore, input_key},
 };
 use serde::Serialize;
@@ -22,6 +22,7 @@ use crate::draft::OpEdit;
 #[derive(Serialize)]
 pub(super) struct RowContext<'a> {
     pub settings: &'a Value,
+    pub preferences: Option<&'a JobPreferences>,
     pub profile: &'a Value,
     pub labels: &'a DiagnosticLabels,
 }
@@ -166,8 +167,10 @@ mod tests {
                 _ => {}
             }
             let labels = DiagnosticLabels::new(Some(&draft), None);
+            let preferences = draft.operation_preferences().ok();
             let context = RowContext {
                 settings: &draft.settings,
+                preferences: preferences.as_ref(),
                 profile: &profile,
                 labels: &labels,
             };

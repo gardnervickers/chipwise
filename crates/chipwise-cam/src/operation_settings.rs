@@ -15,6 +15,9 @@ use crate::spec::{
     },
 };
 
+pub(crate) const DEFAULT_ROUGHING_ENGAGEMENT_PCT: f64 = 15.0;
+pub(crate) const NO_STOCK_ALLOWANCE_MM: f64 = 0.0;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FinishAllowance {
@@ -320,16 +323,7 @@ impl Settings {
         diameter: f64,
         stepover: Option<f64>,
     ) -> Result<f64, String> {
-        let automatic = match stepover {
-            Some(width) if width > 0. && width <= diameter => 100. * (width / diameter),
-            Some(_) => {
-                return Err(
-                    "Roughing stepover must be positive and no larger than the tool diameter."
-                        .into(),
-                );
-            }
-            None => 15.,
-        };
+        let automatic = roughing_engagement_for_width(diameter, stepover)?;
         self.resolve(
             ENGAGEMENT.native,
             wanted,
@@ -381,6 +375,19 @@ impl Settings {
             }
         }
         Value::Object(self.tags)
+    }
+}
+
+/// The inherited percentage follows the requested width unless a separate
+/// engagement limit is specified.
+pub(crate) fn roughing_engagement_for_width(
+    diameter: f64,
+    stepover: Option<f64>,
+) -> Result<f64, &'static str> {
+    match stepover {
+        Some(width) if width > 0. && width <= diameter => Ok(100. * (width / diameter)),
+        Some(_) => Err("Roughing stepover must be positive and no larger than the tool diameter."),
+        None => Ok(DEFAULT_ROUGHING_ENGAGEMENT_PCT),
     }
 }
 

@@ -43,7 +43,8 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     const before = await targets();
 
     await page.goto(`${url}#job=${jobId}`);
-    await page.getByRole('button', {name:/Profile/}).click({timeout:20000});
+    const profile = page.getByRole('button', {name:/Profile/});
+    await profile.click({timeout:20000});
     const tab = page.getByRole('tab', {name:/Geometry/});
     await tab.click();
     const start = () => page.locator('.pbody .geo-choice').getByRole('button', {name:'Edges', exact:true}).click();
@@ -71,6 +72,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     assert.ok(first && far, 'two opposite top edges in sight');
 
     const draft = page.locator('.geo .draft');
+    const confirm = page.getByRole('group', {name:'Geometry selection', exact:true});
     // The draft's count and shape, as its heading shows them.
     const tally = draft.locator('.tally');
     const rung = page.locator('.lens .rung');
@@ -106,7 +108,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     await draft.getByRole('button', {name:'Undo pick'}).click();
     await shows('3 edges', 'Open');
 
-    await draft.getByRole('button', {name:'Cancel'}).click();
+    await confirm.getByRole('button', {name:'Cancel'}).click();
     await draft.waitFor({state:'detached'});
     assert.deepEqual(await targets(), before, 'Cancel saves nothing');
     assert.equal(await shownPreview(page), null, 'Cancel starts no preview');
@@ -131,7 +133,7 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     const values = async () => Promise.all([offset, startExt, endExt].map(async (input) => Number(await input.inputValue())));
     await page.waitForFunction((input) => Number(input.value) === -0.5, await offset.elementHandle());
     assert.deepEqual(await values(), [-0.5, 2, 1]);
-    await draft.getByRole('button', {name:'Add chain'}).click();
+    await confirm.getByRole('button', {name:'Add chain'}).click();
 
     const preview = await previewStarted(page);
     assert.equal(preview.baseId, jobId);
@@ -152,7 +154,9 @@ test('edges join by their shortest route, and a reversed chain keeps its offset 
     assert.equal(saved.offset, -0.5);
     assert.deepEqual(inputsOf(await applyPreview(page, url, preview)), inputsOf(child), 'Apply commits the previewed chain');
 
-    // The saved chain is there when the tab opens again.
+    // Apply closes the editor. Reopen the operation and check the saved chain.
+    await tab.waitFor({state:'hidden'});
+    await profile.click();
     await page.getByRole('tab', {name:/Heights/}).click();
     await tab.click();
     await page.locator('.geo').getByText(/3 edges/).first().waitFor();

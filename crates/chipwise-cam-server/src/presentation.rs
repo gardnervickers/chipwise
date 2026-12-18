@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chipwise_cam::{
-    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, feature_groups,
+    Coolant, Job, JobPreferences, NO_TOOLPATHS, Operation, Part, Planned, feature_groups,
     spec::{self, ChipLoadUnit, settings as fields},
 };
 use chipwise_geom::FaceId;
@@ -95,8 +95,10 @@ pub(crate) fn snapshot(
         .map(|motion| motion.seconds())
         .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
+    let preferences = draft.operation_preferences().ok();
     let context = RowContext {
         settings: &draft.settings,
+        preferences: preferences.as_ref(),
         profile,
         labels: &labels,
     };
@@ -965,6 +967,9 @@ fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value)
         .find(|candidate| candidate.id == op.setup)?
         .chuck
         .clone()?;
+    if chuck.grip_on == chipwise_cam::fixtures::GripOn::ExistingBar {
+        return None;
+    }
     let needed = diagnostic["penetrationMm"].as_f64().unwrap_or(0.)
         + setup["fixture_clearance_mm"].as_f64().unwrap_or(0.)
         + 1.;
@@ -992,8 +997,10 @@ fn operation_view(
     notes: &mut Vec<Value>,
 ) -> Value {
     let input = RowInputs::new(draft, op, setup, geometry, outcome, working);
+    let preferences = draft.operation_preferences().ok();
     let context = RowContext {
         settings: &draft.settings,
+        preferences: preferences.as_ref(),
         profile,
         labels,
     };
@@ -1081,6 +1088,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
         geometry,
         calculated,
         tool,
+        context.preferences,
     );
     // Disabled drafts have no computed cut yet. Show the actual copied
     // recipe immediately, without resolving a tool or inferring a target.
@@ -1852,6 +1860,7 @@ fn calculated_params(
     geometry: &Value,
     calculated: &Value,
     tool: &Value,
+    preferences: Option<&JobPreferences>,
 ) -> Map<String, Value> {
     let mut params = Map::new();
     let mut add = |key: &str, raw: &Value, source: &str| {
@@ -1892,6 +1901,27 @@ fn calculated_params(
     );
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
+    }
+    if let Some(preferences) = preferences {
+        chipwise_cam::authoring::starting_parameters(
+            op,
+            preferences,
+            tool,
+            |field, value, source| {
+                let key = field.client;
+                if native_param(op.kind.as_str(), key).is_none() {
+                    return;
+                }
+                let param = params
+                    .entry(key.to_owned())
+                    .or_insert_with(|| parameter(json!(value), source, unit(key)));
+                // A disabled operation can already have an override tag, but
+                // the planner has not attached the value it replaces yet.
+                if param["source"] == "override" && param["calc"].is_null() {
+                    param["calc"] = json!(value);
+                }
+            },
+        );
     }
     if chipwise_cam::finish_selection::supports_kind(op.kind.as_str()) && geometry.is_object() {
         use chipwise_cam::spec::settings::{CROSSOVER_SLOPE, SLOPE_OVERLAP};
@@ -2651,6 +2681,73 @@ mod tests {
     use super::*;
     use chipwise_cam::spec::OpKind;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn inherited_draft_parameters_follow_the_selected_recipe_and_operation() {
+        let mut draft = Draft::new("pocket.step", "");
+        let defaults = draft.operation_preferences().unwrap();
+        let tool = |id, diameter, width| {
+            let mut tool = json!({"id":id, "diameter":diameter, "type":"end_mill"});
+            let mut recipe = chipwise_cam::cutting::CutRecipe::for_tool(&tool).unwrap();
+            recipe.stepover = width;
+            tool["recipe"] = json!(recipe);
+            tool
+        };
+        draft.engine.tool_library.tools = vec![tool("narrow", 6.0, 0.9), tool("wide", 8.0, 2.0)];
+        let show = |op: &Operation| {
+            let labels = DiagnosticLabels::new(Some(&draft), None);
+            operation_view(
+                &draft,
+                &Value::Null,
+                op,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                1,
+                0.0,
+                false,
+                &labels,
+                &mut Vec::new(),
+            )["params"]
+                .clone()
+        };
+        for (tool, engagement) in draft.engine.tool_library.tools.iter().zip([15.0, 25.0]) {
+            let mut op = Operation::new(OpKind::Roughing);
+            op.recipe = Some(chipwise_cam::cutting::CutRecipe::for_tool(tool).unwrap());
+            op.overrides
+                .insert(fields::TOOL.native.into(), tool["id"].clone());
+            let params = show(&op);
+            let percent = params["radialEngagementPct"]["value"].as_f64().unwrap();
+            assert!((percent - engagement).abs() < 1e-10, "{params:?}");
+            assert_eq!(params["radialEngagementPct"]["source"], "auto");
+            assert_eq!(
+                params["leaveWalls"]["value"],
+                json!(defaults.finish_allowance)["walls"]
+            );
+            assert_eq!(
+                params["leaveFloors"]["value"],
+                json!(defaults.finish_allowance)["floors"]
+            );
+            assert_eq!(op.overrides.len(), 1);
+        }
+
+        let flat = show(&Operation::new(OpKind::FlatFinish));
+        assert_eq!(flat["leaveWalls"]["value"], 0.0);
+        assert_eq!(flat["leaveFloors"]["value"], 0.0);
+        assert!(flat.get("radialEngagementPct").is_none());
+        let wrapped = show(&Operation::new(OpKind::WrappedPocket));
+        assert_eq!(
+            wrapped["leaveWalls"]["value"],
+            json!(defaults.finish_allowance)["walls"]
+        );
+        assert_eq!(wrapped["leaveWalls"]["source"], "job");
+        assert!(wrapped.get("leaveFloors").is_none());
+        let contour = show(&Operation::new(OpKind::OutsideProfile));
+        assert_eq!(contour["leaveWalls"]["value"], 0.0);
+        assert_eq!(contour["leaveFloors"]["value"], 0.0);
+        let trace = show(&Operation::new(OpKind::Trace));
+        assert!(trace.get("leaveWalls").is_none());
+    }
 
     #[test]
     fn numeric_contour_bottom_is_served_as_an_origin_height() {
@@ -3467,6 +3564,9 @@ mod tests {
         let action = chuck_clear(&draft, &op, &setup, &deep).unwrap();
         assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 35.0);
         assert!(chuck_clear(&draft, &op, &setup, &diagnostic("vise")).is_none());
+        draft.engine.setups[0].chuck.as_mut().unwrap().grip_on =
+            chipwise_cam::fixtures::GripOn::ExistingBar;
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-band")).is_none());
         draft.engine.setups[0].chuck = None;
         assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck")).is_none());
     }

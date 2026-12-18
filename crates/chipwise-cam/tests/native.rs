@@ -29,6 +29,93 @@ fn physical_units_normalize_before_planning() {
     assert!(analyse_step(MISSING_UNITS).is_err());
 }
 
+// AP242 reflectance can make the typed reader drop this representation and its styles.
+const REFLECTIVE_APPEARANCE: &str = "\
+#200=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#201),#3);
+#201=STYLED_ITEM('',(#202),#135);
+#202=PRESENTATION_STYLE_ASSIGNMENT((#203));
+#203=SURFACE_STYLE_USAGE(.BOTH.,#204);
+#204=SURFACE_SIDE_STYLE('',(#205,#209));
+#205=SURFACE_STYLE_FILL_AREA(#206);
+#206=FILL_AREA_STYLE('',(#207));
+#207=FILL_AREA_STYLE_COLOUR('',#208);
+#208=COLOUR_RGB('',0.5,0.5,0.5);
+#209=SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#208,(#210));
+#210=SURFACE_STYLE_REFLECTANCE_AMBIENT_DIFFUSE_SPECULAR(0.2,0.,1.,128.,#208);
+";
+
+fn ap242_cube() -> String {
+    std::str::from_utf8(MM).unwrap().replace(
+        "AUTOMOTIVE_DESIGN",
+        "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }",
+    )
+}
+
+fn append_step_entities(step: &str, entities: &str) -> String {
+    step.replace(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        &format!("{entities}\nENDSEC;\nEND-ISO-10303-21;"),
+    )
+}
+
+#[test]
+fn step_unsupported_appearance_keeps_cube_geometry() {
+    let step = ap242_cube();
+    let plain = analyse_step(step.as_bytes()).unwrap();
+    let styled = append_step_entities(&step, REFLECTIVE_APPEARANCE);
+    let styled = analyse_step(styled.as_bytes()).unwrap();
+    assert_eq!(plain.bbox, styled.bbox);
+    assert_ne!(plain.sha256, styled.sha256);
+    for field in ["positions", "indices", "faces", "edges", "face_wires"] {
+        assert_eq!(
+            plain.mesh[field].as_array().unwrap(),
+            styled.mesh[field].as_array().unwrap(),
+            "mesh {field}"
+        );
+    }
+}
+
+#[test]
+fn step_unsupported_appearance_preserves_physical_validation() {
+    let styled = append_step_entities(&ap242_cube(), REFLECTIVE_APPEARANCE);
+    let mixed = append_step_entities(
+        &styled,
+        "#211=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.));\n\
+         #212=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#211,#2)) \
+         REPRESENTATION_CONTEXT('',''));",
+    );
+    let unknown = append_step_entities(
+        &styled,
+        "#213=UNKNOWN_PHYSICAL_REPRESENTATION('',(#135),#3);",
+    );
+    for (step, expected) in [
+        (mixed, "disagree on their length unit"),
+        (
+            styled.replace("((#1,#2))", "((#1,#999))"),
+            "unit/context entity",
+        ),
+        (
+            styled.replace(".MILLI.", ".INVALID."),
+            "uniform-file-units-v1",
+        ),
+        (
+            styled.replace("(#201),#3)", "(#201),#999)"),
+            "does not use a qualified context",
+        ),
+        (
+            styled.replace("(#146,#139)", "(#146,#200)"),
+            "dropped unit/context entity #200",
+        ),
+        (unknown, "dropped unit/context entity #213"),
+    ] {
+        let error = analyse_step(step.as_bytes()).err().expect("invalid STEP");
+        assert!(
+            error.contains(expected),
+            "expected {expected:?}, got {error}"
+        );
+    }
+}
+
 #[test]
 fn saved_machine_alias_migrates_and_rigid_tap_reaches_operation_params() {
     let part = analyse_step(MM).unwrap();

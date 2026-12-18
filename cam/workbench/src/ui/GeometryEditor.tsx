@@ -11,7 +11,7 @@ import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
-  sectorAngle, undoPick, withClosure, type SeatCompletion,
+  sectorAngle, undoPick, withClosure, type SeatCompletion, type WrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
@@ -32,7 +32,7 @@ export interface GeometryEditorProps {
   onWallPicking?: (enabled: boolean) => void,
   // The additional coplanar faces available as a single pick.
   coplanar?: FaceId[],
-  seats?: SeatCompletion,
+  seats?: SeatCompletion, ends?: WrappedEnds,
   saving?: boolean, picking?: boolean, onResume?: () => void,
   chainRoles?: readonly string[],
   chainTitle?: string,
@@ -116,6 +116,7 @@ export function GeometryEditor(p: GeometryEditorProps) {
           onRemove={(p.chainRoles || items.link) && row.kind === 'chain' ? undefined : () => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
     </ul>}
     {!draft && <AddCoplanar {...p} />}
+    {!draft && p.ends && <EndSelection {...p} ends={p.ends} />}
     {!draft && p.seats && <CompleteSeats {...p} seats={p.seats} />}
     {draft && !rows.some(editing) && <DraftRow {...p} draft={draft} row={null} />}
     {(chains && sources.length > 0 || items.link) && <div class="fld">
@@ -155,6 +156,29 @@ function AddCoplanar({coplanar, items, editor, saving, onEditor, onHover}: Geome
   };
   return <button type="button" class="btn small geo-coplanar" disabled={saving} onPointerEnter={preview} onPointerLeave={hide}
     onFocus={preview} onBlur={hide} onClick={add}>Add {coplanar.length} coplanar {coplanar.length === 1 ? 'face' : 'faces'}</button>;
+}
+
+function EndSelection({ends, items, editor, saving, onEditor, onHover}: GeometryEditorProps & {ends: WrappedEnds}) {
+  const {diameter, missing, selected} = ends;
+  const hide = () => onHover(null);
+  const action = (faces: FaceId[], label: string) => {
+    const show = () => onHover({faces});
+    const toggle = () => {
+      const draft = editor.draft ?? startDraft(items, 'faces', 0);
+      const next = pickFaces(draft, faces, heldFaces(items, draft));
+      hide();
+      if (next) onEditor({...editor, draft:next});
+    };
+    return <button type="button" class="btn small" disabled={saving} onPointerEnter={show} onPointerLeave={hide}
+      onFocus={show} onBlur={hide} onClick={toggle}>{label}</button>;
+  };
+  return <div class="geo-opts">
+    <strong class={selected.length === 1 ? 'warn' : ''} role="status">{['Cylindrical floor only · 2 ends excluded',
+      '1 rounded end missing', 'Floor and both rounded ends'][selected.length]}</strong>
+    <span>Ends require a Ø{Number(diameter.toFixed(3))} mm flat end mill and 0 mm left on walls.</span>
+    {missing.length > 0 && action(missing, missing.length === 2 ? 'Include both ends' : 'Add missing end')}
+    {selected.length > 0 && action(selected, 'Use floor only')}
+  </div>;
 }
 
 function extentOf(seats: SeatCompletion) {
@@ -250,6 +274,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
           <IconButton icon="redo" small label="Redo pick" aria-keyshortcuts="Shift+Meta+Z Shift+Control+Z" disabled={!draft.redo.length} onClick={() => set(redoPick(draft))} />
         </span>
       </div>
+      {p.ends && <EndSelection {...p} ends={p.ends} />}
       {partial && <div class="tally-count">{partial.detail}</div>}
       {draft.kind === 'faceContours' && <div class="fld">
         <label for={`${id}-loops`}>Loops</label>

@@ -443,9 +443,10 @@ function StockTab({setup, index, rotary}: {setup: any, index: number, rotary: an
     const axis = setupAxisOf(stock.axis ?? 'z', rot);
     const place = orientPlacement(bar.place, bar.sign);
     const min = minimumExtra(bar.place, ...bar.reserves as [number, number]);
-    const minContext = setup.chuck && !setup.threeAxis
+    const minContext = bar.reserves.some(mm => mm > 0)
       ? ' with the current placement, chuck grip and stick-out' : ' with the current placement';
     dimensions = <>
+      {rotary.on && setup.chuck && <GripLocation chuck={setup.chuck} />}
       {!rotary.on && <Row label={frame ? 'Model axis' : 'Setup axis'}><Choices name="raxis" value={axis} label="Bar axis" items={AX.map((a) => [a.toLowerCase(), a])} /></Row>}
       {relative ? <>
         <Row label="Extra diameter"><Stepper label="Extra diameter" k="radial" value={2 * (stock.grow ?? 0)} min={0} /></Row>
@@ -491,9 +492,20 @@ function StockTab({setup, index, rotary}: {setup: any, index: number, rotary: an
 
 // ---------- setup: workholding ----------
 
+function GripLocation({chuck}: {chuck: any}) {
+  return <Row label="Grip on">
+    <Choices full name="gripOn" label="Grip on" value={chuck.gripOn ?? 'extraStock'} items={[
+      ['extraStock', 'Extra stock', false, 'Reserve grip and stick-out beyond the model.'],
+      ['existingBar', 'Existing bar', false, 'Hold the end of the blank at its current size. The grip stays protected.'],
+    ]} />
+  </Row>;
+}
+
 // A turning setup's chuck, and the tailstock when there is one.
 function Chuck({chuck}: {chuck: any}) {
   const tail = Boolean(chuck?.tailstock);
+  const round = stockKind(stockNow(), S.bodies).kind === 'round';
+  const sleeve = chuck?.sleeve;
   const row = (label: string, key: string) => <Row key={key} label={label}>
     <Stepper label={label} k={`chuck.${key}`} value={chuck?.[key] ?? 0} step={key === 'grip' || key === 'stickOut' ? 1 : 5} min={0} />
   </Row>;
@@ -501,8 +513,23 @@ function Chuck({chuck}: {chuck: any}) {
     <Sec label="Holding">
       <Choices full name="hold" value={tail ? 'tail' : 'chuck'} label="Held by" items={[['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']]} />
     </Sec>
-    <Sec label="Chuck">{row('Diameter', 'diameter')}{row('Length', 'length')}{row('Grip', 'grip')}{row('Stick-out', 'stickOut')}</Sec>
-    {tail && <Sec label="Tailstock">{row('Diameter', 'tailstockDiameter')}{row('Length', 'tailstockLength')}</Sec>}
+    <Sec label="Chuck">
+      {row('Diameter', 'diameter')}{row('Length', 'length')}
+      {round && <GripLocation chuck={chuck} />}
+      {row('Grip', 'grip')}
+      {round && chuck.gripOn !== 'existingBar' && row('Stick-out', 'stickOut')}
+    </Sec>
+    {tail && <Sec label="Tailstock">
+      {round && <Choices full name="endSupport" label="End support" value={sleeve ? 'sleeve' : 'centre'} items={[
+        ['centre', 'Live centre', false, 'Support the centre of the end face.'],
+        ['sleeve', 'OD sleeve', false, 'Support the outside of the bar over a length measured from the far end.'],
+      ]} />}
+      {sleeve ? <>
+        <Row label="Sleeve OD"><Stepper label="Sleeve OD" k="sleeve.diameter" value={sleeve.diameter} step={5} min={0.0001} /></Row>
+        <Row label="Sleeve grip"><Stepper label="Sleeve grip" k="sleeve.grip" value={sleeve.grip} step={1} min={0.0001} /></Row>
+      </> : row('Diameter', 'tailstockDiameter')}
+      {row('Length', 'tailstockLength')}
+    </Sec>}
   </>;
 }
 

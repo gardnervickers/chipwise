@@ -171,6 +171,12 @@ fn selected_recipe(catalog: &Value, id: &str) -> Result<Option<cutting::CutRecip
 }
 
 impl Draft {
+    /// Job preferences currently applied by the planner, including edits
+    /// that have not gone through planning yet.
+    pub fn operation_preferences(&self) -> Result<chipwise_cam::JobPreferences, serde_json::Error> {
+        compat::operation_preferences(&self.settings)
+    }
+
     pub fn new(filename: &str, sha: &str) -> Self {
         let mut engine = Job::default();
         engine.coolant = Coolant::Off;
@@ -188,7 +194,7 @@ impl Draft {
                 "coolant":engine.coolant,
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
                 "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":true,
-                    "finishAllowance":{"walls":0.3,"floors":0.2}},
+                    "finishAllowance":engine.prefs.finish_allowance},
                 "tools":{"restrict":false,"shortestStickout":false,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
                 "simulation":{"tolerance":engine.finish_tolerance_mm,"accuracy":engine.stock_accuracy}
@@ -795,8 +801,10 @@ impl Draft {
                     && !self.settings["prefs"]["finishAllowance"].is_object()
                 {
                     let previous = self.settings["prefs"]["finishAllowance"].as_f64();
-                    self.settings["prefs"]["finishAllowance"] =
-                        json!({"walls":previous.unwrap_or(0.3),"floors":previous.unwrap_or(0.2)});
+                    self.settings["prefs"]["finishAllowance"] = previous.map_or_else(
+                        || json!(chipwise_cam::JobPreferences::default().finish_allowance),
+                        |mm| json!({"walls":mm,"floors":mm}),
+                    );
                 }
                 merge(&mut self.settings, body);
                 if let Some(material) = body["material"].as_str() {

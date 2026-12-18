@@ -55,7 +55,7 @@
  fn part_definitions(read: Read, assemblies: &[Assembly]) -> Result<Vec<PartDefinition>, StepError> {
 --- /dev/null
 +++ b/crates/haecceity/src/step/unit_normalization.rs
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,487 @@
 +//! Conservative physical-unit admission, before geometry or placement construction.
 +//! This is a format subset, not an extra coordinate scaling pass. The raw graph is the
 +//! native step-io parser's graph; its interpretation must match the actual typed consumers.
@@ -510,7 +510,17 @@
 +                    "representation #{id} does not use a qualified context"
 +                )));
 +            }
-+            entity(g, &dropped, id)?;
++            // The typed reader can drop a standalone appearance representation when
++            // it cannot decode a style. Its context was checked above. Any reference
++            // to the representation keeps the normal retention requirement, so this
++            // exemption cannot hide a dependency of shape or placement data.
++            let standalone_appearance = name
++                == "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
++                && matches!(e, RawEntity::Simple { .. })
++                && !users.contains_key(&id);
++            if !standalone_appearance {
++                entity(g, &dropped, id)?;
++            }
 +            if name.ends_with("SHAPE_REPRESENTATION") {
 +                shapes += 1;
 +            }

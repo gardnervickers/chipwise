@@ -62,20 +62,21 @@ test('a guide and a hole kind each show their own selection', {skip:!url && 'set
     const faces = guideRow.getByRole('button', {name:'Faces', exact:true});
     const edges = guideRow.getByRole('button', {name:'Edges', exact:true});
     const draft = pane.locator('.geo .draft');
+    const confirm = page.getByRole('group', {name:'Geometry selection', exact:true});
     const before = await pressed(guideRow);
     assert.equal(await draft.count(), 0, 'opening Geometry never starts a pick');
     await faces.click();
     await draft.getByText('New face set').waitFor();
     assert.deepEqual(await pressed(guideRow), ['Faces']);
     assert.ok(await edges.isDisabled(), 'a second choice cannot replace an open draft');
-    assert.ok(await draft.getByRole('button', {name:'Add face set'}).isDisabled());
+    assert.ok(await confirm.getByRole('button', {name:'Add face set'}).isDisabled());
     await page.keyboard.press('Escape');
     await draft.waitFor({state:'detached'});
     assert.deepEqual(await pressed(guideRow), before);
     await edges.click();
     await draft.getByText('New chain').waitFor();
     assert.deepEqual(await pressed(guideRow), ['Edges']);
-    await draft.getByRole('button', {name:'Cancel'}).click();
+    await confirm.getByRole('button', {name:'Cancel'}).click();
     await draft.waitFor({state:'detached'});
 
     const holes = await spec('drill');

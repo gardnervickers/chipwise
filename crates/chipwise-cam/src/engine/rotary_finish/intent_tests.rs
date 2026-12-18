@@ -409,3 +409,121 @@ fn projected_triangle_nearest_radius_includes_axis_and_oblique_edges() {
     assert_eq!(inner_radius(crossing), 0.);
     assert_eq!(inner_radius([Point2::X, Point2::X, 2. * Point2::X]), 1.);
 }
+
+// A 2 mm wide quarter-circle groove at radius 5 with two tangent half-discs.
+// Non-contiguous STEP ids, shuffled records and reversed edge uses.
+fn tangent_groove() -> Part {
+    let half = std::f64::consts::FRAC_PI_2;
+    Part {
+        model: None,
+        sha256: String::new(),
+        bbox: crate::Bounds {
+            min: [-6.; 3],
+            max: [6.; 3],
+        },
+        analysis: json!({"faces":[
+            {"id":3,"kind":"plane","direction":[0,0,1],"area":half},
+            {"id":0,"kind":"plane","direction":[0,1,0],"area":half},
+            {"id":2,"kind":"cylinder","origin":[0,0,0],"direction":[-1,0,0],"radius":5,"area":10.*half}
+        ]}),
+        mesh: json!({
+            "faces":[[0,1],null,[1,1],[2,1]],
+            "edges":[
+                [0,5,0, 2,5,0], [2,5,0, 2,3,4, 2,0,5],
+                [2,0,5, 0,0,5], [0,0,5, 0,3,4, 0,5,0],
+                [0,5,0, 0.4,5,-0.8, 1,5,-1, 1.6,5,-0.8, 2,5,0],
+                [2,0,5, 1.6,-0.8,5, 1,-1,5, 0.4,-0.8,5, 0,0,5]
+            ],
+            "edge_vertices":[[0,1],[1,2],[2,3],[3,0],[0,1],[2,3]],
+            "edge_face_ids":[[2,0],[2],[3,2],[2],[0],[3]],
+            "face_wires":[[[[0,false],[4,true]]], null,
+                [[[0,true],[1,true],[2,true],[3,true]]], [[[2,false],[5,true]]]]
+        }),
+    }
+}
+
+#[test]
+fn wrapped_ends_are_explicit_in_saved_targets_and_partial_picks_name_the_problem() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    let part = tangent_groove();
+    let offers = crate::authoring::wrapped_ends(&part);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[&2].faces, [0, 3]);
+    assert_eq!(offers[&2].diameter_mm, 2.);
+    let check = |faces: Vec<u64>| {
+        let targets = OperationTargets {
+            faces: faces.clone(),
+            ..Default::default()
+        };
+        let restored: OperationTargets = serde_json::from_value(json!(targets)).unwrap();
+        assert_eq!(restored.faces, faces);
+        let kind = OpKind::WrappedPocket;
+        let op = Operation {
+            targets: Some(restored),
+            ..Operation::new(kind)
+        };
+        let resolved = geometry(&op, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap();
+        inspect(&part, kind, resolved, &|_, _| {
+            Ok(PlannedOperation::default())
+        })
+    };
+    for picks in [vec![2], vec![2, 0, 3], vec![3, 0, 2], vec![0, 2, 3]] {
+        let count = picks.len();
+        let Target::WrappedPocket(intent) = check(picks).unwrap() else {
+            panic!()
+        };
+        assert_eq!(intent.floors.len(), 1);
+        let floor = &intent.floors[0];
+        assert_eq!(floor.faces.len(), count);
+        assert_eq!(
+            floor.slot_ends.map(|s| s.cutter),
+            (count == 3).then_some(1.)
+        );
+    }
+    for picks in [vec![2, 0], vec![3, 2]] {
+        let why = check(picks).unwrap_err().to_string();
+        assert!(
+            why.contains("One rounded end is missing") && why.contains("Ø2.000 mm"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn wrapped_ends_require_complete_matching_trims_and_shared_topology() {
+    let absent = |part: &Part| assert!(crate::authoring::wrapped_ends(part).is_empty());
+    let mut part = tangent_groove();
+    part.mesh["edge_face_ids"][2] = json!([3, 1]);
+    absent(&part);
+    let mut part = tangent_groove();
+    part.mesh["edge_face_ids"][4] = json!([0, 2]);
+    absent(&part);
+    let mut part = tangent_groove();
+    // A chord clips the arc even though every sample still lies on the circle.
+    part.analysis["faces"][0]["area"] = json!(1.5);
+    absent(&part);
+    let mut part = tangent_groove();
+    part.mesh["edges"][5][7] = json!(-1.2);
+    absent(&part);
+    let mut part = tangent_groove();
+    // A 0.1 mm notch removes only 0.001 mm², below the area uncertainty.
+    part.mesh["edges"][1] = json!([
+        2, 5, 0, 2, 3.008, 3.994, 1.9, 3, 4, 2, 2.992, 4.006, 2, 0, 5
+    ]);
+    part.analysis["faces"][2]["area"] = json!(5. * std::f64::consts::PI - 0.001);
+    absent(&part);
+    let mut part = tangent_groove();
+    part.mesh["edges"][1][3] = json!(1.9999);
+    assert!(crate::authoring::wrapped_ends(&part).contains_key(&2));
+    part.mesh["edges"][1][3] = json!(1.9997);
+    absent(&part);
+    let mut part = tangent_groove();
+    part.analysis["faces"][1]["direction"] = json!([0, -1, 0]);
+    absent(&part);
+    let mut part = tangent_groove();
+    part.mesh["face_wires"][3] = json!(null);
+    absent(&part);
+}

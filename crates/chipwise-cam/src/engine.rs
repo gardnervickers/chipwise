@@ -67,7 +67,7 @@ pub mod spec;
 mod spindle;
 pub(crate) mod stock;
 mod trace;
-mod wrapped_pocket;
+pub(crate) mod wrapped_pocket;
 mod wrapped_trace;
 
 pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};

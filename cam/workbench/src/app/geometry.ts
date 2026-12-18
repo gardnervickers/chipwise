@@ -9,7 +9,7 @@ import { scopeTargets, selectionReset } from '../../contracts/construct.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS } from '../../contracts/ladder.js';
 import { closingChoices, fitWallRun, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick,
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -377,10 +377,18 @@ function edgesOf(op: any) {
   return ladderOf(S.doc.opSetup.get(op.id))?.edges ?? [];
 }
 
+export function wrappedEndPicks(op: any) {
+  if (geometryWorkflow(op).primary?.faceCompletion !== 'wrappedEnds' || !geometryCaps(op).faces) return;
+  const targets = targetsOf(op);
+  if (targets.edges?.length || targets.features?.length || targets.filter) return;
+  const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
+  if (faces) return wrappedEnds(geometryItems(op), geometryEditor(op).draft, faces, (face) => !pickProblem(op, face));
+}
+
 export function seatPicks(op: any) {
   const draft = geometryEditor(op).draft;
   const field = geometryWorkflow(op).primary?.faceCompletion;
-  if (!field || draft && draft.kind !== 'faces' || !geometryCaps(op).faces) return;
+  if (!field || field === 'wrappedEnds' || draft && draft.kind !== 'faces' || !geometryCaps(op).faces) return;
   // The feature rows describe the setup axis. An operation-specific
   // index has a different chart and must qualify its own stages.
   if (field === 'cylinder' && withPending(op).orientation != null) return;

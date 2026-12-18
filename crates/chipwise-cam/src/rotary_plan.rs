@@ -301,19 +301,28 @@ fn turning_line(
     })
 }
 
-/// The job's stock as it is planned: a grown bar measured round the part
-/// ([`crate::Stock::measured`]), and the end the first turning setup's
-/// chuck holds sticking out past the part by at least the chuck's grip and
-/// stick-out, so its jaws never close on the part.
+/// Measure the blank once. Only the first turning setup can reserve
+/// sacrificial length. Gripping an existing end leaves both the length
+/// and placement alone. Every setup still mounts on the actual blank.
 pub fn held_stock(job: &Job, part: &Part) -> Result<crate::Stock, String> {
     let mut stock = job.stock.measured(part)?;
     let crate::Stock::Round { axis, .. } = stock else {
+        if job.setups.iter().any(|setup| {
+            !setup.three_axis
+                && setup
+                    .chuck
+                    .as_ref()
+                    .is_some_and(|c| c.mounted_sleeve().is_some())
+        }) {
+            return Err("An OD sleeve requires round bar stock on the rotary axis".into());
+        }
         return Ok(stock);
     };
     let measured = Job {
         stock: stock.clone(),
         ..Job::default()
     };
+    let mut first = true;
     for setup in &job.setups {
         let Some(chuck) = &setup.chuck else {
             continue;
@@ -321,12 +330,31 @@ pub fn held_stock(job: &Job, part: &Part) -> Result<crate::Stock, String> {
         let Some(line) = turning_line(&measured, part, setup)? else {
             continue;
         };
-        // The chuck holds the end the line starts from.
-        let end = usize::from(line.direction[axis.index()] < 0.);
-        if let crate::Stock::Round { stick_out, .. } = &mut stock {
-            stick_out[end] = stick_out[end].max(chuck.grip + chuck.stick_out);
+        chuck.validate()?;
+        if first {
+            // The chuck holds the end the line starts from. Preserve any
+            // additional allowance explicitly requested on the blank.
+            let end = usize::from(line.direction[axis.index()] < 0.);
+            if let crate::Stock::Round { stick_out, .. } = &mut stock {
+                stick_out[end] = stick_out[end].max(chuck.end_reserve());
+            }
+            first = false;
         }
-        break;
+        if chuck.grip_on == crate::fixtures::GripOn::ExistingBar || chuck.mounted_sleeve().is_some()
+        {
+            let bar = stock.bar(part.bbox)?.expect("measured round stock");
+            for end in [bar.start, bar.end] {
+                let on_axis = line.nearest(end);
+                if (0..3).map(|i| (end[i] - on_axis[i]).powi(2)).sum::<f64>()
+                    > AXIS_OFFSET_MM.powi(2)
+                {
+                    return Err(
+                        "To grip a round end land, align the rotary axis with the bar centreline"
+                            .into(),
+                    );
+                }
+            }
+        }
     }
     Ok(stock)
 }
@@ -973,6 +1001,165 @@ mod three_axis_tests {
     }
 
     #[test]
+    fn end_lands_follow_the_chuck_and_sleeve_when_the_bar_is_reversed() {
+        use crate::engine::environment::fixture_meshes;
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/rot-journal-step.step"
+        ))
+        .unwrap();
+        let chuck = serde_json::from_value::<crate::fixtures::Chuck>(serde_json::json!({
+            "gripOn":"existingBar", "grip":3., "stickOut":22.,
+            "tailstock":true, "sleeve":{"grip":5., "diameter":30.}
+        }))
+        .unwrap();
+        for reversed in [false, true] {
+            let job = Job {
+                machine: "pm728vt".into(),
+                workholding: Some(Workholding::None),
+                stock: Stock::Round {
+                    axis: BarAxis::X,
+                    diameter: Size::Fixed(12.4),
+                    length: Size::Fixed(24.),
+                    stick_out: [0.; 2],
+                    place: None,
+                },
+                setups: vec![Setup {
+                    rotary_reversed: reversed,
+                    chuck: Some(chuck.clone()),
+                    ..Setup::default()
+                }],
+                ..Job::default()
+            };
+            let planned = Planner::default()
+                .outline(&part, job, &NextRegistry::default())
+                .unwrap();
+            let bar = planned.job.stock.bar(part.bbox).unwrap().unwrap();
+            assert_eq!([bar.start[0], bar.end[0]], [0., 24.]);
+            // Check the actual collision geometry in model space, independent
+            // of how the operator zero is seated or drawn.
+            let fixtures = fixture_meshes(&planned.plan["setups"][0], &["cut"]).unwrap();
+            let span = |name: &str| {
+                let fixture = fixtures.iter().find(|f| f.name == name).unwrap();
+                fixture
+                    .mesh
+                    .vertices()
+                    .iter()
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                        [lo.min(p.x), hi.max(p.x)]
+                    })
+            };
+            let [grip, support] = [span("chuck-jaw-band"), span("tailstock")];
+            if reversed {
+                assert_eq!(grip, [21., 24.]);
+                assert_eq!(support, [-80., 5.]);
+            } else {
+                assert_eq!(grip, [0., 3.]);
+                assert_eq!(support, [19., 104.]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_end_land_does_not_erase_allowances_or_allow_impossible_mounts() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/rot-journal-step.step"
+        ))
+        .unwrap();
+        let mut job = Job {
+            machine: "pm728vt".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Fixed(12.4),
+                length: Size::Grow(1.),
+                stick_out: [1., 2.],
+                place: None,
+            },
+            setups: vec![Setup {
+                chuck: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "gripOn":"existingBar", "grip":4., "tailstock":true,
+                        "sleeve":{"grip":6., "diameter":26.}
+                    }))
+                    .unwrap(),
+                ),
+                ..Setup::default()
+            }],
+            ..Job::default()
+        };
+        let bar = super::held_stock(&job, &part)
+            .unwrap()
+            .bar(part.bbox)
+            .unwrap()
+            .unwrap();
+        assert_eq!([bar.start[0], bar.end[0]], [-2., 27.]);
+        job.setups[0].rotary_axis =
+            Some(crate::RotaryLine::new([0., 1., 0.], [1., 0., 0.]).unwrap());
+        assert!(
+            super::held_stock(&job, &part)
+                .unwrap_err()
+                .contains("centreline")
+        );
+        job.setups[0].rotary_axis = None;
+        // A different chuck and diameter can be authored in separate edits.
+        // An incompatible pair must hold its setup, not drop the grip volume.
+        let check = |job: &Job, problem: Option<(&str, &str)>| {
+            let planned = crate::plan(&part, job.clone()).unwrap();
+            let holds = planned.readiness["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["kind"] == "fixture")
+                .collect::<Vec<_>>();
+            let Some((fixture, reason)) = problem else {
+                assert!(holds.is_empty(), "{holds:?}");
+                return;
+            };
+            assert_eq!(holds.len(), 1, "{holds:?}");
+            assert_eq!(holds[0]["target"]["setup"], job.setups[0].id);
+            assert_eq!(holds[0]["target"]["fixture"], fixture);
+            assert!(holds[0]["text"].as_str().unwrap().contains(reason));
+            assert!(!planned.export.eligible);
+            let items = planned.plan["setups"][0]["fixtures"].as_array().unwrap();
+            let band = items.iter().find(|f| f["id"] == "chuck-jaw-band").unwrap();
+            for i in [1, 2] {
+                assert!(
+                    band["max"][i].as_f64().unwrap() - band["min"][i].as_f64().unwrap()
+                        >= 12.4 - 1e-6
+                );
+            }
+        };
+        job.setups[0]
+            .chuck
+            .as_mut()
+            .unwrap()
+            .sleeve
+            .as_mut()
+            .unwrap()
+            .diameter = 12.4;
+        check(&job, Some(("tailstock", "sleeve OD")));
+        job.setups[0]
+            .chuck
+            .as_mut()
+            .unwrap()
+            .sleeve
+            .as_mut()
+            .unwrap()
+            .diameter = 26.;
+        job.setups[0].chuck.as_mut().unwrap().grip = 23.;
+        check(&job, Some(("tailstock", "end grips")));
+        job.setups[0].chuck.as_mut().unwrap().tailstock = false;
+        check(&job, None);
+        job.setups[0].chuck.as_mut().unwrap().grip = 29.;
+        check(&job, Some(("chuck", "chuck grip")));
+        job.setups[0].chuck.as_mut().unwrap().grip = 4.;
+        job.setups[0].chuck.as_mut().unwrap().diameter = 12.;
+        check(&job, Some(("chuck", "chuck diameter")));
+        job.setups[0].chuck.as_mut().unwrap().diameter = 30.;
+        check(&job, None);
+    }
+
+    #[test]
     fn fourth_axis_zero_uses_the_exposed_end_and_the_table_centerline() {
         let part = analyse_step(include_bytes!(
             "../../../cam/fixtures/coupons/blind-hole.step"
@@ -1023,10 +1210,9 @@ mod three_axis_tests {
         assert!((x("min").midpoint(x("max")) + 2.).abs() < 1e-4);
     }
 
-    /// A chuck and tailstock hold a setup turning on the rotary: the chuck's
-    /// body behind the stock's chuck end, its jaws beside the bar over its
-    /// grip, the tailstock beyond the other end, none overlapping the stock. A setup held
-    /// still has no rotary line for them (#205).
+    /// A rotating setup protects the gripped portion of the blank. The
+    /// chuck body and live centre remain outside. A setup held still has
+    /// no rotary line for them (#205).
     #[test]
     fn a_chuck_and_tailstock_hold_a_turning_setup() {
         let part = analyse_step(include_bytes!(
@@ -1062,9 +1248,7 @@ mod three_axis_tests {
                 item["max"][i].as_f64().unwrap() - item["min"][i].as_f64().unwrap()
             })
         };
-        // The bar runs along the setup's X: the body 60 behind the stock, and
-        // four jaws beside the bar over its 10 of grip; the drawn cylinder
-        // spans both.
+        // The displayed cylinder spans the 60 mm body and 10 mm grip.
         let chuck_size = size("chuck");
         assert!((chuck_size[0] - 60.).abs() < 1e-9, "{chuck_size:?}");
         assert!((chuck_size[1] - 125.).abs() < 1e-9 && (chuck_size[2] - 125.).abs() < 1e-9);
@@ -1077,27 +1261,33 @@ mod three_axis_tests {
             .iter()
             .filter(|item| item["partOf"] == "chuck")
             .collect();
-        assert_eq!(jaws.len(), 4);
+        assert_eq!(jaws.len(), 1);
+        assert_eq!(jaws[0]["id"], "chuck-jaw-band");
+        assert_eq!(size("chuck-jaw-band"), [10., 125., 125.]);
         // Workholding, not keep-outs that transfers rise over.
         assert!(
             fixtures
                 .iter()
                 .all(|item| !crate::engine::environment::is_keep_out(item, "op"))
         );
-        // Nothing that holds the bar overlaps it (the plan rounds the stock
-        // to 0.1 µm).
+        // The protected grip starts at the actual end and encloses the
+        // whole section. Only that band may overlap the blank.
         let stock = &planned.plan["setups"][0]["stock"];
         let at = |value: &serde_json::Value, i: usize| value[i].as_f64().unwrap();
         for item in fixtures {
             let id = &item["id"];
-            if *id != "tailstock" && *id != "chuck" {
-                assert!((size(id.as_str().unwrap())[0] - 10.).abs() < 1e-9, "{item}");
+            if *id == "chuck-jaw-band" {
+                assert!((at(&item["min"], 0) - at(&stock["min"], 0)).abs() < 1e-3);
+                for i in [1, 2] {
+                    assert!(at(&item["min"], i) < at(&stock["min"], i));
+                    assert!(at(&item["max"], i) > at(&stock["max"], i));
+                }
             }
             let overlaps = (0..3).all(|i| {
                 at(&item["min"], i) < at(&stock["max"], i) - 1e-3
                     && at(&item["max"], i) > at(&stock["min"], i) + 1e-3
             });
-            assert!(!overlaps, "{item} overlaps the stock {stock}");
+            assert_eq!(overlaps, *id == "chuck-jaw-band", "{item} and {stock}");
         }
         let tail_item = fixtures
             .iter()

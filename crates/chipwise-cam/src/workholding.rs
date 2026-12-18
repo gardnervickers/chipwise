@@ -858,7 +858,15 @@ fn chuck_assessment(
     if !has_jaws {
         summary.push_str(" No chuck grip band was resolved.");
     }
-    if has_tailstock {
+    if has_tailstock && setup["chuck"]["sleeve"].is_object() {
+        // The mounting resolver has checked the original blank and axis.
+        // Carried stock need not have the original section at this end.
+        summary.push_str(if round_ends.is_some() {
+            " The OD sleeve encloses the far end of the round blank. Seating is unverified."
+        } else {
+            " Verify that the OD sleeve still seats on the remaining material."
+        });
+    } else if has_tailstock {
         // Only the round blank describes exact end faces here. Even a point
         // on a face does not establish seating in a centre hole or preload.
         let support = match (tip, round_ends) {

@@ -251,6 +251,27 @@ export function heldEdges(items: Items, draft: Draft | null) {
   return new Set(items.chains.flatMap((c, i) => draft?.kind === 'chain' && draft.index === i ? [] : c.edges));
 }
 
+interface GrooveFace {wrappedEnds?: {diameter: number, faces: FaceId[]}}
+export interface WrappedEnds {diameter: number, missing: FaceId[], selected: FaceId[]}
+
+// The native matcher owns the geometry. Only offer to change a single
+// whole face set, and only when every pick belongs to the same groove.
+export function wrappedEnds(items: Items, draft: Draft | null,
+  faces: Map<FaceId, GrooveFace>, allowed: (face: GrooveFace) => boolean): WrappedEnds | undefined {
+  if (items.origin || draft && draft.kind !== 'faces') return;
+  if (items.faceSets.length !== (draft?.index === null ? 0 : 1)) return;
+  const picks = draft?.faces ?? items.faceSets[0];
+  if (!picks.length || picks.length > 3) return;
+  const ids = asModel(picks, faces.keys());
+  const floor = ids.find(id => faces.get(id)?.wrappedEnds);
+  if (floor == null) return;
+  const {diameter, faces: ends} = faces.get(floor)!.wrappedEnds!;
+  if (ends.length !== 2 || new Set([floor, ...ends]).size !== 3 || !Number.isFinite(diameter) || diameter <= 0
+    || !ends.every(id => faces.has(id) && allowed(faces.get(id)!)) || new Set(ids).size !== ids.length
+    || !ids.every(id => id === floor || ends.includes(id))) return;
+  return {diameter, missing:ends.filter(id => !ids.includes(id)), selected:ends.filter(id => ids.includes(id))};
+}
+
 type Sector = {group:number, degrees:number};
 interface SeatFace {seat?: Sector, cylinder?: Sector}
 export interface SeatCompletion {extra: FaceId[], spans: number[], cylinders?: boolean}

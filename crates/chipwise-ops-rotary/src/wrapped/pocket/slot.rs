@@ -158,13 +158,6 @@ impl WrappedPocket {
         tolerance: f64,
     ) -> Result<Vec<Pass>, PlanError> {
         let invalid = |message: &str| Self::error(ctx, None, PlanErrorKind::InvalidInput, message);
-        if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
-            || (cutter - ends.cutter).abs() > SLOT_FIT_MM
-        {
-            return Err(invalid(
-                "Use a flat end mill matching the diameter of the selected groove ends.",
-            ));
-        }
         if ends.level >= self.start_level {
             return Err(invalid(
                 "The selected end floors must be below the start level.",
@@ -424,7 +417,12 @@ mod tests {
         }
         assert!(deep);
         for diameter in [6., 9.] {
-            assert!(run(&pocket, diameter).is_err())
+            assert!(
+                run(&pocket, diameter)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Ø8.000 mm flat end mill")
+            );
         }
         for p in &mut loops[0] {
             p.x += 1.;

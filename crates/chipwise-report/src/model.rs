@@ -2128,7 +2128,9 @@ fn setup_page(
         .or_else(|| all_timed.then_some(total + change_time));
 
     let mut holding = if let Some(chuck) = &setup.chuck {
-        if chuck.tailstock {
+        if chuck.tailstock && chuck.sleeve.is_some() {
+            "Chuck and OD sleeve"
+        } else if chuck.tailstock {
             "Chuck and tailstock"
         } else {
             "Chuck"
@@ -2245,10 +2247,24 @@ fn setup_page(
         ),
     ];
     if let Some(chuck) = &setup.chuck {
-        let grip = chuck
+        let mut grip = chuck
             .grip
-            .map(|mm| format!("Grip {} mm.", compact(mm)))
+            .map(|mm| {
+                let on = if chuck.grip_on == "existingBar" {
+                    " on the existing bar"
+                } else {
+                    ""
+                };
+                format!("Grip {} mm{on}.", compact(mm))
+            })
             .unwrap_or_default();
+        if let Some(sleeve) = chuck.sleeve.as_ref().filter(|_| chuck.tailstock) {
+            grip.push_str(&format!(
+                " Opposite end in a {} mm OD sleeve over {} mm.",
+                compact(sleeve.diameter),
+                compact(sleeve.grip)
+            ));
+        }
         let zero = setup
             .chuck_centreline
             .as_ref()

@@ -258,6 +258,7 @@ pub(crate) fn features(
         .fold(f64::NEG_INFINITY, f64::max);
     let mut top_faces = BTreeSet::new();
     let seats = chipwise_cam::authoring::split_countersinks(part);
+    let wrapped = chipwise_cam::authoring::wrapped_ends(part);
     let cylinders = chipwise_cam::authoring::split_cylinders(part, frame.rows[2]);
     let mut result = Vec::new();
     for face in values(&part.analysis["faces"]) {
@@ -315,6 +316,10 @@ pub(crate) fn features(
         }
         if let Some(torus) = part.mesh["face_tori"][index].as_array() {
             row["surfaceKey"] = json!(format!("torus:{torus:?}"));
+        }
+        if let Some(ends) = wrapped.get(&index) {
+            row["wrappedEnds"] =
+                json!({"faces":ends.faces.map(face_id), "diameter": ends.diameter_mm});
         }
         if let Some(patch) = seats.get(&index) {
             row["seat"] = json!({"group":patch.group, "degrees":patch.degrees});

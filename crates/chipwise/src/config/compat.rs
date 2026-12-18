@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use chipwise_cam::{Job, Origin};
+use chipwise_cam::{Job, JobPreferences, Origin};
 use serde_json::{Value, json};
 
 fn job_shape() -> &'static Value {
@@ -78,13 +78,8 @@ pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, Stri
     }
     let mut native = serde_json::to_value(job).map_err(|error| error.to_string())?;
     for (ui, engine) in groups {
-        if let Some(defaults) = job_shape().get(engine) {
-            native[engine] = defaults.clone();
-        }
-        for (key, value) in settings[ui].as_object().into_iter().flatten() {
-            if !value.is_null() && job_field(engine, key) {
-                native[engine][key] = value.clone();
-            }
+        if let Some(value) = settings_group(engine, &settings[ui]) {
+            native[engine] = value;
         }
     }
     if rigid_override() {
@@ -102,4 +97,20 @@ pub(super) fn apply_job_settings(job: Job, settings: &Value) -> Result<Job, Stri
         native["rigidTap"] = json!(!rigid_override() && settings["machine"]["rigidTap"] == true);
     }
     serde_json::from_value(native).map_err(|error| format!("native job settings: {error}"))
+}
+
+pub(super) fn operation_preferences(settings: &Value) -> Result<JobPreferences, serde_json::Error> {
+    settings_group("prefs", &settings["prefs"])
+        .map(serde_json::from_value)
+        .unwrap_or_else(|| Ok(JobPreferences::default()))
+}
+
+fn settings_group(engine: &str, settings: &Value) -> Option<Value> {
+    let mut native = job_shape().get(engine)?.clone();
+    for (key, value) in settings.as_object().into_iter().flatten() {
+        if !value.is_null() && job_field(engine, key) {
+            native[key] = value.clone();
+        }
+    }
+    Some(native)
 }

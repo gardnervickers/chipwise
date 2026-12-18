@@ -2873,7 +2873,9 @@ fn plan_job(
             workholding_findings.extend(assessment.findings);
         }
     }
-    for blocker in fixtures::plan_blockers(&geometry, &job.stock) {
+    for blocker in fixtures::rotary_blockers(&job.setups, bar_blank)
+        .chain(fixtures::plan_blockers(&geometry, &job.stock))
+    {
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
     }
@@ -3785,7 +3787,10 @@ fn automatic_floor_rest(
         .get("radial_allowance_mm")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| prefs.finish_allowance.values().0);
-    let engagement = prefs.max_engagement_pct.unwrap_or(15.0) / 100.0;
+    let engagement = prefs
+        .max_engagement_pct
+        .unwrap_or(operation_settings::DEFAULT_ROUGHING_ENGAGEMENT_PCT)
+        / 100.0;
     entries
         .iter()
         .filter(|(op, target)| {

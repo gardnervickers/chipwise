@@ -292,6 +292,26 @@ impl Vise {
     }
 }
 
+/// What the stock builder must reserve beyond the part at the chuck end.
+/// In either case the jaws start at the actual end of the blank.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GripOn {
+    #[default]
+    ExtraStock,
+    ExistingBar,
+}
+
+/// A cylindrical support closing over the far end of a coaxial blank.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportSleeve {
+    /// Outside diameter of the support envelope.
+    pub diameter: f64,
+    /// Contact length measured in from the end of the blank.
+    pub grip: f64,
+}
+
 /// A rotary chuck holding the part at the chuck end of the setup's rotary
 /// line, and an optional tailstock at the other end. Modelled for collision
 /// checks as the boxes round their cylinders.
@@ -308,14 +328,17 @@ pub struct Chuck {
     /// round the bar over this length and keep the tool off it.
     #[serde(default = "chuck_grip")]
     pub grip: f64,
-    /// Bar between the jaws and the part, in mm, so a tool can reach the
-    /// part's end beside them. The stock's held end sticks out at least the
-    /// grip and this past the part.
+    #[serde(default)]
+    pub grip_on: GripOn,
+    /// Additional room between the jaws and the part when reserving extra stock.
     #[serde(default = "chuck_stick_out")]
     pub stick_out: f64,
     /// A tailstock supports the other end.
     #[serde(default)]
     pub tailstock: bool,
+    /// When the tailstock is mounted, support the OD instead of using a live centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleeve: Option<SupportSleeve>,
     #[serde(default = "tailstock_diameter")]
     pub tailstock_diameter: f64,
     /// Length of the tailstock beyond the stock's end, in mm.
@@ -348,6 +371,17 @@ fn tailstock_length() -> f64 {
 }
 
 impl Chuck {
+    pub fn end_reserve(&self) -> f64 {
+        match self.grip_on {
+            GripOn::ExtraStock => self.grip + self.stick_out,
+            GripOn::ExistingBar => 0.,
+        }
+    }
+
+    pub fn mounted_sleeve(&self) -> Option<SupportSleeve> {
+        self.sleeve.filter(|_| self.tailstock)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         for (value, name) in [
             (self.diameter, "chuck diameter"),
@@ -365,7 +399,61 @@ impl Chuck {
         if !(self.stick_out.is_finite() && (0. ..=1e4).contains(&self.stick_out)) {
             return Err("The chuck stick-out must be nonnegative millimetres".into());
         }
+        if let Some(sleeve) = self.sleeve {
+            for (value, name) in [(sleeve.diameter, "outside diameter"), (sleeve.grip, "grip")] {
+                if !(value.is_finite() && value > 0. && value <= 1e4) {
+                    return Err(format!(
+                        "The support sleeve {name} must be positive millimetres"
+                    ));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The blank remains editable when it outgrows the mounted hardware.
+    /// As with a clamp overlapping material, hold the affected setup until it fits.
+    fn fit_blocker(&self, setup: &str, bar: crate::BarBlank) -> Option<Value> {
+        use chipwise_geom::Point3;
+        let diameter = 2. * bar.radius;
+        let length = Point3::from_array(bar.start).distance(Point3::from_array(bar.end));
+        let hold = |fixture: &str, text: String| {
+            Some(json!({
+                "kind":"fixture", "severity":"error","text":text,
+                "target":{"setup":setup, "fixture":fixture},
+            }))
+        };
+        if self.grip > 0. && self.diameter <= diameter {
+            return hold(
+                "chuck",
+                format!(
+                    "The chuck diameter must exceed the {diameter:.3} mm bar diameter to enclose the jaws"
+                ),
+            );
+        }
+        let sleeve = self.mounted_sleeve();
+        if sleeve.is_some_and(|s| s.diameter <= diameter) {
+            return hold(
+                "tailstock",
+                format!("The sleeve OD must exceed the {diameter:.3} mm bar diameter"),
+            );
+        }
+        if self.grip >= length {
+            return hold(
+                "chuck",
+                format!("The chuck grip must be shorter than the {length:.3} mm bar."),
+            );
+        }
+        let held = self.grip + sleeve.map_or(0., |s| s.grip);
+        if held >= length {
+            return hold(
+                "tailstock",
+                format!(
+                    "The end grips total {held:.3} mm. Leave free length on the {length:.3} mm bar between the supports."
+                ),
+            );
+        }
+        None
     }
 }
 
@@ -431,10 +519,9 @@ impl LiveCentre {
     }
 }
 
-/// The chuck and tailstock as boxes in the setup's work frame, coaxial
-/// with the setup's rotary line: the chuck's body behind the stock's chuck
-/// end, its jaws beside the bar over the grip, and the tailstock beyond the
-/// other end. None of them overlaps the stock.
+/// Resolve the holding envelopes from the two actual blank ends in work
+/// coordinates. Existing end lands are protected through the full section,
+/// including between the jaws. The lands remain part of the stock.
 fn chuck_boxes(
     setup: &Value,
     chuck: &Chuck,
@@ -492,33 +579,8 @@ fn chuck_boxes(
         }
     };
     let all = AppliesTo::default();
-    // A slab across the line from `from` to `to`, `a` and `b` its ranges
-    // along u and v.
-    let slab = |from: f64, to: f64, a: [f64; 2], b: [f64; 2]| {
-        let corners: Vec<[f64; 3]> = (0..8)
-            .map(|c| {
-                let t = if c & 1 == 0 { from } else { to };
-                let x = a[c >> 1 & 1];
-                let y = b[c >> 2 & 1];
-                transform(std::array::from_fn(|i| {
-                    point[i] + t * direction[i] + x * u[i] + y * v[i]
-                }))
-            })
-            .collect();
-        Bounds {
-            min: std::array::from_fn(|i| {
-                corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
-            }),
-            max: std::array::from_fn(|i| {
-                corners
-                    .iter()
-                    .map(|p| p[i])
-                    .fold(f64::NEG_INFINITY, f64::max)
-            }),
-        }
-    };
-    // The view draws the chuck round over the boxes for its body and jaws.
-    // The tailstock has the same tapered mesh for checks and display.
+    // The body and grip share a single displayed cylinder. A live
+    // centre has its own tapered mesh for both checks and display.
     let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
     let round = |from: f64, to: f64, radius: f64| json!({"start": end(from), "end": end(to), "radius": radius});
     let outer = chuck.diameter / 2.;
@@ -531,32 +593,36 @@ fn chuck_boxes(
     );
     chuck_body["cylinder"] = round(along[0] - chuck.length, along[0] + chuck.grip, outer);
     let mut boxes = vec![chuck_body];
-    // The jaws close on the bar over the grip: four boxes beside the bar's
-    // square, so they never overlap the stock they hold.
-    let bar = setup["rotary_line"]["stock_radius"].as_f64().unwrap_or(0.);
-    if chuck.grip > 0. && bar > 0. && bar < outer {
-        for (index, (a, b)) in [
-            ([bar, outer], [-outer, outer]),
-            ([-outer, -bar], [-outer, outer]),
-            ([-bar, bar], [bar, outer]),
-            ([-bar, bar], [-outer, -bar]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut jaw = resolved_box(
-                &format!("chuck-jaw-{index}"),
-                "Chuck jaw",
-                FixtureKind::Box,
-                slab(along[0], along[0] + chuck.grip, a, b),
-                &all,
-            );
-            // Drawn as part of the chuck's cylinder.
-            jaw["partOf"] = json!("chuck");
-            boxes.push(jaw);
-        }
+    // The chuck protects the whole gripped band, including the gaps
+    // between the jaws. Two identical mounts have identical clearance
+    // whether the bar was sized explicitly or extended for this grip.
+    let bar = line["stock_radius"].as_f64().unwrap_or(0.);
+    if chuck.grip > 0. && bar > 0. {
+        let mut band = resolved_box(
+            "chuck-jaw-band",
+            "Chuck grip",
+            FixtureKind::Box,
+            // Keep protecting the land while an undersized chuck is being edited.
+            cylinder(along[0], along[0] + chuck.grip, outer.max(bar)),
+            &all,
+        );
+        band["partOf"] = json!("chuck");
+        boxes.push(band);
     }
-    if chuck.tailstock {
+    if let Some(sleeve) = chuck.mounted_sleeve() {
+        let from = along[1] - sleeve.grip;
+        let to = along[1] + chuck.tailstock_length;
+        let radius = sleeve.diameter / 2.;
+        let mut tail = resolved_box(
+            "tailstock",
+            "OD support sleeve",
+            FixtureKind::Box,
+            cylinder(from, to, radius.max(bar)),
+            &all,
+        );
+        tail["cylinder"] = round(from, to, radius);
+        boxes.push(tail);
+    } else if chuck.tailstock {
         let mut tail = resolved_box(
             "tailstock",
             "Tailstock",
@@ -1401,6 +1467,17 @@ fn bodies_clear(
         box_mesh(fixture)?
     };
     Ok(BodyMesh::new(&holding).clear_of(BodyMesh::new(&material).source(), &Rigid::identity(), 0.))
+}
+
+/// Each mounting must accommodate the original blank.
+pub(crate) fn rotary_blockers(
+    setups: &[crate::Setup],
+    bar: Option<crate::BarBlank>,
+) -> impl Iterator<Item = Value> + '_ {
+    setups
+        .iter()
+        .filter(|s| !s.three_axis)
+        .filter_map(move |s| s.chuck.as_ref()?.fit_blocker(&s.id, bar?))
 }
 
 /// Readiness blockers for authored fixtures that overlap a setup's stock.

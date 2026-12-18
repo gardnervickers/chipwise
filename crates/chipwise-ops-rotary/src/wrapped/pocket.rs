@@ -1175,6 +1175,20 @@ impl Pattern for WrappedPocket {
                 "A wrapped pocket needs a cylinder chart.",
             ));
         };
+        if let Some(ends) = self.slot_ends
+            && !matches!(*ctx.cutter.shape(), CutterShape::Flat { diameter }
+                if (0.5 * diameter - ends.cutter).abs() <= SLOT_FIT_MM)
+        {
+            return Err(Self::error(
+                ctx,
+                None,
+                PlanErrorKind::InvalidInput,
+                format!(
+                    "Both rounded ends require a Ø{:.3} mm flat end mill.",
+                    2. * ends.cutter
+                ),
+            ));
+        }
         let cutter = match *ctx.cutter.shape() {
             CutterShape::Flat { diameter } | CutterShape::Bull { diameter, .. } => 0.5 * diameter,
             _ => {

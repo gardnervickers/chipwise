@@ -1198,7 +1198,7 @@ fn flat_level(target: &Value) -> Option<f64> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FacingHandoff {
-    facing_allowance_mm: f64,
+    pub(crate) facing_allowance_mm: f64,
     pub(crate) finish_skin_mm: Option<f64>,
 }
 
@@ -1667,7 +1667,7 @@ impl CutContext<'_> {
             wanted[setting::ENGAGEMENT.native]
                 .as_f64()
                 .or(self.preferences.max_engagement_pct)
-                .unwrap_or(15.0)
+                .unwrap_or(crate::operation_settings::DEFAULT_ROUGHING_ENGAGEMENT_PCT)
                 / 100.0,
         )?;
         if kind == Bore
@@ -1989,7 +1989,12 @@ impl CutContext<'_> {
         }
         if matches!(kind, Flat | Slot) {
             for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
-                settings.resolve(field, wanted, &Value::Null, json!(0.0));
+                settings.resolve(
+                    field,
+                    wanted,
+                    &Value::Null,
+                    json!(crate::operation_settings::NO_STOCK_ALLOWANCE_MM),
+                );
             }
         }
         if kind == Slot {

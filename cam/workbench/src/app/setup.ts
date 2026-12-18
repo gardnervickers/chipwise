@@ -57,12 +57,13 @@ export function barFields(setup: Setup, stock: any) {
   const bounds = modelBounds();
   const k = 'xyz'.indexOf(stock.axis ?? 'z');
   const partSize = stockSpan(bounds)[k];
-  const required = setup.chuck && !setup.threeAxis ? (setup.chuck.grip ?? 0) + (setup.chuck.stickOut ?? 0) : 0;
+  const reserve = setup.chuck && !setup.threeAxis && setup.chuck.gripOn !== 'existingBar';
+  const required = reserve ? (setup.chuck.grip ?? 0) + (setup.chuck.stickOut ?? 0) : 0;
   const dir = setup.rotaryAxis?.direction?.[k] ?? 1;
   const heldHigh = (dir < 0) !== Boolean(setup.rotaryReversed);
   const reserves = heldHigh ? [0, required] : [required, 0];
   const extra = stock.extraLength ?? (stock.height != null ? Math.max(stock.height - partSize, 0) : 2 * (stock.ends ?? 0) + required);
-  const place = stock.axialPlacement ?? {anchor:'center', offset:(reserves[0] - reserves[1]) / 2};
+  const place = stock.axialPlacement ?? {anchor:'center', offset:stock.extraLength != null ? 0 : (reserves[0] - reserves[1]) / 2};
   const rot = stockRotation(setup.frame?.rotation);
   const mapped = axisMap(rot).find(({k:axis}) => axis === k)!;
   const measured = S.job?.file?.stockBaseDiameter;
@@ -71,12 +72,17 @@ export function barFields(setup: Setup, stock: any) {
   return {partSize, extra, place, sign:mapped.s, reserves, diameter};
 }
 
-function placedBar(setup: Setup, stock: any, mode: string) {
+function placedBar(setup: Setup, stock: any, mode: string, editedPlacement?: {anchor:string, offset:number}) {
   const bar = barFields(setup, stock);
   const diameter = stock.diameter ?? bar.diameter + 2 * (stock.grow ?? 0);
-  return {mode:'cylinder', axis:stock.axis ?? 'z', axialPlacement:bar.place,
+  // Keep automatic centring automatic. A displayed chuck allowance is
+  // not an operator-entered placement offset to freeze on a size edit.
+  const placement = editedPlacement ?? stock.axialPlacement ?? (stock.extraLength != null ? bar.place : null);
+  return {mode:'cylinder', axis:stock.axis ?? 'z', axialPlacement:placement,
     ...(mode === 'rel'
-      ? {grow:Math.max(0, (diameter - bar.diameter) / 2), extraLength:bar.extra}
+      ? {grow:Math.max(0, (diameter - bar.diameter) / 2), ...(placement
+        ? {extraLength:bar.extra}
+        : {ends:Math.max(0, bar.extra - bar.reserves[0] - bar.reserves[1]) / 2})}
       : {diameter, height:bar.partSize + bar.extra})};
 }
 
@@ -148,6 +154,13 @@ function barOrigin(setup: Setup) {
   return rotaryOf(setup).on ? {} : {origin:null};
 }
 
+// Mount an already dimensioned blank at its existing ends. Only a bar
+// grown by per-end allowances implicitly includes extra chuck material.
+function barChuck(setup: Setup, stock: any) {
+  const sized = stock.mode === 'cylinder' && (stock.height != null || stock.extraLength != null || stock.axialPlacement);
+  return {gripOn:sized ? 'existingBar' : 'extraStock', ...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
+}
+
 // The part held on the rotary as a bar along one of its own axes: the A
 // axis through the middle of the part, the setup's X along it, and a chuck
 // and tailstock instead of the vise. An existing round blank turns with its
@@ -156,8 +169,8 @@ function turnOnBar(setup: Setup, axis: string, label: string) {
   const candidate = setup.rotaryAxis?.candidates?.find((c: any) => c.axis === axis);
   if (!candidate) return;
   const {point, direction} = candidate;
-  const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   const stock = stockNow();
+  const chuck = barChuck(setup, stock);
   const reoriented = setup.id === S.job?.setups[0]?.id
     && stockKind(stock, S.bodies).kind === 'round' && (stock.axis ?? 'z') !== axis
     ? {...stock, axis}
@@ -169,7 +182,7 @@ function turnOnBar(setup: Setup, axis: string, label: string) {
 // it (the server lays the part down for a pick along the setup's Z).
 export async function aFromPick(setup: Setup, pick: string) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
-  const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
+  const chuck = barChuck(setup, stockNow());
   await editSetup('A axis from the part', {threeAxis:false, ...barOrigin(setup), x:{pick}, rotaryAxis, fixture:'none', chuck});
 }
 
@@ -205,6 +218,8 @@ export function panelNumber(key: string, value: number) {
     void editSetup('Shift the zero', {origin:{...origin, offset}});
   } else if (name === 'chuck') {
     void editSetup('Chuck size', {chuck:{...setup.chuck, [at]:Math.max(0, value)}});
+  } else if (name === 'sleeve') {
+    void editSetup('Support sleeve size', {chuck:{...setup.chuck, sleeve:{...setup.chuck.sleeve, [at]:value}}});
   } else if (['extra', 'size', 'place'].includes(name)) {
     const bounds = modelBounds();
     const box = boxStock(stock, bounds);
@@ -221,10 +236,15 @@ export function panelNumber(key: string, value: number) {
     if (name === 'axialPlace') {
       const bar = barFields(setup, stock);
       const axialPlacement = {...bar.place, offset:bar.place.anchor === 'center' ? bar.sign * value : value};
-      setStock('Bar placement', {...round, axialPlacement});
+      setStock('Bar placement', placedBar(setup, stock, mode, axialPlacement));
     } else {
       const field = {radial:'grow', ends:'extraLength', diameter:'diameter', length:'height'}[name]!;
-      setStock('Bar size', {...round, [field]:name === 'radial' ? value / 2 : value});
+      if (name === 'ends' && 'ends' in round) {
+        const {reserves} = barFields(setup, stock);
+        setStock('Bar size', {...round, ends:Math.max(0, value - reserves[0] - reserves[1]) / 2});
+      } else {
+        setStock('Bar size', {...round, [field]:name === 'radial' ? value / 2 : value});
+      }
     }
   }
 }
@@ -342,7 +362,19 @@ export function panelAction(act: string, v?: any) {
     return;
   }
   if (act === 'hold') {
-    void editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {fixture:'none', chuck:{...setup.chuck, tailstock:v === 'tail'}});
+    void editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {fixture:'none', chuck:{...barChuck(setup, stock), tailstock:v === 'tail'}});
+    return;
+  }
+  if (act === 'gripOn') {
+    void editSetup('Chuck grip location', {chuck:{...setup.chuck, gripOn:v}});
+    return;
+  }
+  if (act === 'endSupport') {
+    if ((v === 'sleeve') === Boolean(setup.chuck.sleeve)) return;
+    const sleeve = v === 'sleeve'
+      ? {diameter:setup.chuck.diameter, grip:setup.chuck.grip || 10}
+      : null;
+    void editSetup('End support', {chuck:{...setup.chuck, sleeve}});
     return;
   }
   if (act === 'ax0') { void editSetup(`X0 at the ${v === 'center' ? 'middle' : v === 'min' ? 'left end' : 'right end'}`, {origin:{x:v, y:'center', z:'center', ref:'stock', offset:setup.origin?.offset}}); return; }
@@ -398,7 +430,7 @@ export function panelAction(act: string, v?: any) {
     const placed = orientPlacement(bar.place, bar.sign);
     const reserves = bar.sign > 0 ? bar.reserves : [...bar.reserves].reverse();
     const axialPlacement = orientPlacement(alignStock(bar.extra, placed, v, ...reserves as [number, number]), bar.sign);
-    setStock('Bar placement', {...placedBar(setup, stock, mode), axialPlacement});
+    setStock('Bar placement', placedBar(setup, stock, mode, axialPlacement));
   }
 }
 

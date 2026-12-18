@@ -57,7 +57,8 @@ impl NextPlanner for Planner {
         };
         let feed = positive_feed(&FEED)?;
         let plunge = positive_feed(&PLUNGE)?;
-        let allowance = number(&LEAVE_WALLS)?.unwrap_or(0.0);
+        let allowance =
+            number(&LEAVE_WALLS)?.unwrap_or(crate::operation_settings::NO_STOCK_ALLOWANCE_MM);
         if allowance < 0.0 {
             return Err(error("Radial stock to leave must be nonnegative".into()));
         }

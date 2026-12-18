@@ -22,8 +22,9 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK_MM;
 
 mod derived;
-pub use derived::derived_parameters;
+pub use derived::{derived_parameters, starting_parameters};
 pub(crate) mod planar;
+pub use crate::engine::wrapped_pocket::selection::{WrappedEnds, wrapped_ends};
 pub use planar::{PocketFloor, pocket_floor};
 mod seats;
 pub use seats::{AngularPatch, split_countersinks, split_cylinders};

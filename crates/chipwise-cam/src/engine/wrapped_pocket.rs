@@ -24,6 +24,8 @@ const REACH_TOLERANCE_RAD: f64 = 1e-6;
 /// A picked floor face's outline must lie this close to a coaxial cylinder, in millimetres.
 const FLOOR_FACE_TOLERANCE_MM: f64 = 0.01;
 
+pub(crate) mod selection;
+
 pub(super) struct Planner;
 
 /// Authored chart loops: each loop is a closed list of `[axial, arc]`
@@ -59,6 +61,10 @@ fn cylinder_face(part: &crate::Part, face: FaceId) -> Result<(Point3, Unit3, f64
                 .find(|record| record["id"].as_u64() == Some(u64::from(face.0)))
         })
         .ok_or("The picked face is no longer in the model. Re-pick it.")?;
+    cylinder(record)
+}
+
+fn cylinder(record: &serde_json::Value) -> Result<(Point3, Unit3, f64), String> {
     if record["kind"] != "cylinder" {
         return Err("The picked face is not a cylinder to wrap on".into());
     }
@@ -147,8 +153,9 @@ fn resolve_floors(
             let chains = trims.into_iter().flatten().flat_map(|t| t.chains).collect();
             return Ok(vec![to_floor(floor, faces, chains, Some(ends))]);
         }
-        return faces
-            .into_iter()
+        let floors = faces
+            .iter()
+            .copied()
             .zip(trims)
             .map(|(face, trims)| {
                 let (floor, chains) = match trims {
@@ -166,7 +173,23 @@ fn resolve_floors(
                 };
                 Ok(to_floor(floor, vec![face], chains, None))
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>();
+        if floors.is_err()
+            && let [a, b] = faces.as_slice()
+        {
+            let slots = selection::wrapped_ends(input.part);
+            for (floor, end) in [(a, b), (b, a)] {
+                if let Some(slot) = slots.get(&(floor.0 as usize))
+                    && slot.faces.contains(&(end.0 as usize))
+                {
+                    return Err(invalid(format!(
+                        "One rounded end is missing. Select both tangent ends with a Ø{:.3} mm flat end mill, or the cylindrical floor alone.",
+                        slot.diameter_mm
+                    )));
+                }
+            }
+        }
+        return floors;
     }
     let floor = if let Some(loops) = authored.region {
         if !faces.is_empty() || paths.is_some() || floor_paths.is_some() {
@@ -330,7 +353,8 @@ impl NextPlanner for Planner {
             wrap_face,
             floors,
             top_level_mm,
-            wall_allowance_mm: number(&LEAVE_WALLS).unwrap_or(0.0),
+            wall_allowance_mm: number(&LEAVE_WALLS)
+                .unwrap_or(crate::operation_settings::NO_STOCK_ALLOWANCE_MM),
         };
         input.plan_intent(tool, intent, chain, |target| {
             let frame = target

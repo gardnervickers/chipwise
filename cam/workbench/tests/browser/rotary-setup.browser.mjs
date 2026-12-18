@@ -151,6 +151,77 @@ test('round stock reports a rejected length while valid dimensions and placement
     });
   });
 
+test('an exact-length blank mounts on its end lands, with independent OD support and no implicit extension',
+  {skip:!url, timeout:60000}, async () => {
+    const blank = {...distributorStock, height:76, axialPlacement:{anchor:'center', offset:0}};
+    await withRotaryJob('rotary-distributor', blank, async ({page, button, settled, snapshot}) => {
+      const initial = await snapshot();
+      await button('Setup').click();
+      const still = await settled(initial.rev + 1);
+      await button('4th axis (A)').click();
+      const turned = await settled(still.rev + 1);
+      assert.deepEqual(turned.settings.stock, still.settings.stock);
+      assert.equal(turned.setups[0].chuck.gripOn, 'existingBar');
+      const tab = name => page.getByRole('tab', {name, exact:true}).click();
+      const field = name => page.getByRole('textbox', {name, exact:true});
+      await tab('Stock');
+      assert.equal(await field('Length').inputValue(), '76');
+      assert.equal(await button('Existing bar').getAttribute('aria-pressed'), 'true');
+      await tab('Workholding');
+      assert.equal(await field('Stick-out').count(), 0);
+      await button('OD sleeve').click();
+      const sleeve = await settled(turned.rev + 1);
+      await field('Sleeve grip').fill('7');
+      await field('Sleeve grip').press('Enter');
+      const held = await settled(sleeve.rev + 1);
+      const setup = held.setups[0];
+      assert.deepEqual(held.settings.stock, still.settings.stock);
+      assert.equal(setup.chuck.grip, 10);
+      assert.equal(setup.chuck.sleeve.grip, 7);
+      const span = id => setup.fixtures.items.find(item => item.id === id).size[0];
+      assert.equal(span('chuck-jaw-band'), 10);
+      assert.equal(span('tailstock'), setup.chuck.tailstockLength + 7);
+      await button('Live centre').click();
+      const tip = await settled(held.rev + 1);
+      assert.equal(tip.setups[0].chuck.sleeve, undefined);
+      assert.equal(tip.setups[0].fixtures.items.find(item => item.id === 'tailstock').size[0], setup.chuck.tailstockLength);
+    });
+  });
+
+test('choosing an existing grip releases only the automatic stock reserve across size modes',
+  {skip:!url, timeout:60000}, async () => {
+    await withRotaryJob('rotary-distributor', {mode:'offset', sides:2, top:1, bottom:1}, async ({page, button, settled, snapshot}) => {
+      const initial = await snapshot();
+      await button('Setup').click();
+      const still = await settled(initial.rev + 1);
+      await button('4th axis (A)').click();
+      const turned = await settled(still.rev + 1);
+      await page.getByRole('tab', {name:'Stock', exact:true}).click();
+      await button('Round').click();
+      await button('Absolute').click();
+      const extra = await settled(turned.rev + 2);
+      assert.equal(extra.settings.stock.height, 113);
+      await button('Existing bar').click();
+      const unchanged = await settled(extra.rev + 1);
+      assert.equal(unchanged.settings.stock.height, 113);
+      const length = page.getByRole('textbox', {name:'Length', exact:true});
+      await length.fill('76');
+      await length.press('Enter');
+      const exact = await settled(unchanged.rev + 1);
+      assert.equal(exact.settings.stock.height, 76);
+      await button('Relative to the model').click();
+      const relative = await settled(exact.rev + 1);
+      assert.equal(relative.settings.stock.ends, 0);
+      assert.equal(relative.setups[0].stockSize[0], 76);
+      await button('Extra stock').click();
+      const extended = await settled(relative.rev + 1);
+      assert.equal(extended.setups[0].stockSize[0], 111);
+      await button('Existing bar').click();
+      const original = await settled(extended.rev + 1);
+      assert.deepEqual(original.setups[0].stockBounds, exact.setups[0].stockBounds);
+    });
+  });
+
 test('Mount chuck replaces the vise on a stock-derived rotary setup in one edit',
   {skip:!url, timeout:60000}, async () => {
     await withRotaryJob('rotary-distributor', distributorStock, async ({page, button, settled, snapshot, api}) => {

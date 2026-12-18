@@ -15,7 +15,7 @@ export interface GeometryRole {
   adjustment?: string;
   requires?: string[];
   featureModes?: FeatureMode[];
-  faceCompletion?: 'seat' | 'cylinder';
+  faceCompletion?: 'seat' | 'cylinder' | 'wrappedEnds';
   planarRims?: boolean;
   contourSide?: boolean;
   chainKinds?: string[];
