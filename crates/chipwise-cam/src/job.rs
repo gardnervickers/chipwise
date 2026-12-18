@@ -2009,9 +2009,14 @@ impl CutContext<'_> {
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
             }
             settings.resolve("boundary_cleanup", wanted, &Value::Null, json!(false));
-            // Preserving a small opening can strand floor between its rim and
-            // a wall. Bridge up to one cutter width unless the user opts out.
-            settings.resolve("opening_mode", wanted, &Value::Null, json!("over"));
+            // A width on its own is an explicit request to filter bridges.
+            // An authored mode always wins, even with a dormant width.
+            let default_mode = if wanted[setting::CUT_OVER_HOLES.native].is_null() {
+                "overhang"
+            } else {
+                "over"
+            };
+            settings.resolve("opening_mode", wanted, &Value::Null, json!(default_mode));
             settings.resolve(
                 "cut_over_holes_mm",
                 wanted,

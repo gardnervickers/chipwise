@@ -95,13 +95,26 @@ export const passSketches = {
   </>),
   rowPaths: () => sketch(rowPair(),92),
   floorOpenings: () => sketch(<>
-    {[0,140].map((x,i) => <g key={x} transform={`translate(${x+16} 10)`}>
-      {part('M0 12H31V55H77V12H108V68H0Z')}
-      {i ? arrow(3,9,105,9) : <>{arrow(3,9,29,9)}{arrow(79,9,105,9)}</>}
-      {span(31,35,77,35)}
-      {note(54,88,i ? 'Machine over' : 'Keep openings')}
+    {['Finish to edges', 'Keep openings', 'Bridge by width', 'Bridge and cut inside'].map((name,i) => <g key={name}
+      transform={`translate(${17 + (i%2)*142} ${7 + Math.floor(i/2)*94})`}>
+      {part('M0 28H27V54H83V28H110V65H0Z')}
+      {i < 2 ? <>
+        {guide('M27 2V29M83 2V29')}
+        <g transform={`translate(${i === 0 ? 39 : 27} 0)`}>
+          {line('M-17 5V27H17V5',grey,1.5)}
+          {line('M0 2V27',blue,1.4,'3 3')}
+          {dot(0,26)}
+        </g>
+        {arrow(3,24,i === 0 ? 36 : 24,24)}
+        {arrow(i === 0 ? 71 : 83,24,107,24)}
+      </> : <>
+        {arrow(3,24,107,24)}
+        {span(27,38,83,38)}
+        {i === 3 && arrow(40,50,70,50,gold)}
+      </>}
+      {note(55,82,name)}
     </g>)}
-  </>,110),
+  </>,191),
   floorPaths: () => sketch(<>
     {rowPair()}
     {[0,140].map((x,i) => <g key={x} transform={`translate(${x+18} 95)`}>

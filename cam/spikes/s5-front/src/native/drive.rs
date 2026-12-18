@@ -93,6 +93,8 @@ pub(super) struct Heights<'a> {
     pub(super) travel_clearance: f64,
     /// Rapids across are allowed at or above this.
     pub(super) rapid_floor: f64,
+    /// The requested minimum level for full withdrawals and first approach.
+    pub(super) clearance: Option<f64>,
     /// The operation's retract height: no transfer runs below it.
     pub(super) retract: Option<f64>,
     /// The operation's feed height: no rapid descends below it.
@@ -118,6 +120,12 @@ impl Heights<'_> {
 
     fn transfer(self, z: f64) -> f64 {
         self.retract.map_or(z, |retract| z.max(retract))
+    }
+
+    fn full_height(self) -> f64 {
+        self.transfer(self.clearance.map_or(self.above_blank, |clearance| {
+            self.above_blank.max(clearance)
+        }))
     }
 
     fn approach(self, z: f64) -> f64 {
@@ -207,10 +215,9 @@ fn lift(
     if let Some(from) = from {
         push(at(from.xy(), travel, MoveKind::Retract), &mut path);
     }
-    // An authored retract height is a plane the user set for rapids.
-    let across = if travel >= heights.rapid_floor
-        || heights.retract.is_some_and(|retract| travel >= retract)
-    {
+    // The prepared audit checks fed travel below the global rapid plane.
+    // An authored retract sets a minimum level, without certifying a rapid.
+    let across = if travel >= heights.rapid_floor {
         MoveKind::Rapid
     } else {
         MoveKind::Link
@@ -271,8 +278,9 @@ fn choose(
     }
     let just_above = level.top + HOP_MARGIN.max(heights.travel_clearance);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
-    let mut travels = vec![heights.above_blank];
-    if heights.rapid_floor > heights.above_blank {
+    let full_height = heights.full_height();
+    let mut travels = vec![full_height];
+    if heights.rapid_floor > full_height {
         travels.push(heights.rapid_floor);
     }
     for travel in travels {
@@ -290,7 +298,11 @@ fn choose(
     let retracts = lifts.len();
     // A hop travels straight across. A floor return can wrap around
     // material, so price its actual polyline against the same limit below.
-    let within = |distance: f64| heights.stay_down_limit.is_none_or(|limit| distance <= limit);
+    let within = |distance: f64| {
+        heights
+            .stay_down_limit
+            .is_none_or(|limit| distance <= limit)
+    };
     let short_crossing = from.is_none_or(|p| within((p.x - to[0]).hypot(p.y - to[1])));
     if let Some(previous) = from
         && short_crossing
@@ -818,8 +830,8 @@ pub(super) fn level<J: ?Sized>(
 /// The final retract, as far as the judge allows it.
 pub(super) fn retract(tail: Option<PathPoint>, heights: Heights) -> Option<Vec<PathPoint>> {
     let from = tail?;
-    (from.z_chart_depth < heights.above_blank)
-        .then(|| vec![at(from.xy(), heights.above_blank, MoveKind::Retract)])
+    let full_height = heights.full_height();
+    (from.z_chart_depth < full_height).then(|| vec![at(from.xy(), full_height, MoveKind::Retract)])
 }
 
 #[cfg(test)]
@@ -897,6 +909,7 @@ mod tests {
             above_blank: 3.0,
             travel_clearance: 0.0,
             rapid_floor: 3.0,
+            clearance: None,
             retract: None,
             feed: None,
             retraction: None,
@@ -1280,10 +1293,23 @@ mod tests {
         };
         assert!(crossings(full).iter().all(|&(z, _)| z >= 16.));
         let raised = Heights {
+            clearance: Some(18.),
             retract: Some(11.),
             ..low
         };
-        assert!(crossings(raised).iter().all(|&(z, _)| z >= 11.));
+        let offers = crossings(raised);
+        assert!(offers.contains(&(11., MoveKind::Link)));
+        assert!(offers.contains(&(18., MoveKind::Link)));
+        assert!(offers.contains(&(20., MoveKind::Rapid)));
+        assert!(offers.iter().all(|&(z, kind)| {
+            z >= 11. && (kind == MoveKind::Rapid) == (z >= raised.rapid_floor)
+        }));
+        assert!(
+            arrivals(None, end, -5., &level(), raised, None)
+                .iter()
+                .all(|route| route[0].z_chart_depth >= 18.)
+        );
+        assert_eq!(retract(from, raised).unwrap()[0].z_chart_depth, 18.);
     }
 
     #[test]

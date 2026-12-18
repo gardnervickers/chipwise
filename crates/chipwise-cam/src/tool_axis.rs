@@ -79,26 +79,7 @@ pub fn pick_point(part: &Part, pick: AxisPick) -> Result<[f64; 3], String> {
             Ok(line.nearest(centroid))
         }
         AxisPick::Edge(edge) => {
-            let points: Vec<[f64; 3]> = part.mesh["edges"]
-                .get(edge)
-                .and_then(serde_json::Value::as_array)
-                .ok_or("The picked edge is no longer in the model. Re-pick it.")?
-                .chunks_exact(3)
-                .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
-                .collect();
-            let line = crate::rotary_plan::rotary_line(part, &setting(None, Some(edge)))?;
-            let (first, last) = (points[0], points[points.len() - 1]);
-            let chord: [f64; 3] = std::array::from_fn(|i| last[i] - first[i]);
-            let along = (0..3)
-                .map(|i| chord[i] * line.direction[i])
-                .sum::<f64>()
-                .abs();
-            let length = chord.iter().map(|v| v * v).sum::<f64>().sqrt();
-            Ok(if length > 1e-6 && along > length * (1. - 1e-6) {
-                std::array::from_fn(|i| (first[i] + last[i]) / 2.)
-            } else {
-                line.point
-            })
+            Ok(crate::rotary_plan::rotary_line(part, &setting(None, Some(edge)))?.point)
         }
     }
 }
@@ -151,7 +132,10 @@ mod tests {
                 {"id":3,"kind":"plane","direction":normal},
                 {"id":4,"kind":"cylinder","origin":[0.,0.,0.],"direction":[0.,0.,-1.]},
             ]}),
-            mesh: json!({"edges":[[0.,0.,0., 0.,5.,0., 0.,10.,0.]]}),
+            mesh: json!({
+                "edges":[[0.,0.,0., 0.,5.,0., 0.,10.,0.]],
+                "chamfer_edges":[{"start":[0.,0.,0.], "end":[0.,10.,0.], "circle":null}]
+            }),
         }
     }
 
@@ -200,5 +184,83 @@ mod tests {
         assert!((round[2] - 1.).abs() < 1e-12, "{round:?}");
         let edge = direction(&part, AxisPick::Edge(0), [0., -1., 0.]).unwrap();
         assert!((edge[1] + 1.).abs() < 1e-12, "{edge:?}");
+    }
+
+    fn index(axis: [f64; 3]) -> Result<(), chipwise_ops_rotary::indexed::IndexError> {
+        let machine = crate::catalogs::job_rotary_model(&Job {
+            machine: "pm728vt".into(),
+            ..Job::default()
+        })
+        .unwrap();
+        chipwise_ops_rotary::indexed::resolve(
+            &machine,
+            &chipwise_kinematics::Setup::default(),
+            Some(Orientation::ToolAxis { axis, from: None }),
+            [0.; 6],
+        )
+        .map(|_| ())
+    }
+
+    #[test]
+    fn tilted_rims_and_corner_arcs_keep_the_plane_axis_across_remeshing() {
+        for (bytes, degrees, count) in [
+            (
+                include_bytes!("../../../cam/fixtures/coupons/tilted-plate.step").as_slice(),
+                30_f64,
+                4,
+            ),
+            (
+                include_bytes!("../../../cam/fixtures/coupons/tilted-pocket.step").as_slice(),
+                28.,
+                8,
+            ),
+        ] {
+            let part = crate::analyse_step(bytes).unwrap();
+            let finer = crate::analyse_step_with_mesh_limit(bytes, 0.002).unwrap();
+            let matches = crate::reimport::matches(&part, &finer);
+            let (s, c) = chipwise_trig::sin_cos(degrees.to_radians());
+            let mut found = 0;
+            for (slot, record) in part.mesh["chamfer_edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                if !record["circle"].is_object() {
+                    continue;
+                }
+                found += 1;
+                let pick = AxisPick::Edge(slot);
+                let up = direction(&part, pick, [0., 0., 1.]).unwrap();
+                index(up).unwrap();
+                assert!(
+                    up[0].abs() < 1e-12 && (up[1] + s).abs() < 1e-12 && (up[2] - c).abs() < 1e-12,
+                    "{up:?}"
+                );
+                let mut job = picked([0., 0., -1.], pick);
+                assert!(crate::reimport::renumber(&mut job, &matches).is_empty());
+                relink(&finer, &mut job);
+                assert_eq!(axis(&job), up.map(|v| -v));
+            }
+            assert_eq!(found, count);
+        }
+    }
+
+    #[test]
+    fn a_real_tilt_lost_to_display_rounding_is_still_unreachable() {
+        let mut part = part([0., 0., 1.]);
+        part.mesh["chamfer_edges"] =
+            json!([{"start":[0.,0.,0.], "end":[0.000001,10.,0.], "circle":null}]);
+        let pick = AxisPick::Edge(0);
+        let along = direction(&part, pick, [0., 1., 0.]).unwrap();
+        assert!(matches!(
+            index(along),
+            Err(chipwise_ops_rotary::indexed::IndexError::Unreachable { .. })
+        ));
+        assert_eq!(pick_point(&part, pick).unwrap(), [0.0000005, 5., 0.]);
+        // An unsupported curve may also look straight at display precision.
+        part.mesh["chamfer_edges"][0] = serde_json::Value::Null;
+        assert!(direction(&part, pick, along).is_err());
+        assert!(pick_point(&part, pick).is_err());
     }
 }

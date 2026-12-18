@@ -33,6 +33,7 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
 
+mod lead;
 mod slot;
 pub use slot::SlotEnds;
 
@@ -49,7 +50,7 @@ const RAMP_CLEARANCE_MM: f64 = 0.2;
 /// coarsely than the blank, so the entry keeps clear of its resolution.
 const ENTRY_CLEARANCE_MM: f64 = 1.0;
 const MAX_RAMP_LEGS: f64 = 2_000.0;
-/// Distance of a wall pass's lead point from its path, in cutter radii.
+/// Preferred distance of a wall pass's lead point from its path, in cutter radii.
 const WALL_LEAD_FRACTION: f64 = 0.75;
 /// Height of that lead point above the level's floor, in millimetres.
 const WALL_LEAD_LIFT_MM: f64 = 0.5;
@@ -60,8 +61,8 @@ const MAX_WINDING_TURNS: u16 = 64;
 
 /// Turns repeated to either side of a region that runs around the part.
 const TURNS: i32 = 2;
-/// Parameter distance within which a row piece meets the end of a turn.
-const SEAM_EPS: f64 = 1e-9;
+/// Parameter tolerance at the ends of a clipped line.
+const SPAN_EPS: f64 = 1e-9;
 /// Gap between neighbouring turns of a region that is closed as roundoff, in mm.
 const SEAM_CLOSE_MM: f64 = 1e-3;
 /// Distance within which wall chains meet across the turn's ends, in mm.
@@ -506,8 +507,8 @@ impl WrappedPocket {
             // Pieces that meet across the turn's ends are one run around it.
             if turn.is_some()
                 && intervals.len() > 1
-                && intervals[0].start <= SEAM_EPS
-                && intervals[intervals.len() - 1].end >= 1.0 - SEAM_EPS
+                && intervals[0].start <= SPAN_EPS
+                && intervals[intervals.len() - 1].end >= 1.0 - SPAN_EPS
             {
                 let first = intervals.remove(0);
                 if let Some(last) = intervals.last_mut() {
@@ -686,23 +687,31 @@ impl WrappedPocket {
         };
         let region = self.scaled(ctx, scale, flatten, period)?;
         let offset = cutter + self.wall_allowance + flatten;
-        let mut eroded = region
+        let centres = region
             .offset(-offset, OffsetOptions::default())
             .map_err(failed)?
             .region;
+        if centres.components().is_empty() {
+            return Ok(());
+        }
         let turn = self.turn(scale, period);
-        if let Some((start, end)) = turn {
-            let bounds = eroded.bounds();
+        // Clip only for tracing the wall. The lead may cross the seam.
+        let clipped;
+        let eroded = if let Some((start, end)) = turn {
+            let bounds = centres.bounds();
             let strip = Region2::rectangle(
                 Point2::new(bounds.min.x - 1.0, start),
                 Point2::new(bounds.max.x + 1.0, end),
             )
             .map_err(failed)?;
-            eroded = eroded
+            clipped = centres
                 .boolean(&strip, BooleanOp::Intersection, OffsetOptions::default())
                 .map_err(failed)?
                 .region;
-        }
+            &clipped
+        } else {
+            &centres
+        };
         let mut loops = Vec::new();
         for component in eroded.components() {
             let contours = std::iter::once((&component.outer, true))
@@ -751,8 +760,8 @@ impl WrappedPocket {
                 }
                 // A loop around the part ends one turn on from its start.
                 let shift = Vec2::new(0.0, shift);
-                // Start in the middle of the longest edge, away from corners
-                // that the clearing rows cannot reach.
+                // Prefer long edges, away from corners that the clearing rows
+                // cannot reach. A local pinch can rule out the longest one.
                 let n = points.len();
                 let next = |points: &[Point2], i: usize| {
                     if i + 1 < points.len() {
@@ -761,14 +770,38 @@ impl WrappedPocket {
                         points[0] + shift
                     }
                 };
-                let longest = (0..n)
-                    .max_by(|&a, &b| {
-                        let length = |i: usize| points[i].distance(next(&points, i));
-                        length(a).total_cmp(&length(b))
-                    })
-                    .unwrap_or(0);
-                let middle = points[longest].midpoint(next(&points, longest));
-                let split = longest + 1;
+                let mut edges: Vec<_> = (0..n).rev().collect();
+                let length = |i: usize| points[i].distance(next(&points, i));
+                edges.sort_by(|&a, &b| length(b).total_cmp(&length(a)));
+                let mut entry = None;
+                for i in edges {
+                    ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                    let end = next(&points, i);
+                    let middle = points[i].midpoint(end);
+                    let edge = end - points[i];
+                    let inward = Vec2::new(edge.y, -edge.x).normalize();
+                    if let Some(lead) = lead::fit(
+                        &centres,
+                        &open.eroded,
+                        open.scale / scale,
+                        middle,
+                        inward,
+                        WALL_LEAD_FRACTION * cutter,
+                    )
+                    .map_err(failed)?
+                    {
+                        entry = Some((i + 1, middle, lead));
+                        break;
+                    }
+                }
+                let Some((split, middle, lead)) = entry else {
+                    return Err(Self::error(
+                        ctx,
+                        None,
+                        PlanErrorKind::NoAdmissibleEntry,
+                        "No wall lead fits inside the wrapped pocket with the requested wall allowance.",
+                    ));
+                };
                 let mut turned: Vec<Point2> = points[split..].to_vec();
                 turned.extend(points[..split].iter().map(|&p| p + shift));
                 points = turned;
@@ -839,7 +872,7 @@ impl WrappedPocket {
                         })
                 };
                 let (axial, around) = (tangent(Unit2::X)?, tangent(Unit2::Y)?);
-                let inside = stations[0].0 + stations[0].1 * (WALL_LEAD_FRACTION * cutter);
+                let inside = stations[0].0 + stations[0].1 * lead;
                 let inside = Point2::new(inside.x, inside.y / scale);
                 let lifted = level.depth + WALL_LEAD_LIFT_MM;
                 let at = ctx.chart.lift(inside, lifted).map_err(|error| {
@@ -855,8 +888,7 @@ impl WrappedPocket {
                 // radial pose to the wall's ruling while still clear of it.
                 let radial = self.sample(at.point, at.normal);
                 let station = samples[0].clone();
-                let clear = (axial.get() * stations[0].1.x + around.get() * stations[0].1.y)
-                    * (WALL_LEAD_FRACTION * cutter)
+                let clear = (axial.get() * stations[0].1.x + around.get() * stations[0].1.y) * lead
                     + station.axis.get() * WALL_LEAD_LIFT_MM;
                 let mut tilted = station.clone();
                 tilted.tip += clear;
@@ -1288,7 +1320,7 @@ impl Pattern for WrappedPocket {
     }
 
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/wrapped-pocket");
+        h.write_str("chipwise/wrapped-pocket/2");
         h.write_value(&self.region);
         for value in [
             self.start_level,

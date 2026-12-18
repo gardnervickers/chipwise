@@ -108,6 +108,8 @@ fn planar_pattern(
 /// Heights set on an operation, in its chart. Unset ones are the planner's.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AuthoredHeights {
+    /// Initial approach and full withdrawals reach at least this level.
+    pub clearance: Option<f64>,
     /// Transfers between passes run at or above this.
     pub retract: Option<f64>,
     /// No rapid descends below this.
@@ -268,16 +270,19 @@ impl<'a> NextPlanInput<'a> {
     /// axis, for a planner that links its own motion.
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
         use spec::heights::{HeightSurface, Slot};
-        let resolved = self
-            .resolved_heights()?
-            .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
-        Ok(
-            resolved.map_or_else(AuthoredHeights::default, |resolved| AuthoredHeights {
-                retract: resolved.at(Slot::Retract),
-                feed: resolved.at(Slot::Feed),
-                retraction: resolved.retraction,
-            }),
-        )
+        let resolved = self.resolved_heights()?;
+        if resolved.is_some_and(|resolved| resolved.surface == HeightSurface::Cylinder) {
+            return Ok(AuthoredHeights::default());
+        }
+        let key = spec::settings::CLEARANCE.native;
+        Ok(AuthoredHeights {
+            clearance: self.operation.params()[key]["value"]
+                .as_f64()
+                .or_else(|| self.operation.overrides().get(key)?.as_f64()),
+            retract: resolved.and_then(|resolved| resolved.at(Slot::Retract)),
+            feed: resolved.and_then(|resolved| resolved.at(Slot::Feed)),
+            retraction: resolved.and_then(|resolved| resolved.retraction),
+        })
     }
 
     /// Minimum uncertified lateral rapid height in the operation chart.
@@ -297,10 +302,7 @@ impl<'a> NextPlanInput<'a> {
         let envelope = chipwise_chain::setup_envelope(&env.stock, &scene)?;
         let automatic = envelope.top(frame.axis) - frame.axis.get().dot(origin)
             + chipwise_kinematics::LowerOptions::default().rewind_distance_mm;
-        let key = spec::settings::CLEARANCE.native;
-        let requested = self.operation.params()[key]["value"]
-            .as_f64()
-            .or_else(|| self.operation.overrides().get(key)?.as_f64());
+        let requested = self.authored_heights()?.clearance;
         Ok(requested.map_or(automatic, |z| z.max(automatic)))
     }
 

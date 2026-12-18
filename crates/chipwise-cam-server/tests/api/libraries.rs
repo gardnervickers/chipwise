@@ -106,7 +106,7 @@ async fn flat_opening_controls_live_with_geometry() {
     assert_eq!(mode["family"], "geometry");
     assert_eq!(mode["step"], "geometry");
     assert_eq!(mode["editable"], true);
-    assert_eq!(mode["default"], "over");
+    assert_eq!(mode["default"], "overhang");
     let width = field("cutOverHoles");
     assert_eq!(width["family"], "geometry");
     assert_eq!(width["step"], "geometry");

@@ -6,6 +6,7 @@
 .tl > .head.tl-bar > .clock-tag { min-width: 10ch; visibility: hidden; }
 .tl > .head.tl-bar > .clock-tag.on { visibility: visible; }
 .clock-tag.quiet { color: var(--text-3); }
+.clock .timing-tag { display: block; }
 .phead .num .clock-tag { margin-left: 5px; }
 
 /* At the view's top edge, centred in the room between the left edge (or the

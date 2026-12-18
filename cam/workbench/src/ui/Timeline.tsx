@@ -5,6 +5,7 @@
 // Operation, the track is the toolpath at the playhead alone (OpTrack.tsx).
 import { useMemo, useRef, useState, useLayoutEffect } from 'preact/hooks';
 import { moveCss, moveLabel } from '../../view/moves.js';
+import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { S, clockSig, redraw, version } from '../app/state.ts';
 import { SPEEDS, collisionStops, inspectScope, scopable, scoped, scopeStrip, scrubTo, setScope, setSpeed, showMark, stepSpeed, togglePlay } from '../app/plan.ts';
 import { clockState } from '../app/feedback.ts';
@@ -76,7 +77,8 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
       last = mid;
       const op = S.doc?.ops.get(s.op), n = op?.n ?? j + 1;
       const room = (L.x[j][1] - L.x[j][0]) * px - 8;
-      out.push({mid, k:j, room, label:op?.name && room >= 70 ? `${n} ${op.name}` : String(n), title:op ? `${n} · ${op.name}` : String(n)});
+      out.push({mid, k:j, room, label:op?.name && room >= 70 ? `${n} ${op.name}` : String(n),
+        title:[op ? `${n} · ${op.name}` : String(n), timingTitle(s.timing)].filter(Boolean).join(' · ')});
     });
     return out;
   }, [L, width]);
@@ -118,7 +120,9 @@ function Track({timeline, L}: {timeline: any, L: Layout}) {
       <svg viewBox={`0 0 ${W} 30`} preserveAspectRatio="none" aria-hidden="true">
         <defs><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="rgba(190,220,255,.04)" /><rect width="3" height="8" fill="rgba(190,220,255,.12)" /></pattern></defs>
         {L.spans.map((s, j) => <g key={s.op}>
-          <rect class={s.pending ? 'pend' : cx('seg', j === k && 'cur')} x={L.x[j][0]} y={0} width={L.x[j][1] - L.x[j][0]} height={28} rx={2}><title>{S.doc?.ops.get(s.op) ? `${S.doc.ops.get(s.op).n} · ${S.doc.ops.get(s.op).name}` : ''}</title></rect>
+          <rect class={s.pending ? 'pend' : cx('seg', j === k && 'cur')} x={L.x[j][0]} y={0} width={L.x[j][1] - L.x[j][0]} height={28} rx={2}><title>{[
+            S.doc?.ops.get(s.op) && `${S.doc.ops.get(s.op).n} · ${S.doc.ops.get(s.op).name}`, timingTitle(s.timing),
+          ].filter(Boolean).join(' · ')}</title></rect>
           <rect class="pf" x={L.x[j][0]} y={26} height={2} width={j < k ? L.x[j][1] - L.x[j][0] : j === k ? Math.max(0, head - L.x[j][0]) : 0} />
         </g>)}
         {burn && <path d={burn} fill="rgba(245,165,36,.28)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke" />}
@@ -171,6 +175,7 @@ export function Timeline() {
   const reading = clockState(null, t);
   const jobClock = !timeline.total || reading.total == null ? '' : reading.at != null ? `${clock(reading.at)} / ${clock(reading.total)}` : clock(reading.total);
   const previous = single && span && reading.tag === 'previous';
+  const timing = single ? span?.timing : reading.timing;
   const longest = Math.max(17, 2 * clock(timeline.total).length + 3, span ? opClock(span.t1 - span.t0, span.t1 - span.t0, true).length : 0);
   return <div class="tl">
     <button class="play" onClick={togglePlay} disabled={!timeline.total || (single && !span)} aria-label={playing ? 'Pause' : single ? 'Play the toolpath' : 'Play the job'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
@@ -182,9 +187,12 @@ export function Timeline() {
         <button aria-pressed={single} disabled={!single && !scopable()} onClick={() => setScope(true)}>Operation</button>
       </span>
       <Info label={label} motion={motion} />
-      <span class="num clock" style={{minWidth:`${longest}ch`}} title={single && jobClock ? [jobClock, reading.tag].filter(Boolean).join(' · ') : undefined}>
+      <span class="num clock" style={{minWidth:`${longest}ch`}} title={[
+        timingTitle(timing), single && jobClock && ['Job', jobClock, reading.tag, timingLabel(reading.timing)].filter(Boolean).join(' '),
+      ].filter(Boolean).join(' · ') || undefined}>
         {previous && <small class="clock-tag">was </small>}
         {single ? span ? opClock(t - span.t0, span.t1 - span.t0, Boolean(S.scopeView)) : '' : jobClock}
+        {(single ? span : jobClock) && timingLabel(timing) && <small class="clock-tag quiet timing-tag">{timingLabel(timing)}</small>}
       </span>
       {/* One slot for job status or the operation's inspection controls. */}
       {single ? <span class="tl-inspect" role="group" aria-label="Inspect toolpath">

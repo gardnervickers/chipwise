@@ -124,7 +124,7 @@ export async function request(path: string, {method = 'GET', body, format = 'jso
 // A toolpath made while its plan is still being made also carries what the
 // published toolpath will say of it: its collision notes, and for a refused
 // edit, `refused` and its `refusal` with no path.
-const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal', 'built', 'builtStart'];
+const BUILT = ['playbackTime', 'time', 'timing', 'errors', 'refused', 'refusal', 'built', 'builtStart'];
 
 export interface DecodedPath {
   id: string;

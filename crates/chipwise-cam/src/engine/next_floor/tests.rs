@@ -306,7 +306,31 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     let bottom = depth - 4.0;
                     let cleared =
                         precleared_stock(stock_bounds, setup, bottom, job.finish_tolerance_mm);
+                    // A width left behind when switching back from an explicit
+                    // bridge must not expand the target or alter any stroke.
+                    let default = plan(&cleared, operation).unwrap();
+                    let Some(crate::intent::Target::Floor(goal)) =
+                        default.intent().map(|intent| &intent.target)
+                    else {
+                        panic!("expected a floor objective")
+                    };
+                    assert_eq!(goal.opening_mode, super::FloorOpeningMode::Overhang);
+                    assert!(goal.opening_floor_faces.is_empty());
+                    for width in [0., 15.] {
+                        let mut changed = operation.clone();
+                        changed
+                            .overrides
+                            .insert("opening_mode".into(), json!("overhang"));
+                        changed
+                            .overrides
+                            .insert("cut_over_holes_mm".into(), json!(width));
+                        let edited = plan(&cleared, &changed).unwrap();
+                        assert_eq!(edited.intent(), default.intent());
+                        assert_eq!(edited.path, default.path);
+                    }
                     for (mode, width, cap, bridges, cuts_bottom) in [
+                        ("overhang", 0.0, Some(15.0), true, false),
+                        ("overhang", 15.0, Some(0.0), false, false),
                         ("keep", 15.0, None, false, false),
                         ("keep", 15.0, Some(15.0), true, false),
                         ("over", 15.0, None, true, false),

@@ -110,7 +110,7 @@ function server(t) {
         ? {kind:'tool_axis', axis:[1,0,0], from:{edge:body.edge}}
         : {kind:'tool_axis', axis:[0,1,0], from:{face:body.face}});
       return Response.json({orientation, rev:entry.snap.rev, inTravel:body.face !== 'face-9',
-        angles:{A:90}, errorDeg:5});
+        angles:{A:90}, errorDeg:0.0000061234});
     }
     const opEdit = tail.match(/^\/ops\/([^/]+)$/);
     if (method === 'PATCH' && opEdit) return Response.json(change(entry, (snap) => {
@@ -235,7 +235,7 @@ test('cancel, an unreachable face, tab change, and stale direction proof preserv
   const patches = () => srv.writes(copy).filter((r) => r.method === 'PATCH');
   assert.equal(S.orientPick.phase, 'ready');
   assert.equal(S.preview.steps, 0);
-  assert.match(toastSig.value.text, /Out of reach/);
+  assert.match(toastSig.value.text, /Out of reach.*0\.00000612° off, at A 90°/);
 
   const reply = srv.hold(`POST /api/jobs/${copy}/ops/rough/axis-preview`);
   click({x:8, y:0});

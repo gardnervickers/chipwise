@@ -166,7 +166,7 @@ export function orient(opId: string, request: any, label: string, pick?: Directi
     if (!preview.inTravel) {
       const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round((v as number) * 10) / 10}°`).join(', ');
       toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
-        : `Out of reach: the nearest is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+        : `Out of reach: the nearest is ${Number(preview.errorDeg.toPrecision(3))}° off, at ${angles}.`, true, 8000);
       return;
     }
     if (pick) { pick.phase = 'saving'; redraw(); }

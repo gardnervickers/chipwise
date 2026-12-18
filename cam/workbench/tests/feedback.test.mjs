@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Timeline } from '../contracts/timeline.js';
-import { clockReading, consequences, liveWords, partialJob, plainTargets, selectionKey, settled, summary } from '../contracts/feedback.js';
+import { clockReading, clockTiming, consequences, liveWords, partialJob, plainTargets, selectionKey, settled, summary, timingLabel } from '../contracts/feedback.js';
 
 const op = (id, n, more = {}) => ({id, n, kind:'k', name:id[0].toUpperCase() + id.slice(1), enabled:true, status:'generated', time:60, targets:{faces:[id.length]}, ...more});
 const job = (rev, setups, more = {}) => ({jobId:'j', rev, planRevision:rev, planning:false, readiness:{state:'ready'},
@@ -12,6 +12,29 @@ const job = (rev, setups, more = {}) => ({jobId:'j', rev, planRevision:rev, plan
 const docOf = (j) => ({setups:j.setups, ops:new Map(j.setups.flatMap((s) => s.ops.map((o) => [o.id, o]))),
   opSetup:new Map(j.setups.flatMap((s) => s.ops.map((o) => [o.id, s.id])))});
 const nameOf = (j) => (x) => { const o = typeof x === 'string' ? j.setups.flatMap((s) => s.ops).find((p) => p.id === x) : x; return `${o.n} · ${o.name}`; };
+
+test('a fallback clock does not report an upstream time regression and keeps its basis in a mixed job', () => {
+  const a = op('rough', 1, {timing:'controller', time:167, playbackTime:167});
+  const b = op('face', 2, {timing:'controller', time:12, playbackTime:12});
+  const before = job(1, [[a], [b]]);
+  const after = job(2, [[{...a, timing:'feed', time:212, playbackTime:212}], [b]]);
+  after.readiness.state = 'blocked';
+  for (const j of [before, after]) for (const s of j.setups) {
+    s.timing = s.ops[0].timing;
+    s.time = s.ops[0].time;
+  }
+  const edit = consequences(before, after);
+  assert.equal(edit.ops.get(a.id)?.time, undefined);
+  assert.equal(edit.total.delta, null);
+  assert.deepEqual(summary(edit, nameOf(after)), ['Job 2:59 controller estimate → 3:44 mixed estimate']);
+  const sims = new Map([['s1', {timeline:{ops:[{id:a.id,t0:0,t1:212}], total:212, timing:'feed'}}]]);
+  const timeline = Timeline.fromDocument(docOf(after), sims);
+  const timing = clockTiming(timeline, 's1');
+  assert.equal(timingLabel(timing), 'path estimate');
+  assert.equal(clockTiming(timeline, 's2'), 'controller');
+  assert.equal(clockTiming(timeline), 'mixed');
+  assert.deepEqual(clockReading(timeline, {partial:true}), {total:224, at:null, tag:'partial'});
+});
 
 // The reported case: a settled 10:30 job; only the last toolpath is edited.
 // The laid-out clock holds Face and Adaptive made and Parallel at its old

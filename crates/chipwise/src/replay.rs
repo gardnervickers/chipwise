@@ -1160,11 +1160,7 @@ fn lowered_motion(playback: &PlaybackProgram, frame: &Frame) -> MotionProgram {
             .map(|tool| lowered.assignments[&tool.id.0].number)
             .collect(),
         total: playback.total_s(),
-        timing: if playback.controller.is_some() {
-            Timing::Controller
-        } else {
-            Timing::Feed
-        },
+        timing: playback.timing(),
         ..work_motion(
             playback.lowered(),
             playback.moves(),
@@ -1669,7 +1665,10 @@ mod tests {
             };
             assert_eq!(finding.code, expected);
             assert_eq!(finding.setup.as_deref(), Some("top"));
-            assert_eq!((finding.op.as_ref(), finding.line, finding.t), (None, None, None));
+            assert_eq!(
+                (finding.op.as_ref(), finding.line, finding.t),
+                (None, None, None)
+            );
             assert!(finding.blocks_post());
         }
     }
@@ -1682,9 +1681,8 @@ mod tests {
         use std::sync::atomic::AtomicBool;
 
         use super::{ReplayError, SUPERSEDED};
-        let settled = |error: ReplayError, canceled: bool| {
-            error.settled("top", &AtomicBool::new(canceled))
-        };
+        let settled =
+            |error: ReplayError, canceled: bool| error.settled("top", &AtomicBool::new(canceled));
         assert!(matches!(
             settled("Stock simulation canceled".into(), true),
             ReplayError::Canceled

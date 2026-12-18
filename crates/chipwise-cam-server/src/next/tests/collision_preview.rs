@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chipwise_cam::engine::spec::targets::{EDGE_CHAMFER, FACING};
 use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
@@ -133,7 +135,35 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
     }
 
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
-    let planned = session.lock().unwrap().require_plan().unwrap();
+    let (planned, part) = {
+        let state = session.lock().unwrap();
+        (state.require_plan().unwrap(), state.part.clone().unwrap())
+    };
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == setup_id)
+        .unwrap();
+    // The retained contacts hold release, but physical lowering still
+    // succeeds. The controller clock is identical with and without the
+    // collision outcome on exactly the same motions.
+    let mut control = planned.with_toolpaths(BTreeMap::from([(
+        setup_id.to_owned(),
+        program.toolpaths.clone(),
+    )]));
+    let ordinary =
+        crate::program::PlaybackProgram::build(&part, &control, program, None, None, false)
+            .unwrap();
+    assert_eq!(setup["timing"], "controller");
+    assert_eq!(op["timing"], setup["timing"]);
+    assert_eq!(setup["playbackTime"], json!(ordinary.total_s()));
+    // An explicit blend requires evidence for its per-operation caps.
+    // Collision preview uses the lowering clock when that proof is absent.
+    control.effective_post_options.path_mode = chipwise_post::PathMode::Blend;
+    let fallback =
+        crate::program::PlaybackProgram::build(&part, &control, program, None, None, true).unwrap();
+    assert_eq!(json!(fallback.timing()), "feed");
+    assert_eq!(fallback.total_s(), fallback.lowered().total_time_s);
     let path = planned
         .programs
         .iter()
@@ -184,6 +214,7 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
     )
     .await;
     assert_eq!(sim["source"], "planned");
+    assert_eq!(sim["timing"], setup["timing"]);
     let playback = sim["ops"]
         .as_array()
         .unwrap()
@@ -356,7 +387,10 @@ async fn custom_chains_keep_a_colliding_cut_for_playback_and_block_posting() {
     let sim = call(
         &app,
         "GET",
-        &format!("{job}/sim?setup={}&resolution=32", setup_id.as_str().unwrap()),
+        &format!(
+            "{job}/sim?setup={}&resolution=32",
+            setup_id.as_str().unwrap()
+        ),
         Value::Null,
         StatusCode::OK,
     )
@@ -406,8 +440,9 @@ async fn custom_chains_keep_a_colliding_cut_for_playback_and_block_posting() {
             .map(|m| (m.curve.start(), m.curve.end()))
             .collect();
         assert!(
-            cut.iter().flat_map(|(a, b)| [a, b]).all(|p| (p.y - y).abs() < 1e-6
-                && (p.z - depth).abs() < 1e-6),
+            cut.iter()
+                .flat_map(|(a, b)| [a, b])
+                .all(|p| (p.y - y).abs() < 1e-6 && (p.z - depth).abs() < 1e-6),
             "{cut:?}"
         );
         // Nothing is trimmed out where the cutter meets the part.
@@ -582,9 +617,12 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
     )
     .await;
     assert!(found["id"].is_number());
-    assert!(issues["issues"].as_array().unwrap().iter().any(|issue| {
-        issue["target"]["problem"] == found["id"] && issue["target"]["op"] == *id
-    }), "{issues}");
+    assert!(
+        issues["issues"].as_array().unwrap().iter().any(|issue| {
+            issue["target"]["problem"] == found["id"] && issue["target"]["op"] == *id
+        }),
+        "{issues}"
+    );
     let t = found["t"].as_f64().unwrap();
     assert!(
         played["t0"].as_f64().unwrap() < t && t <= played["t1"].as_f64().unwrap(),

@@ -832,6 +832,9 @@ fn cache_built_time(result: &mut Value, timed: &Value) {
     {
         result["time"] = timed["time"].clone();
         result["playbackTime"] = timed["playbackTime"].clone();
+        if let Some(timing) = timed.get("timing") {
+            result["timing"] = timing.clone();
+        }
     }
 }
 

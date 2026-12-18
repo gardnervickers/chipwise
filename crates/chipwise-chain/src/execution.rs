@@ -217,10 +217,12 @@ pub fn lower_program(
     );
     // A retained path can also hit a machine body or block a transfer during
     // lowering. In that case replay its nominal motion with physical kinematics.
+    let mut used_nominal_motion = false;
     let lowered = match lowered {
         Err(LoweringError::MachineCollision { .. } | LoweringError::RepositionBlocked { .. })
             if collision_preview =>
         {
+            used_nominal_motion = true;
             options.xyz_entry_clearance_z = None;
             options.table_clearance_z = None;
             lower_with_control(
@@ -249,6 +251,7 @@ pub fn lower_program(
         setup: input.setup.clone(),
         options,
         collision_preview,
+        used_nominal_motion,
     })
 }
 
@@ -909,6 +912,7 @@ mod tests {
             setup: Setup::default(),
             options: LowerOptions::default(),
             collision_preview: false,
+            used_nominal_motion: false,
         };
         let error = output
             .require_rapid_clearance("rough", Some(15.))

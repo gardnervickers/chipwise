@@ -558,6 +558,7 @@ pub struct LowerOutput {
     setup: Setup,
     options: LowerOptions,
     collision_preview: bool,
+    used_nominal_motion: bool,
 }
 
 /// Lower a complete job in one kinematics call so motion state carries across operations.
@@ -577,6 +578,11 @@ pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
 }
 
 impl LowerOutput {
+    /// The preview retried with machine bodies and clearance checks removed.
+    pub fn used_nominal_motion(&self) -> bool {
+        self.used_nominal_motion
+    }
+
     /// Options used for lowering and independent readback.
     pub fn options(&self) -> &LowerOptions {
         &self.options

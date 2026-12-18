@@ -14,6 +14,7 @@ const DANGERS = new Set(['gouge', 'collision', 'rapid_into_stock']);
 // that long before the toolpath starts, so its times are machine times and
 // the job's total is the server's cycle time. Playback skips it.
 const changeBefore = (op) => Number(op?.timeBreakdown?.toolChange) || 0;
+const source = (timing) => timing ? {timing} : {};
 
 export class Timeline {
   constructor() {
@@ -50,7 +51,8 @@ export class Timeline {
           const d = pending ? preview.guess(op) : preview.seconds(op.id);
           if (!(d > 0)) continue;
           if (pending && clock.fence == null) clock.fence = offset+local;
-          clock.spans.push({setup:setup.id, op:op.id, t0:offset+local, t1:offset+local+d, local0:local, local1:local+d, pending});
+          clock.spans.push({setup:setup.id, op:op.id, t0:offset+local, t1:offset+local+d, local0:local, local1:local+d, pending,
+            ...source(!pending && preview.timing?.(op.id))});
           local += d;
         }
         offset += local;
@@ -63,7 +65,8 @@ export class Timeline {
           clock.addChange(change, offset+wait+span.t0);
           const pending = Boolean(same) && !same.has(span.id);
           if (pending && clock.fence == null) clock.fence = offset+wait+span.t0;
-          clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1, ...(pending ? {pending} : {})});
+          clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1,
+            ...source(sim.timing), ...(pending ? {pending} : {})});
         }
         // A simulation of the toolpaths made so far, or of an earlier plan:
         // the rest follow it, timed from their paths, behind the fence while
@@ -77,7 +80,8 @@ export class Timeline {
             const d = !preview ? op.playbackTime ?? 0 : preview.pending.has(op.id) ? preview.guess(op) : preview.seconds(op.id);
             if (!(d > 0)) continue;
             if (pending && clock.fence == null) clock.fence = offset+wait+local;
-            clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d, pending});
+            clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d, pending,
+              ...source(!pending && preview?.timing?.(op.id))});
             local += d;
           }
         }
@@ -90,7 +94,8 @@ export class Timeline {
           const change = changeBefore(op);
           wait += change;
           clock.addChange(change, offset+wait+local);
-          clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d});
+          clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d,
+            ...source(op.timing ?? setup.record?.timing)});
           local += d;
         }
         offset += local + wait;

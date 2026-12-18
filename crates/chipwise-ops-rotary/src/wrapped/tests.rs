@@ -100,28 +100,31 @@ mod pocket {
     const CUTTER: f64 = 1.5;
     const HALF: f64 = 5.0;
 
-    /// Each level's depth, its ramp and rows up to the wall lead point, and its wall loop.
-    fn passes(pocket: &WrappedPocket) -> Vec<(f64, Vec<PoseSample>, Vec<PoseSample>)> {
-        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
-        let cutter = Cutter::new(
-            CutterShape::Flat {
-                diameter: 2.0 * CUTTER,
-            },
-            6.0,
-        )
-        .unwrap();
-        let generated = pocket
+    fn generate(
+        pocket: &WrappedPocket,
+        radius: f64,
+        diameter: f64,
+        tolerance: &ToleranceBudget,
+    ) -> Vec<Pass> {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, radius, Unit3::Y).unwrap();
+        let cutter = Cutter::new(CutterShape::Flat { diameter }, 12.).unwrap();
+        pocket
             .generate(&PatternCtx {
                 op: &OpId("pocket".into()),
                 chart: &chart,
                 region: None,
                 cutter: &cutter,
-                tolerance: &ToleranceBudget::finishing(),
+                tolerance,
                 stock: None,
                 depth: 0.0,
                 cancellation: &Default::default(),
             })
-            .unwrap();
+            .unwrap()
+    }
+
+    /// Each level's depth, its ramp and rows up to the wall lead point, and its wall loop.
+    fn passes(pocket: &WrappedPocket) -> Vec<(f64, Vec<PoseSample>, Vec<PoseSample>)> {
+        let generated = generate(pocket, RADIUS, 2. * CUTTER, &ToleranceBudget::finishing());
         // The whole pocket is one continuous pass. Each level ends with its
         // wall loop, bracketed by the two lead moves.
         let [Pass::Poses { info, samples }] = generated.as_slice() else {
@@ -264,6 +267,79 @@ mod pocket {
     }
 
     #[test]
+    fn wall_leads_keep_both_flanks_within_the_requested_axial_allowance() {
+        let tolerance = ToleranceBudget::new(0.1, [0.03, 0.03, 0.02, 0.01, 0.01]).unwrap();
+        for (radius, lo, width, diameter, depth, leave, around) in [
+            (26., 24., 8., 6., 4.5, 0., false),
+            (25., 17., 10., 8., 4., 0., false),
+            (26., 24., 8., 6., 4.5, 0.3, true),
+            (26., 24., 8., 4., 4.5, 0., false),
+        ] {
+            let arc = if around {
+                std::f64::consts::TAU * radius
+            } else {
+                2.5 * radius
+            };
+            let groove = WrappedPocket {
+                region: Region2::rectangle(Point2::new(lo, -arc), Point2::new(lo + width, 0.))
+                    .unwrap(),
+                final_level: -depth,
+                stepdown: depth / 2.,
+                wall_allowance: leave,
+                around,
+                ..pocket()
+            };
+            let passes = generate(&groove, radius, diameter, &tolerance);
+            let mut leads = 0;
+            for pass in passes {
+                let Pass::Poses { samples, .. } = pass else {
+                    panic!()
+                };
+                for pair in samples.windows(2).filter(|p| p[1].kind == MoveKind::Lead) {
+                    leads += 1;
+                    // All axes are normal to X. Linear interpolation keeps the
+                    // whole sweep between the endpoint extremes in X.
+                    for sample in pair {
+                        let x = sample.tip.x;
+                        assert_eq!(sample.axis.get().x, 0.);
+                        let gap = (x - lo).min(lo + width - x) - diameter * 0.5;
+                        assert!(gap >= leave, "Ø{diameter} at X{x} leaves {gap} mm");
+                    }
+                }
+            }
+            assert!(leads >= if around { 8 } else { 4 });
+        }
+    }
+
+    #[test]
+    fn separate_row_pieces_still_ramp_from_above_the_bar_at_each_level() {
+        let contours = [0., 10.].map(|x| {
+            Region2::rectangle(Point2::new(x, -HALF), Point2::new(x + 4., HALF))
+                .unwrap()
+                .components()[0]
+                .outer
+                .clone()
+        });
+        let grooves = WrappedPocket {
+            region: Region2::from_contours(contours.into(), 1e-9).unwrap(),
+            stepover: 0.5,
+            ..pocket()
+        };
+        let passes = generate(&grooves, RADIUS, 2. * CUTTER, &ToleranceBudget::finishing());
+        let mut pieces = 0;
+        for pass in passes {
+            let Pass::Poses { samples, .. } = pass else {
+                panic!()
+            };
+            if samples[1].kind == MoveKind::Ramp {
+                pieces += 1;
+                assert!(polar(&samples[0]).0 > RADIUS);
+            }
+        }
+        assert_eq!(pieces, 4, "two separated grooves, two levels each");
+    }
+
+    #[test]
     fn pockets_the_cutter_cannot_enter_are_refused() {
         let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
         let cutter = Cutter::new(
@@ -363,32 +439,24 @@ mod pocket {
         };
         let helix = |lead: f64| groove(lead, 4.0, 0.);
         let passes = helix(14.0).unwrap();
-        // Every piece of rows ramps in from above the bar, so the tool can
-        // reach its start whatever the level above left there (#354). Wall
-        // passes start on the level their rows have just cleared.
-        let pieces: Vec<_> = passes
-            .iter()
-            .filter_map(|pass| match pass {
-                Pass::Poses { samples, .. } if samples[1].kind == MoveKind::Ramp => Some(samples),
-                _ => None,
-            })
+        // The lead stays inside this narrow helix, so the next level can
+        // ramp from the previous cut without returning above the bar.
+        let [Pass::Poses { samples, .. }] = passes.as_slice() else {
+            panic!("expected one continuous pass, got {}", passes.len());
+        };
+        let ramps: Vec<_> = samples
+            .windows(2)
+            .filter(|p| p[0].kind != MoveKind::Ramp && p[1].kind == MoveKind::Ramp)
+            .map(|p| polar(&p[0]).0)
             .collect();
-        assert!(pieces.len() >= 2, "{}", pieces.len());
-        for samples in pieces {
-            assert!(polar(&samples[0]).0 > RADIUS, "{:?}", samples[0].tip);
-        }
-        let samples: Vec<&PoseSample> = passes
-            .iter()
-            .flat_map(|pass| match pass {
-                Pass::Poses { samples, .. } => samples.iter(),
-                _ => panic!("expected pose passes"),
-            })
-            .collect();
+        assert_eq!(ramps.len(), 2);
+        assert!(ramps[0] > RADIUS);
+        assert!((RADIUS - 1.0..RADIUS).contains(&ramps[1]));
         // The table turns on past a whole turn without unwinding.
         let mut turned = 0.0_f64;
         let (mut low, mut high) = (0.0_f64, 0.0_f64);
         for pair in samples.windows(2) {
-            let step = polar(pair[1]).1 - polar(pair[0]).1;
+            let step = polar(&pair[1]).1 - polar(&pair[0]).1;
             turned += (step + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
                 - std::f64::consts::PI;
             (low, high) = (low.min(turned), high.max(turned));

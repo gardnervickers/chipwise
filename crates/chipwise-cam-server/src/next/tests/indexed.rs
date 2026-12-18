@@ -849,3 +849,43 @@ fn indexed_roughing_stops_at_the_side_bottom() {
         planned.readiness
     );
 }
+
+#[test]
+fn inclined_heights_reference_the_cylinder_surface() {
+    let (part, job) = round_stock_job(
+        include_bytes!("../../../../../cam/fixtures/coupons/bar-flat-short.step"),
+        52.,
+    );
+    for angle in [-58., 32.] {
+        let mut job = job.clone();
+        job.setups[0].origin.custom = Some(std::array::from_fn(|i| {
+            part.bbox.min[i].midpoint(part.bbox.max[i])
+        }));
+        let mut side = indexed_operation(targets::ROUGHING, angle);
+        side.targets = Some(Default::default());
+        side.overrides.insert("tool".into(), json!("em6"));
+        side.overrides.insert(
+            "heights".into(),
+            json!({
+                "clearance": {"from":"stockTop", "offset":20.},
+                "retract": {"from":"stockTop", "offset":4.},
+                "bottom": {"from":"stockTop", "offset":-3.},
+            }),
+        );
+        job.operations.push(side);
+        let planned = chipwise_cam::Planner::default()
+            .plan_with_final_stock_with_registry(
+                &part,
+                job,
+                crate::sessions::application_registry(),
+            )
+            .unwrap();
+        let op = &planned.job.operations[0];
+        assert_eq!(op.status.as_deref(), Some("planned"), "{:?}", op.reason);
+        let heights = &op.readouts["heights"];
+        assert_eq!(heights["levels"]["stockTop"], 26., "{heights}");
+        assert_eq!(heights["levels"]["stockBottom"], -26., "{heights}");
+        assert_eq!(heights["clearance"]["z"], 46., "{heights}");
+        assert_eq!(heights["retract"]["z"], 30., "{heights}");
+    }
+}

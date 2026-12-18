@@ -19,7 +19,7 @@ use chipwise_ops_prismatic::{
         bands::{BandedContour, WallBand, WallOptions},
     },
     facing::{self, CutDirection, Facing, FacingParams},
-    floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
+    floor::{FloorDirection, FloorFinish, FloorOpeningMode, FloorOptions, FloorPattern},
     holes::{Hole, HoleKind, Holes},
     trace::{self, Trace, TracePath},
 };
@@ -237,7 +237,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
         boundary_cleanup: false,
         direction: FloorDirection::Climb,
         detect_z: Some(0.0),
-        cut_over_holes_mm: 0.0,
+        opening_mode: FloorOpeningMode::Keep,
     });
     probe.plan(&pattern, FLAT, pattern.link_options(0.30, 0.27), |op| {
         op.region = None;

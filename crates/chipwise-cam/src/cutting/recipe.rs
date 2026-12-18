@@ -69,21 +69,26 @@ impl CutRecipe {
     /// values, even when the operation started from a recipe.
     pub fn parameter_source(calculated: &Value, field: &str) -> &'static str {
         if calculated["recipe"].is_string()
-            && match field {
-                "feed_mm_min" | "plunge_mm_min" => calculated["operation_kind"] != "tapping",
-                "spindle_rpm"
-                | "stepover_mm"
-                | "stepdown_mm"
-                | "peck_mm"
-                | "roughing_stepdown_mm"
-                | "roughing_stepover_mm"
-                | "roughing_feed_mm_min" => true,
-                _ => false,
-            }
+            && Self::supplies_parameter(field, calculated["operation_kind"] == "tapping")
         {
             "recipe"
         } else {
             "calc"
+        }
+    }
+
+    /// Whether this field can inherit a cutter recipe, when offered by the operation.
+    pub fn supplies_parameter(field: &str, feed_from_pitch: bool) -> bool {
+        match field {
+            "feed_mm_min" | "plunge_mm_min" => !feed_from_pitch,
+            "spindle_rpm"
+            | "stepover_mm"
+            | "stepdown_mm"
+            | "peck_mm"
+            | "roughing_stepdown_mm"
+            | "roughing_stepover_mm"
+            | "roughing_feed_mm_min" => true,
+            _ => false,
         }
     }
 

@@ -654,6 +654,7 @@ const DEPTH_FIELDS: &[&str] = &[
 fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
         let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        let display = chipwise_cam::spec::client_display(&id);
         if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
             feed_rows(&id, fields);
             linking_rows(fields);
@@ -685,6 +686,14 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            if field["native"].as_str().is_some_and(|native| {
+                chipwise_cam::cutting::CutRecipe::supplies_parameter(
+                    native,
+                    display.feed_from_pitch,
+                )
+            }) {
+                field["fromToolRecipe"] = json!(true);
+            }
             use chipwise_cam::spec::settings::{BREAKTHROUGH, HEIGHTS, LEAVE_FLOORS};
             // The exit control already carries the extra depth. The scalar
             // below it is a projection of that same request.
@@ -1445,6 +1454,34 @@ mod tests {
             }
         }
         assert_eq!(seen, [true; 4]);
+    }
+
+    #[test]
+    fn tool_recipe_fields_follow_the_operation_schema() {
+        use chipwise_cam::spec::OpKind;
+        let data = manifest();
+        let kinds = data["toolpathKinds"].as_array().unwrap();
+        let marked = |native: OpKind| {
+            kinds
+                .iter()
+                .find(|kind| kind["nativeKind"] == native)
+                .unwrap_or_else(|| panic!("Missing schema for {}", native.as_str()))["schema"]
+                ["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["tier"] != "hidden" && field["fromToolRecipe"] == true)
+                .filter_map(|field| field["key"].as_str())
+                .collect::<Vec<_>>()
+        };
+        let wrapped = marked(OpKind::WrappedPocket);
+        for key in ["rpm", "feed", "stepdown", "stepover"] {
+            assert!(wrapped.contains(&key), "{wrapped:?}");
+        }
+        let contour = marked(OpKind::OutsideProfile);
+        assert!(contour.contains(&"roughingStepdown"), "{contour:?}");
+        assert!(contour.contains(&"roughingStepover"), "{contour:?}");
+        assert_eq!(marked(OpKind::Tap), ["rpm"]);
     }
 
     /// Linking shows at most stay down within, entry, outside entry only,

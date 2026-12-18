@@ -449,6 +449,53 @@ fn indexed_roughing_holds_its_rapids_to_their_clearance_fresh_and_from_kept_stre
 }
 
 #[test]
+fn an_authored_retract_keeps_the_indexed_rapid_floor() {
+    let mut document = short_bar(&[32.]);
+    document.edit(|job| {
+        job.setups[0].origin.offset = Some([2., 0., 0.]);
+        job.operations[0].enabled = false;
+        job.operations[1].overrides.insert(
+            "heights".into(),
+            json!({
+                "clearance": {"from": "stockTop", "offset": 18.},
+                "retract": {"from": "stockTop", "offset": 2.},
+                "retraction": "full",
+            }),
+        );
+    });
+    let engine = Engine::new(EngineOptions::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let [path] = plan.toolpaths("top") else {
+        panic!("{:?}", plan.planned().operation_outcomes);
+    };
+    let heights = &plan.planned().job.operations[1].readouts["heights"];
+    assert_eq!(heights["clearance"]["z"], 25.);
+    assert_eq!(heights["retract"]["z"], 9.);
+    let origin: [f64; 3] = serde_json::from_value(heights["chart"]["originModel"].clone()).unwrap();
+    assert!((origin[0] - 2.).abs() < 1e-9, "{origin:?}");
+    let origin = chipwise_geom::Point3::from_array(origin);
+    let mut levels = path.spans.iter().filter_map(|span| {
+        let Span::ConstantAxis { axis, moves } = span else {
+            return None;
+        };
+        let level = |p: chipwise_geom::Point3| (p - origin).dot(axis.get());
+        Some((
+            level(moves.first()?.curve.start()),
+            level(moves.last()?.curve.end()),
+        ))
+    });
+    assert!(levels.next().unwrap().0 >= 25. - 1e-9);
+    assert!(levels.last().unwrap().1 >= 25. - 1e-9);
+    let verification = engine
+        .verify(&document, &plan, &SimControl::default())
+        .unwrap();
+    let posted = engine
+        .post(&document, &plan, &verification, &PostRequest::default())
+        .unwrap();
+    assert!(!posted.files.is_empty(), "held: {:?}", posted.held);
+}
+
+#[test]
 fn editing_the_second_index_reuses_the_first_roughing_path() {
     use chipwise_cam::OperationPlanningSource;
     let mut document = short_bar(&[90., 180.]);

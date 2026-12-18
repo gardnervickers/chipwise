@@ -7,6 +7,7 @@ use chipwise_cam::{
     spec::{self, ChipLoadUnit, settings as fields},
 };
 use chipwise_geom::FaceId;
+use chipwise_sim::motion::Timing;
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -218,6 +219,7 @@ pub(crate) fn snapshot(
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
                         let playback = motion.last_move_end - motion.first_move_start.unwrap_or_default();
                         view["playbackTime"] = json!(playback);
+                        view["timing"] = json!(motion.timing);
                         // Each trimmed stretch's seconds from the toolpath's start on its clock.
                         for error in view["errors"].as_array_mut().into_iter().flatten() {
                             if let Some(t) = motion.trim_time(error) {
@@ -287,12 +289,14 @@ pub(crate) fn snapshot(
             } else {
                 format!("{label} ({workholding})")
             };
+            let setup_motion = motion_summary.setups.get(&setup.id);
             let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
                 "rotaryReversed":setup.rotary_reversed,
                 "wcs":setup.work_offset,
 
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
-                "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
+                "playbackTime":setup_motion.map_or(0., |motion| motion.seconds),
+                "timing":setup_motion.map(|motion| motion.timing),
                 "workholding":workholding_setting});
             if !stale && let Some(assessment) = native.get("workholding_adequacy") {
                 let mut assessment = assessment.clone();
@@ -1707,14 +1711,13 @@ fn operation_geometry_groups(
     };
     let base_axial_stock = read("leaveFloors").and_then(Value::as_f64).unwrap_or(0.0);
     let inherited_opening_width = match read("openingMode").and_then(Value::as_str) {
-        Some("over" | "overAndInto") => read(CUT_OVER_HOLES)
-            .and_then(Value::as_f64)
-            .unwrap_or_default(),
-        _ => 0.0,
+        Some("over" | "overAndInto") => read(CUT_OVER_HOLES).and_then(Value::as_f64),
+        Some("keep") => Some(0.0),
+        _ => None,
     };
     groups
         .into_iter()
-        .map(|group| {
+        .map(|mut group| {
             let saved = op.group_overrides.iter().rposition(|entry| {
                 let mut faces = entry.selector.faces.clone();
                 faces.sort_unstable();
@@ -1722,13 +1725,18 @@ fn operation_geometry_groups(
             });
             let overrides =
                 saved.map_or_else(Map::new, |row| op.group_overrides[row].params.clone());
+            // Footprint reach has no equivalent numeric width. Only expose
+            // the width editor for an active filter or an authored override.
+            if inherited_opening_width.is_none() && !overrides.contains_key(CUT_OVER_HOLES) {
+                group.keys.retain(|&key| key != CUT_OVER_HOLES);
+            }
             let inherited: Map<_, _> = group
                 .keys
                 .iter()
                 .filter_map(|&key| {
                     let value = match key {
                         ADDITIONAL_AXIAL_STOCK => base_axial_stock,
-                        CUT_OVER_HOLES => inherited_opening_width,
+                        CUT_OVER_HOLES => inherited_opening_width?,
                         _ => read(key)
                             .and_then(Value::as_f64)
                             .or_else(|| feature_groups::default_value(op.kind, key))?,
@@ -1764,7 +1772,7 @@ fn operation_geometry_groups(
                 .iter()
                 .filter_map(|&key| match key {
                     ADDITIONAL_AXIAL_STOCK => Some((key.into(), json!("Additional axial stock"))),
-                    CUT_OVER_HOLES => Some((key.into(), json!("Cap opening width"))),
+                    CUT_OVER_HOLES => Some((key.into(), json!("Maximum opening width"))),
                     _ => None,
                 })
                 .collect();
@@ -2112,12 +2120,18 @@ fn readouts(
 
 #[derive(Default)]
 pub(crate) struct MotionSummary {
-    setup_times: HashMap<String, f64>,
+    setups: HashMap<String, SetupMotionSummary>,
     operations: HashMap<String, OperationMotionSummary>,
+}
+
+struct SetupMotionSummary {
+    seconds: f64,
+    timing: Timing,
 }
 
 #[derive(Default)]
 struct OperationMotionSummary {
+    timing: Option<Timing>,
     // Only the source moves named in collision outcomes need timing records.
     collision_moves: collision_clock::CollisionClock,
     first_move_start: Option<f64>,
@@ -2192,6 +2206,7 @@ pub(crate) fn built_times(
     Some(json!({
         "time": motion.seconds() - extra,
         "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default() - extra,
+        "timing": motion.timing,
     }))
 }
 
@@ -2216,9 +2231,14 @@ pub(crate) fn operation_motion_summary(
             continue;
         };
         let motion = playback.lowered();
-        summaries
-            .setup_times
-            .insert(setup.setup.clone(), playback.total_s());
+        let timing = playback.timing();
+        summaries.setups.insert(
+            setup.setup.clone(),
+            SetupMotionSummary {
+                seconds: playback.total_s(),
+                timing,
+            },
+        );
         if crate::program::has_collision(planned, &setup.setup) {
             for outcome in planned
                 .operation_outcomes
@@ -2236,7 +2256,7 @@ pub(crate) fn operation_motion_summary(
                     }
                 }
             }
-            collision_clock::record(&mut summaries, motion, &setup.toolpaths);
+            collision_clock::record(&mut summaries, motion, playback.moves(), &setup.toolpaths);
         }
         let mut active = None;
         for (movement, start, duration) in playback.moves() {
@@ -2276,11 +2296,9 @@ pub(crate) fn operation_motion_summary(
             }
         }
         for path in &setup.toolpaths {
-            summaries
-                .operations
-                .entry(path.op.0.clone())
-                .or_default()
-                .dwell += path
+            let summary = summaries.operations.entry(path.op.0.clone()).or_default();
+            summary.timing = Some(timing);
+            summary.dwell += path
                 .spans
                 .iter()
                 .filter_map(|span| match span {

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
+    pattern::PatternCtx,
     pipeline::{CancellationToken, PlanError, PlanErrorKind, Stage},
     select::Target,
 };
@@ -13,13 +14,71 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::OpId;
 
-use super::geometry::{Floors, Level};
+use super::{
+    FloorOpeningMode, combine,
+    geometry::{Floors, Level},
+    planar_at,
+};
 
+/// Expand the centre domain inside enclosed voids, preserving the exterior
+/// footprint. Return None when the original outline already describes it.
+pub(super) fn expanded_centres(
+    ctx: &PatternCtx<'_>,
+    geometry: &Floors<'_>,
+    level: &Level,
+    outline: &Region2,
+    mode: FloorOpeningMode,
+    reach: f64,
+    options: OffsetOptions,
+) -> Result<Option<Region2>, PlanError> {
+    let width = match mode {
+        FloorOpeningMode::Overhang if reach > 0. => None,
+        FloorOpeningMode::Over { max_width_mm }
+        | FloorOpeningMode::OverAndInto { max_width_mm }
+            if max_width_mm > 0. =>
+        {
+            Some(max_width_mm)
+        }
+        _ => return Ok(None),
+    };
+    let voids = caps(geometry, level, outline, width, options)
+        .map_err(|error| planar_at(ctx, "enclosed floor openings", error))?;
+    if voids.is_empty() {
+        return Ok(None);
+    }
+    // Rejoin the exact original rims before clipping to cutter reach.
+    // Trimming and rounding each cap in isolation can leave backtracking
+    // edges where the cap meets the same tessellated rim. Dilating the
+    // selected floor also accounts for selected islands inside a mouth.
+    let touching = if mode == FloorOpeningMode::Overhang {
+        Some(
+            outline
+                .offset(reach, options)
+                .map_err(|error| planar_at(ctx, "flat cutter reach", error))?
+                .region,
+        )
+    } else {
+        None
+    };
+    let mut expanded = outline.clone();
+    for void in voids {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        expanded = combine(ctx, &expanded, &void, BooleanOp::Union, options)?;
+    }
+    if let Some(region) = touching {
+        expanded = combine(ctx, &expanded, &region, BooleanOp::Intersection, options)?;
+    }
+    Ok(Some(expanded))
+}
+
+/// Return entire voids bounded by the selected outline. An explicit bridge
+/// must fit its width limit and have an unobstructed mouth. With no width
+/// limit the caller clips the voids to actual cutter reach.
 pub(super) fn caps(
     geometry: &Floors<'_>,
     rim: &Level,
     outline: &Region2,
-    max_width: f64,
+    max_width: Option<f64>,
     options: OffsetOptions,
 ) -> Result<Vec<Region2>, Plane2dError> {
     if outline
@@ -35,11 +94,12 @@ pub(super) fn caps(
         let opening = Region2::from_contours(vec![hole.clone()], options.tolerance_mm)?;
         // Limit the diameter of the largest circle that fits the mouth.
         // Retain equality within the chart construction tolerance.
-        if !opening
-            .offset(-(max_width / 2.0 + options.tolerance_mm), options)?
-            .region
-            .components()
-            .is_empty()
+        if let Some(max_width) = max_width
+            && !opening
+                .offset(-(max_width / 2.0 + options.tolerance_mm), options)?
+                .region
+                .components()
+                .is_empty()
         {
             continue;
         }
@@ -50,9 +110,18 @@ pub(super) fn caps(
             .components()
             .is_empty()
         {
-            continue;
+            if max_width.is_some() {
+                continue;
+            }
+            let free = opening
+                .boolean(&obstacles, BooleanOp::Difference, options)?
+                .region;
+            if !free.components().is_empty() {
+                caps.push(free);
+            }
+        } else {
+            caps.push(opening);
         }
-        caps.push(opening);
     }
     Ok(caps)
 }
@@ -101,7 +170,9 @@ pub(super) fn floor_faces(
             .geometry
             .outline(&rim.triangles, options)
             .map_err(planar)?;
-        for cap in caps(&source.geometry, rim, &outline, max_width, options).map_err(planar)? {
+        for cap in
+            caps(&source.geometry, rim, &outline, Some(max_width), options).map_err(planar)?
+        {
             let expanded = cap
                 .offset(options.tolerance_mm, options)
                 .map_err(planar)?

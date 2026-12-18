@@ -3,7 +3,7 @@
 // made, and what the edit changed for every toolpath. The job it is compared
 // with is the one an edit preview started from (S.preview.baseJob), or the
 // job before a reorder until the next change to the job.
-import { clockReading, consequences, liveWords, partialJob, plainTargets, summary } from '../../contracts/feedback.js';
+import { clockReading, clockTiming, consequences, liveWords, partialJob, plainTargets, summary } from '../../contracts/feedback.js';
 import { hasPlan, rechecking } from '../../contracts/status.js';
 import { S, redraw, viewport } from './state.ts';
 import { keptRow, pathShown, planning } from './plan.ts';
@@ -37,7 +37,8 @@ function settledClock() {
 }
 
 // The last settled clock of each job, read while the next plan is made.
-const settledTimes = new Map<string, {total: number | null, setups: Map<string, number>}>();
+type SettledTime = {seconds: number, timing: string | null};
+const settledTimes = new Map<string, {total: SettledTime | null, setups: Map<string, SettledTime>}>();
 
 // The job clock's reading and the word beside it (contracts/feedback.js
 // clockReading): this plan's, the settled one before it, or the toolpaths
@@ -45,12 +46,19 @@ const settledTimes = new Map<string, {total: number | null, setups: Map<string, 
 export function clockState(setup: string | null = null, t: number | null = null) {
   const job = S.job, current = settledClock(), scope = setup ?? S.focus;
   // A focused setup's clock must never stand in for the whole job.
-  if (current) settledTimes.set(job!.jobId, {total:S.focus ? null : S.timeline.total, setups:new Map(S.timeline.setups.map((s: any) => [s.id, s.t1 - s.t0]))});
+  if (current) settledTimes.set(job!.jobId, {
+    total:S.focus ? null : {seconds:S.timeline.total, timing:clockTiming(S.timeline)},
+    setups:new Map(S.timeline.setups.map((s: any) => [s.id, {seconds:s.t1 - s.t0, timing:clockTiming(S.timeline, s.id)}])),
+  });
   // An edit preview reads the job it started from until it has its own.
   const before = current ? null : settledTimes.get(S.jobId!) ?? (S.preview ? settledTimes.get(S.preview.baseId) : null);
   const previous = before ? scope == null ? before.total : before.setups.get(scope) ?? null : null;
-  const reading = clockReading(S.timeline, {t, setup, current, previous, making:Boolean(S.gen), partial:partialJob(job, scope)});
-  return {...reading, tag:reading.tag ?? (current && rechecking(job) ? 'checking' : null)};
+  const partial = partialJob(job, scope) || S.timeline.setups.some((s: any) =>
+    (scope == null || s.id === scope) && s.timeline?.timingPartial);
+  const reading = clockReading(S.timeline, {t, setup, current, previous:previous?.seconds ?? null, making:Boolean(S.gen), partial});
+  const timing = reading.tag === 'previous' && previous ? previous.timing
+    : clockTiming(S.timeline, scope, reading.tag === 'so far');
+  return {...reading, ...(timing ? {timing} : {}), tag:reading.tag ?? (current && rechecking(job) ? 'checking' : null)};
 }
 
 // ---------- the open toolpath ----------

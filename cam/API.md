@@ -411,11 +411,16 @@ An adjustment may be negative if its total stays finite and nonnegative.
 An explicit `cutOverHoles` value gives the maximum enclosed opening width
 for a cap on that row. Zero keeps the opening. The cap defines pass geometry.
 The operation opening policy supplies the default when the row has no cap
-setting. Flat finish defaults to machining over enclosed openings up to one
-tool diameter wide. Changing the tool updates the inherited width. An explicit
-width stays fixed. Keep openings excludes tool centers from openings, which
-can leave narrow crescents beside walls. Crossing a mouth does not select
-its floor for machining.
+setting. Flat Finish defaults to `openingMode: "overhang"` (Finish to edges).
+The cutter center may move beyond a rim while its flat bottom overlaps the
+selected floor. This mode has no width setting. `"keep"` excludes tool
+centers from openings, which can leave narrow crescents beside walls.
+`"over"` bridges openings up to the maximum width. `"overAndInto"` also
+targets their modeled lower floors within the height limits. These two
+modes use one tool diameter unless the operator supplies a width.
+An explicit operation width without a mode requests `"over"`. An explicit
+mode always takes precedence. A per-group cap bridges at the selected
+height only.
 
 Preserve the order and authored settings of other rows. Send only local
 settings in the patch. Remove a field to inherit its operation value and

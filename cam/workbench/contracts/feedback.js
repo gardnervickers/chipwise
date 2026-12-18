@@ -7,6 +7,23 @@
 import { hasPlan } from './status.js';
 import { clock } from '../src/lib/format.ts';
 
+export function combinedTiming(records) {
+  const bases = new Set(records.map((record) => record.timing).filter(Boolean));
+  return bases.size > 1 ? 'mixed' : bases.values().next().value ?? null;
+}
+
+// Only the controller estimate includes the configured path mode. Keep the
+// individual path clocks distinct for comparisons even with the same label.
+export const timingLabel = (basis) => !basis || basis === 'controller' ? null
+  : basis === 'mixed' ? 'mixed estimate' : 'path estimate';
+
+export function timingTitle(basis) {
+  if (basis === 'controller') return 'Controller estimate using the configured path mode';
+  if (basis === 'mixed') return 'Combines estimates from different timing methods';
+  if (timingLabel(basis)) return 'Fallback estimate from planned motion';
+  return undefined;
+}
+
 // ---------- the job clock while a plan is being made ----------
 
 // The clock keeps a toolpath still being made at a guessed length (its last
@@ -42,6 +59,12 @@ export function clockReading(timeline, {t = null, setup = null, current = true, 
   // Everything is made but this plan is not settled, and there is none
   // before it: its own times, said to be so.
   return {total:whole(), at:null, tag:making ? 'simulating' : 'previous'};
+}
+
+export function clockTiming(timeline, setup = null, subtotal = false) {
+  const spans = setup == null ? timeline.spans : timeline.spans.filter((s) => s.setup === setup);
+  const end = subtotal ? spans.findIndex((s) => s.pending) : -1;
+  return combinedTiming(end < 0 ? spans : spans.slice(0, end));
 }
 
 // ---------- the open toolpath ----------
@@ -166,6 +189,7 @@ export function consequences(before, after) {
   const moved = movedOps(was, now);
   const ops = new Map();
   let membership = false;
+  let changedTiming = false;
   for (const [id, {op}] of now) {
     const old = was.get(id)?.op;
     if (!old) {
@@ -184,7 +208,12 @@ export function consequences(before, after) {
         c.cuts = b ? 'started' : 'stopped';
         membership = true;
         if (!b && missing(op)) c.missing = true;
-      } else if (a && Math.abs(opSeconds(op) - opSeconds(old)) >= .5) c.time = {before:opSeconds(old), after:opSeconds(op)};
+      } else if (a && (op.timing ?? null) !== (old.timing ?? null)) {
+        changedTiming = true;
+      } else if (a && Math.abs(opSeconds(op) - opSeconds(old)) >= .5) {
+        c.time = {before:opSeconds(old), after:opSeconds(op)};
+        if (op.timing) c.time.timing = op.timing;
+      }
     }
     if (Object.keys(c).length) ops.set(id, c);
   }
@@ -192,7 +221,11 @@ export function consequences(before, after) {
   if (known && removed.some(cuts)) membership = true;
   const total = {before:settled(before) ? jobSeconds(before) : null, after:known ? jobSeconds(after) : null,
     partialBefore:partialJob(before), partialAfter:known && partialJob(after)};
+  const timingBefore = combinedTiming(before.setups.filter((s) => s.time > 0));
+  const timingAfter = combinedTiming(after.setups.filter((s) => s.time > 0));
+  if (timingBefore || timingAfter) Object.assign(total, {timingBefore, timingAfter});
   total.delta = total.before != null && total.after != null && !membership && !total.partialBefore && !total.partialAfter
+    && !changedTiming && timingBefore === timingAfter
     ? total.after - total.before : null;
   return {ops, removed, total, membership, known};
 }
@@ -225,15 +258,16 @@ export function summary(cq, name, open = null, most = 2, said = new Set()) {
     if (c.moved) moved = true;
   }
   const own = open && cq.ops.get(open)?.time;
-  if (own) words.push(`${name(open)} ${clock(own.before)} → ${clock(own.after)}`);
+  if (own) words.push(`${name(open)} ${clock(own.before)} → ${clock(own.after)}${timingLabel(own.timing) ? ` ${timingLabel(own.timing)}` : ''}`);
   for (const w of [few(none, 'no toolpath'), few(skipped, 'no cuts, not in the program'), few(started, 'now cut' + (started.length === 1 ? 's' : '')),
     few(cq.removed.map(name), 'removed'), few(added, 'added')]) if (w) words.push(w);
   // The job's time compares once both plans are settled, never before; a
   // time without a toolpath that has none is partial and gets no delta.
-  const {before, after, delta, partialBefore, partialAfter} = cq.total;
-  const job = (s, partial) => `${clock(s)}${partial ? ' partial' : ''}`;
-  if (before != null && after != null && (Math.abs(after - before) >= .5 || cq.membership || partialBefore !== partialAfter)) {
-    words.push(`Job ${job(before, partialBefore)} → ${job(after, partialAfter)}${delta != null ? ` (${signed(delta)})` : ''}`);
+  const {before, after, delta, partialBefore, partialAfter, timingBefore, timingAfter} = cq.total;
+  const job = (s, partial, timing) => [clock(s), partial && 'partial', timingLabel(timing)
+    ?? (timingBefore !== timingAfter && timing === 'controller' ? 'controller estimate' : null)].filter(Boolean).join(' ');
+  if (before != null && after != null && (Math.abs(after - before) >= .5 || cq.membership || partialBefore !== partialAfter || timingBefore !== timingAfter)) {
+    words.push(`Job ${job(before, partialBefore, timingBefore)} → ${job(after, partialAfter, timingAfter)}${delta != null ? ` (${signed(delta)})` : ''}`);
   }
   if (moved) words.push('Order changed');
   if (selection.length) words.push(few(selection, 'selection changed'));

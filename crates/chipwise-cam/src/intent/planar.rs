@@ -66,8 +66,6 @@ pub struct FloorIntent {
     pub floor_allowance_mm: f64,
     /// Stock left against walls and islands.
     pub wall_allowance_mm: f64,
-    /// Maximum opening width to cross at the programmed depth.
-    pub cut_over_holes_mm: f64,
     /// The operation's policy for qualifying enclosed openings.
     #[serde(default)]
     pub opening_mode: FloorOpeningMode,

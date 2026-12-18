@@ -66,7 +66,8 @@ function prepareTimeline(manifest) {
     // check's, and are empty until then.
     verified:manifest.verified !== false, built:manifest.built, stockPitchMm:manifest.stockPitchMm,
     stockInspection:manifest.stockInspection === true,
-    joints, jointIndex, kinematics, ops, tools, problems, count, total,
+    joints, jointIndex, kinematics, ops, tools, problems, count, total, timing:manifest.timing,
+    timingPartial:manifest.timingPartial === true,
     t0:Float64Array.from(segments.t0),
     t1:Float64Array.from(segments.t1),
     kind:Uint8Array.from(segments.kind),

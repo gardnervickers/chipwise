@@ -43,16 +43,35 @@ pub enum FloorDirection {
 }
 
 /// How to treat fully enclosed openings in the selected floor outline.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Only `OverAndInto` can add modeled floor faces during target resolution.
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FloorOpeningMode {
-    /// Preserve openings in the floor outline.
+    /// Allow the centre off the rim while the cutter flat still overlaps the floor.
     #[default]
+    Overhang,
+    /// Keep centres out of every opening.
     Keep,
-    /// Generate passes across qualifying mouths at the selected floor height.
-    Over,
-    /// Also request modeled floors inside the qualifying mouths.
-    OverAndInto,
+    /// Bridge qualifying mouths at the selected height.
+    Over {
+        /// Largest inscribed diameter of a qualifying opening.
+        max_width_mm: f64,
+    },
+    /// Bridge qualifying mouths and request their modeled floors.
+    OverAndInto {
+        /// Largest inscribed diameter of a qualifying opening.
+        max_width_mm: f64,
+    },
+}
+
+impl FloorOpeningMode {
+    /// Explicit width filter, independent of cutter reach.
+    pub fn max_width_mm(self) -> Option<f64> {
+        match self {
+            Self::Overhang | Self::Keep => None,
+            Self::Over { max_width_mm } | Self::OverAndInto { max_width_mm } => Some(max_width_mm),
+        }
+    }
 }
 
 fn outline_options(tolerance: &ToleranceBudget) -> OffsetOptions {
@@ -77,6 +96,17 @@ pub struct FloorPlane {
     /// A local cap width replaces the operation policy for this floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_width_mm: Option<f64>,
+}
+
+impl FloorPlane {
+    /// A group cap replaces the operation policy for this plane and never
+    /// selects another floor, even if other groups request lower faces.
+    pub fn opening_mode(&self, inherited: FloorOpeningMode) -> FloorOpeningMode {
+        match self.opening_width_mm {
+            None => inherited,
+            Some(max_width_mm) => FloorOpeningMode::Over { max_width_mm },
+        }
+    }
 }
 
 /// An exact set of selected faces sharing one machining objective.
@@ -333,12 +363,9 @@ pub struct FloorOptions {
     pub direction: FloorDirection,
     /// Optional setup-local Z at which to detect flats.
     pub detect_z: Option<f64>,
-    /// Treat openings inside a flat (holes, bores, lower pockets) up to this
-    /// width as filled, so passes run straight across them at the floor
-    /// height instead of breaking, tracing their edges or linking around
-    /// them. Zero keeps every opening. Material that stands above the floor
-    /// is still avoided.
-    pub cut_over_holes_mm: f64,
+    /// Centre travel at the selected height. Resolve any requested lower
+    /// floors with `FloorResolution::opening_floor_faces` before planning.
+    pub opening_mode: FloorOpeningMode,
 }
 
 /// Plan on a plane chart normal to the setup's fixed tool axis. Use zero
@@ -465,8 +492,10 @@ impl<'a> FloorFinish<'a> {
             && self
                 .ramp_skin
                 .is_none_or(|skin| skin.is_finite() && skin >= 0.0)
-            && options.cut_over_holes_mm.is_finite()
-            && options.cut_over_holes_mm >= 0.0)
+            && options
+                .opening_mode
+                .max_width_mm()
+                .is_none_or(|w| w.is_finite() && w >= 0.0))
         {
             return Err(invalid(
                 ctx,
@@ -578,7 +607,7 @@ impl<'a> FloorFinish<'a> {
                 depth,
                 corner,
                 options.wall_allowance_mm,
-                plane.opening_width_mm.unwrap_or(options.cut_over_holes_mm),
+                plane.opening_mode(options.opening_mode),
                 run_out,
                 geom_options,
             )?;
@@ -1572,7 +1601,7 @@ fn permute_rows(rows: &mut [Pass], order: Vec<usize>) {
 
 impl Pattern for FloorFinish<'_> {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/15");
+        h.write_str("chipwise/floor-finish/16");
         if let Some(skin) = self.ramp_skin {
             h.write_str("ramp-entry");
             h.write_f64(skin);
@@ -1589,10 +1618,7 @@ impl Pattern for FloorFinish<'_> {
         }
         h.write_value(&options.detect_z);
         h.write_value(&options.boundary_cleanup);
-        if options.cut_over_holes_mm != 0.0 {
-            h.write_str("cut-over-holes");
-            h.write_f64(options.cut_over_holes_mm);
-        }
+        h.write_value(&options.opening_mode);
         h.write_str(match options.direction {
             FloorDirection::Climb => "climb",
             FloorDirection::Conventional => "conventional",
@@ -1837,7 +1863,7 @@ mod tests {
             boundary_cleanup: false,
             direction: FloorDirection::Climb,
             detect_z: None,
-            cut_over_holes_mm: 0.0,
+            opening_mode: FloorOpeningMode::Keep,
         };
         let group = FloorGroupAllowance {
             faces: [FaceId(1)].into(),
@@ -2012,7 +2038,7 @@ mod tests {
                 boundary_cleanup: false,
                 direction: FloorDirection::Climb,
                 detect_z: None,
-                cut_over_holes_mm: 0.0,
+                opening_mode: FloorOpeningMode::Keep,
             })
             .link_options(0.3, 0.3);
             assert!(links.transfers.drop_beside_stock_rim > 0.0, "{pattern:?}");
@@ -2070,7 +2096,7 @@ mod tests {
             boundary_cleanup: false,
             direction: FloorDirection::Climb,
             detect_z: None,
-            cut_over_holes_mm: 0.0,
+            opening_mode: FloorOpeningMode::Keep,
         })
         .fill(&ctx, &region, Some(&grown), options, &mut passes)
         .unwrap();
@@ -2134,7 +2160,7 @@ mod tests {
                 boundary_cleanup: false,
                 direction: FloorDirection::Climb,
                 detect_z: None,
-                cut_over_holes_mm: 0.0,
+                opening_mode: FloorOpeningMode::Keep,
             })
             .fill(
                 &ctx,
@@ -2220,7 +2246,7 @@ mod tests {
                     boundary_cleanup: false,
                     direction,
                     detect_z: None,
-                    cut_over_holes_mm: 0.,
+                    opening_mode: FloorOpeningMode::Keep,
                 });
                 let mut passes = Vec::new();
                 pattern
@@ -2367,7 +2393,7 @@ mod tests {
                     boundary_cleanup: false,
                     direction,
                     detect_z: None,
-                    cut_over_holes_mm: 0.,
+                    opening_mode: FloorOpeningMode::Keep,
                 })
                 .fill(
                     &ctx,
@@ -2478,7 +2504,7 @@ mod tests {
                     boundary_cleanup: false,
                     direction: FloorDirection::Climb,
                     detect_z: None,
-                    cut_over_holes_mm: 0.0,
+                    opening_mode: FloorOpeningMode::Keep,
                 });
                 let paths = |region: &Region2, right: bool| {
                     let mut passes = Vec::new();
@@ -2547,7 +2573,7 @@ mod tests {
                 boundary_cleanup: false,
                 direction,
                 detect_z: None,
-                cut_over_holes_mm: 0.0,
+                opening_mode: FloorOpeningMode::Keep,
             })
             .fill(&ctx, &region, None, OffsetOptions::default(), &mut passes)
             .unwrap();

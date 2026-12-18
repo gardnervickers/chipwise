@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { atTime } from '../../sim.js';
+import { clockTiming, timingTitle } from '../../contracts/feedback.js';
 import { api } from '../api.ts';
 import { S, clockSig, toast, version, viewport } from '../app/state.ts';
 import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection } from '../app/stockInspection.ts';
@@ -133,7 +134,7 @@ function Inspector({w}: {w: Inspection}) {
   return <section class={'stock-section' + (right ? ' dock-right' : '')} aria-label="Stock inspection">
     <header>
       <b>Stock section</b>
-      <span class="num" title={'Planned playback · Revision ' + w.rev}>S{which + 1} · {clock(t)}</span>
+      <span class="num" title={[timingTitle(clockTiming(S.timeline)) ?? 'Planned playback', `Revision ${w.rev}`].join(' · ')}>S{which + 1} · {clock(t)}</span>
       <IconButton icon="panel" class="section-dock" label={'Move stock section to the ' + (right ? 'left' : 'right')} small onClick={() => dock(!right)} />
       <IconButton icon="close" label="Close stock inspection (Esc)" small onClick={closeInspection} />
     </header>

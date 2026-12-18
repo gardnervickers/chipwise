@@ -17,6 +17,9 @@ use super::{Setting, StrategySpec, settings};
 /// Workbench and native key for the heights object.
 pub const KEY: &str = "heights";
 
+/// Exact blank levels when the indexed stock box is only an enclosure.
+pub(crate) const STOCK_LEVELS: &str = "stock_height_levels";
+
 /// Default offsets used when a set height refers to an unset one. They
 /// match Fusion's defaults so a copied setup resolves the same way.
 const DEFAULT_RETRACT_ABOVE_STOCK: f64 = 5.0;
@@ -566,7 +569,8 @@ pub struct HeightFrame {
 
 impl HeightFrame {
     /// Read an operation-local setup: `stock` and `part_bounds` in the
-    /// chart, and `origin_model`/`rotation` locating that chart.
+    /// chart, and `origin_model`/`rotation` locating that chart. When the
+    /// chart has exact stock levels, they take precedence over the enclosure.
     pub fn from_setup(setup: &Value) -> Result<Self, String> {
         let level = |value: &Value, what: &str| {
             value
@@ -583,11 +587,22 @@ impl HeightFrame {
             return Err("The setup tool axis is invalid.".into());
         }
         let stock = &setup["stock"];
+        let [stock_bottom, stock_top] = if let Some(levels) = setup.get(STOCK_LEVELS) {
+            [
+                level(&levels[0], "stock bottom")?,
+                level(&levels[1], "stock top")?,
+            ]
+        } else {
+            [
+                level(&stock["min"][2], "stock bottom")?,
+                level(&stock["max"][2], "stock top")?,
+            ]
+        };
         let part = &setup["part_bounds"];
         Ok(Self {
             surface: HeightSurface::Plane,
-            stock_top: level(&stock["max"][2], "stock top")?,
-            stock_bottom: level(&stock["min"][2], "stock bottom")?,
+            stock_top,
+            stock_bottom,
             model_top: level(&part["max"][2], "model top")?,
             model_bottom: level(&part["min"][2], "model bottom")?,
             origin,

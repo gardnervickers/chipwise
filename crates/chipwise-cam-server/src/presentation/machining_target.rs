@@ -4,9 +4,9 @@
 
 use chipwise::strategy::select::{Selection, Target as Scope};
 use chipwise_cam::intent::{
-    Bands, ChamferIntent, ContourDirection, HoleIntent, HoleKind, HoleStop, MachiningIntent,
-    ProfileIntent, RestSource, RotaryBandIntent, RoughingIntent, SlotEnd, SurfaceFinish,
-    SurfaceIntent, SwarfInput, TabPlane, Target, Traversal, WallIntent,
+    Bands, ChamferIntent, ContourDirection, FloorOpeningMode, HoleIntent, HoleKind, HoleStop,
+    MachiningIntent, ProfileIntent, RestSource, RotaryBandIntent, RoughingIntent, SlotEnd,
+    SurfaceFinish, SurfaceIntent, SwarfInput, TabPlane, Target, Traversal, WallIntent,
 };
 use chipwise_geom::PointIn;
 use serde::Serialize;
@@ -167,9 +167,6 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                 mm("Floor stock", goal.floor_allowance_mm),
                 mm("Wall stock", goal.wall_allowance_mm),
             ];
-            if goal.cut_over_holes_mm > 0. {
-                facts.push(mm("Cross openings up to", goal.cut_over_holes_mm));
-            }
             if !goal.opening_floor_faces.is_empty() {
                 facts.push(fact(
                     "Additional floor faces",
@@ -181,6 +178,18 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                     vec![
                         mm("Modeled floor Z", plane.nominal_floor_z),
                         mm("Cut Z", plane.cut_z),
+                        match plane.opening_mode(goal.opening_mode) {
+                            FloorOpeningMode::Overhang => {
+                                fact("Cutter center", "May overhang rims")
+                            }
+                            FloorOpeningMode::Over { max_width_mm }
+                            | FloorOpeningMode::OverAndInto { max_width_mm }
+                                if max_width_mm > 0. =>
+                            {
+                                mm("Cross openings up to", max_width_mm)
+                            }
+                            _ => fact("Cutter center", "Keep out of openings"),
+                        },
                     ]
                 }),
                 |i| format!("Level {}", i + 1),

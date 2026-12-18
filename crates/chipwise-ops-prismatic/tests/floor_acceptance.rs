@@ -14,7 +14,9 @@ use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_gcode::contract::SegmentKind;
 use chipwise_geom::{Curve3, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
+use chipwise_ops_prismatic::floor::{
+    FloorDirection, FloorFinish, FloorOpeningMode, FloorOptions, FloorPattern,
+};
 use chipwise_sim::motion::interpret_with_kinematics;
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Feed, MoveKind, Span};
@@ -289,7 +291,7 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
                 zigzag: false,
             },
             boundary_cleanup,
-            cut_over_holes_mm: 0.0,
+            opening_mode: FloorOpeningMode::Keep,
         };
         // The enclosed coupon has no forward entry below the stock skin, so
         // each stroke is entered by a straight drop beside the wall. The
@@ -431,7 +433,7 @@ fn coupon_options(kind: Coupon) -> FloorOptions {
             Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
         },
         boundary_cleanup: false,
-        cut_over_holes_mm: 0.0,
+        opening_mode: FloorOpeningMode::Keep,
     }
 }
 

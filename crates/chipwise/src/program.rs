@@ -20,6 +20,7 @@ use chipwise_post::{
     PathMode,
     tcp::{self, ToolAssignment},
 };
+use chipwise_sim::motion::Timing;
 use chipwise_toolpath::{MachineEvent, Span};
 
 use serde_json::Value;
@@ -52,8 +53,9 @@ pub struct PlaybackProgram {
 
 impl PlaybackProgram {
     /// Match the post's path mode without emitting or decoding a program.
-    /// Only an explicit blend needs to sweep for per-operation caps. A
-    /// preview that cannot be posted still has the lowering's own clock.
+    /// A retained planning collision does not change the controller model
+    /// of physically lowered motion. An explicit blend needs certified caps,
+    /// and nominal preview motion after failed lowering uses its own clock.
     pub fn build(
         part: &Part,
         planned: &Planned,
@@ -63,14 +65,12 @@ impl PlaybackProgram {
         preview: bool,
     ) -> Result<Self, ChainError> {
         let preview = preview || has_collision(planned, &program.setup);
-        let mut model = (!preview)
-            .then(|| {
-                let dialect = crate::post::lookup(&planned.job.postprocessor).ok()?;
-                let options = crate::post::tcp_options(planned, None).ok()?;
-                let options = crate::post::for_dialect(dialect.as_ref(), &options);
-                Some((dialect, options))
-            })
-            .flatten();
+        let mut model = (|| {
+            let dialect = crate::post::lookup(&planned.job.postprocessor).ok()?;
+            let options = crate::post::tcp_options(planned, None).ok()?;
+            let options = crate::post::for_dialect(dialect.as_ref(), &options);
+            (!preview || options.path_mode != Some(PathMode::Blend)).then_some((dialect, options))
+        })();
         let certify = model
             .as_mut()
             .map(|(_, options)| options)
@@ -78,16 +78,27 @@ impl PlaybackProgram {
         let (setup, _) = LoweredSetup::build_inner(
             part, planned, program, canceled, certify, memo, preview, None,
         )?;
-        let controller = model.and_then(|(dialect, options)| {
-            chain::controller_times(&setup.lowering, dialect.as_ref(), &options)
-                .ok()
-                .flatten()
-        });
+        let controller = model
+            .filter(|_| !setup.lowering.used_nominal_motion())
+            .and_then(|(dialect, options)| {
+                chain::controller_times(&setup.lowering, dialect.as_ref(), &options)
+                    .ok()
+                    .flatten()
+            });
         Ok(Self { setup, controller })
     }
 
     pub fn lowered(&self) -> &Lowered {
         &self.setup.lowering.lowered
+    }
+
+    /// Model that supplies this playback clock.
+    pub fn timing(&self) -> Timing {
+        if self.controller.is_some() {
+            Timing::Controller
+        } else {
+            Timing::Feed
+        }
     }
 
     /// Setup seconds, including dwell before, between and after moves.

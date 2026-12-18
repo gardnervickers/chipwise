@@ -13,7 +13,7 @@ import { S, clockSig, redraw, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
 import { clockState, lightOp, noteReorder, opConsequence, planWarning, previousTimes } from '../app/feedback.ts';
-import { signed } from '../../contracts/feedback.js';
+import { signed, timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { insertionPoint, needsLine } from '../../contracts/construct.js';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { openActiveAdder, openAdder, openPanel, select, setFocus, showSetup, togglePanel } from '../app/select.ts';
@@ -187,8 +187,8 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
     <span class="op-row-meta num">{a != null && <span class="op-index">A{rotaryDirection(a)}°</span>}
       {/* A built path does not update the snapshot's time. */}
       {draft ? <span class="drafttag">Draft</span>
-        : <span>{off ? 'off' : time ? <>{previous && <small class="clock-tag">was </small>}{clock(time)}</> : ''}</span>}
-      {cq?.time && <span class="cq-d" title={`Was ${clock(cq.time.before)}`}>{signed(cq.time.after - cq.time.before)}</span>}
+        : <span title={!off && time ? timingTitle(shown.timing) : undefined}>{off ? 'off' : time ? <>{previous && <small class="clock-tag">was </small>}{clock(time)}{timingLabel(shown.timing) && <small class="clock-tag quiet"> {timingLabel(shown.timing)}</small>}</> : ''}</span>}
+      {cq?.time && <span class="cq-d" title={[`Was ${clock(cq.time.before)}`, timingTitle(cq.time.timing)].filter(Boolean).join(' · ')}>{signed(cq.time.after - cq.time.before)}</span>}
     </span>
   </button>;
 }
@@ -225,6 +225,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
   const time = S.timeline.setups.find((x: any) => x.id === setup.id), reading = time && clockState(setup.id);
   const seconds = !time ? setup.time : reading.tag === 'so far' ? null : reading.total;
   const tag = !time ? previousTimes() ? 'was' : null : reading.tag === 'previous' ? 'was' : reading.tag;
+  const timing = time ? reading.timing : setup.timing;
   const fold = (e: Event) => {
     e.stopPropagation();
     S.shut ??= new Set();
@@ -239,7 +240,7 @@ function SetupBlock({setup, index, drag}: {setup: any, index: number, drag: Drag
       <button class="chev" onClick={fold} aria-label={shut ? 'Unfold' : 'Fold'} title={shut ? 'Unfold' : 'Fold'}><svg viewBox="0 0 12 12"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg></button>
       <span class="sq">S{index + 1}</span>
       <span class="t"><b>Setup {index + 1}</b><small>{setupSub(setup)}</small></span>
-      <span class="num">{seconds ? <>{tag && tag !== 'checking' && <small class="clock-tag">{tag} </small>}{clock(seconds)}</> : ''}</span>
+      <span class="num" title={seconds ? timingTitle(timing) : undefined}>{seconds ? <>{tag && tag !== 'checking' && <small class="clock-tag">{tag} </small>}{clock(seconds)}{timingLabel(timing) && <small class="clock-tag quiet"> {timingLabel(timing)}</small>}</> : ''}</span>
       <button class="lock" onClick={(e) => { e.stopPropagation(); setFocus(focused ? null : setup.id); }} aria-pressed={focused} title={lock} aria-label={lock}>
         <svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="3.6" /><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2" /></svg>
       </button>
@@ -271,7 +272,7 @@ export function Browser() {
     <div class="phead">
       <IconButton icon="panel" label="Hide the job" onClick={() => { S.leftOpen = false; redraw(); }} />
       <h2>Job</h2>
-      {total > 0 && reading.total != null && <span class="num">{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') &&<small class="clock-tag on">{reading.tag}</small>}</span>}
+      {total > 0 && reading.total != null && <span class="num" title={timingTitle(reading.timing)}>{clock(reading.total)}{(reading.tag && reading.tag !== 'checking') && <small class="clock-tag on">{reading.tag}</small>}{timingLabel(reading.timing) && <small class="clock-tag quiet">{timingLabel(reading.timing)}</small>}</span>}
       {job && (job.setups.length
         ? <button class="btn small" onClick={openActiveAdder} title="Add a toolpath to the setup in view (A)"><Icon name="plus" />Add</button>
         : <button class="btn small" disabled={!job.settings?.machine?.profileId} onClick={() => void addSetup()} title="Add a setup in the model orientation"><Icon name="plus" />Setup</button>)}

@@ -164,15 +164,7 @@ impl NextPlanner for Planner {
                 .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
         })?;
         let diameter = tool["diameter"].as_f64().unwrap_or(0.0);
-        let opening_mode = match parameter(op, &FLOOR_OPENINGS).map(Value::as_str) {
-            Some(Some("keep")) => FloorOpeningMode::Keep,
-            None | Some(Some("over")) => FloorOpeningMode::Over,
-            Some(Some("overAndInto")) => FloorOpeningMode::OverAndInto,
-            _ => return Err(error("Choose how to machine floor openings.".into())),
-        };
-        let cut_over_holes_mm = if opening_mode == FloorOpeningMode::Keep {
-            0.0
-        } else {
+        let opening_width = || {
             let width = number(&CUT_OVER_HOLES, diameter)?;
             if width < 0.0 {
                 return Err(error(format!(
@@ -180,7 +172,18 @@ impl NextPlanner for Planner {
                     CUT_OVER_HOLES.key()
                 )));
             }
-            width
+            Ok(width)
+        };
+        let opening_mode = match parameter(op, &FLOOR_OPENINGS).map(Value::as_str) {
+            None | Some(Some("overhang")) => FloorOpeningMode::Overhang,
+            Some(Some("keep")) => FloorOpeningMode::Keep,
+            Some(Some("over")) => FloorOpeningMode::Over {
+                max_width_mm: opening_width()?,
+            },
+            Some(Some("overAndInto")) => FloorOpeningMode::OverAndInto {
+                max_width_mm: opening_width()?,
+            },
+            _ => return Err(error("Choose how to machine floor openings.".into())),
         };
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
         let max_depth = number(&STEPDOWN, nominal_skin)?;
@@ -237,17 +240,18 @@ impl NextPlanner for Planner {
             .map_err(Into::into)
         };
         let floors = resolve_floors(&selection.target)?;
-        let opening_floor_faces = if opening_mode == FloorOpeningMode::OverAndInto {
-            floors.opening_floor_faces(
-                cut_over_holes_mm,
-                selection.height,
-                &env.tolerance,
-                &op_id,
-                input.cancellation(),
-            )?
-        } else {
-            Default::default()
-        };
+        let opening_floor_faces =
+            if let FloorOpeningMode::OverAndInto { max_width_mm } = opening_mode {
+                floors.opening_floor_faces(
+                    max_width_mm,
+                    selection.height,
+                    &env.tolerance,
+                    &op_id,
+                    input.cancellation(),
+                )?
+            } else {
+                Default::default()
+            };
         let floors = if opening_floor_faces.is_empty() {
             floors
         } else {
@@ -308,7 +312,6 @@ impl NextPlanner for Planner {
             floor_allowance_mm: floor,
             boundary_cleanup,
             direction,
-            cut_over_holes_mm,
             opening_mode,
             opening_floor_faces: opening_floor_faces.into_iter().collect(),
         };
@@ -322,7 +325,7 @@ impl NextPlanner for Planner {
                 boundary_cleanup: goal.boundary_cleanup,
                 direction: goal.direction,
                 detect_z: goal.detect_z,
-                cut_over_holes_mm: goal.cut_over_holes_mm,
+                opening_mode: goal.opening_mode,
             })
             .with_planes(&floors, &goal.planes);
             if ramp {

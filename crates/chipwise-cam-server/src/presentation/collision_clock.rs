@@ -120,16 +120,30 @@ impl CollisionClock {
 
 /// Only record the segments needed for a marked source. Synthesized start
 /// motion can share its source indices with the first authored move.
-pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[Toolpath]) {
-    let mut add = |movement: &TcpMove, item: &LoweredItem| {
+pub(super) fn record<'a>(
+    summaries: &mut MotionSummary,
+    lowered: &Lowered,
+    moves: impl Iterator<Item = (&'a TcpMove, f64, f64)>,
+    paths: &[Toolpath],
+) {
+    let items = lowered.items.iter().flat_map(|item| {
+        let count = match item {
+            LoweredItem::Move(_) => 1,
+            LoweredItem::Cycle(c) => c.expanded.len(),
+            LoweredItem::Reposition(r) => r.expanded.len(),
+            LoweredItem::Event(_) => 0,
+        };
+        std::iter::repeat_n(item, count)
+    });
+    for ((movement, start, duration), item) in moves.zip(items) {
         let Some(id) = lowered.ops.get(movement.op).map(|op| &op.0) else {
-            return;
+            continue;
         };
         let Some(op) = summaries.operations.get_mut(id) else {
-            return;
+            continue;
         };
         if op.collision_moves.0.is_empty() {
-            return;
+            continue;
         }
         // A preview may have omitted other operations. Look up the path
         // by identity if its original position no longer matches.
@@ -139,7 +153,7 @@ pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[
             .or_else(|| paths.iter().find(|path| &path.op.0 == id))
             .and_then(|path| path.spans.get(movement.source.span as usize))
         else {
-            return;
+            continue;
         };
         let authored = match (source, item) {
             (Span::Cycle { .. }, LoweredItem::Cycle(_)) => true,
@@ -148,7 +162,7 @@ pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[
             _ => false,
         };
         if !authored {
-            return;
+            continue;
         }
         // The tip in the part frame, as a contact's witness is.
         let tip = |[x, y, z, ..]: Joints| Point3::new(x, y, z);
@@ -158,9 +172,8 @@ pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[
             let Some(segments) = op.collision_moves.0.get_mut(&(key.span, key.index)) else {
                 continue;
             };
-            let duration = movement.achievable_duration_s();
             segments.push(Segment {
-                t0: movement.start_s + begin * duration,
+                t0: start + begin * duration,
                 dt: (end - begin) * duration,
                 from: from.lerp(to, begin),
                 to: from.lerp(to, end),
@@ -172,14 +185,6 @@ pub(super) fn record(summaries: &mut MotionSummary, lowered: &Lowered, paths: &[
                     _ => None,
                 },
             });
-        }
-    };
-    for item in &lowered.items {
-        match item {
-            LoweredItem::Move(m) => add(m, item),
-            LoweredItem::Cycle(c) => c.expanded.iter().for_each(|m| add(m, item)),
-            LoweredItem::Reposition(r) => r.expanded.iter().for_each(|m| add(m, item)),
-            _ => (),
         }
     }
 }
@@ -307,7 +312,15 @@ mod tests {
         let mut omitted = paths[0].clone();
         omitted.op.0 = "omitted".into();
         omitted.spans.clear();
-        record(&mut summaries, &preview, &[omitted, paths[0].clone()]);
+        let moves = preview
+            .moves()
+            .map(|m| (m, m.start_s, m.achievable_duration_s()));
+        record(
+            &mut summaries,
+            &preview,
+            moves,
+            &[omitted, paths[0].clone()],
+        );
         for (index, x) in hits.into_iter().enumerate() {
             let hit = contact(0, index as u32, Some(0.5), x);
             let t = summaries.operations["cut"].contact_time(&hit).unwrap();

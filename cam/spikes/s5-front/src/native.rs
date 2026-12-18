@@ -480,6 +480,7 @@ impl LivePattern<'_> {
             blank_top: model.blank_max[2],
             above_blank,
             rapid_floor: self.rapid_floor,
+            clearance: self.heights.clearance,
             travel_clearance,
             retract: self.heights.retract,
             feed: self.heights.feed,

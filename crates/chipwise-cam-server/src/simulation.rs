@@ -344,6 +344,7 @@ pub(crate) struct SetupPlayback {
     // original blank and the clock and tools bound to these moves.
     pub(crate) native: Arc<Playback>,
     ops: Vec<Operation>,
+    timing_partial: bool,
     cut_volumes: OnceLock<BTreeMap<usize, f64>>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
 }
@@ -552,9 +553,14 @@ impl SetupPlayback {
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
         let ops = operations(program, &native.ops, &native.motion);
+        let timing_partial = program
+            .toolpaths
+            .iter()
+            .any(|path| !native.ops.contains(&path.op.0));
         Ok(Self {
             native: Arc::new(native),
             ops,
+            timing_partial,
             cut_volumes: OnceLock::new(),
             volume: Mutex::default(),
         })
@@ -625,6 +631,7 @@ impl SetupPlayback {
             "kinematics":playback::kinematics(self.native.machine.as_ref()),
             "tools":self.native.tools, "ops":ops,
             "segments":playback::segments(&self.native.motion.moves, &joints), "total":self.native.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.native.motion.timing,
+            "timingPartial":self.timing_partial,
             "stockPitchMm":self.as_ref().grid().pitch,
             "stockInspection":self.native.can_inspect_stock(),
             "volume":{"url":url,"clock":"move","key":self.native.volume_key.map(|key| format!("v2:{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},

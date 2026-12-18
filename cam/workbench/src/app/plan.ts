@@ -324,6 +324,8 @@ function genPreview() {
   return {
     pending,
     seconds:(id: string) => pathSeconds(id) * (gen.scale.get(id) ?? 1),
+    // A fresh path can precede the simulator's choice of clock.
+    timing:(id: string) => gen.paths.get(id)?.result?.timing ?? 'planned',
     guess:(op: any) => gen.guess.get(op.id) ?? op.playbackTime ?? 20,
   };
 }

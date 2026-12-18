@@ -183,17 +183,7 @@ pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, Stri
         return face_line(part, picked(face, "face-")?);
     }
     if let Some(edge) = &setting.edge {
-        let edge = picked(edge, "edge-")?;
-        let points: Vec<[f64; 3]> = part.mesh["edges"]
-            .get(edge)
-            .and_then(Value::as_array)
-            .ok_or("The picked edge is no longer in the model. Re-pick it.")?
-            .chunks_exact(3)
-            .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
-            .collect();
-        return edge_line(&points).ok_or_else(|| {
-            "The picked edge is neither straight nor round. Pick another edge or a face.".into()
-        });
+        return edge_line(part, picked(edge, "edge-")?);
     }
     match (setting.point, setting.direction) {
         (Some(point), Some(direction)) => crate::RotaryLine::new(point, direction),
@@ -220,62 +210,40 @@ fn face_line(part: &Part, face: usize) -> Result<crate::RotaryLine, String> {
     crate::RotaryLine::new(read("origin")?, read("direction")?)
 }
 
-/// A straight edge's line, or the axis of a round edge through its centre.
-fn edge_line(points: &[[f64; 3]]) -> Option<crate::RotaryLine> {
-    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
-    let cross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
-    let dot = |a: [f64; 3], b: [f64; 3]| -> f64 { (0..3).map(|i| a[i] * b[i]).sum() };
-    let (&first, &last) = (points.first()?, points.last()?);
-    if points.iter().any(|p| p.iter().any(|v| !v.is_finite())) || points.len() < 2 {
-        return None;
+/// The STEP importer associates a unique analytic trim with its display
+/// slot. The rounded polyline can tilt a circle's plane or hide a real
+/// tilt of a line. Use the trim for both the axis and the picked zero.
+fn edge_line(part: &Part, slot: usize) -> Result<crate::RotaryLine, String> {
+    if part.mesh["edges"]
+        .get(slot)
+        .and_then(Value::as_array)
+        .is_none()
+    {
+        return Err("The picked edge is no longer in the model. Re-pick it.".into());
     }
-    let chord = sub(last, first);
-    let length = dot(chord, chord).sqrt();
-    let straight = length > 1e-6
-        && points.iter().all(|&p| {
-            let offset = cross(sub(p, first), chord);
-            dot(offset, offset).sqrt() / length <= EDGE_TOLERANCE_MM
-        });
-    if straight {
-        return crate::RotaryLine::new(first, chord).ok();
+    let edge = &part.mesh["chamfer_edges"][slot];
+    let missing = "Pick a straight or circular STEP edge with known geometry.";
+    let point = |value: &Value| <[f64; 3]>::deserialize(value).map_err(|_| missing);
+    match edge.get("circle").ok_or(missing)? {
+        Value::Null => {
+            let start = point(&edge["start"])?;
+            let end = point(&edge["end"])?;
+            crate::RotaryLine::new(
+                std::array::from_fn(|i| start[i].midpoint(end[i])),
+                std::array::from_fn(|i| end[i] - start[i]),
+            )
+        }
+        circle => {
+            let axis = point(&circle["axis"])?;
+            // Preserve edge traversal when the curve runs backwards.
+            let sweep = circle["sweep"]
+                .as_f64()
+                .filter(|s| *s != 0.)
+                .ok_or(missing)?;
+            crate::RotaryLine::new(point(&circle["center"])?, axis.map(|v| v * sweep.signum()))
+        }
     }
-    // A round edge: the circle through three spread points, checked against all.
-    let n = points.len();
-    let (a, b, c) = (points[0], points[n / 3], points[2 * n / 3]);
-    let (u, v) = (sub(b, a), sub(c, a));
-    let normal = cross(u, v);
-    let area = dot(normal, normal);
-    if area <= 1e-12 {
-        return None;
-    }
-    // Circumcentre: a + (|u|² (v × n) + |v|² (n × u)) / (2 |n|²).
-    let numerator: [f64; 3] = {
-        let uu = dot(u, u);
-        let vv = dot(v, v);
-        let vn = cross(v, normal);
-        let nu = cross(normal, u);
-        std::array::from_fn(|i| uu * vn[i] + vv * nu[i])
-    };
-    let centre: [f64; 3] = std::array::from_fn(|i| a[i] + numerator[i] / (2.0 * area));
-    let radius = dot(sub(a, centre), sub(a, centre)).sqrt();
-    let round = points.iter().all(|&p| {
-        let off = sub(p, centre);
-        (dot(off, off).sqrt() - radius).abs() <= EDGE_TOLERANCE_MM
-            && dot(off, normal).abs() / area.sqrt() <= EDGE_TOLERANCE_MM
-    });
-    round
-        .then(|| crate::RotaryLine::new(centre, normal).ok())
-        .flatten()
 }
-
-/// How far a picked edge may stray from a line or circle, in millimetres.
-const EDGE_TOLERANCE_MM: f64 = 0.01;
 
 /// The line a setup turns the part about: its own rotary line, or bar
 /// stock's axis, unless the setup holds the part still.

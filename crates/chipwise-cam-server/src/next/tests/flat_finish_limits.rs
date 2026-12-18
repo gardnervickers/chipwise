@@ -50,7 +50,7 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
     )
     .await;
     let op = &depth["op"];
-    assert_eq!(op["params"]["openingMode"]["value"], "over");
+    assert_eq!(op["params"]["openingMode"]["value"], "overhang");
     assert_eq!(op["params"]["cutOverHoles"]["value"], 12.0);
     assert_eq!(op["params"]["stepdown"]["max"], 0.6, "{op}");
     // The raw top skin is more than the floor finish takes but within what
@@ -80,4 +80,37 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
             && !message.contains("cutter width"),
         "{message}"
     );
+
+    // Profiles supplied through the API may set just a bridge width.
+    // Switching back to rim overhang keeps that number dormant.
+    let mut rev = width["rev"].clone();
+    for (params, mode, limit) in [
+        (json!({"cutOverHoles":17.}), "over", 17.),
+        (json!({"openingMode":"overhang"}), "overhang", 17.),
+        (json!({"openingMode":"over"}), "over", 17.),
+        (json!({"cutOverHoles":0.}), "over", 0.),
+    ] {
+        let edited = call(
+            &app,
+            "PATCH",
+            &edit,
+            json!({"rev":rev,"params":params}),
+            StatusCode::OK,
+        )
+        .await;
+        rev = edited["rev"].clone();
+        let op = &edited["op"];
+        assert_eq!(op["params"]["openingMode"]["value"], mode);
+        assert_eq!(op["params"]["cutOverHoles"]["value"], limit);
+        for group in op["geometryGroups"].as_array().unwrap() {
+            assert_eq!(
+                group["editableKeys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|key| key == "cutOverHoles"),
+                mode == "over"
+            );
+        }
+    }
 }

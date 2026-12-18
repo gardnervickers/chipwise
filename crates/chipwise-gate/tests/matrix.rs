@@ -45,7 +45,7 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 use chipwise_ops_prismatic::{
-    floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
+    floor::{FloorDirection, FloorFinish, FloorOpeningMode, FloorOptions, FloorPattern},
     holes::{Hole, HoleKind, Holes},
 };
 use chipwise_stockview::{
@@ -1431,7 +1431,7 @@ fn floor_with(probe: &Probe<'_>, stepover_mm: f64, cutter: CutterShape) -> Obser
         boundary_cleanup: false,
         direction: FloorDirection::Climb,
         detect_z: Some(0.0),
-        cut_over_holes_mm: 0.0,
+        opening_mode: FloorOpeningMode::Keep,
     });
     probe.plan(&pattern, cutter, pattern.link_options(0.30, 0.27), |op| {
         op.region = None;

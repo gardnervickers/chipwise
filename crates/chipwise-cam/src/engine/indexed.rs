@@ -4,6 +4,7 @@ use crate::spec::OpKind;
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_kinematics::{JointName, Joints, MachineModel, RotaryTravel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
+use chipwise_stockview::StockBlank;
 use chipwise_tools::RotarySide;
 use serde_json::{Value, json};
 
@@ -196,6 +197,11 @@ pub(crate) fn prepare(
     let (env, _) = chain_geometry
         .environment(part, job, library)
         .map_err(invalid)?;
+    let origin = index
+        .frame
+        .apply_point(PointIn::new(Point3::ZERO))
+        .into_inner();
+    set_stock_height_levels(&mut setup, env.blank, origin, index.axis);
     let to_chart = index.frame.inverse();
     let (bottom, top) =
         env.part
@@ -274,6 +280,17 @@ pub(crate) fn prepare(
     Ok(Some(setup))
 }
 
+fn set_stock_height_levels(setup: &mut Value, blank: StockBlank, origin: Point3, axis: Unit3) {
+    // Resolved heights reference the finite cylinder along the tool axis.
+    // Strategies and clearance checks still receive the enclosing box.
+    if matches!(blank, StockBlank::Cylinder { .. }) {
+        setup[super::spec::heights::STOCK_LEVELS] = json!([
+            -blank.support_from(origin, -axis),
+            blank.support_from(origin, axis),
+        ]);
+    }
+}
+
 /// The height of a setup's rotary line along an index's tool axis, in the
 /// index chart. None without a line.
 fn axis_level(setup: &Value, to_chart: impl Fn(Point3) -> Point3) -> Option<f64> {
@@ -299,7 +316,47 @@ pub(crate) fn words(machine: &MachineModel, joints: Joints) -> Value {
 #[cfg(test)]
 mod tests {
     use crate::engine::environment;
-    use chipwise_geom::Point3;
+    use crate::engine::spec::heights::HeightFrame;
+    use chipwise_geom::{Aabb3, Point3, Unit3};
+    use chipwise_stockview::StockBlank;
+    use serde_json::json;
+
+    #[test]
+    fn finite_cylinder_levels_include_end_faces_and_origin_offset() {
+        let origin = Point3::new(6., 3., -5.);
+        let blank = StockBlank::Cylinder {
+            start: Point3::new(9., 1., -1.),
+            end: Point3::new(9., 9., -1.),
+            radius: 5.,
+        };
+        let enclosure = Aabb3 {
+            min: Point3::new(-15., -20., -25.),
+            max: Point3::new(15., 20., 25.),
+        };
+        for (axial, radial) in [(0.6, 0.8), (1., 1e-10), (1e-10, 1.)] {
+            let axis = Unit3::new(Point3::new(0., axial, radial)).unwrap();
+            let setup = json!({
+                "origin_model": origin.to_array(),
+                "rotation": [null, null, axis.get().to_array()],
+                "stock": {"min": enclosure.min.to_array(), "max": enclosure.max.to_array()},
+                "part_bounds": {"min": [0., 0., -1.], "max": [1., 1., 1.]},
+            });
+            let mut round = setup.clone();
+            super::set_stock_height_levels(&mut round, blank, origin, axis);
+            let frame = HeightFrame::from_setup(&round).unwrap();
+            // Relative to origin the lower end centre is at Y-2 Z4,
+            // the upper at Y6 Z4. A disk in XZ adds 5 * radial.
+            assert!((frame.stock_bottom - (-2. * axial - radial)).abs() < 1e-12);
+            assert!((frame.stock_top - (6. * axial + 9. * radial)).abs() < 1e-12);
+            assert_eq!(round["stock"], setup["stock"]);
+
+            let mut boxed = setup;
+            super::set_stock_height_levels(&mut boxed, StockBlank::Box(enclosure), origin, axis);
+            let frame = HeightFrame::from_setup(&boxed).unwrap();
+            assert_eq!(frame.stock_bottom, -25.);
+            assert_eq!(frame.stock_top, 25.);
+        }
+    }
 
     /// A side at A90 sees the bar's axis at the axis point's height along
     /// its own tool direction; with no rotary line there is no axis level,

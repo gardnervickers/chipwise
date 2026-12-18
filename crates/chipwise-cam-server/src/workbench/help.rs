@@ -289,7 +289,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Crossing openings",
             "floorOpenings",
-            "Keep openings excludes the cutter center and can leave a strip beside a wall. Machine over lets the cutter cross at floor height. Over and into also targets eligible lower floors.",
+            "Finish to edges lets the cutter center pass the rim while its flat bottom still touches the floor. Keep openings stops the center at the rim and can leave narrow strips. Bridge by width crosses qualifying openings at floor height. Bridge and cut inside also selects their lower floors.",
         ),
     ),
     (

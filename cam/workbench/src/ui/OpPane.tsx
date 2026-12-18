@@ -10,6 +10,7 @@ import { kindChoice } from '../../contracts/features.js';
 import { compound } from '../../contracts/compound.js';
 import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer.js';
 import { widgetOf } from '../../contracts/fields.js';
+import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
 import { cutDepthComparison, depthLine, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
@@ -28,6 +29,7 @@ import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWor
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
+import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl } from './fields/Compound.tsx';
@@ -123,6 +125,23 @@ function ToolPick({op, editable, id}: {op: any, editable: boolean, id: string}) 
       <span>{t ? toolLabel(t) : 'No tool yet'}</span><em>{chosenTool(op) ? 'Change' : 'Choose'}</em>
     </button>
   </div>;
+}
+
+function ToolRecipeReview({op, fields, values}: {op: any, fields: any[], values: Record<string, any>}) {
+  if (op.toolSource !== 'override' || S.pendingFields.has(`${op.id}:toolId`)) return null;
+  const preview = S.preview;
+  const base = preview?.baseJob.setups.flatMap(setup => setup.ops).find(before => before.id === op.id);
+  const changedTool = base && base.kind === op.kind && base.toolId !== op.toolId;
+  const rows = toolRecipeRows(fields, values, changedTool ? base.params : undefined);
+  if (!rows.length) return null;
+  return <details class="tool-recipe-review" key={op.toolId} open={Boolean(changedTool || preview && !base)}>
+    <summary title={changedTool ? 'Compared with the applied toolpath' : undefined}>Tool recipe settings</summary>
+    <dl>{rows.map(row => <div key={row.key}>
+      <dt>{row.label}</dt>
+      <dd class="num">{recipeValue(row)}</dd>
+      <dd class="recipe-source">{row.source}</dd>
+    </div>)}</dl>
+  </details>;
 }
 
 // What stops the toolpath, said once, under the tabs. A draft is not
@@ -308,6 +327,7 @@ export function OpPane({op: raw}: {op: any}) {
       {step.targets && <GeometryWorkflow op={op} />}
       {lead.length > 0 && <div class="sec">
         <Fields fields={lead} values={values} ctx={fctx} />
+        <ToolRecipeReview op={op} fields={groups.flatMap(({core, more}: any) => [...core, ...more])} values={values} />
       </div>}
       {lead.length > 0 && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
@@ -343,7 +363,7 @@ export function OpPane({op: raw}: {op: any}) {
   return <>
     <div class="phead">
       <h2 title={op.name}>{op.name}{title && <small>{title}</small>}</h2>
-      {time > 0 && <span class="num">{clock(time)}{previous && <small class="clock-tag">previous</small>}</span>}
+      {time > 0 && <span class="num" title={timingTitle(timed.timing)}>{clock(time)}{previous && <small class="clock-tag">previous</small>}{timingLabel(timed.timing) && <small class="clock-tag quiet">{timingLabel(timed.timing)}</small>}</span>}
       <IconButton icon="swap" label="Change toolpath kind" onClick={() => changeKindOf(op.id)} />
       {draft ? <span class="ico" aria-hidden="true" /> :
         <IconButton icon="power" label={offLabel} pressed={op.enabled === false} onClick={() => opAction(raw, 'toggle')} />}
