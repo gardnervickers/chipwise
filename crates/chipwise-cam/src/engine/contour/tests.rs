@@ -25,7 +25,7 @@ use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOption
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Lead, boundaries, leads, profile_start, release_order};
+use super::{Lead, leads, profile_guides, profile_start, release_order};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -36,6 +36,17 @@ use crate::{
         },
     },
 };
+
+fn boundaries(
+    target: &Value,
+    side: &Value,
+    tolerance: f64,
+) -> Result<Vec<super::Boundary>, String> {
+    Ok(profile_guides(target, side, tolerance)?
+        .into_iter()
+        .map(|guide| guide.boundary)
+        .collect())
+}
 
 const CASES: [(&str, &[u8]); 3] = [
     (
@@ -1640,14 +1651,16 @@ fn nested_loops_cut_before_the_loops_around_them() {
             "holes": [[[-22, -2, 0], [-18, -2, 0], [-18, 2, 0], [-22, 2, 0]]]}"#,
     )
     .unwrap();
-    let mut loops = boundaries(&plate, &Value::Null, 1e-6).unwrap();
-    loops.extend(boundaries(&boss, &Value::Null, 1e-6).unwrap());
+    let mut loops = profile_guides(&plate, &Value::Null, 1e-6).unwrap();
+    loops.extend(profile_guides(&boss, &Value::Null, 1e-6).unwrap());
     let width = |boundary: &chipwise_ops_prismatic::contour::Boundary| {
         let bounds = boundary.contour.bounds();
         bounds.max.x - bounds.min.x
     };
-    release_order(&mut loops);
-    let order: Vec<_> = loops.iter().map(width).collect();
+    let order: Vec<_> = release_order(&loops)
+        .into_iter()
+        .map(|guide| width(&guide.boundary))
+        .collect();
     // Deepest first: the boss's hole, the boss, both cut-outs, then the
     // exterior release. Equal nesting keeps the authored order.
     assert_eq!(order, [4.0, 16.0, 40.0, 10.0, 100.0]);
@@ -1754,8 +1767,7 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
         assert_eq!(target["resolved_chains"][0]["side"], json!(chain.side));
         assert_eq!(target["resolved_chains"][0]["offset"], json!(chain.offset));
     }
-    // A loop shrunk past its middle, an offset with no side, a side on a
-    // method that takes none, and an indexed tool axis are refused.
+    // Refuse collapsed geometry, a missing side and unsupported methods.
     for (kind, chain, reason) in [
         (
             OpKind::OutsideProfile,
@@ -1795,8 +1807,17 @@ fn a_chain_side_and_offset_reach_the_contour_boundary() {
         }),
         ..crate::Operation::new(OpKind::OutsideProfile)
     };
-    let refused = operation_targets::geometry(&indexed, templates, &surface).unwrap_err();
-    assert!(refused.contains("tool axis"), "{refused}");
+    // An explicit axis along setup Z has exactly the same guide as setup Z.
+    let target = operation_targets::geometry(&indexed, templates, &surface).unwrap();
+    let picked = boundaries(&target, &Value::Null, 1e-6).unwrap().remove(0);
+    assert_eq!(picked.side, Side::On);
+    assert!((picked.contour.signed_area().abs() - grown(1.)).abs() < 1e-6);
+    // The same pick seen edge-on still fails the actual plane check.
+    let mut turned = setup.clone();
+    turned["rotation"] = json!([[1, 0, 0], [0, 0, -1], [0, 1, 0]]);
+    let sideways = operation_targets::SurfaceTargets::new(&part, &turned);
+    let refused = operation_targets::geometry(&indexed, templates, &sideways).unwrap_err();
+    assert!(refused.contains("one height"), "{refused}");
     // A stock contour bounds the blank and takes no side.
     let stock = crate::Operation {
         targets: Some(OperationTargets {
@@ -2044,13 +2065,16 @@ fn profile_intent_keeps_the_picked_guide_before_side_compensation_and_extensions
             panic!("expected profile")
         };
         assert_eq!(target.sources.guides.resolved_chains[0].edges, ["edge-42"]);
-        let guide = &target.boundaries[0];
+        let guide = &target.guides[0].boundary;
         assert_eq!(guide.side, expected);
         assert!(!guide.contour.is_closed());
         assert_eq!(guide.contour.point_at(0.), Point2::new(2., 4.));
         assert_eq!(guide.contour.length(), 6.);
         assert_eq!(
-            (target.start_extension_mm, target.end_extension_mm),
+            (
+                target.guides[0].extensions.start,
+                target.guides[0].extensions.end
+            ),
             (1., 0.5)
         );
         assert_eq!(target.stock_exit_mm, exit);

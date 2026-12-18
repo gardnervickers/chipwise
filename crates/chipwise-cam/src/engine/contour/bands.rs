@@ -37,7 +37,7 @@ use crate::engine::{
 };
 use crate::intent::{ProfileIntent, WallBandIntent, WallIntent};
 
-pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
+pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.0;
 
 #[derive(Deserialize)]
 struct ResolvedBand {

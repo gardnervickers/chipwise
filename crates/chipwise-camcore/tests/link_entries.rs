@@ -455,6 +455,52 @@ fn axial_access_rapids_only_over_the_certified_air_segment() {
 }
 
 #[test]
+fn a_fed_axial_approach_keeps_plunge_feed_near_the_stock_boundary() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    for tilt in [DQuat::IDENTITY, DQuat::from_rotation_x(90_f64.to_radians())] {
+        let axis = tilt * Vec3::Z;
+        for (gap, margin) in [(0.001, 0.0), (0.001, 0.0005), (0.3, 0.0)] {
+            let local = bounds([-1., -1., -1.], [7., 1., -gap]);
+            // Both orientations align the coupon with the stock axes.
+            let stock = AnalyticStock::new(
+                StockBlank::Box(Aabb3::from_points([tilt * local.min, tilt * local.max])),
+                BUDGET.total(),
+            )
+            .unwrap();
+            let (path, _) = linked(
+                &milling,
+                Some(&stock),
+                &[],
+                tilt,
+                LinkOptions {
+                    stock: chipwise_camcore::link::StockOptions {
+                        margin,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let entry = fixed_moves(&path)
+                .take_while(|move_| move_.kind != MoveKind::Cut)
+                .last()
+                .unwrap();
+            assert!(entry.curve.end().length() < 1e-9);
+            if gap == 0.001 {
+                assert_eq!(entry.kind, MoveKind::Plunge, "{entry:?}");
+                assert_eq!(entry.feed, Feed::PerMinute(50.0));
+                use chipwise_geom::tolerance::ToleranceStage::{Orientation, Post};
+                let execution_error = BUDGET.share(Orientation) + BUDGET.share(Post);
+                assert!(entry.curve.start().dot(axis) + gap >= execution_error);
+            } else {
+                assert_eq!(entry.kind, MoveKind::Link, "{entry:?}");
+                assert_eq!(entry.feed, Feed::PerMinute(180.0));
+            }
+        }
+    }
+}
+
+#[test]
 fn inclined_entry_starts_just_above_the_stock_under_it() {
     // The blank stands 18 mm high beside the entry. A ramp down from its
     // top would be over 20 mm long.

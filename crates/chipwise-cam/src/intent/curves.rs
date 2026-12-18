@@ -6,7 +6,7 @@ use chipwise_camcore::select::Selection;
 use chipwise_geom::{Point2, Point3, Polyline2};
 use chipwise_ops_prismatic::{
     chamfer::Edge,
-    contour::{Boundary, Compensation, Direction, Tabs},
+    contour::{Boundary, Compensation, Direction, Tabs, TangentExtensions},
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,16 @@ impl ProfileTabs {
     }
 }
 
+/// One directed guide and the travel attached to its own endpoints.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileGuide {
+    /// Includes the signed guide offset, before cutter compensation.
+    pub boundary: Boundary,
+    /// Combined chain and operation distances. Travel never lengthens the
+    /// material on which holding tabs are distributed.
+    pub extensions: TangentExtensions,
+}
+
 /// Nominal guides, before cutter compensation, seam choice or pass scheduling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileIntent {
@@ -90,8 +100,7 @@ pub struct ProfileIntent {
     pub frame: OperationFrame,
     pub sources: CurveSources,
     /// Connected runs in source order. Inside is left on an open guide.
-    /// Signed chain offsets are already present in these boundaries.
-    pub boundaries: Vec<Boundary>,
+    pub guides: Vec<ProfileGuide>,
     /// Setup blank limits before any predecessor cuts.
     pub stock_top_z: f64,
     pub stock_bottom_z: f64,
@@ -107,9 +116,6 @@ pub struct ProfileIntent {
     /// Stock remaining on compensated sides after finishing.
     pub wall_allowance_mm: f64,
     pub tabs: Option<ProfileTabs>,
-    /// Tangent distances before and after each open guide, in pick order.
-    pub start_extension_mm: f64,
-    pub end_extension_mm: f64,
     /// Minimum tool-centre distance beyond the setup blank bounds at both open ends.
     pub stock_exit_mm: f64,
     pub start_near: Option<Point2>,

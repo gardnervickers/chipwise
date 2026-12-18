@@ -461,7 +461,7 @@ fn profile(goal: &ProfileIntent) -> Readout {
     Readout::new(
         format!(
             "{} · {}",
-            count(goal.boundaries.len(), "profile"),
+            count(goal.guides.len(), "profile"),
             direction(goal.direction)
         ),
         facts,

@@ -97,6 +97,12 @@ separately by the length of `resizedIds`. Empty ID lists are omitted.
 one on a disabled operation or held from a previous method, makes `canApply`
 false. Applying then returns **422**. The original job stays intact.
 
+Across STEP revisions, a translated face needs matching boundary curves.
+Circular edges can be resampled without changing their analytic trim. A
+resized straight edge can follow the intersection of two matched planes
+when that edge is unique on both models. Repeated indistinguishable
+features, split edges and changed circular seams can require a new pick.
+
 A model change preserves chain direction and the start and end extensions,
 including when the exporter reverses the underlying edge. An edge point keeps
 its fractional distance along the selected edge. A closed loop's canonical
@@ -299,7 +305,13 @@ Keep the original face or edge references when saving an operation. The engine d
 
 Axial operations accept a closed hole rim or an open circular arc from an interrupted rim. An open arc must identify a single reachable cylindrical segment through its STEP circle, axis, radius, level and incident wall. Disconnected arcs occupy separate chains and resolve to one hole location when they belong to the same segment. A recognized hole retains its qualified entry plane and depth. For a stepped bore, `top_z` records the entry plane, `bore_top_z` records the pilot mouth and `bottom_z` records its end. Spotting uses the qualified spot plane and spot depth. An explicitly selected counterbore enlargement uses its own diameter and depth.
 
-An open roughing boundary can specify `targets.openClosure` from the role's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. On an open chain inside is left and outside is right along its direction. The offset moves the guide before the cutter keeps its side: on a side, positive moves it toward the cutter; on the chain, positive moves it outside a closed loop whatever its winding, or left along an open chain. An offset that collapses, splits or cuts off an end of the guide is refused, as is a side or offset on a stock contour, another method, or a tool axis set on the operation. Use `targets.chainSource` to reference another operation's directed curves. The receiver resolves them in its setup without the donor's side, offset or extensions.
+An open roughing boundary can specify `targets.openClosure` from the role's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. They follow the picked direction. In 2D Contour, these distances add to the operation's tangential extension. The cutter travels the extra distance after compensation. The original guide still determines tab locations and spacing.
+
+On a method advertising `chainPlacement`, a chain can set its cutter `side` (`inside`, `outside` or `on`), which outranks the operation's side, and a signed `offset` in millimetres, which needs a side. Looking from the spindle along the tool, inside is left and outside is right along an open guide. The offset moves the guide before the cutter keeps its side. On a side, positive moves toward the cutter. On the guide, positive moves outside a closed loop whatever its winding, or left along an open chain.
+
+An indexed contour resolves placement in its own cutting plane. On an orientation-only edit to the opposite normal, the editor swaps left and right on carried open chains to keep the cutter on the same physical side. A signed offset on `on` reverses sign. Supplying new `targets` with the orientation defines placement directly in the new plane. Closed loops keep their inside and outside. A nonplanar guide or an offset that collapses, splits or cuts off a guide end is refused. A stock contour or a method without `chainPlacement` cannot take a side or offset.
+
+Use `targets.chainSource` to reference another operation's directed curves. The receiver resolves them in its setup without the donor's side, offset or extensions.
 
 For example, this receiver reverses one route and sets its own extension.
 
@@ -421,6 +433,22 @@ nine edge parameters on each shared manifold edge, in degrees. A tangent pick ta
 through neighbors at or below the chosen angle. Missing measurements stop the
 chain. Edge records include their tessellated `points` in the requested setup.
 
+When a pocket or slot has a resolved floor, `floorFaces` names the incident
+planar faces and `floorNormal` points out of the recess in **model** coordinates.
+The feature's original `faces` can contain just the walls. A face record's
+`normal` and `planePoint` are in **setup** coordinates. For an indexed cut,
+evaluate the pick in the operation's cutting plane. The setup view remains
+fixed when the tool direction changes.
+
+**All slots** qualifies slots at the requested index. An index with no
+matching slot reports that result. For Slot, Adaptive Roughing and Flat
+finish, the outer trim of a known pocket floor retains its facing direction.
+Pick explicit edge chains for an independent projected boundary.
+
+For a 2D Contour wall finish, **Floor clearance** (`leaveFloors`) defaults to
+zero. A positive value holds the tip above the wall's base. It is independent
+of the radial allowance.
+
 ### Holding tabs on 2D Contour
 
 For a profile, choose the cutter side and enable **Geometry → Holding tabs**.
@@ -453,7 +481,9 @@ The native job stores these settings under `overrides.tabs`.
   rectangular tabs, 3 mm wide and 1 mm high.
 - `bottom` defaults Bottom height to the underside of the original stock.
   `center` defaults it to the stock midpoint measured along the operation
-  axis. Explicit heights still apply. A floor above that plane leaves a
+  axis. **Total thickness** is the full `tabHeight` across that plane. A
+  2 mm bridge spans 1 mm on each side. Explicit heights still apply.
+  A floor above that plane leaves a
   continuous web and prevents the tabbed cut. To overlap opposing cuts, use
   a negative offset from `stockCenter` on Bottom height.
 
@@ -662,13 +692,32 @@ picker rows keyed by ID. `GET /api/operation-kinds` supplies operation kind
 names, parameter metadata and authoring availability. Strategy availability
 is a separate property and comes from `GET /api/next/kinds`.
 
+### Stock playback and comparison
+
+The `/sim` manifest reports native replay spacing in `stockPitchMm` for
+each axis. The workbench shows the largest of the three. The display
+volume has its own spacing, given by `(max - min) / dims`. Neither sets
+a minimum feature size. The job's `simulation.tolerance` sets the band
+around the target surface used for stock comparison.
+
+When the grids differ, the display tests the cutter and the target at the
+same cell centre. It uses the first sweep to reach that point for the
+removal clock and operation. Box and cylinder blanks are sampled directly.
+Mesh blanks and stock transferred from another setup retain their incoming
+ray support. A thin layer outside tolerance can also be visible from a
+native ray through the surface region even when the cell centre misses it.
+Such a cell marks evidence of stock. Its outer edge alone cannot establish
+the thickness. Use a local stock section to examine a small area at finer
+spacing. A clear comparison means no excess was detected at that sampling
+and tolerance.
+
 ## Canonical replay and posting
 
-The workbench lowers canonical toolpaths through the job's machine
-profile, posts each setup with the job's post and default options, and
-replays the decoded NC in the simulator (`/sim` manifest `source: "posted"`).
-A setup that cannot be lowered or posted replays its lowered motion
-(`source: "lowered"`), so it stays viewable but cannot export. Each failure
+The workbench plays the planned motion (`/sim` manifest `source: "planned"`).
+Verification lowers the paths through the job's machine profile, posts
+each setup with the job's post and options, and checks the decoded NC.
+Once those checks finish, the manifest adds their results to the same
+playback. A path can remain viewable even if it cannot be exported. Each failure
 is an error on its own toolpath, with a `lower.*` or `post.*` code and its
 place when the failing layer knows it. A toolpath that cannot be lowered at
 all is left out of that replay and the rest of the setup still simulates; a
@@ -763,6 +812,13 @@ A problem that comes from the replay carries `code`, a stable name such as
 `severity`; `text` is for people and may be reworded. The record behind
 these fields is `chipwise_finding::Finding`, and `chipwise-gcode sim`
 reports the same codes.
+
+A cutter touching stock during a non-cutting feed carries
+`replay.noncutting_feed_into_stock`. A commanded rapid carries
+`replay.rapid_into_stock` or `replay.rotary_rapid_into_stock`. All three
+are collisions. The playback marker can use the originating move's clock
+when the decoded span has one unambiguous source. The evidence retains the
+controller time and the physical program line.
 
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
 

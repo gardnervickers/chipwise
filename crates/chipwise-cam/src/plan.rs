@@ -482,6 +482,20 @@ pub(crate) fn indexed_sections(
         "face_ranges": mesh["faces"].clone(),
     });
     let contour = kind == OpKind::OutsideProfile;
+    // Never copy a physical setup's slot coordinates into a different
+    // cutting plane. Capsule slots and slots proved by floor trims both
+    // need to be qualified against this view of the part.
+    let features = part.analysis["features"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut slots = Vec::new();
+    if kind == OpKind::Slot {
+        for feature in capsule_candidates(features) {
+            if let Some(slot) = slot_operation(feature, features, &frame, &all, floor)? {
+                slots.push(slot);
+            }
+        }
+    }
     let (operations, exterior) = operation_geometry::solids(
         mesh,
         &all,
@@ -491,10 +505,18 @@ pub(crate) fn indexed_sections(
         floor,
         &mut roughing,
         &[],
-        &[],
-        &[],
+        &slots,
+        if kind == OpKind::Slot { features } else { &[] },
         contour,
     );
+    if kind == OpKind::Slot {
+        slots.extend(
+            operations
+                .into_iter()
+                .filter(|op| op["kind"] == OpKind::Slot),
+        );
+        return Ok(slots);
+    }
     if contour {
         return Ok(operations
             .into_iter()
@@ -1297,32 +1319,6 @@ impl Context<'_> {
             .max_by(f64::total_cmp)
             .map(|z| (z * 10_000.).ceil() / 10_000.)
     }
-
-    /// A feature's id, with those of the flat-wall features recognised from its own faces.
-    fn absorbed(&self, feature: &Value) -> Vec<String> {
-        let own: Vec<u64> = feature["faces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect();
-        let mut ids = vec![feature["id"].as_str().unwrap_or("").to_string()];
-        for other in self.all_features {
-            let faces: Vec<u64> = other["faces"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-                .collect();
-            if other["family"] == "step_levels"
-                && !faces.is_empty()
-                && faces.iter().all(|x| own.contains(x))
-            {
-                ids.push(other["id"].as_str().unwrap_or("").to_string());
-            }
-        }
-        ids
-    }
 }
 
 /// Test the open approach column. Facets on a flared entry can project
@@ -1738,21 +1734,54 @@ fn thread_operations(holes: &[Hole]) -> Vec<Value> {
         .collect()
 }
 
-/// A closed slot with round ends as an operation of its own, cut to size: which setup, and the
-/// operation. None if it is not that shape or no setup can reach it; roughing is then all it gets.
-fn slot_operation<'a>(
+/// A feature's id, with those of the flat-wall features recognised from its own faces.
+fn absorbed(feature: &Value, all_features: &[Value]) -> Vec<String> {
+    let own: Vec<u64> = feature["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let mut ids = vec![feature["id"].as_str().unwrap_or("").to_string()];
+    for other in all_features {
+        let faces: Vec<u64> = other["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        if other["family"] == "step_levels"
+            && !faces.is_empty()
+            && faces.iter().all(|x| own.contains(x))
+        {
+            ids.push(other["id"].as_str().unwrap_or("").to_string());
+        }
+    }
+    ids
+}
+
+/// The same qualified capsule outlines serve setup and indexed selections.
+fn capsule_candidates(features: &[Value]) -> impl Iterator<Item = &Value> {
+    features.iter().filter(|x| {
+        x["family"] == "slots" || x["family"] == "pockets" && x["record"]["end_radius"].is_number()
+    })
+}
+
+/// All positions, heights and accessibility tests belong to this one cutting frame.
+fn slot_operation(
     feature: &Value,
-    cx: &Context<'a>,
-) -> Result<Option<(&'a str, Value)>, String> {
+    all_features: &[Value],
+    frame: &Frame,
+    triangles: &[Tri],
+    part_bottom: f64,
+) -> Result<Option<Value>, String> {
     let record = &feature["record"];
     let index = |key: &str| {
         ["x", "y", "z"]
             .iter()
             .position(|a| record[key].as_str() == Some(a))
     };
-    let (Some(w), Some(l), Some(triangles)) =
-        (index("width_axis"), index("long_axis"), cx.triangles)
-    else {
+    let (Some(w), Some(l)) = (index("width_axis"), index("long_axis")) else {
         return Ok(None);
     };
     if w == l {
@@ -1780,61 +1809,54 @@ fn slot_operation<'a>(
         p[depth_axis] = down;
         p
     };
-    for name in cx.preferred {
-        let frame = &cx.frames[name];
-        if frame.rows[2][depth_axis].abs() < 0.99 {
-            continue;
-        }
-        let mesh = frame.triangles(triangles);
-        let (a, b) = (
-            frame.point(model(lo + radius, d_lo)),
-            frame.point(model(hi - radius, d_lo)),
-        );
-        let wall_top = frame.point(model(lo, d_lo))[2].max(frame.point(model(lo, d_hi))[2]);
-        // The footprint, as discs along the centre line.
-        let count = (((hi - lo - width) / (radius / 4.)).ceil() as usize).max(1);
-        let centres: Vec<(f64, f64)> = (0..=count)
-            .map(|i| {
-                let t = i as f64 / count as f64;
-                (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
-            })
-            .collect();
-        // Well inside the walls: the mesh's flat facets cut inside their curved ends.
-        let inner = radius * 0.8;
-        if centres
-            .iter()
-            .any(|c| blocked_above(mesh, *c, wall_top, inner))
-        {
-            continue;
-        }
-        let gap = centres
-            .iter()
-            .filter_map(|c| clear_below(mesh, *c, wall_top, inner))
-            .reduce(f64::min);
-        let part = cx.part_faces[name];
-        let top = bounds(&mesh.iter().flatten().copied().collect::<Vec<_>>()).1[2];
-        // With nothing under it, a slot ends where the part around it does: past any edge round.
-        let exit = centres
-            .iter()
-            .flat_map(|c| mesh.iter().filter(|t| disk_meets(*c, radius + 1., t)))
-            .flatten()
-            .map(|p| p[2])
-            .fold(wall_top, f64::min)
-            .max(part);
-        let floor = gap.map_or(exit, |g| wall_top - g);
-        let features = cx.absorbed(feature);
-        return Ok(Some((
-            name,
-            json!({
-                "kind": strategy_targets::SLOT, "width": r(width), "length": r(hi - lo),
-                "a": [r(a[0]), r(a[1])], "b": [r(b[0]), r(b[1])],
-                "top_z": r(top), "rim_z": r(wall_top), "floor_z": r(floor),
-                "bottom": if gap.is_some() { "blind" } else { "through" },
-                "features": features,
-            }),
-        )));
+    if frame.rows[2][depth_axis].abs() < 1. - AXIS_TOLERANCE {
+        return Ok(None);
     }
-    Ok(None)
+    let mesh = frame.triangles(triangles);
+    let (a, b) = (
+        frame.point(model(lo + radius, d_lo)),
+        frame.point(model(hi - radius, d_lo)),
+    );
+    let wall_top = frame.point(model(lo, d_lo))[2].max(frame.point(model(lo, d_hi))[2]);
+    // The footprint, as discs along the centre line.
+    let count = (((hi - lo - width) / (radius / 4.)).ceil() as usize).max(1);
+    let centres: Vec<(f64, f64)> = (0..=count)
+        .map(|i| {
+            let t = i as f64 / count as f64;
+            (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        })
+        .collect();
+    // Well inside the walls: the mesh's flat facets cut inside their curved ends.
+    let inner = radius * 0.8;
+    if centres
+        .iter()
+        .any(|c| blocked_above(mesh, *c, wall_top, inner))
+    {
+        return Ok(None);
+    }
+    let gap = centres
+        .iter()
+        .filter_map(|c| clear_below(mesh, *c, wall_top, inner))
+        .reduce(f64::min);
+
+    let top = bounds(&mesh.iter().flatten().copied().collect::<Vec<_>>()).1[2];
+    // With nothing under it, a slot ends where the part around it does: past any edge round.
+    let exit = centres
+        .iter()
+        .flat_map(|c| mesh.iter().filter(|t| disk_meets(*c, radius + 1., t)))
+        .flatten()
+        .map(|p| p[2])
+        .fold(wall_top, f64::min)
+        .max(part_bottom);
+    let floor = gap.map_or(exit, |g| wall_top - g);
+    let features = absorbed(feature, all_features);
+    Ok(Some(json!({
+        "kind": strategy_targets::SLOT, "width": r(width), "length": r(hi - lo),
+        "a": [r(a[0]), r(a[1])], "b": [r(b[0]), r(b[1])],
+        "top_z": r(top), "rim_z": r(wall_top), "floor_z": r(floor),
+        "bottom": if gap.is_some() { "blind" } else { "through" },
+        "features": features,
+    })))
 }
 
 /// One piece of a slice through the mesh: a segment, and the mesh face it lies on.
@@ -2673,19 +2695,28 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     }
     let skip = |feature: &str, reason: String| json!({"feature": feature, "reason": reason});
     let mut in_slot: Vec<String> = vec![];
-    for feature in all_features.iter().filter(|x| {
-        x["family"] == "slots" || x["family"] == "pockets" && x["record"]["end_radius"].is_number()
-    }) {
-        if let Some((name, op)) = slot_operation(feature, &cx)? {
-            in_slot.extend(
-                op["features"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(String::from),
-            );
-            slots.entry(name).or_default().push(op);
+    if let Some(triangles) = cx.triangles {
+        for feature in capsule_candidates(all_features) {
+            for name in cx.preferred {
+                if let Some(op) = slot_operation(
+                    feature,
+                    all_features,
+                    &cx.frames[name],
+                    triangles,
+                    cx.part_faces[name],
+                )? {
+                    in_slot.extend(
+                        op["features"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(String::from),
+                    );
+                    slots.entry(name).or_default().push(op);
+                    break;
+                }
+            }
         }
     }
     for feature in all_features {

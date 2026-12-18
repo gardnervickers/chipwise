@@ -4,6 +4,8 @@
 use super::{Material, SweptStock};
 use chipwise_geom::array::Point;
 
+mod row;
+
 // Keep neighbouring sweeps together. A leaf visits at most this many
 // records, even for a toolpath containing millions of small chords.
 const LEAF_SIZE: usize = 8;
@@ -45,8 +47,8 @@ pub struct EngagementIndex<'a> {
 }
 
 impl SweptStock {
-    /// Build the optional engagement index once per replay in linear time.
-    /// Ordinary simulation and planning do not allocate this tree.
+    /// Build the point-query index in linear time. The only data it owns
+    /// are bounds over consecutive groups of recorded sweeps.
     pub fn engagement_index(&self) -> EngagementIndex<'_> {
         let leaves = self.sweeps.len().div_ceil(LEAF_SIZE).next_power_of_two();
         let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
@@ -72,20 +74,22 @@ impl<'a> EngagementIndex<'a> {
         self.stock
     }
 
+    // Both Stock and Removed are votes for the original shell. The
+    // winning removal source may miss this probe entirely.
+    fn in_blank(&self, point: Point) -> bool {
+        let grid = self.stock.grid;
+        (0..3).all(|i| grid.min[i] <= point[i] && point[i] < grid.max[i])
+            && !matches!(
+                self.stock.material(point, grid.coord_index(point)),
+                Material::Air
+            )
+    }
+
     /// Whether the initial shell contains the probe and no recorded sweep
     /// reached it strictly before this instant. Time is in replay seconds.
     /// A source line may occur more than once and own many distinct chords.
     pub fn contains_before_contact(&self, point: Point, time: f64, line: usize) -> bool {
-        let grid = self.stock.grid;
-        if time.is_nan() || !(0..3).all(|i| grid.min[i] <= point[i] && point[i] < grid.max[i]) {
-            return false;
-        }
-        // Both Stock and Removed are votes for the original blank. Ignore
-        // the winning removal source: it may miss this probe entirely.
-        !matches!(
-            self.stock.material(point, grid.coord_index(point)),
-            Material::Air
-        ) && !self.removed(1, point, time, line)
+        !time.is_nan() && self.in_blank(point) && !self.removed(1, point, time, line)
     }
 
     fn removed(&self, node: usize, point: Point, time: f64, line: usize) -> bool {
@@ -121,13 +125,15 @@ impl<'a> EngagementIndex<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Material, inside};
     use crate::stock::{
-        MachineMoves, MoveClock, MoveRecord, NEVER_CANCELED, PoseMove, ReplayInput, Settings,
-        StockShape, StockSource, SweepCompiler, SweepError, SweepSpan, SweptStock, sweep_input,
+        Grid, MachineMoves, MoveClock, MoveRecord, NEVER_CANCELED, PoseMove, ReplayInput, Settings,
+        StockShape, StockSource, StockTransfer, SweepCompiler, SweepError, SweepSpan, SweptStock,
+        sweep_input,
     };
     use crate::tool::Tool;
     use chipwise_cutter::CutterShape;
-    use chipwise_geom::array::{Pose, scale};
+    use chipwise_geom::array::{IDENTITY, Pose, scale};
     use std::{
         collections::BTreeMap,
         sync::{Arc, atomic::AtomicBool},
@@ -174,6 +180,97 @@ mod tests {
             t0: start,
             t1: start + 10.,
         }
+    }
+
+    // Neither the chronological tree nor the row masks participate in this
+    // reference. Every probe searches the original sequence from the start.
+    fn check_rows(stock: &SweptStock, dims: [usize; 3]) {
+        let original = stock.grid;
+        let grid = Grid::with_dims(original.min, original.max, dims).unwrap();
+        let index = stock.engagement_index();
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                let row = index.sample_row(grid, y, z);
+                assert_eq!(row.len(), dims[0]);
+                for (x, actual) in row.into_iter().enumerate() {
+                    let p = grid.point([x, y, z]);
+                    if matches!(stock.material(p, original.coord_index(p)), Material::Air) {
+                        assert!(matches!(actual, Material::Air));
+                        continue;
+                    }
+                    let expected = stock.sweeps.iter().position(|record| {
+                        let sweep = &record.sweep;
+                        inside(p, sweep.min, sweep.max) && sweep.probe_contact(p).is_some()
+                    });
+                    match (expected, actual) {
+                        (None, Material::Stock) => (),
+                        (Some(first), Material::Removed { source, point }) => {
+                            assert_eq!((first, p), (source as usize, point));
+                        }
+                        _ => panic!("Incorrect material at {p:?} on {dims:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resampled_rows_keep_the_first_cut_across_mask_and_layer_boundaries() {
+        let tilted = |tip| Pose {
+            tip,
+            axis: [0., 0.6, 0.8],
+        };
+        let ball =
+            Tool::from_shape(2, CutterShape::Ball { diameter: 1.5 }, 3., 4., 1.5, &[]).unwrap();
+        let mut moves: Vec<_> = (0..13)
+            .map(|i| {
+                let x = 0.5 + 0.56 * f64::from(i);
+                let mut movement = pass(
+                    tilted([x, 0., 1.]),
+                    tilted([x + 0.3, 2.5, 2.]),
+                    10. * f64::from(i),
+                );
+                if i % 2 == 1 {
+                    movement.tool = Some(2);
+                }
+                movement
+            })
+            .collect();
+        moves.push(pass(pose(-1., 2., 0.5), pose(9., 2., 0.5), 130.));
+        let stock = simulate(
+            ReplayInput::Poses(&moves, &BTreeMap::from([(1, cutter()), (2, ball)])),
+            BOX,
+        );
+        for nx in [1, 63, 64, 65, 129] {
+            check_rows(&stock, [nx, 11, 9]);
+        }
+    }
+
+    #[test]
+    fn remounted_rows_keep_prior_air_separate_from_new_cuts() {
+        let tools = BTreeMap::from([(1, cutter())]);
+        let slot = |z| pass(pose(-1., 2., z), pose(9., 2., z), 0.);
+        let initial = simulate(ReplayInput::Poses(&[slot(2.)], &tools), BOX);
+        let remount = StockTransfer::new(&initial, IDENTITY).unwrap();
+        let (stock, _) = sweep_input(
+            ReplayInput::Poses(&[slot(1.)], &tools),
+            StockSource::Transferred(remount),
+            Settings {
+                spacing: Some(1.),
+                ..Default::default()
+            },
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+        check_rows(&stock, [65, 7, 8]);
+        let grid = Grid::with_dims(stock.grid.min, stock.grid.max, [65, 7, 8]).unwrap();
+        let index = stock.engagement_index();
+        assert!(matches!(index.sample_row(grid, 3, 5)[32], Material::Air));
+        assert!(matches!(
+            index.sample_row(grid, 3, 3)[32],
+            Material::Removed { .. }
+        ));
+        assert!(matches!(index.sample_row(grid, 3, 1)[32], Material::Stock));
     }
 
     #[test]
@@ -237,6 +334,7 @@ mod tests {
                 op: None,
                 line: 42,
                 source: None,
+                noncutting_feed: false,
             }]
         }
 
@@ -302,6 +400,7 @@ mod tests {
             },
         );
         assert!(stock.sweeps.iter().any(|s| s.sweep.is_turn()));
+        check_rows(&stock, [67, 19, 13]);
         let index = stock.engagement_index();
         let point = scale(at(0.2).axis, 11.);
         let hit = 10. * (0.2 - chipwise_trig::asin(1. / 11.)) / 0.4;
@@ -318,7 +417,26 @@ mod tests {
             radius: 4.,
         };
         let stock = simulate(ReplayInput::Poses(&[], &BTreeMap::new()), cylinder);
+        // The coarse original rays cannot resolve this rim. Check the
+        // analytic blank at each new point, on both sides of the wall.
+        let display = Grid::with_dims([-4., -4., 0.], [4., 4., 4.], [67, 37, 5]).unwrap();
         let index = stock.engagement_index();
+        let mut differing = 0;
+        for y in 0..display.dims[1] {
+            for (x, sample) in index.sample_row(display, y, 2).iter().enumerate() {
+                let p = display.point([x, y, 2]);
+                let solid = chipwise_trig::hypot(p[0], p[1]) <= 4.;
+                assert_eq!(solid, matches!(sample, Material::Stock));
+                differing += usize::from(
+                    solid
+                        != matches!(
+                            stock.material(p, stock.grid.coord_index(p)),
+                            Material::Stock
+                        ),
+                );
+            }
+        }
+        assert!(differing > 0);
         assert!(index.contains_before_contact([0., 0., 2.], 10., 0));
         assert!(!index.contains_before_contact([3.5, 3.5, 2.], 10., 0));
         assert!(!index.contains_before_contact([0., 0., 4.], 10., 0));

@@ -627,7 +627,7 @@ impl SetupPlayback {
             "segments":playback::segments(&self.native.motion.moves, &joints), "total":self.native.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.native.motion.timing,
             "stockPitchMm":self.as_ref().grid().pitch,
             "stockInspection":self.native.can_inspect_stock(),
-            "volume":{"url":url,"clock":"move","key":self.native.volume_key.map(|key| format!("{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
+            "volume":{"url":url,"clock":"move","key":self.native.volume_key.map(|key| format!("v2:{resolution}:{}", URL_SAFE_NO_PAD.encode(key))),"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":self.native.stock.remaining_mm3(),
                 "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
@@ -804,8 +804,9 @@ mod tests {
             operation("op-3", 20., 25.),
         ];
         let mut problems = vec![
-            json!({"op":"op-1", "t":5., "source":{"span":1,"index":2}}),
-            json!({"op":"op-1", "t":5.}),
+            json!({"op":"op-1", "t":5., "line":42, "source":{"span":1,"index":2},
+                   "code":code::NONCUTTING_FEED_INTO_STOCK, "findingEvidence":{"t":5., "line":42}}),
+            json!({"op":"op-1", "t":5., "line":43, "code":code::NONCUTTING_FEED_INTO_STOCK}),
             json!({"op":"op-2", "t":27.5}),
             // On the clock, with a toolpath only one of them timed.
             json!({"op":"op-3", "t":30.}),
@@ -834,8 +835,11 @@ mod tests {
             &[movement(2., 3.), movement(3., 8.)],
             &problems,
         );
-        source_times(&mut played, &ids, &[movement(4., 6.)], &problems);
+        source_times(&mut played, &ids, &[movement(6., 8.)], &problems);
         retime(&mut problems, &replayed, &played);
+        assert_eq!(problems[0]["findingEvidence"], json!({"t":5., "line":42}));
+        assert_eq!(problems[0]["line"], 42);
+        assert_eq!(problems[1]["line"], 43);
         let times: Vec<_> = problems
             .iter()
             .map(|problem| problem["t"].clone())
@@ -843,7 +847,7 @@ mod tests {
         assert_eq!(
             times,
             [
-                json!(5.), // same source halfway, despite the faster operation
+                json!(7.), // same source halfway, despite the faster operation
                 json!(2.5),
                 json!(17.5),
                 Value::Null,

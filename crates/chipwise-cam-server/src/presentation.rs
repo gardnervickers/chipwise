@@ -2695,9 +2695,9 @@ mod tests {
         feature_groups::validate(op.kind, &geometry, &op.group_overrides).unwrap();
         let defaults = operation_geometry_groups(&op, &geometry, &Map::new());
         assert_eq!(defaults.len(), 2);
-        assert_eq!(defaults[0]["inherited"]["leaveFloors"], 0.05);
+        assert_eq!(defaults[0]["inherited"]["leaveFloors"], 0.0);
         assert_eq!(defaults[0]["params"]["leaveFloors"], 0.0);
-        assert_eq!(defaults[1]["params"]["leaveFloors"], 0.05);
+        assert_eq!(defaults[1]["params"]["leaveFloors"], 0.0);
         let parent = Map::from_iter([("leaveFloors".into(), json!({"value":0.375}))]);
         let inherited = operation_geometry_groups(&op, &geometry, &parent);
         assert_eq!(inherited[0]["selector"]["faces"], json!([10, 12]));

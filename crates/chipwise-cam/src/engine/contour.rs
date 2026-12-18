@@ -12,7 +12,7 @@ use chipwise_geom::{
 };
 use chipwise_ops_prismatic::contour::{
     Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
-    Side, StockCutting,
+    Side, StockCutting, TangentExtensions,
 };
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
     leads::{Leads, WEAR_LEAD_LINE_MM, outcomes_except, shape_set},
 };
-use crate::intent::{ProfileIntent, TabPlane};
+use crate::intent::{ProfileGuide, ProfileIntent, TabPlane};
 
 pub(crate) mod bands;
 mod bridges;
@@ -198,10 +198,13 @@ impl NextPlanner for Planner {
             let intent = ProfileIntent {
                 frame,
                 sources,
-                boundaries: walls
+                guides: walls
                     .bands
                     .iter()
-                    .map(|band| band.boundary.clone())
+                    .map(|band| ProfileGuide {
+                        boundary: band.boundary.clone(),
+                        extensions: TangentExtensions::default(),
+                    })
                     .collect(),
                 stock_top_z: stock.max[2],
                 stock_bottom_z: stock.min[2],
@@ -212,8 +215,6 @@ impl NextPlanner for Planner {
                 cut_z: deepest.cut_z,
                 wall_allowance_mm: walls.final_offset_mm,
                 tabs: None,
-                start_extension_mm: 0.,
-                end_extension_mm: 0.,
                 stock_exit_mm: 0.,
                 start_near: profile_start,
                 direction: walls.direction,
@@ -280,7 +281,7 @@ impl NextPlanner for Planner {
                 spring_pass,
             } = pass_settings(&input).map_err(invalid)?;
             let tolerance = input.job().finish_tolerance_mm();
-            let boundaries = boundaries(
+            let mut guides = profile_guides(
                 input.geometry,
                 params::SIDE
                     .get(&settings)
@@ -289,7 +290,7 @@ impl NextPlanner for Planner {
                 tolerance,
             )
             .map_err(invalid)?;
-            if boundaries.is_empty() {
+            if guides.is_empty() {
                 return Err(invalid(
                     "The selected target has no resolved contour boundary".into(),
                 ));
@@ -298,7 +299,7 @@ impl NextPlanner for Planner {
                 return Err(invalid("Contour depth must be finite".into()));
             }
             if breakthrough > 0. || floor < stock.min[2] - SAME_MM {
-                let inside = interior(&boundaries, stock);
+                let inside = interior(&guides, stock);
                 if breakthrough == 0. && !(authored && inside) {
                     return Err(invalid(
                         "The contour floor is below the allowed stock breakthrough".into(),
@@ -319,7 +320,13 @@ impl NextPlanner for Planner {
             }
             // An open chain's passes run on past its ends by the tangential
             // extension, and past its end by a distance of its own when asked.
-            let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+            let (start, end) = tangential_extensions(&settings).map_err(invalid)?;
+            for guide in &mut guides {
+                if !guide.boundary.contour.is_closed() {
+                    guide.extensions.start += start;
+                    guide.extensions.end += end;
+                }
+            }
             let tabs = bridges::resolve(
                 params::TABS.get(&settings).unwrap_or(&Value::Null),
                 stock.min[2],
@@ -337,7 +344,7 @@ impl NextPlanner for Planner {
             let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
             let intent = ProfileIntent {
                 frame,
-                boundaries,
+                guides,
                 sources,
                 walls: None,
                 stock_top_z: top,
@@ -349,8 +356,6 @@ impl NextPlanner for Planner {
                 cut_z: floor,
                 wall_allowance_mm: radial_stock,
                 tabs,
-                start_extension_mm: extension,
-                end_extension_mm: end_extension,
                 stock_exit_mm: stock_exit(&settings).map_err(invalid)?,
                 start_near: profile_start,
                 direction,
@@ -424,20 +429,14 @@ impl ProfileProcess {
         let wear = compensation == Compensation::Wear;
         let top = target.cut_top_z;
         let floor = target.cut_z;
-        let mut boundaries = target.boundaries.clone();
-        let extension = target.start_extension_mm;
-        let end_extension = target.end_extension_mm;
-        // Size the bridges on the selected edges. Travel beyond their ends
-        // must not move or add a tab, even with unequal lead extensions.
-        let open_tabs = target.tabs.is_some() && boundaries.iter().any(|b| !b.contour.is_closed());
-        if !open_tabs && (extension > 0. || end_extension > 0.) {
-            for boundary in &mut boundaries {
-                *boundary = boundary
-                    .clone()
-                    .extended(extension, end_extension, tolerance / 100.)
-                    .map_err(|error| invalid(format!("Tangential extension: {error}")))?;
-            }
-        }
+        // Order whole guides, never just the curves. The pattern adds travel
+        // at the compensated endpoints after locating any holding tabs.
+        let (mut boundaries, extensions): (Vec<_>, Vec<_>) = release_order(&target.guides)
+            .into_iter()
+            .map(|guide| (guide.boundary.clone(), guide.extensions))
+            .unzip();
+        let open = boundaries.iter().any(|b| !b.contour.is_closed());
+        let extended = extensions.iter().any(|e| e.start != 0. || e.end != 0.);
         if let Some(start) = target.start_near {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
@@ -461,7 +460,6 @@ impl ProfileProcess {
                     .map_err(|error| invalid(error.to_string()))?;
             }
         }
-        release_order(&mut boundaries);
         let ordering = if boundaries
             .iter()
             .any(|boundary| boundary.side == Side::Outside)
@@ -652,8 +650,7 @@ impl ProfileProcess {
             && compensation == Compensation::Computer
             && pattern.finishing.is_none()
             && pattern.tabs.is_none()
-            && extension == 0.0
-            && end_extension == 0.0
+            && !extended
             && let [boundary] = pattern.boundaries.as_slice()
             && !boundary.contour.is_closed()
             && boundary.side != Side::On
@@ -674,29 +671,26 @@ impl ProfileProcess {
             min: Vec3::from_array(stock.min).truncate(),
             max: Vec3::from_array(stock.max).truncate(),
         };
-        let exit;
         let guided;
-        let strategy: &dyn Pattern = if open_tabs {
-            guided = pattern
-                .with_open_travel(extension, end_extension, bounds, target.stock_exit_mm)
-                .with_part_frame_tabs(shared_sites);
-            &guided
-        } else if target.stock_exit_mm > 0. {
-            if pattern.boundaries.iter().all(|b| b.contour.is_closed()) {
-                return Err(invalid("Beyond stock bounds needs an open contour.".into()));
-            }
-            exit = pattern.beyond_stock(bounds, target.stock_exit_mm);
-            &exit
-        } else if let Some(profile) = &from_stock {
-            profile
-        } else if let Some(nominal) = shared_sites {
-            guided = pattern.with_part_frame_tabs(nominal);
-            &guided
-        } else if let Some(profile) = &local_top {
-            profile
-        } else {
-            &pattern
-        };
+        if target.stock_exit_mm > 0. && !open {
+            return Err(invalid("Beyond stock bounds needs an open contour.".into()));
+        }
+        let strategy: &dyn Pattern =
+            if open && (extended || target.stock_exit_mm > 0. || target.tabs.is_some()) {
+                guided = pattern
+                    .with_boundary_travel(extensions, bounds, target.stock_exit_mm)
+                    .with_part_frame_tabs(shared_sites);
+                &guided
+            } else if let Some(profile) = &from_stock {
+                profile
+            } else if let Some(nominal) = shared_sites {
+                guided = pattern.with_part_frame_tabs(nominal);
+                &guided
+            } else if let Some(profile) = &local_top {
+                profile
+            } else {
+                &pattern
+            };
         let op = OpInput {
             op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
@@ -1133,37 +1127,31 @@ fn count(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<usize
 /// Cut loops nested inside others first, so an interior cut-out is made
 /// while the surrounding material still holds the part and the exterior
 /// release comes last. Loops at the same nesting keep their order.
-fn release_order(boundaries: &mut [Boundary]) {
-    let depth = |boundary: &Boundary, all: &[Boundary]| {
-        let at = boundary.contour.point_at(0.0);
-        all.iter()
+fn release_order(guides: &[ProfileGuide]) -> Vec<&ProfileGuide> {
+    let mut ordered = guides.iter().collect::<Vec<_>>();
+    ordered.sort_by_cached_key(|&guide| {
+        let at = guide.boundary.contour.point_at(0.0);
+        let depth = guides
+            .iter()
             .filter(|other| {
-                !std::ptr::eq(*other, boundary)
-                    && other.contour.is_closed()
-                    && other.contour.winding_number(at) != 0
+                !std::ptr::eq(*other, guide)
+                    && other.boundary.contour.is_closed()
+                    && other.boundary.contour.winding_number(at) != 0
             })
-            .count()
-    };
-    let depths: Vec<_> = boundaries
-        .iter()
-        .map(|boundary| depth(boundary, boundaries))
-        .collect();
-    let mut order: Vec<_> = (0..boundaries.len()).collect();
-    order.sort_by_key(|&index| std::cmp::Reverse(depths[index]));
-    let sorted: Vec<_> = order
-        .iter()
-        .map(|&index| boundaries[index].clone())
-        .collect();
-    boundaries.clone_from_slice(&sorted);
+            .count();
+        std::cmp::Reverse(depth)
+    });
+    ordered
 }
 
 /// A closed inside offset keeps the cutter inside the guide. An open guide's
 /// "inside" means left, and a mixed operation shares one depth across all
 /// loops. Neither proves this property. The chain still checks the entire
 /// assembly and all motion against the model, jaws and supports.
-fn interior(boundaries: &[Boundary], stock: crate::Bounds) -> bool {
-    !boundaries.is_empty()
-        && boundaries.iter().all(|boundary| {
+fn interior(guides: &[ProfileGuide], stock: crate::Bounds) -> bool {
+    !guides.is_empty()
+        && guides.iter().all(|guide| {
+            let boundary = &guide.boundary;
             let b = boundary.contour.bounds();
             boundary.side == Side::Inside
                 && boundary.contour.is_closed()
@@ -1181,11 +1169,15 @@ pub(crate) fn interior_targets(
     stock: &Value,
 ) -> bool {
     serde_json::from_value(stock.clone()).is_ok_and(|stock| {
-        boundaries(target, side, tolerance).is_ok_and(|loops| interior(&loops, stock))
+        profile_guides(target, side, tolerance).is_ok_and(|loops| interior(&loops, stock))
     })
 }
 
-fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Boundary>, String> {
+fn profile_guides(
+    target: &Value,
+    side: &Value,
+    tolerance: f64,
+) -> Result<Vec<ProfileGuide>, String> {
     let read = |side: &Value| match params::SIDE.decode(Some(side)) {
         None if side.is_null() => Ok(None),
         Some("outside") => Ok(Some(Side::Outside)),
@@ -1213,9 +1205,21 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
                 (true, Side::Outside) => Side::Inside,
                 (_, side) => side,
             };
-            result.push(Boundary {
-                contour,
-                side: material_side,
+            let mut extensions = TangentExtensions::default();
+            if let Some(value) = region.get("guide_extensions") {
+                let [start, end]: [f64; 2] = serde_json::from_value(value.clone())
+                    .map_err(|error| format!("Contour extensions: {error}"))?;
+                if contour.is_closed() || start < 0. || end < 0. {
+                    return Err("Use nonnegative travel at the ends of an open contour.".into());
+                }
+                extensions = TangentExtensions { start, end };
+            }
+            result.push(ProfileGuide {
+                boundary: Boundary {
+                    contour,
+                    side: material_side,
+                },
+                extensions,
             });
             continue;
         }
@@ -1225,9 +1229,12 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
                 .map_err(|error| format!("Contour boundary: {error}"))?;
             let contour = Contour2::from_bulges(&vertices, true, tolerance)
                 .map_err(|error| format!("Contour boundary: {error}"))?;
-            result.push(Boundary {
-                contour,
-                side: side.unwrap_or(default_side),
+            result.push(ProfileGuide {
+                boundary: Boundary {
+                    contour,
+                    side: side.unwrap_or(default_side),
+                },
+                extensions: TangentExtensions::default(),
             });
             Ok::<(), String>(())
         };

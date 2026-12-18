@@ -25,6 +25,7 @@ impl MachineMoves for Path {
                 line: i + 10,
                 op: Some(i),
                 source: None,
+                noncutting_feed: false,
             })
             .collect()
     }

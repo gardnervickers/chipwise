@@ -31,7 +31,10 @@ export function gridMm(pitch: number): string {
   return `${Number(pitch.toPrecision(4))} mm`;
 }
 
-export function stockReadout(thickness: number | null, pitch: number | null) {
+export type StockThickness = number | 'thin';
+
+export function stockReadout(thickness: StockThickness | null, pitch: number | null) {
+  if (thickness === 'thin') return {text:'Thin stock detected · thickness unresolved', nearGrid:false};
   if (thickness === null || !Number.isFinite(thickness) || thickness < 0) return null;
   if (thickness === 0) return {
     text:pitch === null ? 'No excess detected in the sample' : `No excess detected on the ${gridMm(pitch)} grid`,

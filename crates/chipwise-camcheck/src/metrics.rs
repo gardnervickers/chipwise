@@ -75,8 +75,10 @@ pub enum CollisionKind {
     Shank,
     /// Holder touched stock.
     Holder,
-    /// Cutter intersected stock on a clearance-intent move.
+    /// Cutter intersected stock on a rapid.
     RapidThroughStock,
+    /// Cutter intersected stock on a non-cutting feed move.
+    NoncuttingFeedThroughStock,
     /// Whole assembly touched a fixture or clearance could not be certified.
     Fixture,
     /// Non-cutting assembly touched the finished part or clearance could not be certified.
@@ -92,7 +94,7 @@ pub struct Collision {
     pub kind: CollisionKind,
     /// Cutter, shank, holder, or another named component.
     pub component: String,
-    /// The witness occurred on a clearance-intent move.
+    /// The witness occurred on a commanded rapid.
     pub rapid: bool,
     /// Name of the opposing fixture or component, when the oracle identifies both.
     pub fixture: Option<String>,
@@ -628,22 +630,24 @@ fn collect_collisions(sweep: &Sweep) -> Vec<Collision> {
         sweep
             .motion
             .origin(line)
-            .is_some_and(|source| !source.kind.is_cutting())
+            .is_some_and(|source| source.commanded_rapid)
     };
     let mut result: Vec<_> = sweep
         .simulation
         .collisions
         .iter()
         .map(|collision| {
+            let rapid = rapid(collision.line);
             let (kind, component) = match collision.component {
-                Component::Cutter => (CollisionKind::RapidThroughStock, "cutter"),
+                Component::Cutter if rapid => (CollisionKind::RapidThroughStock, "cutter"),
+                Component::Cutter => (CollisionKind::NoncuttingFeedThroughStock, "cutter"),
                 Component::Shank => (CollisionKind::Shank, "shank"),
                 Component::Holder => (CollisionKind::Holder, "holder"),
             };
             Collision {
                 kind,
                 component: component.into(),
-                rapid: rapid(collision.line),
+                rapid,
                 fixture: None,
                 unresolved: false,
                 time_s: collision.t,

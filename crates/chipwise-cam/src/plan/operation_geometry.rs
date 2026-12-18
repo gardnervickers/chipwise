@@ -38,10 +38,14 @@ impl Section<'_> {
     }
 
     fn face(&self, id: u64) -> Option<&[Tri]> {
+        self.face_in(self.triangles, id)
+    }
+
+    fn face_in<'t>(&self, triangles: &'t [Tri], id: u64) -> Option<&'t [Tri]> {
         let range = self.ranges.get(id as usize)?;
         let start = range[0].as_u64()? as usize;
         let count = range[1].as_u64()? as usize;
-        self.triangles.get(start..start + count)
+        triangles.get(start..start + count)
     }
 
     fn levels(&self, floor: f64, holes: &[Hole], slots: &[Value]) -> Vec<Level> {
@@ -480,7 +484,8 @@ struct SlotPocket {
 fn slot_pocket(
     feature: &Value,
     section: &Section<'_>,
-    part: (V3, V3),
+    model: &[Tri],
+    model_bounds: &OnceCell<(V3, V3)>,
     level: &Level,
     face: u64,
 ) -> Option<SlotPocket> {
@@ -504,7 +509,7 @@ fn slot_pocket(
         return None;
     }
     let d = 3 - w - l;
-    if section.frame.rows[2][d] != record["open_sign"].as_f64()? {
+    if section.frame.rows[2][d] * record["open_sign"].as_f64()? < 1. - AXIS_TOLERANCE {
         return None;
     }
     let width = record["width"].as_f64()?;
@@ -542,33 +547,28 @@ fn slot_pocket(
         [point(along[0], -1., bottom), point(along[0], 1., bottom)],
         [point(along[1], -1., bottom), point(along[1], 1., bottom)],
     ];
-    let (lo, hi) = bounds(&corners.concat());
-    let (floor_lo, floor_hi) = bounds(
-        &section
-            .face(face)?
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>(),
-    );
+    // The recognizer measures length, width and open ends in model axes.
+    // A roll in the work plane changes the bounding box of a fillet and
+    // does not necessarily align either edge with a work axis.
+    let (floor_lo, floor_hi) = bounds(section.face_in(model, face)?.as_flattened());
     let area = section.faces.get(&face)?["area"].as_f64()?;
     let expected_area =
         width * length - (4. - std::f64::consts::PI) * fillet.unwrap_or_default().powi(2);
-    if (level.z - lo[2]).abs() > LEVEL_EPS
+    if (level.z - corners[0][0][2]).abs() > LEVEL_EPS
         || (area - expected_area).abs() > LEVEL_EPS
-        || (0..2).any(|i| (lo[i] - floor_lo[i]).abs().max((hi[i] - floor_hi[i]).abs()) > LEVEL_EPS)
+        || (floor_lo[l] - along[0]).abs() > LEVEL_EPS
+        || (floor_hi[l] - along[1]).abs() > LEVEL_EPS
+        || (floor_lo[w] - (width_center - width / 2.)).abs() > LEVEL_EPS
+        || (floor_hi[w] - (width_center + width / 2.)).abs() > LEVEL_EPS
     {
         return None;
     }
-    let across = (0..2).find(|&i| section.frame.rows[i][w].abs() == 1.)?;
-    let long = 1 - across;
-    let at_edge = |end: V3| {
-        (end[long] - part.0[long])
-            .abs()
-            .min((end[long] - part.1[long]).abs())
-            <= LEVEL_EPS
-    };
-    let closed = match (at_edge(corners[0][0]), at_edge(corners[1][0]), fillet) {
+    let part = model_bounds.get_or_init(|| bounds(model.as_flattened()));
+    let closed = match (
+        (along[0] - part.0[l]).abs() <= LEVEL_EPS,
+        (along[1] - part.1[l]).abs() <= LEVEL_EPS,
+        fillet,
+    ) {
         (true, false, None) => Some(1),
         (false, true, None) => Some(0),
         (false, false, Some(_)) => None,
@@ -669,6 +669,7 @@ pub(super) fn solids(
     }
     let (levels, hole_floors) = section.floors(floor, holes, slots);
     let mut ops = Vec::new();
+    let model_bounds = OnceCell::new();
     for level in &levels {
         if level.z >= frame.stock.1[2] - LEVEL_EPS {
             continue;
@@ -677,10 +678,9 @@ pub(super) fn solids(
         let mut pockets = Vec::new();
         let mut filleted_slots = Vec::new();
         for &face in &level.faces {
-            match features
-                .iter()
-                .find_map(|feature| slot_pocket(feature, &section, part, level, face))
-            {
+            match features.iter().find_map(|feature| {
+                slot_pocket(feature, &section, triangles, &model_bounds, level, face)
+            }) {
                 Some(SlotPocket {
                     sharp_floor: Some(floor),
                     slot,

@@ -469,10 +469,9 @@ pub(super) fn axial_approach(
     }
 }
 
-/// The descent onto a cut, with the part of it that the stock proves to be
-/// air fed as a link. Only the stock below needs the plunge or ramp feed.
-/// The moves were checked as they stand; a part given the link feed is
-/// also proved clear of the stock by the margin a link keeps.
+/// Feed the proven clear prefix of a checked descent as a link. Keep the
+/// plunge or ramp feed from the point where the approach loses its
+/// non-cutting travel margin.
 pub(super) fn through_air(
     checks: &Checks<'_, '_, '_>,
     moves: impl IntoIterator<Item = Motion>,
@@ -574,11 +573,14 @@ fn phase_independent_air(
     })
 }
 
-/// Length of the start of a fed move proved clear of the stock by the
-/// stock margin. The live height field proposes it; a stock sweep proves it.
+/// Length of the start of a fed move proved clear by the approach travel
+/// margin. The live height field proposes it; a stock sweep proves it.
 fn air_length(checks: &Checks<'_, '_, '_>, motion: Motion) -> Result<f64, PlanError> {
     let length = motion.curve.length();
-    let margin = checks.options.stock.margin;
+    // A promoted prefix is a non-cutting link. Keep it outside both the
+    // stock model's uncertainty and the downstream motion error, even
+    // when the finishing operation itself can feed right to the boundary.
+    let margin = checks.approach_travel_margin();
     // Not worth the proofs where the whole move fed as a link would save
     // next to nothing.
     let kind = motion.kind;

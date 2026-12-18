@@ -28,17 +28,15 @@ export function faceContourEdges(face: {wires?: string[][], outerWireCount?: num
 }
 export type ExtensionKey = 'startExtension' | 'endExtension';
 
-// What the host takes for this toolpath, read from its schema targets. The
-// host places chains (side and offset) only in the setup's own frame, so an
-// indexed toolpath (one with its own tool direction) takes no placement.
+// What the host takes for this toolpath, read from its schema targets.
 export interface Caps {faces: boolean, chains: string[], extensions: boolean, closures: string[], placement: boolean, contourSide?: boolean, faceContours?: boolean}
-export function capsOf(primary: GeometryRole | undefined, chain: GeometryRole | undefined, indexed = false): Caps {
+export function capsOf(primary: GeometryRole | undefined, chain: GeometryRole | undefined): Caps {
   return {
     faces:primary?.inputs.includes('faces') ?? false,
     chains:chain?.chainKinds ?? [],
     extensions:chain?.chainExtensions === true,
     closures:chain?.chainClosures ?? [],
-    placement:chain?.chainPlacement === true && !indexed,
+    placement:chain?.chainPlacement === true,
     contourSide:chain?.contourSide === true,
     faceContours:primary?.inputs.includes('faceContours') ?? false,
   };
@@ -49,8 +47,7 @@ export const takesChain = (caps: Caps, chain: Chain) => caps.chains.includes(cha
 export const directed = (caps: Caps, chain: Chain) => !chain.closed || !caps.closures.length;
 const extended = (chain: Chain) => Boolean(chain.startExtension || chain.endExtension);
 const placed = (chain: Pick<Chain, 'side' | 'offset' | 'flipSide'>) => chain.side != null || chain.offset != null || Boolean(chain.flipSide);
-// A side or offset this toolpath cannot take (one saved before it was
-// indexed, say): it must be cleared before the chain can be applied.
+// Unsupported placement must be cleared before the chain can be applied.
 export const misplaced = (caps: Caps, chain: Chain) => placed(chain) && !caps.placement;
 const SIDES: Side[] = ['inside', 'outside', 'on'];
 

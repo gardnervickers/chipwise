@@ -43,7 +43,14 @@ export function shownFields(fields, values, ctx) {
     const state = stateOf(values[key]);
     return state.awaitingInitialValue ? state.visibilityDefault : state.value;
   };
-  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'));
+  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor, stateOf(values[f.key]).source === 'override'))
+    .map(field => {
+      // Only presentation may vary. Keep one control and one authored value
+      // when the operator changes the reference used to interpret a length.
+      const variant = field.presentationWhen;
+      if (!variant || !matchesVisibility(variant.when, valueFor)) return field;
+      return {...field, label:variant.label ?? field.label, help:variant.help ?? field.help};
+    });
 }
 
 // Put a checkbox's dependent controls under it, even when a child also

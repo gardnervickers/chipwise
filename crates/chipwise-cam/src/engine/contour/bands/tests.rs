@@ -459,7 +459,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     assert_tip_reaches_target(&planned);
                     let target = wall_target(&planned);
                     assert_eq!(target.requested_floor_z, Some(floor - 1.5));
-                    assert!(target.floor_clearance_mm > 0.);
+                    assert_eq!(target.floor_clearance_mm, 0.);
                     assert!(
                         target.bands.iter().any(|band| (band.cut_z
                             - floor
@@ -487,7 +487,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             leftover["name"].as_str().unwrap().contains("corner"),
                             "{leftover}"
                         );
-                        assert_eq!(leftover["xyz"], json!([33.0, y, -10.95]));
+                        assert_eq!(leftover["xyz"], json!([33.0, y, -11.0]));
                         assert_eq!(leftover["radiusMm"], radius);
                         let remaining = leftover["remainingMm"].as_f64().unwrap();
                         assert!((remaining - radius * (2.0_f64.sqrt() - 1.0)).abs() < 1e-8);
@@ -599,8 +599,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                         let path = plan_target(copy, &stock, copy_target).unwrap();
                         assert_tip_reaches_target(&path);
                         assert!(wall_target(&path).bands.iter().all(|band| {
-                            (band.floor_clearance_mm - 0.05).abs() < 1e-6
-                                && (band.cut_z - (bottom + 0.05)).abs() < 1e-6
+                            band.floor_clearance_mm == 0. && (band.cut_z - bottom).abs() < 1e-6
                         }));
                     }
                     checked_blank = true;

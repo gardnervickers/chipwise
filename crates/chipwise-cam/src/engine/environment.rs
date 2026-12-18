@@ -148,15 +148,18 @@ mod fallback_tests {
 
 pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
     let rows: [[f64; 3]; 3] = read(&setup["rotation"], "setup rotation")?;
-    let [x, y, z] = rows;
     let shift = plan::setup_transform(setup)?([0.; 3]);
-    Ok(Setup {
+    Ok(mount_from_rows(rows, shift))
+}
+
+pub(crate) fn mount_from_rows([x, y, z]: [[f64; 3]; 3], shift: [f64; 3]) -> Setup {
+    Setup {
         work_from_part: [
             x[0], x[1], x[2], shift[0], y[0], y[1], y[2], shift[1], z[0], z[1], z[2], shift[2], 0.,
             0., 0., 1.,
         ],
         ..Setup::default()
-    })
+    }
 }
 
 /// Stock and workholding bounds of a resolved setup, in work coordinates.

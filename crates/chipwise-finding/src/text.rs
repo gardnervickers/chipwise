@@ -13,6 +13,9 @@ pub(crate) fn line(finding: &Finding) -> String {
         known if *known == code::ROTARY_RAPID_INTO_STOCK => {
             "Cutter contacts stock during a rotary rapid"
         }
+        known if *known == code::NONCUTTING_FEED_INTO_STOCK => {
+            "Cutter contacts stock during a non-cutting feed move"
+        }
         known if *known == code::TOOL_CONTACT => match finding.tool_part {
             Some(ToolPart::Holder) => "Holder contacts remaining stock",
             Some(ToolPart::Shank) => "Shank contacts remaining stock",

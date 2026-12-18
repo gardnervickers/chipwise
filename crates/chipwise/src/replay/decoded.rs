@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use chipwise_cam::traces::{TraceStore, input_key};
 use chipwise_kinematics::{LoweredItem, Setup, TcpMove};
-use chipwise_post::tcp::Posted;
+use chipwise_post::tcp::{DecodedMove, Posted};
 use chipwise_sim::motion::{
-    ControllerState, DecodeState, DecodedStretch, MotionProgram, MotionStretch, OperationLines,
-    Stretch, StretchInput, StretchStore, decode_by_operation_with_stretches,
+    ControllerState, DecodeState, DecodedStretch, MotionProgram, MotionStretch, MoveSource,
+    OperationLines, Stretch, StretchInput, StretchStore, decode_by_operation_with_stretches,
 };
 use chipwise_verify::{PlannedAxis, positioning_lines};
 
@@ -33,6 +33,25 @@ fn item_moves(item: &LoweredItem) -> &[TcpMove] {
         LoweredItem::Reposition(r) => &r.expanded,
         LoweredItem::Event(_) => &[],
     }
+}
+
+fn readback_source(movement: &TcpMove, piece: &DecodedMove) -> Option<MoveSource> {
+    // Generated entry and withdrawal moves can borrow authored indices.
+    // A decoded piece spanning two sources cannot name either one.
+    if movement.tag.is_none()
+        || piece.index_steps != 1
+        || piece.spline
+        || piece.start_fraction >= piece.end_fraction
+    {
+        return None;
+    }
+    movement
+        .source_intervals()
+        .find(|(_, [start, end])| *start <= piece.start_fraction && piece.end_fraction <= *end)
+        .map(|(source, _)| MoveSource {
+            span: source.span,
+            index: source.index,
+        })
 }
 
 type Store<V> = Mutex<TraceStore<[u8; 32], (), Arc<V>>>;
@@ -262,7 +281,7 @@ impl DecodedProgram {
                 context: input_key(&(machine, &gauges))?,
             })
         });
-        let (motion, stretches) = decode_by_operation_with_stretches(
+        let (mut motion, stretches) = decode_by_operation_with_stretches(
             &posted.text,
             &config,
             machine.as_ref(),
@@ -276,18 +295,33 @@ impl DecodedProgram {
         // A failed decode already reports the controller's own error and
         // may stop early. Otherwise the entire motion stream must agree,
         // counting repeated physical line numbers for canned cycles.
-        if !motion
-            .findings
+        let corresponds = motion
+            .moves
             .iter()
-            .any(|f| f.severity == chipwise_gcode::contract::Severity::Error)
-            && motion
-                .moves
+            .map(|m| m.line)
+            .filter(|line| positioning.binary_search(line).is_err())
+            .eq(posted.decoded_moves.iter().map(|piece| piece.line));
+        if !corresponds
+            && !motion
+                .findings
                 .iter()
-                .map(|m| m.line)
-                .filter(|line| positioning.binary_search(line).is_err())
-                .ne(posted.decoded_moves.iter().map(|piece| piece.line))
+                .any(|f| f.severity == chipwise_gcode::contract::Severity::Error)
         {
             return Err("Replayed motion does not match posted readback".into());
+        }
+        if corresponds {
+            // Bind provenance after the per-operation stretches are joined.
+            // A reused stretch need not have the current canonical indices.
+            let moves = motion
+                .moves
+                .iter_mut()
+                .filter(|m| positioning.binary_search(&m.line).is_err());
+            for (actual, piece) in moves.zip(&posted.decoded_moves) {
+                let canonical = planned[piece.move_index].0;
+                if actual.op == Some(canonical.op) {
+                    actual.source = readback_source(canonical, piece);
+                }
+            }
         }
         Ok(Self {
             motion,
@@ -371,6 +405,47 @@ mod tests {
     use crate::{Document, Engine, EngineOptions, Part, post};
 
     #[test]
+    fn a_readback_piece_names_a_source_only_when_it_belongs_to_one() {
+        let mut command = TcpMove {
+            motion: chipwise_kinematics::TcpMotion::Linear,
+            semantic: chipwise_toolpath::MoveKind::Link,
+            from: [0.; 6],
+            to: [1., 0., 0., 0., 0., 0.],
+            feed: chipwise_toolpath::Feed::PerMinute(300.),
+            spindle_rpm: None,
+            start_s: 0.,
+            duration_s: 0.2,
+            achievable_duration_s: None,
+            tool: 0,
+            op: 0,
+            source: chipwise_kinematics::Source { span: 4, index: 3 },
+            stations: Box::new([0.25]),
+            tag: Some(Default::default()),
+            flags: Default::default(),
+        };
+        let piece = |start_fraction, end_fraction| DecodedMove {
+            line: 42,
+            move_index: 0,
+            index_steps: 1,
+            start_fraction,
+            end_fraction,
+            spline: false,
+            blend_mm: 0.,
+        };
+        assert_eq!(
+            readback_source(&command, &piece(0.0, 0.25)),
+            Some(MoveSource { span: 4, index: 2 }),
+        );
+        assert_eq!(
+            readback_source(&command, &piece(0.25, 1.0)),
+            Some(MoveSource { span: 4, index: 3 }),
+        );
+        assert_eq!(readback_source(&command, &piece(0.1, 0.8)), None);
+        command.tag = None;
+        assert_eq!(readback_source(&command, &piece(0.25, 1.0)), None);
+    }
+
+    #[test]
     fn controller_ignores_the_posters_work_offsets_tool_table_and_gauges() {
         let part = Part::from_step(include_bytes!(
             "../../../../cam/fixtures/step-units/cube-mm.step"
@@ -410,10 +485,21 @@ mod tests {
                 .motion
                 .moves
                 .iter()
-                .map(|m| (m.from, m.to, m.tool, m.gauge_length, m.op, m.semantic))
+                .map(|m| {
+                    (
+                        m.from,
+                        m.to,
+                        m.tool,
+                        m.gauge_length,
+                        m.op,
+                        m.semantic,
+                        m.source,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let expected = motion(&posted);
+        assert!(expected.iter().any(|m| m.6.is_some()));
         let cut = expected
             .iter()
             .position(|m| m.5 == Some(chipwise_sim::motion::MoveSemantic::Cut))

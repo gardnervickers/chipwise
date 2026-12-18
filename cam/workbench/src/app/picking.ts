@@ -28,13 +28,14 @@ import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, chainPick, loopName, pauseChain } from './chains.ts';
-import { geometryAim, geometryClick, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
+import { geometryAim, geometryCaps, geometryClick, geometryGroups, geometryLive, partScene, pointGeometryGroup, pointSurfaceAssignmentFace, reverseSavedChain, savedFaces, selectGeometryGroup, surfaceAssignmentDraft, toggleSurfaceAssignmentFace, undoGeometryPick } from './geometry.ts';
 import { groupKey, surfaceActions, surfaceAction, surfaceKey } from '../lib/geometryGroups.ts';
 import type { FaceId } from '../lib/geometryEdit.ts';
 import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandleGeometry, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { edit, orient, withPending } from './edits.ts';
 import { num } from '../lib/format.ts';
+import type { Job } from '../types.ts';
 import { update } from './view.ts';
 
 // ---------- what is open ----------
@@ -79,13 +80,15 @@ export function syncPicking() {
   if ((S.valuePick?.pick === 'polylineStation' || S.valuePick?.pick === 'operationPoint')
       && S.valuePick.rev !== S.job?.rev) S.valuePick = null;
   const box = pickBox(op);
-  if (box && op.orientation?.kind === 'rotary' && !op.readouts?.selectionFrame) previewPickAxis(op);
   const shown = Boolean(box || op && S.geometryTab === op.id);
+  const caps = shown && op.orientation ? geometryCaps(op) : null;
+  const contour = Boolean(caps?.contourSide && caps.placement);
+  if ((contour || box && op.orientation?.kind === 'rotary') && !op.readouts?.selectionFrame) previewPickAxis(op);
   if (viewport.picking !== shown) viewport.setPicking(shown);
   // Drawn again only when what it shows can have changed, so the lines a
   // hover drew stay until the pointer moves.
   const key = shown ? JSON.stringify([op.id, box, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
-    S.features.get(S.doc.opSetup.get(op.id))?.length]) : null;
+    contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : null;
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
 
@@ -189,16 +192,22 @@ export function aimAtCursor(detail: any): any {
     ? ladder.openingAt(viewport.viewRay(detail.x, detail.y), hit?.point.toArray()) : null;
   if (axial) {
     const wall = ladder.faceOf.get(hit?.face);
-    const owners = axialOwners(ladder, [hit?.face]).filter((feature) => takes(op, feature));
+    const candidates = axialOwners(ladder, [hit?.face]);
+    const owners = candidates.filter((feature) => takes(op, feature));
     const round = wall?.shape === 'cylinder' || axial.conicalFaces && wall?.shape === 'cone';
     if (round && owners.some((owner) => owner.faces.some((id: any) => faceKey(id) === faceKey(hit.face)))) {
       return {hit, feature:wall, rung:'oneFace'};
     }
     if (opening && takes(op, opening)) return {hit, feature:opening, rung:'feature'};
     if (wall?.shape === 'plane' && owners.length === 1) return {hit, feature:owners[0], rung:'feature'};
+    // An identifiable bore at the wrong index still has a useful hover
+    // reason. The same eligibility check guards the click.
+    const blocked = opening ?? (candidates.length === 1 ? candidates[0] : null);
+    if (blocked && !takes(op, blocked)) return {hit, feature:blocked, rung:'feature'};
     return {hit};
   }
-  const all = ladder.rungs(hit?.face, edge, opening);
+  const pockets = op && !S.live && pickBox(op) === 'cut' && pickMode(op) === 'pockets';
+  const all = ladder.rungs(hit?.face, edge, opening, Boolean(pockets));
   if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
   // Faces starts at the face. Tab can take a tangent or same-surface group.
@@ -268,7 +277,10 @@ export function geoOf(setup: string | null) {
 
 // A pick's name as the tag and chips show it.
 export function pickName(feature: any) {
-  const {name, dims} = featureLabel(S.manifest, feature);
+  const op = openOp();
+  const label = op?.orientation && feature.normal && !S.live
+    ? indexedPlane(op, feature, pickAxes(op)) : feature;
+  const {name, dims} = featureLabel(S.manifest, label);
   return feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
 }
 
@@ -306,17 +318,26 @@ export function featuresBox(op: any) {
 }
 
 // A rejected selection can leave an indexed operation without its frame.
-// Ask the machine for the axis once for this revision, including its table
+// Ask the machine for the axis once for this job revision and request, including its table
 // sign and mounting. Never guess the direction from the angle alone.
+const pickAxisKey = (job: Job, op: any) => JSON.stringify([job.jobId, job.rev, op.orientation]);
+
 function previewPickAxis(op: any) {
   const job = S.job;
-  if (!job || job.planning || S.pickAxes.get(op.id)?.rev === job.rev) return;
-  const entry: {rev:number, axis?:number[]} = {rev:job.rev};
+  if (!job || job.planning) return;
+  const rev = job.rev;
+  const key = pickAxisKey(job, op);
+  if (S.pickAxes.get(op.id)?.key === key) return;
+  const entry: {key:string, axis?:number[]} = {key};
   S.pickAxes.set(op.id, entry);
   void api.axisPreview(job.jobId, op.id, {orientation:op.orientation}).then((preview) => {
-    if (S.pickAxes.get(op.id) !== entry || preview.rev !== entry.rev || !preview.inTravel) return;
+    if (S.pickAxes.get(op.id) !== entry || preview.rev !== rev || !preview.inTravel) return;
     entry.axis = preview.axis;
-    if (S.job?.rev === entry.rev && openOp()?.id === op.id && S.lastHover) hover(S.lastHover);
+    const opened = openOp();
+    if (S.job && opened?.id === op.id && pickAxisKey(S.job, opened) === key) {
+      if (S.lastHover) hover(S.lastHover);
+      update();
+    }
   }).catch(() => {
     // A later visit to the pick box can retry a failed preview.
     if (S.pickAxes.get(op.id) === entry) S.pickAxes.delete(op.id);
@@ -325,16 +346,17 @@ function previewPickAxis(op: any) {
 
 // Holes and the resolved tool axis are in model coordinates. Face normals
 // and viewport vertices are in the setup's zero-angle work coordinates.
-export function pickAxes(op: any) {
-  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+export function pickAxes(op: any, resolved = false) {
+  const job = S.job!;
+  const setup = job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
   const rotation = setup?.frame?.rotation;
   if (!op.orientation) return {model:rotation?.[2] ?? [0, 0, 1], work:[0, 0, 1]};
   let axis = op.orientation.axis;
-  if (op.orientation.kind === 'rotary') {
+  if (resolved || op.orientation.kind === 'rotary') {
     // A planning snapshot can still carry the previous index.
-    if (S.job?.planning) return null;
+    if (job.planning) return null;
     const preview = S.pickAxes.get(op.id);
-    axis = op.readouts?.selectionFrame?.rotation?.[2] ?? (preview?.rev === S.job?.rev ? preview?.axis : null);
+    axis = op.readouts?.selectionFrame?.rotation?.[2] ?? (preview?.key === pickAxisKey(job, op) ? preview?.axis : null);
   }
   if (!axis || !rotation) return null;
   const length = Math.hypot(...axis);
@@ -345,24 +367,49 @@ export function pickAxes(op: any) {
 
 const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
+// Plane normals and points arrive in setup work coordinates. An index
+// changes both the meaning of "wall" and the height of a level plane.
+// Keep the setup feature intact for other operations sharing this ladder.
+function indexedPlane(op: any, feature: any, axes: ReturnType<typeof pickAxes>) {
+  if (!axes) return {...feature, name:'Planar face', z:null};
+  const nz = dot(feature.normal, axes.work);
+  const looks = nz >= .999999 ? 'up' : nz <= -.999999 ? 'down' : Math.abs(nz) < .001 ? 'upright' : 'sloped';
+  const name = looks === 'upright' ? 'Wall face' : 'Planar face';
+  const frame = op.readouts?.selectionFrame;
+  const setup = S.job?.setups.find(s => s.id === S.doc.opSetup.get(op.id))?.frame;
+  // An axis preview alone has no height datum.
+  const z = (looks === 'up' || looks === 'down') && feature.planePoint && setup && frame?.originModel
+    ? toWork(frame, toModel(setup, feature.planePoint))[2] : null;
+  return {...feature, looks, name, z};
+}
+
+export function floorContourProblem(op: any, ladder: Ladder, face: any, loops: string) {
+  if (loops === 'inner' || !ladder.floorOwners.has(face.id) || targetsOf(op).stockChains?.length) return null;
+  const targets = S.manifest!.kind(op.kind)?.schema?.targets;
+  if (!targets?.faces?.length || !targets.faces.every((t: string) => ['floor','planarUp','boreWall'].includes(t))
+      || !featureModesOf(op).includes('pockets')) return null;
+  const axes = pickAxes(op);
+  if (!axes) return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
+  return ladder.floorOwners.get(face.id).some((p: any) => dot(p.floorNormal, axes.model) < .999999)
+    ? 'Tool direction must face this pocket floor' : null;
+}
+
 // Why the open toolpath can't take this feature or face, or null.
 export function pickProblem(op: any, feature: any) {
   if (pickBox(op) === 'cut' && pickingAxialRims(op) && S.manifest!.feature(feature.kind)?.address === 'edges') {
     return axialRimProblem(op, ladderOf(S.doc.opSetup.get(op.id)), feature);
   }
   const axes = pickAxes(op);
-  if (!axes && (feature.normal || feature.axis)) {
+  if (!axes && (feature.normal || feature.axis || feature.floorNormal)) {
     return S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
   }
-  let candidate = feature;
-  if (op.orientation && feature.normal && axes) {
-    // Match the feature service's thresholds, relative to this tool only.
-    const z = dot(feature.normal, axes.work);
-    const looks = z > .999 ? 'up' : z < -.999 ? 'down' : Math.abs(z) < .001 ? 'upright' : 'sloped';
-    candidate = {...feature, looks};
-  }
+  const candidate = op.orientation && feature.normal ? indexedPlane(op, feature, axes) : feature;
+  if (feature.floorNormal && axes && pickMode(op) === 'pockets' && dot(feature.floorNormal, axes.model) < .999999)
+    return 'Tool direction must face this pocket floor';
   if (!accepts(S.manifest, op.kind, candidate) && !canPickNominalHole(op, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
   if (feature.dia != null && !alongAxis(feature, axes?.model)) return 'Not along the tool direction';
+  if (feature.opening?.axis && !feature.opening.exit && axes && dot(feature.opening.axis, axes.work) > 0)
+    return 'Blind hole opens away from the tool';
   return null;
 }
 
@@ -390,8 +437,12 @@ function canPickNominalHole(op: any, feature: any) {
 export function facesOf(setup: string, targets: any) {
   const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
   const faces = new Set(targets.faces ?? []);
-  for (const id of [...targets.features ?? [], ...targets.edges ?? [], ...(targets.chains ?? []).flatMap((c: any) => c.edges)]) for (const f of byId.get(id)?.faces ?? []) faces.add(f);
+  for (const id of [...targets.features ?? [], ...targets.edges ?? [], ...(targets.chains ?? []).flatMap((c: any) => c.edges)]) for (const f of highlightedFaces(byId.get(id))) faces.add(f);
   return [...faces];
+}
+
+function highlightedFaces(feature: any) {
+  return feature?.floorFaces?.length ? [...new Set([...feature.faces, ...feature.floorFaces])] : feature?.faces ?? [];
 }
 
 export function targetFaces(op: any) {
@@ -570,7 +621,7 @@ export function hover(detail: any) {
   if (key !== S.hover?.key) {
     S.hover = feature || loop ? {id:feature?.id, key} : null;
     const edge = feature && S.manifest!.feature(feature.kind).address === 'edges';
-    const faces = feature && tag?.light && !edge && !chain ? [feature, ...peers].flatMap(f => f.faces ?? []) : [];
+    const faces = feature && tag?.light && !edge && !chain ? [feature, ...peers].flatMap(highlightedFaces) : [];
     showPicks(loop ? [aim.rim] : faces, loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
     viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
     lightChips(feature ? feature.edges ?? [feature.id] : []);

@@ -437,6 +437,9 @@ impl VoxelStock {
                             source: None,
                             op: Some(0),
                             rotary: motion.from.axis != motion.to.axis,
+                            // Lowered planning intent carries no controller
+                            // feed mode. Only decoded replay can assert G1.
+                            noncutting_feed: false,
                             component,
                             location: centre.to_array(),
                             volume_mm3: 0.0,

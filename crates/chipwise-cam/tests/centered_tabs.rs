@@ -264,6 +264,86 @@ fn opposed_open_contours_leave_both_halves_of_the_same_tabs() {
 }
 
 #[test]
+fn chain_and_operation_travel_leave_the_same_automatic_sites() {
+    let part = analyse_step(PLATE).unwrap();
+    let mut upper = operation(
+        A0,
+        0.,
+        edge(&part, -15., 10., false),
+        "em4",
+        json!(0.75),
+        true,
+    );
+    // The top mixes local and common travel. The bottom uses the common
+    // distance only. Neither the extra reach nor its asymmetry is material.
+    upper["targets"]["chains"][0]["startExtension"] = json!(7.);
+    upper["targets"]["chains"][0]["endExtension"] = json!(4.);
+    upper["overrides"]["tangential_extension_mm"] = json!(2.);
+    let lower = operation(
+        A180,
+        180.,
+        edge(&part, -15., 0., true),
+        "em4",
+        json!(-1.25),
+        true,
+    );
+    let planned = plan(&part, 3., [upper, lower]);
+    check_tabs(
+        &planned,
+        [(A0, 0., Point3::Z), (A180, 180., -Point3::Z)],
+        Point3::new(0., -17., 6.),
+        4.,
+    );
+    // The selected STEP edge runs from X−20 to X+20. Verify both the
+    // travel and its association with the authored ends after reversal.
+    for x in [-28.7, 25.7] {
+        near(
+            cut_height(&planned, A0, 0., Point3::Z, Point3::new(x, -17., 6.)),
+            -0.25,
+        );
+    }
+}
+
+#[test]
+fn local_sides_and_offsets_follow_each_indexed_cutting_plane() {
+    let part = analyse_step(PLATE).unwrap();
+    let bottom = json!({"from":"stockCenter","offset":-0.25});
+    // Both guides run along +X. Right in the first chart and left in the
+    // other both point toward model +Z, even with a shared side override.
+    let mut ops = [
+        operation(
+            A90,
+            90.,
+            edge(&part, 15., 10., false),
+            "em6",
+            bottom.clone(),
+            true,
+        ),
+        operation(
+            A270,
+            270.,
+            edge(&part, -15., 10., false),
+            "em6",
+            bottom,
+            true,
+        ),
+    ];
+    for (op, side) in ops.iter_mut().zip(["outside", "inside"]) {
+        op["targets"]["chains"][0]["side"] = json!(side);
+        op["targets"]["chains"][0]["offset"] = json!(0.5);
+        op["overrides"]["tabs"]["placement"] = json!("spacing");
+        op["overrides"]["tabs"]["spacing_mm"] = json!(20.);
+    }
+    let planned = plan(&part, 5., ops);
+    check_tabs(
+        &planned,
+        [(A90, 90., Point3::Y), (A270, 270., -Point3::Y)],
+        Point3::new(0., -2., 13.5),
+        6.,
+    );
+}
+
+#[test]
 fn quarter_turn_contours_use_the_stock_centre_height_reference() {
     let part = analyse_step(PLATE).unwrap();
     let bottom = json!({"from":"stockCenter", "offset":-0.25});

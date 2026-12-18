@@ -23,12 +23,16 @@ const BOSS_WALL_POCKET: &[u8] =
 #[test]
 fn a_pocket_contour_leaves_the_gap_beside_a_boss_and_finishes_the_rest() {
     let coupon = Coupon::open(BOSS_WALL_POCKET);
-    for (tool, radius) in [("em6", 3.0), ("em12", 6.0)] {
-        check_pocket_wall(&coupon, tool, radius);
+    for (tool, radius, clearance) in [
+        ("em6", 3.0, None),
+        ("em12", 6.0, None),
+        ("em6", 3.0, Some(0.05)),
+    ] {
+        check_pocket_wall(&coupon, tool, radius, clearance);
     }
 }
 
-fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
+fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64, clearance: Option<f64>) {
     let ops = &coupon.suggested.operations;
     let walls = ops
         .iter()
@@ -47,6 +51,12 @@ fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
     for op in &mut job.operations {
         if op.id == walls || op.kind.as_str() == "roughing" {
             op.overrides.insert("tool".into(), serde_json::json!(tool));
+        }
+        if op.id == walls
+            && let Some(clearance) = clearance
+        {
+            op.overrides
+                .insert("bottom_allowance_mm".into(), serde_json::json!(clearance));
         }
     }
     let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
@@ -73,6 +83,9 @@ fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
     // passes hide a skipped wall. Check both wings beside the boss, the
     // opposite wall and both sides, clear of the 4 mm corner blends.
     let (x, y) = (17.0 - radius, 12.0 - radius);
+    // Coupon top at Z12, floor 4 mm below. Only an explicit allowance
+    // should raise the finishing stroke above the model floor.
+    let target_z = 12.0 - 4.0 + clearance.unwrap_or(0.0);
     let mut stations = vec![(0.0, -y)];
     for sign in [-1.0, 1.0] {
         stations.extend([(sign * 10.0, y), (sign * 10.0, -y)]);
@@ -84,12 +97,16 @@ fn check_pocket_wall(coupon: &Coupon, tool: &str, radius: f64) {
         for i in 0..=samples {
             let p = motion.curve.point_at(length * i as f64 / samples as f64);
             assert!(p.x.hypot(p.y - 7.5) >= radius + 3.0 - 0.01, "{tool} {p:?}");
-            if (p.z - 8.05).abs() < 0.01 {
+            assert!(p.z >= target_z - 0.01, "{tool} below Z{target_z}: {p:?}");
+            if (p.z - target_z).abs() < 0.01 {
                 stations.retain(|&(u, v)| (p.x - u).hypot(p.y - v) > 0.05);
             }
         }
     }
-    assert!(stations.is_empty(), "{tool} missed {stations:?}");
+    assert!(
+        stations.is_empty(),
+        "{tool} missed {stations:?} at Z{target_z}"
+    );
     // Even an untrimmed rectangular loop would fit in this perimeter.
     let length: f64 = cuts.iter().map(|motion| motion.curve.length()).sum();
     assert!(length <= 4.0 * (x + y), "{tool} retraces the wall");

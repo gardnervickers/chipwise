@@ -68,6 +68,16 @@ pub struct Boundary {
     pub side: Side,
 }
 
+/// Additional tangential travel in mm at the two authored ends of an open
+/// boundary. The order is independent of the actual cut direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TangentExtensions {
+    /// Distance before the first authored point.
+    pub start: f64,
+    /// Distance past the last authored point.
+    pub end: f64,
+}
+
 /// Cutter travel for a right-hand spindle rotation viewed from the spindle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -272,8 +282,7 @@ pub struct ContourPattern<'a> {
 struct OpenTravel {
     bounds: Aabb2,
     distance: Option<f64>,
-    start: f64,
-    end: f64,
+    extensions: Vec<TangentExtensions>,
 }
 
 impl ContourPattern<'_> {
@@ -301,9 +310,18 @@ impl Pattern for ContourPattern<'_> {
             let window = travel
                 .distance
                 .map(|distance| travel.bounds.expanded(distance));
+            if travel.extensions.len() != self.profile.boundaries.len() {
+                return Err(self.profile.error(
+                    ctx,
+                    PlanErrorKind::InvalidInput,
+                    "Supply one pair of travel distances per profile boundary.",
+                ));
+            }
             if travel.distance.is_some_and(|distance| !positive(distance))
-                || !nonnegative(travel.start)
-                || !nonnegative(travel.end)
+                || travel
+                    .extensions
+                    .iter()
+                    .any(|pair| !nonnegative(pair.start) || !nonnegative(pair.end))
                 || window.is_some_and(|window| !window.min.is_finite() || !window.max.is_finite())
                 || !travel.bounds.min.is_finite()
                 || !travel.bounds.max.is_finite()
@@ -318,8 +336,7 @@ impl Pattern for ContourPattern<'_> {
             ProfileMode::OpenTravel {
                 bounds: travel.bounds,
                 window,
-                start: travel.start,
-                end: travel.end,
+                extensions: &travel.extensions,
             }
         } else {
             ProfileMode::Cut
@@ -367,8 +384,7 @@ impl Contour {
             travel: Some(OpenTravel {
                 bounds,
                 distance: Some(distance),
-                start: 0.0,
-                end: 0.0,
+                extensions: vec![TangentExtensions::default(); self.boundaries.len()],
             }),
             nominal: None,
         }
@@ -385,13 +401,27 @@ impl Contour {
         bounds: Aabb2,
         distance: f64,
     ) -> ContourPattern<'_> {
+        self.with_boundary_travel(
+            vec![TangentExtensions { start, end }; self.boundaries.len()],
+            bounds,
+            distance,
+        )
+    }
+
+    /// As `with_open_travel`, with one pair of distances per boundary in
+    /// input order. Only open boundaries have ends to extend.
+    pub fn with_boundary_travel(
+        &self,
+        extensions: Vec<TangentExtensions>,
+        bounds: Aabb2,
+        distance: f64,
+    ) -> ContourPattern<'_> {
         ContourPattern {
             profile: self,
             travel: Some(OpenTravel {
                 bounds,
                 distance: (distance != 0.0).then_some(distance),
-                start,
-                end,
+                extensions,
             }),
             nominal: None,
         }
@@ -468,7 +498,7 @@ impl Contour {
     fn prepare_profile(
         &self,
         ctx: &PatternCtx<'_>,
-        mode: ProfileMode,
+        mode: ProfileMode<'_>,
         pass_limit: usize,
     ) -> Result<PreparedContour, PlanError> {
         self.prepare_profile_impl(ctx, mode, pass_limit, None)
@@ -477,7 +507,7 @@ impl Contour {
     fn prepare_profile_impl(
         &self,
         ctx: &PatternCtx<'_>,
-        mode: ProfileMode,
+        mode: ProfileMode<'_>,
         pass_limit: usize,
         nominal: Option<&Tabs>,
     ) -> Result<PreparedContour, PlanError> {
@@ -649,10 +679,11 @@ impl Contour {
                         .map_err(|error| boundary.tab_error(ctx, step.depth, frame, error))?;
                     let (mut contour, mut tabs) = part_tabs.unwrap_or((ring, Vec::new()));
                     if let ProfileMode::OpenTravel {
-                        window, start, end, ..
+                        window, extensions, ..
                     } = mode
                         && !contour.is_closed()
                     {
+                        let TangentExtensions { start, end } = extensions[boundary_index];
                         let (start, end) = if reverse { (end, start) } else { (start, end) };
                         let (extended, prefix) = boundary
                             .extend_for_travel(contour, start, end, window, tolerance)
@@ -742,7 +773,7 @@ impl Contour {
     fn levels(
         &self,
         ctx: &PatternCtx<'_>,
-        mode: ProfileMode,
+        mode: ProfileMode<'_>,
         pass_limit: usize,
     ) -> Result<Vec<Level>, PlanError> {
         let invalid = |message| self.error(ctx, PlanErrorKind::InvalidInput, message);
@@ -918,14 +949,13 @@ impl Contour {
 }
 
 #[derive(Clone, Copy)]
-enum ProfileMode {
+enum ProfileMode<'a> {
     Inspect,
     Cut,
     OpenTravel {
         bounds: Aabb2,
         window: Option<Aabb2>,
-        start: f64,
-        end: f64,
+        extensions: &'a [TangentExtensions],
     },
     /// Known radial stock and maximum preparation increment, in mm.
     Band {
@@ -996,7 +1026,7 @@ impl Boundary {
         tabs: &Tabs,
         radius: f64,
         tolerance: f64,
-        mode: ProfileMode,
+        mode: ProfileMode<'_>,
     ) -> Result<Vec<Point2>, PlanError> {
         let frame = MetricFrame::for_level(ctx.chart, self.contour.segments()[0].from(), floor)
             .map_err(|message| {

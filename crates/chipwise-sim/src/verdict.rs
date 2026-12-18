@@ -683,6 +683,10 @@ impl Simulation {
         let grid = self.volume_grid(resolution);
         let spec = self.volume_spec(resolution, total);
         let count = grid.count();
+        // At native centres all three dexel rays meet. A resampled display
+        // centre usually lies on none of them. Use the same point for CAD
+        // comparison and cutter contact, including its source and clock.
+        let samples = (grid.dims != self.grid().dims).then(|| self.engagement_index());
         // Native classes came from these exact points when the grids coincide.
         // Otherwise, and for a stock that was never judged, use the requested
         // voxel centers and a BVH tolerance query.
@@ -709,6 +713,7 @@ impl Simulation {
                 let z = row / grid.dims[1];
                 let y_coord = grid.coordinate(1, y);
                 let z_coord = grid.coordinate(2, z);
+                let row = samples.as_ref().map(|index| index.sample_row(grid, y, z));
                 for x in 0..grid.dims[0] {
                     let voxel = [grid.coordinate(0, x), y_coord, z_coord];
                     let indices = self.grid().coord_index(voxel);
@@ -721,7 +726,11 @@ impl Simulation {
                             self.classes.at(self.grid().index(indices)) == fallback
                         }
                     };
-                    let (time, op, class) = match self.material(voxel, indices) {
+                    let material = match &row {
+                        Some(row) => row[x],
+                        None => self.material(voxel, indices),
+                    };
+                    let (time, op, class) = match material {
                         Material::Air => (0u16, 255, AIR),
                         Material::Stock => (
                             65535,

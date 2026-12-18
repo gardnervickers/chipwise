@@ -1097,7 +1097,9 @@ mod tests {
 
     #[test]
     fn tab_help_uses_the_offered_shapes_and_stays_off_other_widths() {
-        use chipwise_cam::spec::settings::{FLOOR_ENTRY, TAB_SHAPE, TAB_WIDTH};
+        use chipwise_cam::spec::settings::{
+            FLOOR_ENTRY, TAB_HEIGHT, TAB_PLANE, TAB_SHAPE, TAB_WIDTH,
+        };
         let fields: Vec<_> = manifest()["toolpathKinds"]
             .as_array()
             .unwrap()
@@ -1118,6 +1120,21 @@ mod tests {
         assert!(fields.iter().all(|f| f["help"]["figure"] != "tabSections"
             || f["key"] == TAB_SHAPE.client
             || f["key"] == TAB_WIDTH.client));
+        let height = field(TAB_HEIGHT.client);
+        assert_eq!(height["help"]["figure"], "bridgeHeight");
+        let centered = &height["presentationWhen"];
+        assert_eq!(
+            centered["when"],
+            json!({"key":TAB_PLANE.client,"equals":"center"})
+        );
+        assert_eq!(centered["label"], "Total thickness");
+        assert_eq!(centered["help"]["figure"], "centeredBridgeThickness");
+        assert!(
+            centered["help"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("1 mm to each side")
+        );
         assert_eq!(field(FLOOR_ENTRY.client)["help"]["figure"], "rampDirection");
     }
 

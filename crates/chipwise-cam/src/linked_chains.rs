@@ -24,17 +24,18 @@ pub struct ChainUse {
     pub end_extension: f64,
 }
 
+fn edge_key(edges: &[String]) -> Vec<String> {
+    let mut ids = edges.to_vec();
+    ids.sort_unstable();
+    ids
+}
+
 fn bind_curves(chains: &mut [GeometryChain], uses: &[ChainUse]) -> Result<(), String> {
     let mut by_edges = HashMap::new();
-    let key = |edges: &[String]| {
-        let mut ids = edges.to_vec();
-        ids.sort_unstable();
-        ids
-    };
     for (i, chain) in chains.iter_mut().enumerate() {
         if !uses.is_empty() {
             by_edges
-                .entry(key(&chain.edges))
+                .entry(edge_key(&chain.edges))
                 .and_modify(|slot| *slot = None)
                 .or_insert(Some(i));
         }
@@ -45,7 +46,7 @@ fn bind_curves(chains: &mut [GeometryChain], uses: &[ChainUse]) -> Result<(), St
         chain.end_extension = 0.0;
     }
     for local in uses {
-        let i = by_edges.remove(&key(&local.edges)).flatten()
+        let i = by_edges.remove(&edge_key(&local.edges)).flatten()
             .ok_or("A reused chain changed or is ambiguous. Reset local chain settings or choose its source again.")?;
         let chain = &mut chains[i];
         chain.reversed ^= local.reversed;
@@ -65,6 +66,95 @@ impl Operation {
     }
 }
 
+fn chain_links(job: &Job) -> HashMap<String, String> {
+    job.operations
+        .iter()
+        .filter_map(|op| Some((op.id.clone(), op.chain_source()?.to_owned())))
+        .collect()
+}
+
+impl Job {
+    /// Re-express carried open-guide placement when viewing the same plane
+    /// from the other side. This is an edit of authored geometry. A planner
+    /// always reads a new selection in its requested frame, verbatim.
+    pub fn reindexed_contour_targets(
+        &self,
+        part: &Part,
+        original: &Operation,
+        next: Option<crate::Orientation>,
+    ) -> Option<OperationTargets> {
+        use crate::{
+            ChainSide,
+            spec::{OpKind, params::SIDE},
+        };
+        let op = self.operations.iter().find(|op| op.id == original.id)?;
+        if op.kind != OpKind::OutsideProfile || !crate::engine::indexed::opposed(self, op, next)? {
+            return None;
+        }
+        let mut targets = original.targets.clone()?;
+        let pinned = matches!(
+            SIDE.decode(SIDE.get(&op.overrides)),
+            Some("inside" | "outside")
+        );
+        let reflect = |side: &mut Option<ChainSide>, offset: &mut f64, flip: &mut bool| {
+            match *side {
+                Some(ChainSide::On) => *offset = -*offset,
+                Some(value) => *side = Some(value.opposite()),
+                // Preserve the operation-wide choice for closed loops. A
+                // wall-derived side already follows the material on reindex.
+                None if pinned => *flip = !*flip,
+                None => {}
+            }
+        };
+        for chain in targets.chains.iter_mut().filter(|c| !c.closed) {
+            reflect(&mut chain.side, &mut chain.offset, &mut chain.flip_side);
+        }
+        // A linked receiver can pin a side once for every borrowed guide
+        // without yet having a single local use. Bind flips to the open
+        // guides only. A later change to the source is checked by bind_curves.
+        if pinned && targets.chain_source.is_some() {
+            let links = chain_links(self);
+            let root = root_source(&op.id, &links).ok()?;
+            let donor = self
+                .operations
+                .iter()
+                .find(|op| op.id == root)?
+                .targets
+                .as_ref()?;
+            let mut keys: HashSet<_> = targets
+                .chain_uses
+                .iter()
+                .map(|u| edge_key(&u.edges))
+                .collect();
+            for chain in donor.chains.iter().filter(|c| !c.closed) {
+                if keys.insert(edge_key(&chain.edges)) {
+                    targets.chain_uses.push(ChainUse {
+                        edges: chain.edges.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        targets.chain_uses.retain_mut(|local| {
+            if part
+                .geometry_chain(&local.edges, false)
+                .is_ok_and(|c| !c.closed)
+            {
+                reflect(&mut local.side, &mut local.offset, &mut local.flip_side);
+                // Do not leave an empty binding behind after a round trip.
+                return local.side.is_some()
+                    || local.reversed
+                    || local.flip_side
+                    || local.offset != 0.
+                    || local.start_extension != 0.
+                    || local.end_extension != 0.;
+            }
+            true
+        });
+        Some(targets)
+    }
+}
+
 // The part hash is already validated on job load. Source chain IDs are in the
 // part frame and survive a change to either setup frame.
 pub(super) fn normalize_operations(
@@ -73,11 +163,7 @@ pub(super) fn normalize_operations(
     part: &Part,
     tools: Option<&job::Library<'_>>,
 ) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
-    let links: HashMap<_, _> = job
-        .operations
-        .iter()
-        .filter_map(|op| Some((op.id.clone(), op.chain_source()?.to_owned())))
-        .collect();
+    let links = chain_links(job);
     if links.is_empty() {
         return normalize_geometry(plan, job, part, tools);
     }

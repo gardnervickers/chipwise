@@ -11,7 +11,7 @@ import { Timeline } from '../../contracts/timeline.js';
 import type { Manifest } from '../../contracts/manifest.js';
 import type { Viewport } from '../../view/viewport.js';
 import type { Job } from '../types.ts';
-import type { Inspection } from '../lib/stockSection.ts';
+import type { Inspection, StockThickness } from '../lib/stockSection.ts';
 
 export const SAMPLES: [string, string][] = [['bracket', 'Bracket'], ['manifold', 'Manifold'], ['mold', 'Mold'], ['shaft', 'Shaft (4th axis)'], ['bearing-block', 'Bearing block (4th axis)']];
 export const STORE = 'chipwise.workbench.job';
@@ -24,7 +24,7 @@ export interface State {
   job: Job | null;
   doc: any;
   features: Map<string, any[]>;
-  pickAxes: Map<string, {rev: number, axis?: number[]}>;
+  pickAxes: Map<string, {key: string, axis?: number[]}>;
   sims: Map<string, any>;
   volumes: Map<string, any>;
   timeline: any;
@@ -169,7 +169,7 @@ export interface ClockState {t: number, playing: boolean, label: string, motion:
 export const clockSig = signal<ClockState>({t:0, playing:false, label:'', motion:null});
 
 // The tag at the cursor over the part.
-export interface Lens {x: number, y: number, kind: 'tag' | 'text' | 'why', title?: string, word?: string, step?: string, no?: string, on?: boolean, left?: number | null, finished?: boolean, sub?: string}
+export interface Lens {x: number, y: number, kind: 'tag' | 'text' | 'why', title?: string, word?: string, step?: string, no?: string, on?: boolean, left?: StockThickness | null, finished?: boolean, sub?: string}
 export const lensSig = signal<Lens | null>(null);
 
 // Labels for the height planes crossing the part, placed beside them.

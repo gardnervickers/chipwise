@@ -2283,7 +2283,7 @@ impl<'a> Checks<'a, '_, '_> {
         far: ToolPose,
     ) -> Result<ToolPose, PlanError> {
         let length = near.tip.distance(far.tip);
-        let margin = self.axial_rapid_margin();
+        let margin = self.approach_travel_margin();
         let pose = |distance| ToolPose {
             tip: near.tip.lerp(far.tip, distance / length),
             ..near
@@ -2394,11 +2394,11 @@ impl<'a> Checks<'a, '_, '_> {
     /// The height above a live stock top where a proposed move changes
     /// from rapid to feed.
     pub(super) fn live_reserve(&self) -> f64 {
-        self.axial_rapid_margin() + AXIAL_PROBE_GAP_MM
+        self.approach_travel_margin() + AXIAL_PROBE_GAP_MM
     }
 
-    /// The margin an axial rapid keeps from the stock beside and under it.
-    fn axial_rapid_margin(&self) -> f64 {
+    /// The margin a non-cutting approach keeps from the stock beside and under it.
+    pub(super) fn approach_travel_margin(&self) -> f64 {
         self.travel_margin(
             self.options
                 .stock
@@ -2472,7 +2472,7 @@ impl<'a> Checks<'a, '_, '_> {
             },
             |top| top.max(0.0),
         );
-        let margin = self.axial_rapid_margin();
+        let margin = self.approach_travel_margin();
         let distance = stock + margin + AXIAL_PROBE_GAP_MM;
         if distance >= length - AXIAL_CLEARANCE_RESOLUTION_MM {
             return Ok(far);

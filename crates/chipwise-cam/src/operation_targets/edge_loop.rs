@@ -51,7 +51,7 @@ pub enum ChainSide {
 }
 
 impl ChainSide {
-    pub(super) fn opposite(self) -> Self {
+    pub(crate) fn opposite(self) -> Self {
         match self {
             Self::Inside => Self::Outside,
             Self::Outside => Self::Inside,

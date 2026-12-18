@@ -31,8 +31,8 @@ pub use face_contours::{FaceContourLoops, FaceContours};
 pub(crate) use feature_chains::{level_circle_center, rim_chains as feature_rims};
 mod guide_chains;
 mod roughing_limit;
-pub(crate) use roughing_limit::RoughingLimit;
 pub use area_chains::OpenClosure;
+pub(crate) use roughing_limit::RoughingLimit;
 mod edge_faces;
 mod edge_loop;
 pub use edge_loop::{ChainSide, GeometryChain};
@@ -339,6 +339,38 @@ pub(crate) fn geometry(
             return Err("Choose Face Contours or other geometry for this toolpath.".into());
         }
         let chains = recipe.resolve(surface.part)?;
+        // Keep the source of an actual pocket floor until its direction has
+        // been checked. Once reduced to edges, the reverse side of the same
+        // floor can look like a perfectly valid projected machining boundary.
+        // Inner trims, stock boundaries, explicitly picked chains and wall
+        // profiles have independent projection semantics.
+        if matches!(
+            operation.kind,
+            OpKind::FlatFinish | OpKind::Roughing | OpKind::Slot
+        ) && recipe.loops != FaceContourLoops::Inner
+            && targets.stock_chains.is_empty()
+        {
+            let axis = serde_json::from_value(surface.setup["rotation"][2].clone())
+                .map_err(|e| format!("Setup rotation: {e}"))?;
+            for floor in surface.part.analysis["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|feature| crate::authoring::pocket_floor(surface.part, feature))
+            {
+                if !crate::authoring::planar::along(floor.outward, axis)
+                    && recipe
+                        .faces
+                        .iter()
+                        .any(|&face| floor.faces.contains(&(face as u64)))
+                {
+                    return Err(
+                        "The tool must face the selected pocket floor. Check the tool direction."
+                            .into(),
+                    );
+                }
+            }
+        }
         let mut scoped = operation.clone();
         let targets = scoped.targets.as_mut().expect("selected operation");
         targets.face_contours = None;
@@ -528,14 +560,10 @@ fn resolve_geometry(
         if !supported.contains(&form) {
             return Err(format!("{kind} does not accept {form} chains."));
         }
-        if chain.has_placement() {
-            if !spec::targets::chain_placement(kind) {
-                return Err(format!("{kind} takes no cutter side or offset on a chain."));
-            }
-            // Guide offsets are proven only in the setup's own plane.
-            if operation.orientation.is_some() {
-                return Err("A chain side or offset needs the setup's own tool axis.".into());
-            }
+        // The receiving operation resolves its STEP guides in its own chart.
+        // Planarity and offset topology are checked there, including at an index.
+        if chain.has_placement() && !spec::targets::chain_placement(kind) {
+            return Err(format!("{kind} takes no cutter side or offset on a chain."));
         }
     }
     if targets

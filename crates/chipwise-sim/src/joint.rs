@@ -15,7 +15,7 @@ use chipwise_geom::array::{add, dot, sub};
 use chipwise_kinematics::Kinematics;
 
 use crate::{
-    motion::JointMove,
+    motion::{JointMove, MoveKind},
     verdict::{RemovalAuthorization, Simulation, Unjudged, VerdictStore, simulate_machine},
 };
 
@@ -43,6 +43,7 @@ impl MachineMoves for Joints<'_> {
                 op: movement.op,
                 line: movement.line,
                 source: movement.source,
+                noncutting_feed: movement.kind != MoveKind::Rapid && movement.is_non_cutting(),
             })
             .collect()
     }
@@ -78,7 +79,6 @@ impl MachineMoves for Joints<'_> {
 
 impl Joints<'_> {
     fn sweep_key(&self) -> Option<[u8; 32]> {
-        use crate::motion::MoveKind;
         use sha2::{Digest, Sha256};
         if self.moves.iter().all(JointMove::is_constant_axis_linear) {
             return None;

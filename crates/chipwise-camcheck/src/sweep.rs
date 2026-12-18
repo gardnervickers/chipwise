@@ -65,6 +65,8 @@ pub struct MoveOrigin {
     pub item: usize,
     /// Canonical or expanded move intent.
     pub kind: MoveKind,
+    /// Whether the planned speed or decoded command is rapid.
+    pub commanded_rapid: bool,
     /// Starting pose of this emitted segment.
     pub from: Pose,
     /// Ending pose of this emitted segment.
@@ -543,6 +545,7 @@ impl SpanReplay<'_> {
             span: self.span,
             item,
             kind: intent.kind,
+            commanded_rapid: intent.feed == Feed::Rapid,
             from,
             to,
             tag: intent.tag.clone(),

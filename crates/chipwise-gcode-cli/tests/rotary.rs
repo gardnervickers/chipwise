@@ -275,10 +275,20 @@ fn g95_times_known_spindle_and_marks_semantic_stock_contact() {
     assert_eq!(report["tools"][1]["number"], 42);
     let problems = report["problems"].as_array().unwrap();
     assert_eq!(problems.len(), 2, "{report}");
-    assert!(
-        problems
-            .iter()
-            .any(|p| p["line"] == 5 && p["kind"] == "rapid_into_stock")
+    let link = problems.iter().find(|p| p["line"] == 5).unwrap();
+    assert_eq!(link["kind"], "collision");
+    assert_eq!(link["code"], "replay.noncutting_feed_into_stock");
+    assert_eq!(
+        link["text"],
+        "Cutter contacts stock during a non-cutting feed move"
+    );
+    let evidence: chipwise_finding::FindingEvidence =
+        serde_json::from_value(link["findingEvidence"].clone()).unwrap();
+    assert!(evidence.finding.blocks_post() && evidence.finding.dangerous());
+    assert_eq!(evidence.finding.body, Some(chipwise_finding::Body::Stock));
+    assert_eq!(
+        evidence.finding.tool_part,
+        Some(chipwise_finding::ToolPart::Cutter)
     );
     assert!(
         problems

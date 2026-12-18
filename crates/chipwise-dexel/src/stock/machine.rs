@@ -27,6 +27,8 @@ pub struct MoveRecord {
     pub op: Option<usize>,
     pub line: usize,
     pub source: Option<MoveSource>,
+    /// A commanded feed move with non-cutting intent.
+    pub noncutting_feed: bool,
 }
 
 /// Time along each move of a machine program.

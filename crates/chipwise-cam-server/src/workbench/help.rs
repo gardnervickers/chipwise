@@ -66,7 +66,12 @@ const TABS_PLAN: Card = Card(
 const TAB_HEIGHT_CARD: Card = Card(
     "Tab height",
     "bridgeHeight",
-    "Height sets the full thickness of the bridge. For Stock bottom, it runs up from the underside shown here. For Stock center, the bridge extends half this height to each side of the center plane.",
+    "Height sets the thickness of the bridge, measured up from the stock bottom.",
+);
+const CENTERED_TAB_HEIGHT: Card = Card(
+    "Total tab thickness",
+    "centeredBridgeThickness",
+    "Enter the full thickness across the stock center plane. A 2 mm tab extends 1 mm to each side of that plane.",
 );
 const TANGENT: Card = Card(
     "Open ends",
@@ -886,6 +891,13 @@ pub(super) fn annotate(kind: &str, key: &str, exit: Option<&str>, field: &mut Va
         return;
     }
     use chipwise_cam::spec::{HoleCycle, operation_report};
+    if key == TAB_HEIGHT.client {
+        field["presentationWhen"] = json!({
+            "when":{"key":TAB_PLANE.client, "equals":"center"},
+            "label":"Total thickness",
+            "help":CENTERED_TAB_HEIGHT.value(),
+        });
+    }
     if kind == adaptive::KIND && key == STAY_DOWN.client {
         field["help"] = Card(
             "Stay down within",

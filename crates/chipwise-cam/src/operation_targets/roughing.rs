@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::{OperationTargets, spec::targets};
 
 use super::{SurfaceTargets, selected_triangles};
+use crate::authoring::planar::{along, neighbours, pocket_floor, upward_faces};
 
 mod bores;
 
@@ -337,25 +338,7 @@ pub(super) fn geometry(
         .collect();
     let rotation: [[f64; 3]; 3] = serde_json::from_value(surface.setup["rotation"].clone())
         .map_err(|error| format!("Setup rotation: {error}"))?;
-    let horizontal: BTreeMap<u64, [f64; 3]> = surface.part.analysis["faces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|face| {
-            if face["kind"] != "plane" {
-                return None;
-            }
-            let normal: [f64; 3] = serde_json::from_value(face["direction"].clone()).ok()?;
-            let normal_z: f64 = normal.iter().zip(rotation[2]).map(|(n, z)| n * z).sum();
-            if normal_z <= 0.999_999 {
-                return None;
-            }
-            Some((
-                face["id"].as_u64()?,
-                serde_json::from_value(face["centroid"].clone()).ok()?,
-            ))
-        })
-        .collect();
+    let horizontal = upward_faces(surface.part, rotation[2]);
     let mut floors: BTreeSet<_> = targets
         .faces
         .iter()
@@ -384,10 +367,12 @@ pub(super) fn geometry(
         let adjacency = &surface.part.mesh["face_adjacency"];
         let candidates = match feature["family"].as_str() {
             Some("holes") => continue,
-            Some("pockets" | "open_pockets" | "closed_pockets" | "slots") => {
-                pocket_floors(feature, rotation[2], &horizontal, adjacency)
-                    .filter(|faces| !faces.is_empty())
-                    .or_else(|| foot_floors(feature, rotation[2], &horizontal, adjacency))
+            Some("pockets" | "open_pockets" | "closed_pockets" | "slots" | "floored_slots") => {
+                match pocket_floor(surface.part,feature) {
+                    Some(p) if !along(p.outward,rotation[2])=>return Err("The pocket opens away from the tool. Choose a tool direction facing its floor.".into()),
+                    Some(p) if !p.faces.is_empty()=>Some(p.faces),
+                    _=>foot_floors(feature, rotation[2], &horizontal, adjacency)
+                }
             }
             // A step or shoulder is roughed down to its own floor; a riser
             // down to the floor at its foot.
@@ -833,21 +818,6 @@ mod tests {
     }
 }
 
-/// The faces next to face `id` in the part's STEP topology.
-fn neighbours(adjacency: &Value, id: u64) -> impl Iterator<Item = u64> + '_ {
-    adjacency[id as usize]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|neighbor| {
-            neighbor["face"]
-                .as_str()?
-                .strip_prefix("face-")?
-                .parse()
-                .ok()
-        })
-}
-
 /// The floor a feature is roughed down to: its own faces that face up in
 /// this setup, or else the up-facing faces next to it at its foot, the
 /// lowest of them. `None` when it has neither.
@@ -884,43 +854,6 @@ fn foot_floors(
         neighbours
             .into_iter()
             .filter(|id| (height(id) - lowest).abs() <= 0.025)
-            .collect(),
-    )
-}
-
-pub(super) fn pocket_floors(
-    feature: &Value,
-    setup_axis: [f64; 3],
-    horizontal: &BTreeMap<u64, [f64; 3]>,
-    adjacency: &Value,
-) -> Option<BTreeSet<u64>> {
-    let record = &feature["record"];
-    let axis = |key: &str| ["x", "y", "z"].iter().position(|axis| record[key] == *axis);
-    let (width, length) = (axis("width_axis")?, axis("long_axis")?);
-    if width == length {
-        return None;
-    }
-    let depth = 3 - width - length;
-    let sign = record["open_sign"].as_f64()?;
-    if sign == 0.0 || setup_axis[depth] != sign {
-        return None;
-    }
-    let floor = record[if sign > 0.0 { "d_lo" } else { "d_hi" }].as_f64()?;
-    let members = feature["faces"]
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_u64);
-    // A recognized pocket may identify only its walls. Follow their STEP
-    // topology to a floor at the specified depth, in the same tool direction.
-    Some(
-        members
-            .clone()
-            .chain(members.flat_map(|id| neighbours(adjacency, id)))
-            .filter(|id| {
-                horizontal
-                    .get(id)
-                    .is_some_and(|p| (p[depth] - floor).abs() <= 0.025)
-            })
             .collect(),
     )
 }

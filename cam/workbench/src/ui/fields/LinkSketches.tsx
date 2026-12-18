@@ -133,6 +133,12 @@ export const linkSketches = {
     {guide('M17 83H268')}{span(193,48,193,83)}
     {note(143,33,'Height')}{note(143,112,'Stock bottom',grey)}
   </>),
+  centeredBridgeThickness: () => sketch(<>
+    {stock('M25 20H66V44H133V20H174V100H133V76H66V100H25Z')}
+    {guide('M17 60H188M100 44H204M100 76H204')}
+    {span(199,44,199,76)}{note(211,64,'2 mm total',blue,'start')}
+    {note(95,115,'Stock center',grey)}{guide('M100 101V62')}
+  </>,124),
   throughDepth: () => sketch(<>
     {stock('M29 17H99V71H29ZM147 17H257V71H147Z')}
     {guide('M15 71H271M140 94H191')}

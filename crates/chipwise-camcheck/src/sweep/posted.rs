@@ -181,7 +181,8 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         let sample_pose = |f| part_pose(actual.pose(work.as_ref(), f));
         let extent = map.end_fraction - map.start_fraction;
         let progress = |f| map.start_fraction + extent * f;
-        let make_origin = |from, to, f| origin(operation, canonical, from, to, progress(f));
+        let rapid = actual.kind == SimMove::Rapid;
+        let make_origin = |from, to, f| origin(operation, canonical, from, to, progress(f), rapid);
         let mut samples = if actual.is_constant_axis_linear() {
             vec![
                 (0.0, actual.t0, sample_pose(0.0)),
@@ -232,7 +233,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             }
             // A rapid may chord further than a feed move, as the post
             // allows: that wider chord is clearance, not the cut surface.
-            let rapid_allowance = if actual.kind == SimMove::Rapid {
+            let rapid_allowance = if rapid {
                 post.checks.rapid_chord_mm - post.checks.linearization_mm
             } else {
                 0.0
@@ -338,7 +339,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             }
             motion.origins.push(origin);
             physical_lines.push(actual.line);
-            commanded_rapid.push(actual.kind == SimMove::Rapid);
+            commanded_rapid.push(rapid);
         }
     }
     motion.posted_motion = Some(motion_probe.result);
@@ -476,6 +477,7 @@ fn origin(
     from: Pose,
     to: Pose,
     fraction: f64,
+    commanded_rapid: bool,
 ) -> MoveOrigin {
     let source = canonical.source_at(fraction);
     let pose = |p: Pose| chipwise_toolpath::Pose {
@@ -487,6 +489,7 @@ fn origin(
         span: source.span as usize,
         item: source.index as usize,
         kind: canonical.semantic,
+        commanded_rapid,
         from: pose(from),
         to: pose(to),
         tag: canonical.tag.clone().unwrap_or_default(),

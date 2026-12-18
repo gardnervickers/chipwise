@@ -104,7 +104,7 @@ export function hasChainSource(targets) {
 // stock sides of an open area chain. Use the same numeric start vertex and
 // edge ordering as the resolver, independent of pick order. An area loop has
 // no travel direction or seam, so it draws as plain edges.
-export function chainPreview(edges, chain, showLeft = false, directed = true, showCutterSide = false) {
+export function chainPreview(edges, chain, showLeft = false, directed = true, showCutterSide = false, toolAxis = [0,0,1]) {
   const labels = [];
   const lookup = new Map(edges.map(edge => [edge.id,edge]));
   const lines = chain.edges.map(id => lookup.get(id)?.points).filter(Boolean);
@@ -163,12 +163,18 @@ export function chainPreview(edges, chain, showLeft = false, directed = true, sh
     lines.push([tip,at]);
     labels.push({at,text:'Stock side'});
   }
-  if (showCutterSide && !path.closed && chain.side && chain.side !== 'on' && planarLength > 1e-9) {
-    const distance = (chain.side === 'inside' !== Boolean(chain.flipSide) ? 1 : -1) * Math.max(2, 2 * size);
-    const at = [tip[0]-distance*delta[1]/planarLength,tip[1]+distance*delta[0]/planarLength,tip[2]];
-    lines.push([tip, at]);
-    labels.push({at,text:'Cutter side'});
-  } else if (showCutterSide && chain.flipSide) {
+  if (showCutterSide && !path.closed && chain.side && chain.side !== 'on' && toolAxis) {
+    // Left in the operation chart is Z × travel, expressed in the viewport's setup frame.
+    const [x,y,z] = toolAxis;
+    const left = [y*delta[2]-z*delta[1], z*delta[0]-x*delta[2], x*delta[1]-y*delta[0]];
+    const across = Math.hypot(...left);
+    if (across > 1e-9) {
+      const distance = (chain.side === 'inside' !== Boolean(chain.flipSide) ? 1 : -1) * Math.max(2, 2 * size);
+      const at = tip.map((value,i) => value + distance*left[i]/across);
+      lines.push([tip, at]);
+      labels.push({at,text:'Cutter side'});
+    }
+  } else if (showCutterSide && chain.flipSide && (path.closed || !chain.side)) {
     labels.push({at:tip,text:'Cutter side flipped'});
   }
   return {lines, labels};

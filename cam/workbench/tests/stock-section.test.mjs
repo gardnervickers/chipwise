@@ -24,6 +24,12 @@ test('a thin stock estimate stays distinct from zero detected excess and missing
   assert.equal(stockReadout(NaN, coarse), null);
 });
 
+test('a permanent thin-stock sample reports presence without estimating thickness', () => {
+  for (const pitch of [null, .34, .127]) {
+    assert.deepEqual(stockReadout('thin', pitch), {text:'Thin stock detected · thickness unresolved', nearGrid:false});
+  }
+});
+
 test('section errors retain their diagnostics and suggest retries relevant to the request', () => {
   const sweep = 'Stock inspection exceeds the local sweep budget for ray work';
   assert.equal(stockSectionError('Simulation unavailable: ' + sweep, w),

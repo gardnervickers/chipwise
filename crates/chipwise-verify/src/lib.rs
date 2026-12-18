@@ -202,6 +202,7 @@ pub fn stock_findings(stock: &Simulation, context: &Context<'_>) -> Vec<Finding>
 
 fn contact_finding(collision: &Collision, context: &Context<'_>) -> Finding {
     let code = match collision.component {
+        Component::Cutter if collision.noncutting_feed => code::NONCUTTING_FEED_INTO_STOCK,
         Component::Cutter if collision.rotary => code::ROTARY_RAPID_INTO_STOCK,
         Component::Cutter => code::RAPID_INTO_STOCK,
         Component::Shank | Component::Holder => code::TOOL_CONTACT,

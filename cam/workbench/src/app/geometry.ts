@@ -16,7 +16,7 @@ import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
 import { opAction, withPending } from './edits.ts';
-import { canvasPoint, facesOf, hideLens, ladderOf, pickAxes, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
+import { canvasPoint, facesOf, floorContourProblem, hideLens, ladderOf, pickAxes, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
 import { addChoices, featureModes, geometrySpec, type GeometryRole } from '../lib/geometryFlow.ts';
 import { chainRole, geometryRole, guideRoles, primaryRole } from '../../contracts/geometry.js';
 import { ADDITIONAL_AXIAL_STOCK, changeGroupOverride, groupAtFace, groupKey, hasDuplicateGroup, selectableFaces, surfaceActions, surfaceKey,
@@ -30,10 +30,9 @@ export function geometryEditor(op: any): Editor {
 
 export const geometrySaving = (op: any) => S.geoSave?.op === op.id;
 
-// An indexed toolpath (its own tool direction) takes no side or offset.
 export function geometryCaps(op: any): Caps {
   const {primary, chain} = geometryWorkflow(op);
-  return capsOf(primary, chain, withPending(op).orientation != null);
+  return capsOf(primary, chain);
 }
 
 export function geometryWorkflow(op: any) {
@@ -403,10 +402,11 @@ export function coplanarPicks(op: any): FaceId[] {
   if (!draft || draft.kind === 'chain' || !draft.faces.length) return [];
   const caps = geometryCaps(op);
   if (draft.kind === 'faceContours' ? !caps.faceContours : !caps.faces) return [];
-  const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
-  if (!faces) return [];
+  const ladder = ladderOf(S.doc.opSetup.get(op.id));
+  if (!ladder) return [];
+  const faces = ladder.faceOf;
   const accepts = (face: any) => draft.kind === 'faceContours'
-    ? faceContourEdges(face, draft.loops ?? 'all') !== null
+    ? faceContourEdges(face, draft.loops ?? 'all') !== null && !floorContourProblem(op, ladder, face, draft.loops ?? 'all')
     : !pickProblem(op, face);
   const present = asModel(draft.faces, faces.keys());
   if (present.some((id) => !faces.has(id))) return [];
@@ -440,7 +440,7 @@ export function setWallPicking(op: any, enabled: boolean) {
 }
 
 function edgeWallRuns(op: any, ladder: NonNullable<ReturnType<typeof ladderOf>>, floorIds: string[]): Chain[] {
-  const axis = pickAxes(op)?.work;
+  const axis = pickAxes(op, true)?.work;
   const draft = geometryEditor(op).draft;
   if (!axis || !draft || !canPickWallRun(op)) return [];
   const current = directedChain(draft.chain);
@@ -461,12 +461,23 @@ export function wallRuns(op: any): Chain[] {
   const caps = geometryCaps(op);
   if (!caps.contourSide || !caps.placement || !caps.chains.includes('open') || hasOtherContourTargets(targetsOf(op))) return [];
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
-  const axis = pickAxes(op)?.work;
+  const axis = pickAxes(op, true)?.work;
   if (!ladder || !axis) return [];
   const [id] = asModel(draft.faces, ladder.faceOf.keys());
   const face = ladder.faceOf.get(id);
   if (!face || draft.loops !== 'outer' && face.wires?.length !== 1) return [];
   return openWallRuns(ladder.edges, ladder.faceOf, face.id, axis);
+}
+
+// Recheck a list choice in case the operation's frame or the draft has changed.
+export function chooseWallRun(opId: string, shown: Chain) {
+  const op = S.doc.ops.get(opId);
+  if (!op) return;
+  const editor = geometryEditor(op);
+  if (!editor.draft || geometrySaving(op)) return;
+  const run = wallRuns(op).find(run => run.edges.join() === shown.edges.join()
+    && run.reversed === shown.reversed && run.side === shown.side);
+  if (run) setGeometryEditor(op, {...editor, draft:pickWallRun(editor.draft, run)});
 }
 
 // Area boundaries project into the cutter plane. Contours and chamfer
@@ -478,7 +489,9 @@ export function closingRoutes(op: any): Closure[] {
   if (!draft?.chain || draft.chain.closed || !caps.chains.includes('closed')) return [];
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
   if (!ladder) return [];
-  const axis = geometryWorkflow(op).chain?.planarRims ? pickAxes(op)?.work : undefined;
+  const chain = geometryWorkflow(op).chain;
+  const axis = chain?.planarRims ? pickAxes(op, chain.chainPlacement === true)?.work : undefined;
+  if (chain?.planarRims && chain.chainPlacement === true && !axis) return [];
   return closingChoices(ladder.edges, directedChain(draft.chain)!, [...heldEdges(geometryItems(op), draft)], ladder.faceOf.values(), axis);
 }
 
@@ -503,6 +516,7 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
     let no: string | null = null;
     if (!on && draft.kind === 'faceContours') {
       if (faceContourEdges(face, draft.loops ?? 'all') == null) no = 'Unresolved trimming loops';
+      else no = floorContourProblem(op, ladder, face, draft.loops ?? 'all');
     } else if (!on) {
       no = pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
     }
@@ -510,13 +524,16 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
     const word = sector ? `${sectorAngle(sector.degrees)} face` : RUNG_WORDS.oneFace;
     return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word, on, no, faces:ids};
   }
+  const caps = geometryCaps(op);
+  const contourAxis = caps.contourSide ? pickAxes(op, caps.placement)?.work : undefined;
+  const noAxis = S.job?.planning ? 'Waiting for the tool direction' : 'Tool direction unavailable';
   const r = viewport.canvas.getBoundingClientRect();
   const edges = ladder.edgeStack((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, 12, (p: any) => viewport.seen(p));
   if (!edges.length) {
     const face = draft.wallPicking && hit?.face != null ? ladder.faceOf.get(hit.face) : null;
     if (!face) return null;
     const runs = edgeWallRuns(op, ladder, [face.id]);
-    const no = runs.length ? null : 'No available open wall chain on this floor';
+    const no = !contourAxis ? noAxis : runs.length ? null : 'No available open wall chain on this floor';
     return {key:`floor${face.id}:${no}`, title:pickName(face), word:RUNG_WORDS.oneFace,
       on:face.id === draft.wallFloor, no, faces:face.faces, wallFloor:face.id};
   }
@@ -541,23 +558,23 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const edge = edges.find((e: any) => e.id === ids[index]);
   const reserved = [...heldEdges(items, draft)];
   const chain = directedChain(draft.chain);
-  const contour = geometryCaps(op).contourSide;
+  const contour = caps.contourSide;
   if (draft.wallPicking) {
     const candidates = runs.get(edge.id)!;
     const wallRun = candidates.length === 1 ? candidates[0] : undefined;
-    const no = wallRun ? null : candidates.length ? 'Pick the floor to choose a wall chain'
+    const no = !contourAxis ? noAxis : wallRun ? null : candidates.length ? 'Pick the floor to choose a wall chain'
       : reserved.includes(edge.id) ? 'In another chain' : 'Pick the lower wall edge or the floor';
     const path = wallRun?.edges ?? [];
     return {stack, key:`wall${ids.join()}:${edge.id}:${path.join()}`, title:pickName(edge),
       word:wallRun ? plural(path.length, 'edge') : RUNG_WORDS.oneEdge, on:false, no, wallRun};
   }
-  const axis = contour && chain?.closed && !detail.alt ? pickAxes(op)?.work : undefined;
-  const plan = axis && chain ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), axis)
+  const useRim = contour && chain?.closed && !detail.alt;
+  const plan = useRim ? (contourAxis ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), contourAxis) : null)
     : planEdgePick(ladder.edges, chain, reserved, edge.id, contour);
-  const no = plan ? null : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
+  const no = plan ? null : useRim && !contourAxis ? noAxis : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
   const word = !plan ? RUNG_WORDS.oneEdge : plan.pin === 'add' ? 'Pin edge' : plan.pin === 'remove' ? 'Unpin edge'
     : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
-  return {stack, key:`e${ids.join()}:${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}`, title:pickName(edge), word,
+  return {stack, key:`e${ids.join()}:${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}:${plan?.chain?.edges.join()}:${plan?.chain?.reversed}`, title:pickName(edge), word,
     on:Boolean(plan?.remove || plan?.pin === 'remove'), no, plan};
 }
 
@@ -618,12 +635,15 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
   const targets = targetsOf(op);
   // An area loop has no direction; the planner owns which side an open area chain's stock is on.
   const area = Boolean(geometryWorkflow(op).chain?.chainClosures?.length);
+  const caps = geometryCaps(op);
+  const showCutterSide = Boolean(caps.contourSide && caps.placement);
+  const cutterAxis = showCutterSide ? pickAxes(op, true)?.work ?? null : null;
   const joined = targets.openClosure === 'join';
   const ends = (chain: any) => joined && !chain.closed ? [chainEnds(edges, chain)].filter(Boolean) : [];
   const drawn = (chain: any) => [...chainPreview(edges, chain, false, false).lines, ...ends(chain)];
   // A chain shown with its start, end and direction.
   const named = (chain: any) => {
-    const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area, geometryCaps(op).contourSide);
+    const {lines, labels} = chainPreview(edges, chain, !op.orientation && area && !joined, !area, showCutterSide, cutterAxis);
     return {lines:[...lines, ...ends(chain)], labels:joined && !chain.closed ? [] : labels};
   };
   const hover = S.geoHover?.op === op.id ? S.geoHover : null;

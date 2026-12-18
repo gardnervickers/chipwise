@@ -23,6 +23,7 @@ export class Ladder {
     this.features = features ?? [];
     this.faceOf = new Map();
     this.owners = new Map();
+    this.floorOwners = new Map();
     this.surfaces = new Map();
     this.edges = [];
     this.openings = [];
@@ -39,6 +40,12 @@ export class Ladder {
         continue;
       }
       if (f.opening) this.openings.push(f);
+      // A floor is also a useful handle in Pockets mode. Do not change
+      // free selection, hole ownership or the feature's actual reference.
+      for (const face of f.floorFaces ?? []) {
+        if (!this.floorOwners.has(face)) this.floorOwners.set(face, []);
+        this.floorOwners.get(face).push(f);
+      }
       for (const face of f.faces ?? []) {
         if (!this.owners.has(face)) this.owners.set(face, []);
         this.owners.get(face).push(f);
@@ -92,7 +99,7 @@ export class Ladder {
   }
 
   // Every rung at a face and, near an edge, at that edge; largest first.
-  rungs(face, edge, opening = null) {
+  rungs(face, edge, opening = null, pockets = false) {
     const out = [];
     const sizes = new Set();
     const add = (rung, feature) => {
@@ -103,6 +110,7 @@ export class Ladder {
     };
     if (opening) add('feature', opening);
     if (face) {
+      if (pockets) for (const floor of this.floorOwners.get(face) ?? []) add('feature', floor);
       const owners = (this.owners.get(face) ?? []).slice().sort((a, b) => a.faces.length - b.faces.length);
       owners.forEach((f, i) => add(i ? 'parent' : 'feature', f));
       const single = this.faceOf.get(face);

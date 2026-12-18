@@ -154,6 +154,7 @@ fn changed_height_and_reversed_curve_keep_the_same_end_and_station() {
     chain.end_extension = 3.;
     chain.offset = -0.5;
     chain.side = Some(crate::ChainSide::Inside);
+    chain.flip_side = true;
     let mut raw = json!({"chains":[chain],"station":{"edge":i,"at":0.25}});
     assert!(renumber_value(&mut raw, &m).is_empty());
     let after: GeometryChain = serde_json::from_value(raw["chains"][0].clone()).unwrap();
@@ -164,6 +165,7 @@ fn changed_height_and_reversed_curve_keep_the_same_end_and_station() {
         }
     }
     assert_eq!(new.resolve_chain(&after).unwrap(), points);
+    assert_eq!(after.flip_side, chain.flip_side);
     assert_eq!(
         (
             after.start_extension,
@@ -411,5 +413,48 @@ fn swapping_hole_diameters_cannot_silently_swap_the_selected_wall() {
         assert!(!m.faces.contains_key(&wall));
         let mut pick = json!({"face":wall});
         assert!(!renumber_value(&mut pick, &m).is_empty());
+    }
+}
+
+#[test]
+fn raising_a_rounded_pocket_preserves_each_equal_radius_corner_trim() {
+    let step = include_str!("../../../../cam/fixtures/coupons/pocket.step");
+    // Raise the top and its pocket together, lengthening the surrounding
+    // walls. Reverse face enumeration to force actual slot changes.
+    let raised = step
+        .replace(",10.));", ",14.));")
+        .replace(",6.));", ",10.));")
+        .replace("(10.,0.)", "(14.,0.)")
+        .replace(
+            "#17,#137,#213,#484,#533,#560,#567,#643,#692,#742,\n    #791,#841,#890,#939,#966",
+            "#966,#939,#890,#841,#791,#742,#692,#643,#567,#560,#533,#484,#213,#137,#17",
+        );
+    let old = analyse_step(step.as_bytes()).unwrap();
+    let new = analyse_step(raised.as_bytes()).unwrap();
+    assert_eq!(new.bbox.max[2], 14.);
+    let before = faces(&old);
+    let after = faces(&new);
+    let m = matches(&old, &new);
+    let walls: Vec<_> = before
+        .iter()
+        .filter(|(_, f)| f.radius == Some(3.))
+        .collect();
+    assert_eq!(walls.len(), 4);
+    assert!(walls.iter().any(|(i, _)| m.faces[*i] != **i));
+    for (&i, old_wall) in walls {
+        let j = m.faces[&i];
+        let translate = |[x, y, z]: [f64; 3]| [x, y, z + 4.];
+        assert!(distance(translate(old_wall.centroid), after[&j].centroid) <= SAME);
+        assert!(distance(m.moved_faces[&i], [0., 0., 4.]) <= SAME);
+        // Every incident edge follows the same translation, including the
+        // curved rims at the top and floor.
+        let incident = old.model.as_ref().unwrap().edge_faces();
+        for (edge, _) in incident
+            .iter()
+            .enumerate()
+            .filter(|(_, pair)| pair.contains(&i))
+        {
+            assert!(distance(m.moved_edges[&edge], [0., 0., 4.]) <= SAME);
+        }
     }
 }

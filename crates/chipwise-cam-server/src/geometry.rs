@@ -344,6 +344,10 @@ pub(crate) fn features(
         let opening = (kind == "hole")
             .then(|| hole_opening(record, frame))
             .flatten();
+        // STEP recognition often names only the walls. Keep those references
+        // intact and expose the incident floor separately for floor picks.
+        let floor = chipwise_cam::authoring::pocket_floor(part, feature)
+            .filter(|floor| !floor.faces.is_empty());
         let z = opening.as_ref().and_then(|o| o["center"][2].as_f64()).or(z);
         let tags = if z.is_some_and(|z| (z - top).abs() <= 0.05)
             || face_numbers.iter().any(|index| top_faces.contains(index))
@@ -377,6 +381,8 @@ pub(crate) fn features(
         result.push(json!({
             "id":feature["id"], "kind":kind, "name":feature["description"], "holeKinds":hole_kinds,
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
+            "floorFaces":floor.as_ref().map(|p|p.faces.iter().map(|&i|face_id(i as usize)).collect::<Vec<_>>()),
+            "floorNormal":floor.map(|p|p.outward),
             "z":z.map(|value| rounded(value, 100.)), "size":size,
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
             // A hole's axis in the model frame: picks keep to holes along the tool.

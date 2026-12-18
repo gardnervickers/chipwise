@@ -554,6 +554,8 @@ fn sweep_continuation(
         }
     }
     let stock = SweptStock {
+        initial_shape: previous
+            .map_or_else(|| mesh.is_none().then_some(shape), |old| old.initial_shape),
         replay_geometry: None,
         grid,
         rays,
@@ -690,6 +692,7 @@ impl ReplayTotals<'_> {
                 source: None,
                 op: m.op,
                 rotary: record.rotary,
+                noncutting_feed: false,
                 component: record.component,
                 location,
                 volume_mm3: 0.0,
@@ -708,6 +711,7 @@ fn recorded(movement: &PoseMove) -> RecordedMove {
         op: movement.op,
         line: movement.line,
         source: None,
+        noncutting_feed: false,
         timing: RecordedTiming::Linear {
             start: movement.t0,
             end: movement.t1,

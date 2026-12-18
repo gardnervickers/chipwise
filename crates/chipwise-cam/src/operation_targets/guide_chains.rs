@@ -96,6 +96,12 @@ pub(super) fn geometry(
                 let mut region = json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_edges":chain.edges, "flip_side":chain.flip_side,
                     "guide_side":wall.as_ref().map(|w| &w.band["side"]), "floor_z":floor, "contour_z":floor});
+                // Extra travel belongs to these directed ends. It is not
+                // part of the STEP guide used to offset or place bridges.
+                if chain.has_extensions() {
+                    region["guide_extensions"] =
+                        json!([chain.start_extension, chain.end_extension]);
+                }
                 // The chain's own side outranks the operation's and the wall's.
                 if let Some(side) = chain.side {
                     region["chain_side"] = json!(side.as_str());

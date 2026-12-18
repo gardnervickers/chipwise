@@ -38,6 +38,8 @@ pub const GOUGE_WITHIN_MESH: Code = Code::new("replay.gouge_within_mesh");
 pub const RAPID_INTO_STOCK: Code = Code::new("replay.rapid_into_stock");
 /// The cutter meets stock on a rapid that turns a rotary axis.
 pub const ROTARY_RAPID_INTO_STOCK: Code = Code::new("replay.rotary_rapid_into_stock");
+/// The cutter meets stock on a programmed feed move intended to clear stock.
+pub const NONCUTTING_FEED_INTO_STOCK: Code = Code::new("replay.noncutting_feed_into_stock");
 /// The shank or the holder meets stock.
 pub const TOOL_CONTACT: Code = Code::new("replay.tool_contact");
 /// Stock remains beyond the tolerance when the program ends.

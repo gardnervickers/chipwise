@@ -52,6 +52,8 @@ struct MachineClock {
     duration: f64,
     split: f64,
     provenance: u32,
+    contact: bool,
+    noncutting_feed: bool,
 }
 
 impl MoveClock for MachineClock {
@@ -69,6 +71,7 @@ impl MachineMoves for MachineClock {
                 span: self.provenance,
                 index: 0,
             }),
+            noncutting_feed: self.noncutting_feed,
         }]
     }
 
@@ -83,7 +86,7 @@ impl MachineMoves for MachineClock {
                 SweepSpan {
                     motion: 0,
                     line: 42,
-                    rapid: false,
+                    rapid: self.contact,
                     rotary: false,
                     fractions,
                     from: pose(from),
@@ -106,6 +109,8 @@ fn nonlinear_clock_rebinds_but_chord_fractions_and_source_cannot_change() {
         duration: 8.,
         split: 0.5,
         provenance: 0,
+        contact: false,
+        noncutting_feed: false,
     };
     let run = |program: MachineClock, diameter: f64, hit: bool| {
         let tool = [Tool::from_shape(1, CutterShape::Flat { diameter }, 1., 5., 1.8, &[]).unwrap()];
@@ -156,6 +161,47 @@ fn nonlinear_clock_rebinds_but_chord_fractions_and_source_cannot_change() {
     let wider = run(attributed, 1.5, false);
     assert_eq!(report(&miss), report(&changed_source));
     assert_ne!(report(&miss), report(&wider));
+}
+
+#[test]
+fn kept_contact_uses_current_command_and_clock() {
+    let rapid = MachineClock {
+        duration: 8.,
+        split: 0.5,
+        provenance: 0,
+        contact: true,
+        noncutting_feed: false,
+    };
+    let fed = MachineClock {
+        duration: 40.,
+        noncutting_feed: true,
+        ..rapid
+    };
+    let tool = [Tool::from_shape(1, CutterShape::Flat { diameter: 1. }, 1., 5., 1.8, &[]).unwrap()];
+    let store = Store::default();
+    let run = |program: MachineClock, store: Option<&dyn ReplayTileStore>| {
+        sweep_input_remembering(
+            ReplayInput::Machine(&program, &tool),
+            StockSource::Shape(SHAPE),
+            Settings {
+                spacing: Some(0.1),
+                ..Settings::default()
+            },
+            &NEVER_CANCELED,
+            store,
+        )
+        .unwrap()
+    };
+    let first = run(rapid, Some(&store));
+    assert!(!first.1.is_empty());
+    assert!(first.1.iter().all(|hit| !hit.noncutting_feed));
+    store.take();
+    let edited = run(fed, Some(&store));
+    let (hits, misses) = store.take();
+    assert!(hits > 0 && misses == 0);
+    assert!(edited.1.iter().all(|hit| hit.noncutting_feed));
+    assert!(edited.1[0].t > first.1[0].t);
+    assert_eq!(report(&edited), report(&run(fed, None)));
 }
 
 #[test]

@@ -408,6 +408,49 @@ fn closed_pass_on_the_final_wall_cuts_past_its_start_by_the_overlap() {
 }
 
 #[test]
+fn independent_end_travel_stays_on_its_guide_across_reversals_without_tabs() {
+    let line = |y| Boundary {
+        contour: Contour2::from_bulges(&[[0., y, 0.], [10., y, 0.]], false, 0.).unwrap(),
+        side: Side::Outside,
+    };
+    let mut cut = profile(vec![line(0.), line(5.)]);
+    cut.direction = Direction::BothWays { climb_first: true };
+    let bounds = Aabb2 {
+        min: Point2::splat(-10.),
+        max: Point2::splat(20.),
+    };
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    with_context(&cut, &chart, |ctx| {
+        let run = |pairs| cut.with_boundary_travel(pairs, bounds, 0.).generate(ctx);
+        let first = TangentExtensions { start: 3., end: 0. };
+        let second = TangentExtensions {
+            start: 0.5,
+            end: 7.,
+        };
+        let passes = run(vec![first, second]).unwrap();
+        assert_eq!(passes.len(), 4);
+        for (pair, expected) in passes.chunks_exact(2).zip([[-3., 10.], [-0.5, 17.]]) {
+            let endpoints = |pass| {
+                let path = chart_path(pass);
+                [
+                    path.segments[0].from().x,
+                    path.segments.last().unwrap().to().x,
+                ]
+            };
+            let mut ends = endpoints(&pair[0]);
+            assert_eq!(ends, [endpoints(&pair[1])[1], endpoints(&pair[1])[0]]);
+            ends.sort_by(f64::total_cmp);
+            assert_eq!(ends, expected);
+        }
+        assert!(run(vec![first]).is_err());
+        for start in [-0.1, f64::NAN, f64::INFINITY] {
+            assert!(run(vec![first, TangentExtensions { start, ..second }]).is_err());
+        }
+    });
+}
+
+#[test]
 fn stock_exit_extends_the_compensated_tangent_at_each_depth() {
     // A slanted wall crosses the bottom of a translated blank. The
     // offset on its left moves the cutter centre back inside the blank.

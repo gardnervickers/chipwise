@@ -8,7 +8,7 @@ import { dialAxis, dialGeometry } from '../contracts/angledial.js';
 globalThis.document = {addEventListener() {}, querySelector() {}};
 const state = await import('../src/app/state.ts');
 const { S, jobState, lensSig, setViewport } = state;
-const { aimAtCursor, click, hover, startOperationPointPick, syncPicking, targetsOf } = await import('../src/app/picking.ts');
+const { aimAtCursor, click, facesOf, floorContourProblem, hover, ladderOf, pickName, pickProblem, startOperationPointPick, syncPicking, targetsOf } = await import('../src/app/picking.ts');
 const { api } = await import('../src/api.ts');
 
 const pointer = {x:0, y:0};
@@ -137,6 +137,57 @@ test('same plane uses the selected direction for floor height as well as eligibi
   S.cutLive.expand = 'plane';
   click(pointer);
   assert.deepEqual(targetsOf(op), {faces:['first','peer']});
+});
+
+test('the same physical floor is a face or a pocket handle in a displaced, indexed setup', () => {
+  // Setup X is model Y. The tool faces along setup -X, with its origin
+  // 2 mm away from the original datum on that axis.
+  const floor = {...face('face-7', [-1,0,0], 'upright'), name:'Wall face', planePoint:[-9,4,12], z:12};
+  const recess = {id:'recess', kind:'pocket', faces:['face-4','face-5'], floorFaces:[floor.id], floorNormal:[0,-1,0]};
+  const op = picker([floor, recess], {kind:'rotary', a:90}, [[0,1,0],[-1,0,0],[0,0,1]]);
+  S.manifest.feature('plane').dimensions = 'at Z{z}';
+  S.manifest.features.set('pocket', {address:'features', label:'Pocket'});
+  Object.assign(S.manifest.kind('floor').schema.targets, {featureKinds:['pocket'],
+    geometry:{roles:[{id:'primary', inputs:['faces','faceContours'], featureModes:['pockets','faces']}]}});
+  op.readouts = {selectionFrame:{originModel:[28,1,-11], rotation:[[1,0,0],[0,0,1],[0,-1,0]]}};
+  assert.equal(pickName(floor), 'Planar face at Z7');
+  const ladder = ladderOf('side');
+  assert.equal(ladder.rungs(floor.id, null)[0].feature, floor);
+  assert.equal(aimAtCursor(pointer).feature, recess);
+  click(pointer);
+  assert.deepEqual(targetsOf(op), {features:[recess.id]});
+  assert.deepEqual(facesOf('side', targetsOf(op)), ['face-4', 'face-5', 'face-7']);
+  S.pending.get(op.id).targets = {};
+  S.pickType = {op:op.id, value:'faces'};
+  assert.equal(aimAtCursor(pointer).feature, floor);
+  click(pointer);
+  assert.deepEqual(targetsOf(op), {faces:[floor.id]});
+  S.pending.get(op.id).targets = {};
+  op.readouts.selectionFrame.rotation = [[1,0,0],[0,0,-1],[0,1,0]];
+  S.pickType = null;
+  hover(pointer);
+  assert.match(lensSig.value.no, /face this pocket floor/);
+  click(pointer);
+  assert.deepEqual(targetsOf(op), {});
+  assert.match(floorContourProblem(op, ladder, floor, 'outer'), /face this pocket floor/);
+  assert.equal(floorContourProblem(op, ladder, floor, 'inner'), null);
+  op.kind = 'wall';
+  assert.equal(floorContourProblem(op, ladder, floor, 'outer'), null);
+  assert.equal(floor.name, 'Wall face');
+  assert.equal(floor.z, 12);
+});
+
+test('an axial pick distinguishes a blind back from a through hole in a remounted setup', () => {
+  const feature = {id:'cross', kind:'bore', faces:['face-9'], dia:6, axis:[0,1,0],
+    opening:{axis:[1,0,0], exit:null}};
+  const op = picker([feature], {kind:'tool_axis', axis:[0,1,0]}, [[0,1,0],[-1,0,0],[0,0,1]]);
+  op.kind = 'hole';
+  assert.match(pickProblem(op, feature), /Blind hole/);
+  op.orientation.axis = [0,-1,0];
+  assert.equal(pickProblem(op, feature), null);
+  feature.opening.exit = [14,0,0];
+  op.orientation.axis = [0,1,0];
+  assert.equal(pickProblem(op, feature), null);
 });
 
 

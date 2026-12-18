@@ -1809,6 +1809,14 @@ impl CutContext<'_> {
             !interior_profile && fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
         let default_floor = cut[floor_key].clone();
         let mut settings = Settings::default();
+        if model == CutModel::OutsideProfile {
+            settings.resolve(
+                "bottom_allowance_mm",
+                wanted,
+                &Value::Null,
+                json!(crate::engine::contour::bands::DEFAULT_FLOOR_CLEARANCE_MM),
+            );
+        }
         if wall_bands {
             let walls = self.preferences.finish_allowance.values().0;
             cut["engagement_woc_mm"] = json!(walls.max(0.01));
@@ -1817,12 +1825,6 @@ impl CutContext<'_> {
                 wanted,
                 &json!(walls),
                 Value::Null,
-            );
-            settings.resolve(
-                "bottom_allowance_mm",
-                wanted,
-                &Value::Null,
-                json!(crate::engine::contour::bands::DEFAULT_FLOOR_CLEARANCE_MM),
             );
             settings.resolve("spring_passes", wanted, &Value::Null, json!(0));
         }
@@ -2089,11 +2091,10 @@ impl CutContext<'_> {
                     budget.share(chipwise_geom::tolerance::ToleranceStage::Tessellation);
                 walls = walls.min(self.finish_tolerance_mm / 4.0);
                 let wall_top = target["wall_top_z"].as_f64().unwrap_or(stock_top);
-                let wall_skin = floors.min(
-                    crate::engine::contour::bands::DEFAULT_FLOOR_CLEARANCE_MM
-                        + self.finish_tolerance_mm
-                        - tessellation,
-                );
+                // Roughing still leaves a local skin for the wall finish.
+                const WALL_PREP_FLOOR_SKIN_MM: f64 = 0.05;
+                let wall_skin =
+                    floors.min(WALL_PREP_FLOOR_SKIN_MM + self.finish_tolerance_mm - tessellation);
                 floors = if cut["floor_z_mm"].as_f64().is_some_and(|depth| {
                     wall_top - depth - wall_skin > num(tool, "flute_length").unwrap_or(0.0)
                 }) {

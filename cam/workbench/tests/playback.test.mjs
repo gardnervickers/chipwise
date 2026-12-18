@@ -114,6 +114,30 @@ test('the depth lens follows a normal across unequal cells and stops at the firs
   assert.equal(distance(),0);
 });
 
+test('the depth lens distinguishes a lasting thin band from bulk and temporary stock', () => {
+  const volume = Object.assign(new StockVolume(), {
+    min:[0,0,0], dims:[4,4,1], pitch:new Vector3(.34,.34,.5),
+    timeline:{count:1,t0:[0],t1:[1],total:1}, timeScale:1,
+    removal:new Uint16Array(16), classification:new Uint8Array(16),
+  });
+  const read = () => volume.thicknessAt(new Vector3(.06,.06,.25),new Vector3(1,1,0).normalize());
+  volume.removal[0] = volume.removal[15] = 65535;
+  volume.classification[0] = 6;
+  assert.equal(read(),'thin'); // the bulk past a gap does not contribute
+
+  volume.removal[5] = 65535;
+  assert.ok(Math.abs(read() - Math.hypot(.62,.62)) < 1e-9);
+  volume.classification[5] = 6;
+  assert.equal(read(),'thin');
+
+  volume.removal[5] = 1;
+  assert.ok(Math.abs(read() - Math.hypot(.62,.62)) < 1e-9);
+  volume.setTime(1);
+  assert.equal(read(),'thin');
+  volume.removal[0] = 0;
+  assert.equal(read(),0);
+});
+
 test('the lens search boundary is inclusive regardless of pitch roundoff', () => {
   for (const w of [.5,.73,.87,1]) {
     const volume = Object.assign(new StockVolume(), {

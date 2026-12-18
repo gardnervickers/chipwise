@@ -4143,9 +4143,12 @@ fn index_frame_templates(
     setup["origin_model"] = json!(origin_model);
     setup["stock"] = json!({"min":min, "max":max});
     let sections = plan::indexed_sections(part, &setup, operation.kind)?;
-    if operation.kind == spec::OpKind::OutsideProfile {
-        // In particular do not mix in setup-frame wall bands. The same
-        // face IDs can bound a different section after indexing.
+    if matches!(
+        operation.kind,
+        spec::OpKind::OutsideProfile | spec::OpKind::Slot
+    ) {
+        // Slots and wall bands both carry coordinates, levels and sides
+        // that can change or disappear when the cutting plane changes.
         return Ok(IndexTemplates {
             templates: sections,
             setup,

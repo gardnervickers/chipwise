@@ -1273,3 +1273,5 @@ fn interior_blocks_preserve_majority_at_split_and_partial_edge() {
         assert_eq!(build(fast), build(false));
     }
 }
+
+mod display_stock;

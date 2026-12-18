@@ -188,6 +188,9 @@ pub struct Collision {
     pub source: Option<MoveSource>,
     pub op: Option<usize>,
     pub rotary: bool,
+    /// The contact occurred on a commanded feed move with non-cutting intent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub noncutting_feed: bool,
     pub component: Component,
     pub location: Point,
     pub volume_mm3: f64,
@@ -198,6 +201,10 @@ pub struct Collision {
 /// part. `chipwise-sim`'s `Simulation` judges one against a part; the planning stock holds
 /// one and nothing else of a replay.
 pub struct SweptStock {
+    // Keep an analytic seed when available so display samples on another
+    // lattice can test both the blank and the cuts at the same position.
+    // Transfers and mesh seeds retain their original ray support instead.
+    initial_shape: Option<StockShape>,
     // The names of the replay's tiles, when a replay named them. A remount
     // reads only these final rays and the immutable grid, so the name of the
     // whole replay also names the material it hands on.
@@ -220,6 +227,7 @@ struct RecordedMove {
     op: Option<usize>,
     line: usize,
     source: Option<MoveSource>,
+    noncutting_feed: bool,
     timing: RecordedTiming,
 }
 
@@ -1365,6 +1373,7 @@ fn sweep_on_grid(
                     op: record.op,
                     line: record.line,
                     source: record.source,
+                    noncutting_feed: record.noncutting_feed,
                     timing: RecordedTiming::Machine(clock.clone(), index),
                 })
                 .collect::<Vec<_>>();
@@ -1382,6 +1391,7 @@ fn sweep_on_grid(
                     op: movement.op,
                     line: movement.line,
                     source: None,
+                    noncutting_feed: false,
                     timing: RecordedTiming::Linear {
                         start: movement.t0,
                         end: movement.t1,
@@ -1398,6 +1408,10 @@ fn sweep_on_grid(
     check_canceled(canceled)?;
     let at = std::time::Instant::now();
     let live = run.live_key(&sweeps, &moves, canceled)?;
+    let initial_shape = match &stock {
+        StockSource::Shape(shape) => Some(*shape),
+        StockSource::Transferred(_) | StockSource::Mesh(_) => None,
+    };
     if let Some((store, key)) = live {
         profile_phase("assembled proof", at);
         check_canceled(canceled)?;
@@ -1406,6 +1420,7 @@ fn sweep_on_grid(
             profile_phase("assembled proof and hit", at);
             return Ok((
                 SweptStock {
+                    initial_shape,
                     replay_geometry: Some(names),
                     grid,
                     rays,
@@ -1481,12 +1496,15 @@ fn sweep_on_grid(
                             let key = (record.motion, record.component);
                             let longest: &mut f64 = reach.entry(key).or_default();
                             *longest = longest.max(length);
+                            // Cached contacts store sweep ordinals. Read feed
+                            // provenance from this replay's bound move.
                             let collision = collisions.entry(key).or_insert(Collision {
                                 t: time,
                                 line: m.line,
                                 source: m.source,
                                 op: m.op,
                                 rotary: record.rotary,
+                                noncutting_feed: m.noncutting_feed,
                                 component: record.component,
                                 location: origin,
                                 volume_mm3: 0.0,
@@ -1510,6 +1528,7 @@ fn sweep_on_grid(
     // Even sub-noise contacts take the normal time-dependent reduction.
     let live = live.filter(|_| collisions.is_empty() && replay_geometry.is_some());
     let result = SweptStock {
+        initial_shape,
         replay_geometry,
         grid,
         rays: if live.is_some() {

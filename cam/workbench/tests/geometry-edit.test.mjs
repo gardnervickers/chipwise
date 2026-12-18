@@ -428,20 +428,18 @@ test('toolpath-wide chain settings pass only what the host takes', () => {
 });
 
 test('a side or offset the toolpath cannot take is shown and can be cleared', () => {
-  // Indexed toolpaths take no placement, even where the kind offers it.
-  const indexed = capsOf(undefined, {chainKinds:['open', 'closed'], chainExtensions:true, chainPlacement:true}, true);
-  assert.equal(indexed.placement, false);
-  assert.equal(capsOf(undefined, {chainKinds:['open'], chainPlacement:true}, false).placement, true);
+  const unsupported = capsOf(undefined, {chainKinds:['open', 'closed'], chainExtensions:true});
+  assert.equal(unsupported.placement, false);
   for (const saved of [{...open3, side:'inside', offset:1}, {...loop4, offset:0}, {...open3, side:'on'}]) {
     const targets = {chains:[saved, loop4], faces:[1]};
     const items = itemsOf(targets, null);
-    assert.equal(misplaced(indexed, saved), true);
+    assert.equal(misplaced(unsupported, saved), true);
     assert.equal(misplaced(contour, saved), false);
     const opened = startDraft(items, 'chain', 0);
-    assert.equal(ready(opened, indexed), false, JSON.stringify(saved));
+    assert.equal(ready(opened, unsupported), false, JSON.stringify(saved));
     const cleared = clearPlacement(opened);
     assert.equal('side' in cleared.chain || 'offset' in cleared.chain, false);
-    assert.equal(ready(cleared, indexed), true);
+    assert.equal(ready(cleared, unsupported), true);
     // Everything else on the chain and the toolpath stays.
     const out = applyDraft(targets, items, cleared);
     assert.deepEqual(out.targets.chains, [{edges:saved.edges, closed:saved.closed, reversed:saved.reversed}, loop4]);

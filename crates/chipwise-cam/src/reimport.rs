@@ -59,7 +59,7 @@ pub struct Counts {
     pub kept: usize,
     pub moved: usize,
     pub lost: usize,
-    /// Picks retained by their incident surfaces despite a dimension change.
+    /// Picks retained through a change to their dimensions or trims.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resized_ids: Vec<usize>,
     /// The old numbers of the faces matched after moving, and of those with
@@ -96,10 +96,15 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
 }
 
+fn delta(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| b[i] - a[i])
+}
+
 #[cfg(test)]
 mod continuity;
 mod matching;
 mod swarf_rails;
+mod trim;
 pub use matching::matches;
 #[cfg(test)]
 use matching::pair;

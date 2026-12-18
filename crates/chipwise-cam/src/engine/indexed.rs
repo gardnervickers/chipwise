@@ -10,6 +10,21 @@ use serde_json::{Value, json};
 use super::{ChainGeometry, NextPlanError, environment, input_error};
 use crate::{Bounds, Job, Operation, Orientation, Part, Planned, plan};
 
+/// Only opposing normals reverse the handedness of the *same* cutting
+/// plane. A change of planes has no such correspondence. Translation and
+/// the choice between equivalent joint solutions do not change the normal.
+pub(crate) fn opposed(job: &Job, op: &Operation, next: Option<Orientation>) -> Option<bool> {
+    let machine = crate::catalogs::job_rotary_model(job).ok()?;
+    let setup = job.setups.iter().find(|setup| setup.id == op.setup)?;
+    let mount = environment::mount_from_rows(setup.axes.rows().ok()?, [0.; 3]);
+    let axis = |request| {
+        indexed::resolve(&machine, &mount, request, [0.; 6])
+            .ok()
+            .map(|i| i.axis)
+    };
+    Some(std::f64::consts::PI - axis(op.orientation)?.angle_to(&axis(next)?) <= 1e-9)
+}
+
 pub(crate) fn resolve(
     machine: &MachineModel,
     mount: &Setup,

@@ -23,6 +23,8 @@ pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK
 
 mod derived;
 pub use derived::derived_parameters;
+pub(crate) mod planar;
+pub use planar::{PocketFloor, pocket_floor};
 mod seats;
 pub use seats::{AngularPatch, split_countersinks, split_cylinders};
 

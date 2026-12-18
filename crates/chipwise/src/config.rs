@@ -1282,6 +1282,31 @@ impl Draft {
         let index = self.operation_index(id)?;
         self.validate_flat_finish_edit(index, body)?;
         let stickout_reset = self.check_stickout_edit(index, body)?;
+        // The duplicate-at-angle action can precede the copy's first plan.
+        // Resolve its authored mount, never a previous revision's preview.
+        // An explicit replacement side or selection belongs to the new view.
+        let original = &self.engine.operations[index];
+        let carried = orientation.and_then(|next| {
+            if original.kind != OpKind::OutsideProfile
+                || original.orientation == next
+                || body.get("targets").is_some()
+                || body["params"].get(fields::SIDE.client).is_some()
+                || body["reset"] == "all"
+                || body["reset"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|k| k == fields::SIDE.client))
+                || !original
+                    .targets
+                    .as_ref()
+                    .is_some_and(|t| t.chains.iter().any(|c| !c.closed) || t.chain_source.is_some())
+            {
+                return None;
+            }
+            let part = part?;
+            self.prepare(part)
+                .ok()?
+                .reindexed_contour_targets(part, original, next)
+        });
         // A tool selection copies its current recipe. A later material change,
         // tool library edit or replan cannot modify that copy.
         let recipe = if let Some(id) = body[fields::TOOL.client].as_str() {
@@ -1408,6 +1433,9 @@ impl Draft {
             op.unresolved_targets = None;
         }
         if let Some(orientation) = orientation {
+            if let Some(targets) = carried {
+                op.set_targets(targets);
+            }
             op.orientation = orientation;
         }
         let touched = |native: &str| {

@@ -261,6 +261,10 @@ test('holding tabs group keeps the plane and active placement controls on a firs
     placement('tabCount', {equals:'auto'}),
     placement('tabSpacing', {equals:'spacing'}),
     {...placement('tabPositions', {in:['positions', 'pick', 'typed']}), type:'compound'},
+    {key:'tabHeight', label:'Height', type:'number', unit:'mm', default:1, visibleWhen:enabled,
+      help:{title:'Tab height', figure:'bridgeHeight'},
+      presentationWhen:{when:{key:'tabPlane', equals:'center'}, label:'Total thickness',
+        help:{figure:'centeredBridgeThickness', text:'A 2 mm tab extends 1 mm to each side of that plane.'}}},
   ].map(field => ({...field, family:'tabs', step:'geometry', editable:true, core:true}));
   const targets = {geometry:{roles:[{id:'primary', inputs:['chain'], contourSide:true}]}};
   S.manifest = new Manifest({operationRoute:route, toolpathKinds:[{id:'contour', schema:{fields, targets}}]});
@@ -275,11 +279,26 @@ test('holding tabs group keeps the plane and active placement controls on a firs
     assert.deepEqual(group({}).rows.map(({field, children}) => [field.key, children.length]), [['holdingTabs', 0]]);
     for (const [mode, key] of [['auto', 'tabCount'], ['spacing', 'tabSpacing'], ['positions', 'tabPositions']]) {
       const {rows, values} = group({holdingTabs:true, tabPlacement:mode});
-      assert.deepEqual(rows[0].children.map(f => f.key), ['tabPlane', 'tabPlacement', key]);
+      assert.deepEqual(rows[0].children.map(f => f.key), ['tabPlane', 'tabPlacement', key, 'tabHeight']);
       assert.deepEqual(values.tabPlane, {value:'bottom', source:'default'});
       assert.ok(!values[key]?.awaitingInitialValue);
     }
-    const plane = {value:'center', source:'override'};
-    assert.deepEqual(group({holdingTabs:true, tabPlane:plane, tabPlacement:'positions'}).values.tabPlane, plane);
+    const height = {value:2, source:'override'};
+    for (const value of ['bottom', 'center', 'bottom']) {
+      const plane = {value, source:'override'};
+      const {rows, values} = group({holdingTabs:true, tabPlane:plane, tabHeight:height, tabPlacement:'positions'});
+      const control = rows[0].children.find(f => f.key === 'tabHeight');
+      assert.deepEqual(values.tabPlane, plane);
+      assert.deepEqual(values.tabHeight, height);
+      assert.equal(control.unit, 'mm');
+      if (value === 'center') {
+        assert.equal(control.label, 'Total thickness');
+        assert.equal(control.help.figure, 'centeredBridgeThickness');
+        assert.match(control.help.text, /2 mm tab extends 1 mm to each side/);
+      } else {
+        assert.equal(control.label, 'Height');
+        assert.equal(control.help.figure, 'bridgeHeight');
+      }
+    }
   }
 });

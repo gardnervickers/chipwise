@@ -12,7 +12,7 @@ const { applyPreview } = await import('../src/app/preview.ts');
 const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
-const { applyDraft, closeDraft, heldFaces, pickFaces, pickWallRun, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
+const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces, pickWallRun, placeDraft, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
 const { onKey } = await import('../src/app/keys.ts');
@@ -1018,6 +1018,106 @@ function openChannel(raised) {
   S.features.set('top', [floor,...walls,...rim]);
   return op;
 }
+
+test('opposing indexed contour places, flips and reverses a signed offset using the resolved chart', () => {
+  const op = openChannel([0]);
+  // The nominal request is deliberately different from the authoritative chart.
+  op.orientation = {kind:'tool_axis', axis:[0,0,1]};
+  op.readouts = {selectionFrame:{rotation:[[1,0,0], [0,-1,0], [0,0,-1]]}};
+  const set = (draft) => geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
+  const marker = () => view.lines.labels.find(label => label.text === 'Cutter side')?.at;
+  start(op, 'chain');
+  click(pointer(5,0));
+  set(offsetDraft(placeDraft(draftOf(op), 'inside'), '-0.25'));
+  assert.deepEqual(marker(), [6.5,-4,0]);
+  assert.deepEqual(geo.geometryForApply().edit.targets.chains, [draftOf(op).chain]);
+  set(flipDraftSide(draftOf(op)));
+  assert.deepEqual(marker(), [6.5,4,0]);
+  set(reverseDraft(draftOf(op)));
+  assert.deepEqual(marker(), [3.5,4,0], 'reverse keeps the same physical cutter side');
+  const [saved] = geo.geometryForApply().edit.targets.chains;
+  assert.equal(saved.side, 'outside');
+  assert.equal(saved.flipSide, true);
+  assert.equal(saved.offset, -0.25);
+  set(offsetDraft(placeDraft(draftOf(op), 'on'), '0.4'));
+  set(reverseDraft(draftOf(op)));
+  assert.equal(geo.geometryForApply().edit.targets.chains[0].offset, -0.4);
+
+  const role = S.manifest.kind('trace').schema.targets.geometry.roles[0];
+  delete role.chainPlacement;
+  assert.equal(geo.geometryForApply(), null, 'an unsupported method still refuses authored placement');
+});
+
+test('an indexed contour can pick edges before resolution and waits for the chart to offer a closing rim', async t => {
+  const op = openChannel([0]);
+  S.manifest.kind('trace').schema.targets.geometry.roles[0].planarRims = true;
+  op.orientation = {kind:'rotary', a:180};
+  const answer = Promise.withResolvers();
+  const preview = t.mock.method(api, 'axisPreview', () => answer.promise);
+  start(op, 'chain');
+  click(pointer(5,0));
+  const set = (draft) => geo.setGeometryEditor(op, {...geo.geometryEditor(op), draft});
+  set(placeDraft(draftOf(op), 'outside'));
+  assert.deepEqual(geo.closingRoutes(op), []);
+  assert.equal(view.lines.labels.some(label => label.text === 'Cutter side'), false);
+  assert.equal(preview.mock.callCount(), 1);
+  answer.resolve({rev:1, inTravel:true, axis:[0,0,-1]});
+  await flush();
+  assert.deepEqual(view.lines.labels.find(label => label.text === 'Cutter side').at, [6.5,4,0]);
+  const [route] = geo.closingRoutes(op);
+  assert.equal(route.rim, true);
+  set(closeDraft(draftOf(op), route.chain));
+  assert.equal(draftOf(op).chain.side, undefined, 'open and closed side choices have different meanings');
+  set(offsetDraft(placeDraft(draftOf(op), 'outside'), '-0.5'));
+  const [saved] = geo.geometryForApply().edit.targets.chains;
+  assert.equal(saved.closed, true);
+  assert.equal(saved.side, 'outside');
+  assert.equal(saved.offset, -0.5);
+});
+
+test('sideways wall choices use the resolved frame and a stale list choice cannot retarget the draft', () => {
+  const op = openChannel([0]);
+  // Rotate the coupon from XY into XZ and mount the setup with Y along model Z.
+  const rotate = ([x,y,z]) => [x,-z,y];
+  S.features.set('top', S.features.get('top').map(f => ({...f,
+    ...(f.normal ? {normal:rotate(f.normal)} : {}),
+    ...(f.points ? {points:f.points.map(rotate)} : {}),
+  })));
+  S.job.setups[0].frame = {rotation:[[1,0,0],[0,0,1],[0,-1,0]], originModel:[13,24,35]};
+  op.orientation = {kind:'rotary', a:90};
+  // Chart Z is model -Z, which is setup -Y and points outward from this floor.
+  op.readouts = {selectionFrame:{rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}};
+  view.project = (p) => ({x:p[0] * 10, y:p[2] * 10});
+  try {
+    start(op, 'faceContours');
+    view.under = 'face-1';
+    click(pointer(5,5));
+    const [run] = geo.wallRuns(op);
+    assert.deepEqual(run.edges, ['edge-0']);
+    geo.geometryListHover(op, {chain:run});
+    assert.deepEqual(view.lines.labels.find(label => label.text === 'Cutter side').at, [6.5,0,4]);
+
+    S.job.planning = true;
+    assert.deepEqual(geo.wallRuns(op), []);
+    geo.geometryListHover(op, {chain:run});
+    assert.equal(view.lines.labels.some(label => label.text === 'Cutter side'), false);
+    geo.chooseWallRun(op.id, run);
+    assert.equal(draftOf(op).kind, 'faceContours');
+
+    S.job.planning = false;
+    op.readouts.selectionFrame.rotation = [[1,0,0],[0,1,0],[0,0,1]];
+    assert.deepEqual(geo.wallRuns(op), [], 'a floor facing away from the cutter is ineligible');
+    geo.chooseWallRun(op.id, run);
+    assert.equal(draftOf(op).kind, 'faceContours');
+
+    op.readouts.selectionFrame.rotation = [[1,0,0],[0,-1,0],[0,0,-1]];
+    geo.chooseWallRun(op.id, run);
+    assert.equal(draftOf(op).kind, 'chain');
+    assert.deepEqual(geo.geometryForApply().edit.targets.chains, [run]);
+  } finally {
+    view.project = (p) => ({x:p[0] * 10, y:p[1] * 10});
+  }
+});
 
 test('Edges offers both walls of a through channel, and an added wall leaves the other available', () => {
   const op = openChannel([0,2]);

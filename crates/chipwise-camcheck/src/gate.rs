@@ -758,6 +758,61 @@ mod tests {
     }
 
     #[test]
+    fn cutter_contact_distinguishes_rapid_and_feed_in_planned_and_posted_motion()
+    -> Result<(), Error> {
+        let spacing = 0.25;
+        for (kind, feed, expected, expected_rapid, command) in [
+            (
+                MoveKind::Rapid,
+                Feed::Rapid,
+                CollisionKind::RapidThroughStock,
+                true,
+                "G0",
+            ),
+            (
+                MoveKind::Link,
+                Feed::PerMinute(240.0),
+                CollisionKind::NoncuttingFeedThroughStock,
+                false,
+                "G1",
+            ),
+        ] {
+            let case = plane_cut(1.2, kind, feed)?;
+            let planned = crate::sweep::sweep(&case, crate::sweep::Level::L3, spacing)?;
+            let posted = crate::posted::post_case(&case, crate::L4Options::new("xyz"))?;
+            let replay = posted.replay(&case, spacing)?;
+            for sweep in [&planned, &replay.sweep] {
+                let metrics = crate::metrics::measure(&case, sweep, spacing, None)?;
+                let cutter = metrics
+                    .collisions
+                    .iter()
+                    .find(|hit| hit.component == "cutter")
+                    .expect("clearance motion contacts the stock");
+                assert_eq!(cutter.kind, expected);
+                assert_eq!(cutter.rapid, expected_rapid);
+                assert_eq!(cutter.location.op_id.as_deref(), Some("face"));
+                assert!(cutter.volume_mm3.is_some_and(|volume| volume > 0.0));
+                let gates = standard_gates(&case, &metrics);
+                assert!(!gates.iter().find(|g| g.name == "collisions").unwrap().pass);
+                assert_eq!(
+                    gates
+                        .iter()
+                        .find(|g| g.name == "rapid_through_stock")
+                        .unwrap()
+                        .pass,
+                    !expected_rapid,
+                );
+                if std::ptr::eq(sweep, &replay.sweep) {
+                    let line = replay.physical_lines[cutter.line - 1];
+                    let nc = posted.program.text.lines().nth(line - 1).unwrap();
+                    assert_eq!(nc.split_whitespace().next(), Some(command), "{nc}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn standard_gates_can_fail_on_independent_paths() -> Result<(), Error> {
         let options = RunOptions {
             spacing_mm: Some(0.04),

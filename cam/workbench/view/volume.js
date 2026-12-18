@@ -24,6 +24,7 @@ const scaleStops = STOCK_SCALE.map(({mm}) => scalePosition(mm));
 // Classification planes: 0 air, 1 uncut stock, 2 model, 3 gouge, 4 collision,
 // 6 stock thinner than a voxel that its centre misses (a roughing allowance).
 const MODEL = 2;
+const THIN = 6;
 
 let queue = Promise.resolve();
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -183,6 +184,8 @@ export class StockVolume {
   // Walk the playback cells along the part's outward unit normal. Measure
   // from the picked face to the far edge of the first band of stock. A
   // fixed step can jump right over the material in the face's own cell.
+  // A band of only thin-stock witnesses that survive replay has no resolved
+  // thickness. Its cell boundaries establish where the stock was detected.
   thicknessAt(point, normal) {
     if (!this.removal || !this.pitch) return null;
     const {min,dims,pitch} = this;
@@ -207,19 +210,22 @@ export class StockVolume {
     // once the ray has left the first layer of material.
     const search = (3+tie)*width;
     let last = 0;
+    let onlyPermanentThin = true;
     while (cell.every((v,i) => v >= 0 && v < dims[i])) {
       const end = Math.min(...next);
       if (!Number.isFinite(end)) break;
       const index = (cell[2]*dims[1]+cell[1])*dims[0]+cell[0];
-      if (this.stockAt(index)) last = end;
-      else if (last > 0 || end > search) break;
+      if (this.stockAt(index)) {
+        last = end;
+        onlyPermanentThin &&= this.classification[index] === THIN && this.removal[index] === 65535;
+      } else if (last > 0 || end > search) break;
       // At an edge or corner, skip neighbours touched only at a point.
       for (let i = 0; i < 3; i++) if (next[i]-end <= tie*width) {
         cell[i] += step[i];
         next[i] += delta[i];
       }
     }
-    return last;
+    return last > 0 && onlyPermanentThin ? 'thin' : last;
   }
 
   // Material removed in each interval of the setup clock, in mm³.

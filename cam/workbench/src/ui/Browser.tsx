@@ -66,7 +66,12 @@ function GridPitch() {
   const pitch: number[] | undefined = sim && sim.rev === S.job?.rev ? sim.timeline.stockPitchMm : undefined;
   if (!pitch?.length) return null;
   const mm = (n: number) => Number(n.toPrecision(4));
-  return <span class="num" title={`X × Y × Z  ${pitch.map(mm).join(' × ')} mm`}>{mm(Math.max(...pitch))} mm</span>;
+  const tolerance = S.job?.settings?.simulation?.tolerance;
+  const comparison = Number.isFinite(tolerance) && tolerance > 0
+    ? `Stock comparison tolerance is ${tolerance} mm.`
+    : 'Stock comparison uses a separate tolerance.';
+  const title = `Replay sampling spacing (X × Y × Z) ${pitch.map(mm).join(' × ')} mm. ${comparison} Stock thinner than half a cell can still be detected.`;
+  return <span class="num" title={title}>{mm(Math.max(...pitch))} mm</span>;
 }
 
 function StockAccuracy({field, value}: {field: any, value: any}) {

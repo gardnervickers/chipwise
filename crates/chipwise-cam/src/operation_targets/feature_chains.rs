@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{SurfaceTargets, geometry_without_chains, roughing};
+use super::{SurfaceTargets, geometry_without_chains};
 use crate::{
     GeometryChain, Operation, OperationTargets, plan,
     spec::{OpKind, targets as kinds},
@@ -122,22 +122,7 @@ pub(super) fn area_faces(
     let rotation: [[f64; 3]; 3] = serde_json::from_value(surface.setup["rotation"].clone())
         .map_err(|error| format!("Invalid setup rotation: {error}"))?;
     let setup_axis = rotation[2];
-    let horizontal: BTreeMap<u64, [f64; 3]> = part.analysis["faces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|face| {
-            let normal: [f64; 3] = serde_json::from_value(face["direction"].clone()).ok()?;
-            let dot: f64 = normal.into_iter().zip(setup_axis).map(|(a, b)| a * b).sum();
-            if face["kind"] != "plane" || dot < 0.999_999 {
-                return None;
-            }
-            Some((
-                face["id"].as_u64()?,
-                serde_json::from_value(face["centroid"].clone()).ok()?,
-            ))
-        })
-        .collect();
+    let horizontal = crate::authoring::planar::upward_faces(part, setup_axis);
     let mut ids = targets.faces.iter().copied().collect::<BTreeSet<_>>();
     for &id in &ids {
         if part.analysis["faces"]
@@ -159,12 +144,9 @@ pub(super) fn area_faces(
             .ok_or_else(|| format!("Unknown machining feature {id}."))?;
         let selected = match feature["family"].as_str() {
             Some("pockets" | "closed_pockets" | "open_pockets" | "slots" | "floored_slots") => {
-                roughing::pocket_floors(
-                    feature,
-                    setup_axis,
-                    &horizontal,
-                    &part.mesh["face_adjacency"],
-                )
+                crate::authoring::pocket_floor(part, feature)
+                    .filter(|p| crate::authoring::planar::along(p.outward, setup_axis))
+                    .map(|p| p.faces)
             }
             Some("bosses") => {
                 let location: [f64; 3] =

@@ -10,7 +10,7 @@ import '../styles/geometry.css';
 import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
-  flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, pickWallRun, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
+  flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   sectorAngle, undoPick, withClosure, type SeatCompletion,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
@@ -28,6 +28,7 @@ export interface GeometryEditorProps {
   // The routes Auto close can take for an open draft.
   closures?: Closure[],
   wallRuns?: Chain[],
+  onWallRun?: (run: Chain) => void,
   onWallPicking?: (enabled: boolean) => void,
   // The additional coplanar faces available as a single pick.
   coplanar?: FaceId[],
@@ -267,7 +268,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         <button type="button" key={run.edges.join()} class="btn small" disabled={saving}
           onPointerEnter={() => p.onHover({chain:run})} onPointerLeave={() => p.onHover(null)}
           onFocus={() => p.onHover({chain:run})} onBlur={() => p.onHover(null)}
-          onClick={() => { p.onHover(null); set(pickWallRun(draft, run)); }}>
+          onClick={() => { p.onHover(null); p.onWallRun?.(run); }}>
           Open wall chain{runs.length > 1 ? ` ${i+1}` : ''} · {run.edges.length} {run.edges.length === 1 ? 'edge' : 'edges'}
         </button>)}
       {draft.kind !== 'chain' && Boolean(p.faceSources?.length) && <div class="fld">

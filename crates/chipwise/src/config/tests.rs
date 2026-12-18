@@ -1,4 +1,5 @@
 mod reimport;
+mod reindex;
 use super::*;
 use chipwise_cam::spec::OpKind;
 

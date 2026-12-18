@@ -238,3 +238,42 @@ fn a_lost_avoid_face_refuses_reimport_without_changing_the_saved_draft() {
     assert_eq!(serde_json::to_value(&draft).unwrap(), saved);
     assert!(draft.prepare(&old).is_ok());
 }
+
+#[test]
+fn reimport_preserves_authored_stock_construction_when_model_dimensions_change() {
+    let block = include_str!("../../../../../cam/fixtures/coupons/tall-block.step");
+    let raised = block
+        .replace(",30.));", ",37.));")
+        .replace("(30.,0.)", "(37.,0.)");
+    let old = analyse_step(block.as_bytes()).unwrap();
+    let new = analyse_step(raised.as_bytes()).unwrap();
+    let placement = json!([
+        {"anchor":"center","offset":0.},
+        {"anchor":"minus","offset":1.},
+        {"anchor":"minus","offset":3.}
+    ]);
+    for stock in [json!({"size":[46.,36.,43.]}), json!({"extra":[6.,6.,6.]})] {
+        let mut draft = Draft::new("block.step", &old.sha256);
+        draft.edit("setup", None, &json!({}), None, &old).unwrap();
+        let mut stock = stock;
+        stock["mode"] = json!("box");
+        stock["placement"] = placement.clone();
+        draft
+            .edit("settings", None, &json!({"stock":stock}), None, &old)
+            .unwrap();
+        let before = draft.prepare(&old).unwrap();
+        let (next, report) = draft.reimport(&old, &new);
+        let next = reopen(&next.unwrap_or_else(|| panic!("{report}")));
+        assert_eq!(next.settings["stock"], draft.settings["stock"]);
+        assert_eq!(json!(next.engine.stock), json!(draft.engine.stock));
+        let after = next.prepare(&new).unwrap();
+        assert_eq!(json!(before.stock), json!(after.stock));
+        let old_bounds = before.stock.bounds(old.bbox).unwrap();
+        let new_bounds = after.stock.bounds(new.bbox).unwrap();
+        assert_eq!(old_bounds.min, new_bounds.min);
+        assert_eq!(
+            new_bounds.max[2] - old_bounds.max[2],
+            if stock["size"].is_null() { 7. } else { 0. }
+        );
+    }
+}

@@ -84,6 +84,121 @@ mod tests {
     use crate::{GeometryChain, OperationTargets, Setup, TargetFilter, analyse_step, plan};
 
     #[test]
+    fn indexed_slots_belong_to_the_cutting_plane_and_all_selectors_agree() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/filleted-slot.step"
+        ))
+        .unwrap();
+        // A rolled frame with a displaced datum. Neither in-plane axis is
+        // parallel to the slot, but the cutter still faces the entire floor.
+        let (s, c) = chipwise_trig::sin_cos(0.37);
+        let mut setup = json!({
+            "rotation":[[c,s,0.],[-s,c,0.],[0.,0.,1.]],
+            "origin_model":[7.,-2.,3.],
+            "stock":{"min":[-60.,-60.,-20.],"max":[60.,60.,20.]}
+        });
+        let slots = plan::indexed_sections(&part, &setup, OpKind::Slot).unwrap();
+        let resolve = |picks: OperationTargets| {
+            super::super::geometry(
+                &Operation {
+                    targets: Some(picks),
+                    ..Operation::new(OpKind::Slot)
+                },
+                &slots,
+                &SurfaceTargets::new(&part, &setup),
+            )
+            .unwrap()
+        };
+        let scope = resolve(OperationTargets {
+            filter: Some(TargetFilter::One("allSlots".into())),
+            ..Default::default()
+        });
+        assert_eq!(scope["floor_z"], 2.);
+        assert_eq!(scope["rim_z"], 7.);
+        assert_eq!(scope["width"], 10.);
+        assert_eq!(scope["length"], 33.);
+        let faces: Vec<u64> = serde_json::from_value(scope["faces"].clone()).unwrap();
+        let features: Vec<String> = serde_json::from_value(scope["features"].clone()).unwrap();
+        for selected in [
+            OperationTargets {
+                faces: faces.clone(),
+                ..Default::default()
+            },
+            OperationTargets {
+                features,
+                ..Default::default()
+            },
+            OperationTargets {
+                face_contours: Some(super::super::FaceContours {
+                    faces: faces.iter().map(|&id| id as usize).collect(),
+                    loops: super::super::FaceContourLoops::All,
+                }),
+                ..Default::default()
+            },
+        ] {
+            let single = resolve(selected);
+            for key in [
+                "a",
+                "b",
+                "floor_z",
+                "rim_z",
+                "ends",
+                "width",
+                "resolved_chains",
+            ] {
+                assert_eq!(single[key], scope[key], "{key}");
+            }
+        }
+        setup["rotation"] = json!([[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]]);
+        assert!(
+            plan::indexed_sections(&part, &setup, OpKind::Slot)
+                .unwrap()
+                .is_empty()
+        );
+        // A closed outline alone would also be a valid boundary on the
+        // reverse side. A face recipe still identifies the actual floor.
+        for kind in [OpKind::Slot, OpKind::Roughing, OpKind::FlatFinish] {
+            let mut op = Operation::new(kind);
+            op.targets = Some(OperationTargets {
+                face_contours: Some(super::super::FaceContours {
+                    faces: faces.iter().map(|&id| id as usize).collect(),
+                    loops: super::super::FaceContourLoops::Outer,
+                }),
+                ..Default::default()
+            });
+            let message =
+                super::super::geometry(&op, &[], &SurfaceTargets::new(&part, &setup)).unwrap_err();
+            assert!(message.contains("tool direction"), "{kind}: {message}");
+        }
+    }
+
+    #[test]
+    fn an_indexed_capsule_does_not_follow_the_tool_onto_another_face() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/slots.step"
+        ))
+        .unwrap();
+        let mut setup = json!({
+            "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "origin_model":[0.,0.,0.],
+            "stock":{"min":[-30.,-30.,-20.],"max":[30.,30.,20.]}
+        });
+        let mut widths: Vec<_> = plan::indexed_sections(&part, &setup, OpKind::Slot)
+            .unwrap()
+            .iter()
+            .map(|slot| slot["width"].as_f64().unwrap())
+            .collect();
+        widths.sort_by(f64::total_cmp);
+        assert_eq!(widths, [6., 12.]);
+        setup["rotation"] = json!([[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]]);
+        assert!(
+            plan::indexed_sections(&part, &setup, OpKind::Slot)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn the_recognized_scope_keeps_both_slot_geometries_and_their_sources() {
         let part = analyse_step(include_bytes!(
             "../../../../cam/fixtures/coupons/slots.step"

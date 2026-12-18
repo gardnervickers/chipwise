@@ -253,6 +253,47 @@ impl Sweep {
         Some(axis)
     }
 
+    /// Bound a translated cylinder by the box swept by its axis, rounded
+    /// by the radius. A spherical band can use its centre alone.
+    /// This excludes empty corners of the AABB before point intersections.
+    #[inline]
+    pub(crate) fn row_bounds(&self, y: f64, z: f64) -> Option<Range> {
+        let (low, high, radius) = match (self.turn, self.radius) {
+            (None, Radius::Linear { at_low, slope: 0.0 }) => {
+                (self.slab.low, self.slab.high, at_low)
+            }
+            (None, Radius::Sphere { radius, center }) => (center, center, radius),
+            _ => return Some(Range::new(self.min[0], self.max[0])),
+        };
+        let span = |i: usize| {
+            let a = self.axis[i] * low;
+            let b = self.axis[i] * high;
+            (
+                a.min(b) + self.delta[i].min(0.),
+                a.max(b) + self.delta[i].max(0.),
+            )
+        };
+        let distance = |i: usize, p: f64| {
+            let (lo, hi) = span(i);
+            let d = p - self.start[i];
+            (lo - d).max(d - hi).max(0.)
+        };
+        let dy = distance(1, y);
+        let dz = distance(2, z);
+        // Range::quadratic can drop a sub-epsilon quadratic coefficient
+        // and Range::affine can then drop the linear term or accept a
+        // near-boundary constant. Allow all three squared-distance terms
+        // over [0,1]. Only probe_contact can actually remove a sample.
+        let bound = radius + (3.0 * EPSILON).sqrt();
+        let left = bound * bound - dy * dy - dz * dz;
+        if left < 0. {
+            return None;
+        }
+        let dx = left.sqrt();
+        let (lo, hi) = span(0);
+        Some(Range::new(self.start[0] + lo - dx, self.start[0] + hi + dx))
+    }
+
     pub fn ray(&self, p: Point, direction: usize, limits: Range) -> Option<Range> {
         self.along(direction).at(p, limits)
     }

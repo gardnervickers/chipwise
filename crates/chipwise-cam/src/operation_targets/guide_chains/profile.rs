@@ -1,6 +1,6 @@
 //! Preserve the underlying STEP circle when the display mesh samples it as chords.
 use crate::{GeometryChain, Part};
-use chipwise_geom::{Point2, plane2d::Contour2};
+use chipwise_geom::Point2;
 
 pub(super) fn bulges(
     part: &Part,
@@ -65,20 +65,6 @@ pub(super) fn bulges(
     if !chain.closed {
         let p = points[at];
         result.push([p[0], p[1], 0.]);
-    }
-    if chain.has_extensions() {
-        let contour = Contour2::from_bulges(&result, false, 1e-6).map_err(|e| e.to_string())?;
-        if chain.start_extension > 0. {
-            let p = contour.point_at(0.)
-                - contour.tangent_at(0.).map_err(|e| e.to_string())?.get() * chain.start_extension;
-            result.insert(0, [p.x, p.y, 0.]);
-        }
-        if chain.end_extension > 0. {
-            let s = contour.length();
-            let p = contour.point_at(s)
-                + contour.tangent_at(s).map_err(|e| e.to_string())?.get() * chain.end_extension;
-            result.push([p.x, p.y, 0.]);
-        }
     }
     Ok(result)
 }
