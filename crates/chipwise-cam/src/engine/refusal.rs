@@ -1,3 +1,4 @@
+use chipwise_camcore::link::LeadObstacle;
 use chipwise_camcore::pipeline::{EntryBlock, LinkRefusal, PlanErrorKind, PoseHitKind};
 use chipwise_contact::ObstacleKind;
 use chipwise_cutter::ComponentKind;
@@ -156,14 +157,14 @@ impl NextPlanError {
                             Some(hit) if hit.obstacle_kind == ObstacleKind::Fixture => (
                                 "fixture_clearance",
                                 format!(
-                                    "The {} {} fixture {} at this point.",
+                                    "The {} {} {} at this point.",
                                     component_name(hit.tool_component),
                                     if hit.distance <= 0.0 {
                                         "contacts"
                                     } else {
                                         "falls short of the required clearance from"
                                     },
-                                    hit.obstacle_name
+                                    crate::fixtures::description(setup, &hit.obstacle_name)
                                 ),
                             ),
                             Some(hit) if hit.obstacle_kind == ObstacleKind::Part => {
@@ -241,7 +242,10 @@ impl NextPlanError {
             } => (
                 "breakthrough_fixture",
                 "Linking".into(),
-                format!("The drill breakthrough contacts fixture {fixture}."),
+                format!(
+                    "The drill breakthrough contacts {}.",
+                    crate::fixtures::description(setup, fixture)
+                ),
                 Some(*location),
             ),
             Self::HoldingTabs { message, .. } => {
@@ -355,11 +359,13 @@ impl NextPlanError {
             diagnostic["boundaryBudget"] = json!({"unit":budget.unit(), "limit":budget.limit()});
         }
         if let Self::BreakthroughFixture {
+            fixture,
             raise_mm,
             depth_limit_z_mm,
             ..
         } = self
         {
+            diagnostic["fixture"] = json!(fixture);
             diagnostic["raiseMm"] = json!(raise_mm);
             diagnostic["depthLimitZ"] = json!(depth_limit_z_mm);
         }
@@ -367,6 +373,48 @@ impl NextPlanError {
             && let Ok(transform) = setup_transform(setup)
         {
             diagnostic["at"] = json!({"frame":"setup", "xyz":transform(point)});
+            if let Self::Pipeline { source, .. } = self
+                && let Some(attempt) = source.entry_attempt.as_deref()
+                && let Ok((frame, _)) = super::environment::operation_frame(setup)
+            {
+                let tip = transform(attempt.pose.tip.to_array());
+                let axis = frame
+                    .inverse()
+                    .apply_unit(chipwise_geom::UnitIn::new(attempt.pose.axis))
+                    .into_inner();
+                let mut entry = json!({
+                    "frame":"setup",
+                    "tip": tip,
+                    "axis": axis.get().to_array(),
+                    "revolved": {
+                        "profile": attempt.assembly.profile(),
+                        "components": attempt.assembly.segment_components().collect::<Vec<_>>(),
+                    },
+                });
+                if let Some(points) = attempt.descent {
+                    entry["points"] = json!(points.map(|p| transform(p.to_array())));
+                }
+                match attempt.obstacle {
+                    Some(LeadObstacle::Stock) => entry["obstacle"] = json!("stock"),
+                    Some(LeadObstacle::Part) => entry["obstacle"] = json!("part"),
+                    Some(LeadObstacle::Workholding) => entry["obstacle"] = json!("fixture"),
+                    Some(LeadObstacle::AvoidZone) => entry["obstacle"] = json!("keepout"),
+                    _ => {}
+                }
+                if let Some(point) = attempt.gouge_at {
+                    diagnostic["contactAt"] =
+                        json!({"frame":"setup", "xyz":transform(point.to_array())});
+                    diagnostic["component"] = json!(ComponentKind::Cutter);
+                }
+                if let Some(hit) = source.assembly_contact.as_deref() {
+                    match hit.obstacle_kind {
+                        ObstacleKind::Part => entry["obstacle"] = json!("part"),
+                        ObstacleKind::Fixture => entry["obstacle"] = json!("fixture"),
+                        _ => {}
+                    }
+                }
+                diagnostic["entryAttempt"] = entry;
+            }
             if let Self::Pipeline { source, .. } = self
                 && let Some(hit) = source.pose_hit.as_deref()
             {
@@ -392,12 +440,27 @@ impl NextPlanError {
                 }
             }
         }
+        if let Some(label) = diagnostic["fixture"]
+            .as_str()
+            .and_then(|id| crate::fixtures::label(setup, id))
+        {
+            diagnostic["fixtureLabel"] = json!(label);
+        }
         diagnostic
     }
 
     /// The refusal as the user reads it, with a linker location in setup
     /// coordinates instead of model coordinates.
     pub(crate) fn reason(&self, setup: &Value) -> String {
+        if let Self::BreakthroughFixture {
+            operation, fixture, ..
+        } = self
+        {
+            return format!(
+                "{operation} (Linking): The drill breakthrough contacts {}.",
+                crate::fixtures::description(setup, fixture)
+            );
+        }
         if let Self::Pipeline { source, .. } = self
             && source.kind == PlanErrorKind::ThreadPilotMissing
             && let Some(location) = source.location
@@ -781,6 +844,16 @@ mod tests {
             assert_eq!(error.finding().limit, Some(0.375));
             assert_eq!(diagnostic["signedDistanceMm"], 0.125);
             assert_eq!(diagnostic["requiredClearanceMm"], 0.375);
+            let mut named = setup.clone();
+            named["fixtures"] = json!([{"id":"renamed","label":"Upper jaw"}]);
+            let named = error.diagnostic(&named);
+            if kind == ObstacleKind::Fixture {
+                assert_eq!(named["fixture"], "renamed");
+                assert_eq!(named["fixtureLabel"], "Upper jaw");
+                assert!(named["detail"].as_str().unwrap().contains("Upper jaw"));
+            } else {
+                assert!(named.get("fixtureLabel").is_none());
+            }
             assert_eq!(diagnostic["penetrationMm"], 0.0);
             assert_eq!(diagnostic["contactAt"]["xyz"], json!([2., 1., -3.]));
             assert_eq!(diagnostic["at"], at);
@@ -827,6 +900,23 @@ mod tests {
     }
 
     #[test]
+    fn breakthrough_names_the_same_fixture_as_an_approach() {
+        let setup = json!({"fixtures":[{"id":"fixture-6","label":"Clamp foot"}]});
+        let error = NextPlanError::BreakthroughFixture {
+            operation: "drill".into(),
+            fixture: "fixture-6".into(),
+            location: [0., 1., -8.],
+            depth_limit_z_mm: Some(-7.),
+            raise_mm: None,
+        };
+        let problem = error.diagnostic(&setup);
+        assert_eq!(problem["fixture"], "fixture-6");
+        assert_eq!(problem["fixtureLabel"], "Clamp foot");
+        assert!(problem["detail"].as_str().unwrap().contains("Clamp foot"));
+        assert!(error.reason(&setup).contains("Clamp foot"));
+    }
+
+    #[test]
     fn location_uses_the_physical_setup_origin_and_rotation() {
         let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
         let failure = NextPlanError::Strategy {
@@ -844,6 +934,76 @@ mod tests {
             failure.diagnostic(&setup)["at"],
             json!({"frame":"setup","xyz":[1.,2.,-4.]})
         );
+    }
+
+    #[test]
+    fn approach_path_and_contact_stay_distinct_in_a_rotated_setup() {
+        use chipwise_camcore::pipeline::{EntryAttempt, PlanError, Stage};
+        use chipwise_contact::ToolPose;
+        use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+        use chipwise_geom::{Point3, Unit3};
+        use chipwise_toolpath::OpId;
+
+        let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let target = Point3::new(11., 24., 32.);
+        let mut error = PlanError::new(
+            &OpId("op".into()),
+            Stage::Linking,
+            Some(target),
+            PlanErrorKind::NoAdmissibleEntry,
+            "No entry.",
+        );
+        let assembly = Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 4.0 }, 8.0).unwrap(),
+            AssemblyGeometry {
+                stickout: 10.0,
+                shank_diameter: 4.0,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap();
+        let revolved = json!(chipwise_dexel::tool::RevolvedTool::from(&assembly));
+        error.entry_attempt = Some(Box::new(EntryAttempt {
+            pose: ToolPose {
+                tip: Point3::new(11., 28., 32.),
+                axis: Unit3::Y,
+            },
+            descent: Some([Point3::new(11., 31., 32.), target]),
+            obstacle: Some(LeadObstacle::Part),
+            gouge_at: Some(Point3::new(13., 28., 32.)),
+            assembly,
+        }));
+        let diagnostic = |error| {
+            NextPlanError::Pipeline {
+                linear_lead_proven: false,
+                source: Box::new(error),
+                stage: "Link".into(),
+                message: String::new(),
+            }
+            .diagnostic(&setup)
+        };
+        let report = diagnostic(error.clone());
+        assert_eq!(report["at"]["xyz"], json!([1., 2., -4.]));
+        assert_eq!(report["contactAt"]["xyz"], json!([3., 2., -8.]));
+        assert_eq!(
+            report["entryAttempt"],
+            json!({
+                "frame":"setup", "axis":[0., 0., -1.], "tip":[1., 2., -8.],
+                "points":[[1., 2., -11.], [1., 2., -4.]],
+                "obstacle":"part", "revolved":revolved,
+            })
+        );
+        let attempt = error.entry_attempt.as_mut().unwrap();
+        attempt.descent = None;
+        attempt.gouge_at = None;
+        attempt.obstacle = Some(LeadObstacle::Unknown);
+        let report = diagnostic(error);
+        assert!(report.get("contactAt").is_none());
+        assert!(report["entryAttempt"].get("points").is_none());
+        assert!(report["entryAttempt"].get("obstacle").is_none());
     }
 
     #[test]

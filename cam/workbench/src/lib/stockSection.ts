@@ -11,8 +11,25 @@ export interface Inspection extends Window {
   job: string;
   rev: number;
   setup: string;
+  mode: 'section' | 'surface';
+  surface: SurfacePick | null;
+  reach: number;
 }
-export interface Section extends Inspection {clock: number; op?: string}
+export interface Section extends Window {
+  job: string;
+  rev: number;
+  setup: string;
+  clock: number;
+  op?: string;
+}
+export interface SurfacePick {point: number[]; normal: number[]}
+export interface SurfaceQuery extends SurfacePick {
+  job: string;
+  rev: number;
+  setup: string;
+  reach: number;
+  clock: number;
+}
 export interface Raster {
   data: Uint8ClampedArray;
   size: number;
@@ -50,7 +67,7 @@ export function stockReadout(thickness: StockThickness | null, pitch: number | n
   return {text:`${amount} mm stock estimate`, nearGrid:Math.min(thickness, rounded) <= pitch};
 }
 
-export function stockSectionError(message: string, {span, clock}: Pick<Section, 'span' | 'clock'>): string {
+export function stockSectionError(message: string, {span, clock}: Pick<Section, 'span' | 'clock'>, surface = false): string {
   // The section endpoint wraps local failures in the same envelope as full
   // playback errors. Match the section diagnostics before narrowing the scope.
   const detail = message.replace(/^Simulation unavailable: /, '');
@@ -61,12 +78,12 @@ export function stockSectionError(message: string, {span, clock}: Pick<Section, 
 
   // A move-prefix limit does not depend on the requested plane or its width.
   const changes: string[] = [];
-  if (!moveBudget && span < 100) changes.push('a wider section');
-  if (localBudget) changes.push('a different section position');
+  if (!moveBudget && span < 100) changes.push(surface ? 'a longer reach' : 'a wider section');
+  if (localBudget) changes.push(surface ? 'a different surface point' : 'a different section position');
   if (clock > 0) changes.push('an earlier playhead position');
   const last = changes.pop();
   const retry = last ? ` Try ${changes.length ? changes.join(', ') + ' or ' : ''}${last}.` : '';
-  return `Stock section unavailable. ${detail}.${retry}`;
+  return `${surface ? 'Surface sample' : 'Stock section'} unavailable. ${detail}.${retry}`;
 }
 
 // The tool center can sit entirely in the air inside a bore. Give a
@@ -89,12 +106,43 @@ export function moveWindow(w: Window, x: number, y: number, scale?: number): Win
 
 // Query parameters are parsed and printed as doubles on a round trip.
 const same = (a: number, b: number) => Number.isFinite(a) && Math.abs(a - b) <= 4 * Number.EPSILON * Math.max(1, Math.abs(b));
+const samePoint = (reply: unknown, point: number[]) => Array.isArray(reply) &&
+  reply.length === 3 && point.every((p, i) => same(reply[i], p));
+
+export function surfaceReading(q: SurfaceQuery, reply: any) {
+  if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
+      !same(reply.clock, q.clock) || !same(reply.reach, q.reach) ||
+      !samePoint(reply.point, q.point) || !samePoint(reply.normal, q.normal)) {
+    throw new Error('Surface sample does not match this playback.');
+  }
+  const mesh: number | null = reply.meshDeflectionMm;
+  if (mesh !== null && !(mesh > 0 && Number.isFinite(mesh))) throw new Error('Invalid surface mesh scale.');
+  if (reply.state === 'unresolved_surface') return {text:'Surface direction unresolved here', grid:null, step:null, mesh, nearGrid:false};
+
+  const grid = gridPitch(reply.pitchMm);
+  const step: number = reply.sampleMm;
+  if (!grid || !(step > 0 && step <= q.reach)) throw new Error('Invalid surface sample grid.');
+  const scale = Math.max(grid, step, mesh ?? 0);
+  const estimate = reply.state === 'estimated' && reply.thicknessMm > 0 && reply.thicknessMm <= q.reach
+    ? stockReadout(reply.thicknessMm, scale) : null;
+  let text: string;
+  switch (reply.state) {
+    case 'estimated':
+      if (!estimate) throw new Error('Invalid stock estimate.');
+      text = estimate.nearGrid ? 'Thin stock detected' : estimate.text;
+      break;
+    case 'none_detected': text = 'No attached excess detected'; break;
+    case 'at_limit': text = `Stock reaches the ${gridMm(q.reach)} sample limit`; break;
+    case 'target_boundary': text = 'A model boundary interrupts the sample'; break;
+    default: throw new Error('Invalid surface sample.');
+  }
+  return {text, grid, step, mesh, nearGrid:estimate?.nearGrid ?? false};
+}
 
 export function raster(q: Section, reply: any): Raster {
   if (reply?.source !== 'planned' || reply.rev !== q.rev || reply.setup !== q.setup ||
       (reply.op ?? undefined) !== q.op || reply.plane !== q.plane || !same(reply.clock, q.clock) || !same(reply.span, q.span) ||
-      !Array.isArray(reply.center) || reply.center.length !== 3 ||
-      q.center.some((c, i) => !same(reply.center[i], c))) {
+      !samePoint(reply.center, q.center)) {
     throw new Error('Section does not match this playback.');
   }
   const {size, pitchMm:pitch, pixels, wholeCutMm3 = null} = reply;

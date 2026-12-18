@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gridMm, gridPitch, moveWindow, openingSpan, raster, stockReadout, stockSectionError } from '../src/lib/stockSection.ts';
+import { gridMm, gridPitch, moveWindow, openingSpan, raster, stockReadout, stockSectionError, surfaceReading } from '../src/lib/stockSection.ts';
 
 const w = {job:'A', rev:4, setup:'right', center:[10,20,-5], span:4, plane:'XZ', clock:7.5};
 const reply = { ...w, size:2, source:'planned', pitchMm:[.02, .01, .02], pixels:btoa('\x01\x00\x00\x01') };
+
+test('surface estimates respect both sampling and mesh scale, and refuse another point or clock', () => {
+  const q = {job:'A', rev:4, setup:'right', point:[10,20,-5], normal:[0,-.6,.8], reach:1, clock:7.5};
+  const estimate = {...q, source:'planned', pitchMm:[.015,.016,.015], sampleMm:1/256,
+    meshDeflectionMm:.02, state:'estimated', thicknessMm:.188};
+  assert.equal(surfaceReading(q, estimate).text, '≈0.19 mm stock estimate');
+  assert.equal(surfaceReading(q, {...estimate, meshDeflectionMm:.1}).text, '≈0.2 mm stock estimate');
+  const thin = surfaceReading(q, {...estimate, thicknessMm:.019});
+  assert.equal(thin.nearGrid, true);
+  assert.equal(thin.text, 'Thin stock detected');
+  assert.equal(surfaceReading(q, {...estimate, state:'none_detected', thicknessMm:null}).text,
+    'No attached excess detected');
+  assert.equal(surfaceReading(q, {...estimate, state:'at_limit', thicknessMm:null}).text,
+    'Stock reaches the 1 mm sample limit');
+  assert.equal(surfaceReading(q, {...estimate, state:'unresolved_surface', pitchMm:null,
+    sampleMm:null, thicknessMm:null}).grid, null);
+  for (const mismatch of [{point:[10,20,-6]}, {normal:[0,.6,-.8]}, {clock:7.6}, {source:'verified'}]) {
+    assert.throws(() => surfaceReading(q, {...estimate, ...mismatch}), /does not match/);
+  }
+});
 
 test('a thin stock estimate stays distinct from zero detected excess and missing data', () => {
   const coarse = gridPitch([.4141, .4, .41]);

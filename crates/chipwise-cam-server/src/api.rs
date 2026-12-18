@@ -114,6 +114,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/sim/volume", get(simulation_volume))
         .route("/api/jobs/{id}/sim/loads", get(simulation_loads))
         .route("/api/jobs/{id}/sim/section", get(simulation_section))
+        .route("/api/jobs/{id}/sim/surface", get(simulation_surface))
         .route(
             "/api/jobs/{id}/verify/problems/{problem}/accept",
             post(accept),
@@ -2031,6 +2032,66 @@ async fn simulation_section(
     )
     .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(section)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SurfaceQuery {
+    rev: u64,
+    setup: String,
+    x: f64,
+    y: f64,
+    z: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    reach: f64,
+    clock: f64,
+}
+
+async fn simulation_surface(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(request): Query<SurfaceQuery>,
+) -> Result<Response, ApiError> {
+    use chipwise::replay::SurfaceStock;
+
+    let job = app.find_job(&id).await?;
+    let query = SimulationQuery {
+        rev: Some(request.rev),
+        setup: Some(request.setup),
+        resolution: None,
+        built: None,
+    };
+    let point = [request.x, request.y, request.z];
+    let normal = [request.nx, request.ny, request.nz];
+    let result = with_playback(
+        &app,
+        job,
+        query,
+        move |rev, setup, playback, _, _, _, canceled| {
+            let result = playback
+                .native
+                .inspect_surface(point, normal, request.reach, request.clock, canceled)
+                .map_err(|error| crate::simulation::SimulationError::from(error).to_string())?;
+            let (state, thickness) = match result.stock {
+                SurfaceStock::Estimated(mm) => ("estimated", Some(mm)),
+                SurfaceStock::NoneDetected => ("none_detected", None),
+                SurfaceStock::AtLimit => ("at_limit", None),
+                SurfaceStock::TargetBoundary => ("target_boundary", None),
+                SurfaceStock::UnresolvedSurface => ("unresolved_surface", None),
+            };
+            Ok(json!({
+                "rev": rev, "setup": setup, "source": "planned",
+                "point": point, "normal": normal, "reach": request.reach, "clock": request.clock,
+                "state": state, "thicknessMm": thickness, "pitchMm": result.pitch_mm,
+                "sampleMm": result.sample_mm, "meshDeflectionMm": result.mesh_deflection_mm,
+            }))
+        },
+        false,
+    )
+    .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
 async fn simulation_volume(

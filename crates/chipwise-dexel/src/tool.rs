@@ -73,11 +73,7 @@ impl From<&Assembly> for RevolvedTool {
     fn from(assembly: &Assembly) -> Self {
         Self {
             profile: assembly.profile().clone(),
-            components: assembly
-                .components()
-                .iter()
-                .flat_map(|component| std::iter::repeat_n(component.kind, component.segments.len()))
-                .collect(),
+            components: assembly.segment_components().collect(),
         }
     }
 }

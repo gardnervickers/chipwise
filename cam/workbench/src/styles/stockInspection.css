@@ -65,3 +65,14 @@
 .section-scale span:first-child { margin-right: auto; }
 .section-scale .box { width: 84px; }
 .section-scale .box input { height: 27px; font-size: 12px; padding-left: 4px; }
+.surface-sample { display: grid; gap: 9px; }
+.surface-sample output {
+  display: grid; gap: 5px; padding: 9px; border-radius: 5px;
+  background: #0c1a2d; outline: 1px solid var(--line-2); font-size: 13px;
+}
+.surface-sample output strong { font-weight: 600; }
+.surface-sample small, .surface-coordinate, .surface-reach { font-size: 11.5px; color: var(--text-2); }
+.surface-coordinate { display: flex; flex-wrap: wrap; gap: 8px; }
+.surface-reach { justify-content: space-between; }
+.surface-reach .box { width: 84px; }
+.surface-reach .box input { height: 27px; font-size: 12px; }

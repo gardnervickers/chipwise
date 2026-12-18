@@ -397,6 +397,7 @@ fn a_steep_band_whose_motion_is_removed_refuses_the_finish() {
         name: "bar",
         mesh,
         clearance_mm: 0.05,
+        retract_over: false,
     });
     let (observation, bands) = plane_fixed(&Selection::default(), &fixtures);
     assert!(bands.is_none());

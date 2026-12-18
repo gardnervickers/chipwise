@@ -4,7 +4,7 @@ import { clockTiming, timingTitle } from '../../contracts/feedback.js';
 import { api } from '../api.ts';
 import { S, clockSig, toast, version, viewport } from '../app/state.ts';
 import { closeInspection, inspectAtTool, inspectionHere, sectionSource, setSection } from '../app/stockInspection.ts';
-import { axes, gridMm, gridPitch, moveWindow, raster, stockSectionError, type Inspection, type Plane, type Raster, type Section } from '../lib/stockSection.ts';
+import { axes, gridMm, gridPitch, moveWindow, raster, stockSectionError, surfaceReading, type Inspection, type Plane, type Raster, type Section, type SurfaceQuery } from '../lib/stockSection.ts';
 import { clock } from '../lib/format.ts';
 import { Icon, IconButton, NumberBox, Seg, Select } from './kit.tsx';
 import '../styles/stockInspection.css';
@@ -14,8 +14,10 @@ const coord = (n: number) => String(+n.toFixed(4));
 const amount = (n: number) => n > 0 && n < .001 ? '<0.001' :
   '≈' + n.toLocaleString('en-US', {maximumSignificantDigits:3});
 
-function useSection(q: Section | null) {
-  const [reply, set] = useState<{key: string, image?: Raster, error?: string}>();
+function useSample<Q extends {clock: number}, T>(q: Q | null,
+  load: (q: Q, signal: AbortSignal) => Promise<T>,
+  errorText: (message: string, q: Q) => string) {
+  const [reply, set] = useState<{key: string, data?: T, error?: string}>();
   const key = JSON.stringify(q);
   useLayoutEffect(() => {
     if (!q) return;
@@ -23,18 +25,52 @@ function useSection(q: Section | null) {
     // Coalesce wheel and scrub events before asking for a new fine sweep.
     const timer = setTimeout(async () => {
       try {
-        const data = await api.stockSection(q.job, q.rev, q.setup, q.plane, q.center, q.span, q.clock, q.op, controller.signal);
-        if (!controller.signal.aborted) set({key, image:raster(q, data)});
+        const data = await load(q, controller.signal);
+        if (!controller.signal.aborted) set({key, data});
       } catch (error) {
         if (!controller.signal.aborted) set({
-          key, error:error instanceof Error ? stockSectionError(error.message, q) : 'Stock section unavailable.',
+          key, error:errorText(error instanceof Error ? error.message : 'Stock sample unavailable.', q),
         });
       }
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [key]);
-  // Never show pixels from the previous position while a request is in flight.
+  // Never show the previous position while a sample is in flight.
   return reply?.key === key ? reply : undefined;
+}
+
+const loadSection = async (q: Section, signal: AbortSignal) => raster(q,
+  await api.stockSection(q.job, q.rev, q.setup, q.plane, q.center, q.span, q.clock, q.op, signal));
+
+const loadSurface = async (q: SurfaceQuery, signal: AbortSignal) => surfaceReading(q, await api.stockSurface(q, signal));
+
+function SurfaceSample({w, at}: {w: Inspection, at: number | null}) {
+  const {job, rev, setup, surface, reach} = w;
+  const result = useSample(at !== null && surface ? {job, rev, setup, ...surface, reach, clock:at} : null,
+    loadSurface, (message, q) => stockSectionError(message, {span:q.reach, clock:q.clock}, true));
+  const reading = result?.data;
+  return <div class="surface-sample">
+    <output role="status" aria-label="Local stock remaining">
+      <strong>{reading?.text ?? result?.error ?? (!surface ? 'Click a floor, wall or end on the model' :
+        at === null ? 'Pause to sample stock' : 'Sampling stock…')}</strong>
+      {reading?.nearGrid && <small>Thickness unresolved at this sampling scale.</small>}
+      {reading?.grid && reading.step && <small title={`Samples along the local surface normal at ${gridMm(reading.step)} intervals.`}>
+        Local grid {gridMm(reading.grid)}<br />
+        {reading.mesh === null ? 'Mesh scale unavailable' : `Mesh deflection ${gridMm(reading.mesh)}`}
+      </small>}
+      {reading?.grid && <small>Planned playback. Thin stock and nearby peaks can be missed.</small>}
+    </output>
+    {surface && <div class="surface-coordinate num" aria-label="Picked point in setup coordinates">
+      {surface.point.map((value, i) => <span key={i}>{'XYZ'[i]} {coord(value)}</span>)}
+    </div>}
+    <label class="section-bar surface-reach" title="A shorter reach samples a finer local grid.">Sample reach
+      <NumberBox label="Surface sample reach in mm" unit="mm" value={coord(reach)} onCommit={text => {
+        const value = Number(text);
+        if (!(value >= 0.1 && value <= 100)) { toast('Enter a sample reach from 0.1 to 100 mm.'); return; }
+        setSection({reach:value});
+      }} />
+    </label>
+  </div>;
 }
 
 type Point = [number, number];
@@ -114,8 +150,12 @@ function Inspector({w}: {w: Inspection}) {
   const at = source && atTime(source.timeline, source.time);
   const choices = (source?.timeline.ops ?? []).map((op: {id: string; name: string}, i: number) =>
     ({value:op.id, label:(i + 1) + ' · ' + op.name}));
-  const result = useSection(!playing && at ? {...w, clock:at.index + at.fraction, op:highlight || undefined} : null);
-  const image = result?.image;
+  const sampleClock = !playing && at ? at.index + at.fraction : null;
+  const {job, rev, setup, center, span, plane} = w;
+  const result = useSample(w.mode === 'section' && sampleClock !== null ?
+    {job, rev, setup, center, span, plane, clock:sampleClock, op:highlight || undefined} : null,
+    loadSection, stockSectionError);
+  const image = result?.data;
   const pitch = gridPitch(image?.pitch);
   const pixel = image ? w.span / image.size : null;
   const which = S.job?.setups.findIndex(s => s.id === w.setup) ?? -1;
@@ -133,11 +173,17 @@ function Inspector({w}: {w: Inspection}) {
   };
   return <section class={'stock-section' + (right ? ' dock-right' : '')} aria-label="Stock inspection">
     <header>
-      <b>Stock section</b>
+      <b>Inspect stock</b>
       <span class="num" title={[timingTitle(clockTiming(S.timeline)) ?? 'Planned playback', `Revision ${w.rev}`].join(' · ')}>S{which + 1} · {clock(t)}</span>
-      <IconButton icon="panel" class="section-dock" label={'Move stock section to the ' + (right ? 'left' : 'right')} small onClick={() => dock(!right)} />
+      <IconButton icon="panel" class="section-dock" label={'Move stock inspector to the ' + (right ? 'left' : 'right')} small onClick={() => dock(!right)} />
       <IconButton icon="close" label="Close stock inspection (Esc)" small onClick={closeInspection} />
     </header>
+    <div class="section-bar">
+      <Seg label="Stock inspection mode" value={w.mode} choices={[
+        {value:'section', label:'Section'}, {value:'surface', label:'Surface'},
+      ]} onPick={mode => setSection({mode})} />
+    </div>
+    {w.mode === 'surface' ? <SurfaceSample w={w} at={sampleClock} /> : <>
     <div class="section-bar">
       <Seg label="Section plane" value={w.plane} choices={planes.map(value => ({value, label:value}))}
         onPick={plane => setSection({plane})} />
@@ -181,6 +227,7 @@ function Inspector({w}: {w: Inspection}) {
       <IconButton small label="Zoom into stock section" icon="zoomIn" disabled={w.span <= .1}
         onClick={() => setSection(moveWindow(w, .5, .5, .5))} />
     </div>
+    </>}
   </section>;
 }
 
@@ -195,7 +242,7 @@ export function InspectionControl({display, showThickness, toggleDisplay}: {disp
       <button class="vchip" aria-expanded={display} onClick={() => { if (w) closeInspection(); toggleDisplay(); }}><Icon name="eye" />Display</button>
       {S.timeline.total > 0 && <button class={showThickness && enabled ? 'vchip section-inspect' : 'vchip'} disabled={!enabled} aria-expanded={!!w}
         title={!source ? 'Available with a completed setup playback' : enabled
-          ? 'Pause and inspect a fine section of the stock. Click the model to reposition it.'
+          ? 'Pause and inspect the local stock with a section or a surface sample.'
           : 'Requires round or axis-aligned box stock, aligned setup changes and playback of each preceding setup.'}
         onClick={() => { if (display) toggleDisplay(); if (w) closeInspection(); else inspectAtTool(); }}>
         <Icon name="search" />Inspect stock
@@ -214,6 +261,12 @@ export function SectionMarker() {
     if (!w) return;
     const draw = () => {
       if (!outline.current) return;
+      if (w.mode === 'surface') {
+        const picked = w.surface && viewport.project(w.surface.point);
+        outline.current.setAttribute('d', !picked || picked.behind ? '' :
+          `M${picked.x-7} ${picked.y}h14m-7 -7v14`);
+        return;
+      }
       const corners = [[0,1], [1,1], [1,0], [0,0]].map(([x,y]) => viewport.project(moveWindow(w,x,y).center));
       const {x,y,behind} = viewport.project(w.center);
       outline.current.setAttribute('d', behind || corners.some(p => p.behind) ? '' :

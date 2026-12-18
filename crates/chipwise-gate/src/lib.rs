@@ -281,6 +281,7 @@ impl GateRun {
                 name: &fixture.name,
                 mesh: &fixture.mesh,
                 clearance_mm: 0.0,
+                retract_over: false,
             })
             .collect();
         // A case carries no cutting data, so the gate posts no startup.

@@ -447,6 +447,118 @@ fn stale_joint_replay_observes_cancellation() {
 
 mod tiles;
 
+#[test]
+fn local_pruning_matches_unpruned_indexed_and_moving_rotary_playback() {
+    let model = chipwise_kinematics::profiles::named("xyza-table").unwrap();
+    let machine = model.kinematics(&Default::default()).unwrap();
+    let pose = machine.forward([3.3, 0., 24., 45., 0., 0.]);
+    let point = add(pose.tip, chipwise_geom::array::scale(pose.axis, 0.2));
+    let fixed = |x, height| [x, point[1], point[2] + height, 0., 0., 0.];
+    let around = |x, angle| [x, 0., 24., angle, 0., 0.];
+    let moves = [
+        (MoveKind::Rapid, around(80., 0.), around(80., 1080.)),
+        (MoveKind::Linear, fixed(2.55, -0.1), fixed(2.70, -0.1)),
+        (MoveKind::Linear, around(3.3, 0.), around(3.3, 90.)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (kind, from, to))| {
+        let mut m = JointMove::new(kind, from, to, i as f64, (i + 1) as f64);
+        m.tool = Some(0);
+        m.op = Some(i);
+        m.line = 10 + i;
+        m
+    })
+    .collect::<Vec<_>>();
+    let tools = [Tool::from_shape(
+        1,
+        CutterShape::Flat { diameter: 0.4 },
+        2.,
+        6.,
+        2.,
+        &[(10., 30.)],
+    )
+    .unwrap()];
+    let shape = StockShape::Box {
+        min: [0., -6., 14.],
+        max: [8., 6., 26.],
+    };
+    let make_window = || {
+        StockWindow::new(
+            shape,
+            [2.4, point[1] - 0.16, point[2] - 0.16],
+            [3.6, point[1] + 0.16, point[2] + 0.16],
+            0.0125,
+        )
+        .unwrap()
+    };
+
+    let reference = make_window()
+        .sweep(
+            ReplayInput::Machine(
+                &Joints {
+                    machine: machine.as_ref(),
+                    moves: &moves,
+                },
+                &tools,
+            ),
+            &NEVER_CANCELED,
+        )
+        .unwrap();
+    let local = sweep_inspection_until(
+        machine.as_ref(),
+        &moves,
+        make_window(),
+        &tools,
+        &NEVER_CANCELED,
+    )
+    .unwrap();
+    let surface = sweep_inspection_with_budget_until(
+        machine.as_ref(),
+        &moves,
+        make_window(),
+        &tools,
+        &mut InspectionBudget::surface(),
+        &NEVER_CANCELED,
+    )
+    .unwrap();
+    assert_eq!(
+        local.remaining_mm3().to_bits(),
+        reference.remaining_mm3().to_bits()
+    );
+    for x in [2.6, 2.96, 3.3] {
+        let sample = [x, point[1], point[2]];
+        for i in 0..=120 {
+            let clock = i as f64 / 40.;
+            assert_eq!(
+                local.contains(sample, clock),
+                reference.contains(sample, clock),
+                "{sample:?} at {clock}"
+            );
+        }
+    }
+    assert!(local.contains([2.6, point[1], point[2]], 0.99));
+    assert!(!local.contains([2.6, point[1], point[2]], 2.));
+    assert!(local.contains(point, 2.));
+    assert!(!local.contains(point, 3.));
+    assert!(local.contains([2.96, point[1], point[2]], 3.));
+    // At positions comfortably clear of a boundary, the bounded chord
+    // surface probe agrees through both kinds of cut including fractional
+    // rotary playback. The stock between the tracks remains.
+    for (sample, times) in [
+        ([2.6, point[1], point[2]], [0.99, 1.95]),
+        ([2.96, point[1], point[2]], [2.25, 2.75]),
+        (point, [2.25, 2.75]),
+    ] {
+        for clock in times {
+            assert_eq!(
+                surface.contains(sample, clock),
+                reference.contains(sample, clock)
+            );
+        }
+    }
+}
+
 /// A table turn of a short cutter on a long holder: each layer is cut into
 /// as many pieces as its own reach needs, so the replay holds far fewer
 /// sweeps than one piece count for every layer, and cuts the same stock as

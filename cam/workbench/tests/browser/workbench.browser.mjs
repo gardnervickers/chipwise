@@ -23,11 +23,14 @@ test('the workbench keeps typed text and opens setup, tool, post and shop contro
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Facing smoke/}).click();
     const spindle = page.getByLabel('Spindle', {exact:true});
-    await spindle.fill('1234');
+    // Keep the edit incomplete while we force a redraw. A complete number can
+    // legitimately start a preview before Escape on a busy browser.
+    await spindle.fill('1234.');
     await page.evaluate(() => window.__workbench.redraw());
-    assert.equal(await spindle.inputValue(), '1234');
+    assert.equal(await spindle.inputValue(), '1234.');
     assert.equal(await spindle.evaluate((input) => document.activeElement === input), true);
     await spindle.press('Escape');
+    assert.equal(await page.evaluate(() => window.__workbench.S.preview), null);
 
     await page.locator('.toolpick').click();
     await page.getByRole('dialog', {name:'Tool library'}).waitFor({state:'visible'});
@@ -42,7 +45,7 @@ test('the workbench keeps typed text and opens setup, tool, post and shop contro
       page.waitForRequest((request) => request.url() === `${job}/setups` && request.method() === 'POST'),
       add.selectOption('left'),
     ]);
-    assert.deepEqual(adding.postDataJSON(), {side:'left'});
+    assert.deepEqual(adding.postDataJSON(), {side:'left', threeAxis:true});
     await page.locator('.srow').nth(1).waitFor();
 
     await page.getByRole('button', {name:'Post', exact:true}).click();
@@ -129,4 +132,39 @@ test('opening a refused cut locates the witness and switching cuts clears it', e
     await cut('Zoom to location').click();
     await cut(/Lower face/).click();
     assert.equal(await position(), null);
+  }));
+
+test('the refused editor explains the omission and zooms to the recorded approach', enabled,
+  () => withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, jobId, job, edit}) => {
+    await edit(['Blocked pass', 'Another pass'].map(name =>
+      ({action:'add', body:{kind:'facing', setup:'top', name, toolId:'em6'}})));
+    const snapshot = await jobWhen(page, url, jobId, row => row.setups[0].ops.length === 2, 60);
+    const op = snapshot.setups[0].ops.find(x => x.name === 'Blocked pass');
+    const tip = [4,8,-3], points = [[4,0,-3], tip], contact = [4,7,-3];
+    op.status = 'refused';
+    op.refusal = {code:'entry_blocked', title:'Approach fails clearance', detail:'The move could not clear the fixture.',
+      at:{frame:'setup', xyz:tip}, contactAt:{frame:'setup', xyz:contact},
+      entryAttempt:{frame:'setup', tip, axis:[0,-1,0], points, obstacle:'fixture'},
+      actions:[{label:'Review cutter…', field:'toolId'}]};
+    await page.route(location => location.origin + location.pathname === job,
+      route => route.request().method() === 'GET' ? route.fulfill({json:snapshot}) : route.continue());
+    await page.reload();
+    const cut = name => page.getByRole('button', {name});
+    await cut(/Blocked pass/).waitFor();
+    await page.waitForFunction(() => window.__workbench.S.timeline.spans.length > 0);
+    await cut(/Blocked pass/).click();
+    await page.getByText(/This toolpath was omitted/).waitFor();
+    await page.getByText(/The move could not clear the fixture/).waitFor();
+    await page.evaluate(() => window.__workbench.viewport.setMarker([8,8,0]));
+    await cut('Zoom to rejected motion').click();
+    const evidence = await page.evaluate(() => {
+      const [path, witness] = window.__workbench.viewport.entryAttempt.children;
+      return {points:Array.from(path.geometry.attributes.position.array), contact:witness.position.toArray()};
+    });
+    assert.deepEqual(evidence, {points:points.flat(), contact});
+    await cut('Review cutter…').click();
+    await page.getByRole('dialog', {name:'Tool library'}).waitFor();
+    await page.keyboard.press('Escape');
+    await cut(/Another pass/).click();
+    assert.equal(await page.evaluate(() => window.__workbench.viewport.entryAttempt), null);
   }));

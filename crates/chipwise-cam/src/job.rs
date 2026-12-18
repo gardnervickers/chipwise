@@ -2138,7 +2138,16 @@ impl CutContext<'_> {
             {
                 settings.set("bottom_allowance_mm", json!(0.0), "auto");
             } else {
-                settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
+                let inherited = crate::operation_settings::inherited_roughing_floor_stock(
+                    operation.kind,
+                    floors,
+                );
+                settings.resolve(
+                    setting::LEAVE_FLOORS.native,
+                    wanted,
+                    &json!(inherited),
+                    json!(crate::operation_settings::NO_STOCK_ALLOWANCE_MM),
+                );
             }
         }
         let calculated_kind = if kind == Roughing { Adaptive } else { kind };

@@ -17,7 +17,7 @@ use chipwise_kinematics::{
 use chipwise_stockview::{StockBlank, StockView};
 use chipwise_toolpath::{Clearance, Toolpath, ValidateOptions};
 
-use super::{ClearanceChoice, LinkOptions};
+use super::{ClearanceChoice, StandardLinker};
 use crate::{
     chart::Chart,
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage},
@@ -300,8 +300,9 @@ pub(super) fn clearance_surface(
     stock: Range<usize>,
     round: impl FnOnce() -> Option<(Point3, Point3, f64)>,
     blank: Option<StockBlank>,
-    options: &LinkOptions,
+    linker: &StandardLinker<'_>,
 ) -> Result<Clearance, PlanError> {
+    let options = &linker.options;
     let first = passes.iter().flat_map(|pass| &pass.samples).next();
     let location = first.map(|sample| sample.tip);
     let error = || {
@@ -435,6 +436,15 @@ pub(super) fn clearance_surface(
         let extra = (minimum - point).dot(normal.get()) - options.clearance.retract_distance;
         surface = raise(surface, extra.max(0.0));
     }
+    if options.clearance.surface == ClearanceChoice::Auto && !linker.retract_support.is_empty() {
+        surface = over_fixtures(
+            surface,
+            &linker.retract_support,
+            options.clearance.safe_distance,
+            options.clearance.retract_distance,
+        )
+        .ok_or_else(error)?;
+    }
     let valid = match surface {
         Clearance::Plane { point, .. } => point.is_finite(),
         Clearance::Cylinder { point, radius, .. }
@@ -444,6 +454,28 @@ pub(super) fn clearance_surface(
         } => point.is_finite() && radius.is_finite() && radius > 0.0,
     };
     if valid { Ok(surface) } else { Err(error()) }
+}
+
+/// A keep-out raises the full retract in the coordinates of its actual
+/// clearance surface. Plane height and distance to a line or point are
+/// convex, so the greatest value over a mesh occurs at a vertex. The
+/// linker adds the retract lift separately. Lower transfers still need
+/// their own swept clearance proofs.
+fn over_fixtures(
+    surface: Clearance,
+    meshes: &[&[Point3]],
+    gap: f64,
+    lift: f64,
+) -> Option<Clearance> {
+    let mut extra = 0.0_f64;
+    for vertex in meshes.iter().flat_map(|mesh| mesh.iter()) {
+        let required = height_above(surface, *vertex) + gap - lift;
+        if !required.is_finite() {
+            return None;
+        }
+        extra = extra.max(required);
+    }
+    Some(raise(surface, extra))
 }
 
 fn cylinder(chart: &dyn Chart) -> Option<(Point3, Unit3, f64)> {
@@ -825,6 +857,51 @@ pub(super) fn transfer(surface: Clearance, from: Point3, to: Point3) -> Option<V
 mod tests {
     use super::*;
     use crate::chart::CylinderChart;
+
+    #[test]
+    fn full_withdrawal_clears_fixture_vertices_in_the_resolved_surface_frame() {
+        let point = Point3::new(7., -9., 13.);
+        let axis = Unit3::new(Vec3::new(2., 3., -5.)).unwrap();
+        let axial = axis.get();
+        let radial = axial.cross(Vec3::Z).normalize();
+        let near = [point + axial + radial];
+        let bar = [point + 8. * axial + 6. * radial, point - 10. * radial];
+        for (surface, expected) in [
+            (
+                Clearance::Plane {
+                    point: point + 4. * axial,
+                    normal: axis,
+                },
+                7.,
+            ),
+            (
+                Clearance::Cylinder {
+                    point,
+                    axis,
+                    radius: 4.,
+                },
+                9.,
+            ),
+            (
+                Clearance::Sphere {
+                    center: point,
+                    radius: 4.,
+                },
+                9.,
+            ),
+        ] {
+            let raised = over_fixtures(surface, &[&near, &bar], 2., 3.).unwrap();
+            assert!((height_above(raised, point) + expected).abs() < 1e-10);
+            let full = raise(raised, 3.);
+            let closest = bar
+                .iter()
+                .map(|p| -height_above(full, *p))
+                .fold(f64::INFINITY, f64::min);
+            assert!((closest - 2.).abs() < 1e-10);
+            assert_eq!(over_fixtures(surface, &[&near], 2., 3.), Some(surface));
+            assert!(over_fixtures(surface, &[&[Point3::NAN]], 2., 3.).is_none());
+        }
+    }
 
     #[test]
     fn automatic_rotary_geometry_follows_the_chart_frame() {

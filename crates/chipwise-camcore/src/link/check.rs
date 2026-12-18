@@ -624,7 +624,10 @@ impl<'a> Checks<'a, '_, '_> {
     /// the previous piece; any other refusal at the piece's start.
     pub(super) fn blocked_entry(&self, pose: ToolPose, block: Option<EntryBlock>) -> PlanError {
         const NO_ENTRY: &str = "No admissible entry, lead-in or link reaches this piece.";
-        let why = block.map_or("The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.", EntryBlock::explanation);
+        let why = block.map_or(
+            "Could not verify a clear approach. Check the entry position, tool orientation and remaining stock.",
+            EntryBlock::explanation,
+        );
         let mut error = self.error(
             pose.tip,
             PlanErrorKind::NoAdmissibleEntry,
@@ -641,6 +644,13 @@ impl<'a> Checks<'a, '_, '_> {
             block,
             stock_above_tip_mm,
         });
+        error.entry_attempt = Some(Box::new(crate::pipeline::EntryAttempt {
+            pose,
+            descent: None,
+            obstacle: block.map(|_| LeadObstacle::Stock),
+            gouge_at: None,
+            assembly: self.env.assembly.clone(),
+        }));
         if let Some(height) = stock_above_tip_mm {
             error.message.push_str(&format!(
                 " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
@@ -1768,6 +1778,40 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<LeadObstacle, PlanError> {
+        self.motion_obstacle(motion, cutting, margin, None)
+    }
+
+    /// Re-examine the rejected approach only after alternatives are exhausted.
+    /// A missing witness must leave the original refusal intact.
+    pub(super) fn describe_descent(
+        &self,
+        error: &mut PlanError,
+        from: ToolPose,
+        to: ToolPose,
+    ) -> Result<(), PlanError> {
+        let Some(motion) = super::entry::axial_motion(self, from, to) else {
+            return Ok(());
+        };
+        let Some(attempt) = error.entry_attempt.as_mut() else {
+            return Ok(());
+        };
+        attempt.pose = to;
+        attempt.descent = Some([from.tip, to.tip]);
+        let obstacle = self.motion_obstacle(motion, false, 0.0, Some(error)).ok();
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        if let Some(attempt) = error.entry_attempt.as_mut() {
+            attempt.obstacle = obstacle;
+        }
+        Ok(())
+    }
+
+    fn motion_obstacle(
+        &self,
+        motion: Motion,
+        cutting: bool,
+        margin: f64,
+        evidence: Option<&mut PlanError>,
+    ) -> Result<LeadObstacle, PlanError> {
         use chipwise_contact::ObstacleKind;
         use chipwise_cutter::ComponentKind;
 
@@ -1775,6 +1819,9 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(LeadObstacle::Unknown);
         }
         if !self.stock_clear(motion, cutting, margin)? {
+            if evidence.is_some() {
+                return Ok(LeadObstacle::Stock);
+            }
             // Only the non-cutting surfaces have to clear stock on a
             // cutting motion. On another, the flutes are what meet it
             // unless the motion still fails with them allowed in.
@@ -1802,29 +1849,44 @@ impl<'a> Checks<'a, '_, '_> {
             .fixed
             .swept_clearance(&path, self.sweep())
             .map_err(map)?;
-        if let SweepStatus::Violation { report, .. } = report.status {
+        if let SweepStatus::Violation { report, s } = report.status {
             let Some(contact) = report.worst else {
                 return Ok(LeadObstacle::Unknown);
             };
             let tool = contact.tool_component == ComponentKind::Cutter;
-            return Ok(match contact.obstacle_kind {
+            let obstacle = match contact.obstacle_kind {
                 ObstacleKind::Fixture => LeadObstacle::Workholding,
                 ObstacleKind::Machine => LeadObstacle::Machine,
                 ObstacleKind::Part if tool => LeadObstacle::Part,
                 ObstacleKind::Stock if tool => LeadObstacle::Stock,
                 ObstacleKind::Part | ObstacleKind::Stock => LeadObstacle::Holder,
-            });
+            };
+            if let Some(error) = evidence {
+                if let Some(attempt) = error.entry_attempt.as_mut() {
+                    attempt.pose = path.pose(s);
+                }
+                error.assembly_contact = Some(Box::new(contact));
+            }
+            return Ok(obstacle);
         }
         let gouge = SweepOptions {
             tolerance: self.gouge_credit(),
             ..self.sweep()
         };
         let report = self.fixed.swept_gouge(&path, gouge).map_err(map)?;
-        Ok(if matches!(report.status, SweepStatus::Violation { .. }) {
-            LeadObstacle::Part
-        } else {
-            LeadObstacle::Unknown
-        })
+        Ok(
+            if let SweepStatus::Violation { report, s } = report.status {
+                if let Some(error) = evidence
+                    && let Some(attempt) = error.entry_attempt.as_mut()
+                {
+                    attempt.pose = path.pose(s);
+                    attempt.gouge_at = report.witness_part_point;
+                }
+                LeadObstacle::Part
+            } else {
+                LeadObstacle::Unknown
+            },
+        )
     }
 
     fn sampled_scene_clear(&self, path: &dyn PoseCurve, turns: u32) -> bool {

@@ -37,6 +37,50 @@ use chipwise_cam::{
 const SPACING_MM: f64 = 0.3;
 
 #[tokio::test]
+async fn a_distant_keep_out_allows_a_wrapped_cut_and_raises_its_radial_retract() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let mut saved: Value =
+        serde_json::from_slice(include_bytes!("../../../../../cam/samples/shaft.job.json"))
+            .unwrap();
+    saved["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|op| op["kind"] == WRAPPED_POCKET);
+    let stop = json!({"items":[], "modelBoxes":[{"kind":"keepout", "label":"Stop",
+        "min":[-23,10,10], "max":[-21,12,12]}]});
+    saved["fixtures"] = stop.clone();
+    saved["engine"]["fixtures"] = stop;
+    let job = submit_step(
+        &app,
+        "shaft.step",
+        include_bytes!("../../../../../cam/samples/shaft.step"),
+        Some(&saved),
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let op = &snapshot["setups"][0]["ops"][0];
+    assert_eq!(op["kind"], WRAPPED_POCKET);
+    assert_eq!(op["status"], "generated", "{}", op["reason"]);
+    assert!(
+        snapshot["setups"][0]["fixtures"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "Stop")
+    );
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let path = &planned.programs[0].toolpaths[0];
+    let tip = path.end_pose().unwrap().tip;
+    // The stop's far corner is outside the original 12 mm bar.
+    assert!(
+        tip.y * tip.y + tip.z * tip.z > 12. * 12. + 12. * 12.,
+        "{tip:?}"
+    );
+}
+
+#[tokio::test]
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.

@@ -167,8 +167,9 @@ export function syncToolStep() {
     const {groups} = opGroups(shown);
     picks = groups.find(({step}: any) => step.targets)?.step.id === openStep(shown, groups);
   }
-  syncToolPreview();
+  const toolTab = syncToolPreview();
   onPickStep(picks ? shown : null);
+  return toolTab;
 }
 
 // The viewport holds the tool at the first cut of the toolpath whose Tool
@@ -184,6 +185,7 @@ export function syncToolPreview() {
   }
   const setup = tool && S.job?.setups.find((s) => s.ops.some((o) => o.id === shown!.id));
   viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null, S.adding ? S.selected : shown?.id ?? null);
+  return Boolean(setup);
 }
 
 // Opening a toolpath, its Tool tab or a tool for it while paused stands the

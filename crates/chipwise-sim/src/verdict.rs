@@ -39,9 +39,10 @@ mod metrics;
 mod surface_gouge;
 
 pub use crate::joint::{
-    simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
-    simulate_with_tiles, simulate_with_transfer, simulate_with_transfer_and_removal_until,
-    simulate_with_transfer_until, sweep_from_with_removal_until, sweep_inspection_until,
+    InspectionBudget, simulate, simulate_from, simulate_from_until,
+    simulate_from_with_removal_until, simulate_with_tiles, simulate_with_transfer,
+    simulate_with_transfer_and_removal_until, simulate_with_transfer_until,
+    sweep_from_with_removal_until, sweep_inspection_until, sweep_inspection_with_budget_until,
     sweep_with_tiles, sweep_with_transfer_and_removal_until,
 };
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};

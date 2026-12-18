@@ -128,6 +128,8 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     assert_eq!(reachable["dial"]["table"], true);
     assert_eq!(reachable["dial"]["direction"], json!([1., 0., 0.]));
     assert_eq!(reachable["dial"]["sign"], 1.);
+    let pick_point = chipwise_cam::tool_axis::pick_point(&part, picked).unwrap();
+    assert_eq!(reachable["pickPoint"], json!(pick_point));
     let typed = call(
         &app,
         "POST",
@@ -139,6 +141,7 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     assert_eq!(typed["inTravel"], true);
     assert!((typed["angles"]["A"].as_f64().unwrap() - 37.5).abs() < 1e-6);
     assert_eq!(typed["dial"], reachable["dial"]);
+    assert!(typed.get("pickPoint").is_none());
     let flipped = call(
         &app,
         "POST",
@@ -151,6 +154,17 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     assert!((flipped["angles"]["A"].as_f64().unwrap() + 90.).abs() < 1e-6);
     let axis: [f64; 3] = serde_json::from_value(flipped["axis"].clone()).unwrap();
     assert!(Vec3::from_array(axis).distance(-Vec3::Y) < 1e-9);
+    assert_eq!(flipped["pickPoint"], reachable["pickPoint"]);
+    let reopened = call(
+        &app,
+        "POST",
+        &url,
+        json!({"orientation":flipped["orientation"],"rev":rev}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(reopened["pickPoint"], flipped["pickPoint"]);
+    assert_eq!(reopened["axis"], flipped["axis"]);
     let refused = call(
         &app,
         "POST",

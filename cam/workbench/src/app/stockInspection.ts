@@ -36,7 +36,7 @@ export function closeInspection() {
   redraw();
 }
 
-export function setSection(changes: Partial<Pick<Inspection, 'center' | 'span' | 'plane'>>) {
+export function setSection(changes: Partial<Omit<Inspection, 'job' | 'rev' | 'setup'>>) {
   const w = inspectionHere();
   if (!w) return;
   pauseForEdit();
@@ -56,7 +56,8 @@ export function inspectAtTool() {
   const center = tip.map((x: number, i: number) => volume ? Math.max(volume.min[i], Math.min(volume.max[i], x)) : x);
   const old = inspectionHere();
   const span = old?.span ?? openingSpan(timeline.tools[timeline.tool[at.index]]?.diameter);
-  S.inspection = {job, rev, setup, center, plane:old?.plane ?? 'XZ', span};
+  S.inspection = {job, rev, setup, center, plane:old?.plane ?? 'XZ', span,
+    mode:'section', surface:old?.surface ?? null, reach:old?.reach ?? 1};
   lensSig.value = null;
   viewport.reveal();
   redraw();
@@ -68,10 +69,15 @@ export function inspectionPoint(x: number, y: number) {
   const w = inspectionHere();
   if (!w) return null;
   const hit = viewport.pick(x,y);
-  if (hit) return hit.point.toArray();
+  if (hit) {
+    const center = hit.point.toArray();
+    if (w.mode === 'section') return {center};
+    return hit.normal ? {center, surface:{point:center, normal:hit.normal.toArray()}} : null;
+  }
+  if (w.mode === 'surface') return null;
   const ray = viewport.viewRay(x,y);
   const normal = axes[w.plane][2];
   if (!ray || Math.abs(ray.direction[normal]) < 1e-8) return null;
   const t = (w.center[normal] - ray.origin[normal]) / ray.direction[normal];
-  return t >= 0 ? ray.origin.map((x: number, i: number) => x + ray.direction[i] * t) : null;
+  return t >= 0 ? {center:ray.origin.map((x: number, i: number) => x + ray.direction[i] * t)} : null;
 }

@@ -700,6 +700,15 @@ const PER_KIND: &[(&[&str], &Setting, Card)] = &[
         ),
     ),
     (
+        &["wrapped_pocket"],
+        &LEAVE_FLOORS,
+        Card(
+            "Wrapped floor allowance",
+            "floorSkin",
+            "Leave this much material on each selected floor. The radius increases by this amount and each selected rounded end rises along its own normal. The side walls stay in place.",
+        ),
+    ),
+    (
         &["wrapped_trace"],
         &TRACE_DEPTH,
         Card(

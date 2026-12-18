@@ -45,7 +45,7 @@ use std::{
 };
 
 use chipwise_contact::{ClearanceChecker, ContactError, DistanceSource, SweepOptions, ToolPose};
-use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceUse};
+use chipwise_geom::{Aabb3, Point3, TriMesh, tolerance::ToleranceUse};
 use chipwise_stockview::{
     AnalyticStock, LocalClearanceStats, LocalStockClearance, StockBlank, StockError, StockView,
 };
@@ -274,9 +274,11 @@ pub struct LinkReport {
 pub type DraftObserver<'a> = dyn Fn(&[ResolvedPass]) + Sync + 'a;
 
 /// Default production linker for chart-based and simultaneous strategies.
+#[derive(Clone)]
 pub struct StandardLinker<'a> {
     options: LinkOptions,
     stock: Option<&'a dyn StockView>,
+    retract_support: Vec<&'a [Point3]>,
     local_stock: bool,
     draft: Option<&'a DraftObserver<'a>>,
     #[cfg(test)]
@@ -328,6 +330,7 @@ impl<'a> StandardLinker<'a> {
         Self {
             options,
             stock,
+            retract_support: Vec::new(),
             local_stock: false,
             draft: None,
             #[cfg(test)]
@@ -335,16 +338,20 @@ impl<'a> StandardLinker<'a> {
         }
     }
 
+    /// Require full automatic withdrawals to clear these part-frame meshes.
+    /// The actual surface is resolved from the scheduled cuts. Callers
+    /// register the obstacles separately for collision and lower-link checks.
+    pub fn with_retract_support(mut self, meshes: impl IntoIterator<Item = &'a TriMesh>) -> Self {
+        self.retract_support = meshes.into_iter().map(TriMesh::vertices).collect();
+        self
+    }
+
     /// Observe this linker's resolved schedule only. Derived linkers,
     /// entry probes and calls supplying unchecked cuts do not report.
     pub fn with_draft_geometry<'b>(&'b self, draft: &'b DraftObserver<'b>) -> StandardLinker<'b> {
         StandardLinker {
-            options: self.options.clone(),
-            stock: self.stock,
-            local_stock: self.local_stock,
             draft: Some(draft),
-            #[cfg(test)]
-            test_fault: self.test_fault,
+            ..self.clone()
         }
     }
 
@@ -353,12 +360,9 @@ impl<'a> StandardLinker<'a> {
     /// Replay batches only when a subsequent batch needs their stock.
     pub fn with_local_stock(&self) -> Self {
         Self {
-            options: self.options.clone(),
-            stock: self.stock,
             local_stock: true,
             draft: None,
-            #[cfg(test)]
-            test_fault: self.test_fault,
+            ..self.clone()
         }
     }
 
@@ -467,13 +471,11 @@ impl<'a> StandardLinker<'a> {
             // A bare exit may make a later connection unavailable. Reuse the
             // resolved cuts and try the configured leads from the same incoming
             // snapshot. The speculative rolling commits were private.
-            let mut fallback = Self::new(self.options.clone(), self.stock);
+            let mut fallback = Self {
+                draft: None,
+                ..self.clone()
+            };
             fallback.options.transfers.prefer_local_link = false;
-            fallback.local_stock = self.local_stock;
-            #[cfg(test)]
-            {
-                fallback.test_fault = self.test_fault;
-            }
             return fallback.link_once(passes, &schedule, job, env, cuts);
         }
         result
@@ -659,7 +661,7 @@ impl<'a> StandardLinker<'a> {
             stock_range,
             round,
             stock_blank,
-            &self.options,
+            self,
         )?;
         let bands = env.assembly.bounding_cylinders();
         let count = AtomicUsize::new(0);
@@ -1038,6 +1040,10 @@ impl Linker for StandardLinker<'_> {
         h.write_str("chipwise/standard-linker");
         if self.local_stock {
             h.write_str("local-stock");
+        }
+        if !self.retract_support.is_empty() {
+            h.write_str("retract-support");
+            h.write_value(&self.retract_support);
         }
         if self.stock.is_some() != stock.is_some() {
             h.mark_uncacheable();

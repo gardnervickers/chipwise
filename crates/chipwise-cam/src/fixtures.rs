@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+/// Look up the authored name in the setup that owns this obstacle.
+/// Keep the ID in evidence even when two fixtures have the same label.
+pub(crate) fn label<'a>(setup: &'a Value, id: &str) -> Option<&'a str> {
+    setup["fixtures"]
+        .as_array()?
+        .iter()
+        .find(|item| item["id"] == id)?["label"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+}
+
+pub(crate) fn description(setup: &Value, id: &str) -> String {
+    match label(setup, id) {
+        Some(name) => format!("fixture “{name}”"),
+        None if id.starts_with("fixture-") => id.to_owned(),
+        None => format!("fixture {id}"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FixtureKind {

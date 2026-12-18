@@ -1436,7 +1436,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &STEPOVER, &LEAVE_WALLS, &HEIGHTS]
+                &[&STEPDOWN, &STEPOVER, &LEAVE_WALLS, &LEAVE_FLOORS, &HEIGHTS]
             ),
             capabilities::WRAPPED_POCKET,
             || Box::new(wrapped_pocket::Planner),

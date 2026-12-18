@@ -899,6 +899,18 @@ pub struct MotionError {
     pub line: usize,
 }
 
+fn resolved_span(
+    (speed, curvature, angular_speed): (f64, f64, f64),
+    extent: f64,
+    width: f64,
+    spacing: f64,
+    chord_tolerance: f64,
+) -> bool {
+    (speed + extent * angular_speed) * width <= 0.5 * spacing
+        && curvature * width * width <= 8.0 * chord_tolerance
+        && angular_speed * width <= ANGLE_TOLERANCE
+}
+
 impl fmt::Display for MotionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -1182,14 +1194,130 @@ impl JointMove {
             // The chord deviation is bounded by M h²/8 where M bounds the
             // second derivative of the position over a parameter interval h.
             // Limiting angular travel also prevents aliasing an entire turn.
-            if (speed + extent * angular_speed) * span <= 0.5 * spacing
-                && curvature * span * span <= 8.0 * chord_tolerance
-                && angular_speed * span <= ANGLE_TOLERANCE
-            {
+            if resolved_span(
+                (speed, curvature, angular_speed),
+                extent,
+                span,
+                spacing,
+                chord_tolerance,
+            ) {
                 save(&mut output, end)?;
                 continue;
             }
             let mid = start.midpoint(end);
+            if mid == start || mid == end {
+                return Err(error);
+            }
+            intervals.push((mid, end));
+            intervals.push((start, mid));
+        }
+        Ok(output)
+    }
+
+    /// Traverse the ordinary sweep subdivision tree, pruning a branch only
+    /// when its entire layer envelope misses the inspection grid. Retained
+    /// spans otherwise have the same fractions and poses as unpruned subdivision
+    /// unless the surface probe certifies a larger span from its chord error.
+    pub(crate) fn inspection_spans_until(
+        &self,
+        machine: &dyn Kinematics,
+        spacing: f64,
+        extent: f64,
+        bound_surface_error: bool,
+        nodes_left: &mut usize,
+        move_nodes_left: &mut usize,
+        canceled: &AtomicBool,
+        mut misses: impl FnMut(Pose, f64) -> bool,
+    ) -> Result<Vec<(Sample, Sample)>, MotionError> {
+        let error = MotionError { line: self.line };
+        if !spacing.is_finite() || spacing <= 0. || !extent.is_finite() || extent < 0. {
+            return Err(error);
+        }
+        let arc = self.arc();
+        let rotation = self.table_rotation(machine);
+        let sample = |f| {
+            let pose = self.pose_at_with_arc(machine, f, arc);
+            if pose.tip.into_iter().chain(pose.axis).all(f64::is_finite) {
+                Ok(Sample {
+                    f,
+                    time: self.time_at(f),
+                    pose,
+                })
+            } else {
+                Err(error)
+            }
+        };
+        let mut output = Vec::new();
+        let mut intervals = vec![(0., 1.)];
+        let known_map = machine.sweep_family().is_some_and(|family| {
+            family == std::any::type_name::<chipwise_kinematics::Xyz>()
+                || family == std::any::type_name::<chipwise_kinematics::RotaryChain>()
+        });
+        // Interior curved poses come from the interpolant, while its closed
+        // endpoints are the authored joints. Allow even inconsistent endpoint
+        // data to retain the terminal spans the ordinary compiler would see.
+        let endpoint_pad = match (arc, self.kind) {
+            (Some(arc), _) => [
+                norm(sub(arc.point(0.), xyz(self.from))),
+                norm(sub(arc.point(1.), xyz(self.to))),
+            ],
+            (_, MoveKind::Spline(curve)) => [
+                norm(sub(curve.point(0.), xyz(self.from))),
+                norm(sub(curve.point(1.), xyz(self.to))),
+            ],
+            _ => [0.; 2],
+        };
+        while let Some((start, end)) = intervals.pop() {
+            *nodes_left = nodes_left.checked_sub(1).ok_or(error)?;
+            *move_nodes_left = move_nodes_left.checked_sub(1).ok_or(error)?;
+            if canceled.load(Ordering::Relaxed) {
+                return Err(error);
+            }
+            let bounds = self.motion_bounds(machine, arc, rotation, start, end);
+            let (speed, curvature, angular_speed) = bounds;
+            if !speed.is_finite() || !curvature.is_finite() || !angular_speed.is_finite() {
+                return Err(error);
+            }
+            let width = end - start;
+            let mid = start.midpoint(end);
+            if known_map {
+                // Every endpoint lies within half the tip travel from the
+                // midpoint. The normalized average of two axes in a cap
+                // smaller than a hemisphere stays in that cap too. For a
+                // wider cone use the full diameter of the layer's reach.
+                let angle = angular_speed * width * 0.5;
+                let rotation = if angle < std::f64::consts::FRAC_PI_2 {
+                    angle
+                } else {
+                    2.
+                };
+                let pad = speed * width * 0.5
+                    + extent * rotation
+                    + if start == 0. { endpoint_pad[0] } else { 0. }
+                    + if end == 1. { endpoint_pad[1] } else { 0. };
+                if misses(sample(mid)?.pose, pad) {
+                    continue;
+                }
+            }
+            let chord_ready = || {
+                // The sweep translates the layer continuously, so the
+                // translational displacement is free of error along the
+                // chord. Bound the departure from its linear timing and
+                // its fixed, normalized average tool axis separately.
+                let tip_error = curvature * width * width / 8.
+                    + if start == 0. { endpoint_pad[0] } else { 0. }
+                    + if end == 1. { endpoint_pad[1] } else { 0. };
+                let angular_travel = angular_speed * width;
+                angular_travel <= ANGLE_TOLERANCE
+                    && tip_error <= CHORD_TOLERANCE
+                    && tip_error + extent * angular_travel <= 0.5 * spacing
+            };
+            if resolved_span(bounds, extent, width, spacing, CHORD_TOLERANCE)
+                || (known_map && bound_surface_error && chord_ready())
+            {
+                output.push((sample(start)?, sample(end)?));
+                continue;
+            }
             if mid == start || mid == end {
                 return Err(error);
             }

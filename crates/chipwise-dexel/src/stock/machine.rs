@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, atomic::AtomicBool};
 
-use chipwise_geom::array::Pose;
+use chipwise_geom::array::{Pose, normalize};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -215,17 +215,15 @@ impl SweepCompiler<'_> {
     pub fn charge_local_sweeps(
         &self,
         first: usize,
-        retained_bytes: usize,
+        bytes_left: &mut usize,
         work_left: &mut usize,
         canceled: &AtomicBool,
     ) -> Result<(), SweepError> {
-        if size_of_val(self.sweeps.as_slice()) > retained_bytes {
-            return Err(
-                "Stock inspection exceeds the local sweep budget for compiled paths"
-                    .to_owned()
-                    .into(),
-            );
-        }
+        *bytes_left = bytes_left
+            .checked_sub(size_of_val(&self.sweeps[first..]))
+            .ok_or_else(|| {
+                "Stock inspection exceeds the local sweep budget for compiled paths".to_owned()
+            })?;
         for (index, record) in self.sweeps[first..].iter().enumerate() {
             if index.is_multiple_of(64) {
                 self.check_canceled(canceled)?;
@@ -288,6 +286,38 @@ impl SweepCompiler<'_> {
                 .iter()
                 .map(|layer| layer.high + layer.max_radius)
                 .collect()
+        })
+    }
+
+    /// Whether the inspection grid misses a stationary layer inflated by an
+    /// upper bound on the displacement of every point of the layer.
+    pub fn inspection_layer_misses(&self, tool: usize, layer: usize, pose: Pose, pad: f64) -> bool {
+        use crate::sweep::Sweep;
+
+        let Some((&layer, axis)) = self
+            .tools
+            .get(tool)
+            .and_then(|layers| layers.get(layer))
+            .zip(normalize(pose.axis))
+        else {
+            return false;
+        };
+        if !pad.is_finite() || pad < 0. || !pose.tip.into_iter().all(f64::is_finite) {
+            return false;
+        }
+        let envelope = Sweep::new(pose, pose, axis, layer);
+        (0..3).any(|i| {
+            let roundoff = 64.
+                * f64::EPSILON
+                * envelope.min[i]
+                    .abs()
+                    .max(envelope.max[i].abs())
+                    .max(self.grid.min[i].abs())
+                    .max(self.grid.max[i].abs())
+                    .max(pad)
+                    .max(1.);
+            envelope.min[i] - pad - roundoff > self.grid.max[i]
+                || envelope.max[i] + pad + roundoff < self.grid.min[i]
         })
     }
 

@@ -91,6 +91,7 @@ fn spline_link_posts_and_replays_with_lower_jerk_time_than_its_chords() {
         name: "clip",
         mesh: &obstruction.mesh,
         clearance_mm: 0.0,
+        retract_over: false,
     }];
     let plan = |spline_stay_down, blocked| {
         chain::draft_and_link(

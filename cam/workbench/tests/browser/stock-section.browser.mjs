@@ -53,8 +53,8 @@ test('inspection follows paused playback without changing job accuracy or retain
     await width.press('Enter');
     await canvas.waitFor();
     assert.equal(queries().at(-1).get('span'), '0.8');
-    await button('Move stock section to the right').click();
-    await button('Move stock section to the left').waitFor();
+    await button('Move stock inspector to the right').click();
+    await button('Move stock inspector to the left').waitFor();
     const box = await canvas.boundingBox();
     const count = queries().length;
     await page.mouse.move(box.x + 32, box.y + 128);
@@ -120,5 +120,59 @@ test('inspection follows paused playback without changing job accuracy or retain
     await page.locator('.stock-accuracy').getByRole('button',{name:'Fine',exact:true}).click();
     await inspector.waitFor({state:'hidden'});
     assert.deepEqual(errors, []);
+  });
+});
+
+test('a picked surface follows the same spot through a facing pass and back to section view', options, async () => {
+  await withBlankJob('../../../fixtures/step-units/cube-mm.step', async ({page, edit, job}) => {
+    await edit([{action:'add', body:{kind:'facing', setup:'top', toolId:'em6'}}]);
+    await page.reload();
+    await page.waitForFunction(() => window.__workbench.S.sims.get('top')?.timeline.verified);
+    const original = await (await page.request.get(job)).json();
+    const slider = page.getByRole('slider', {name:'Position in the job'});
+    await slider.press('Home');
+    await page.getByRole('button', {name:'Inspect stock', exact:true}).click();
+    const inspector = page.getByRole('region', {name:'Stock inspection'});
+    await inspector.getByText('Surface', {exact:true}).click();
+    await inspector.getByText(/Click a floor, wall or end/).waitFor();
+    assert.equal(await inspector.locator('canvas').count(), 0);
+
+    // Aim at the middle of the model's top face, behind the uncut stock.
+    const [x,y] = await page.evaluate(() => {
+      const {S,viewport} = window.__workbench;
+      const points = S.features.get(viewport.active).filter(f => f.id.startsWith('edge-')).flatMap(f => f.points ?? []);
+      const mid = [0,1,2].map(i => {
+        const values = points.map(p => p[i]);
+        return i === 2 ? Math.max(...values) : (Math.min(...values) + Math.max(...values)) / 2;
+      });
+      const p = viewport.project(mid), r = viewport.canvas.getBoundingClientRect();
+      return [r.left + p.x, r.top + p.y];
+    });
+    const sample = async action => {
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url().includes('/sim/surface?')), action(),
+      ]);
+      assert.equal(response.status(), 200);
+      await inspector.getByText(/Local grid/).waitFor();
+      return response.json();
+    };
+    const stock = await sample(() => page.mouse.click(x,y));
+    const faced = await sample(() => slider.press('End'));
+    assert.equal(stock.clock, 0);
+    assert.ok(faced.clock > stock.clock);
+    // The blank has 1 mm above the cube. This is also the default probe reach.
+    assert.ok(stock.state === 'at_limit' || (stock.state === 'estimated' &&
+      Math.abs(stock.thicknessMm - 1) <= Math.max(...stock.pitchMm)));
+    assert.equal(faced.state, 'none_detected');
+    await inspector.getByText('No attached excess detected').waitFor();
+    assert.deepEqual(faced.point, stock.point);
+    assert.deepEqual(faced.normal, stock.normal);
+    assert.ok(stock.normal[2] > .99);
+    assert.equal(faced.rev, original.rev);
+    assert.equal(faced.setup, 'top');
+    await inspector.getByText('Section', {exact:true}).click();
+    await inspector.locator('canvas').waitFor();
+    assert.equal(await inspector.getByLabel('Local stock remaining').count(), 0);
+    assert.equal((await (await page.request.get(job)).json()).rev, original.rev);
   });
 });

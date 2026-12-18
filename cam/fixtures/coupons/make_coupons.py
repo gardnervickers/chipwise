@@ -110,6 +110,9 @@ prongs.step - Three 3 mm prongs with 3 mm gaps and a common 5 mm hole.
 
 open-steps.step - Two full-width shelves open toward -Y. The floors
                   at 9.7 and 6.25 mm span 12 and 10 mm respectively.
+sloped-rim-slot.step - A 16 x 6 capsule with its floor at local Z5 and an
+                  opening on a 15-degree slope rising toward +X from Z12
+                  at X0. The entire part is rolled 27 degrees about X.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -458,6 +461,18 @@ def open_steps():
                box(0, -13.5, 6.25, 62, 11, 8.75))
 
 
+def sloped_rim_slot():
+    slope = gp_Trsf()
+    slope.SetRotation(gp_Ax1(gp_Pnt(0, 0, 12), gp_Dir(0, 1, 0)), math.radians(-15))
+    trim = BRepBuilderAPI_Transform(box(0, 0, 12, 100, 100, 30), slope, True).Shape()
+    slot = unified(fuse(box(0, 0, 5, 10, 6, 15), cylinder(-5, 0, 5, 3, 15),
+                        cylinder(5, 0, 5, 3, 15)))
+    plate = cut(box(0, 0, 0, 44, 32, 20), trim, slot)
+    roll = gp_Trsf()
+    roll.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), math.radians(27))
+    return BRepBuilderAPI_Transform(plate, roll, True).Shape()
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -476,7 +491,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "instances-assembly": instances_assembly,
            "boss-wall-pocket": boss_wall_pocket, "prongs": prongs, "motor-seats": motor_seats,
            "tilted-pocket": tilted_pocket, "small-pocket": small_pocket,
-           "open-steps": open_steps}
+           "open-steps": open_steps, "sloped-rim-slot": sloped_rim_slot}
 
 # Coupons written as an assembly, and OpenCascade's write.step.assembly mode for
 # each: 2 makes one product per solid of a compound; 1 also wraps a lone solid

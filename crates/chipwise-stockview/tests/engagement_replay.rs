@@ -121,6 +121,7 @@ fn mesh_void_is_not_filled_by_the_stock_bounds() {
         settings(0.125),
     )
     .unwrap();
+    assert_eq!(chipwise_stockview::StockView::enclosing_blank(&stock), None);
     let tools = table(&[("t", flat(0.5, 5.))]);
     let job = path(
         "diagonal",

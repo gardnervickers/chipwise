@@ -724,7 +724,10 @@ impl NextPlanner for Planner {
                         item,
                         *fraction,
                         at,
-                        format!("The tool contacts fixture {fixture}."),
+                        format!(
+                            "The tool contacts {}.",
+                            crate::fixtures::description(input.resolved_setup, fixture)
+                        ),
                         error.finding(),
                     ));
                 }

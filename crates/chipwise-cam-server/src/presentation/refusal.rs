@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 use super::DiagnosticLabels;
 
+pub(crate) const ENTRY_ADVICE: &str = "The planner could not find a clear approach or withdrawal. Check whether roughing this area first, a smaller cutter, or a smaller selection gives the tool room to enter.";
+
 // A planner reason starts with the operation's name ("Rough stock: ...");
 // the refusal sits under that name already.
 fn unnamed(reason: &str) -> &str {
@@ -10,6 +12,30 @@ fn unnamed(reason: &str) -> &str {
         .split_once(": ")
         .map_or(reason, |(_, rest)| rest)
         .trim()
+}
+
+fn fixture_name(diagnostic: &Value) -> String {
+    if let Some(label) = diagnostic["fixtureLabel"].as_str() {
+        return format!("fixture “{label}”");
+    }
+    match diagnostic["fixture"].as_str() {
+        Some(id) if id.starts_with("fixture-") => id.to_string(),
+        Some(name) => format!("fixture {name}"),
+        None => "fixture".to_owned(),
+    }
+}
+
+fn checked_contact(diagnostic: &Value, obstacle: &str, location: &str) -> Option<String> {
+    diagnostic["contactAt"].as_object()?;
+    let component = diagnostic["component"].as_str()?.replace('_', " ");
+    let action = if diagnostic["signedDistanceMm"].as_f64()? <= 0. {
+        "contacts"
+    } else {
+        "falls short of the required clearance from"
+    };
+    Some(format!(
+        "The {component} {action} the {obstacle} {location}."
+    ))
 }
 
 /// Explain a known entry blocker and any measured stock height.
@@ -89,23 +115,52 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
                 .filter(|height| *height > 0.);
             let block = diagnostic["entryBlock"].as_str();
             detail = entry_detail(block, stock, diagnostic["requiredClearanceMm"].as_f64());
+            let obstruction = match diagnostic["entryAttempt"]["obstacle"].as_str() {
+                Some("part") => Some("retained part".to_owned()),
+                Some("stock") => Some("remaining stock".to_owned()),
+                Some("fixture") => Some(fixture_name(diagnostic)),
+                Some("keepout") => Some("keep-out zone".to_owned()),
+                _ => None,
+            };
+            if block.is_none()
+                && let Some(obstruction) = &obstruction
+            {
+                let where_checked = if diagnostic["entryAttempt"]["points"].is_array() {
+                    "along the marked approach"
+                } else {
+                    "at the marked tool position"
+                };
+                let finding = checked_contact(diagnostic, obstruction, where_checked)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Could not verify clearance from the {obstruction} {where_checked}."
+                        )
+                    });
+                detail = format!("{finding} {detail}").trim_end().to_owned();
+            }
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
                 if kind == chipwise_cam::spec::adaptive::KIND {
                     actions.push(field("Reduce stepdown…", "stepdown"));
-                    if detail.is_empty() {
-                        detail =
-                            "Reduce stepdown to try a shallower entry into the remaining stock."
-                                .into();
-                    }
                 }
                 actions.push(field("Review cutter…", "toolId"));
+            }
+            if block.is_none() && obstruction.is_none() {
+                let advice = if kind == chipwise_cam::spec::adaptive::KIND {
+                    "Reduce stepdown to try a shallower entry into the remaining stock."
+                } else {
+                    ENTRY_ADVICE
+                };
+                detail = format!("{detail} {advice}").trim_start().to_owned();
             }
             match block {
                 Some("holder") => "Entry clearance is unverified",
                 Some("withdrawal") => "Retract clearance unverified",
-                _ if stock.is_some() => "Stock is in the way at the entry",
+                _ if obstruction.is_some() && diagnostic["contactAt"].is_object() => {
+                    "Approach fails clearance"
+                }
+                _ if obstruction.is_some() => "Entry clearance is unverified",
                 _ => "No clear approach to the cut",
             }
         }
@@ -218,6 +273,11 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "Tool assembly clearance blocked"
         }
         "fixture_clearance" => {
+            if let Some(contact) =
+                checked_contact(diagnostic, &fixture_name(diagnostic), "at this point")
+            {
+                detail = contact;
+            }
             actions.push(field("Move the fixture clear…", "fixtures"));
             actions.push(field("Choose a cutter with more reach…", "toolId"));
             if diagnostic["signedDistanceMm"]
@@ -334,11 +394,13 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     for key in [
         "at",
         "contactAt",
+        "entryAttempt",
         "component",
         "penetrationMm",
         "signedDistanceMm",
         "requiredClearanceMm",
         "fixture",
+        "fixtureLabel",
         "bodies",
         "entryBlock",
         "stockAboveTipMm",
@@ -643,7 +705,7 @@ mod tests {
     fn finishing_entry_refusal_keeps_the_witness_and_offers_no_patch() {
         let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
         for (block, stock, title, explanation) in [
-            (None, None, "No clear approach to the cut", ""),
+            (None, None, "No clear approach to the cut", ENTRY_ADVICE),
             (
                 Some("withdrawal"),
                 None,
@@ -677,6 +739,67 @@ mod tests {
                 json!([{"label":"Change depth limit…","field":"floorZ"}])
             );
         }
+    }
+
+    #[test]
+    fn rejected_motion_keeps_exact_pose_and_contact_without_inventing_one() {
+        let pose = json!({"frame":"setup","tip":[1,2,-3],"axis":[0,-1,0],
+            "points":[[1,-6,-3],[1,2,-3]],"obstacle":"fixture"});
+        let contact = json!({"frame":"setup","xyz":[2,-1,-3]});
+        let labels = DiagnosticLabels::new(None, None);
+        let outcome = json!({"status":"refused","diagnostic":{
+            "code":"entry_blocked","entryAttempt":pose,"contactAt":contact,"fixture":"toe clamp"
+        }});
+        let info = refusal(&outcome, "wrappedPocket", &labels);
+        assert_eq!(info["entryAttempt"], pose);
+        assert_eq!(info["contactAt"], contact);
+        assert_eq!(info["title"], "Approach fails clearance");
+        assert!(info["detail"].as_str().unwrap().contains("toe clamp"));
+        assert!(
+            info["detail"]
+                .as_str()
+                .unwrap()
+                .contains("along the marked approach")
+        );
+
+        let mut named = outcome;
+        let diagnostic = &mut named["diagnostic"];
+        diagnostic["fixture"] = json!("fixture-2");
+        diagnostic["fixtureLabel"] = json!("Bridge stop");
+        diagnostic["component"] = json!("spindle_nose");
+        diagnostic["signedDistanceMm"] = json!(-0.6);
+        let hit = refusal(&named, "wrappedPocket", &labels);
+        assert_eq!(hit["fixture"], "fixture-2");
+        assert_eq!(
+            hit["detail"],
+            "The spindle nose contacts the fixture “Bridge stop” along the marked approach."
+        );
+        named["diagnostic"]["signedDistanceMm"] = json!(0.1);
+        let gap = refusal(&named, "wrappedPocket", &labels);
+        assert!(gap["detail"].as_str().unwrap().contains("falls short"));
+
+        let station = json!({"status":"refused","diagnostic":{
+            "code":"entry_blocked","entryAttempt":{
+                "frame":"setup","tip":[0,2,-1],"axis":[0,0,1],"obstacle":"stock"
+            }
+        }});
+        let info = refusal(&station, "wrappedPocket", &labels);
+        assert_eq!(info["title"], "Entry clearance is unverified");
+        assert_eq!(
+            info["detail"],
+            "Could not verify clearance from the remaining stock at the marked tool position."
+        );
+        assert!(info.get("contactAt").is_none());
+
+        // Measuring the stock above a tip does not certify that it stopped a move.
+        let measured = json!({"status":"refused","diagnostic":{
+            "code":"entry_blocked","stockAboveTipMm":2.5
+        }});
+        let info = refusal(&measured, "wrappedPocket", &labels);
+        assert_eq!(info["title"], "No clear approach to the cut");
+        assert!(info["detail"].as_str().unwrap().contains("2.50 mm"));
+        assert!(info.get("entryAttempt").is_none());
+        assert!(info.get("contactAt").is_none());
     }
 
     /// The one-press fix is offered only when the planner proved that a

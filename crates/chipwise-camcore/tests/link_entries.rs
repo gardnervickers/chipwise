@@ -630,24 +630,52 @@ fn all_lateral_leads_fall_back_axially_or_report_the_blocked_cut_pose() {
     }));
 
     let roof = bounds([-0.6, -0.6, 4.2], [0.6, 0.6, 6.5]);
-    let options = {
+    for tilt in [DQuat::IDENTITY, DQuat::from_rotation_x(1.1)] {
+        let axis = tilt * Vec3::Z;
         let mut policy = lead_options();
         policy.clearance.surface = ClearanceChoice::Explicit(Clearance::Plane {
-            point: Point3::Z * 10.0,
-            normal: Unit3::Z,
+            point: axis * 10.0,
+            normal: Unit3::new(axis).unwrap(),
         });
         policy.entry.styles = vec![];
-        policy
-    };
-    let err = linked(
-        &milling,
-        None,
-        &[side_wall, end_wall, roof],
-        DQuat::IDENTITY,
-        options,
-    )
-    .expect_err("the roof blocks the axial approach");
-    assert_entry_failure(&err);
+        // Use a real blank here. In its absence the rotated coupon's
+        // enclosing box can itself block the start before a move is tried.
+        let stock = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: -axis * 9.0 - Vec3::X * 10.0,
+                end: -axis * 9.0 + Vec3::X * 12.0,
+                radius: 8.35,
+            },
+            BUDGET.total(),
+        )
+        .unwrap();
+        let err = linked(
+            &milling,
+            Some(&stock),
+            &[side_wall, end_wall, roof],
+            tilt,
+            policy,
+        )
+        .expect_err("the roof blocks the axial approach");
+        assert_entry_failure(&err);
+        let attempt = err.entry_attempt.as_deref().expect("rejected approach");
+        let [from, to] = attempt.descent.expect("axial descent was attempted");
+        assert!(from.cross(axis).length() < 1e-9);
+        assert!(from.dot(axis) >= 10.0 - 1e-9);
+        assert_eq!(to, START);
+        assert!(attempt.pose.axis.get().distance(axis) < 1e-9);
+        assert!(attempt.pose.tip.cross(axis).length() < 1e-9);
+        assert!((0.0..from.dot(axis)).contains(&attempt.pose.tip.dot(axis)));
+        assert_eq!(attempt.assembly, milling);
+        assert_eq!(attempt.obstacle, Some(LeadObstacle::Workholding));
+        let hit = err.assembly_contact.as_deref().expect("fixture witness");
+        assert_eq!(hit.obstacle_kind, ObstacleKind::Fixture);
+        assert_eq!(hit.obstacle_name, "wall 2");
+        let contact_height = hit.witness_part_point.dot(axis);
+        assert!((4.2 - 1e-9..=6.5 + 1e-9).contains(&contact_height));
+        let along_tool = contact_height - attempt.pose.tip.dot(axis);
+        assert!((-1e-9..=milling.reach() + 1e-9).contains(&along_tool));
+    }
 }
 
 fn assert_entry_failure(err: &PlanError) {
@@ -847,6 +875,27 @@ fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
         },
     )
     .unwrap();
+    replay(&path, &assembly, &dexels);
+
+    // Starting the same operation from an already sampled cylinder still
+    // needs an axial retract just beyond its cap, not a trip to a box corner.
+    let (path, _) = linked(
+        &assembly,
+        Some(&dexels),
+        &[],
+        tilt,
+        entry_options(Vec::new()),
+    )
+    .unwrap();
+    let lead = fixed_moves(&path)
+        .find(|movement| movement.kind == MoveKind::Lead && movement.curve.start() == tilt * END)
+        .unwrap();
+    let rise = (tilt.conjugate() * (lead.curve.end() - lead.curve.start())).z;
+    let cap = dexels
+        .enclosing_blank()
+        .unwrap()
+        .support_height(Unit3::new(tilt * Vec3::Z).unwrap());
+    assert!((cap..1.3).contains(&rise), "{rise} vs {cap}");
     replay(&path, &assembly, &dexels);
 }
 
@@ -1598,12 +1647,16 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     };
     let refusal = plan(0.0).unwrap_err();
     assert_entry_failure(&refusal);
-    // Nothing more particular blocks it, so the refusal gives the
-    // general reason.
+    // The station failed its air test. No descent was attempted.
+    let station = refusal.entry_attempt.as_deref().unwrap();
+    assert_eq!(station.obstacle, Some(LeadObstacle::Stock));
+    assert_eq!(station.pose.tip, START);
+    assert!(station.descent.is_none());
+    assert!(refusal.assembly_contact.is_none());
     assert!(
-        refusal.message.starts_with(
-            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part"
-        ),
+        refusal
+            .message
+            .contains("Could not verify a clear approach"),
         "{refusal}"
     );
 

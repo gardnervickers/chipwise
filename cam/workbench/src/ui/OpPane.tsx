@@ -14,16 +14,16 @@ import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
 import { cutDepthComparison, depthLine, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
-import { S, version } from '../app/state.ts';
+import { S, version, viewport } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
 import { inspectTarget } from '../app/machiningTarget.ts';
 import { planWarning, previousTimes } from '../app/feedback.ts';
 import { activeDial, angleInputs, closeDial, commitAngle, dial, directionIndex, toggleDialTurn } from '../app/angle.ts';
-import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolpathFieldWarnings } from '../app/inspect.ts';
+import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolField, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { toolTypes } from '../app/shop.ts';
 import { needsLine, scopeSummary } from '../../contracts/construct.js';
-import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
+import { edit, lookUpAngles, opAction, refusalLocation, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
@@ -75,6 +75,8 @@ function Direction({op}: {op: any}) {
         </span>
         {!pick && <button class="btn small" onClick={() => opAction(op, 'direction-repick')}>Change direction</button>}
       </div>}
+      {!pick && !S.inspection && viewport?.pickDirection?.visible &&
+        <p class="note">The blue arrow shows which side the tool approaches from.</p>}
       {pick && <div class="acts">
         <span class="empty faint" role="status">{saving ? 'Saving direction…' : pick.phase === 'checking' ? 'Checking direction…' : 'Pick a face or edge'}</span>
         <button class="btn small quiet" disabled={saving} onClick={() => opAction(op, 'direction-cancel')}>Cancel</button>
@@ -154,8 +156,13 @@ function Status({op, kind}: {op: any, kind: any}) {
   // reach to, say) comes first: it is usually why the plan failed.
   const calcNotes = off || op.status === 'generated' ? [] : op.calculationNotes ?? [];
   const r = !updating(op.id) && op.refusal;
-  const located = r?.at?.frame === 'setup' && r.at.xyz;
+  const entry = r?.code === 'entry_blocked';
+  const {xyz:located, attempt, contact} = refusalLocation(r, S.doc.opSetup.get(op.id));
+  const motion = attempt?.points?.length > 1;
+  const cutter = Boolean(attempt?.revolved);
   const reach = r?.entryBlock === 'holder' || r?.entryBlock === 'withdrawal';
+  const cutterField = entry && toolField(op)?.key;
+  const reviewCutter = cutterField && r.actions?.find((action: any) => action.field === cutterField);
   const items: any[] = [];
   if (!available) items.push(<div class="callout">{kind?.name ?? op.kind} can't be planned here: {why}</div>);
   if (off) items.push(<div class="callout info">{op.switchedOff || 'This toolpath is switched off.'}</div>);
@@ -163,9 +170,15 @@ function Status({op, kind}: {op: any, kind: any}) {
   if (r && !off) {
     items.push(<div class="callout">
       <span><b>{r.title}</b>{r.detail && <><br />{r.detail}</>}</span>
-      {(reach || located || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
-        {located && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>Zoom to location</button>}
-        {reach && <button class="btn small" onClick={() => openTools(op)}>Compare cutters…</button>}
+      {entry && <p class="note">This toolpath was omitted.
+        {motion && ' Pink dashes show the rejected motion.'}
+        {cutter && ' The translucent cutter shows the checked pose.'}
+        {!motion && !cutter && !contact && located && ' Only the failure location is available.'}
+        {contact && ' The red marker shows the clearance witness.'}
+      </p>}
+      {(reach || reviewCutter || located || r.actions?.some((a: any) => a.patch || a.setup || a.commands)) && <div class="acts">
+        {located && <button class="btn small" onClick={() => opAction(op, 'refusal-where')}>{motion ? 'Zoom to rejected motion' : cutter ? 'Zoom to checked cutter' : 'Zoom to location'}</button>}
+        {(reach || reviewCutter) && <button class="btn small" onClick={() => openTools(op)}>{reach ? 'Compare cutters…' : reviewCutter.label}</button>}
         {(r.actions ?? []).map((a: any, i: number) => a.patch || a.setup || a.commands ? <button key={i} class="btn small" onClick={() => opAction(op, 'patch', {index:i})}>{a.label}</button> : null)}
       </div>}
       {r.technical && <details><summary>Details</summary><p class="note">{r.technical}</p></details>}

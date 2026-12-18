@@ -123,6 +123,9 @@ pub struct FixtureMesh<'a> {
     pub mesh: &'a TriMesh,
     /// Required clearance from the fixture in millimetres.
     pub clearance_mm: f64,
+    /// Size automatic full withdrawals to pass above this fixture. All
+    /// fixtures still participate in collision checks on every motion.
+    pub retract_over: bool,
 }
 
 /// Part-frame environment and machine configuration for one operation.
@@ -502,7 +505,14 @@ fn with_environment<'scene, T>(
                 .as_ref()
                 .map(|machine| machine as &dyn PoseObstacles)
         );
-        let linker = StandardLinker::new(input.link_options, Some(input.stock));
+        let linker = StandardLinker::new(input.link_options, Some(input.stock))
+            .with_retract_support(
+                input
+                    .fixtures
+                    .iter()
+                    .filter(|f| f.retract_over)
+                    .map(|f| f.mesh),
+            );
         plan(operation, &mut env, &linker).map_err(|e| {
             let stage = match e.stage {
                 PlanStage::Linking => Stage::Link,

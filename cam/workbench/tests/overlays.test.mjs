@@ -211,6 +211,69 @@ test('a refusal marker follows its setup without stealing face picks or masking 
   assert.equal(view.marker.visible, false);
 });
 
+test('the rejected motion shows the checked cutter and only reported clearance evidence', async () => {
+  const view = bareViewport();
+  await withPart(view, 'a');
+  await withPart(view, 'b');
+  view.activate('a', false);
+  const tip = [2, 6, -2], axis = [0, -1, 0], points = [[2, -4, -2], tip], contact = [2, 5, -1];
+  const revolved = {profile:{segments:[{kind:'line', start:{r:2,z:0}, end:{r:2,z:10}}]}, components:['cutter']};
+  const attempt = {tip, axis, points, revolved};
+  const mark = {setup:'a', xyz:tip, attempt, contact};
+  view.setEditing(true, mark);
+  const overlay = view.entryAttempt;
+  assert.equal(overlay.parent, view.work);
+  const [trace, cutter, witness] = overlay.children;
+  assert.deepEqual(Array.from(trace.geometry.attributes.position.array), points.flat());
+  assert.equal(trace.material.isLineDashedMaterial, true);
+  assert.deepEqual(cutter.position.toArray(), tip);
+  assert.ok(new THREE.Vector3(0,0,1).applyQuaternion(cutter.quaternion).distanceTo(new THREE.Vector3(...axis)) < 1e-12);
+  assert.deepEqual(witness.position.toArray(), contact);
+  view.setEditing(true, structuredClone(mark));
+  assert.equal(view.entryAttempt, overlay);
+  view.setMarker([0,0,1]);
+  assert.equal(view.entryAttempt, null);
+  assert.equal(overlay.parent, null);
+  view.setMarker(null);
+  assert.ok(view.entryAttempt);
+  view.activate('b', false);
+  assert.equal(view.entryAttempt, null);
+  view.activate('a', false);
+  view.setEditing(true, {setup:'a', xyz:tip, attempt:{tip, axis, revolved}});
+  assert.equal(view.entryAttempt.children.length, 1);
+  assert.ok(view.entryAttempt.children[0].isGroup);
+  view.setEditing(true, {setup:'a', xyz:tip});
+  assert.equal(view.entryAttempt, null);
+  assert.equal(view.marker.visible, true);
+});
+
+test('the From part arrow points in from the holder side and follows a flip', () => {
+  const view = bareViewport();
+  const tip = [2,6,-2];
+  for (const y of [-1, 1]) {
+    view.setPickedDirection({tip, axis:[0,y,0]});
+    const [head, stem] = view.pickDirection.children;
+    assert.ok((stem.position.y - tip[1]) * y > 0);
+    assert.ok(new THREE.Vector3(0,1,0).applyQuaternion(head.quaternion).distanceTo(new THREE.Vector3(0,-y,0)) < 1e-12);
+  }
+  view.setPickedDirection(null);
+  assert.equal(view.pickDirection, null);
+});
+
+test('an authored axis never obscures stock inspection or paused playback', () => {
+  const view = bareViewport();
+  view.revealed = true;
+  view.setPickedDirection({tip:[1,2,3], axis:[1,0,0]});
+  assert.equal(view.pickDirection.visible, true);
+  view.reveal();
+  assert.equal(view.pickDirection.visible, false);
+  // A late axis response, or following a different operation while scrubbing.
+  view.setPickedDirection({tip:[4,5,6], axis:[0,0,-1]});
+  assert.equal(view.pickDirection.visible, false);
+  view.emphasize();
+  assert.equal(view.pickDirection.visible, true);
+});
+
 test('snapshot refresh retains identical overlays and replaces changed geometry', () => {
   const view = Object.create(Viewport.prototype);
   view.snaps = new THREE.Group();

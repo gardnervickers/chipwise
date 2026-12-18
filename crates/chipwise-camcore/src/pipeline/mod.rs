@@ -29,8 +29,8 @@ pub use env::{
     PoseObstacles, ProgressSink,
 };
 pub use error::{
-    EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError, PlanErrorKind,
-    Stage, plan_code, point_text,
+    EntryAttempt, EntryBlock, FinishStockEvidence, FinishStockLimit, LinkRefusal, PlanError,
+    PlanErrorKind, Stage, plan_code, point_text,
 };
 pub use evidence::CheckedPasses;
 pub use fingerprint::{

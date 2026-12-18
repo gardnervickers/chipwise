@@ -21,6 +21,15 @@ import { activeDial, angleInputs, closeDial, dialAvailable, directionIndex, open
 
 export interface Target {type: string, op?: any, entity?: any, id?: string}
 
+// Refusals describe the operation's setup, even if another setup is active.
+export function refusalLocation(refusal: any, setup: string | undefined) {
+  const local = (event: any) => event?.frame === 'setup' && (!event.setup || event.setup === setup);
+  const attempt = local(refusal?.entryAttempt) ? refusal.entryAttempt : null;
+  const xyz = (local(refusal?.at) ? refusal.at.xyz : null) ?? attempt?.tip;
+  const contact = local(refusal?.contactAt) ? refusal.contactAt.xyz : null;
+  return {setup, xyz, attempt, contact};
+}
+
 // The op as the pane shows it, including inputs still in the edit queue.
 export function withPending(op: any) {
   // Made in the plan still being made: its new notes, or why it was refused,
@@ -127,15 +136,16 @@ export function edit(target: Target, field: any, value: any, reset = false) {
 // A direction given as an axis reads as the rotary angles it turns to.
 // Before the plan says, ask the machine once, outside the edit queue.
 export function lookUpAngles(op: any) {
-  if (op.orientation?.kind !== 'tool_axis' || !S.job?.rotaryAxes?.length || S.job.planning || directionIndex(op)) return;
+  if (op.orientation?.kind !== 'tool_axis' || !S.job?.rotaryAxes?.length || S.job.planning) return;
+  if (!op.orientation.from && directionIndex(op)) return;
   if (S.axisAngles.get(op.id)?.rev === S.job.rev) return;
   const pending = {rev:S.job.rev};
   S.axisAngles.set(op.id, pending);
   const job = S.jobId;
   api.axisPreview(job!, op.id, {orientation:op.orientation}).then((preview) => {
     if (S.jobId !== job || S.axisAngles.get(op.id) !== pending || !preview?.inTravel || preview.rev !== pending.rev) return;
-    S.axisAngles.set(op.id, {rev:preview.rev, angles:preview.angles});
-    if (S.selected === op.id) redraw();
+    S.axisAngles.set(op.id, {rev:preview.rev, angles:preview.angles, pickPoint:preview.pickPoint});
+    if (S.selected === op.id) update();
   }).catch(() => {});
 }
 
@@ -175,7 +185,7 @@ export function orient(opId: string, request: any, label: string, pick?: Directi
       const result = await api.editOp(id, opId, {orientation:preview.orientation}, preview.rev);
       committed = true;
       if (S.jobId !== id) return;
-      if (result?.job) S.axisAngles.set(opId, {rev:result.job.rev, angles:preview.angles});
+      if (result?.job) S.axisAngles.set(opId, {rev:result.job.rev, angles:preview.angles, pickPoint:preview.pickPoint});
       const axis = preview.orientation?.kind === 'tool_axis' ? preview.orientation : previous;
       if (axis?.kind === 'tool_axis') rememberDirection(id, opId, axis);
       if (pick && S.orientPick === pick) S.orientPick = null;
@@ -336,10 +346,13 @@ export function opAction(op: any, name: string, data: any = {}) {
     const stop = collisionStops().find((c) => c.op === op.id && c.index === Number(data.index));
     if (stop) { S.playing = false; showCollision(stop); }
   } else if (name === 'refusal-where') {
-    const at = op.refusal?.at;
-    const setup = at?.setup ?? S.doc.opSetup.get(op.id);
+    const {setup, xyz, attempt, contact} = refusalLocation(op.refusal, S.doc.opSetup.get(op.id));
+    const points = [xyz, attempt?.tip, ...(attempt?.points ?? []), contact].filter(Boolean);
+    if (!points.length) return;
+    S.mark = null;
+    viewport.setMarker(null);
     if (setup && setup !== viewport.active) viewport.activate(setup, true);
-    if (at?.xyz && at.frame === 'setup') viewport.dive([], [at.xyz]);
+    viewport.dive([], points);
   }
 }
 

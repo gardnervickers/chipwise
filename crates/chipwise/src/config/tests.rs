@@ -175,6 +175,57 @@ fn native_hole_settings_survive_preparation_and_subsequent_edits() {
 }
 
 #[test]
+fn copies_get_distinct_visible_names_and_keep_their_source_geometry() {
+    let part = example_part();
+    for (kind, label) in [
+        ("wrapped_pocket", None),
+        ("adaptive", Some("仕".repeat(OPERATION_NAME_LIMIT))),
+    ] {
+        let mut draft = Draft::new("drum.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        let request = json!({"kind":kind, "setup":"top"});
+        let result = draft.edit("add", None, &request, None, &part).unwrap();
+        let id = result["opId"].as_str().unwrap();
+        if let Some(name) = &label {
+            draft
+                .edit("edit", Some(id), &json!({"name":name}), None, &part)
+                .unwrap();
+        }
+        let source = draft.engine.operations[0].clone();
+        let original = catalog::operation_display_name(Some(&draft), &source, &Value::Null);
+        for _ in 0..2 {
+            draft
+                .edit("duplicate", Some(id), &json!({}), None, &part)
+                .unwrap();
+        }
+        let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
+        let names: Vec<_> = restored
+            .engine
+            .operations
+            .iter()
+            .map(|op| {
+                assert_eq!(json!(op.targets), json!(source.targets));
+                catalog::operation_display_name(Some(&restored), op, &Value::Null)
+            })
+            .collect();
+        assert_eq!(names[0], original);
+        assert!(
+            names.iter().any(|name| name.ends_with(" copy")),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name.ends_with(" copy 2")),
+            "{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .all(|name| name.chars().count() <= OPERATION_NAME_LIMIT)
+        );
+    }
+}
+
+#[test]
 fn between_passes_is_pinned_only_when_requested_and_can_be_cleared() {
     let part = example_part();
     let mut draft = Draft::new("plate.step", &part.sha256);

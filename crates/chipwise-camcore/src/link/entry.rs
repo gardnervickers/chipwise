@@ -401,12 +401,11 @@ pub(super) fn air(checks: &Checks<'_, '_, '_>, pose: ToolPose) -> Result<bool, P
     checks.station_air(pose, 0.0)
 }
 
-pub(super) fn axial_approach(
+pub(super) fn axial_motion(
     checks: &Checks<'_, '_, '_>,
     from: ToolPose,
     to: ToolPose,
-    has_previous_motion: bool,
-) -> Result<Option<Vec<Motion>>, PlanError> {
+) -> Option<Motion> {
     // Down a column this operation has already cut there is nothing to
     // plunge into: the descent is fed as a lead, as a withdrawal up it is.
     let fed = if checks.over_own_cut(to) {
@@ -414,9 +413,19 @@ pub(super) fn axial_approach(
     } else {
         MoveKind::Plunge
     };
-    let Some(motion) = Motion::line(from.tip, to.tip, to.axis, fed) else {
+    Motion::line(from.tip, to.tip, to.axis, fed)
+}
+
+pub(super) fn axial_approach(
+    checks: &Checks<'_, '_, '_>,
+    from: ToolPose,
+    to: ToolPose,
+    has_previous_motion: bool,
+) -> Result<Option<Vec<Motion>>, PlanError> {
+    let Some(motion) = axial_motion(checks, from, to) else {
         return Ok(Some(Vec::new()));
     };
+    let fed = motion.kind;
     // The first approach of a path splits like any other. Its rapid part
     // starts at the top of this same column, where the post has already
     // positioned the tool, as it does for the hole strategies that have

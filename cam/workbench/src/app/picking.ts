@@ -643,10 +643,11 @@ export function hover(detail: any) {
 }
 
 export function click(detail: any) {
-  if (inspectionHere()) {
-    const center = inspectionPoint(detail.x, detail.y);
-    if (center) setSection({center});
-    else toast('No model face or section at this point.');
+  const inspection = inspectionHere();
+  if (inspection) {
+    const picked = inspectionPoint(detail.x, detail.y);
+    if (picked) setSection(picked);
+    else toast(inspection.mode === 'surface' ? 'Pick a model surface.' : 'No model face or section at this point.');
     return;
   }
   // During a setup change a hit on the outgoing part belongs to neither

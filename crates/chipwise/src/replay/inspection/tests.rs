@@ -19,6 +19,10 @@ const BOX: StockShape = StockShape::Box {
 const CENTER: [f64; 3] = [0., 0., -0.125];
 
 fn target() -> PartMesh {
+    target_mapped(|point| point)
+}
+
+fn target_mapped(map: impl Fn(Point) -> Point) -> PartMesh {
     // Deliberately extends beyond the blank on +X.
     let points = (0..8)
         .map(|i| {
@@ -28,6 +32,7 @@ fn target() -> PartMesh {
                 if i & 4 == 0 { -0.375 } else { -0.0625 },
             ]
         })
+        .map(map)
         .collect();
     PartMesh::new(
         points,
@@ -68,6 +73,17 @@ fn whole_from(
     spacing: Option<f64>,
     previous: Option<StockTransfer<'_>>,
 ) -> Unjudged {
+    whole_against(shape, moves, tools, spacing, previous, &target())
+}
+
+fn whole_against(
+    shape: StockShape,
+    moves: &[JointMove],
+    tools: &[Tool],
+    spacing: Option<f64>,
+    previous: Option<StockTransfer<'_>>,
+    part: &PartMesh,
+) -> Unjudged {
     let moves = moves
         .iter()
         .enumerate()
@@ -83,7 +99,7 @@ fn whole_from(
         &moves,
         shape,
         tools,
-        Some(&target()),
+        Some(part),
         Settings {
             spacing,
             ..Settings::default()
@@ -94,6 +110,106 @@ fn whole_from(
         None,
     )
     .unwrap()
+}
+
+#[test]
+fn point_samples_distinguish_floor_excess_removed_stock_and_probe_limits() {
+    let p = playback(vec![pass(0, [-2., 0.], [2., 0.])]);
+    let read = |point, normal, reach, clock| {
+        p.inspect_surface(point, normal, reach, clock, &NEVER_CANCELED)
+            .unwrap()
+    };
+    let floor = [-0.125, 0., -0.0625];
+    let top = read(floor, [0., 0., 1.], 0.25, 0.);
+    assert_eq!(top.stock, SurfaceStock::Estimated(0.0625));
+    assert_eq!(top.sample_mm, Some(0.25 / SIZE as f64));
+    assert!(top.pitch_mm.unwrap().into_iter().all(|pitch| pitch < 0.005));
+    assert_eq!(
+        read(floor, [0., 0., 1.], 0.25, 0.8).stock,
+        SurfaceStock::NoneDetected
+    );
+    let wall = [-0.25, 0., -0.25];
+    assert_eq!(
+        read(wall, [1., 0., 0.], 0.25, 1.).stock,
+        SurfaceStock::AtLimit
+    );
+    assert_eq!(
+        read([1.125, 0., -0.25], [1., 0., 0.], 0.25, 1.).stock,
+        SurfaceStock::NoneDetected
+    );
+    for (point, normal) in [([0.; 3], [0., 0., 1.]), (floor, [0., 1., 0.])] {
+        let unavailable = read(point, normal, 0.25, 0.);
+        assert_eq!(unavailable.stock, SurfaceStock::UnresolvedSurface);
+        assert!(unavailable.pitch_mm.is_none());
+    }
+}
+
+#[test]
+fn oriented_surface_measures_along_the_picked_normal() {
+    let rotate = |[x, y, z]: Point| [x, 0.8 * y - 0.6 * z, 0.6 * y + 0.8 * z];
+    let target = target_mapped(rotate);
+    let point = rotate([0., -1. / 48., -0.0625]);
+    let normal = rotate([0., 0., 1.]);
+    let mut cut = pass(0, [-2., point[1]], [2., point[1]]);
+    cut.from[2] = -0.025;
+    cut.to[2] = -0.025;
+    let mut p = playback(vec![cut]);
+    p.stock = whole_against(BOX, &p.motion.moves, &p.tools, None, None, &target).into();
+
+    // The uncut layer exceeds the first window's 0.0625 mm reach, while
+    // the partial cut fits inside it. Both use the same normal-ray phase.
+    // A global-Z probe would report different amounts.
+    for (clock, height) in [(0.1, 0.), (0.9, -0.025)] {
+        let result = p
+            .inspect_surface(point, normal, 0.25, clock, &NEVER_CANCELED)
+            .unwrap();
+        let SurfaceStock::Estimated(value) = result.stock else {
+            panic!("{result:?}")
+        };
+        let expected = (height - point[2]) / normal[2];
+        let max_pitch = result.pitch_mm.unwrap().into_iter().fold(0.0, f64::max);
+        assert!(
+            (expected - value).abs() <= max_pitch,
+            "{value} vs {expected}"
+        );
+        // Compare the two-stage result to a single full-width replay at
+        // identical coordinates, pitch and sample phase.
+        let at = |d| add(point, scale(normal, d));
+        let (_, full) = p
+            .inspection_window(
+                at(0.125),
+                scale(normal, 0.125).map(f64::abs),
+                0.25,
+                1,
+                &mut InspectionResources::new(InspectionBudget::surface()),
+                &NEVER_CANCELED,
+            )
+            .unwrap();
+        let full = full.unwrap();
+        let step = result.sample_mm.unwrap();
+        let clear = (0..SIZE)
+            .find(|&i| !full.contains(at((i as f64 + 0.5) * step), clock))
+            .unwrap();
+        assert_eq!(value, clear as f64 * step);
+    }
+}
+
+#[test]
+fn surface_probe_stops_at_a_gap_beyond_the_first_window() {
+    let play = playback(vec![pass(1, [-0.375, -1.], [-0.375, 1.])]);
+    let wall = [-0.25, 0., -0.125];
+    let sample = |clock| {
+        play.inspect_surface(wall, [-1., 0., 0.], 0.2, clock, &NEVER_CANCELED)
+            .unwrap()
+    };
+    assert_eq!(sample(0.).stock, SurfaceStock::AtLimit);
+    let result = sample(1.);
+    let SurfaceStock::Estimated(thickness) = result.stock else {
+        panic!("{result:?}")
+    };
+    // The 0.125 mm cutter leaves its near edge at -0.3125 and the
+    // other side of the gap at -0.4375, inside the 0.2 mm probe.
+    assert!((thickness - 0.0625).abs() <= result.sample_mm.unwrap());
 }
 
 #[test]
@@ -205,6 +321,7 @@ fn playback_on(shape: StockShape, moves: Vec<JointMove>) -> Playback {
         transferred: false,
         volume_key: None,
         inspection: Some(Source::Blank(shape)),
+        inspection_deflection_mm: None,
     }
 }
 
@@ -521,7 +638,7 @@ fn fine_section_of_large_bar_fits_even_when_the_whole_grid_is_refused() {
 }
 
 #[test]
-fn excessive_curved_work_is_refused_even_if_the_endpoints_are_remote() {
+fn long_arc_keeps_the_cut_between_remote_endpoints() {
     let mut arc = pass(1, [40., -40.], [-40., -40.]);
     arc.kind = MoveKind::Arc {
         center: [0., -40., -0.1875],
@@ -529,11 +646,17 @@ fn excessive_curved_work_is_refused_even_if_the_endpoints_are_remote() {
         sweep: PI,
     };
     let play = playback(vec![arc]);
-    let result = play.inspect_stock(SectionPlane::Xy, CENTER, 0.1, 1., &NEVER_CANCELED);
-    let Err(ReplayError::Failed(finding)) = result else {
-        panic!("expected the fine sweep to exceed its subdivision budget");
+    let center = [0., 0.05, CENTER[2]];
+    let read = |clock| {
+        play.inspect_stock(SectionPlane::Xy, center, 0.1, clock, &NEVER_CANCELED)
+            .unwrap()
     };
-    assert!(finding.detail.as_deref().unwrap().contains("budget"));
+    let on_arc = 48 * SIZE + SIZE / 2;
+    let beyond_tool = 235 * SIZE + SIZE / 2;
+    assert_eq!(read(0.1).stock[on_arc], 1);
+    let after = read(1.);
+    assert_eq!(after.stock[on_arc], 0);
+    assert_eq!(after.stock[beyond_tool], 1);
 }
 
 #[test]
@@ -592,11 +715,16 @@ fn narrow_overlapping_sweeps_fit_without_changing_first_removal() {
     repeated.op = Some(1);
     play.motion.moves.resize(16_385, repeated);
     let clock = play.motion.moves.len() as f64;
-    let native_window = window(BOX, 2, CENTER, 1.5).unwrap();
+    let native_window = window(BOX, CENTER, [0.75, 0.75, 0.], 1.5).unwrap();
     assert!(
-        play.sweep_window(native_window, clock as usize, &NEVER_CANCELED)
-            .unwrap()
-            .sweep_count()
+        play.sweep_window(
+            native_window,
+            clock as usize,
+            &mut InspectionBudget::default(),
+            &NEVER_CANCELED,
+        )
+        .unwrap()
+        .sweep_count()
             > 16_384
     );
     let result = section(&play);

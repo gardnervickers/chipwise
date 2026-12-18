@@ -32,7 +32,10 @@ pub fn starting_parameters(
         | CutModel::Smallest(CutKind::Roughing) => {
             let (walls, floors) = preferences.finish_allowance.values();
             exposed(&fields::LEAVE_WALLS, walls, "job");
-            exposed(&fields::LEAVE_FLOORS, floors, "job");
+            match crate::operation_settings::inherited_roughing_floor_stock(op.kind, floors) {
+                Some(mm) => exposed(&fields::LEAVE_FLOORS, mm, "job"),
+                None => exposed(&fields::LEAVE_FLOORS, NO_STOCK_ALLOWANCE_MM, "auto"),
+            }
             if model == CutModel::Roughing
                 && let Some(diameter) = tool["diameter"].as_f64()
             {

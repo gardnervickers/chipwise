@@ -82,6 +82,169 @@ pub(super) fn geometry(
 mod tests {
     use super::*;
     use crate::{GeometryChain, OperationTargets, Setup, TargetFilter, analyse_step, plan};
+    use chipwise_geom::{Point2, Point3};
+
+    #[test]
+    fn floor_selectors_agree_on_a_round_slot_with_a_sloped_rim() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/sloped-rim-slot.step"
+        ))
+        .unwrap();
+        let (s, c) = chipwise_trig::sin_cos(27_f64.to_radians());
+        let (u, v) = chipwise_trig::sin_cos(23_f64.to_radians());
+        let setup = json!({
+            "rotation":[[v,u*c,u*s],[-u,v*c,v*s],[0.,-s,c]],
+            "origin_model":[0.,0.,0.],
+            "stock":{"min":[-40.,-40.,-10.],"max":[40.,40.,30.]}
+        });
+        let floor = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["kind"] == "plane"
+                    && serde_json::from_value::<[f64; 3]>(f["centroid"].clone()).is_ok_and(|p| {
+                        Point3::from_array(p).distance(Point3::new(0., -5. * s, 5. * c)) < 0.001
+                    })
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let mut wires = part.face_chains(floor as usize).unwrap();
+        assert_eq!(wires.len(), 1);
+        let wire = wires.pop().unwrap();
+        let mut reversed = wire.clone();
+        reversed.reversed = !reversed.reversed;
+        let resolve = |targets, templates| {
+            super::super::geometry(
+                &Operation {
+                    targets: Some(targets),
+                    ..Operation::new(OpKind::Slot)
+                },
+                templates,
+                &SurfaceTargets::new(&part, &setup),
+            )
+            .unwrap()
+        };
+        let face = resolve(
+            OperationTargets {
+                faces: vec![floor],
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(face["ends"], json!(["round", "round"]));
+        assert_eq!(face["target_faces"], json!([floor]));
+        for (key, expected) in [("width", 6.), ("length", 16.), ("floor_z", 5.)] {
+            assert!(
+                (face[key].as_f64().unwrap() - expected).abs() < 1e-8,
+                "{key}: {face}"
+            );
+        }
+        let ab = ["a", "b"]
+            .map(|key| Point2::from_array(serde_json::from_value(face[key].clone()).unwrap()));
+        for end in [-5., 5.] {
+            let expected = Point2::new(end * v, -end * u);
+            assert!(ab.iter().any(|a| a.distance(expected) < 1e-8));
+        }
+        let expected_top = 12. + 8. * chipwise_trig::tan(15_f64.to_radians());
+        let rim_z = face["rim_z"].as_f64().unwrap();
+        let deflection = part.mesh["deflection_mm"].as_f64().unwrap();
+        assert!(
+            (expected_top - 1e-8..=expected_top + deflection + 1e-8).contains(&rim_z),
+            "{face}"
+        );
+        assert_eq!(face["slot_mesh_reserve_mm"], part.mesh["deflection_mm"]);
+        for targets in [
+            OperationTargets {
+                face_contours: Some(super::super::FaceContours {
+                    faces: vec![floor as usize],
+                    loops: super::super::FaceContourLoops::Outer,
+                }),
+                ..Default::default()
+            },
+            OperationTargets {
+                edges: wire.edges,
+                ..Default::default()
+            },
+            OperationTargets {
+                chains: vec![reversed],
+                ..Default::default()
+            },
+        ] {
+            let mut resolved = resolve(targets, &[]);
+            let mut expected = face.clone();
+            // Explicitly reversed chains keep the user's own sense as evidence.
+            assert_eq!(resolved["resolved_chains"].as_array().unwrap().len(), 1);
+            resolved.as_object_mut().unwrap().remove("resolved_chains");
+            expected.as_object_mut().unwrap().remove("resolved_chains");
+            assert_eq!(resolved, expected);
+        }
+
+        let mut template = face.clone();
+        template["features"] = json!(["recognized-slot"]);
+        template["rim_z"] = json!(rim_z - 1.);
+        template["top_z"] = json!(rim_z + 2.);
+        let mut templates = [template];
+        guide_chains::bound_slot_rims(&mut templates, &SurfaceTargets::new(&part, &setup));
+        for targets in [
+            OperationTargets {
+                filter: Some(TargetFilter::One("allSlots".into())),
+                ..Default::default()
+            },
+            OperationTargets {
+                features: vec!["recognized-slot".into()],
+                ..Default::default()
+            },
+        ] {
+            let resolved = resolve(targets, &templates);
+            assert_eq!(resolved["features"], templates[0]["features"]);
+            for key in ["top_z", "rim_z", "floor_z", "target_faces"] {
+                assert_eq!(resolved[key], face[key], "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fillet_at_each_corner_does_not_form_a_round_slot_wire() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/filleted-slot.step"
+        ))
+        .unwrap();
+        let floor = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["kind"] == "plane"
+                    && f["direction"][2].as_f64() == Some(1.)
+                    && f["centroid"][2].as_f64() == Some(5.)
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let setup = json!({
+            "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "origin_model":[0.,0.,0.],
+            "stock":{"min":[-40.,-40.,-10.],"max":[40.,40.,30.]}
+        });
+        let refusal = super::super::geometry(
+            &Operation {
+                targets: Some(OperationTargets {
+                    faces: vec![floor],
+                    ..Default::default()
+                }),
+                ..Operation::new(OpKind::Slot)
+            },
+            &[],
+            &SurfaceTargets::new(&part, &setup),
+        )
+        .unwrap_err();
+        assert!(
+            refusal.contains("complete straight-slot outline"),
+            "{refusal}"
+        );
+    }
 
     #[test]
     fn indexed_slots_belong_to_the_cutting_plane_and_all_selectors_agree() {

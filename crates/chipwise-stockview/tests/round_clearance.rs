@@ -8,6 +8,68 @@ use std::f64::consts::TAU;
 use support::{axis, flat, p};
 
 #[test]
+fn round_material_stays_enclosed_after_cutting_in_any_frame() {
+    use chipwise_stockview::DexelStock;
+    use support::{commit, lines, path, settings, table};
+
+    // Exercise both an indexed approach to a distant feature and a blank
+    // whose end caps and curved side all run obliquely through the grid.
+    for (center, bar, pitch) in [
+        (Vec3::ZERO, Unit3::X, 0.125),
+        (p(-7.25, 1.5, 12.), axis(p(-2., 1., 3.)), 0.31),
+    ] {
+        let (u, v) = bar.any_orthonormal_pair();
+        let blank = StockBlank::Cylinder {
+            start: center - bar.get() * 7.,
+            end: center + bar.get() * 7.,
+            radius: 5.,
+        };
+        let stock = DexelStock::new(blank, settings(pitch)).unwrap();
+        let near = center - bar.get() * 4.;
+        let bore = path(
+            "bore",
+            "mill",
+            vec![lines(u, &[near + u.get() * 6., near + u.get() * 2.])],
+        );
+        let cut = commit(&stock, &bore, &table(&[("mill", flat(1., 6.))]));
+        let envelope = cut.enclosing_blank().expect("round seed survives a cut");
+        assert_eq!(stock.enclosing_blank(), Some(envelope));
+        let mesh = chipwise_stockview::StockModel::mesh(&cut).unwrap().unwrap();
+        let StockBlank::Cylinder { start, end, radius } = envelope else {
+            panic!("missing cylindrical enclosure");
+        };
+        for &vertex in mesh.vertices() {
+            let along = (vertex - start).dot(bar.get());
+            let radial = (vertex - start).cross(bar.get()).length();
+            assert!(
+                along >= -1e-10 && along <= start.distance(end) + 1e-10,
+                "{along}"
+            );
+            assert!(radial <= radius + 1e-10, "{radial} > {radius}");
+        }
+        let mut extends_past_seed = false;
+        for i in 0..24 {
+            let (s, c) = (TAU * (i as f64 + 0.25) / 24.).sin_cos();
+            let radial = axis(u.get() * c + v.get() * s);
+            let far = center + bar.get() * 4. + radial.get() * 5.75;
+            // The tip has a 0.4 mm clearance even allowing for ray width.
+            assert!(envelope.support_from(far, radial) < -0.4);
+            for direction in [radial, bar, -bar, axis(radial.get() + bar.get() * s)] {
+                // The independent oracle scans all remaining ray intervals,
+                // including each cell's transverse extent.
+                let [_, upper] = cut.material_extent(direction).unwrap().unwrap();
+                assert!(upper <= envelope.support_from(Vec3::ZERO, direction) + 1e-10);
+                extends_past_seed |= upper > blank.support_from(Vec3::ZERO, direction) + 1e-4;
+            }
+        }
+        assert!(
+            extends_past_seed,
+            "the nominal cylinder alone would be unsafe"
+        );
+    }
+}
+
+#[test]
 fn round_stock_clearance_covers_the_whole_circumference_and_sweep() {
     for (center, normal, radius, tolerance) in [
         (Vec3::ZERO, Unit3::Z, 10.0, 0.05),

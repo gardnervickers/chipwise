@@ -762,6 +762,12 @@ fn with_operation_steps(mut kinds: Value) -> Value {
 /// toolpath whose top and bottom can both be set drops the typed band.
 fn height_band(kind: &mut Value) {
     use chipwise_cam::spec::settings::{CLEARANCE, FLOOR_Z, HEIGHT, RETRACT};
+    // A rotating path uses radii. A disabled Z coordinate inherited from
+    // the shared inspector is unrelated to its actual retract or cut.
+    let radial = kind["id"]
+        .as_str()
+        .and_then(chipwise_cam::spec::spec_for_client)
+        .is_some_and(|strategy| strategy.turns_during_cut);
     let settable = |slot: &str| {
         kind["schema"]["heights"]["heights"]
             .as_array()
@@ -775,7 +781,7 @@ fn height_band(kind: &mut Value) {
         ("retract", &RETRACT),
         ("bottom", &FLOOR_Z),
     ] {
-        if settable(slot) {
+        if radial || settable(slot) {
             typed.push(setting.client);
         }
     }
@@ -1048,6 +1054,13 @@ mod tests {
         assert_eq!(figure("flatFinish", LEAVE_WALLS.client), "wallFoot");
         assert_eq!(figure("contour", LEAVE_FLOORS.client), "floorFoot");
         assert_eq!(figure("adaptive", LEAVE_FLOORS.client), "floorSkin");
+        assert_eq!(figure("wrapped_pocket", LEAVE_FLOORS.client), "floorSkin");
+        assert!(
+            field("wrapped_pocket", LEAVE_FLOORS.client)["help"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("rounded end")
+        );
         assert!(
             field("adaptive", LEAVE_FLOORS.client)["help"]["text"]
                 .as_str()
@@ -1386,6 +1399,32 @@ mod tests {
             );
         }
         assert!(banded >= 5, "the 3D finishing kinds set top and bottom");
+    }
+
+    #[test]
+    fn turning_cuts_show_radial_heights_without_planar_z_fields() {
+        let mut seen = 0;
+        for kind in manifest()["toolpathKinds"].as_array().unwrap() {
+            let Some(strategy) = kind["id"]
+                .as_str()
+                .and_then(chipwise_cam::spec::spec_for_client)
+                .filter(|spec| spec.turns_during_cut)
+            else {
+                continue;
+            };
+            seen += 1;
+            assert!(strategy.heights.clearance);
+            let fields = kind["schema"]["fields"].as_array().unwrap();
+            assert!(fields.iter().any(|f| f["key"] == "heights"));
+            assert!(
+                !fields
+                    .iter()
+                    .any(|f| matches!(f["key"].as_str(), Some("clearance" | "retract" | "floorZ"))),
+                "{}",
+                kind["id"]
+            );
+        }
+        assert!(seen >= 4);
     }
 
     /// Feeds are one table in the Tool step, always shown, and every

@@ -45,6 +45,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+const OPERATION_NAME_LIMIT: usize = 160;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Draft {
     pub engine: Job,
@@ -854,22 +856,8 @@ impl Draft {
                 let after = optional_text(body, "after")?;
                 let before = optional_text(body, "before")?;
                 let id = Uuid::new_v4().to_string();
-                let base = catalog::operation_name(kind, &Value::Null);
-                let existing: BTreeSet<_> = self
-                    .engine
-                    .operations
-                    .iter()
-                    .filter(|op| !self.is_deleted(&op.id))
-                    .map(|op| catalog::operation_display_name(Some(self), op, &Value::Null))
-                    .collect();
-                let name = if existing.contains(&base) {
-                    (2..)
-                        .map(|n| format!("{base} {n}"))
-                        .find(|candidate| !existing.contains(candidate))
-                        .unwrap()
-                } else {
-                    base
-                };
+                let name =
+                    self.available_operation_name(&catalog::operation_name(kind, &Value::Null), "");
                 let edit = OpEdit {
                     kind: Some(kind.into()),
                     ..OpEdit::default()
@@ -936,10 +924,13 @@ impl Draft {
                 validate_op_selections(&op, self.ops.get(id), Some(part))?;
                 let mut edit = self.ops.get(id).cloned().unwrap_or_default();
                 edit.duplicate_of = Some(id.into());
-                if let Some(name) = &mut edit.name {
-                    name.push_str(" copy");
-                }
+                let source = catalog::operation_display_name(Some(self), &op, &Value::Null);
+                let name = self.available_operation_name(&source, " copy");
                 op = op.copy_for_insert();
+                op.name.clone_from(&name);
+                if edit.name.is_some() {
+                    edit.name = Some(name);
+                }
                 op.id = Uuid::new_v4().to_string();
                 let new_id = op.id.clone();
                 self.insert(op, edit, Some(id), None)?;
@@ -1171,6 +1162,34 @@ impl Draft {
             return Ok(index);
         }
         Err("That operation is no longer available in this job.".into())
+    }
+
+    // An authored label can live on the operation or on its edited overlay.
+    // Allocate against the same names the operator sees across the whole job.
+    fn available_operation_name(&self, base: &str, suffix: &str) -> String {
+        let existing: BTreeSet<_> = self
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !self.is_deleted(&op.id))
+            .map(|op| catalog::operation_display_name(Some(self), op, &Value::Null))
+            .collect();
+        (1..)
+            .map(|n| {
+                let end = if n == 1 {
+                    suffix.to_owned()
+                } else {
+                    format!("{suffix} {n}")
+                };
+                let mut name: String = base
+                    .chars()
+                    .take(OPERATION_NAME_LIMIT - end.chars().count())
+                    .collect();
+                name.push_str(&end);
+                name
+            })
+            .find(|name| !existing.contains(name))
+            .unwrap()
     }
 
     fn visible_in_setup(&self, setup: &str) -> Vec<String> {
@@ -1414,8 +1433,10 @@ impl Draft {
             edit.enabled_edited = true;
         }
         if let Some(name) = optional_text(body, "name")? {
-            if name.trim().is_empty() || name.chars().count() > 160 {
-                return Err("name must contain between 1 and 160 characters".into());
+            if name.trim().is_empty() || name.chars().count() > OPERATION_NAME_LIMIT {
+                return Err(format!(
+                    "name must contain between 1 and {OPERATION_NAME_LIMIT} characters"
+                ));
             }
             edit.name = Some(name.into());
         }

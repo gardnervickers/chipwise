@@ -611,6 +611,16 @@ fn projection_fit_smoothing_and_link_options_change_the_key() {
         assert_ne!(direct, base);
         assert_ne!(direct, standard);
         assert_ne!(standard, compute(&changed_linker));
+        let low = mesh(3., FaceId(0));
+        let high = mesh(6., FaceId(0));
+        let below = default_linker.clone().with_retract_support([&low]);
+        let above = default_linker.clone().with_retract_support([&high]);
+        assert_ne!(standard, compute(&below));
+        assert_ne!(compute(&below), compute(&above));
+        assert_ne!(
+            compute(&below.with_local_stock()),
+            compute(&above.with_local_stock())
+        );
     });
 }
 

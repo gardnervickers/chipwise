@@ -2,6 +2,7 @@
 //! wall faces. The slot can lie at any angle in the operation plane.
 use super::SurfaceTargets;
 use chipwise_geom::{Point2, Point3};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const EPS: f64 = 0.002;
@@ -53,13 +54,14 @@ pub(super) fn rectangular_slot(lines: &[(Point2, Point2)]) -> Option<(Point2, Po
     Some((mid + along * x.0, mid + along * x.1, width))
 }
 
-pub(super) fn from_floor(
-    ids: &[String],
-    floor_z: f64,
-    surface: &SurfaceTargets<'_>,
-) -> Option<Value> {
+pub(super) struct FloorSlot {
+    pub(super) geometry: Value,
+    sampled_rim_z: f64,
+}
+
+pub(super) fn from_floor(ids: &[String], surface: &SurfaceTargets<'_>) -> Option<FloorSlot> {
     let transform = crate::plan::setup_transform(surface.setup).ok()?;
-    let axis: [f64; 3] = serde_json::from_value(surface.setup["rotation"][2].clone()).ok()?;
+    let axis = Point3::from_array(<[f64; 3]>::deserialize(&surface.setup["rotation"][2]).ok()?);
     let mesh = &surface.part.mesh;
     let indices = ids
         .iter()
@@ -71,7 +73,7 @@ pub(super) fn from_floor(
     let face = |id: &Value| faces.iter().find(|f| &f["id"] == id);
     let axial = |f: &Value| {
         let dir: [f64; 3] = serde_json::from_value(f["direction"].clone()).ok()?;
-        Some(Point3::from_array(dir).dot(Point3::from_array(axis)))
+        Some(Point3::from_array(dir).dot(axis))
     };
     let floor = owners(*first)?.iter().find(|id| {
         face(id).is_some_and(|f| f["kind"] == "plane" && axial(f).is_some_and(|a| a > 0.999999))
@@ -90,8 +92,10 @@ pub(super) fn from_floor(
             .ok()
             .map(&transform)
     };
+    let floor_z = local(&mesh["chamfer_edges"][*first]["start"])?[2];
     let mut rim = f64::NEG_INFINITY;
     let mut lowest_rim = f64::INFINITY;
+    let mut rim_can_peak_between_samples = false;
     let mut caps: Vec<(Point2, f64, f64)> = Vec::new();
     let mut lines = Vec::new();
     for i in indices {
@@ -118,9 +122,8 @@ pub(super) fn from_floor(
             }
             lines.push((a, b));
         }
-        let [start, count] =
-            serde_json::from_value::<[usize; 2]>(mesh["faces"][wall_id.as_u64()? as usize].clone())
-                .ok()?;
+        let wall_index = wall_id.as_u64()? as usize;
+        let [start, count] = <[usize; 2]>::deserialize(&mesh["faces"][wall_index]).ok()?;
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         for index in
@@ -141,31 +144,54 @@ pub(super) fn from_floor(
         }
         rim = rim.max(hi);
         lowest_rim = lowest_rim.min(hi);
+        rim_can_peak_between_samples |= !trim_extrema_are_sampled(mesh, wall_index, axis);
     }
-    if caps.is_empty() {
-        // A square-ended keyway in a round journal has lower side walls
-        // than end walls. Use the highest rim for tool reach.
+    // The floor wire establishes the slot in XY. Tool reach uses the
+    // highest point of the surrounding vertical walls in this same frame.
+    let sampled_rim_z = rim;
+    if rim_can_peak_between_samples || rim - lowest_rim > EPS {
+        rim += mesh["deflection_mm"].as_f64().filter(|v| *v >= 0.)?;
+    }
+    let rounded = !caps.is_empty();
+    let (a, b, width, ends) = if rounded {
+        let (a, b, radius) = measure(&caps, lines, face(floor)?["area"].as_f64()?)?;
+        (a, b, 2. * radius, ["round"; 2])
+    } else {
         let (a, b, width) = rectangular_slot(&lines)?;
-        // A curved rim can peak between the mesh vertices.
-        if rim - lowest_rim > EPS {
-            rim += mesh["deflection_mm"].as_f64()?;
-        }
-        return Some(
-            json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),
-            "width":width,"length":a.distance(b),"ends":["square","square"],"top_z":rim,
-            "rim_z":rim,"floor_z":floor_z,"bottom":"blind","faces":[floor],"target_faces":[floor]}),
-        );
+        (a, b, width, ["square"; 2])
+    };
+    let length = a.distance(b) + if rounded { width } else { 0. };
+    let mut geometry = json!({
+        "kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),
+        "width":width,"length":length,"ends":ends,"top_z":rim,"rim_z":rim,
+        "floor_z":floor_z,"bottom":"blind","faces":[floor],"target_faces":[floor]
+    });
+    if rounded {
+        geometry["slot_mesh_reserve_mm"] = mesh["deflection_mm"].clone();
     }
-    if rim - lowest_rim > EPS {
-        return None;
-    }
-    let (a, b, ra) = measure(&caps, lines, face(floor)?["area"].as_f64()?)?;
-    let length = a.distance(b);
-    Some(
-        json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),"width":2.*ra,"length":length+2.*ra,
-        "ends":["round","round"],"top_z":rim,"rim_z":rim,"floor_z":floor_z,"bottom":"blind",
-        "faces":[floor],"target_faces":[floor],"slot_mesh_reserve_mm":mesh["deflection_mm"]}),
-    )
+    Some(FloorSlot {
+        geometry,
+        sampled_rim_z,
+    })
+}
+
+/// Height on a vertical plane or cylinder attains its maximum at the trim.
+/// Mesh trim vertices contain the extrema of lines and level circular arcs.
+/// A tilted arc, other curve, or unknown trim needs the mesh deflection reserve.
+fn trim_extrema_are_sampled(mesh: &Value, wall: usize, axis: Point3) -> bool {
+    let Ok(wires) = Vec::<Vec<(usize, bool)>>::deserialize(&mesh["face_wires"][wall]) else {
+        return false;
+    };
+    !wires.is_empty()
+        && wires.iter().flatten().all(|&(id, _)| {
+            let edge = &mesh["chamfer_edges"][id];
+            let Some(circle) = edge.get("circle") else {
+                return false;
+            };
+            circle.is_null()
+                || <[f64; 3]>::deserialize(&circle["axis"])
+                    .is_ok_and(|normal| axis.cross(Point3::from_array(normal)).length() < 1e-12)
+        })
 }
 
 /// A closed rim has the same vertical walls as its floor. Follow these faces to
@@ -221,12 +247,13 @@ pub(super) fn from_rim(
                 .iter()
                 .map(|s| s.trim_start_matches("edge-").to_owned())
                 .collect::<Vec<_>>();
-            let Some(slot) = from_floor(&ids, h, surface) else {
+            let Some(floor_slot) = from_floor(&ids, surface) else {
                 continue;
             };
-            if (slot["rim_z"].as_f64()? - z).abs() > EPS {
+            if (floor_slot.sampled_rim_z - z).abs() > EPS {
                 continue;
             }
+            let slot = floor_slot.geometry;
             let a = Point2::from_array(serde_json::from_value(slot["a"].clone()).ok()?);
             let b = Point2::from_array(serde_json::from_value(slot["b"].clone()).ok()?);
             if slot["ends"][0] == "square" {

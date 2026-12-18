@@ -66,6 +66,16 @@ stock and model masks. The grid is anchored to the blank with about 64 cells
 across the window. Actual XYZ pitches are returned. The sample count alone tells
 you little about resolved detail.
 
+For **Inspect stock → Surface**, `Playback::inspect_surface` takes a point
+on the target mesh, its triangle normal in setup coordinates, a reach of
+0.1–100 mm and the same clock and cancellation flag. It checks which side
+of the solid is outside and follows the attached stock up to the first
+gap. A wall across that gap contributes nothing. `SurfaceStock` distinguishes
+an estimate, no stock detected, stock through the reach, another target
+boundary and an ambiguous pick. A client can use the local grid pitch,
+ray spacing and target mesh deflection to explain how much detail is
+resolvable. A single ray can miss neighboring peaks.
+
 The workbench can highlight the first cutting move to remove each sample.
 **Removed by** filters those samples by operation in the current setup up to
 the playhead. Earlier setups supply the incoming stock. A second pass through
@@ -109,6 +119,18 @@ an edit. Choosing a fresh Pattern clears the old Linking choice. Pass angle
 applies to rows. Waterline's flat-area stepover controls the rows across
 detected flats, while axial spacing controls the levels on the walls.
 
+[Mill slot](../crates/chipwise-cam/src/operation_targets/slot.rs) can use
+a planar round-ended floor with straight vertical walls even when the rim
+follows a curved surface. The lower boundary establishes the slot geometry.
+The highest point of the upper trim matters for tool reach.
+
+For [Wrapped pocket](../crates/chipwise-cam/src/engine/wrapped_pocket.rs),
+**Leave on floors** defaults to zero. A positive allowance increases the
+cut radius on each cylindrical floor and raises each selected tangent end
+along its own normal. The wrap reference radius and wall allowance stay
+fixed. For example, leaving 0.30 mm on an R22 floor in an R28 bar gives
+an R22.30 cut and a depth of 5.70 mm at flush tangent ends.
+
 ## Stock during linking
 
 A clear sweep permits travel at the operation's link feed. Machine maximum
@@ -135,6 +157,14 @@ on the same scanline does not change that decision.
 A scheduled pass can enter space opened by earlier cuts. Only moves the
 linker has accepted can remove material for a later check. An approach
 cannot clear its own path, and a rejected or skipped pass earns no credit.
+
+After cutting a cylindrical blank, the native stock provider retains a
+round outer bound with a reserve for sampling and rounding. A position
+inside that bound can still be clear. The linker checks the actual sweep.
+Full automatic retracts account for fixtures in the clearance plane,
+cylinder or sphere used for the move. When an entry fails, a recorded
+attempt and obstacle witness can explain the rejection in the viewport.
+These diagnostic positions never become program moves.
 
 The [linker](../crates/chipwise-camcore/src/link/mod.rs) offers three
 [stock policies](../crates/chipwise-camcore/src/link/options.rs). Incoming

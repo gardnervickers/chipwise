@@ -403,6 +403,7 @@ fn planar_pocket_trims_an_edge_fixture_with_clearance() {
                 name: &case.fixtures[0].name,
                 mesh: &case.fixtures[0].mesh,
                 clearance_mm: clearance,
+                retract_over: false,
             }],
             assembly: &case.tools[0].assembly().unwrap(),
             machine: &profiles::named("xyz").unwrap(),

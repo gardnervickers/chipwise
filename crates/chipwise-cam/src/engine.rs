@@ -1771,8 +1771,6 @@ impl OperationChain<'_> {
         let mut link_options = link_options;
         // Clearance permits a route. Only an explicit air feed can raise its speed.
         link_options.transfers.exact_link_corners = job.exact_link_corners();
-        raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, operation.id())
-            .map_err(invalid)?;
         // When the last facing row puts the shank below the blank top,
         // the linker needs to replay earlier levels. The analytic blank
         // used for ordinary shallow facing cannot accept those cuts.
@@ -1811,40 +1809,6 @@ impl OperationChain<'_> {
             cancellation: self.inputs.cancellation.clone(),
         })
     }
-}
-
-/// The automatic retract surface is sized from the part and stock, so it
-/// can pass through a block the user placed above the stock. Keep it above
-/// the authored keep-outs that apply to the operation. Lower transfers stay
-/// open: the linker proves each one clear of the keep-outs it passes.
-fn raise_transfers_over_keep_outs(
-    options: &mut LinkOptions,
-    op: &OpInput<'_>,
-    setup: &Value,
-    operation: &str,
-) -> Result<(), String> {
-    use chipwise_camcore::link::ClearanceChoice;
-    if options.clearance.surface != ClearanceChoice::Auto {
-        return Ok(());
-    }
-    let Ok(at) = op.chart.lift(chipwise_geom::Point2::ZERO, op.depth) else {
-        return Ok(());
-    };
-    let axis = at.normal.get();
-    let keep_outs = environment::keep_out_meshes(setup, operation)?;
-    let Some(top) = keep_outs
-        .iter()
-        .flat_map(|keep_out| keep_out.mesh.vertices())
-        .max_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)))
-    else {
-        return Ok(());
-    };
-    let floor = *top + axis * options.clearance.safe_distance;
-    let current = options.clearance.retract_floor_point;
-    if current.is_none_or(|point| point.dot(axis) < floor.dot(axis)) {
-        options.clearance.retract_floor_point = Some(floor);
-    }
-    Ok(())
 }
 
 fn prepare_sweep(

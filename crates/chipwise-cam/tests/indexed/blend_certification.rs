@@ -181,6 +181,7 @@ fn certify_at(
             name: &fixture.name,
             mesh: &fixture.mesh,
             clearance_mm: 0.0,
+            retract_over: false,
         })
         .collect();
     product::certify_blending_in(

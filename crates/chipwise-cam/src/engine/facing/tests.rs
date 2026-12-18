@@ -392,6 +392,7 @@ fn post_facing(
             name: &fixture.name,
             mesh: &fixture.mesh,
             clearance_mm: 0.0,
+            retract_over: false,
         })
         .collect();
     let allowance = program.allowances.values().copied().fold(0.0, f64::max);

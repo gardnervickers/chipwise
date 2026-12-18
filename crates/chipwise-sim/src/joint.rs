@@ -1,6 +1,6 @@
 //! Stock verification of timed joint moves on the dexel kernel.
 
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use chipwise_dexel::{
     part::PartMesh,
@@ -65,7 +65,7 @@ impl MachineMoves for Joints<'_> {
             sweeps.toolpath(
                 first,
                 || program.sweep_key(),
-                |sweeps| program.compile_at::<false>(first, sweeps, canceled),
+                |sweeps| program.compile_at::<false>(first, sweeps, None, canceled),
             )?;
             first += path.len();
         }
@@ -142,22 +142,21 @@ impl Joints<'_> {
         &self,
         first: usize,
         sweeps: &mut SweepCompiler<'_>,
+        budget: Option<&mut InspectionBudget>,
         canceled: &AtomicBool,
     ) -> Result<(), SweepError> {
         let machine = self.machine;
         let spacing = sweeps.spacing();
-        // The inspection path compiles the entire program in a single call.
-        // Bound remote curved segments as well as sweeps retained in the slab.
-        let mut remaining = INSPECTION_SEGMENTS;
-        let mut work_left = INSPECTION_SWEEP_WORK;
+        let mut unused = InspectionBudget::default();
+        let InspectionBudget {
+            nodes_left,
+            bytes_left,
+            work_left,
+            bound_surface_error,
+        } = budget.unwrap_or(&mut unused);
         let mut charged = 0;
         let mut charge = |sweeps: &SweepCompiler<'_>| -> Result<(), SweepError> {
-            sweeps.charge_local_sweeps(
-                charged,
-                INSPECTION_SWEEP_BYTES,
-                &mut work_left,
-                canceled,
-            )?;
+            sweeps.charge_local_sweeps(charged, bytes_left, work_left, canceled)?;
             charged = sweeps.sweep_count();
             Ok(())
         };
@@ -197,25 +196,27 @@ impl Joints<'_> {
                 // needs: on a turn a long holder needs many, the cutter few.
                 let reaches = sweeps.layer_reaches(tool).unwrap_or_default();
                 let mut pieces = Vec::new();
+                let mut move_nodes_left = INSPECTION_MOVE_NODES;
                 for (layer, &extent) in reaches.iter().enumerate() {
-                    let samples = if INSPECTION {
-                        let limit = remaining.min(INSPECTION_MOVE_SEGMENTS - pieces.len());
-                        let samples = movement
-                            .samples_bounded_until(machine, spacing, extent.min(reach), limit + 1, canceled)
+                    if INSPECTION {
+                        let spans = movement
+                            .inspection_spans_until(
+                                machine, spacing, extent.min(reach), *bound_surface_error, nodes_left, &mut move_nodes_left,
+                                canceled, |midpoint, pad| sweeps.inspection_layer_misses(tool, layer, midpoint, pad),
+                            )
                             .map_err(|error| format!("Stock inspection could not subdivide this motion within its budget: {error}"))?;
-                        remaining -= samples.len() - 1;
-                        samples
+                        pieces.extend(spans.into_iter().map(|(from, to)| (layer, from, to)));
                     } else {
-                        movement
+                        let samples = movement
                             .samples_with_extent_until(
                                 machine,
                                 spacing,
                                 extent.min(reach),
                                 canceled,
                             )
-                            .map_err(|error| error.to_string())?
-                    };
-                    pieces.extend(samples.windows(2).map(|pair| (layer, pair[0], pair[1])));
+                            .map_err(|error| error.to_string())?;
+                        pieces.extend(samples.windows(2).map(|pair| (layer, pair[0], pair[1])));
+                    }
                 }
                 // Layers above meet stock first on a move up the tool, so
                 // at one time they are swept first; on a move down, the tip is.
@@ -244,18 +245,48 @@ impl Joints<'_> {
     }
 }
 
-// A curved move buffers its sorted layer spans, while retained sweeps
-// also generate ray intersections in the local window.
-const INSPECTION_SEGMENTS: usize = 1_048_576;
-const INSPECTION_MOVE_SEGMENTS: usize = 65_536;
+// Count visited branches as well as leaves. A full binary tree uses about
+// two nodes per leaf, preserving the work envelope of unpruned subdivision.
+const INSPECTION_SEARCH_NODES: usize = 2_097_152;
+const INSPECTION_MOVE_NODES: usize = 131_072;
 const INSPECTION_SWEEP_BYTES: usize = 8 << 20;
 const INSPECTION_SWEEP_WORK: usize = 16 << 20;
 
+/// Work available to a local inspection, shared by its windows and remounts.
+pub struct InspectionBudget {
+    nodes_left: usize,
+    bytes_left: usize,
+    work_left: usize,
+    bound_surface_error: bool,
+}
+
+impl Default for InspectionBudget {
+    fn default() -> Self {
+        Self {
+            nodes_left: INSPECTION_SEARCH_NODES,
+            bytes_left: INSPECTION_SWEEP_BYTES,
+            work_left: INSPECTION_SWEEP_WORK,
+            bound_surface_error: false,
+        }
+    }
+}
+
+impl InspectionBudget {
+    /// Use the chord and tool-axis approximation error to control sampling
+    /// for a local surface measurement.
+    pub fn surface() -> Self {
+        Self {
+            bound_surface_error: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// A bounded, uncached local replay. Keep the same kinematics, attribution
 /// and clock even for moves that turn out to miss the requested section.
-struct Inspection<'a>(Joints<'a>);
+struct Inspection<'a, 'b>(Joints<'a>, Mutex<&'b mut InspectionBudget>);
 
-impl MachineMoves for Inspection<'_> {
+impl MachineMoves for Inspection<'_, '_> {
     fn records(&self) -> Vec<MoveRecord> {
         self.0.records()
     }
@@ -269,7 +300,12 @@ impl MachineMoves for Inspection<'_> {
         sweeps: &mut SweepCompiler<'_>,
         canceled: &AtomicBool,
     ) -> Result<(), SweepError> {
-        self.0.compile_at::<true>(0, sweeps, canceled)?;
+        let mut budget = self
+            .1
+            .lock()
+            .map_err(|_| "Stock inspection budget was interrupted".to_owned())?;
+        self.0
+            .compile_at::<true>(0, sweeps, Some(&mut **budget), canceled)?;
         sweeps.check_canceled(canceled)
     }
 }
@@ -284,7 +320,26 @@ pub fn sweep_inspection_until(
     tools: &[Tool],
     canceled: &AtomicBool,
 ) -> Result<SweptStock, SweepError> {
-    let program = Inspection(Joints { machine, moves });
+    sweep_inspection_with_budget_until(
+        machine,
+        moves,
+        window,
+        tools,
+        &mut InspectionBudget::default(),
+        canceled,
+    )
+}
+
+/// Sweep another window from the same inspection request's remaining work.
+pub fn sweep_inspection_with_budget_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    window: StockWindow<'_>,
+    tools: &[Tool],
+    budget: &mut InspectionBudget,
+    canceled: &AtomicBool,
+) -> Result<SweptStock, SweepError> {
+    let program = Inspection(Joints { machine, moves }, Mutex::new(budget));
     window.sweep(ReplayInput::Machine(&program, tools), canceled)
 }
 

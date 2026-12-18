@@ -63,14 +63,14 @@ export function workFromModel(frame) {
   return m.multiply(shift);
 }
 
-function toolModel(tool) {
+function toolModel(tool, materialFor) {
   const model = new THREE.Group();
   const metal = (color, opacity = 1) => new THREE.MeshStandardMaterial({color,metalness:.3,roughness:.35,
     transparent:opacity < 1,opacity,depthWrite:opacity >= 1});
   if (!tool?.revolved) return model;
   for (const {kind, points} of revolvedSections(tool)) {
     const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
-      kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
+      materialFor ? materialFor(kind) : kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
     mesh.rotation.x = Math.PI/2;
     mesh.userData.holder = kind !== 'cutter';
     model.add(mesh);
@@ -746,7 +746,7 @@ export class Viewport extends EventTarget {
   holdTool() {
     if (!this.preview) return;
     this.held = true;
-    this.live = false;
+    this.setLive(false);
     this.heldAt = this.playhead?.[1] ?? null;
     this.previewTool(this.preview);
   }
@@ -880,6 +880,7 @@ export class Viewport extends EventTarget {
     const to = this.setup(id);
     this.active = id;
     this.syncMarker();
+    if (from !== to && this.pickDirection) this.setPickedDirection(null);
     if (from !== to) this.setHighlight(...this.lit);
     if (!animate || !from || !from.frame || !to.frame || from === to) {
       this.transition = null;
@@ -935,7 +936,10 @@ export class Viewport extends EventTarget {
   setPicking(on) {
     if (this.picking === Boolean(on)) return;
     this.picking = Boolean(on);
-    if (this.picking) this.revealed = this.live = false;
+    if (this.picking) {
+      this.revealed = false;
+      this.setLive(false);
+    }
     this.redrawTrail();
     this.syncVisibility();
   }
@@ -958,11 +962,21 @@ export class Viewport extends EventTarget {
     return (this.picking || this.editing && !this.preview) && !this.revealed;
   }
 
+  // The authored axis belongs to the tool editor. An inspection, a scrub
+  // or playback shows the actual machine pose, including when paused.
+  setLive(live) {
+    this.live = live;
+    if (this.pickDirection) {
+      this.pickDirection.visible = !live;
+      this.dirty();
+    }
+  }
+
   // Playback or a scrub: the tool goes where the machine has it, even
   // before the open toolpath's first cut, until a tool is held again.
   reveal() {
     this.held = false;
-    this.live = true;
+    this.setLive(true);
     if (this.revealed) return;
     this.revealed = true;
     this.syncVisibility();
@@ -1044,7 +1058,7 @@ export class Viewport extends EventTarget {
   // Quiets everything but what a toolpath cuts, leaving the camera alone.
   // A toolpath opened is looked at whole: its path plain, with no trail.
   emphasize() {
-    this.live = false;
+    this.setLive(false);
     this.redrawTrail();
     this.dimTarget = 1;
     this.dirty();
@@ -1271,10 +1285,85 @@ export class Viewport extends EventTarget {
   }
 
   syncMarker() {
-    const mark = this.explicitMark && this.explicitMark.setup === this.active ? this.explicitMark : this.refusal;
+    const explicit = this.explicitMark?.setup === this.active && this.explicitMark;
+    const mark = explicit || this.refusal;
     const xyz = mark?.setup === this.active && mark?.xyz;
     this.marker.visible = Boolean(xyz);
     if (xyz) this.marker.position.fromArray(xyz);
+    this.drawEntryAttempt(xyz && !explicit ? mark.attempt : null, xyz && !explicit ? mark.contact : null);
+    this.dirty();
+  }
+
+  // Evidence is already in the setup's work frame. Draw only the sampled
+  // motion, checked assembly and clearance witness the planner supplied.
+  drawEntryAttempt(attempt, contact) {
+    const key = attempt || contact ? JSON.stringify([attempt, contact]) : null;
+    if (key === this.entryAttemptKey) return;
+    this.entryAttemptKey = key;
+    if (this.entryAttempt) {
+      this.work.remove(this.entryAttempt);
+      dispose(this.entryAttempt);
+      this.entryAttempt = null;
+    }
+    if (!key) return;
+    const group = this.entryAttempt = new THREE.Group();
+    const amber = 0xffc567;
+    if (attempt?.points?.length > 1) {
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(attempt.points.map((p) => new V3(...p))),
+        new THREE.LineDashedMaterial({color:0xff8fd5,dashSize:1.2,gapSize:.75,depthTest:false,depthWrite:false,transparent:true}));
+      line.computeLineDistances();
+      line.renderOrder = 11;
+      group.add(line);
+    }
+    if (attempt?.revolved) {
+      const model = toolModel(attempt, (kind) => new THREE.MeshBasicMaterial({color:amber,
+        transparent:true,opacity:kind === 'cutter' ? .4 : .18,depthTest:false,depthWrite:false}));
+      model.position.fromArray(attempt.tip);
+      model.quaternion.setFromUnitVectors(new V3(0,0,1),new V3(...attempt.axis).normalize());
+      for (const mesh of model.children) mesh.renderOrder = 10;
+      group.add(model);
+    }
+    if (contact) {
+      const witness = new THREE.Mesh(new THREE.SphereGeometry(1,16,10),
+        new THREE.MeshBasicMaterial({color:0xff6168,depthTest:false,depthWrite:false,transparent:true}));
+      witness.position.fromArray(contact);
+      witness.renderOrder = 13;
+      group.add(witness);
+    }
+    this.work.add(group);
+  }
+
+  // The selected axis points from tip to holder. The arrow approaches the
+  // picked point from the holder side and does not represent a tool move.
+  setPickedDirection(direction) {
+    const key = direction ? JSON.stringify([this.active, direction]) : null;
+    if (key === this.pickDirectionKey) return;
+    this.pickDirectionKey = key;
+    if (this.pickDirection) {
+      this.work.remove(this.pickDirection);
+      dispose(this.pickDirection);
+      this.pickDirection = null;
+    }
+    if (direction) {
+      const tip = new V3(...direction.tip);
+      const axis = new V3(...direction.axis).normalize();
+      const length = Math.max(5, Math.min(25, (this.setups.get(this.active)?.radius ?? 40) * .35));
+      const base = tip.clone().addScaledVector(axis, length);
+      const neck = tip.clone().addScaledVector(axis, length * .22);
+      const color = 0x6cc4ff;
+      const material = new THREE.MeshBasicMaterial({color,depthTest:false,depthWrite:false,transparent:true});
+      const group = this.pickDirection = new THREE.Group();
+      group.visible = !this.live;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(length * .08,length * .22,12),material);
+      head.position.copy(tip).lerp(neck,.5);
+      head.quaternion.setFromUnitVectors(new V3(0,1,0),axis.clone().negate());
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(length * .022,length * .022,length * .78,12),material.clone());
+      stem.position.copy(neck).lerp(base,.5);
+      stem.quaternion.setFromUnitVectors(new V3(0,1,0),axis);
+      head.renderOrder = stem.renderOrder = 12;
+      group.add(head, stem);
+      this.work.add(group);
+    }
     this.dirty();
   }
 

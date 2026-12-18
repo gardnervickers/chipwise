@@ -285,7 +285,10 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                 datum,
                 goal.top_level_mm,
                 goal.wall_allowance_mm,
-                goal.floors.iter().map(|floor| floor.floor_level_mm),
+                goal.floor_allowance_mm,
+                goal.floors
+                    .iter()
+                    .map(|floor| (floor.floor_level_mm, floor.slot_ends.map(|ends| ends.level))),
             )
         }
         Target::WrappedTrace(goal) => Readout::new(
@@ -322,15 +325,23 @@ fn wrapped_radii(
     datum: f64,
     top: f64,
     wall_stock: f64,
-    floors: impl Iterator<Item = f64>,
+    floor_stock: f64,
+    floors: impl Iterator<Item = (f64, Option<f64>)>,
 ) -> Readout {
-    let radii: Vec<_> = floors.map(|level| datum + level).collect();
-    let summary = match &radii[..] {
-        [one] => format!("Floor R{} mm", number(*one)),
-        [first, rest @ ..] if rest.iter().all(|r| r == first) => {
-            format!("{} · R{} mm", count(radii.len(), "floor"), number(*first))
+    let floors: Vec<_> = floors.collect();
+    let summary = match &floors[..] {
+        [(one, _)] if floor_stock > 0. => {
+            format!("Cut to R{} mm", number(datum + (one + floor_stock)))
         }
-        _ => count(radii.len(), "floor"),
+        [(one, _)] => format!("Floor R{} mm", number(datum + one)),
+        [(first, _), rest @ ..] if rest.iter().all(|(r, _)| r == first) => {
+            format!(
+                "{} · R{} mm",
+                count(floors.len(), "floor"),
+                number(datum + (first + floor_stock))
+            )
+        }
+        _ => count(floors.len(), "floor"),
     };
     Readout::new(
         summary,
@@ -338,10 +349,20 @@ fn wrapped_radii(
             mm("Top radius", datum + top),
             mm("Wall stock", wall_stock),
             mm("Wrap reference radius", datum),
+            mm("Floor stock", floor_stock),
         ],
     )
     .sites(
-        radii.into_iter().map(|r| vec![mm("Floor radius", r)]),
+        floors.into_iter().map(|(level, ends)| {
+            let mut facts = vec![mm("Floor radius", datum + level)];
+            if floor_stock > 0. {
+                facts.push(mm("Cut radius", datum + (level + floor_stock)));
+            }
+            if let Some(height) = ends {
+                facts.push(mm("Cut depth at ends", top - (height + floor_stock)));
+            }
+            facts
+        }),
         |i| format!("Floor {}", i + 1),
     )
 }
@@ -739,7 +760,9 @@ mod tests {
 
     #[test]
     fn wrapped_readout_distinguishes_each_cut_radius_from_the_wrap_datum() {
-        let view = |floors: &[f64]| wrapped_radii(21., 1., 0.15, floors.iter().copied());
+        let view = |floors: &[f64]| {
+            wrapped_radii(21., 1., 0.15, 0., floors.iter().map(|&level| (level, None)))
+        };
         let one = view(&[-4.]);
         assert_eq!(one.summary, "Floor R17 mm");
         assert_eq!(one.groups[0].facts[0].value, 22.);
@@ -749,6 +772,12 @@ mod tests {
         assert_eq!(mixed.summary, "2 floors");
         assert_eq!(mixed.groups[1].facts[0].value, 17.);
         assert_eq!(mixed.groups[2].facts[0].value, 18.5);
+        let stepped = wrapped_radii(21., 1., 0.15, 0.25, [(-4., Some(-3.))].into_iter());
+        assert_eq!(stepped.summary, "Cut to R17.25 mm");
+        assert_eq!(stepped.groups[0].facts[3].value, 0.25);
+        assert_eq!(stepped.groups[1].facts[0].value, 17.);
+        assert_eq!(stepped.groups[1].facts[1].value, 17.25);
+        assert_eq!(stepped.groups[1].facts[2].value, 3.75);
     }
 
     #[test]

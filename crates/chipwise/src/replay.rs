@@ -60,7 +60,7 @@ mod inspection;
 mod sweeps;
 mod tiles;
 
-pub use inspection::{SectionPlane, StockSection};
+pub use inspection::{SectionPlane, StockSection, SurfaceInspection, SurfaceStock};
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -778,6 +778,7 @@ pub struct Playback {
     pub ops: Vec<String>,
     pub transferred: bool,
     inspection: Option<inspection::Source>,
+    inspection_deflection_mm: Option<f64>,
 }
 
 /// What a host supplies to one playback.
@@ -885,6 +886,9 @@ impl Playback {
         .play(&mut motion, memo)?;
         timing("playback stock sweep", started);
         Ok(Self {
+            inspection_deflection_mm: part.mesh["deflection_mm"]
+                .as_f64()
+                .filter(|&value| value > 0. && value.is_finite()),
             inspection: match handover {
                 Some((prior, transform)) if transferred => {
                     inspection::Source::remount(&prior, transform)

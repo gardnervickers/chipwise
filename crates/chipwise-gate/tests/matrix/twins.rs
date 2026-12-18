@@ -229,6 +229,7 @@ fn lower(
         name: "clamp",
         mesh: &clamp,
         clearance_mm: 0.1,
+        retract_over: false,
     }];
     let setup = compensated(&Setup::default(), &twin);
     let fixed = Fixed(coupon.axis);

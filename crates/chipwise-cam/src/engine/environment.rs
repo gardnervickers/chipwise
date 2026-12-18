@@ -284,6 +284,8 @@ pub fn assembly_for_machine(
 pub struct ResolvedFixture {
     pub name: String,
     pub mesh: TriMesh,
+    /// Include this geometry when sizing the full automatic retract.
+    pub retract_over: bool,
     /// Physical geometry when `mesh` has numerical relief for support contact.
     pub support: Option<Box<ContactSupport>>,
     /// The operations this fixture is in place for; `None` for every one.
@@ -320,6 +322,7 @@ impl ResolvedFixture {
             name: &self.name,
             mesh: &self.mesh,
             clearance_mm: self.clearance_mm,
+            retract_over: self.retract_over,
         }
     }
 }
@@ -351,6 +354,7 @@ fn vise_support(setup: &Value, floor: f64) -> Result<Option<ResolvedFixture>, St
     Ok(Some(ResolvedFixture {
         name: VISE_BASE.into(),
         mesh,
+        retract_over: false,
         support,
         operations: None,
         // This box already stands for the vise's own gap under the stock.
@@ -406,9 +410,11 @@ pub(crate) fn planned_around_meshes(
 
 /// Whether a setup fixture is an authored keep-out that applies to `operation`.
 pub(crate) fn is_keep_out(item: &Value, operation: &str) -> bool {
-    item["source"] == "job"
-        && item["kind"] != "vise"
-        && crate::fixtures::applies_to(item, operation)
+    authored_keep_out(item) && crate::fixtures::applies_to(item, operation)
+}
+
+fn authored_keep_out(item: &Value) -> bool {
+    item["source"] == "job" && item["kind"] != "vise"
 }
 
 /// How far below its real top a support under the stock is modelled, in mm,
@@ -584,6 +590,7 @@ fn collect_for_reach(
             Ok(ResolvedFixture {
                 name,
                 mesh,
+                retract_over: authored_keep_out(item),
                 support,
                 operations: (item["appliesTo"] != "all").then(|| {
                     item["appliesTo"]

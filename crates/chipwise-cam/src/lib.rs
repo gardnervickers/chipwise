@@ -2191,7 +2191,8 @@ fn plan_job(
                                                     == chipwise_camcore::pipeline::AvoidanceAction::Trimmed
                                         });
                                     if !rest.is_empty() {
-                                        outcome["avoidance"] = avoidance_json(&rest, &to_setup);
+                                        outcome["avoidance"] =
+                                            avoidance_json(&rest, setup, &to_setup);
                                     }
                                     if let (false, Some(path)) =
                                         (errors.is_empty(), published.as_deref())
@@ -2200,6 +2201,7 @@ fn plan_job(
                                             &errors,
                                             &result.omitted,
                                             path,
+                                            setup,
                                             &to_setup,
                                         );
                                     }
@@ -3261,8 +3263,9 @@ fn normalize_geometry(
                 .map_or(0, |index| index + 1);
             templates.splice(at..at, turned);
         }
-        let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
+        operation_targets::bound_slot_rims(&mut templates, &surface);
+        let templates = templates;
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;
             operation.orientation?;
@@ -4147,7 +4150,11 @@ fn index_frame_templates(
     setup["rotation"] = json!(index_rows);
     setup["origin_model"] = json!(origin_model);
     setup["stock"] = json!({"min":min, "max":max});
-    let sections = plan::indexed_sections(part, &setup, operation.kind)?;
+    let mut sections = plan::indexed_sections(part, &setup, operation.kind)?;
+    if operation.kind == spec::OpKind::Slot {
+        let surface = operation_targets::SurfaceTargets::new(part, &setup);
+        operation_targets::bound_slot_rims(&mut sections, &surface);
+    }
     if matches!(
         operation.kind,
         spec::OpKind::OutsideProfile | spec::OpKind::Slot
@@ -4201,6 +4208,7 @@ struct IndexTemplates {
 /// the readiness notes show for material a trim or lift left behind.
 fn avoidance_json(
     entries: &[chipwise_camcore::pipeline::Avoidance],
+    setup: &Value,
     to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
 ) -> Value {
     use chipwise_camcore::{axis::ObstacleKind, pipeline::AvoidanceAction};
@@ -4215,7 +4223,7 @@ fn avoidance_json(
                         "in-process stock" => "the stock".to_owned(),
                         name => format!("the {name}"),
                     },
-                    Some(ObstacleKind::Fixture) => format!("fixture {}", entry.obstacle_name),
+                    Some(ObstacleKind::Fixture) => fixtures::description(setup, &entry.obstacle_name),
                     Some(ObstacleKind::Stock) => "uncut stock".into(),
                     Some(ObstacleKind::Avoid) => "an avoid zone".into(),
                     Some(ObstacleKind::Part) => "the part".into(),
@@ -4332,19 +4340,24 @@ fn collision_errors(
     entries: &[chipwise_camcore::pipeline::Avoidance],
     omitted: &[OmittedCut],
     path: &chipwise_toolpath::Toolpath,
+    setup: &Value,
     to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
 ) -> Value {
-    let published = avoidance_json(entries, to_setup);
+    let published = avoidance_json(entries, setup, to_setup);
     let mut errors: Vec<Value> = entries
         .iter()
         .zip(published.as_array().into_iter().flatten())
         .map(|(entry, value)| {
-            json!({
+            let mut error = json!({
                 "code":"collision",
                 "text":value["text"],
                 "at":value["at"],
                 "fraction":path_fraction(path, entry.start),
-            })
+            });
+            if entry.obstacle == Some(chipwise_camcore::axis::ObstacleKind::Fixture) {
+                error["fixture"] = json!(entry.obstacle_name);
+            }
+            error
         })
         .collect();
     // Cut pieces the linker could not reach once the collisions were cut out.
@@ -4565,12 +4578,39 @@ mod avoidance_tests {
 
     #[test]
     fn unresolved_chords_do_not_claim_a_part_collision() {
-        let rows = avoidance_json(&[entry(AvoidanceAction::Trimmed, None)], &|xyz| xyz);
+        let rows = avoidance_json(
+            &[entry(AvoidanceAction::Trimmed, None)],
+            &Value::Null,
+            &|xyz| xyz,
+        );
         assert!(
             rows[0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("clearance could not be verified")
+        );
+    }
+
+    #[test]
+    fn avoidance_names_follow_the_setup_and_preserve_obstacle_identity() {
+        let mut clamp = entry(AvoidanceAction::Lifted, Some(ObstacleKind::Fixture));
+        clamp.obstacle_name = "fixture-1".into();
+        let mut machine = entry(AvoidanceAction::Trimmed, Some(ObstacleKind::Machine));
+        machine.obstacle_name = clamp.obstacle_name.clone();
+        let entries = [clamp, machine];
+        for label in ["V block", "Backing plate"] {
+            let setup = json!({"fixtures":[{"id":"fixture-1","label":label}]});
+            let rows = avoidance_json(&entries, &setup, &|xyz| xyz);
+            assert_eq!(rows[0]["obstacle_name"], "fixture-1");
+            assert!(rows[0]["text"].as_str().unwrap().contains(label));
+            assert!(!rows[1]["text"].as_str().unwrap().contains(label));
+        }
+        let unknown = avoidance_json(&entries, &Value::Null, &|xyz| xyz);
+        assert!(
+            unknown[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("hit fixture-1.")
         );
     }
 
@@ -4582,7 +4622,7 @@ mod avoidance_tests {
             entry(AvoidanceAction::Lifted, Some(ObstacleKind::Machine)),
             entry(AvoidanceAction::Tilted, Some(ObstacleKind::Part)),
         ];
-        let published = avoidance_json(&entries, &shift);
+        let published = avoidance_json(&entries, &Value::Null, &shift);
         assert_eq!(
             published[0]["at"],
             json!({"frame":"setup","xyz":[11.0, 2.0, -23.0]})
@@ -4652,7 +4692,13 @@ mod avoidance_tests {
             no_entry(at, None, None, why),
             no_entry(None, None, None, why),
         ];
-        let errors = super::collision_errors(&[trimmed], &omitted, &path, &|xyz| xyz);
+        let fixture = entry(AvoidanceAction::Trimmed, Some(ObstacleKind::Fixture));
+        let setup = json!({"fixtures":[{"id":"clamp","label":"Side clamp"}]});
+        let kept = super::collision_errors(&[fixture], &[], &path, &setup, &|xyz| xyz);
+        assert_eq!(kept[0]["fixture"], "clamp");
+        assert!(kept[0]["text"].as_str().unwrap().contains("Side clamp"));
+        let errors = super::collision_errors(&[trimmed], &omitted, &path, &setup, &|xyz| xyz);
+        assert!(errors[0].get("fixture").is_none());
         assert_eq!(errors[0]["code"], "collision");
         assert!(
             (errors[0]["fraction"].as_f64().unwrap() - 0.25).abs() < 1e-9,

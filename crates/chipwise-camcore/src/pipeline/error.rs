@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chipwise_contact::{Contact, ContactError};
+use chipwise_contact::{Contact, ContactError, ToolPose};
 use chipwise_geom::Point3;
 use chipwise_toolpath::OpId;
 
@@ -194,6 +194,25 @@ pub struct FinishStockEvidence {
     pub stock_above_tip_mm: Option<f64>,
 }
 
+/// One rejected link candidate in the part frame. This is evidence for
+/// inspection only. It does not represent motion in the linked toolpath.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryAttempt {
+    /// Pose checked by the linker, axis pointing from tip to spindle.
+    pub pose: ToolPose,
+    /// Directed endpoints of a rejected straight approach. Absent when
+    /// only a station was checked or no such motion was attempted.
+    pub descent: Option<[Point3; 2]>,
+    /// Which check failed for this particular candidate. A failed stock
+    /// clearance proof alone does not establish physical contact.
+    pub obstacle: Option<crate::link::LeadObstacle>,
+    /// A witnessed gouge on the retained part, when available. Assembly
+    /// contacts carry their own obstacle witness on the parent error.
+    pub gouge_at: Option<Point3>,
+    /// The actual assembly supplied to the clearance checker.
+    pub assembly: chipwise_cutter::Assembly,
+}
+
 /// Evidence for a link refusal. The broader error kind controls which
 /// geometric retries the linker can attempt.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,6 +271,8 @@ pub struct PlanError {
     pub finish_stock: Option<FinishStockEvidence>,
     /// Specific link failure, independent of the explanation.
     pub link_refusal: Option<LinkRefusal>,
+    /// Actual candidate geometry, if the linker could identify it.
+    pub entry_attempt: Option<Box<EntryAttempt>>,
     /// Contact that proves an assembly clearance violation at this pose.
     pub assembly_contact: Option<Box<Contact>>,
     /// Machine body or travel finding that blocked this pose or chord.
@@ -473,6 +494,7 @@ impl PlanError {
             finish_stock: None,
             link_refusal: None,
             assembly_contact: None,
+            entry_attempt: None,
             pose_hit: None,
             message: message.into(),
             left_out: Box::default(),

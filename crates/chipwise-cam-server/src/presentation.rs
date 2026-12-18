@@ -28,7 +28,7 @@ mod diagnostics;
 mod machining_target;
 mod plan_warnings;
 mod refusal;
-pub(crate) use refusal::entry_detail;
+pub(crate) use refusal::{ENTRY_ADVICE, entry_detail};
 mod row_trace;
 pub(crate) use chipwise::config::catalog::{
     display_kind, libraries, operation_display_name, rounded, rows, title, tool_description,
@@ -2759,7 +2759,8 @@ mod tests {
             json!(defaults.finish_allowance)["walls"]
         );
         assert_eq!(wrapped["leaveWalls"]["source"], "job");
-        assert!(wrapped.get("leaveFloors").is_none());
+        assert_eq!(wrapped["leaveFloors"]["value"], 0.0);
+        assert_eq!(wrapped["leaveFloors"]["source"], "auto");
         let contour = show(&Operation::new(OpKind::OutsideProfile));
         assert_eq!(contour["leaveWalls"]["value"], 0.0);
         assert_eq!(contour["leaveFloors"]["value"], 0.0);

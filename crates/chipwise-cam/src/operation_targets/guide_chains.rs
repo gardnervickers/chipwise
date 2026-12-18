@@ -148,7 +148,8 @@ pub(super) fn geometry(
                     if !guide.closed {
                         return None;
                     }
-                    capsule::from_floor(&ids, z, surface)
+                    capsule::from_floor(&ids, surface)
+                        .map(|slot| slot.geometry)
                         .or_else(|| capsule::from_rim(&ids, &profile, z, surface))
                 });
                 // A slot through the side of the part, from its floor outline.
@@ -275,6 +276,59 @@ pub(super) fn combine_regions(mut regions: Vec<Value>) -> Result<Value, String> 
     Ok(
         json!({"floor_z":min("floor_z"),"top_z":top,"width":min("width"),"max_tool_diameter":min("max_tool_diameter"),"regions":regions}),
     )
+}
+
+/// Use the same floor proof to set the heights of any corresponding
+/// recognized slot. The template keeps its feature identity and cut shape.
+pub(crate) fn bound_slot_rims(templates: &mut [Value], surface: &SurfaceTargets<'_>) {
+    for slot in templates.iter_mut().filter(|slot| {
+        slot["kind"] == OpKind::Slot && slot["bottom"] == "blind" && slot.get("refusal").is_none()
+    }) {
+        if let Some(measured) = measure_slot_template(slot, surface) {
+            for key in ["floor_z", "rim_z", "top_z", "target_faces"] {
+                slot[key] = measured[key].clone();
+            }
+        }
+    }
+}
+
+fn measure_slot_template(slot: &Value, surface: &SurfaceTargets<'_>) -> Option<Value> {
+    let floors = super::feature_chains::slot_floors(slot, surface).ok()?;
+    let [floor] = floors.as_slice() else {
+        return None;
+    };
+    let wires = surface.part.face_chains(*floor as usize).ok()?;
+    let [wire] = wires.as_slice() else {
+        return None;
+    };
+    let ids = wire
+        .edges
+        .iter()
+        .map(|id| id.trim_start_matches("edge-").to_owned())
+        .collect::<Vec<_>>();
+    let measured = capsule::from_floor(&ids, surface)?.geometry;
+    let ends_match = if slot["ends"].is_null() {
+        measured["ends"] == json!(["round", "round"])
+    } else {
+        measured["ends"] == slot["ends"]
+    };
+    if !ends_match || measured["target_faces"] != json!([floor]) {
+        return None;
+    }
+    let endpoints = |geometry: &Value| {
+        ["a", "b"].map(|key| {
+            serde_json::from_value::<[f64; 2]>(geometry[key].clone()).map(Point2::from_array)
+        })
+    };
+    let ([Ok(a), Ok(b)], [Ok(p), Ok(q)]) = (endpoints(slot), endpoints(&measured)) else {
+        return None;
+    };
+    // Recognized capsules publish to a 0.01 mm grid.
+    const GRID: f64 = 0.01;
+    ((slot["width"].as_f64()? - measured["width"].as_f64()?).abs() <= GRID
+        && ((a.distance(p) <= GRID && b.distance(q) <= GRID)
+            || (a.distance(q) <= GRID && b.distance(p) <= GRID)))
+        .then_some(measured)
 }
 
 /// A through-slot has no floor face to own its perimeter. Match the

@@ -175,6 +175,7 @@ impl Planner<'_> {
                 name: &fixture.name,
                 mesh: &fixture.mesh,
                 clearance_mm: 0.0,
+                retract_over: false,
             })
             .collect::<Vec<_>>();
         let result = chain::draft_and_link(

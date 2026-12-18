@@ -6,14 +6,14 @@ use crate::{
         next_floor::tests::plan_with_stub,
         spec::{
             OpKind,
-            params::{LEAVE, MULTIPLE_DEPTHS},
+            params::{LEAVE, LEAVE_FLOORS, MULTIPLE_DEPTHS},
         },
     },
     intent::{MachiningIntent, Target, WrappedStrokeSource},
 };
 use chipwise_camcore::pattern::{Pass, PatternCtx};
 use chipwise_cutter::{Cutter, CutterShape};
-use chipwise_geom::tolerance::ToleranceBudget;
+use chipwise_geom::{Point3, tolerance::ToleranceBudget};
 use serde_json::json;
 
 fn bar() -> Part {
@@ -211,13 +211,14 @@ fn whole_wrapped_floors_keep_independent_levels_seams_and_passes() {
         trim(12., 3.6, -4.8, "edge-2"),
         trim(24., 3.3, 4.4, "edge-3"),
     ];
-    for n in [2, 3] {
-        let target = inspect(
+    for (n, stock) in [(2, 0.), (3, 0.), (3, 0.35)] {
+        let target = inspect_with(
             &part,
             OpKind::WrappedPocket,
             json!({"target_faces": &[4, 6, 8][..n], "floor_trims":&trims[..n]}),
+            json!({(LEAVE_FLOORS.key()):stock}),
             &|op, _| {
-                assert!((op.depth + 2.).abs() < 1e-9);
+                assert!((op.depth + 2. - stock).abs() < 1e-9);
                 let ctx = PatternCtx {
                     op: &op.op,
                     chart: op.chart,
@@ -244,7 +245,7 @@ fn whole_wrapped_floors_keep_independent_levels_seams_and_passes() {
                     deepest[j] = deepest[j].min(info.depth);
                 }
                 for (actual, expected) in deepest.into_iter().zip([-2., -1., -1.5]) {
-                    assert!((actual - expected).abs() < 1e-9);
+                    assert!((actual - expected - stock).abs() < 1e-9);
                 }
                 Ok(PlannedOperation::default())
             },
@@ -254,13 +255,26 @@ fn whole_wrapped_floors_keep_independent_levels_seams_and_passes() {
             panic!()
         };
         assert_eq!(pocket.floors.len(), n);
+        assert_eq!(pocket.floor_allowance_mm, stock);
         for (i, floor) in pocket.floors.iter().enumerate() {
+            assert!((floor.floor_level_mm - [-2., -1., -1.5][i]).abs() < 1e-9);
             assert_eq!(floor.faces, [FaceId(4 + i as u32 * 2)]);
             assert_eq!(floor.boundary.chains[0].edges, [format!("edge-{}", i + 1)]);
             let b = floor.boundary.region.bounds();
             assert!(b.max.y - b.min.y < 10.);
             assert!(floor.slot_ends.is_none());
         }
+    }
+    for stock in [json!(1.), json!(-0.1), json!("oops")] {
+        let error = inspect_with(
+            &part,
+            OpKind::WrappedPocket,
+            json!({"target_faces":[4,6], "floor_trims":&trims[..2]}),
+            json!({(LEAVE_FLOORS.key()):stock}),
+            &|_, _| panic!("an invalid floor allowance must not submit a partial operation"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Leave on floors"), "{error}");
     }
     let mut bad = trims[1].clone();
     bad["part_chains"][0][1][2] = json!(-2.);
@@ -439,6 +453,67 @@ fn tangent_groove() -> Part {
             "face_wires":[[[[0,false],[4,true]]], null,
                 [[[0,true],[1,true],[2,true],[3,true]]], [[[2,false],[5,true]]]]
         }),
+    }
+}
+
+#[test]
+fn wrapped_floor_allowance_reaches_both_tangent_pads_and_the_arc() {
+    use crate::{
+        Operation, OperationTargets,
+        operation_targets::{SurfaceTargets, geometry},
+    };
+    let part = tangent_groove();
+    let kind = OpKind::WrappedPocket;
+    let op = Operation {
+        targets: Some(OperationTargets {
+            faces: vec![3, 2, 0],
+            ..Default::default()
+        }),
+        ..Operation::new(kind)
+    };
+    let resolved = geometry(&op, &[], &SurfaceTargets::new(&part, &json!({}))).unwrap();
+    for stock in [0., 0.25] {
+        let target = inspect_with(
+            &part,
+            kind,
+            resolved.clone(),
+            json!({(LEAVE_FLOORS.key()):stock}),
+            &|op, _| {
+                let ctx = PatternCtx {
+                    op: &op.op,
+                    chart: op.chart,
+                    region: None,
+                    stock: None,
+                    cutter: &Cutter::new(CutterShape::Flat { diameter: 2. }, 8.).unwrap(),
+                    tolerance: &ToleranceBudget::finishing(),
+                    depth: op.depth,
+                    cancellation: &Default::default(),
+                };
+                let passes = op.pattern.generate(&ctx)?;
+                let [Pass::Poses { samples, .. }] = passes.as_slice() else {
+                    panic!("one continuous groove")
+                };
+                let radius = 5. + stock;
+                for end in [Unit3::Y, Unit3::Z] {
+                    let pad = Point3::new(1., 0., 0.) + end.get() * radius;
+                    assert!(samples.iter().any(|s| s.tip.distance(pad) < 0.002));
+                }
+                let radial = |p: Point3| (p - Point3::new(p.x, 0., 0.)).length();
+                assert!(samples.iter().all(|s| radial(s.tip) >= radius - 1e-9));
+                assert!(samples.iter().any(|s| s.tip.y > 2.
+                    && s.tip.z > 2.
+                    && (radial(s.tip) - radius).abs() < 0.002));
+                Ok(PlannedOperation::default())
+            },
+        )
+        .unwrap();
+        let Target::WrappedPocket(pocket) = target else {
+            panic!()
+        };
+        assert_eq!(pocket.floor_allowance_mm, stock);
+        let floor = &pocket.floors[0];
+        assert_eq!(floor.floor_level_mm, -2.);
+        assert_eq!(floor.slot_ends.unwrap().level, -2.);
     }
 }
 

@@ -18,6 +18,14 @@ use crate::spec::{
 pub(crate) const DEFAULT_ROUGHING_ENGAGEMENT_PCT: f64 = 15.0;
 pub(crate) const NO_STOCK_ALLOWANCE_MM: f64 = 0.0;
 
+/// Wrapped pockets use roughing cutting data, but cut to the selected
+/// floor unless the operator requests a skin. This is also the finish
+/// operation for a cutter-width groove. Keep the reset value identical
+/// before and after the planner has resolved the selection.
+pub(crate) fn inherited_roughing_floor_stock(kind: OpKind, job_mm: f64) -> Option<f64> {
+    (kind != OpKind::WrappedPocket).then_some(job_mm)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FinishAllowance {

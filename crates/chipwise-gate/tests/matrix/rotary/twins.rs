@@ -59,6 +59,7 @@ fn plan(
         name: "chuck",
         mesh: &bar.chuck,
         clearance_mm: 0.1,
+        retract_over: false,
     }];
     let probe = bar.probe(axis, &bvh, &fixtures, machine, setup, tolerance);
     match observe_mode(probe, bar, mode) {

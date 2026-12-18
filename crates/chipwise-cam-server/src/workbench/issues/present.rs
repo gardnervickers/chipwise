@@ -17,6 +17,8 @@ use chipwise_feeds::{Cause, CauseCode};
 use chipwise_toolpath::CoolantMode;
 use serde_json::{Map, Value, json};
 
+use crate::presentation::ENTRY_ADVICE;
+
 /// The machine profile a 3-axis job falls back to. Matches
 /// `chipwise_cam::cutting::DEFAULT_MACHINE`; a test pins the two together.
 pub(crate) const DEFAULT_MACHINE: &str = "generic-mill";
@@ -565,6 +567,13 @@ fn explain(
     ) {
         issue["mergeOp"] = json!(op.is_some());
         let refusal = op.map_or(&Value::Null, |op| &op.view["refusal"]);
+        if row["code"] == "plan.entry_blocked"
+            && refusal["code"] == "entry_blocked"
+            && refusal["entryAttempt"].is_object()
+            && let Some(title) = refusal["title"].as_str()
+        {
+            return (title.to_owned(), refusal_detail(refusal, op_name));
+        }
         let block = match row["code"].as_str() {
             Some("plan.entry_holder") => Some("holder"),
             Some("plan.entry_withdrawal") => Some("withdrawal"),
@@ -1006,8 +1015,6 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
     }
 }
 
-const ENTRY_ADVICE: &str = "The planner could not find a clear approach or withdrawal. Rough this area first, use a smaller tool, or select fewer faces.";
-
 fn refusal_detail(refusal: &Value, op_name: Option<&str>) -> String {
     let detail = plain(
         refusal["detail"].as_str().unwrap_or_default(),
@@ -1250,6 +1257,28 @@ mod tests {
             assert_eq!(detail.contains("4.25 mm"), stock.is_some());
             assert_ne!(issues[1]["title"], "No safe way into the cut");
         }
+    }
+
+    #[test]
+    fn the_issue_and_the_editor_describe_the_same_rejected_entry() {
+        let mut snapshot = snapshot();
+        let refusal = &mut snapshot["setups"][0]["ops"][2]["refusal"];
+        refusal["entryAttempt"] = json!({"frame":"setup","tip":[2,0,4],"axis":[0,0,1]});
+        refusal["title"] = json!("Entry clearance is unverified");
+        refusal["detail"] = json!(
+            "Could not verify clearance from the remaining stock at the marked tool position."
+        );
+        let job = Job::new(&snapshot);
+        let issues = present(
+            &job,
+            vec![json!({
+                "severity":"warn", "source":"readiness", "code":"plan.entry_blocked",
+                "target":{"op":"op3"},"text":"No entry."
+            })],
+        );
+        let refusal = &snapshot["setups"][0]["ops"][2]["refusal"];
+        assert_eq!(issues[0]["title"], refusal["title"]);
+        assert_eq!(issues[0]["detail"], refusal["detail"]);
     }
 
     #[test]

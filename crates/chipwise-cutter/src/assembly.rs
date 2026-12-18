@@ -304,6 +304,13 @@ impl Assembly {
         &self.components
     }
 
+    /// Physical component of each segment of [Self::profile], in profile order.
+    pub fn segment_components(&self) -> impl Iterator<Item = ComponentKind> + '_ {
+        self.components()
+            .iter()
+            .flat_map(|component| std::iter::repeat_n(component.kind, component.segments.len()))
+    }
+
     /// The axial height of the holder face above the tip.
     pub fn stickout(&self) -> f64 {
         self.geometry.stickout

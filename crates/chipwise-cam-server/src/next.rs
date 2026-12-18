@@ -89,7 +89,9 @@ async fn axis_preview(
         .ok_or_else(|| missing_operation(&op))?;
     let orientation = match request {
         AxisRequest::Face { face: pick, flip } | AxisRequest::Edge { edge: pick, flip } => {
-            let part = part.ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+            let part = part
+                .as_ref()
+                .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
             let pick = chipwise_cam::tool_axis::parse_pick(&pick).map_err(ApiError::invalid)?;
             // A line points the way nearest the setup's own tool axis.
             let setup = planned
@@ -97,7 +99,7 @@ async fn axis_preview(
                 .map_err(ApiError::invalid)?;
             let toward: [f64; 3] =
                 serde_json::from_value(setup["axis"].clone()).map_err(ApiError::internal_json)?;
-            let axis = chipwise_cam::tool_axis::direction(&part, pick, toward)
+            let axis = chipwise_cam::tool_axis::direction(part, pick, toward)
                 .map_err(ApiError::invalid)?;
             Some(chipwise_cam::Orientation::ToolAxis {
                 axis: if flip { axis.map(|v| -v) } else { axis },
@@ -111,6 +113,14 @@ async fn axis_preview(
     let mut result = planned
         .axis_preview(operation, orientation)
         .map_err(ApiError::invalid)?;
+    if let Some(chipwise_cam::Orientation::ToolAxis {
+        from: Some(pick), ..
+    }) = orientation
+        && let Some(part) = &part
+        && let Ok(point) = chipwise_cam::tool_axis::pick_point(part, pick)
+    {
+        result["pickPoint"] = json!(point);
+    }
     check_rev(&*job.lock()?, Some(rev))?;
     result["rev"] = json!(rev);
     Ok(Json(result))

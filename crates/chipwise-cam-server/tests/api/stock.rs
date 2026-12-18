@@ -60,6 +60,26 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
     )
     .await;
     let id = facing(&plan)["id"].as_str().unwrap();
+    let model_top = facing(&plan)["readouts"]["heights"]["levels"]["modelTop"]
+        .as_f64()
+        .unwrap();
+    let probe = |clock: usize| {
+        job.path(&format!(
+            "/sim/surface?rev=1&setup={setup}&x={}&y={}&z={model_top}&nx=0&ny=0&nz=1&reach=6&clock={clock}",
+            mid(0),
+            mid(1)
+        ))
+    };
+    let uncut = get(&probe(0)).await;
+    assert_eq!(uncut["rev"], 1);
+    assert_eq!(uncut["setup"], setup);
+    assert_eq!(uncut["source"], "planned");
+    assert_eq!(uncut["state"], "estimated", "{uncut}");
+    let thickness = uncut["thicknessMm"].as_f64().unwrap();
+    assert!((thickness - (top - model_top)).abs() <= uncut["sampleMm"].as_f64().unwrap());
+    let cut = get(&probe(last)).await;
+    assert_eq!(cut["state"], "none_detected", "{cut}");
+    assert!(cut["thicknessMm"].is_null());
     let highlighted = get(&format!("{}&op={id}", section(last))).await;
     assert_eq!(highlighted["op"], id);
     assert!(highlighted["wholeCutMm3"].as_f64().unwrap() > 0.);
@@ -87,6 +107,7 @@ async fn a_section_samples_its_own_clock_without_changing_the_job_grid() {
     job.edit("PATCH", &format!("/ops/{id}"), json!({"toolId":"em6"}), 1)
         .await;
     json_request("GET", &section(0), Value::Null, None, StatusCode::CONFLICT).await;
+    json_request("GET", &probe(0), Value::Null, None, StatusCode::CONFLICT).await;
 }
 
 #[tokio::test]

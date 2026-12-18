@@ -46,6 +46,15 @@ pub(super) struct State {
     /// was turned down only because the tool could not be withdrawn from
     /// the end of the previous piece.
     withdrawal_blocked: Cell<bool>,
+    /// A rejected descent or air station, distinct from the cut start
+    /// since a lead can start elsewhere. Reset at every new route.
+    rejected_entry: Cell<Option<RejectedEntry>>,
+}
+
+#[derive(Clone, Copy)]
+enum RejectedEntry {
+    Station(ToolPose),
+    Descent(ToolPose, ToolPose),
 }
 
 /// Linker state before a piece, so `skip_unlinkable` can take it back.
@@ -526,6 +535,7 @@ impl State {
         };
         checks.reset_avoid();
         self.withdrawal_blocked.set(false);
+        self.rejected_entry.set(None);
         let tag = tag(pass.info.id);
         let mut leads = entry::leads(checks, pass, true);
         if alternative {
@@ -786,10 +796,32 @@ impl State {
                 }),
             ));
         }
+        // The diagnostic machine-free retry must not supply the candidate.
+        let rejected = self.rejected_entry.get();
         if let Some(error) = checks.machine_refusal(without_machine)? {
             return Ok(error);
         }
-        Ok(checks.no_entry(start))
+        let mut error = checks.no_entry(start);
+        match rejected {
+            Some(RejectedEntry::Station(pose)) => {
+                if let Some(attempt) = error.entry_attempt.as_mut() {
+                    attempt.pose = pose;
+                    attempt.obstacle = Some(LeadObstacle::Stock);
+                }
+            }
+            Some(RejectedEntry::Descent(from, to)) => {
+                checks.describe_descent(&mut error, from, to)?;
+            }
+            None => {}
+        }
+        Ok(error)
+    }
+
+    fn record_descent(&self, from: ToolPose, to: ToolPose) {
+        if !matches!(self.rejected_entry.get(), Some(RejectedEntry::Descent(..))) {
+            self.rejected_entry
+                .set(Some(RejectedEntry::Descent(from, to)));
+        }
     }
 
     // Endpoints and recent cut chords in this restricted prefix depend on the
@@ -944,6 +976,9 @@ impl State {
             if let Some(connection) = self.access(checks, surface, &access, tag, layer_column)? {
                 return Ok(Some(connection));
             }
+        } else if self.rejected_entry.get().is_none() {
+            self.rejected_entry
+                .set(Some(RejectedEntry::Station(target)));
         }
         if approach == Approach::Open {
             return if stay_down_first {
@@ -1528,6 +1563,7 @@ impl State {
                 entry::axial_approach(checks, top, target, pre.is_some())?
             };
             let Some(approach) = approach else {
+                self.record_descent(top, target);
                 blocked_approach = height;
                 continue;
             };
@@ -1770,6 +1806,7 @@ impl State {
             return Ok(None);
         };
         let Some(approach) = entry::axial_approach(checks, b, to, true)? else {
+            self.record_descent(b, to);
             return Ok(None);
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);

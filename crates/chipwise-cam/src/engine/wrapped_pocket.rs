@@ -12,7 +12,9 @@ use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedFloor, WrappedPocket, pocke
 use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 
-use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
+use super::spec::params::{
+    FEED, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+};
 use super::spec::targets::FLOOR_FACE_TOLERANCE_MM;
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::intent::{RotaryBoundary, RotaryFrame, WrappedFloorIntent, WrappedPocketIntent};
@@ -355,44 +357,69 @@ impl NextPlanner for Planner {
         }
         let stepdown = required(&STEPDOWN)?;
         let stepover = required(&STEPOVER)?;
+        let allowance = |param: &Param<f64>| {
+            let requested = param
+                .get(operation.overrides())
+                .or_else(|| param.get_resolved(operation.params()))
+                .or_else(|| param.get(calculated));
+            match requested {
+                None => Ok(crate::operation_settings::NO_STOCK_ALLOWANCE_MM),
+                Some(value) => param
+                    .decode(Some(value))
+                    .filter(|mm| *mm >= 0.0)
+                    .ok_or_else(|| {
+                        invalid(format!("{} must be finite and nonnegative.", param.label()))
+                    }),
+            }
+        };
         let intent = WrappedPocketIntent {
             frame: RotaryFrame::resolved(&frame, seam),
             wrap_face,
             floors,
             top_level_mm,
-            wall_allowance_mm: number(&LEAVE_WALLS)
-                .unwrap_or(crate::operation_settings::NO_STOCK_ALLOWANCE_MM),
+            wall_allowance_mm: allowance(&LEAVE_WALLS)?,
+            floor_allowance_mm: allowance(&LEAVE_FLOORS)?,
         };
         input.plan_intent(tool, intent, chain, |target| {
             let frame = target
                 .frame
                 .wrap()
                 .map_err(|err| invalid(err.to_string()))?;
-            let depth = target
-                .floors
-                .iter()
-                .map(|f| f.floor_level_mm)
-                .reduce(f64::min)
+            // Apply the stock once to the actual cutting levels. On a
+            // cylinder this raises the radius, on a tangent pad it raises
+            // the plane along its own normal. Preserve any step between
+            // them and let the pattern resolve the cutter fit at each level.
+            let mut pockets = Vec::with_capacity(target.floors.len());
+            for floor in &target.floors {
+                let final_level = floor.floor_level_mm + target.floor_allowance_mm;
+                let slot_ends = floor.slot_ends.map(|mut ends| {
+                    ends.level += target.floor_allowance_mm;
+                    ends
+                });
+                if final_level >= target.top_level_mm
+                    || slot_ends.is_some_and(|ends| ends.level >= target.top_level_mm)
+                {
+                    return Err(invalid(
+                        "Leave on floors must be smaller than the depth of every selected floor and rounded end.".into(),
+                    ));
+                }
+                pockets.push(WrappedPocket {
+                    region: floor.boundary.region.clone(),
+                    start_level: target.top_level_mm,
+                    final_level,
+                    stepdown,
+                    stepover,
+                    wall_allowance: target.wall_allowance_mm,
+                    ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+                    wall_pass: true,
+                    cut_feed_mm_min: feed,
+                    around: floor.boundary.around,
+                    slot_ends,
+                });
+            }
+            let depth = pockets.iter().map(|p| p.final_level).reduce(f64::min)
                 .ok_or_else(|| invalid("No wrapped floors selected.".into()))?;
-            let pattern = pocket::WrappedPockets(
-                target
-                    .floors
-                    .iter()
-                    .map(|floor| WrappedPocket {
-                        region: floor.boundary.region.clone(),
-                        start_level: target.top_level_mm,
-                        final_level: floor.floor_level_mm,
-                        stepdown,
-                        stepover,
-                        wall_allowance: target.wall_allowance_mm,
-                        ramp_angle: RAMP_ANGLE_DEG.to_radians(),
-                        wall_pass: true,
-                        cut_feed_mm_min: feed,
-                        around: floor.boundary.around,
-                        slot_ends: floor.slot_ends,
-                    })
-                    .collect(),
-            );
+            let pattern = pocket::WrappedPockets(pockets);
             let mut planned = chain(
                 &OpInput {
                     op: OpId(operation.id().to_owned()),

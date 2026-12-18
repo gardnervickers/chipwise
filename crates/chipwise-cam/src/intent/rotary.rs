@@ -92,6 +92,9 @@ pub struct WrappedPocketIntent {
     pub wrap_face: Option<FaceId>,
     pub top_level_mm: f64,
     pub wall_allowance_mm: f64,
+    /// Outward stock along each floor normal, including tangent end pads.
+    /// Geometry in `floors` keeps its nominal levels.
+    pub floor_allowance_mm: f64,
     pub floors: Vec<WrappedFloorIntent>,
 }
 

@@ -169,6 +169,7 @@ fn path(strategy: Strategy, rotation: DQuat, coupon: Coupon) -> TwinPath {
         name: &UPRIGHT_FIXTURE.name,
         mesh: &clamp,
         clearance_mm: 0.04,
+        retract_over: false,
     }];
     // A cylinder retains its exact shape under both mounts.
     let stock = AnalyticStock::new(

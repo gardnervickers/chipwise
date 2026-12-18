@@ -1139,7 +1139,29 @@ impl<M: StockModel> StockView for M {
     }
 
     fn enclosing_blank(&self) -> Option<StockBlank> {
-        self.analytic().map(AnalyticStock::blank)
+        if let Some(analytic) = self.analytic() {
+            return Some(analytic.blank());
+        }
+        let blank @ StockBlank::Cylinder { start, end, radius } = self.dexel_blank()? else {
+            return None;
+        };
+        // Every material vote comes from an interval on an original ray.
+        // Removal can only shorten or split those intervals. Allow for the
+        // transverse cell of each ray and for the native contour, whose
+        // vertices can be a half *space* diagonal from an occupied centre.
+        // The latter is rounded to f32. Apply the reserve at both end caps
+        // as well as around the circumference. Mesh seeds have no such proof.
+        let cell = StockModel::pitch(self) * (3.0_f64.sqrt() / 2.0);
+        let scale = start.abs().max(end.abs()).max_element() + radius + cell;
+        let pad = cell.max(StockModel::sampling_error(self)) + scale * (2.0 * f32::EPSILON as f64);
+        match blank.expanded(pad) {
+            bound @ StockBlank::Cylinder { start, end, radius }
+                if start.is_finite() && end.is_finite() && radius.is_finite() =>
+            {
+                Some(bound)
+            }
+            _ => None,
+        }
     }
 
     fn entry_support_height(&self, origin: Point3, axis: Unit3) -> Option<f64> {

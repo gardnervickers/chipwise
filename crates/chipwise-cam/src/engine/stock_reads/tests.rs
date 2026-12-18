@@ -1233,6 +1233,28 @@ fn the_enclosing_blank_is_read_through_the_recorder() {
     assert!(log.holds(&bar));
     assert!(!log.holds(&AnalyticStock::new(round(7.0), 0.01).unwrap()));
     assert!(!log.holds(&block()), "a dexel block names no enclosure");
+
+    // The initial blank and the sampled successor have the same nominal
+    // radius, but only the latter depends on the grid spacing.
+    let sampled = |pitch| {
+        DexelStock::new(
+            round(6.0),
+            DexelSettings {
+                spacing: Some(pitch),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap()
+    };
+    let first = sampled(0.2);
+    assert!(!log.holds(&first));
+    let reads = Reads::new();
+    let envelope = Recorder::new(&first, &reads).enclosing_blank().unwrap();
+    assert_ne!(envelope, round(6.0));
+    let log = reads.finish().unwrap();
+    assert!(log.holds(&sampled(0.2)));
+    assert!(!log.holds(&sampled(0.4)));
+    assert!(!log.holds(&bar));
 }
 
 /// A 2 mm flat end mill on a 2 mm shank.
