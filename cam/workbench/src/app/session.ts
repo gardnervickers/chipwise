@@ -435,6 +435,7 @@ export function showJob(job: Job, same: boolean, known: any = null) {
   for (const sim of S.sims.values()) sim.rev += shift;
   Object.assign(S, {jobId:job.jobId, job:null, phase:null, published:null, ready:0, gen:null, progress:null,
     targetRevision:null, targetEditRev:job.rev, planKey:null, planDone:null, controller:null, issues:null, offline:null, post:{}});
+  S.axisAngles.clear();
   if (!same) S.cut = known;
   if (carry) {
     const key = `${job.jobId}:${job.rev}`;
@@ -485,6 +486,11 @@ export function dropPreview(p: Preview, same: boolean) {
 // it. Edits still queued for it go to the job or nowhere (see enqueue).
 export function closePreview(p: Preview, state: 'applied' | 'discarded' | 'failed') {
   p.state = state;
+  if (state === 'applied') for (const [op, axis] of p.directionHistory ?? []) {
+    if (axis) S.lastAxis.set(op, axis);
+    else S.lastAxis.delete(op);
+  }
+  if (S.preview === p && state !== 'applied') S.orientPick = null;
   if (p.jobId) api.previewClosed(p.jobId);
   if (S.preview === p) S.preview = null;
   globalThis.removeEventListener?.('beforeunload', holdPreview);
@@ -508,7 +514,7 @@ export function chain<T>(task: () => Promise<T>): Promise<T | undefined> {
 let queue: Promise<any> = Promise.resolve();
 // `step` counts what the edit does to an open preview: one more change, or
 // a change of it undone or done again.
-export function enqueue(label: string, run: (id: string) => Promise<any>, step: EditStep = 'edit'): Promise<any> {
+export function enqueue(label: string, run: (id: string) => Promise<any>, step: EditStep = 'edit', active?: () => boolean): Promise<any> {
   const p = S.preview, session = attached, shown = S.jobId;
   const historyTarget = p && step !== 'edit' ? availableHistory(p, step) : undefined;
   if (p && step !== 'edit' && !historyTarget) return Promise.resolve();
@@ -529,7 +535,7 @@ export function enqueue(label: string, run: (id: string) => Promise<any>, step: 
     if (!job || attached !== session) return;
     // A rejected edit must not send Undo back to the preceding change.
     if (p && step !== 'edit' && (p.state !== 'open' || historyOf(p)[step].at(-1) !== historyTarget)) return;
-    const current = () => attached === session && target() === job;
+    const current = () => attached === session && target() === job && (!active || active());
     try {
       // An edit that aims at features is checked against the last plan with
       // the same setups; while a change to the setups is being planned the

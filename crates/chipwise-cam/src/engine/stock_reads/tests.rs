@@ -895,6 +895,24 @@ fn decision_of_the_cutting_history_is_asked_again_under_a_matching_material_key(
     );
 }
 
+#[test]
+fn oriented_columns_depend_on_the_cut_that_cleared_their_interior() {
+    let blank = block();
+    let slot = cut(&blank, 7.0);
+    let corners = std::array::from_fn(|i| {
+        let side = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+        Point3::new(7.0 + side(1) + 0.1 * side(4), 10.0 + side(2), 8.0 + side(4))
+    });
+    let key = slot.material_fingerprint();
+    let reads = Reads::new();
+    assert!(Recorder::new(&slot, &reads).cutting_history_covers(&corners));
+    assert!(reads.observed().cutting);
+    let log = reads.finish().unwrap().planned_in(1.0, key);
+    assert!(log.held_by(&cut(&slot, 23.0), None).is_some());
+    // Even a matching material key cannot supply a missing history proof.
+    assert_eq!(log.held_by(&blank, Some(key)), None);
+}
+
 /// A box verdict is read from the pages under it, which certify a sibling
 /// branch without asking again. Other regions keep no footprint.
 #[test]

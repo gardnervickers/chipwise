@@ -568,6 +568,48 @@ fn stock_above_a_tilted_row_is_found_past_a_grazing_start() {
 }
 
 #[test]
+fn finishing_sweep_follows_a_tilted_slot_through_ramps_and_turns() {
+    // One flat pass swept a straight slot with 2.5 mm radius. The
+    // finishing core stays 0.14 mm inside that slot throughout the ramp
+    // and the return turn. Its lowest checked plane is 0.12 mm above
+    // the earlier floor, less than one grid cell in both runs.
+    let blank = bounds(Point3::splat(-7.0), Point3::splat(7.0));
+    let tool = flat(2.5, 18.0);
+    let tools = table(&[("flat", tool.clone())]);
+    for (axis, pitch) in inclinations().into_iter().zip([0.24, 0.31]) {
+        let base = DexelStock::new(StockBlank::Box(blank), settings(pitch)).unwrap();
+        let (u, v) = across(axis);
+        let a = axis.get();
+        let previous = path("slot", "flat", vec![lines(axis, &[-u * 4.0, u * 4.0])]);
+        let slot = commit(&base, &previous, &tools);
+        let local = LocalStockClearance::new(&slot, blank).unwrap();
+        let pose = |tip| ToolPose { tip, axis };
+        let start = -u * 3.8 + v * 0.36 + a * 0.54;
+        let end = u * 3.8 + v * 0.36 - a * 0.18;
+        let forward = LinearMove::new(pose(start), pose(end), &tool).unwrap();
+        let reverse = LinearMove::new(pose(end), pose(start), &tool).unwrap();
+        let turn = AboveArc(level_arc(axis, axis, -a * 0.18, 0.36, PI), axis);
+        for motion in [&forward as &dyn PoseCurve, &reverse, &turn] {
+            let answer = swept_stock_above(&slot, motion, 0.30, 2.0);
+            assert!(
+                matches!(answer, StockAbove::Clear { .. }),
+                "{axis:?}: {answer:?}"
+            );
+            assert_eq!(local.swept_above(motion, 0.30, 2.0), answer);
+            // Neither the same path over uncut stock nor a wider cut
+            // reaching beyond the slot may borrow that certificate.
+            for (stock, radius) in [(&base, 2.0), (&slot, 2.65)] {
+                let answer = swept_stock_above(stock, motion, 0.30, radius);
+                assert!(
+                    !matches!(answer, StockAbove::Clear { .. }),
+                    "{axis:?}: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn finishing_sweep_certifies_a_cut_above_the_native_cell_center() {
     let blank = DexelStock::new(
         StockBlank::Box(bounds(Point3::ZERO, p(8.0, 8.0, 4.0))),

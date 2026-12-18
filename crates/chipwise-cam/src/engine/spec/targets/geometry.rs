@@ -74,7 +74,7 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryRole {
     pub id: GeometryRoleId,
@@ -92,6 +92,14 @@ pub struct GeometryRole {
     feature_modes: &'static [FeatureMode],
     #[serde(skip_serializing_if = "Option::is_none")]
     face_completion: Option<FaceCompletion>,
+    /// Maximum distinct target faces when a separate chain limits them.
+    /// Without a chain the selected faces retain their own trims.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_faces_with_chains: Option<u8>,
+    /// When chains define a floor themselves, its points must be within
+    /// this distance of a common radius about the setup's rotary line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    floor_radius_tolerance_mm: Option<f64>,
     #[serde(skip_serializing_if = "is_false")]
     planar_rims: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -122,6 +130,8 @@ const EMPTY: GeometryRole = GeometryRole {
     requires: &[],
     feature_modes: &[],
     face_completion: None,
+    max_faces_with_chains: None,
+    floor_radius_tolerance_mm: None,
     planar_rims: false,
     contour_side: false,
     chain_kinds: &[],
@@ -221,6 +231,8 @@ const WRAPPED_POCKET: GeometryRole = GeometryRole {
     label: "Pocket floor",
     inputs: &[Chain, Faces, FaceContours],
     face_completion: Some(FaceCompletion::WrappedEnds),
+    max_faces_with_chains: Some(1),
+    floor_radius_tolerance_mm: Some(super::FLOOR_FACE_TOLERANCE_MM),
     chain_kinds: CLOSED,
     ..EMPTY
 };

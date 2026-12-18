@@ -11,7 +11,7 @@ import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { clearanceGroups, collisions, hasPlan, issues, pill, rechecking, restAt, restOn, stopBetween, stopId } from '../contracts/status.js';
 import { featureTargets, selectionKinds, machinedBy } from '../contracts/features.js';
-import { clock, rotaryDirection, template } from '../src/lib/format.ts';
+import { clock, rotaryDirection, rotaryIndexLabel, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -447,6 +447,9 @@ test('the published plan can be reused from an earlier edit', () => {
 test('rotary direction labels show one revolution and carry rounding across zero', () => {
   assert.deepEqual([-450, -360, -37.5, 370.25, 359.99].map(rotaryDirection),
     ['270', '0', '322.5', '10.3', '0']);
+  assert.equal(rotaryIndexLabel('A', -240.000000006), 'A 120° (machine -240°)');
+  assert.equal(rotaryIndexLabel('c', 721.5), 'C 1.5° (machine 721.5°)');
+  assert.equal(rotaryIndexLabel('B', 32.5), 'B 32.5°');
 });
 
 

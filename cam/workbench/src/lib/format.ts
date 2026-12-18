@@ -22,6 +22,14 @@ export function rotaryDirection(value: number): string {
   return num(((tenths % 3600 + 3600) % 3600) / 10, 1);
 }
 
+// A part direction wraps at one turn. The dial and machine index can be
+// signed or multi-turn, so show both when the two numbers differ by turns.
+export function rotaryIndexLabel(axis: string, value: number): string {
+  const direction = rotaryDirection(value);
+  const position = Math.abs(value - Number(direction)) > 180 ? ` (machine ${num(value, 3)}°)` : '';
+  return `${axis.toUpperCase()} ${direction}°${position}`;
+}
+
 export function get(object: any, path: string): any {
   return String(path).split('.').reduce((o, k) => o == null ? undefined : o[k], object);
 }

@@ -124,6 +124,7 @@ export function openTab(id: string) {
   const op = S.doc?.ops.get(S.selected);
   if (!op) return;
   closeDial();
+  S.orientPick = null;
   S.ostep = {op:op.id, open:id};
   update();
   holdTool();

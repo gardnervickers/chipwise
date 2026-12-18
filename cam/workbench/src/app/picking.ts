@@ -88,7 +88,7 @@ export function syncPicking() {
   // Drawn again only when what it shows can have changed, so the lines a
   // hover drew stay until the pointer moves.
   const key = shown ? JSON.stringify([op.id, box, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
-    contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : null;
+    contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : S.orientPick ? 'direction' : null;
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
 
@@ -139,6 +139,12 @@ export function pickChip(): PickChip | null {
   // A feature click can resolve to a floor face. Count it here even
   // though its removal control belongs to the face set in Geometry.
   const mode = pickMode(op);
+  if (mode === 'pockets' && t.faces?.length && !scope) {
+    const count = t.faces.length;
+    const other = featurePicks(op).length;
+    const faces = `${count} ${count === 1 ? 'face' : 'faces'}`;
+    return {what:'Picking pockets', state:other ? `${faces} · ${other} more` : `${faces} picked`};
+  }
   return {what:mode ? `Picking ${modeLabel(mode).toLowerCase()}` : 'Picking features', state:scope || picked(picksFor(op).length)};
 }
 
@@ -236,6 +242,7 @@ export function aimAtCursor(detail: any): any {
 
 // Tab steps the ladder at the cursor; Shift-Tab steps back.
 export function stepRung(back: boolean) {
+  if (S.orientPick) return false;
   const op = openOp();
   if (pickBox(op) === 'geometry') {
     if (!S.lastHover || !S.geoAim?.stack) return false;
@@ -505,7 +512,8 @@ function showTag(detail: any, aim: any) {
   if (feature && tag?.light && !tag.on && S.cutLive?.expand && pickBox(op) === 'cut' && !axialPicking(op)) {
     tag.peers = otherPicks(op, feature, detail.alt);
     if (tag.peers.length) {
-      tag.word = `${tag.peers.length + 1} ${modeLabel(pickMode(op)!).toLowerCase()}`;
+      const kind = S.manifest!.feature(feature.kind)?.address === 'faces' ? 'faces' : modeLabel(pickMode(op)!).toLowerCase();
+      tag.word = `${tag.peers.length + 1} ${kind}`;
     }
   }
   // Where it sits on the ladder, when Tab has somewhere to go.
@@ -567,8 +575,14 @@ export function hover(detail: any) {
     viewport.canvas.style.cursor = face ? 'crosshair' : 'grab';
     return;
   }
-  // Picking a tool direction: any face or edge will do, so no feature tags.
-  if (S.orientPick) { hideLens(); S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (S.orientPick) {
+    hideLens();
+    S.hover = null;
+    const {edge, face} = directionAim(detail);
+    showPicks(!edge && face != null ? [face] : [], edge ? [edge.points] : []);
+    viewport.canvas.style.cursor = S.orientPick.phase !== 'ready' ? 'wait' : edge || face != null ? 'crosshair' : 'grab';
+    return;
+  }
   if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
   if (stockHover(detail)) return;
   if (zeroPicking()) { zeroHover(detail); return; }
@@ -645,7 +659,7 @@ export function click(detail: any) {
     if (face) pickDialFace(face);
     return;
   }
-  if (S.orientPick) { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
+  if (S.orientPick?.op === S.selected) { pickOrientation(detail); return; }
   if (zeroPicking()) { pickZero(detail); return; }
   // When no pick box is armed, a click can inspect a feature's allowances.
   const open = openOp();
@@ -1234,16 +1248,23 @@ function pickValue({op:opId, key, pick, receive}: any, detail: any) {
   update();
 }
 
-// Points a toolpath's tool the way a clicked face or edge points: an edge
-// near the cursor gives its direction, otherwise the face its normal or, when
-// round, its axis.
-function pickOrientation(opId: string, aim: any) {
-  const edge = aim.feature && S.manifest!.feature(aim.feature.kind).address === 'edges' ? aim.feature.id : null;
-  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
-  const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
+// The tool axis takes the individual edge near the cursor or the face under
+// it. The operation's geometry selection mode does not limit this pick.
+function directionAim(detail: any) {
+  const face = viewport.pick(detail.x, detail.y)?.face;
+  const r = viewport.canvas.getBoundingClientRect();
+  const edge = ladderOf(viewport.active)?.nearestEdge((p: any) => viewport.project(p), detail.x - r.left,
+    detail.y - r.top, face, 6, (p: any) => viewport.seen(p));
+  return {edge, face};
+}
+
+function pickOrientation(detail: any) {
+  const pick = S.orientPick;
+  if (!pick || pick.phase !== 'ready') return;
+  const {edge, face} = directionAim(detail);
+  const body = edge ? {edge:edge.id} : face != null ? {face:`face-${String(face).replace(/^face-/, '')}`} : null;
   if (!body) return;
-  S.orientPick = null;
-  orient(opId, body, 'Set the tool direction');
+  void orient(pick.op, body, 'Set the tool direction', pick);
 }
 
 // ---------- picking a zero ----------

@@ -39,6 +39,15 @@ fn mm(label: &'static str, value: f64) -> Fact {
     measure(label, value, "mm")
 }
 
+// This is the planned radial offset before path interpolation. Neither
+// the authored allowance nor the reserve measures remaining material.
+fn mesh_offset(facts: &mut Vec<Fact>, target: f64, reserve: f64) {
+    if reserve > 0. {
+        facts.push(mm("Extra for mesh error", reserve));
+        facts.push(mm("Planned radial offset", target + reserve));
+    }
+}
+
 fn degrees(label: &'static str, radians: f64) -> Fact {
     measure(label, radians.to_degrees(), "°")
 }
@@ -179,7 +188,7 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
         }
         Target::Slots(goal) => {
             let mut facts = vec![
-                mm("Wall stock", goal.wall_allowance_mm),
+                mm("Target wall stock", goal.wall_allowance_mm),
                 mm("Floor stock", goal.floor_allowance_mm),
             ];
             if let Some(z) = goal.requested_floor_z {
@@ -193,7 +202,7 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                         .iter()
                         .filter(|end| matches!(end, SlotEnd::Open))
                         .count();
-                    vec![
+                    let mut facts = vec![
                         mm("Width", slot.width),
                         fact("Open ends", open),
                         mm("Rim Z", slot.top),
@@ -206,7 +215,9 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
                             region.nominal_floor_z,
                         ),
                         mm("Cut Z", goal.cut_z(region)),
-                    ]
+                    ];
+                    mesh_offset(&mut facts, goal.wall_allowance_mm, region.mesh_reserve_mm);
+                    facts
                 }),
                 |i| format!("Slot {}", i + 1),
             )
@@ -471,7 +482,7 @@ fn profile(goal: &ProfileIntent) -> Readout {
 fn walls(group: &WallIntent) -> Readout {
     let mut common = vec![
         mm("Starting stock", group.incoming_radial_stock_mm),
-        mm("Final wall stock", group.final_offset_mm),
+        mm("Target wall stock", group.final_offset_mm),
         mm("Floor clearance", group.floor_clearance_mm),
         fact("Spring pass", if group.spring_pass { "Yes" } else { "No" }),
     ];
@@ -501,6 +512,7 @@ fn walls(group: &WallIntent) -> Readout {
                 facts.push(mm("Selected floor Z", band.selected_floor_z));
             }
             facts.push(mm("Cut Z", band.cut_z));
+            mesh_offset(&mut facts, group.final_offset_mm, band.mesh_reserve_mm);
             facts
         }),
         |i| format!("Wall {}", i + 1),
@@ -558,7 +570,8 @@ fn roughing(goal: &RoughingIntent) -> Readout {
 }
 
 fn chamfer(goal: &ChamferIntent) -> Readout {
-    let mut facts = vec![mm("Radial stock", goal.radial_allowance_mm)];
+    let mut facts = vec![mm("Target radial stock", goal.radial_allowance_mm)];
+    mesh_offset(&mut facts, goal.radial_allowance_mm, goal.mesh_reserve_mm);
     if let Some(offset) = goal.tip_offset_mm {
         facts.push(mm("Tip offset", offset));
     }
@@ -695,6 +708,25 @@ fn rotary_band(band: &RotaryBandIntent) -> Vec<Fact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_mesh_stock_stays_with_the_site_that_needs_it() {
+        let site = |reserve| {
+            let mut facts = vec![mm("Cut Z", -3.)];
+            mesh_offset(&mut facts, 0.125, reserve);
+            facts
+        };
+        let view = Readout::new(String::new(), vec![mm("Target wall stock", 0.125)])
+            .sites([0., 0.03125].into_iter().map(site), |i| {
+                format!("Wall {}", i + 1)
+            });
+        assert_eq!(view.groups[0].facts[0].value, 0.125);
+        assert_eq!(view.groups[1].facts.len(), 1);
+        let protected = &view.groups[2].facts;
+        assert_eq!(protected[1].value, 0.03125);
+        assert_eq!(protected[2].value, 0.15625);
+        assert_eq!(protected[2].unit, Some("mm"));
+    }
 
     #[test]
     fn wrapped_readout_distinguishes_each_cut_radius_from_the_wrap_datum() {

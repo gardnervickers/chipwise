@@ -182,7 +182,27 @@ pub fn resolve(
         .ok_or_else(unreachable)?;
     let mut joints = solution.joints;
     joints[..3].fill(0.0);
-    let axis = projection.axis;
+    // The connector below holds the index for directions indistinguishable
+    // within ANGULAR_EPS (radians). A rounded face normal and a typed angle
+    // can have slightly different inverse solutions in *degrees*. When the
+    // held joints already realize the request, keep those physical positions
+    // exactly. Rebuild the chart from that same pose so tiny edits cannot
+    // accumulate into a turn without a reposition.
+    let held = unit(Vec3::from_array(kinematics.forward(near).axis)).filter(|axis| {
+        axis.angle_to(&desired) <= ANGULAR_EPS
+            && axis.angle_to(&projection.axis) <= ANGULAR_EPS
+            && machine
+                .rotaries()
+                .iter()
+                .all(|rotary| rotary.travel.contains(near[rotary.name.index()]))
+    });
+    if held.is_some() {
+        for rotary in machine.rotaries() {
+            let slot = rotary.name.index();
+            joints[slot] = near[slot];
+        }
+    }
+    let axis = held.unwrap_or(projection.axis);
     let (origin, mount) = mounting(setup);
     let [x, y, _] = mount;
     // Keep the setup X direction whenever it projects stably. A head aimed
@@ -340,7 +360,11 @@ mod tests {
         };
         let previous = path(
             "top",
-            vec![rapid(Unit3::Z, Point3::new(0., 0., 20.), Point3::new(0., 0., 10.))],
+            vec![rapid(
+                Unit3::Z,
+                Point3::new(0., 0., 20.),
+                Point3::new(0., 0., 10.),
+            )],
         );
         let spindle = |rpm| {
             Span::Event(MachineEvent::Spindle {
@@ -454,6 +478,70 @@ mod tests {
                 "{result:?}"
             );
         }
+    }
+
+    #[test]
+    fn equivalent_picked_and_typed_directions_share_the_physical_index_in_either_order() {
+        let setup = Setup::default();
+        for (profile, a, c, start) in [
+            ("xyza-table", 120., None, [0., 0., 0., -215., 0., 0.]),
+            (
+                "xyzac-table-table",
+                35.,
+                Some(45.),
+                [0., 0., 0., 30., 0., -310.],
+            ),
+        ] {
+            let machine = profiles::named(profile).unwrap();
+            let typed = Orientation::Rotary {
+                a: Some(a),
+                b: None,
+                c,
+            };
+            let index = resolve(&machine, &setup, Some(typed), start).unwrap();
+            // The normal crosses a finite-precision geometry interface.
+            let picked = Orientation::ToolAxis {
+                axis: index.axis.get().to_array().map(|v| (v * 1e9).round() / 1e9),
+                from: None,
+            };
+            for (first, next) in [(picked, typed), (typed, picked)] {
+                let held = resolve(&machine, &setup, Some(first), start).unwrap();
+                let continued = resolve(&machine, &setup, Some(next), held.joints).unwrap();
+                assert_eq!(continued.joints, held.joints, "{profile}: {first:?}");
+                assert!(held.axis.angle_to(&continued.axis) <= ANGULAR_EPS);
+                assert!(continued.axis.angle_to(&index.axis) <= ANGULAR_EPS);
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_direction_outside_rotary_travel_cannot_be_held() {
+        let machine = profiles::named("xyzac-tight").unwrap();
+        let near = [0., 0., 0., 360., 0., 0.];
+        let index = resolve(&machine, &Setup::default(), None, near).unwrap();
+        assert!(index.axis.angle_to(&Unit3::Z) <= ANGULAR_EPS);
+        assert!(index.joints[3].abs() < 1e-9);
+    }
+
+    #[test]
+    fn tiny_successive_requests_are_compared_to_the_held_direction_without_drift() {
+        let machine = profiles::named("xyza-table").unwrap();
+        let setup = Setup::default();
+        let held = [0., 0., 0., -320., 0., 0.];
+        let step = |fraction, near| {
+            let angle = 40. + fraction * ANGULAR_EPS.to_degrees();
+            let request = Orientation::Rotary {
+                a: Some(angle),
+                b: None,
+                c: None,
+            };
+            resolve(&machine, &setup, Some(request), near).unwrap()
+        };
+        let same = step(0.7, held);
+        assert_eq!(same.joints, held);
+        let moved = step(1.4, same.joints);
+        assert!(moved.axis.angle_to(&same.axis) > ANGULAR_EPS);
+        assert!(moved.joints[3] > held[3] + ANGULAR_EPS.to_degrees());
     }
 
     #[test]

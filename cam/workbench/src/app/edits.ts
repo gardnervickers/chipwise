@@ -7,6 +7,7 @@ import { setupSettingsBody } from '../../contracts/setup.js';
 import { geometryInput, stateOf, widgetOf } from '../../contracts/fields.js';
 import { setupValueProblem } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
+import type { DirectionPick } from './state.ts';
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
 import { collisionStops, seek, showCollision, stockAfterSpan } from './plan.ts';
@@ -16,7 +17,7 @@ import { enqueueAdded, select } from './select.ts';
 import { openDrawer, showShop } from './shop.ts';
 import { set } from '../lib/format.ts';
 import { update } from './view.ts';
-import { activeDial, closeDial, dialAvailable, openDial } from './angle.ts';
+import { activeDial, angleInputs, closeDial, dialAvailable, directionIndex, openDial } from './angle.ts';
 
 export interface Target {type: string, op?: any, entity?: any, id?: string}
 
@@ -126,41 +127,69 @@ export function edit(target: Target, field: any, value: any, reset = false) {
 // A direction given as an axis reads as the rotary angles it turns to.
 // Before the plan says, ask the machine once, outside the edit queue.
 export function lookUpAngles(op: any) {
-  if (op.orientation?.kind !== 'tool_axis' || op.readouts?.rotaryIndex || !S.job?.rotaryAxes?.length) return;
-  S.axisAngles ??= new Map();
-  if (S.axisAngles.has(op.id)) return;
-  S.axisAngles.set(op.id, {});
+  if (op.orientation?.kind !== 'tool_axis' || !S.job?.rotaryAxes?.length || S.job.planning || directionIndex(op)) return;
+  if (S.axisAngles.get(op.id)?.rev === S.job.rev) return;
+  const pending = {rev:S.job.rev};
+  S.axisAngles.set(op.id, pending);
   const job = S.jobId;
   api.axisPreview(job!, op.id, {orientation:op.orientation}).then((preview) => {
-    if (S.jobId !== job || !preview?.inTravel) return;
-    S.axisAngles.set(op.id, preview.angles ?? {});
+    if (S.jobId !== job || S.axisAngles.get(op.id) !== pending || !preview?.inTravel || preview.rev !== pending.rev) return;
+    S.axisAngles.set(op.id, {rev:preview.rev, angles:preview.angles});
     if (S.selected === op.id) redraw();
   }).catch(() => {});
 }
 
+function rememberDirection(id: string, op: string, axis: any) {
+  const p = S.preview;
+  if (p?.jobId === id && p.state === 'open') (p.directionHistory ??= new Map()).set(op, axis);
+  else if (axis) S.lastAxis.set(op, axis);
+  else S.lastAxis.delete(op);
+}
+
 // Checks a tool direction against the machine's reach, then keeps it. A
 // request is a pick ({face} or {edge}) or a whole orientation.
-export function orient(opId: string, request: any, label: string) {
+export function orient(opId: string, request: any, label: string, pick?: DirectionPick) {
+  if (pick) pick.phase = 'checking';
   const body = request.kind ? {orientation:request} : request;
+  let committed = false;
+  const active = () => !pick || S.orientPick === pick || committed;
   const edit = previewEdit(label, async (id) => {
+    const current = () => S.jobId === id && active();
+    if (!current()) return;
+    const previous = S.doc.ops.get(opId)?.orientation;
     const preview = await api.axisPreview(id, opId, body);
-    if (S.jobId !== id) return;
+    if (!current()) return;
+    if (preview.rev < (S.job?.rev ?? 0)) {
+      toast('The job changed. Pick the direction again.');
+      return;
+    }
     if (!preview.inTravel) {
       const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round((v as number) * 10) / 10}°`).join(', ');
       toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
         : `Out of reach: the nearest is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
-      update();
-      return preview;
+      return;
     }
-    // The angles it turns to show beside the pick, and a picked axis is kept
-    // so From part can come back to it after trying Angles.
-    S.axisAngles ??= new Map();
-    S.axisAngles.set(opId, preview.angles ?? {});
-    if (preview.orientation?.kind === 'tool_axis') { S.lastAxis ??= new Map(); S.lastAxis.set(opId, preview.orientation); }
-    return api.editOp(id, opId, {orientation:preview.orientation});
-  });
+    if (pick) { pick.phase = 'saving'; redraw(); }
+    try {
+      // The reachability check and write must address the same job revision.
+      const result = await api.editOp(id, opId, {orientation:preview.orientation}, preview.rev);
+      committed = true;
+      if (S.jobId !== id) return;
+      if (result?.job) S.axisAngles.set(opId, {rev:result.job.rev, angles:preview.angles});
+      const axis = preview.orientation?.kind === 'tool_axis' ? preview.orientation : previous;
+      if (axis?.kind === 'tool_axis') rememberDirection(id, opId, axis);
+      if (pick && S.orientPick === pick) S.orientPick = null;
+      return result;
+    } finally {
+      if (pick) pick.phase = 'checking';
+    }
+  }, active);
   update();
-  return edit;
+  return edit.then((result) => {
+    if (pick && S.orientPick === pick) pick.phase = 'ready';
+    update();
+    return result;
+  });
 }
 
 // An action on the open toolpath.
@@ -246,27 +275,46 @@ export function opAction(op: any, name: string, data: any = {}) {
       if (!physical) physical = (await api.axisPreview(id, op.id, {orientation:op.orientation ?? null}).catch(() => null))?.dial ?? null;
       if (S.jobId === id) return api.duplicateOp(id, op.id);
     }, (copy) => openDial(copy, physical));
-  } else if (name === 'direction') {
-    if (data.value === 'angles' && dialAvailable(op)) { openDial(op); return; }
+  } else if (name === 'direction-cancel') {
+    const pick = S.orientPick;
+    if (!pick || pick.op !== op.id || pick.phase === 'saving') return;
+    S.orientPick = null;
+    update();
+  } else if (name === 'direction' || name === 'direction-repick' || name === 'direction-clear') {
+    const pick = S.orientPick;
+    if (pick && pick.op === op.id && pick.phase === 'saving') return;
+    const mode = name === 'direction' ? data.value : name === 'direction-clear' ? 'setup' : 'part';
+    if (mode === 'angles' && dialAvailable(op)) { openDial(op); return; }
     closeDial();
     pauseChain();
-    S.valuePick = S.live = S.heightGhost = null;
+    S.valuePick = S.live = S.heightGhost = S.cutLive = null;
     const o = op.orientation;
-    const kept = S.lastAxis?.get(op.id);
+    const history = S.preview?.directionHistory;
+    const kept = history?.has(op.id) ? history.get(op.id) : S.lastAxis.get(op.id);
     // Opening the fields is local. Changing an angle commits the orientation.
-    S.anglesPending = data.value === 'angles' ? op.id : null;
-    // From part comes back to the axis picked before; a second click picks anew.
-    if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); return; }
-    S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
-    if (data.value === 'setup' && o) void previewEdit('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+    S.anglesPending = mode === 'angles' ? op.id : null;
+    if (mode === 'part' && name === 'direction' && (o?.kind === 'tool_axis' || S.orientPick?.op === op.id)) { update(); return; }
+    const restore = mode === 'part' && name === 'direction' && kept;
+    S.orientPick = mode === 'part' && !restore ? {op:op.id, phase:'ready'} : null;
+    if (restore) { void orient(op.id, restore, 'Use the picked direction'); return; }
+    if (mode === 'setup' && o) void previewEdit('Use setup Z', async (id) => {
+      const previous = S.doc.ops.get(op.id)?.orientation;
+      const result = await api.editOp(id, op.id, {orientation:null});
+      if (S.jobId === id) {
+        S.axisAngles.delete(op.id);
+        if (name === 'direction-clear') rememberDirection(id, op.id, null);
+        else if (previous?.kind === 'tool_axis') rememberDirection(id, op.id, previous);
+      }
+      return result;
+    });
     update();
-  } else if (name === 'direction-flip' && op.orientation?.axis) {
+  } else if (name === 'direction-flip' && op.orientation?.axis && !S.orientPick) {
     orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v: number) => -v + 0)}, 'Flip the tool direction');
   } else if (name === 'direction-angle') {
     const value = Number(String(data.value).replace(',', '.').trim() || 0);
     if (!Number.isFinite(value)) { update(); return; }
-    const index = op.readouts?.rotaryIndex ?? S.axisAngles?.get(op.id) ?? {};
-    const angles = Object.fromEntries((S.job!.rotaryAxes ?? []).map((axis: string) => [axis.toLowerCase(), Number(index[axis] ?? index[axis.toLowerCase()] ?? 0)]));
+    const angles = angleInputs(op);
+    if (!angles) { toast('Waiting for the other rotary angles.'); return; }
     const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary', ...angles};
     orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
   } else if (name === 'delete') {

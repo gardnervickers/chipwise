@@ -48,7 +48,10 @@ export function onKey(e: KeyboardEvent) {
   if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && openTabAt(Number(e.key) - 1)) return;
   if (e.key === 'Escape') {
     if (S.armed) { disarm(); update(); return; }
-    if (S.orientPick) { S.orientPick = null; update(); return; }
+    if (S.orientPick) {
+      if (S.orientPick.phase !== 'saving') { S.orientPick = null; update(); }
+      return;
+    }
     if (S.valuePick) { S.valuePick = null; viewport.setLines(); viewport.setHighlight(selectionFaces()); update(); return; }
     if (S.zeroPick) { S.zeroPick = null; S.snapHot = null; update(); return; }
     if (S.menu) { closeMenu(); return; }

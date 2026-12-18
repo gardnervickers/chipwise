@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { chainRole, geometryRole, guideRoles, primaryRole } from '../contracts/geometry.js';
 import { applyDraft, capsOf, itemsOf, pickChain, removeRow, startDraft } from '../src/lib/geometryEdit.ts';
-import { addChoices, choiceState, currentMode, featureModes, geometrySpec, itemChosen, modeLabel, modeWidens } from '../src/lib/geometryFlow.ts';
+import { addChoices, choiceState, currentMode, featureModes, geometrySpec, itemChosen, itemLabel, modeLabel, modeWidens } from '../src/lib/geometryFlow.ts';
 
 const role = (id, label, inputs, fields = {}) => ({id, label, inputs, ...fields});
 const kind = (...roles) => ({geometry:{roles}});
@@ -20,6 +20,16 @@ const SWARF = kind(role('primary', 'Walls', ['faces']),
   role('lowerGuide', 'Lower guide', ['chain'], {chainKinds:['open','closed']}),
   role('upperGuide', 'Upper guide', ['chain'], {chainKinds:['open','closed']}));
 const loop = {edges:['edge-0', 'edge-1', 'edge-2', 'edge-3'], closed:true, reversed:false};
+
+test('edge choices name the shape required by this role, including optional boundaries', () => {
+  const labels = r => addChoices(r).map(k => itemLabel(r, k));
+  const pocket = role('primary', 'Floor', ['chain','faces','faceContours'], {chainKinds:['closed']});
+  assert.deepEqual(labels(pocket), ['Closed contour','Faces','Face Contours']);
+  assert.deepEqual(labels(primaryRole(ROTARY)), ['Faces']);
+  assert.deepEqual(labels(chainRole(ROTARY)), ['Closed contour']);
+  assert.deepEqual(labels(primaryRole(CONTOUR)), ['Edges','Face Contours','Faces']);
+  assert.deepEqual(labels({...pocket, inputs:['chain'], chainKinds:['open']}), ['Open chain']);
+});
 
 test('one loop has the capabilities of its named role and does not take another role’s boundary', () => {
   for (const t of [AREA, CONTOUR]) {

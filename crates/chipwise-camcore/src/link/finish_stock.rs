@@ -438,14 +438,16 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                         curve.start(),
                         finish_width,
                         format!(
-                            "Could not verify the {width:.2} mm radial stock limit along this wall."
+                            "Could not confirm that this move takes at most {width:.2} mm off the wall."
                         ),
                     ));
                 }
                 return Err(self.refusal(
                     curve.start(),
                     finish_depth,
-                    format!("Could not verify incoming stock along this cut. The stock check allows {depth:.2} mm including {tolerance:.2} mm of tolerance."),
+                    format!(
+                        "Could not confirm that this move takes at most {depth:.2} mm off the floor."
+                    ),
                 ));
             }
         };

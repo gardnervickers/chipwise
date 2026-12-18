@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chainPath, chainPreview } from '../contracts/chains.js';
-import { closingChoices, openWallRuns, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
+import { closingChoices, floorEdges, openWallRuns, planContourLoopPick, planEdgePick } from '../src/lib/chainRoute.ts';
 
 // Edges between numbered vertices at the given points, optionally bent
 // through intermediate points.
@@ -15,6 +15,38 @@ const length = (edges, ids) => ids.reduce((sum, id) => {
   return sum + p.slice(1).reduce((s, q, i) => s + Math.hypot(...q.map((x, k) => x - p[i][k])), 0);
 }, 0);
 const open = (edges, ids, reversed = false) => ({...chainPath(edges, ids), reversed});
+
+test('both joining and closing a cylindrical floor stay on its radius across a shorter side wall', () => {
+  // The setup rotates a displaced model Z axis to work X. The interior
+  // sample of edge 4 leaves that cylinder even though both ends lie on it.
+  const setup = {frame:{originModel:[1,2,3], rotation:[[0,0,1],[1,0,0],[0,1,0]]},
+    rotaryAxis:{point:[3,6,8], direction:[0,0,-1]}};
+  const at = [[0,5,4], [8,5,4], [8,2,7], [0,2,7]];
+  const d = 3 / Math.SQRT2;
+  const edges = coupon(at, [[0,0,1], [1,1,2,[8,2+d,4+d]], [2,2,3], [3,3,0], [4,1,0,[4,6,4]], [5,1,2,[8,3.5,5.5]]]);
+  const initial = open(edges, ['edge-0']);
+  const constrained = floorEdges(edges, initial.edges, setup, .01);
+  assert.deepEqual(planEdgePick(edges, initial, [], null).path, ['edge-4']);
+  assert.deepEqual(planEdgePick(edges, initial, ['edge-3'], 'edge-2').path, ['edge-5','edge-2']);
+  assert.deepEqual(planEdgePick(constrained, initial, ['edge-3'], 'edge-2').path, ['edge-1','edge-2']);
+  assert.deepEqual(planEdgePick(constrained, initial, [], null).path, ['edge-1','edge-2','edge-3']);
+  assert.equal(planEdgePick(constrained, initial, ['edge-2'], null), null);
+  assert.equal(floorEdges(edges, initial.edges, setup, .01), constrained);
+  assert.equal(floorEdges(edges, [], setup, undefined), edges);
+  assert.equal(floorEdges(edges, [], {}, .01), edges);
+  const shifted = {...setup, rotaryAxis:{...setup.rotaryAxis, point:[4,6,8]}};
+  assert.equal(planEdgePick(floorEdges(edges, initial.edges, shifted, .01), initial, [], null), null);
+});
+
+test('separate rims of one floor share a radial band and a bad edge can still be removed', () => {
+  const setup = {rotaryAxis:{point:[0,0,0], direction:[0,1,0]}};
+  const at = [[5,0,0], [5,1,0], [5.019,2,0], [5.019,3,0], [5.021,2,0], [5.021,3,0]];
+  const edges = coupon(at, [[0,0,1], [1,2,3], [2,4,5]]);
+  assert.deepEqual(floorEdges(edges, ['edge-0'], setup, .01).map(e => e.id), ['edge-0','edge-1']);
+  const invalid = open(edges, ['edge-2']);
+  const editable = floorEdges(edges, ['edge-0','edge-2'], setup, .01);
+  assert.equal(planEdgePick(editable, invalid, ['edge-0'], 'edge-2').remove, true);
+});
 
 // A run along X from v0 to v1 to v2, with a bent detour and a two-edge dogleg
 // from v1 to v2, a spur at each end, and an edge on its own.

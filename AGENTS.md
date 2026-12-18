@@ -15,6 +15,8 @@ Chipwise is an embeddable Rust CAM kernel for desktop three-, four- and five-axi
 
 ## Tests
 
+Run [persona trials](cam/acceptance/trials/README.md#exploratory-trials) as first visits. Give the operator a part and a shop goal. Keep the intended solution and known bugs out of the brief. Prioritize trying alternatives and recovering from mistakes over speed. Change the job after a plausible first result. Capture what the operator expected, tried, saw and managed to recover, including silent changes after replanning. A successful first path alone leaves the editor untested.
+
 Accept a persona's toolpath efficiency complaint only after the persona makes a realistic tuning attempt in the editor. Check spindle speed, feed, width of cut (radial engagement) and depth of cut against the tool, material, machine and operation. Change the relevant settings, replan and compare the same machining objective before and after. Record what remains wrong. Log poor defaults or hard-to-find controls separately. Report safety, correctness and ignored settings immediately.
 
 Before optimizing a surprising toolpath, check the closest [archived Fusion case](docs/research/roughing-breadth/README.md). Compare geometry, tool, allowances, engagement, feeds and linking policy. State whether Chipwise is materially worse, comparable, or making a reasonable tradeoff. If the comparison is inconclusive, identify the missing evidence. Stop at parity unless there is a concrete opportunity for substantial improvement. A persona's surprise alone is a reason to investigate. Correctness, safety and explicit user intent take priority over matching Fusion.

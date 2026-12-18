@@ -76,10 +76,18 @@ pub(super) fn plan<T>(
     let mut finding = refusal.finding();
     finding.severity = Severity::Warning;
     finding.setup = setup["id"].as_str().map(str::to_owned);
+    let mut diagnostic = refusal.diagnostic(setup);
+    if finding.class == Class::Inconclusive
+        && let Some(detail) = diagnostic["detail"].as_str()
+    {
+        diagnostic["detail"] = json!(format!(
+            "This pass was planned with broader finishing limits. {detail}"
+        ));
+    }
     Ok((
         planned,
         Some(Warning {
-            diagnostic: refusal.diagnostic(setup),
+            diagnostic,
             finding,
         }),
     ))
@@ -105,13 +113,12 @@ pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<Warning>) {
         notes: Vec::new(),
     });
     let detail = diagnostic["detail"].as_str().unwrap_or_default();
-    let warning = if diagnostic["finishStockLimit"] == "equivalentWidth" {
-        detail.to_owned()
-    } else if finding.class == Class::Excess {
-        format!("Finishing through more stock than a finish takes. {detail}")
-    } else {
-        format!("Stock could not be verified at the requested finishing limit. {detail}")
-    };
+    let warning =
+        if finding.class == Class::Excess && diagnostic["finishStockLimit"] != "equivalentWidth" {
+            format!("Finishing through more stock than a finish takes. {detail}")
+        } else {
+            detail.to_owned()
+        };
     // Keep the dimension used by the inspector and supply the original evidence.
     diagnostic["limit"] = diagnostic["finishStockLimit"].clone();
     diagnostic["findingEvidence"] = json!(FindingEvidence::from(&finding));
@@ -125,6 +132,16 @@ pub const WARNING_READOUT: &str = "finishStockWarning";
 /// Only direct measurements of excessive stock support advice to rough.
 /// A contact arc alone cannot tell us how much material remains.
 pub(super) fn stock_advice(source: &PlanError, setup: &Value) -> &'static str {
+    if source.kind == PlanErrorKind::FinishStockUnresolved {
+        return match source.finish_stock.map(|s| s.dimension) {
+            Some(FinishStockLimit::Depth) => {
+                " Use Inspect stock just before this pass to check the layer above the floor."
+            }
+            _ => {
+                " Use Inspect stock just before this pass to check the material beside the cutter."
+            }
+        };
+    }
     if source.kind != PlanErrorKind::ExcessFinishStock {
         return "";
     }
@@ -276,6 +293,12 @@ mod tests {
         assert_eq!(warning.finding.severity, Severity::Warning);
         assert_eq!(warning.finding.observed, None);
         assert_eq!(warning.diagnostic["finishStockLimitMm"], 0.2);
+        assert!(
+            warning.diagnostic["detail"]
+                .as_str()
+                .unwrap()
+                .contains("broader finishing limits")
+        );
     }
 
     /// A refusal beside the part names the blank's side allowance; one over

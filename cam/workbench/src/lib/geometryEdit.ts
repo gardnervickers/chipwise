@@ -53,7 +53,7 @@ const SIDES: Side[] = ['inside', 'outside', 'on'];
 
 // Only an authored chain, linked route or face-loop recipe adds an editable row.
 export type Origin = 'own' | 'linked' | 'faceContours' | null;
-export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null, faceContours?: FaceContours}
+export interface Items {faceSets: FaceId[][], chains: Chain[], origin: Origin, link: string | null, faceContours?: FaceContours, maxFacesWithChains?: number}
 
 export interface Known {faces?: Set<string> | null, edges?: Set<string> | null}
 
@@ -71,13 +71,15 @@ export function asModel(ids: Iterable<FaceId>, model: Iterable<FaceId>): FaceId[
 
 // The items as the host holds them: its face sets (runs of `faceSetSizes`,
 // contracts/picks.js faceSetsOf) and its chains.
-export function itemsOf(targets: any, resolved: Chain[] | null | undefined): Items {
+export function itemsOf(targets: any, resolved: Chain[] | null | undefined, maxFacesWithChains?: number): Items {
   const t = targets ?? {};
   const link = t.chainSource ?? null;
   const chains: Chain[] = t.chains ?? (link || t.faceContours ? resolved ?? [] : []);
   if (t.faceContours) return {faceSets:faceSetsOf(t), chains, origin:'faceContours', link, faceContours:t.faceContours};
   const origin: Origin = link ? 'linked' : chains.length ? 'own' : null;
-  return {faceSets:faceSetsOf(t), chains, origin, link};
+  const items: Items = {faceSets:faceSetsOf(t), chains, origin, link};
+  if (maxFacesWithChains != null) items.maxFacesWithChains = maxFacesWithChains;
+  return items;
 }
 
 // The rows of the list, in order, with what each has lost from the model.
@@ -169,11 +171,24 @@ export interface Draft {
   message?: string,
   loops?: LoopFilter,
   fromFaceContours?: boolean,
+  boundary?: {base:string, max:number, retained:number, origin:Origin},
   wallPicking?: boolean,
   wallFloor?: string,
 }
 export interface Editor {draft: Draft | null, hideSaved: boolean}
 export const idleEditor: Editor = {draft:null, hideSaved:false};
+
+// Where a boundary can only limit a subset of faces, a change of
+// selection can replace another input. Capture both sides of the edit.
+const boundaryBase = (items: Items) => JSON.stringify([items.faceSets, items.chains, items.link, items.maxFacesWithChains]);
+export function replacesFaces(items: Items) {
+  return items.maxFacesWithChains != null && keys(items.faceSets.flat()).size > items.maxFacesWithChains;
+}
+
+function replacesBoundary(draft: Draft) {
+  const b = draft.boundary;
+  return draft.kind === 'faces' && b?.origin && b.retained + draft.faces.length > b.max;
+}
 
 // A repair starts from what the model still has: a face set keeps its
 // present faces, a chain with lost edges starts over. What was lost leaves
@@ -186,6 +201,14 @@ export function startDraft(items: Items, kind: ItemKind, index: number | null = 
     const present = known.faces && keys(known.faces);
     const faces = present ? recipe.faces.filter((id) => present.has(faceKey(id))) : [...recipe.faces];
     return {...empty, index:0, base:JSON.stringify(recipe), faces, loops:recipe.loops};
+  }
+  // A saved face recipe owns the resolved contours. Start a separate
+  // replacement without dropping the recipe or editing its derived edges.
+  if (index == null && items.faceContours)
+    return {...empty, index:0, base:JSON.stringify(items.faceContours), fromFaceContours:true};
+  if (items.maxFacesWithChains != null) {
+    const retained = items.faceSets.filter((_, i) => kind !== 'faces' || i !== index).flat();
+    empty.boundary = {base:boundaryBase(items), max:items.maxFacesWithChains, retained:keys(retained).size, origin:items.origin};
   }
   if (index == null) return empty;
   if (kind === 'faces') {
@@ -258,8 +281,12 @@ export interface WrappedEnds {diameter: number, missing: FaceId[], selected: Fac
 // whole face set, and only when every pick belongs to the same groove.
 export function wrappedEnds(items: Items, draft: Draft | null,
   faces: Map<FaceId, GrooveFace>, allowed: (face: GrooveFace) => boolean): WrappedEnds | undefined {
-  if (items.origin || draft && draft.kind !== 'faces') return;
-  if (items.faceSets.length !== (draft?.index === null ? 0 : 1)) return;
+  if (draft && draft.kind !== 'faces') return;
+  // During an explicit replacement the operator can select the full
+  // floor and ends in one draft. Never extend a saved boundary silently.
+  const replacing = draft?.fromFaceContours || draft?.boundary?.max === 1 && !draft.boundary.retained;
+  if (items.origin && !replacing) return;
+  if (items.faceSets.length !== (draft?.index === null || draft?.fromFaceContours ? 0 : 1)) return;
   const picks = draft?.faces ?? items.faceSets[0];
   if (!picks.length || picks.length > 3) return;
   const ids = asModel(picks, faces.keys());
@@ -484,17 +511,29 @@ export function offsetDraft(draft: Draft, text: string): Draft | null {
 export function draftParts(draft: Draft, missing = 0): {title: string, count: string, picked: number, shape: 'Open' | 'Closed' | null} {
   const faces = draft.kind !== 'chain';
   const what = draft.kind === 'faceContours' ? 'Face Contours' : faces ? 'face set' : 'chain';
-  const title = draft.index == null ? `New ${what}` : missing ? `Re-pick ${what}` : `Editing ${what}`;
+  const title = draft.index == null || draft.fromFaceContours && draft.kind !== 'faceContours'
+    ? `New ${what}` : missing ? `Re-pick ${what}` : `Editing ${what}`;
   const picked = faces ? draft.faces.length : draft.chain?.edges.length ?? 0;
   const count = picked ? plural(picked, faces ? 'face' : 'edge') : faces ? 'No faces yet' : 'No edges yet';
   return {title, count, picked, shape:draft.chain ? draft.chain.closed ? 'Closed' : 'Open' : null};
 }
 
 // What committing the draft says: adding an item, or changing one.
+export function replacesGeometry(draft: Draft, targets: any) {
+  if (draft.boundary) return draft.kind === 'chain' ? draft.boundary.retained > draft.boundary.max : Boolean(replacesBoundary(draft));
+  return draft.kind === 'faceContours' ? hasOtherContourTargets(targets)
+    : Boolean(draft.fromFaceContours && draft.index != null);
+}
+
 export function commitLabel(draft: Draft, targets?: any) {
-  if (draft.kind === 'chain' && draft.fromFaceContours && draft.index != null) return 'Replace Face Contours';
+  if (draft.boundary && replacesGeometry(draft, targets)) {
+    if (draft.kind === 'chain') return 'Replace faces';
+    return draft.boundary.origin === 'linked' ? 'Replace linked contours' : 'Replace contours';
+  }
+  if (replacesGeometry(draft, targets)) return draft.kind === 'faceContours' ? 'Replace geometry' : 'Replace Face Contours';
   if (draft.index != null) return 'Preview changes';
-  if (draft.kind === 'faceContours') return hasOtherContourTargets(targets) ? 'Replace geometry' : 'Add Face Contours';
+  if (draft.kind === 'chain' && draft.boundary?.retained === 1) return 'Limit face';
+  if (draft.kind === 'faceContours') return 'Add Face Contours';
   return draft.kind === 'faces' ? 'Add face set' : 'Add chain';
 }
 
@@ -552,22 +591,24 @@ export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit
     for (const key of CONFLICTING_CONTOUR_TARGETS) delete next[key];
     return {targets:next};
   }
-  if (draft.kind === 'chain' && draft.fromFaceContours) {
+  if (draft.fromFaceContours) {
     const current = items.faceContours ? JSON.stringify(items.faceContours) : null;
     if (current !== draft.base || hasOtherContourTargets(t)) return {error:CHANGED};
-    if (!draft.chain) return {error:'Pick an edge.'};
     const next = {...t};
     delete next.faceContours;
+    if (draft.kind === 'faces') return draft.faces.length ? withSets(next, [[...draft.faces]]) : {error:'Pick a face.'};
+    if (!draft.chain) return {error:'Pick an edge.'};
     return {targets:overrideChains(next, [draft.chain])};
   }
   if (items.faceContours) return {error:'Remove Face Contours before adding other geometry.'};
+  if ((draft.boundary || items.maxFacesWithChains != null) && boundaryBase(items) !== draft.boundary?.base) return {error:CHANGED};
   if (draft.kind === 'faces') {
     const sets = items.faceSets.map((s) => [...s]);
     if (draft.index != null && JSON.stringify(sets[draft.index]) !== draft.base) return {error:CHANGED};
     if (!draft.faces.length) return {error:'Pick a face.'};
     if (draft.index == null) sets.push([...draft.faces]);
     else sets[draft.index] = [...draft.faces];
-    return withSets(t, sets);
+    return withSets(replacesBoundary(draft) ? overrideChains(t, []) : t, sets);
   }
   const chains = [...items.chains];
   if (draft.index != null && JSON.stringify(chains[draft.index]) !== draft.base) return {error:CHANGED};
@@ -582,7 +623,7 @@ export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit
   }
   if (draft.index == null) chains.push(draft.chain);
   else chains[draft.index] = draft.chain;
-  return {targets:overrideChains(t, chains)};
+  return {targets:overrideChains(replacesGeometry(draft, t) ? withoutFaces(t) : t, chains)};
 }
 
 export function removeRow(targets: any, items: Items, row: Pick<Row, 'kind' | 'index'>): TargetEdit {
@@ -612,8 +653,14 @@ export function withClosure(targets: any, caps: Caps, value: string): any | null
 }
 
 // Chains from another toolpath (an id), or from this one (empty).
-export function linkChains(targets: any, source: string) {
-  const next = {...targets};
+function withoutFaces(targets: any) {
+  const next = withFaceSets(targets, []);
+  delete next.face_references;
+  return next;
+}
+
+export function linkChains(targets: any, source: string, items?: Items) {
+  const next = source && items && replacesFaces(items) ? withoutFaces(targets) : {...targets};
   delete next.chains;
   delete next.chainUses;
   if (source) next.chainSource = source;

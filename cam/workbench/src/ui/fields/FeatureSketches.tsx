@@ -8,6 +8,15 @@ function cylinder(x: number) {
 }
 
 export const featureSketches = {
+  wrappedSelection: () => sketch(<>
+    {[0,1].map(i => <g key={i} transform={`translate(${12+i*144} 0)`}>
+      {cylinder(0)}
+      <path d="M34 26H83Q101 44 83 70H34Q52 44 34 26Z"
+        fill={i ? 'none' : 'var(--accent-bg)'} stroke={blue} stroke-width={i ? 2.5 : 1.2} />
+      {i ? <>{dot(34,26)}{dot(83,26)}{dot(83,70)}{dot(34,70)}</> : dot(66,48)}
+      {note(56,103,i ? 'Closed contour' : 'Faces')}
+    </g>)}
+  </>),
   boreReserve: () => sketch(<>
     {part('M20 39H116V86H170V39H266V105H20Z')}{stock('M116 39H170V86H116Z')}
     {guide('M20 17H266V39H20Z')}{arrow(48,28,237,28)}

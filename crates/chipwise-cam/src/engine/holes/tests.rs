@@ -76,7 +76,8 @@ fn walls_and_bores_share_only_the_selected_cylindrical_stage() {
         let frame = Rigid::from_rotation_translation(rotation, mouth).unwrap();
         let guide =
             Contour2::from_bulges(&[[radius, 0., 1.], [-radius, 0., 1.]], true, 1e-8).unwrap();
-        let wall = CircularWall::resolve(&guide, &part.analysis["faces"], &ids, frame).unwrap();
+        let wall =
+            CircularWall::resolve(&guide, &part.analysis["faces"], &ids, frame, None).unwrap();
         let mill = |p, a, dz, r| {
             milled_opening(
                 &part,

@@ -1,3 +1,5 @@
+mod columns;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -606,6 +608,14 @@ fn swept_above(
         sweep.remaining = MAX_BOXES;
         sweep.column_axis = Some(axis.abs().max_position());
         result = sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius));
+    }
+    // Part-frame boxes can run out of budget beside an inclined wall or
+    // along a ramp. Try proving the same volume from the actual cuts, in
+    // the cutter's frame. Never override a material witness.
+    if matches!(result, Cell::Unresolved)
+        && columns::cleared(stock, bounds, path, axis, height, radius)
+    {
+        result = Cell::Clear;
     }
     match result {
         Cell::Clear => StockAbove::Clear { top_bound_mm: top },

@@ -7,9 +7,9 @@
 import { api } from '../api.ts';
 import { scopeTargets, selectionReset } from '../../contracts/construct.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
-import { RUNG_WORDS } from '../../contracts/ladder.js';
-import { closingChoices, fitWallRun, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
+import { RUNG_WORDS, type Ladder } from '../../contracts/ladder.js';
+import { closingChoices, fitWallRun, floorEdges, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, replacesGeometry, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
@@ -82,7 +82,8 @@ export function chooseScope(op: any) {
 // The items as the host holds them, with edits still on their way.
 export function geometryItems(op: any): Items {
   const shown = withPending(op);
-  return itemsOf(shown.targets, shown.resolvedTargets?.chains);
+  const role = primaryRole(S.manifest!.kind(op.kind)?.schema?.targets);
+  return itemsOf(shown.targets, shown.resolvedTargets?.chains, role?.maxFacesWithChains);
 }
 
 // The model's faces, as its features and the view spell them.
@@ -488,9 +489,18 @@ export function chooseWallRun(opId: string, shown: Chain) {
   if (run) setGeometryEditor(op, {...editor, draft:pickWallRun(editor.draft, run)});
 }
 
-// Area boundaries project into the cutter plane. Contours and chamfer
-// guides also use that plane (DirectedCurve.planar_profile). A free trace,
-// swarf guide or wrapped path still closes by shortest 3D travel.
+// A boundary projected onto a selected face need not share its radius.
+// When the chain itself defines the floor, constrain both joining picks
+// and closing the loop, including other rims on the same floor.
+function routeEdges(op: any, ladder: Ladder, draft: Draft, reserved: string[]) {
+  const tolerance = geometryWorkflow(op).chain?.floorRadiusToleranceMm;
+  if (tolerance == null || (draft.boundary?.retained && draft.boundary.retained <= draft.boundary.max)) return ladder.edges;
+  const setup = S.job?.setups.find(s => s.id === S.doc.opSetup.get(op.id));
+  if (!setup?.rotaryAxis) return ladder.edges;
+  return floorEdges(ladder.edges, [...reserved, ...(draft.chain?.edges ?? [])],
+    {rotaryAxis:setup.rotaryAxis, frame:setup.frame}, tolerance);
+}
+
 export function closingRoutes(op: any): Closure[] {
   const draft = geometryEditor(op).draft;
   const caps = geometryCaps(op);
@@ -500,7 +510,8 @@ export function closingRoutes(op: any): Closure[] {
   const chain = geometryWorkflow(op).chain;
   const axis = chain?.planarRims ? pickAxes(op, chain.chainPlacement === true)?.work : undefined;
   if (chain?.planarRims && chain.chainPlacement === true && !axis) return [];
-  return closingChoices(ladder.edges, directedChain(draft.chain)!, [...heldEdges(geometryItems(op), draft)], ladder.faceOf.values(), axis);
+  const reserved = [...heldEdges(geometryItems(op), draft)];
+  return closingChoices(routeEdges(op, ladder, draft, reserved), directedChain(draft.chain)!, reserved, ladder.faceOf.values(), axis);
 }
 
 // What a click here would do to the draft: the face it would take or give
@@ -577,9 +588,12 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
       word:wallRun ? plural(path.length, 'edge') : RUNG_WORDS.oneEdge, on:false, no, wallRun};
   }
   const useRim = contour && chain?.closed && !detail.alt;
+  const routes = routeEdges(op, ladder, draft, reserved);
   const plan = useRim ? (contourAxis ? planContourLoopPick(ladder.edges, chain, reserved, edge.id, ladder.faceOf.values(), contourAxis) : null)
-    : planEdgePick(ladder.edges, chain, reserved, edge.id, contour);
-  const no = plan ? null : useRim && !contourAxis ? noAxis : reserved.includes(edge.id) ? 'In another chain' : 'Not joined to this chain';
+    : planEdgePick(routes, chain, reserved, edge.id, contour);
+  const no = plan ? null : useRim && !contourAxis ? noAxis : reserved.includes(edge.id) ? 'In another chain'
+    : routes !== ladder.edges && !routes.some(e => e.id === edge.id) ? 'Pick a floor edge at the same radius from the rotary axis'
+    : 'Not joined to this chain';
   const word = !plan ? RUNG_WORDS.oneEdge : plan.pin === 'add' ? 'Pin edge' : plan.pin === 'remove' ? 'Unpin edge'
     : plan.remove ? 'in this chain' : plan.chain?.closed ? 'closes the chain' : `+${plural(plan.path.length, 'edge')}`;
   return {stack, key:`e${ids.join()}:${edge.id}:${plan?.path.join() ?? ''}:${plan?.remove}:${plan?.pin ?? ''}:${plan?.chain?.edges.join()}:${plan?.chain?.reversed}`, title:pickName(edge), word,
@@ -698,9 +712,9 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
 export function geometryForApply() {
   const op = S.geo && S.doc?.ops.get(S.geo.op);
   const draft = op && geometryEditor(op).draft;
-  if (!draft || S.geoSave || !ready(draft, geometryCaps(op))) return null;
+  if (!draft || S.geoSave || S.orientPick || !ready(draft, geometryCaps(op))) return null;
   const targets = targetsOf(op);
-  if ((draft.kind === 'faceContours' && hasOtherContourTargets(targets)) || (draft.kind === 'chain' && draft.fromFaceContours && draft.index != null) || seatPicks(op)) return null;
+  if (replacesGeometry(draft, targets) || seatPicks(op)) return null;
   const edit = applyDraft(targets, geometryItems(op), draft);
   return 'error' in edit ? null : {op, draft, edit};
 }

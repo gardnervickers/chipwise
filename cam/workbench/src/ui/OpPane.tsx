@@ -17,7 +17,7 @@ import { S, version } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
 import { inspectTarget } from '../app/machiningTarget.ts';
 import { planWarning, previousTimes } from '../app/feedback.ts';
-import { activeDial, closeDial, commitAngle, dial, toggleDialTurn } from '../app/angle.ts';
+import { activeDial, angleInputs, closeDial, commitAngle, dial, directionIndex, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolpathFieldWarnings } from '../app/inspect.ts';
 import { draftNeedsOf, draftOf } from '../app/construct.ts';
 import { toolTypes } from '../app/shop.ts';
@@ -26,7 +26,7 @@ import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
-import { clock, num, rotaryDirection, sentence } from '../lib/format.ts';
+import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
@@ -42,32 +42,47 @@ const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
 function Direction({op}: {op: any}) {
+  // Entering or cancelling a pick changes local state while the saved
+  // operation and the rotary dial both stay unchanged.
+  version.value;
   dial.value;
   const current = activeDial();
   const ring = current?.op === op.id ? current : null;
   const o = op.orientation;
-  const picking = S.orientPick === op.id;
+  const pick = S.orientPick?.op === op.id ? S.orientPick : null;
+  const saving = pick?.phase === 'saving';
   const pending = S.anglesPending === op.id;
-  const picked = S.axisAngles?.get(op.id);
-  const mode = picking ? 'part' : pending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
-  const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
-  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis.toUpperCase()} ${rotaryDirection(Number(v))}°`).join(' · ') : '';
+  const mode = pick ? 'part' : pending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
+  const index = directionIndex(op);
+  const angles = index ? Object.entries(index).map(([axis, v]) => rotaryIndexLabel(axis, Number(v))).join(' · ') : '';
   let at = angles;
   let detail: any = null;
-  if (picking) detail = <div class="chips"><span class="empty faint">Pick a face or an edge on the part</span></div>;
-  else if (mode === 'part') {
-    const [what, id] = Object.entries(o.from ?? {})[0] ?? [];
-    const label = what ? `${sentence(what)} ${id}` : angles || `Along ${o.axis.map((v: number) => num(v, 3)).join(', ')}`;
-    if (!what && angles) at = '';
+  if (mode === 'part') {
+    const [what, id] = Object.entries(o?.from ?? {})[0] ?? [];
+    const label = what ? `${sentence(what)} ${String(id).replace(/^\D+-/, '')}`
+      : o?.axis ? angles || `Along ${o.axis.map((v: number) => num(v, 3)).join(', ')}` : null;
+    if (!what && label) at = '';
     // Pointing at the chip lights the face or edge it came from.
     const source = what ? `${what}-${String(id).replace(/^\D+-/, '')}` : '';
-    detail = <div class="chips"><span class="chip" onPointerEnter={source ? () => light([source]) : undefined} onPointerLeave={source ? () => light([]) : undefined}>
-      <button tabIndex={-1}>{label}</button><button class="x" onClick={() => opAction(op, 'direction-flip')} aria-label="Flip" title="Flip">⇅</button></span></div>;
+    detail = <>
+      {label && <div class="chips">
+        <span class="chip" onPointerEnter={source ? () => light([source]) : undefined} onPointerLeave={source ? () => light([]) : undefined}>
+          <span class="direction-source">{label}</span>
+          <button class="x" disabled={!!pick} onClick={() => opAction(op, 'direction-flip')} aria-label="Flip tool direction" title="Flip tool direction">⇅</button>
+          <button class="x" disabled={saving} onClick={() => opAction(op, 'direction-clear')} aria-label="Clear tool direction" title="Clear tool direction to Setup Z">×</button>
+        </span>
+        {!pick && <button class="btn small" onClick={() => opAction(op, 'direction-repick')}>Change direction</button>}
+      </div>}
+      {pick && <div class="acts">
+        <span class="empty faint" role="status">{saving ? 'Saving direction…' : pick.phase === 'checking' ? 'Checking direction…' : 'Pick a face or edge'}</span>
+        <button class="btn small quiet" disabled={saving} onClick={() => opAction(op, 'direction-cancel')}>Cancel</button>
+      </div>}
+    </>;
   } else if (mode === 'angles') {
-    const lower = Object.fromEntries(Object.entries(index ?? {}).map(([axis, v]) => [axis.toLowerCase(), v]));
-    detail = <div class="fields">{(S.job!.rotaryAxes ?? []).map((axis: string) => {
-      const value = ring && axis === 'A' ? ring.angle
-        : o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0;
+    const inputs = angleInputs(op);
+    detail = !inputs ? <p class="note" role="status">{S.job?.planning ? 'Resolving rotary angles…' : 'Rotary angles unavailable for this direction.'}</p>
+      : <div class="fields">{(S.job!.rotaryAxes ?? []).map((axis: string) => {
+      const value = ring && axis === 'A' ? ring.angle : inputs[axis.toLowerCase()];
       const setAngle = (text: string) => {
         if (ring && axis === 'A') commitAngle(Number(text.replace(',', '.').trim()));
         else opAction(op, 'direction-angle', {axis, value:text});
@@ -75,13 +90,13 @@ function Direction({op}: {op: any}) {
       return <div key={axis} class="fld"><label for={`dir-${axis}`}>{axis}</label><div class="box unit" style={{'--unit-w':'26px'} as any}>
         <Input id={`dir-${axis}`} class="num" inputMode="decimal" value={num(value, 3)} disabled={!!ring?.pending} onCommit={setAngle} /><span class="u">°</span></div></div>;
     })}</div>;
-    at = '';
+    if (o?.kind !== 'tool_axis' || (ring && ring.angle !== ring.saved)) at = '';
   }
   return <div class="sec">
     <span class="label">Tool direction</span>
     <div class="seg full" role="group" aria-label="Tool direction">
       {[['setup', 'Setup Z'], ['part', 'From part'], ['angles', 'Angles']].map(([value, label]) =>
-        <button key={value} aria-pressed={mode === value} onClick={() => opAction(op, 'direction', {value})}>{label}</button>)}
+        <button key={value} aria-pressed={mode === value} disabled={saving} onClick={() => opAction(op, 'direction', {value})}>{label}</button>)}
     </div>
     {detail}
     {ring && <div class="acts">

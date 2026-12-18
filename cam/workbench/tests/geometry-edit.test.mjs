@@ -7,7 +7,7 @@ import { planEdgePick } from '../src/lib/chainRoute.ts';
 
 import { CHANGED, applyDraft, asModel, capsOf, clearPlacement, closeDraft, commitLabel, copyChains, coplanarWith, draftParts, extendDraft, faceContourEdges, featureChains,
   flipChainSide, flipDraftSide, heldEdges, heldFaces, itemsOf, linkChains, misplaced, offsetDraft, pickChain, pickFaces, pickWallRun, placeDraft, placementWords, ready, redoPick, removeRow,
-  reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
+  replacesGeometry, reverseDraft, reverseRow, reversedChain, rowLabel, rowParts, rowsOf, sceneOf, sectorAngle, startDraft, undoPick, withClosure } from '../src/lib/geometryEdit.ts';
 
 test('display rounding never turns a partial face into a full turn or an empty selection', () => {
   assert.equal(sectorAngle(179.999999), '180°');
@@ -723,6 +723,66 @@ test('reuse picks only authored face membership and leaves independent edits', a
   group.selector.faces.pop();
   assert.deepEqual(applyDraft({}, itemsOf({}, []),draft), {targets:{faces:[23,27]}});
   assert.equal(undoPick(draft).faces.length, 0);
+});
+
+test('a boundary limits one floor and explicitly replaces several floors, regardless of grouping', () => {
+  const keep = {stockChains:[open3]};
+  for (const grouping of [{}, {faceSetSizes:[1,2]}]) {
+    const targets = {...keep, faces:[3,5,7], ...grouping};
+    const items = itemsOf(targets, [], 1);
+    const draft = pickChain(startDraft(items, 'chain'), loop4);
+    assert.equal(commitLabel(draft, targets), 'Replace faces');
+    assert.ok(replacesGeometry(draft, targets));
+    assert.deepEqual(applyDraft(targets, items, draft), {targets:{...keep, chains:[loop4]}});
+    assert.deepEqual(linkChains(targets, 'other', items), {...keep, chainSource:'other'});
+    assert.deepEqual(sceneOf(items, {draft:null}).saved.faces, [3,5,7]);
+    const changed = {...targets, faces:[3,6,7]};
+    assert.deepEqual(applyDraft(changed, itemsOf(changed, [], 1), draft), {error:CHANGED});
+    const mixed = itemsOf(targets, []);
+    assert.deepEqual(applyDraft(targets, mixed, pickChain(startDraft(mixed, 'chain'), loop4)),
+      {targets:{...targets, chains:[loop4]}});
+  }
+  const single = {...keep, faces:[9]};
+  const items = itemsOf(single, [], 1);
+  const limit = pickChain(startDraft(items, 'chain'), loop4);
+  assert.equal(commitLabel(limit, single), 'Limit face');
+  assert.deepEqual(applyDraft(single, items, limit), {targets:{...single, chains:[loop4]}});
+});
+
+test('adding tangent ends to a bounded floor requires explicitly replacing its local or linked contours', () => {
+  for (const source of [{chains:[loop4]}, {chainSource:'previous', chainUses:[{edges:[2]}]}]) {
+    const target = {faces:[4], ...source};
+    const items = itemsOf(target, [loop4], 1);
+    const initial = startDraft(items, 'faces', 0);
+    const draft = pickFaces(initial, [6,8], heldFaces(items, initial));
+    assert.equal(commitLabel(draft, target), source.chainSource ? 'Replace linked contours' : 'Replace contours');
+    assert.ok(replacesGeometry(draft, target));
+    assert.deepEqual(applyDraft(target, items, draft), {targets:{faces:[4,6,8]}});
+    assert.deepEqual(applyDraft(target, items, undoPick(draft)), {targets:target});
+    const changed = {faces:[4], chainSource:'other'};
+    assert.deepEqual(applyDraft(changed, itemsOf(changed, [loop4], 1), draft), {error:CHANGED});
+  }
+});
+
+test('switching away from Face Contours stages a replacement, never an addition to the resolved loops', () => {
+  const targets = {faceContours:{faces:[5], loops:'inner'}, stockChains:[loop4]};
+  const items = itemsOf(targets, [loop4, open3]);
+  for (const kind of ['faces', 'chain']) {
+    const empty = startDraft(items, kind);
+    assert.ok(applyDraft(targets, items, empty).error);
+    assert.deepEqual(sceneOf(items, {draft:empty}).saved.chains, []);
+    assert.deepEqual([...heldEdges(items, empty)], []);
+    const next = kind === 'faces' ? pickFaces(empty, [5,7], heldFaces(items, empty)) : pickChain(empty, loop4);
+    assert.ok(replacesGeometry(next, targets));
+    assert.equal(commitLabel(next, targets), 'Replace Face Contours');
+    assert.deepEqual(applyDraft(targets, items, next).targets, {stockChains:[loop4],
+      ...(kind === 'faces' ? {faces:[5,7]} : {chains:[loop4]})});
+    assert.ok(applyDraft(targets, items, undoPick(next)).error);
+    for (const changed of [{}, {faceContours:{faces:[5], loops:'all'}}, {...targets, chainSource:'new'}])
+      assert.deepEqual(applyDraft(changed, itemsOf(changed, []), next), {error:CHANGED});
+    assert.deepEqual(sceneOf(items, {draft:null}).saved.chains, [loop4,open3]);
+    assert.deepEqual(targets.faceContours, {faces:[5], loops:'inner'});
+  }
 });
 
 test('a wall run replaces one saved Face Contours recipe explicitly and can undo back to the selected face', () => {

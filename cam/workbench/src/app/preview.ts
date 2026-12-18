@@ -21,15 +21,15 @@ export const isOpenJob = (id: string | null) => Boolean(id) && (id === S.jobId |
 const editedDuringApply = new WeakSet<Preview>();
 
 // As enqueue, but an edit with no preview open makes one first.
-export function previewEdit(label: string, run: (id: string) => Promise<any>): Promise<any> {
-  if (!S.jobId || !S.job) return Promise.resolve();
+export function previewEdit(label: string, run: (id: string) => Promise<any>, active?: () => boolean): Promise<any> {
+  if (!S.jobId || !S.job || active && !active()) return Promise.resolve();
   // An edit made while Apply is under way is previewed again on what Apply made.
   if (S.preview?.applying) {
     editedDuringApply.add(S.preview);
-    return new Promise((resolve) => { void chain(async () => { resolve(previewEdit(label, run)); }); });
+    return new Promise((resolve) => { void chain(async () => { resolve(previewEdit(label, run, active)); }); });
   }
   if (!S.preview) startPreview();
-  return enqueue(label, run);
+  return enqueue(label, run, 'edit', active);
 }
 
 function startPreview() {

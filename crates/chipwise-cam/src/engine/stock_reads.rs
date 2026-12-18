@@ -1291,6 +1291,19 @@ impl StockView for Recorder<'_> {
         clear
     }
 
+    fn cutting_history_covers(&self, corners: &[Point3; 8]) -> bool {
+        let corners = *corners;
+        let covered = self.inner().cutting_history_covers(&corners);
+        self.reads().seen.cutting.store(true, Ordering::Relaxed);
+        if self.reads().recording() {
+            self.reads().push_replay(
+                Box::new(move |stock| stock.cutting_history_covers(&corners) == covered),
+                0,
+            );
+        }
+        covered
+    }
+
     fn boundary_within_bounds(&self) -> bool {
         self.ask(|stock| stock.boundary_within_bounds())
     }

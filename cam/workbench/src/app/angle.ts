@@ -1,6 +1,7 @@
 // A rotary drag is a local preview. Only the released angle or a face pick
 // enters the same guarded edit queue as a typed direction.
 import { signal } from '@preact/signals';
+import { hasPlan } from '../../contracts/status.js';
 import { api } from '../api.ts';
 import { dialAxis, dialGeometry, nearTurn, reachableAt, ringAngle, ringPoint, snapAngle } from '../../contracts/angledial.js';
 import { S, toast, viewport } from './state.ts';
@@ -40,9 +41,33 @@ export function dialAvailable(op: any) {
     && indexes(S.manifest?.kind(op.kind));
 }
 
+// While planning, the operation can carry the previous plan's readouts
+// alongside the newly picked face. Only pair an angle with its own revision.
+export function directionIndex(op: any) {
+  if (hasPlan(S.job) && op.readouts?.rotaryIndex) return op.readouts.rotaryIndex;
+  const checked = S.axisAngles.get(op.id);
+  return checked?.rev === S.job?.rev ? checked?.angles : undefined;
+}
+
+// When converting to explicit angles, keep every untouched rotary. A setup
+// can use its last physical index while replanning. A changed face or edge
+// needs its own solution before we can fill in the companion axes.
+export function angleInputs(op: any): Record<string, number> | null {
+  const axes = S.job?.rotaryAxes ?? [];
+  const index = directionIndex(op) ?? (!op.orientation ? op.readouts?.rotaryIndex : undefined);
+  const values: Record<string, number> = {};
+  for (const axis of axes) {
+    const key = axis.toLowerCase();
+    const value = op.orientation?.kind === 'rotary' ? op.orientation[key] : index?.[axis] ?? index?.[key];
+    if (value == null && axes.length > 1 && op.orientation?.kind === 'tool_axis') return null;
+    values[key] = Number(value ?? 0);
+  }
+  return values;
+}
+
 export function indexA(op: any) {
   if (!op) return null;
-  const read = op.readouts?.rotaryIndex?.A ?? S.axisAngles?.get(op.id)?.A;
+  const read = directionIndex(op)?.A;
   return op.orientation?.kind === 'rotary' ? op.orientation.a ?? 0 : read ?? (op.orientation ? null : 0);
 }
 

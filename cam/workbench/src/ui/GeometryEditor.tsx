@@ -11,7 +11,7 @@ import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
-  sectorAngle, undoPick, withClosure, type SeatCompletion, type WrappedEnds,
+  replacesFaces, sectorAngle, undoPick, withClosure, type SeatCompletion, type WrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type ExtensionKey, type FaceId, type Items, type Known, type LoopFilter, type Row, type TargetEdit } from '../lib/geometryEdit.ts';
 import { hasChainSource } from '../../contracts/chains.js';
 import { Icon, IconButton, NumberBox, cx } from './kit.tsx';
@@ -120,9 +120,9 @@ export function GeometryEditor(p: GeometryEditorProps) {
     {!draft && p.seats && <CompleteSeats {...p} seats={p.seats} />}
     {draft && !rows.some(editing) && <DraftRow {...p} draft={draft} row={null} />}
     {(chains && sources.length > 0 || items.link) && <div class="fld">
-      <label for={`${head}-from`}>Chains from</label>
+      <label for={`${head}-from`}>{replacesFaces(items) ? 'Replace faces with chains from' : 'Chains from'}</label>
       <select id={`${head}-from`} class="input" value={items.link ?? ''} disabled={busy}
-        onChange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (v || items.link) save(linkChains(targets, v)); }}>
+        onChange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (v || items.link) save(linkChains(targets, v, items)); }}>
         <option value="">This toolpath</option>
         {sources.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
         {items.link && !sources.some((s) => s.id === items.link) && <option value={items.link}>Missing toolpath</option>}

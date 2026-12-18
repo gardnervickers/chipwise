@@ -6,7 +6,7 @@ import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { explicitTargets, scopeOf, selectedScope } from '../../contracts/construct.js';
 import { compoundChips, cutChips } from '../lib/cuts.ts';
-import { addChoices, choiceState, featureModes, itemChosen, modeLabel, modeWidens, type GeometryRole } from '../lib/geometryFlow.ts';
+import { addChoices, choiceState, featureModes, itemChosen, itemLabel, modeLabel, modeWidens, type GeometryRole } from '../lib/geometryFlow.ts';
 import { S, litSig, viewport } from '../app/state.ts';
 import { targetSpec } from '../app/inspect.ts';
 import { edit, opAction } from '../app/edits.ts';
@@ -52,10 +52,21 @@ const drafting = (op: any) => Boolean(geometryEditor(op).draft);
 
 // ---------- shared pieces ----------
 
-function Selection({op, title, inProgress, children}: {op: any, title: string, inProgress: boolean, children: ComponentChildren}) {
+function Selection({op, role, inProgress, children}: {op: any, role: GeometryRole, inProgress: boolean, children: ComponentChildren}) {
   const scope = scopeOf(S.manifest, op.kind);
   const targets = targetsOf(op);
-  const areaHelp = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline ? `area-${op.id}` : undefined;
+  const area = scope.id === 'setup-model' && geometryWorkflow(op).stockOutline;
+  const help = area ? {
+    title:'Machining area', figure:'roughingArea',
+    text:`Setup model includes reachable pockets and extra stock around the part.${role.featureModes?.includes('pockets') ? ' Pockets selects the floor face when no pocket is recognized.' : ''} Face Contours uses face borders. Stock contours describe the blank. Limit trims the machining area.`,
+  } : role.faceCompletion === 'wrappedEnds' ? {
+    title:'Cylindrical pocket floor', figure:'wrappedSelection',
+    text:'Faces selects a curved floor and optional tangent ends. Closed contour uses edges at one radius, including both rims of a full groove. It limits one face or replaces a multi-face selection. Face Contours traces face borders.',
+  } : role.inputs.includes('faceContours') ? {
+    title:role.label,
+    text:`Use ${itemLabel(role, 'chain')} to join picked edges into a path. Face Contours traces the borders of picked faces.${role.inputs.includes('faces') ? ' Use Faces for the surfaces themselves.' : ''}`,
+  } : null;
+  const helpId = help ? `selection-${op.id}` : undefined;
   const state = choiceState({
     explicit:explicitTargets(targets),
     inProgress,
@@ -63,30 +74,32 @@ function Selection({op, title, inProgress, children}: {op: any, title: string, i
       && Object.keys(targets).every((key) => key === 'stockChains'),
   });
   return <div class="geo-sel">
-    {areaHelp && <FieldHelp id={areaHelp} help={{title:'Machining area', figure:'roughingArea',
-      text:'Setup model includes reachable pockets and any extra stock around the part. Pick pockets, faces or contours to restrict the cut. Stock contours describe the blank. Limit trims the machining area.'}} />}
-    <span class="label">{title}</span>
-    <div class="seg full geo-choice" role="group" aria-label={title}>
+    {help && <FieldHelp id={helpId!} help={help} />}
+    <span class="label">{role.label}</span>
+    <div class="seg full geo-choice" role="group" aria-label={role.label} aria-describedby={helpId}>
       {children}
-      {scope.whole && <button type="button" aria-pressed={state.scope} aria-describedby={areaHelp} disabled={geometrySaving(op)}
+      {scope.whole && <button type="button" aria-pressed={state.scope} aria-describedby={helpId} disabled={geometrySaving(op)}
         onClick={() => chooseScope(op)}>{scope.label}</button>}
     </div>
   </div>;
 }
 
 const SelectChoice = ({op, pressed, label}: {op: any, pressed: boolean, label: string}) =>
-  <button type="button" aria-pressed={pressed} onClick={() => choosePicking(op)}>{label}</button>;
+  <button type="button" aria-pressed={pressed} disabled={drafting(op) || geometrySaving(op) || Boolean(targetsOf(op).faceContours)}
+    title={targetsOf(op).faceContours ? 'Remove Face Contours before selecting features' : undefined}
+    onClick={() => choosePicking(op)}>{label}</button>;
 
 function ItemChoices({op, role, disabled}: {op: any, role: GeometryRole, disabled?: boolean}) {
   const {draft} = geometryEditor(op);
   const targets = targetsOf(op);
   const busy = Boolean(disabled || draft || geometrySaving(op));
   const linked = typeof targets.chainSource === 'string';
-  if (targets.faceContours) return null;
   return <>{addChoices(role).map((kind) =>
     <button key={kind} type="button" aria-pressed={!featuresLive(op) && itemChosen(kind, targets, draft)} disabled={busy || kind === 'chain' && linked}
+      aria-describedby={role.inputs.includes('faceContours') ? `selection-${op.id}` : undefined}
+      title={kind === 'chain' && !role.inputs.includes('faceContours') && role.chainKinds?.length === 1 ? `Pick edges to form ${role.chainKinds[0] === 'closed' ? 'a closed contour' : 'an open chain'}` : undefined}
       onClick={() => choosePicking(op, kind)}>
-      {kind === 'faceContours' ? 'Face Contours' : kind === 'faces' ? 'Faces' : role.id === 'rotaryBoundary' || role.featureModes?.includes('edges') ? 'Chains' : 'Edges'}
+      {itemLabel(role, kind)}
     </button>)}</>;
 }
 
@@ -200,7 +213,7 @@ function PrimarySelection({op, w}: EditorProps) {
   const busy = drafting(op) || geometrySaving(op);
   const modes = featureModes(w.spec);
   return <div class="sec">
-    <Selection op={op} title={role.label} inProgress={drafting(op) || featuresLive(op)}>
+    <Selection op={op} role={role} inProgress={drafting(op) || featuresLive(op)}>
       {modes.length > 0 && <SelectChoice op={op} label={modes.length === 1 && modes[0] === 'pockets' ? modeLabel(modes[0]) : 'Select'} pressed={featuresLive(op) || !drafting(op) && Boolean(targets.features?.length || targets.edges?.length)} />}
       <ItemChoices op={op} role={role} disabled={guideInUse && !w.wallsWithGuides} />
     </Selection>

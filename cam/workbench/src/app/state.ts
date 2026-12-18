@@ -17,6 +17,7 @@ export const SAMPLES: [string, string][] = [['bracket', 'Bracket'], ['manifold',
 export const STORE = 'chipwise.workbench.job';
 
 export interface Panel {kind: 'machine' | 'material' | 'model' | 'bodies' | 'setup'; id?: string; tab?: string; role?: string; asking?: string | null}
+export interface DirectionPick {op: string, phase: 'ready' | 'checking' | 'saving'}
 
 export interface State {
   manifest: Manifest | null;
@@ -82,6 +83,7 @@ export interface State {
   pendingX: string | null;
   bodies: any;
   preview: Preview | null;
+  orientPick: DirectionPick | null;
   [key: string]: any;
 }
 
@@ -156,6 +158,7 @@ export interface Preview {
   steps: number;
   undone: number;
   labels: string[];
+  directionHistory?: Map<string, any>;
 }
 export const S: State = {manifest:null, ...jobState(null)};
 

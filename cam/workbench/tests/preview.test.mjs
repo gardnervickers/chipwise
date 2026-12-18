@@ -13,9 +13,13 @@ globalThis.history = {replaceState() {}};
 const {S, setViewport, toast, toastSig} = await import('../src/app/state.ts');
 // The last toast's timer would hold the process open for seconds.
 after(() => toast('', false, 0));
-const {attach, canRedo, canUndo, enqueue, redo, refresh, saveJob, undo} = await import('../src/app/session.ts');
+const {attach, canRedo, canUndo, chain, enqueue, redo, refresh, saveJob, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview, previewEdit} = await import('../src/app/preview.ts');
-const {edit, withPending} = await import('../src/app/edits.ts');
+const {edit, opAction, withPending} = await import('../src/app/edits.ts');
+const {click} = await import('../src/app/picking.ts');
+const {openTab} = await import('../src/app/inspect.ts');
+const {angleInputs, directionIndex, indexA} = await import('../src/app/angle.ts');
+const {applyHold} = await import('../src/app/construct.ts');
 const {api, previewRefusal, PREVIEW_OPEN} = await import('../src/api.ts');
 
 setViewport({
@@ -24,9 +28,13 @@ setViewport({
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
   emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
   setPaths() {}, setTimeline() {}, setPlayhead() {}, showPath() {}, putPath() {},
+  canvas:{style:{}, getBoundingClientRect:() => ({left:0, top:0})},
+  project:([x, y]) => ({x, y}), seen:() => true,
+  pick:(x) => x >= 0 ? {face:x} : null,
   undive() {},
 });
-S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}], featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}}});
+S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}],
+  featureKinds:[{id:'edge', address:'edges', generic:true}], entityKinds:{setup:{label:'Setup', fields:[]}}});
 Object.assign(api, {
   events:() => ({close() {}}), recent:async () => [], features:async () => [], mesh:async () => null,
   bodies:async () => [], built:async () => [], toolpaths:() => new Promise(() => {}),
@@ -41,6 +49,7 @@ const clone = (x) => structuredClone(x);
 // matching "METHOD /path" until released.
 function server(t) {
   const jobs = new Map(), log = [], holds = new Map();
+  const planningAxes = new Set();
   let copies = 0;
   const snapshot = (id, rev) => ({jobId:id, rev, planning:false, planRevision:rev, file:{name:'part.step'},
     settings:{machine:{profileId:'mill'}}, readiness:{state:'checking'}, history:{undo:null, redo:null},
@@ -95,10 +104,19 @@ function server(t) {
       return Response.json(change(entry, (snap) => { snap.setups = clone(copy.snap.setups); }, 'Preview'));
     }
     if (method === 'DELETE' && tail === '/preview') { jobs.delete(decodeURIComponent(id)); return new Response(null, {status:204}); }
+    if (method === 'POST' && tail.endsWith('/axis-preview')) {
+      if (planningAxes.delete(id)) return fail(425, 'Still planning');
+      const orientation = body.orientation ?? (body.edge
+        ? {kind:'tool_axis', axis:[1,0,0], from:{edge:body.edge}}
+        : {kind:'tool_axis', axis:[0,1,0], from:{face:body.face}});
+      return Response.json({orientation, rev:entry.snap.rev, inTravel:body.face !== 'face-9',
+        angles:{A:90}, errorDeg:5});
+    }
     const opEdit = tail.match(/^\/ops\/([^/]+)$/);
     if (method === 'PATCH' && opEdit) return Response.json(change(entry, (snap) => {
       const o = op(snap, opEdit[1]);
       if (body.toolId) o.toolId = body.toolId;
+      if (Object.hasOwn(body, 'orientation')) o.orientation = body.orientation;
       Object.assign(o.params, body.params ?? {});
     }));
     return Response.json(change(entry, () => {}));
@@ -106,7 +124,7 @@ function server(t) {
   t.mock.method(globalThis, 'fetch', fetch);
   const hold = (key) => { const h = Promise.withResolvers(); holds.set(key, h); return h; };
   const writes = (id) => log.filter((r) => r.method !== 'GET' && (r.path.startsWith(`/api/jobs/${id}/`) || r.body?.jobId === id && !r.path.startsWith('/api/jobs/')));
-  return {jobs, log, add, hold, writes, op};
+  return {jobs, log, add, hold, writes, op, planningAxes};
 }
 
 async function open(t, rev = 3) {
@@ -118,6 +136,170 @@ async function open(t, rev = 3) {
 }
 const opOf = (id) => S.doc.ops.get(id);
 const target = (id) => ({type:'toolpath', op:opOf(id)});
+
+test('a face direction can be replaced by an edge, flipped, restored, and explicitly cleared', async (t) => {
+  const srv = server(t);
+  const base = srv.add('job');
+  const face = {kind:'tool_axis', axis:[0,0,1], from:{face:'face-1'}};
+  const targets = {faces:['face-4']};
+  Object.assign(srv.op(base.snap, 'rough'), {orientation:face, targets});
+  await attach('job');
+  await settle();
+  S.selected = 'rough';
+  S.cutLive = {op:'rough'};
+  S.features.set('top', [{id:'edge-17', kind:'edge', faces:[8], points:[[15,10,0], [35,10,0]]}]);
+  const action = (name, args) => opAction(opOf('rough'), name, args);
+  const orientation = () => opOf('rough').orientation;
+  action('direction-repick');
+  assert.equal(S.cutLive, null);
+  assert.deepEqual(orientation(), face);
+  click({x:22, y:11});
+  assert.equal(S.orientPick.phase, 'checking');
+  await settle();
+  const replacement = {kind:'tool_axis', axis:[1,0,0], from:{edge:'edge-17'}};
+  assert.deepEqual(orientation(), replacement);
+  const job = S.job;
+  const stale = {...opOf('rough'), readouts:{rotaryIndex:{A:270}}};
+  try {
+    S.job = {...job, planning:true};
+    assert.equal(indexA(stale), 90, 'the old plan cannot label the replacement edge');
+    S.job = {...job, planning:true, rev:job.rev + 1};
+    assert.equal(directionIndex(stale), undefined, 'the check is specific to one revision');
+    S.job = {...S.job, rotaryAxes:['A', 'C']};
+    assert.equal(angleInputs(stale), null, 'a stale pose cannot supply a companion angle');
+    assert.deepEqual(angleInputs({...stale, orientation:{kind:'rotary', a:60, c:-15}}), {a:60, c:-15});
+    S.job = {...job, planning:false, planRevision:job.rev};
+    assert.equal(indexA(stale), 270, 'the published plan owns the actual index');
+  } finally {
+    S.job = job;
+  }
+  assert.deepEqual(opOf('rough').targets, targets);
+  assert.equal(S.orientPick, null);
+  assert.deepEqual(srv.writes(S.jobId).map(({method, ifMatch, body}) => [method, ifMatch, body]), [
+    ['POST', '3', {edge:'edge-17'}], ['PATCH', '3', {orientation:replacement}],
+  ]);
+  assert.deepEqual(srv.op(base.snap, 'rough').orientation, face);
+
+  action('direction-flip');
+  await settle();
+  const flipped = {...replacement, axis:[-1,0,0]};
+  assert.deepEqual(orientation(), flipped);
+  action('direction', {value:'angles'});
+  action('direction-angle', {axis:'A', value:'20'});
+  await settle();
+  assert.deepEqual(orientation(), {kind:'rotary', a:20});
+  action('direction', {value:'part'});
+  await settle();
+  assert.deepEqual(orientation(), flipped);
+  action('direction', {value:'setup'});
+  await settle();
+  assert.equal(orientation(), null);
+  action('direction', {value:'part'});
+  await settle();
+  assert.deepEqual(orientation(), flipped);
+
+  action('direction-clear');
+  await settle();
+  assert.equal(orientation(), null);
+  action('direction', {value:'part'});
+  assert.equal(S.orientPick.phase, 'ready');
+  assert.equal(applyHold().op, 'rough');
+  await applyPreview();
+  await settle();
+  assert.notEqual(S.jobId, 'job', 'Apply keeps a pending pick open');
+  action('direction-cancel');
+  await applyPreview();
+  await settle();
+  assert.equal(S.jobId, 'job');
+  assert.equal(orientation(), null);
+  assert.deepEqual(opOf('rough').targets, targets);
+  assert.equal(S.lastAxis.has('rough'), false);
+});
+
+test('cancel, an unreachable face, tab change, and stale direction proof preserve the saved direction', async (t) => {
+  const srv = server(t);
+  const base = srv.add('job');
+  const saved = {kind:'tool_axis', axis:[1,0,0], from:{edge:'edge-5'}};
+  srv.op(base.snap, 'rough').orientation = saved;
+  await attach('job');
+  await settle();
+  S.selected = 'rough';
+  const action = (name) => opAction(opOf('rough'), name);
+
+  action('direction-repick');
+  click({x:-1, y:0});
+  assert.equal(S.orientPick.phase, 'ready');
+  click({x:9, y:0});
+  await settle();
+  const copy = S.jobId;
+  const patches = () => srv.writes(copy).filter((r) => r.method === 'PATCH');
+  assert.equal(S.orientPick.phase, 'ready');
+  assert.equal(S.preview.steps, 0);
+  assert.match(toastSig.value.text, /Out of reach/);
+
+  const reply = srv.hold(`POST /api/jobs/${copy}/ops/rough/axis-preview`);
+  click({x:8, y:0});
+  await settle();
+  action('direction-cancel');
+  action('direction-repick');
+  reply.resolve();
+  await settle();
+  assert.equal(S.orientPick.phase, 'ready');
+  openTab('geometry');
+  assert.equal(S.orientPick, null);
+  assert.deepEqual(patches(), []);
+
+  action('direction-repick');
+  const patch = srv.hold(`PATCH /api/jobs/${copy}/ops/rough`);
+  click({x:8, y:0});
+  await settle();
+  assert.equal(S.orientPick.phase, 'saving');
+  srv.jobs.get(copy).snap.rev++;
+  patch.resolve();
+  await settle();
+  assert.equal(patches()[0].ifMatch, '3');
+  assert.deepEqual(opOf('rough').orientation, saved);
+  assert.equal(S.preview.steps, 0);
+  assert.equal(S.orientPick.phase, 'ready');
+  click({x:8, y:0});
+  await settle();
+  assert.deepEqual(opOf('rough').orientation, {kind:'tool_axis', axis:[0,1,0], from:{face:'face-8'}});
+  discardPreview();
+  await settle();
+  assert.deepEqual(opOf('rough').orientation, saved);
+  assert.equal(S.lastAxis.has('rough'), false);
+});
+
+test('a direction pick waits for a pending plan and cancelling it stops retries', async (t) => {
+  const srv = await open(t);
+  S.selected = 'rough';
+  const action = (name, args) => opAction(opOf('rough'), name, args);
+  srv.planningAxes.add('job~1');
+  action('direction', {value:'part'});
+  click({x:8, y:0});
+  await settle();
+  const copy = S.jobId;
+  const asks = () => srv.writes(copy).filter((r) => r.path.endsWith('/axis-preview'));
+  assert.equal(asks().length, 1);
+  assert.equal(S.orientPick.phase, 'checking');
+  assert.equal(opOf('rough').orientation, undefined);
+  await chain(async () => {});
+  assert.equal(asks().length, 2);
+  assert.deepEqual(opOf('rough').orientation.from, {face:'face-8'});
+
+  srv.planningAxes.add(copy);
+  action('direction-repick');
+  click({x:2, y:0});
+  await settle();
+  assert.equal(asks().length, 3);
+  action('direction-cancel');
+  await chain(async () => {});
+  assert.equal(asks().length, 3);
+  assert.equal(S.preview.steps, 1);
+  assert.deepEqual(opOf('rough').orientation.from, {face:'face-8'});
+  discardPreview();
+  await settle();
+});
 
 test('the first toolpath edit makes a preview in place; the rest follow it in order and the job takes none', async (t) => {
   const srv = await open(t);

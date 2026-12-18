@@ -27,7 +27,7 @@ fn only_coaxial_analytic_arcs_qualify_in_the_cutting_frame() {
     }))
     .unwrap();
     let guide = Contour2::from_bulges(&band.profile, true, 1e-8).unwrap();
-    let reserve = |g: &Contour2, f: &Value| band.reserve(band.cylinder(g, f, frame).as_ref());
+    let reserve = |g: &Contour2, f: &Value| band.reserve(band.cylinder(g, f, frame, None).as_ref());
     assert_eq!(reserve(&guide, &faces), 0.);
     assert_eq!(reserve(&guide.reversed(), &faces), 0.);
     // An open arc straddles the periodic seam.

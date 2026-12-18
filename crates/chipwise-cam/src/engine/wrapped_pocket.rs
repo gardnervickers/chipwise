@@ -13,6 +13,7 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 
 use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
+use super::spec::targets::FLOOR_FACE_TOLERANCE_MM;
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::intent::{RotaryBoundary, RotaryFrame, WrappedFloorIntent, WrappedPocketIntent};
 use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
@@ -21,8 +22,6 @@ use crate::operation_targets::{ResolvedChains, picked_rotary_faces};
 const RAMP_ANGLE_DEG: f64 = 5.0;
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
-/// A picked floor face's outline must lie this close to a coaxial cylinder, in millimetres.
-const FLOOR_FACE_TOLERANCE_MM: f64 = 0.01;
 
 pub(crate) mod selection;
 
@@ -111,7 +110,15 @@ fn resolve_floors(
     let floor_loops = |paths: &[Vec<Point3>]| {
         frame
             .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
-            .map_err(|error| invalid(error.to_string()))
+            .map_err(|error| match error {
+                chipwise_ops_rotary::wrapped::WrapError::OffCylinder { deviation_mm, .. } => {
+                    invalid(format!(
+                        "Floor edges need one radius (off by {:.3} mm). Pick a rim or floor face.",
+                        deviation_mm.abs()
+                    ))
+                }
+                _ => invalid(error.to_string()),
+            })
     };
     let to_floor = |floor: WrappedFloor, faces, chains, slot_ends| WrappedFloorIntent {
         faces,

@@ -367,6 +367,33 @@ impl PartModel {
         self.active_faces.get(slot) == Some(&true) && !self.mesh.ranges[slot].is_empty()
     }
 
+    /// Original placed cylinder for a selected face. The recognition record
+    /// rounds origins to six decimals and directions to nine.
+    pub(crate) fn source_cylinder(
+        &self,
+        slot: usize,
+        record: &Value,
+    ) -> Option<(Point3, Unit3, f64)> {
+        if !self.machinable_face(slot)
+            || self.recognition.faces[slot] != Face::deserialize(record).ok()?
+        {
+            return None;
+        }
+        let part = self.clearance.geometry().ok()?;
+        if part.faces.len() != self.active_faces.len() || part.unresolved_faces().contains(&slot) {
+            return None;
+        }
+        let face = &part.faces[slot];
+        let haecceity::geom::Surface::Cylinder { frame, radius } = &face.surface else {
+            return None;
+        };
+        Some((
+            Point3::from_array(frame.origin),
+            Unit3::new(Point3::from_array(frame.z))?,
+            *radius,
+        ))
+    }
+
     fn machinable_edge(&self, slot: usize) -> bool {
         self.edge_faces
             .get(slot)

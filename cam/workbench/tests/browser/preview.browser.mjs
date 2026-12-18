@@ -495,11 +495,13 @@ test('Adaptive Roughing accepts Reserve holes while Setup model is planning and 
   }
 });
 
-test('Pockets reports its floor face, then Avoid counts its own selections', {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
+for (const recognized of [true, false]) test(`Pockets reports ${recognized ? 'a recognized pocket' : 'a single face'}, then Avoid counts its own selections`, {skip:!url && 'set CHIPWISE_WB_URL', timeout:60000}, async () => {
   const {browser, page} = await launch();
   try {
-    const {jobId, op} = await sample(page, {kind:'adaptive', name:'Rough pocket', toolId:'em6'},
-      '../../../fixtures/coupons/pocket.step');
+    const add = {kind:'adaptive', name:'Rough pocket', toolId:'em6'};
+    const {jobId, op} = recognized
+      ? await sample(page, add, '../../../fixtures/coupons/pocket.step')
+      : await cube(page, add);
     await page.goto(`${url}#job=${jobId}`);
     await page.getByRole('button', {name:/Rough pocket/}).click();
     await page.getByRole('tab', {name:'Geometry', exact:true}).click();
@@ -507,28 +509,45 @@ test('Pockets reports its floor face, then Avoid counts its own selections', {sk
     await pockets.click();
     await page.waitForFunction(() => {
       const {S, viewport} = window.__workbench;
-      return S.features.get(viewport.active)?.length;
+      return S.features.has(viewport.active);
     });
-    // The coupon has a single pocket centred on the stock.
-    const {x, y, face} = await page.evaluate(() => {
-      const {viewport} = window.__workbench;
+    // Pick the floor or, on the cube, the top face (canvas centre hits a side).
+    const {x, y, face, pocket} = await page.evaluate((recognized) => {
+      const {S, viewport} = window.__workbench;
       const r = viewport.canvas.getBoundingClientRect();
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      return {x, y, face:viewport.pick(x, y).face};
-    });
+      const features = S.features.get(viewport.active);
+      const points = features.flatMap(f => f.points ?? []);
+      const mid = i => (Math.min(...points.map(p => p[i])) + Math.max(...points.map(p => p[i]))) / 2;
+      const aim = recognized ? {x:r.width / 2, y:r.height / 2}
+        : viewport.project([mid(0), mid(1), Math.max(...points.map(p => p[2]))]);
+      const x = r.left + aim.x, y = r.top + aim.y;
+      const face = viewport.pick(x, y).face;
+      return {x, y, face, pocket:features.find(f => f.floorFaces?.includes(face))?.id};
+    }, recognized);
+    assert.equal(!!pocket, recognized);
     const chip = page.locator('.pickchip');
     const count = chip.locator('small');
-    const row = page.getByRole('button', {name:'Edit 1 face', exact:true});
+    const row = recognized ? page.getByRole('button', {name:/^Stop cutting Pocket/})
+      : page.getByRole('button', {name:'Edit 1 face', exact:true});
+    const picked = recognized ? '1 picked' : '1 face picked';
     await page.mouse.click(x, y);
     await row.waitFor();
-    assert.equal(await count.innerText(), '1 picked');
+    assert.equal(await count.innerText(), picked);
     assert.equal(await chip.locator('b').innerText(), 'Picking pockets');
     assert.equal(await pockets.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByRole('button', {name:'Faces', exact:true}).getAttribute('aria-pressed'), 'false');
     const preview = await previewStarted(page);
-    const planned = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops[0].targets?.faces?.length);
-    assert.deepEqual(planned.setups[0].ops[0].targets.faces, [face]);
-    assert.equal(await count.innerText(), '1 picked');
+    const kind = recognized ? 'features' : 'faces';
+    const planned = await jobWhen(page, url, preview.jobId, j => j.setups[0].ops[0].targets?.[kind]?.length);
+    const targets = planned.setups[0].ops[0].targets;
+    if (recognized) {
+      assert.deepEqual(targets.features, [pocket]);
+      assert.ok(!targets.faces?.length);
+    } else {
+      assert.deepEqual(targets.faces, [face]);
+      assert.ok(!targets.features?.length);
+    }
+    assert.equal(await count.innerText(), picked);
     await chip.getByRole('button', {name:'Done'}).click();
     await page.getByRole('button', {name:'Pick on the part'}).click();
     assert.equal(await count.innerText(), 'Nothing picked');
@@ -652,6 +671,19 @@ test('Face Contours keeps its picks, undo and explicit confirmation in a short p
     const changed = await jobWhen(page, url, preview.jobId, (job) => job.setups[0].ops[0].targets?.faceContours?.faces?.length === 1);
     assert.equal(changed.setups[0].ops[0].targets.faceContours.loops, 'all');
     await selection.waitFor({state:'detached'});
+    // A saved recipe used to hide every other selection method. Trying a
+    // different method can be cancelled without deleting the saved recipe.
+    const choices = page.locator('.pbody .geo-choice');
+    for (const name of ['Edges','Faces']) {
+      await choices.getByRole('button', {name, exact:true}).click();
+      const replace = selection.getByRole('button', {name:'Replace Face Contours', exact:true});
+      await replace.waitFor();
+      assert.equal(await replace.isDisabled(), true);
+      await selection.getByRole('button', {name:'Cancel', exact:true}).click();
+      await selection.waitFor({state:'detached'});
+      assert.equal(await choices.getByRole('button', {name:'Face Contours', exact:true}).getAttribute('aria-pressed'), 'true');
+    }
+    assert.equal(await page.evaluate(() => window.__workbench.S.job.rev), changed.rev);
     await assertBaseUntouched(page, url, preview, original);
   } finally {
     await browser.close();

@@ -8,6 +8,16 @@ For a saved job, the [offline motion review](#offline-motion-review) estimates p
 
 A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Judge the job against the feature set captured from that server and score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
 
+## Exploratory trials
+
+Start each Sol persona in a fresh conversation, with an isolated job and no project history. Give them the drawing, constraints and a purpose for the part. Leave control names, click sequences, earlier jobs and suspected defects out of the prompt. A machinist can know the trade and still be new to Chipwise. Use the [first-visit instructions](persona-brief.md#first-visit) for focused trials as well as scored rounds.
+
+Hold back one realistic change until the operator has a plausible result. For example, a mating face now needs an allowance, a different side needs the same treatment, or the intended cutter is unavailable. Let the operator choose how to adapt. For a focused trial, state which artifacts to save and where to stop. Use a fresh job for experiments and keep the original available for comparison.
+
+Vary the detours across runs. Exercise adding and removing geometry, changing direction, trying a different input type, cancelling a partial selection, duplicating and retargeting, editing while planning, undoing and reopening. Include a change of mind that ought to preserve unrelated choices. Compare previews, simulated motion and the restored job. Keep the initial expectation and evidence of recovery even when the operator ultimately succeeds. Record what went untried. Time spent exploring is useful evidence. Separate it from waiting on the application.
+
+If the operator starts repeating the same dead end without learning anything, save the job and revise the experiment. A focused investigation can replay the operator's steps later. Keep that separate from blind discovery.
+
 ## Roles
 
 - The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them.

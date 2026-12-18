@@ -10,6 +10,9 @@ pub use geometry::{
 
 use super::OpKind;
 
+/// Radial tolerance of a wrapped pocket's floor trims, in millimetres.
+pub(crate) const FLOOR_FACE_TOLERANCE_MM: f64 = 0.01;
+
 /// Feature kinds use the same names as the workbench geometry list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

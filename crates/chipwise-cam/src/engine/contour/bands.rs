@@ -59,11 +59,18 @@ impl ResolvedBand {
         guide: &Contour2,
         faces: &Value,
         frame: Rigid<Chart, Part>,
+        model: Option<&crate::PartModel>,
     ) -> Option<crate::engine::modeled_wall::CircularWall<'_>> {
         if self.draft_mm != 0.0 {
             return None;
         }
-        crate::engine::modeled_wall::CircularWall::resolve(guide, faces, &self.faces, frame)
+        crate::engine::modeled_wall::CircularWall::resolve(
+            guide,
+            faces,
+            &self.faces,
+            frame,
+            model.map(|m| (m, [self.floor_z, self.top_z])),
+        )
     }
 
     fn reserve(&self, cylinder: Option<&crate::engine::modeled_wall::CircularWall<'_>>) -> f64 {
@@ -604,7 +611,12 @@ fn resolve(
                 .map(|pocket| pocket_region(pocket, tolerance))
                 .transpose()
                 .map_err(error)?;
-            let cylinder = band.cylinder(&contour, &input.part.analysis["faces"], frame);
+            let cylinder = band.cylinder(
+                &contour,
+                &input.part.analysis["faces"],
+                frame,
+                input.part.model.as_ref(),
+            );
             // A picked arc may qualify for zero mesh reserve. Only a
             // complete, model-checked opening can authorize removal.
             if matches!(band.side, WallSide::Inside)

@@ -46,7 +46,7 @@ export function select(id: string | null) {
   S.cutLive = null;
   if (S.live && !S.live.slot) S.live = null;
   S.ostep = null;
-  if (S.orientPick !== id) S.orientPick = null;
+  S.orientPick = null;
   // A face set or chain being drawn stays with its toolpath, unsaved, and
   // goes when another is opened.
   if (S.geo?.op !== id) S.geo = null;
@@ -90,6 +90,7 @@ export function select(id: string | null) {
 export function deselect() {
   S.openRequest = null;
   S.selected = null;
+  S.orientPick = null;
   viewport.undive();
   update();
 }

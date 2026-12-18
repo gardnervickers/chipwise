@@ -7,6 +7,7 @@
 // uses another chain's edges, and a loop forms only when the picked edge
 // joins the two ends or Auto close is asked for.
 import { chainPath } from '../../contracts/chains.js';
+import { toWork } from '../../contracts/items.js';
 
 export type ChainEdge = {id: string, faces?: readonly string[], vertices?: readonly number[], points?: readonly (readonly number[])[]};
 export type Chain = {edges: string[], closed: boolean, reversed: boolean, waypoints?: string[]};
@@ -100,6 +101,46 @@ type Vec = readonly number[];
 const dot = (a: Vec, b: Vec) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const minus = (a: Vec, b: Vec) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const cross = (a: Vec, b: Vec) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+
+// Feature samples are in setup coordinates, while the rotary line is in
+// model coordinates. Restrict shortest paths to edges that can share a
+// floor radius with every selected trim. The kernel still checks the
+// resolved loops against their actual mean radius.
+type RotarySetup = {frame?: {rotation?: number[][], originModel?: number[]}, rotaryAxis?: {point?: number[], direction?: number[]}};
+const floorGraphs = new WeakMap<readonly ChainEdge[], {key:string, edges:ChainEdge[]}>();
+export function floorEdges(edges: readonly ChainEdge[], selected: string[], setup: RotarySetup | undefined,
+  tolerance: number | undefined): readonly ChainEdge[] {
+  const {point, direction} = setup?.rotaryAxis ?? {};
+  if (tolerance == null || !point || !direction) return edges;
+  const origin = toWork(setup?.frame, point);
+  const axis = toWork({rotation:setup?.frame?.rotation}, direction);
+  const norm = Math.hypot(...axis);
+  if (!(norm > 0) || !Number.isFinite(norm)) return edges;
+  const key = JSON.stringify([origin, axis, tolerance, selected]);
+  const cached = floorGraphs.get(edges);
+  if (cached?.key === key) return cached.edges;
+  const held = new Set(selected);
+  let low = Infinity, high = -Infinity;
+  const ranges = edges.map(edge => {
+    let min = Infinity, max = -Infinity;
+    for (const p of edge.points ?? []) {
+      const r = Math.hypot(...cross(minus(p, origin), axis)) / norm;
+      min = Math.min(min, r);
+      max = Math.max(max, r);
+    }
+    if (held.has(edge.id)) {
+      low = Math.min(low, min);
+      high = Math.max(high, max);
+    }
+    return {min, max};
+  });
+  // Two points farther apart radially than twice the tolerance cannot
+  // belong to one floor. Keep authored edges available for removal.
+  const allowed = edges.filter(({id}, i) => held.has(id) ||
+    Math.max(high, ranges[i].max) - Math.min(low, ranges[i].min) <= 2 * tolerance + EPS);
+  floorGraphs.set(edges, {key, edges:allowed});
+  return allowed;
+}
 
 // Split a floor's outer wire at its open lips. In positive winding the
 // floor is on the left. A wall's outward normal points into the floor,

@@ -295,7 +295,7 @@ test('Wrapped Pocket previews tangent ends and saves only the requested face set
   t.mock.timers.enable({apis:['setTimeout']});
   const op = open();
   const targets = S.manifest.kind(op.kind).schema.targets;
-  targets.geometry = geometry('wrapped', 'Pocket floor', {faceCompletion:'wrappedEnds'});
+  targets.geometry = geometry('wrapped', 'Pocket floor', {faceCompletion:'wrappedEnds', maxFacesWithChains:1});
   targets.faces = ['surface'];
   const ends = ['face-6','face-2'];
   const floor = {...face('face-0', null, 'curved'), shape:'cylinder', wrappedEnds:{faces:ends, diameter:7.25}};
@@ -345,6 +345,18 @@ test('Wrapped Pocket previews tangent ends and saves only the requested face set
     {faces:[0], chains:[{closed:true, edges:['edge-0']}]}, {faceContours:{faces:[0]}}, {faces:[2,6]}]) {
     op.targets = selection;
     assert.equal(geo.wrappedEndPicks(op), undefined);
+  }
+  for (const previous of [{chains:[{closed:true, edges:['edge-0']}]}, {faceContours:{faces:[0],loops:'outer'}}]) {
+    op.targets = structuredClone(previous);
+    start(op,'faces');
+    toggle([floor.id]);
+    assert.deepEqual(geo.wrappedEndPicks(op), offer);
+    toggle(offer.missing);
+    assert.deepEqual(applyDraft(op.targets, geo.geometryItems(op), draftOf(op)),
+      {targets:{faces:[floor.id, ...ends]}});
+    assert.equal(geo.geometryForApply(), null, 'Apply cannot silently replace the previous selection');
+    geo.cancelGeometry(op);
+    assert.deepEqual(op.targets, previous);
   }
   op.targets = {faces:[0]};
   delete targets.geometry.roles[0].faceCompletion;
@@ -742,11 +754,11 @@ test('Same plane faces widens a click only in the mode that offers it, even whil
     view.under = 'face-1';
     hover(pointer(5, 5));
     assert.deepEqual(view.lit[1], ['face-1', 'face-3']);
-    assert.equal(lensSig.value.word, '2 pockets');
+    assert.equal(lensSig.value.word, '2 faces');
     hover(null);
     click(pointer(5, 5));
     assert.deepEqual(new Set(targetsOf(op).faces), new Set(['face-1', 'face-3']), 'Pockets takes the floor at the same height');
-    assert.deepEqual(pickChip(), {what:'Picking pockets', state:'2 picked'});
+    assert.deepEqual(pickChip(), {what:'Picking pockets', state:'2 faces picked'});
     assert.equal(removeLastPick(), false, 'the face set keeps its own removal control');
     S.pending.clear();
     op.targets = {};

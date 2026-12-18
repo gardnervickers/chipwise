@@ -486,7 +486,8 @@ fn explain(
             diagnostic["code"].as_str(),
             diagnostic["finishStockLimit"].as_str(),
         ) {
-            (Some("finish_stock_unresolved"), _) => "Finishing engagement could not be confirmed",
+            (Some("finish_stock_unresolved"), Some("depth")) => "Check stock above the floor",
+            (Some("finish_stock_unresolved"), _) => "Check stock beside the cutter",
             (_, Some("equivalentWidth")) => "High flank contact during finishing",
             (_, Some("width")) => "Cut wider than the finishing limit",
             (_, Some("depth")) => "Cut deeper than the finishing limit",

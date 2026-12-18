@@ -65,6 +65,15 @@ test('drag and type A on the bearing block, then duplicate roughing for four sid
     const rows = page.locator('.orow');
     await page.waitForFunction(() => document.querySelectorAll('.orow').length === 1);
     await rows.first().click();
+    // Opening and cancelling the picker only changes editor state. The
+    // operation and dial stay unchanged, but the prompt must still repaint.
+    await page.getByRole('button', {name:'From part', exact:true}).click();
+    const prompt = page.getByText('Pick a face or edge', {exact:true});
+    await prompt.waitFor();
+    await page.getByRole('button', {name:'Cancel', exact:true}).click();
+    await prompt.waitFor({state:'hidden'});
+    assert.equal(await page.getByRole('button', {name:'Setup Z', exact:true}).getAttribute('aria-pressed'), 'true');
+    assert.equal((await get()).rev, start.rev);
     await page.getByRole('button', {name:'Angles', exact:true}).click();
     const dial = page.locator('.angle-handle');
     await dial.waitFor({state:'visible'});

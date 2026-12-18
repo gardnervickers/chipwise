@@ -3,7 +3,7 @@
 //! island or a selected arc can satisfy the latter without the former.
 
 use chipwise_geom::{
-    Chart, Part, Point3, PointIn, RemovalCylinder, Rigid, TriMesh, Unit3, VecIn,
+    Chart, Part, Point3, PointIn, RemovalCylinder, Rigid, TriMesh, Unit3, Vec3, VecIn,
     plane2d::{Contour2, Seg2},
 };
 use serde_json::Value;
@@ -25,6 +25,7 @@ impl<'a> CircularWall<'a> {
         faces: &Value,
         ids: &'a [usize],
         frame: Rigid<Chart, Part>,
+        source: Option<(&crate::PartModel, [f64; 2])>,
     ) -> Option<Self> {
         // Only numerical roundoff is admissible here, independent of job tolerance.
         let &Seg2::Arc {
@@ -72,18 +73,30 @@ impl<'a> CircularWall<'a> {
                     .ok()
                     .map(Point3::from_array)
             };
-            let axis = Unit3::new(point("direction")?)?;
-            let axis = local.apply_vec(VecIn::new(axis.get())).into_inner();
-            let origin = local
-                .apply_point(PointIn::new(point("origin")?))
-                .into_inner();
+            let direction = Unit3::new(point("direction")?)?;
+            let reference = point("origin")?;
+            let axis = local.apply_vec(VecIn::new(direction.get())).into_inner();
+            let origin = local.apply_point(PointIn::new(reference)).into_inner();
             let r = face["radius"].as_f64()?;
             let eccentricity = origin.truncate().distance(center);
             if chipwise_trig::hypot(axis.x, axis.y) > 1e-12
                 || eccentricity > EPS_MM
                 || (r - radius).abs() > EPS_MM
             {
-                return None;
+                // An indexed frame can expose the rounding of the same
+                // cylinder in the analysis JSON. Retry against its precise
+                // source, with the same geometric tolerance over the band.
+                let (model, ends) = source?;
+                let (base, normal, nominal) = model.source_cylinder(id, face)?;
+                if !matches_band(
+                    local.apply_point(PointIn::new(base)).into_inner() - center.extend(0.),
+                    local.apply_vec(VecIn::new(normal.get())).into_inner(),
+                    nominal,
+                    radius,
+                    ends,
+                ) {
+                    return None;
+                }
             }
         }
         Some(Self {
@@ -127,6 +140,21 @@ impl<'a> CircularWall<'a> {
     }
 }
 
+// At a fixed chart height a tilted cylinder cuts an ellipse. Its centre
+// moves linearly, so the greatest displacement is at one end. Include
+// the major-axis growth even when the band is very short.
+fn matches_band(origin: Point3, axis: Vec3, radius: f64, guide: f64, ends: [f64; 2]) -> bool {
+    if axis.z == 0. || !(radius > 0. && ends[0] < ends[1]) {
+        return false;
+    }
+    let slope = axis.truncate() / axis.z;
+    let growth = radius * slope.length_squared() / (chipwise_trig::hypot(1., slope.length()) + 1.);
+    ends.into_iter().all(|z| {
+        let offset = origin.truncate() + slope * (z - origin.z);
+        offset.length() + growth + (radius - guide).abs() <= EPS_MM
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +162,54 @@ mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
     use chipwise_geom::{glam::DQuat, removal::RemovalVolumes};
     use serde_json::json;
+
+    #[test]
+    fn a_rounded_face_needs_the_same_placed_source_and_an_aligned_guide() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/angled-hole.step"
+        ))
+        .unwrap();
+        let model = part.model.as_ref().unwrap();
+        let faces = &part.analysis["faces"];
+        let id = model.faces().find(|f| f.kind == "cylinder").unwrap().id;
+        // Nominal 5 mm hole at 30 degrees. The STEP axis points down the
+        // hole, opposite to chart Z. Its origin is rounded in the face list.
+        let origin = Point3::new(0., -12., 11.42264973081);
+        let rotation = DQuat::from_rotation_x(30f64.to_radians());
+        let guide = Contour2::from_bulges(&[[2.5, 0., 1.], [-2.5, 0., 1.]], true, 1e-8).unwrap();
+        let ids = [id];
+        let resolve = |faces: &Value, origin, rotation, proof| {
+            let frame = Rigid::from_rotation_translation(rotation, origin).unwrap();
+            CircularWall::resolve(&guide, faces, &ids, frame, proof).is_some()
+        };
+        let source = Some((model, [-6., 0.]));
+        assert!(!resolve(faces, origin, rotation, None));
+        assert!(resolve(faces, origin, rotation, source));
+        assert!(!resolve(faces, origin + Point3::X * 1e-6, rotation, source));
+        assert!(!resolve(
+            faces,
+            origin,
+            rotation * DQuat::from_rotation_y(1e-7),
+            source
+        ));
+        let mut stale = faces.clone();
+        stale[id]["radius"] = json!(2.501);
+        assert!(!resolve(&stale, origin, rotation, source));
+    }
+
+    #[test]
+    fn cylinder_error_is_bounded_on_the_whole_band_including_ellipse_growth() {
+        let aligned = |axis: Vec3, height| {
+            matches_band(Point3::ZERO, axis.normalize(), 10., 10., [0., height])
+        };
+        for sign in [1., -1.] {
+            let axis = Vec3::new(1e-10, 0., sign);
+            assert!(aligned(axis, 2.));
+            assert!(!aligned(axis, 200.));
+            assert!(!aligned(Vec3::new(1e-4, 0., sign), 1e-6));
+        }
+        assert!(!aligned(Vec3::X, 1.));
+    }
 
     #[test]
     fn checked_openings_stop_at_the_shoulder_and_reject_larger_or_partial_picks() {
@@ -181,7 +257,7 @@ mod tests {
                     .unwrap()
                 };
                 let wall = |r, closed, source: &Value| {
-                    CircularWall::resolve(&guide(r, closed), source, &ids, frame).unwrap()
+                    CircularWall::resolve(&guide(r, closed), source, &ids, frame, None).unwrap()
                 };
                 let faces = &part.analysis["faces"];
                 let ring = wall(radius, true, faces);

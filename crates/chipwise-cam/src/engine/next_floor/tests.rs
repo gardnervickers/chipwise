@@ -154,6 +154,12 @@ fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() 
     assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
     assert!(diagnostic.get("finishStockObservedMm").is_none());
     assert!(
+        diagnostic["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect stock just before this pass")
+    );
+    assert!(
         !diagnostic["detail"]
             .as_str()
             .unwrap()

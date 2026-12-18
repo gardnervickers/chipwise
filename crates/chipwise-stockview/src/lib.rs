@@ -559,9 +559,15 @@ pub trait StockView: Send + Sync {
         self.probe(region, tolerance).is_clear()
     }
 
+    /// True only when this snapshot's cutting history proves the entire
+    /// convex hull empty. Testing the corners independently is insufficient.
+    fn cutting_history_covers(&self, _corners: &[Point3; 8]) -> bool {
+        false
+    }
+
     /// A swept question answered whole, or `None` to have [SweptQuery::ask_same_snapshot]
-    /// read it from this view's box certificates. The answer must be the
-    /// one the boxes give. A view recording a planner's questions can keep
+    /// read it from this view's material and cutting history certificates.
+    /// The answer must agree either way. A view recording a planner's questions can keep
     /// the question and its final answer instead of every box asked on the
     /// way, which can change while the answer does not.
     fn swept(&self, _query: &SweptQuery<'_>) -> Option<SweptAnswer> {
@@ -950,6 +956,10 @@ fn clearance_box_is_empty<M: StockModel>(model: &M, bounds: Aabb3) -> bool {
 }
 
 impl<M: StockModel> StockView for M {
+    fn cutting_history_covers(&self, corners: &[Point3; 8]) -> bool {
+        self.hull_cleared(corners)
+    }
+
     fn commit_prepared(
         &self,
         path: &Toolpath,

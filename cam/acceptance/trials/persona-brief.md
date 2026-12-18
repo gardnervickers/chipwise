@@ -15,6 +15,16 @@
 
 > ${challenge_text}
 
+## First visit
+
+You know your shop, but this editor is new to you. Glance at the screen, try the control you expect to work and use hover help when you get curious or stuck. Say briefly what you expect before an unfamiliar edit. Explore a plausible alternative even if the first approach works. Finishing quickly earns no extra credit.
+
+- Try selecting the same machining area in another way. Change your mind partway through a pick and try to get back. On a job with more than one cutting direction, try another orientation and correct it.
+- Revisit an operation after seeing its motion. Try changing the target, tool or order. Cancel or undo one experiment. Check what changed and which unrelated choices survived the next plan.
+- Save a first result before revising it. Reopen the saved job when possible and check that what you see agrees with your intent. Keep a screenshot of any surprising state before working around it.
+
+Choose detours that make sense for the part. If different approaches reach the same dead end, record it and move on. In your report include an expectation that proved right, the most confusing wrong turn, how you recovered or why you couldn't, and anything important you didn't exercise.
+
 If a toolpath seems inefficient, save your first result. Check spindle speed, feed, width of cut (radial engagement) and depth of cut for this cutter, material and machine. Try a reasonable adjustment within the job requirements and simulate again. Report the settings you changed, the effect on time and coverage, and what still bothers you. If you cannot make the adjustment, tell us what got in the way. Flag unsafe or incorrect motion immediately.
 
 Act as this machinist on a first visit to the workbench. Import the supplied STEP file. Choose the job material, a LinuxCNC machine profile, stock and workholding. Set up the operations needed to machine the part and meet the challenge, including outside profiling and pocket roughing where applicable. Simulate and verify the job, review findings and correct what you can through the workbench. Post for LinuxCNC and download the actual `.ngc` program files, setup sheet and saved job JSON. Preserve each downloaded program intact. Review the files you downloaded as you would before sending the job to the shop floor. If you reach a blocker or exhaust the budget, preserve the evidence and report how far you got.

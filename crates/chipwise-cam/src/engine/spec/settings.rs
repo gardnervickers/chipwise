@@ -214,7 +214,7 @@ settings! {
     MAX_TILT = ("maxTilt", "max_tilt_deg", "Max tilt", Deg, NonNegative, None, Standard, family = SettingFamily::Swarf);
     NEAR_RULED_TOLERANCE = ("nearRuledTolerance", "near_ruled_tolerance_mm", "Near ruled tolerance", Mm, Positive, None, Standard, family = SettingFamily::Swarf);
 
-    FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Essential);
+    FINISH_PASSES = ("finishPasses", "finish_passes", "Extra finish passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Essential);
     FINISH_STEPOVER = ("finishStepover", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Standard, visible_when = Some(VisibleWhen::Truthy { key: FINISH_PASSES.client }));
     ROUGHING_STEPDOWN = ("roughingStepdown", "roughing_stepdown_mm", "Roughing stepdown limit", Mm, Positive, None, Essential);
     ROUGHING_STEPOVER = ("roughingStepover", "roughing_stepover_mm", "Roughing stepover limit", Mm, Positive, None, Essential);

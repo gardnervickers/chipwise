@@ -59,6 +59,11 @@ export function draftStatus(): {op: string, text: string} | null {
 // or saved. Asked when Apply is offered and again once every edit sent
 // before it is in, so nothing on its way is left out or lost.
 export function applyHold(): {why: string, op?: string, queued?: boolean} | null {
+  if (S.orientPick && S.doc?.ops.has(S.orientPick.op)) {
+    const {op, phase} = S.orientPick;
+    return phase === 'ready' ? {op, why:'Pick a tool direction or cancel the selection'}
+      : {op, why:'Checking the tool direction', queued:true};
+  }
   if (S.geoSave && S.doc?.ops.has(S.geoSave.op)) return {why:'Saving geometry', op:S.geoSave.op, queued:true};
   const picking = S.geo?.editor?.draft && S.doc?.ops.get(S.geo.op);
   if (picking) return {why:`${picking.name}: add or cancel the geometry being picked`, op:picking.id};

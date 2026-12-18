@@ -9,6 +9,8 @@ export interface GeometryRole {
   inputs: string[];
   min: number;
   max?: number;
+  maxFacesWithChains?: number;
+  floorRadiusToleranceMm?: number;
   ordered: boolean;
   actions?: string[];
   membership?: 'modelFaces' | 'resolvedFaces' | 'resolvedGroups';
@@ -40,6 +42,18 @@ export function geometrySpec(targets: any): GeometrySpec | null {
 
 export const addChoices = (role: GeometryRole | undefined): ItemKind[] =>
   role?.inputs.filter((input): input is ItemKind => input === 'faces' || input === 'chain' || input === 'faceContours') ?? [];
+
+// Describe the selectable shape on the button. The primary and boundary
+// roles of one operation need not accept the same shapes.
+export function itemLabel(role: GeometryRole, kind: ItemKind) {
+  if (kind === 'faces') return 'Faces';
+  if (kind === 'faceContours') return 'Face Contours';
+  if (role.chainKinds?.length === 1) {
+    if (role.chainKinds[0] === 'closed') return 'Closed contour';
+    if (role.chainKinds[0] === 'open') return 'Open chain';
+  }
+  return role.featureModes?.includes('edges') ? 'Chains' : 'Edges';
+}
 
 // While picking, only the current item's button is pressed. At rest show
 // the authored selections, even when a reference no longer resolves.
