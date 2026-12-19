@@ -8,7 +8,7 @@ The benchmark exercises the workbench from a saved document. The existing native
 
 Use the same optimized build profile, browser, viewport, CPU allocation and worker count on both sides. Start each build with a separate empty workspace. The first opening includes a STEP upload on a cache miss. A subsequent save and open can use the indexed STEP and cached plan. Keep other compilation and rendering jobs off the measurement host.
 
-From the checkout root, with the [native build](../../../README.md#local-step-cam) and Playwright available, run one server per comparison in turn.
+From the checkout root, with the [native build](../../../README.md#run-the-step-workbench) and Playwright available, run one server per comparison in turn.
 
 ```sh
 out=$(mktemp -d)

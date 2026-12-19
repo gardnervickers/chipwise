@@ -20,7 +20,7 @@ If repeated attempts produce only the same obstacle, isolate it in a small regre
 
 Each directory contains a STEP and the corresponding saved workbench document. Keep each pair together. The jobs use a generic LinuxCNC mill, one top G54 setup, stock-top front-left zero, pre-sized 6061 box stock and T4, a 6 mm flat end mill. Both specify 0.3 mm wall and 0.2 mm floor allowances in roughing. The operator requested wall finishing before floor finishing. All dimensions below are millimetres.
 
-From the repository root, after the [native build](../../README.md#local-step-cam), use a fresh output directory. Set `bin` to the binary under test if using a different build profile.
+From the repository root, after the [native build](../../README.md#run-the-step-workbench), use a fresh output directory. Set `bin` to the binary under test if using a different build profile.
 
 ```sh
 bin=target/release/chipwise-cam

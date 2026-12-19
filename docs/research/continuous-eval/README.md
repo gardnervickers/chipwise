@@ -6,7 +6,7 @@ Evaluate each driver's actual ordered XY motions against the same incoming mater
 
 The question is whether choosing the exit, travel and next bite together
 can lower contact without trading away coverage or time. See the
-[design](../../../crates/chipwise-adaptive/DESIGN.md#continuous-roughing)
+[design](../../../crates/chipwise-adaptive/DESIGN.md)
 and [earlier slot study](../roughing-cycle/README.md).
 
 The return plate used the same six operations, Ø6 flat cutter, 600 mm/min
