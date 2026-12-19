@@ -1,6 +1,6 @@
 # Blind CAM trials and channel replays
 
-[Engineering handoff](../handoff.md) · [Kernel map](../kernel.md) · [Scripted feature trials](README.md)
+[Kernel map](../kernel.md) · [Scripted feature trials](README.md)
 
 A blind trial asks whether a machinist can discover and use a control. A saved job lets an engineer check the motion independently. Keep those two sources of evidence separate. The cases below were authored for Chipwise. Both are now known examples. Use fresh geometry for a new discovery claim.
 

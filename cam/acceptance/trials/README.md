@@ -6,11 +6,13 @@ The [four-axis shop trials](parts/rotary.md) exercise indexed and continuous cut
 
 For a saved job, the [offline motion review](#offline-motion-review) estimates productive time, continuous cuts and short returns worth watching in playback.
 
-A3 measures whether a fresh machinist can finish a real job and meet a random shop challenge with only minor struggles. Run a fresh agent for every trial against the real try-out server in a real browser. Judge the job against the feature set captured from that server and score the actual downloaded LinuxCNC programs. [Product acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
+Use a blind trial to discover friction. Use the scored harness below to check a declared feature inventory and the downloaded program. These are separate experiments.
 
 ## Exploratory trials
 
-Start each Sol persona in a fresh conversation, with an isolated job and no project history. Give them the drawing, constraints and a purpose for the part. Leave control names, click sequences, earlier jobs and suspected defects out of the prompt. A machinist can know the trade and still be new to Chipwise. Use the [first-visit instructions](persona-brief.md#first-visit) for focused trials as well as scored rounds.
+Start each persona in a fresh conversation, with an isolated job and no project history. Give them the drawing, constraints and a purpose for the part. Leave control names, click sequences, earlier jobs and suspected defects out of the prompt. A machinist can know the trade and still be new to Chipwise. Use the [first-visit instructions](persona-brief.md#first-visit) for focused trials as well as scored rounds.
+
+Collect the first attempt before coaching. For a speed complaint, ask the operator to check spindle speed, feed, radial engagement and depth, tune the relevant controls and repeat the same cut. Record hard-to-find controls and poor starting values separately. Report ignored settings and hazards immediately.
 
 Hold back one realistic change until the operator has a plausible result. For example, a mating face now needs an allowance, a different side needs the same treatment, or the intended cutter is unavailable. Let the operator choose how to adapt. For a focused trial, state which artifacts to save and where to stop. Use a fresh job for experiments and keep the original available for comparison.
 
@@ -22,13 +24,11 @@ If the operator starts repeating the same dead end without learning anything, sa
 
 - The **orchestrator** pins the server build, prepares the round, and gives each agent only its filled brief, STEP file, browser access and trial output directory. Start each persona in a fresh conversation with no repository or prior-trial context. Make Playwright and Chromium available to the agent if its browser tools do not already supply them.
 - The **persona** acts as the assigned machinist. Use the workbench through the browser, record evidence as you go, and form your own judgment about the job and the posted files. The brief contains the URL and goal. The UI provides the workflow. [Persona brief template](persona-brief.md)
-- After the trials, the orchestrator scores the downloads, archives the round's workbench events, scores the round and turns blocking product issues into fix packages before closing the milestone.
+- The reviewer independently checks the saved selection, posted motion and remaining stock against the shop goal. Keep observed behavior separate from proposed fixes.
 
 ### NixOS browser setup
 
 Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/lab/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
-
-The Bracket dry run on 1 December 2026 piped the filled brief on stdin to `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`.
 
 ## Isolated try-out server
 
@@ -146,7 +146,7 @@ Log each action and outcome with a timestamp. Add a screenshot or program line n
 
 Create one fix package per distinct blocking product issue, or link the trial to an existing package. Capture the server commit, part and seed, challenge, setup and actions that reproduce it, expected and observed results, and evidence paths with relevant G-code lines. Give the package a testable acceptance condition. Link the package from the summary and arrange a fresh-persona rerun after the fix lands. Group evidence from multiple trials when they exhibit the same problem.
 
-For M2 use the three samples to exercise profiling and adaptive roughing and require the checker and simulator gates on the downloads. At M4 exercise all three samples end to end. M3 and M5 use the rotary study samples and need rotary-aware checking for TCP and winding. M6 uses the 5-axis swarf, tilted finishing and deburr coupons. Lab playback image comparisons remain a separate visual regression check. Physical machining is outside the A3 gate. [Milestone acceptance rules](../../design/multiaxis/cam-library-plan.md#8a5-product-acceptance)
+A rotary claim needs the actual joint solution, TCP mode and winding checked on the target machine model. A playback image alone cannot establish these. A trial never authorizes physical machining.
 
 ## Score the downloads
 

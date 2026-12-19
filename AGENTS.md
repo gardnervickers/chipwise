@@ -1,42 +1,23 @@
-# Chipwise
+# Working on Chipwise
 
-Chipwise is an embeddable Rust CAM kernel for desktop three-, four- and five-axis machines. The STEP workbench is one client. The [kernel map](docs/kernel.md) links each decision to its implementation and an example.
+Build a CAM kernel that a machinist can direct and another application can embed. Start with the [kernel map](docs/kernel.md#where-a-decision-belongs) when a change crosses layers. Read the relevant contract and its callers. Old studies describe what happened on a particular build. They do not set product policy.
 
-## Engineering principles
+## Work one problem to a conclusion
 
-**[Axes are constraints](docs/kernel.md#axes-are-constraints).** Define the machining objective independently of the machine. Separate geometry, cutting physics and machine capabilities. Specialize a strategy only for a specific physical constraint or demonstrated advantage. Axis count alone never justifies a separate strategy.
+1. Name the operator's goal, what must stay true and what result would make you stop. Save the failing job or make a small example with an independently known answer. Check the actual build, tool, stock, setup, selection, settings and operation order.
+2. Find the first point where the request and the result diverge. Follow the pick through resolved intent, generated cuts, links, posted motion and stock only as far as needed. Check what the UI actually saved. State the underlying rule before changing code.
+3. Fix the layer that owns the rule. If each new example needs another exception, reconsider the representation and replace it. No fixture branches, tuned special cases, hidden strategy substitutions or compatibility layers for abandoned designs. Remove controls that cannot do what they say.
+4. Prove the failure first, then the fix, then a materially different case that could disprove it. Rotate the setup, change the cutter, interrupt a wall, reorder cuts or cross a threshold. Include a case that must still refuse. Compare warm edits, undo and retry with independent fresh plans when reuse is involved.
+5. Report the result, strongest evidence, regression or remaining uncertainty, and where to inspect it. Distinguish planning, simulated stock, decoded program and actual machining. A green check or attractive rendering cannot prove coverage.
 
-- Solve the class of cases. State the underlying rule and show it on the reported case and a materially different input or boundary. No fixture-specific branches, tuned exceptions or silent workarounds.
-- Favor the most advanced viable machining strategy. Look for recent research and ideas from adjacent fields, and give promising high-risk approaches a fair experiment. Compare with established CAM on the same objective. Judge the result by coverage, surface quality, motion continuity, operator control and planning cost as well as cycle time. Preserve the same clearance and verification requirements.
-- Keep machining choices explicit. A strategy supplies geometry, traversal and desired tool axes. The shared chain resolves motion against the actual machine, stock and scene. Keep posting, verification and release decisions shared across hosts.
-- Express constraints in the frame where they apply. Use machine capabilities and physical motion. Axis count, part Z and tool direction alone cannot establish equivalence.
-- Strategies and adapters query stock through `StockView`. The app obtains `StockSnapshot` through `StockBuilder`. Only its stock factory and tests name `DexelStock`. No private cleared-material models.
-- Reuse requires evidence for every dependency. Preserve source identity and typed causes through planning, posting and replay. Unknown clearance remains unresolved.
-- CAM jobs, formats and APIs can change without compatibility shims. The native calculator in `chipwise-feeds` owns the math. Python provides profile and catalog interfaces. Missing or incompatible configured backends fail visibly.
+## Spend effort where it changes a decision
 
-## Tests
+- For a surprising path, first try a sensible recipe in the editor. Check speed, feed, radial engagement and depth. Compare with the closest [Fusion capture](docs/research/roughing-breadth/README.md) at equal geometry, allowance, tooling and linking policy. Say what differs. Treat a missing comparison as unknown. Stop optimizing at practical parity unless a substantial improvement is credible. Correctness and ignored user choices take priority.
+- Judge coverage, finish, engagement, continuity, entries, air travel and planning latency alongside cycle time. A slower smooth path can win. Give a promising advanced idea a bounded experiment with a control, a difficult held-out part and a reason to reject it.
+- For UX, run a [blind trial](cam/acceptance/trials/README.md#exploratory-trials). Give the operator a part and shop goal. Let them explore, make mistakes and recover. Change one requirement after the first plausible result. Save the job and inspect the output independently. If the trial stops producing new evidence, change the experiment.
+- Keep one owner for a decision. Delegate independent experiments end to end with an explicit boundary and stopping condition. Ask for the rule, layer, changed files, measured result, counterexample and residual risk. Review that evidence and challenge surprising claims. Skip routine traces. Keep long logs out of chat.
+- Use [focused checks](docs/integration.md) during development. Run the full suite once on the integrated candidate. Compare a suspect failure with the same base. Test the real browser for interaction and rendering changes. Record skipped checks.
 
-Run [persona trials](cam/acceptance/trials/README.md#exploratory-trials) as first visits. Give the operator a part and a shop goal. Keep the intended solution and known bugs out of the brief. Prioritize trying alternatives and recovering from mistakes over speed. Change the job after a plausible first result. Capture what the operator expected, tried, saw and managed to recover, including silent changes after replanning. A successful first path alone leaves the editor untested.
+## Protect the work
 
-Accept a persona's toolpath efficiency complaint only after the persona makes a realistic tuning attempt in the editor. Check spindle speed, feed, width of cut (radial engagement) and depth of cut against the tool, material, machine and operation. Change the relevant settings, replan and compare the same machining objective before and after. Record what remains wrong. Log poor defaults or hard-to-find controls separately. Report safety, correctness and ignored settings immediately.
-
-Before optimizing a surprising toolpath, check the closest [archived Fusion case](docs/research/roughing-breadth/README.md). Compare geometry, tool, allowances, engagement, feeds and linking policy. State whether Chipwise is materially worse, comparable, or making a reasonable tradeoff. If the comparison is inconclusive, identify the missing evidence. Stop at parity unless there is a concrete opportunity for substantial improvement. A persona's surprise alone is a reason to investigate. Correctness, safety and explicit user intent take priority over matching Fusion.
-
-Prefer small coupons with independently known answers. Test the layer that makes the decision. Use invariants, deliberate refusals and boundary cases. Reserve goldens for intentional formats or lists. Avoid whole-part snapshots. A faster result must still meet the same quality and safety constraints. [Validation reference](docs/integration.md)
-
-## Product
-
-- Keep cutting recipes as editable starting values. The operator chooses cutting parameters. Run the calculator only on request.
-- Follow Fusion conventions where appropriate. Toolpath type belongs in the add-toolpath picker. Every geometric value supports selection. No guide text. Reserve warnings for real problems.
-- The stock view shows remaining material, including uncut features. It never causes a warning, incomplete status or post hold. The one exception for reporting is a single `replay.thread_not_cut` note from final stock. Only disabled or omitted toolpaths make a job incomplete. Preserve holds for dangers and missing programs.
-- Native CAM is the target. GPU simulation and browser/WASM CAM are outside current scope.
-
-## External state and validation
-
-Machine configuration, calibration and live tool catalogs belong to the external checkout selected with `FUSION_CAM_CONFIG_ROOT`. Never deploy or edit LinuxCNC runtime files during ordinary utility work. Test fixtures are frozen examples, not live machine configuration.
-
-Preserve ignored runtime.json, native caches, local build output and unrelated dirty state. Source cleanup and tests do not authorize installation or deployment. Source checks do not establish generated toolpath acceptance or physical machining validation.
-
-## Git and GitHub
-
-For gardnervickers repositories use `robo-git` for commits and network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
+Use `robo-git` for commits and network operations and `robo-gh` for GitHub. Stop for missing provisioning. Preserve unrelated changes, live worktrees, saved jobs, runtime settings and shared build caches. Use isolated trial workspaces. Stop only processes you can identify. External machine configuration, deployment and physical machine operation require separate authorization.

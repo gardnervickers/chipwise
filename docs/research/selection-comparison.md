@@ -1,6 +1,6 @@
 # How other CAM systems handle selection, limits, orientation and errors
 
-Read as background for `plan.md`. Everything is paraphrased. Links marked *(excerpt)* were
+Historical comparison for geometry selection. The descriptions are paraphrases. Links marked *(excerpt)* were
 seen only as search excerpts, because the site refused the page or required a login; treat those as weaker.
 Unmarked links were opened.
 

@@ -51,7 +51,7 @@ The CAM server exposes `GET /api/jobs/{id}/setup-sheet.html`,
 Each format is built from the same current job, post and verification
 snapshot. The Post step's **Setup sheet** link opens the printable HTML.
 **Download setup sheet (text)** downloads the text twin. See the
-[CAM API](../API.md#verify-post-and-report).
+[CAM API](../API.md#verify-simulate-post-and-report).
 
 The post response carries `files[].approachZMm` and `files[].toolNumbers` for
 each setup file. Each operation section carries `bottomZMm` and its checked
@@ -67,8 +67,7 @@ and `partBounds` give the exact envelopes in its work coordinates.
 
 ## Snapshot conventions
 
-The input adapter uses section 8 of the [CAM design spec](../design/design-spec.md).
-These conventions cover details its sketch leaves open.
+The [report adapter](../../crates/chipwise-report/src) reads one job snapshot and its matching program evidence.
 
 - The job is the full snapshot. Unknown fields are ignored and missing fields
   default. An operation's missing `enabled` flag defaults to true. Job,

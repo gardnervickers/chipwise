@@ -2,6 +2,28 @@
 
 A passing check describes a particular input and build. It cannot establish physical machining acceptance, controller blending or machine calibration.
 
+## Short feedback loop
+
+From a fresh checkout, enter `nix develop` and run `python cam/scripts/fetch_camlib.py` once. Choose a focused check that observes the failure.
+
+```sh
+cargo test --locked --profile quick -p chipwise --test coupon --test slicer_client
+node --test cam/workbench/tests/machining-target.test.mjs
+tsc -p cam/workbench
+python scripts/check_crate_layers.py
+```
+
+A Node unit test cannot catch a clipped control or a shader issue. For live tests use an isolated server, workspace and compatible browser with Playwright installed. Set `CHIPWISE_WB_URL` to the server origin and `CHROMIUM_PATH` to the executable. Confirm the tests actually ran. Some browser tests skip when the server is absent.
+
+```sh
+node --test --test-concurrency=1 cam/workbench/tests/browser/geometry-workflows.browser.mjs cam/workbench/tests/browser/machine-openings.browser.mjs
+node --test cam/workbench/tests/browser/path-view.browser.mjs cam/workbench/tests/browser/stock-view.browser.mjs
+```
+
+## Integrated evidence
+
+Run `scripts/check.sh` in the project shell on the combined source tree. It covers native builds, Rust tests, Python, packaging, workbench unit tests, type checking and the fast CAM comparison. Report the selected tiers and exceptions. Browser interaction tests and physical cutting are separate.
+
 | Evidence | Coverage |
 | --- | --- |
 | [Layer checker](../scripts/check_crate_layers.py) | Compares Cargo dependencies with [declared layers](../crates/layers.toml). |
@@ -11,6 +33,4 @@ A passing check describes a particular input and build. It cannot establish phys
 | [Suite rules](../scripts/suite_rules.py) | Defines timing budgets, enforcement flags and slow-list limits. A reported duration can exceed a budget while enforcement is disabled. |
 | [CAM metrics](../cam/acceptance/metrics/README.md) | Measures geometric and motion properties against defined cases. Results depend on resolution and tolerances. |
 
-The project flake supplies the development environment. On NixOS, `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build` provides isolated, cached build slots. `chipwise-status` in the same directory reports occupancy. Cargo's `quick` and `ci` profiles have separate build products.
-
-[Integration tooling](../scripts/integrate.sh) operates on commits. A result for a branch alone says nothing about concurrent changes to its dependencies. The relevant evidence for combined changes is the result on the combined tree.
+For remote builds, use a separate source directory and verify its commit or source manifest. An existing build cache speeds compilation. A passing test against an older checkout cannot validate pending edits. Cargo's `quick` and `ci` profiles have separate build products.

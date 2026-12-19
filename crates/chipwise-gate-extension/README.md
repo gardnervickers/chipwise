@@ -31,16 +31,11 @@ python3 scripts/check_gate_extension.py origin/main..HEAD
 `lift_speed_bound`, and adds only `lift_polyline` for camcore's `Chart`. No
 core crate knows about the cone.
 
-## Upstream APIs needed
+## Scope of the example
 
-- [`sim/src/tool.rs`](../chipwise-sim/src/tool.rs) and
-  [`camcheck/src/case.rs`](../chipwise-camcheck/src/case.rs) need a replay-tool
-  constructor accepting arbitrary `chipwise_cutter::Profile` geometry. The
-  present test uses a geometrically equivalent ball descriptor for replay.
-- [`camcore/src/link/check.rs`](../chipwise-camcore/src/link/check.rs) limits
-  cut-covered axial withdrawal to four named cutter shapes. A geometry-based
-  certificate could also allow eligible `Generic` profiles to withdraw from
-  the cut. This fixture places both ring ends outside raw stock.
+The replay uses a geometrically equivalent ball descriptor. Both ends of
+the ring are outside raw stock. The test demonstrates a custom planning
+profile and stock provider within those bounds.
 
 ## Core edit check
 

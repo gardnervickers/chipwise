@@ -1,49 +1,62 @@
-# Chipwise kernel map
+# Chipwise architecture
 
-[Engineering handoff](handoff.md) · [Worked example of wall extension and stock clearance](trials/channel-trials.md#measure-the-posted-path)
+Chipwise should make building a desktop CAM application feel like embedding a slicer. A host can change how an operator describes work, how passes are generated or which machine runs them. It should be able to keep the same stock history, link checks, machine solution, verification and posting code across all three changes.
 
-A host should be able to change how a surface is swept without taking responsibility for machine motion, stock history or permission to post. The [indexed slicer client](../crates/chipwise/examples/slicer_client.rs) exercises that boundary. It changes facing direction and rotary index separately, then compares edited and fresh plans on two machines.
-
-## Authoring and cutting data
-
-Import supplies geometry and selectable features. A new job has no machine selection, setups or toolpaths. The host authors each setup, operation, target and tool choice. The planner respects the operation order. Recognition can resolve a selected feature or a geometric limit without choosing work for the operator. An empty operation list stays empty across planning, saving and reopening. Regression programs generated under the test-only `test-programs` feature are never requested by an imported document.
-
-Each tool has one named [Default recipe](../crates/chipwise-cam/src/cutting/recipe.rs). An operation stores a copy when the cutter is selected. The saved cut can be understood without the current shop library. Explicit operation settings take precedence. A new tool selection refreshes the copy. Editing the catalog or changing material leaves existing values alone. Derived quantities still follow their definitions, including pitch-synchronized tapping feed. The workbench [Calculate action](../cam/API.md#tool-recipes) is a separate read on one revision. Applying its values creates ordinary operation edits.
-
-## Machining intent
-
-[Resolve the machining objective](machining-intent.md) before generating passes. A selected feature can cover only part of a surface. Incoming stock, desired finish and physical access are different constraints. A strategy can change its approach or subdivision while preserving that objective.
-
-## Reuse after editing a cut
-
-Plan dependencies include the settings read by the strategy, stock queries and geometric decisions made in the chain. A planner can identify feed and spindle fields that it only writes to the result. During generation, [setting reads](../crates/chipwise-cam/src/engine/setting_reads.rs) for those fields and their decision predicates go into a second record. When the output can be rewritten and all predicates still hold, an edit can reuse the geometry. On refusal or incomplete coverage of the output fields, the cache folds those reads into the ordinary key and retains the exact result. This avoids repeating generation to discover dependencies. A canceled attempt cannot publish a result.
-
-## Axes are constraints
-
-**Define the machining problem once. The machine constrains which solutions are feasible and what they cost.** This principle applies to roughing, finishing and future strategies.
-
-Separate three questions when designing a strategy.
-
-- **Geometry.** What material should be removed or protected? What surface quality and stock allowance are required?
-- **Cutting physics.** Which cutter contacts, engagement and loads are acceptable for the tool and material?
-- **Machine.** Which paths can the actual joints, fixtures and controller realize? Account for reach, clearance, travel, winding and the permitted timing of orientation changes.
-
-Apply constraints during candidate generation as well as verification. Reject infeasible motion before comparing costs. Among feasible paths, cutting time, repositioning and rewinds can change the ranking. Use rigidity estimates only where a model or measurements support them.
-
-For example, keep the same pocket, cutter and stock allowance. A fixed setup permits one orientation. Indexing permits changes between cuts. Continuous motion permits changes during a cut within the machine's reachable range. A continuous-capable machine can still benefit from holding an index. Adding a degree of freedom does not oblige the planner to use it.
-
-**Design test.** Lock a rotary joint on the same machine, then allow it to move. The machining goal and meaning of the controls stay fixed. The feasible paths, their costs and even the ability to finish the job can change. A specialized solver should identify the constraint it exploits or demonstrate a measurable advantage at equal quality. Any machine satisfying the same assumptions should be eligible.
+The first test of an extension is a second caller. The [workbench](../cam/workbench) owns interactive editing. The [batch client](../crates/chipwise/examples/coupon.rs) goes from a STEP face to a checked program without HTTP. The [indexed client](../crates/chipwise/examples/slicer_client.rs) changes a cut direction and an index independently, then compares edits with fresh plans on two machines. A missing capability in one of those clients is a reason to inspect the boundary before adding policy to a server route.
 
 ## Where a decision belongs
 
-| Question | Source | Contract |
+| Decision | Owner | What another layer may assume |
 | --- | --- | --- |
-| What did the user ask to machine? | [Library](../crates/chipwise/src/lib.rs) and [job](../crates/chipwise/src/job.rs) | A document holds authored intent. Each engine has its own configuration and providers. A host can plan, verify and post in process. |
-| Where should the cutter go? | [Strategy registry](../crates/chipwise/src/strategy.rs) | A planner can replace a pattern or frame for an existing operation kind. Keep the selection, define the chart and desired axes, and declare supported combinations. New operation schemas still need host support. |
-| Is that path feasible here? | [Planning pipeline](../crates/chipwise-camcore/src/pipeline) and [shared chain](../crates/chipwise-chain/src/lib.rs) | Resolve passes and links against the scene. Check capability, reach and clearance. Unsupported combinations need an explicit refusal. |
-| What material exists at this instant? | [Stock interface](../crates/chipwise-stockview) | Read the incoming snapshot and apply removal in motion order. A rejected candidate leaves its predecessor usable. |
-| How will this machine express motion? | [Kinematics](../crates/chipwise-kinematics) and [posts](../crates/chipwise-post) | Select actual joint solutions and preserve winding, events and source intervals through coordinate conversion and output rounding. The controller owns real-time interpolation. |
-| What can the host release? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Bind evidence to the current inputs and posted motion. Preserve the affected operation, contact and location through replay. Presentation supplies wording. |
+| What did the operator choose? | [Document and library](../crates/chipwise/src/lib.rs) | Persist geometry references, operation order, orientation, tools, recipes and overrides. A client may display options and submit edits. |
+| What work does that describe? | [Machining intent](machining-intent.md) | Resolve picks, limits, allowances and protected regions before choosing passes. A refused selection keeps its identity and reason. |
+| How should the cutter touch the work? | [Strategy](../crates/chipwise/src/strategy.rs) | Supply a chart, contact paths and desired axes. Declare constraints. A different strategy may solve the same objective. |
+| What can be cut next? | [Pipeline](../crates/chipwise-camcore/src/pipeline), [chain](../crates/chipwise-chain) and [stock](../crates/chipwise-stockview) | Link, validate and advance material in motion order against the actual tool, scene and incoming stock. A rejected attempt leaves its predecessor intact. |
+| Can this machine execute it? | [Kinematics](../crates/chipwise-kinematics) and [post](../crates/chipwise-post) | Resolve actual joints, continuity, winding and travel. Preserve events, source intervals and the chosen solution through rounding and readback. The controller executes the trajectory. |
+| What happened and what can be released? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Check the program the host will emit. Carry typed causes, affected entities and locations to the presentation layer. An export decision cannot certify part completeness or a physical setup. |
+
+Follow the [crate layers](../crates/layers.toml). Prefer a small extension to the existing decision owner. A new public seam earns its place when the caller needs a genuinely different implementation. Keep experimental ranking, search and benchmarking outside the default path until evidence supports them.
+
+## Authoring and cutting data
+
+Import starts a blank job. Present faces, edges, chains, contours and explicit regions directly. Recognize simple geometry when it supplies necessary meaning, such as the axis or exit of a picked bore. An island can be an inner loop without a special boss classifier. Broader recognition or an external authoring agent can supply ordinary selections later. Neither is a prerequisite for using the library.
+
+A tool supplies a named [Default recipe](../crates/chipwise-cam/src/cutting/recipe.rs). Selecting it copies starting values into the operation. A catalog edit must leave an existing cut intelligible. Simple relationships such as pitch-synchronized feed remain explicit. [Calculate](../cam/API.md#tool-recipes) runs the [Rust calculator](../crates/chipwise-feeds) on request. The operator decides what to apply. A [load estimate](feeds/command-evaluator.md) helps diagnose a cut and carries the limitations of its model.
+
+Keep one control for each independent choice. Show uncommon options under the mode that uses them. Geometry-relative defaults follow a replacement pick. Preserve explicit overrides and ask for repair when one no longer fits. Show the resulting direction, side, depth and any omissions. For example, a continuous surface over a bore changes contact geometry. It neither fills the model nor removes material from incoming stock.
+
+## Axes are constraints
+
+**Define the machining goal once. The machine constrains which solutions are feasible and what they cost.**
+
+- Geometry defines what to remove, what to protect and the requested finish.
+- Cutting physics limits contact and engagement for the tool, material and process.
+- Machine and setup constrain reach, fixtures, travel, winding and when an axis may turn.
+
+Hold the same pocket, cutter and allowance fixed. A locked orientation permits one approach. Indexing can change it between cuts. A moving axis can change it during a cut. A continuous-capable machine may still do best at a locked index. Apply constraints during generation and checking. Identify the physical assumption or measured advantage behind a specialization. Give it to any machine satisfying that assumption.
+
+### Frames and numerical decisions
+
+Use a right-handed part frame for canonical cuts. The unit tool axis runs from tip to spindle. Evaluate height and direction in the operation frame, clearance in the relevant scene and joint limits in machine coordinates. Name the frame at conversions. Planning uses millimetres, seconds, mm/min, radians for geometric angles and degrees for rotary joint coordinates. Keep geometry in double precision through planning. Use [geometric tolerances](../crates/chipwise-geom/src/tolerance.rs) to account for sampling, fitting, interpolation and output precision. A stock grid pitch describes a sample spacing.
+
+Preserve deterministic ordering when candidates tie and when workers finish out of order. A failure should retain the operation, stage, location if known and reason. Unknown clearance remains unresolved. Keep the upstream source and license attribution on ported code.
+
+## Reuse after editing a cut
+
+Record dependencies at the decision that reads them. A [setting read](../crates/chipwise-cam/src/engine/setting_reads.rs) may affect geometry, a predicate or just a value written into the result. Stock queries also depend on the incoming material, tool, frame and sequence. A matching picture or unchanged final volume cannot prove reuse. When evidence is incomplete, recompute. A cancelled attempt cannot publish partial evidence.
+
+The current document revision and the identity of its plan can differ. A rename can republish the old plan. Use the [published plan contract](../cam/workbench/contracts/status.js) to check availability and the current job revision to read resources. Drop old results as soon as a newer edit supersedes them. Draft geometry can be shown while planning. Only the shared verification and release logic can qualify the emitted program.
+
+## What to challenge
+
+- **Partial work.** Check actual removal at the requested depth and along both sides of an interruption. A completed operation can omit material. Report missing or disabled operations separately. Preserve danger and missing-program holds. Intentional stock is normal. The stock display cannot create a hold. Final stock can provide the specific `replay.thread_not_cut` note.
+- **Invisible substitutions.** Compare saved picks with resolved intent, directed cuts and decoded output. A planner that silently changes side, entry, order or allowance has changed the job.
+- **Overfitting.** Vary the setup, access, contact or neighboring geometry. Check that an easy coupon and a mixed part both improve. Separate the benefit of a strategy from the effect of giving it a different recipe.
+- **Misleading speedups.** Separate first open, first draft, first linked path, verification and export. Verify coverage under edits, cancellation and cache pressure. Keep the slow cases and neutral controls with the wins.
+
+## Technical references
+
+[Authored machining choices](#authored-machining-choices) · [Stock during linking](#stock-during-linking) · [Adaptive roughing](#adaptive-roughing) · [Local inspection](#local-stock-inspection) · [Ball finishing comparisons](finishing.md) · [Validation](integration.md)
 
 ## Local stock inspection
 
@@ -300,5 +313,3 @@ compares warm plans with fresh ones after the incoming stock changes.
 - **Replace one stage.** [Strategy substitution](../crates/chipwise/tests/strategies.rs) changes traversal. [A cone chart](../crates/chipwise/tests/strategy_frame.rs) changes the surface and axis policy. Both use the ordinary release path. The [finishing experiments](../crates/chipwise/examples/saddle/README.md) compare candidates under a common quality target.
 - **Change coordinates.** Rotate the part, stock and fixtures together and compensate the setup. Compare physical results where the machine can realize both poses. An unreachable pose should produce a specific refusal. A locked rotary joint can still change posted coordinates.
 - **Edit one input.** [The slicer tests](../crates/chipwise/tests/slicer_client.rs) compare warm and fresh plans and reject stale results. Identical outputs alone cannot justify skipping work. A provider with incomplete dependency information recomputes.
-
-[Layer declarations](../crates/layers.toml) describe crate dependencies. [Planning conventions](../cam/design/multiaxis/conventions.md) cover frames and units. [Research notes](research/README.md) record experiments at particular revisions.
