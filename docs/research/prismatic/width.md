@@ -16,20 +16,20 @@ shelf transitions. The timings describe this research setup.
   to its equivalent straight-wall width gives diameter × fraction,
   so a 6 mm cutter at 10% or 15% has a 0.6 or 0.9 mm cap. Guided clearing
   uses the smaller of authored or calculated stepover and this width.
-  [Guided front](../../../cam/spikes/s5-front/src/level/plan.rs)
+  [Guided front](../../../crates/chipwise-roughing-adapter/src/level/plan.rs)
 - A cap also affects the cutting recommendation and some stock-arrival
   decisions. Equal guided widths only imply the same width input to the
   guided front. Entry and linking can differ. Changing stepover can
   change the calculated axial depth, rpm and feed as well as the
   radial spacing. [Cut parameter resolution](../../../crates/chipwise-cam/src/job.rs)
-  [Arrival checks](../../../cam/spikes/s5-front/src/native/drive.rs)
+  [Arrival checks](../../../crates/chipwise-roughing-adapter/src/native/drive.rs)
 - Adaptive cuts climb. It refuses a conventional direction request.
   In replay, signed angle bands can show which side of forward travel
   holds the stock. For the right-hand spindle, right-side contact
   agrees with the climb orientation. This test counts a predominant
   side when it has at least 90% of the resolved axial × angular ring
   integral. Ramps and cut moves have separate statistics.
-  [Adaptive input](../../../cam/spikes/s5-front/src/native/inputs.rs)
+  [Adaptive input](../../../crates/chipwise-roughing-adapter/src/native/inputs.rs)
   [Contact bands](../../../crates/chipwise-stockview/src/engagement.rs)
 
 ## Posted results
@@ -76,7 +76,7 @@ shelves. The depth-first implementation looks for continuously
 nested taper refinements before it tries a different sequence. The
 depth-first run used detailed tracing, so its elapsed planning time
 is excluded from the mode comparison.
-[Traversal eligibility](../../../cam/spikes/s5-front/src/native/taper.rs)
+[Traversal eligibility](../../../crates/chipwise-roughing-adapter/src/native/taper.rs)
 
 The cases removed the keyway, open edge
 relief and shelf at the named stock witnesses. They retained the boss,

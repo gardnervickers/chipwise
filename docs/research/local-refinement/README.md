@@ -1,6 +1,6 @@
 # Recovering a narrow web from retained machining history
 
-Research on `e39800f60`, 14 December 2026. [Native probe](../../../crates/chipwise-dexel/examples/local_refinement/main.rs) · [Runner](run.py) · [96 process measurements](data.csv)
+Research on `e39800f60`, 14 December 2026. [Native probe at 368c3d6c7](https://github.com/gardnervickers/chipwise/blob/368c3d6c7d828f1cb95fe006b45daca187b70f60/crates/chipwise-dexel/examples/local_refinement/main.rs) · [Runner](run.py) · [96 process measurements](data.csv)
 
 **Pursue a separate inspection section for single-setup box stock.** Two vertical passes left a 30 µm web. Chipwise’s default 200 µm XY stock grid showed an empty section. Replaying the original motions through a small box at 7.8125 µm recovered the web across all 256 rows. On a 20 µm diagonal with an edge cut, a fresh local replay plus section took 3.63 ms versus 58.30 ms for a fresh whole fine replay. Both showed the same 360 erroneous pixels against analytic geometry. Matching the fine replay tells us what Chipwise would show at that resolution. It does **not** establish dimensional accuracy.
 
@@ -61,6 +61,9 @@ These sections are for visual inspection. The target is tessellated and ambiguou
 Plakhotnik et al. describe local detail on demand and illustrate scallops via shader rendering in [Framework for Coupled Digital Twins in Digital Machining, Fig. 8](https://www.mmscience.eu/journal/issues/november-2021/articles/framework-for-coupled-digital-twins-in-digital-machining/download#page=4). Autodesk documents the [stock accuracy and regeneration tradeoff](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUIDB27B568A-3BBF-48A6-B430-BBA619B906D0.htm) and [separate animation and verification roles](https://help.autodesk.com/cloudhelp/ENU/Fusion-CAM/files/GUID76F8D8EF-2725-4203-944B-B9345936DDDB.htm). These are context for the inspection question. All numbers above come from the Chipwise probe.
 
 ## Reproduce
+
+The experimental Cargo driver is archived at `368c3d6c7`. Use that checkout
+for these commands. Its output is research evidence, independent of the live planner.
 
 From the repository root with the project flake enabled, on macOS or Linux with Python 3.10 or later.
 

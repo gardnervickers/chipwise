@@ -269,7 +269,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-post",
- "chipwise-s5-adapter",
+ "chipwise-roughing-adapter",
  "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
@@ -312,10 +312,9 @@ dependencies = [
  "chipwise-ops-prismatic",
  "chipwise-ops-rotary",
  "chipwise-ops-surface",
- "chipwise-part-insight",
  "chipwise-post",
  "chipwise-report",
- "chipwise-s5-adapter",
+ "chipwise-roughing-adapter",
  "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
@@ -327,6 +326,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "specify-core",
+ "step-io",
  "uuid",
 ]
 
@@ -679,18 +679,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipwise-part-insight"
-version = "0.1.0"
-dependencies = [
- "haecceity",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "specify-core",
- "step-io",
-]
-
-[[package]]
 name = "chipwise-post"
 version = "0.1.0"
 dependencies = [
@@ -722,7 +710,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipwise-s5-adapter"
+name = "chipwise-roughing-adapter"
 version = "0.1.0"
 dependencies = [
  "chipwise-adaptive",
@@ -734,6 +722,7 @@ dependencies = [
  "chipwise-ops-prismatic",
  "chipwise-stockview",
  "chipwise-toolpath",
+ "chipwise-trig",
  "clipper2-rust",
  "rayon",
  "serde",

@@ -69,7 +69,7 @@ pub fn threaded_holes(part: &crate::Part) -> Vec<ThreadedHole> {
                 .filter(|thread| !thread.optional)?;
             let record = &feature["record"];
             let depth = thread.full_depth.filter(|depth| *depth > 0.).or_else(|| {
-                chipwise_part_insight::inferred_thread_depth(
+                crate::thread_recognition::inferred_thread_depth(
                     record["depth"].as_f64()?,
                     thread.pitch,
                     record["bottom"] == "through",

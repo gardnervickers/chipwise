@@ -235,11 +235,13 @@ async fn local_request(request: Request, next: Next) -> Response {
 
 async fn asset(uri: Uri) -> Response {
     macro_rules! assets {
-        ($($file:literal),+ $(,)?) => {
+        ($($file:literal),+; $($vendor:literal),+ $(,)?) => {
             match uri.path() {
                 "/lab/" => ("index.html", &include_bytes!("../../../cam/lab/index.html")[..]),
                 $(concat!("/lab/", $file) =>
                     ($file, &include_bytes!(concat!("../../../cam/lab/", $file))[..]),)+
+                $(concat!("/workbench/vendor/", $vendor) =>
+                    ($vendor, &include_bytes!(concat!("../../../cam/workbench/vendor/", $vendor))[..]),)+
                 _ => return StatusCode::NOT_FOUND.into_response(),
             }
         };
@@ -253,16 +255,13 @@ async fn asset(uri: Uri) -> Response {
         "lab.css",
         "lib/api.js",
         "lib/event-log.js",
-        "lib/selection-preview.js",
         "lib/simulation.js",
         "lib/ui.js",
         "lib/viewport.js",
         "lib/chipwise.css",
-        "lib/workbench.css",
-        "vendor/three.module.min.js",
-        "vendor/GLTFLoader.js",
-        "vendor/BufferGeometryUtils.js",
-        "vendor/LICENSE",
+        "lib/workbench.css";
+        "three.module.min.js",
+        "LICENSE",
     );
     (
         [(

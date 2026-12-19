@@ -36,6 +36,8 @@ pub use operation_settings::{
 };
 pub use operation_targets::{ChainSide, FaceContourLoops, FaceContours, GeometryChain};
 mod part_model;
+mod step_placement;
+mod thread_recognition;
 pub use part_model::PartModel;
 mod machine_fit;
 pub use machine_fit::MachineFit;
@@ -229,15 +231,14 @@ fn analyse_product(bytes: &[u8], product: Option<usize>, limit_mm: f64) -> Resul
         let file = part::File::of_bytes(std::path::Path::new("uploaded STEP"), bytes.to_vec())
             .map_err(|error| error.to_string())?;
         let product = product.unwrap_or_else(|| bodies::default_product(&file));
-        let loaded = chipwise_part_insight::load_placed_product(&file, Some(product))
-            .map_err(|error| error.to_string())?;
+        let loaded = step_placement::load_placed_product(&file, Some(product))?;
         (file, loaded)
     };
     let mut analysis = {
         let _timing = timing::stage("STEP analysis");
         let mut analysis = api::analyse(&loaded).map_err(|error| error.to_string())?;
         plan::spline_walls::recognize(&loaded, &mut analysis);
-        analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
+        analysis["recognized_threads"] = json!(crate::thread_recognition::recognized_threads(
             &loaded, &analysis
         ));
         drop_wide_bevels(&mut analysis);

@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 use chipwise_camcheck::{
     Case, Operation,
@@ -12,10 +12,7 @@ use chipwise_camcheck::{
     posted::{DecodedProgram, PostedCase},
     sweep,
 };
-use chipwise_camcore::{
-    link::LinkOptions,
-    pipeline::{OpInput, PlanError},
-};
+use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::Assembly;
 use chipwise_dexel::stock::{Settings, StockShape};

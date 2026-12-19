@@ -16,10 +16,6 @@
         chipwise-agent = "agent_cli";
         chipwise-recipes = "recipe_cli";
         chipwise-tui = "tui";
-        mymill-feeds = "cli";
-        mymill-feeds-agent = "agent_cli";
-        mymill-fusion-recipes = "recipe_cli";
-        mymill-feeds-tui = "tui";
       };
     in {
       devShells = each (system: let

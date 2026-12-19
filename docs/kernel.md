@@ -277,7 +277,7 @@ features that need different choices, as in the
 | Depth first | `depthFirst` | Try a bulk cut and work back up the wall or shelf. Commit the first independently qualified order. |
 | Compare | `compare` | Also plan the ordinary order from the same stock and require a modeled time win and a favorable sampled stock comparison. |
 
-For [adjacent open shelves](../cam/spikes/s5-front/src/native/shoulder.rs),
+For [adjacent open shelves](../crates/chipwise-roughing-adapter/src/native/shoulder.rs),
 rounding the two depth ranges separately can cost an extra layer. When one
 step can span the shelf, the planner tries the deeper band first, with an
 additional axial engagement check. It returns to the exact shelf height,
@@ -289,10 +289,10 @@ stroke gets a new approach. The
 [stepped test piece](../crates/chipwise/tests/roughing_shoulders.rs) checks
 the posted cuts against its known cross section.
 
-The [planner](../cam/spikes/s5-front/src/native.rs) can reorder a continuous,
+The [planner](../crates/chipwise-roughing-adapter/src/native.rs) can reorder a continuous,
 nested pocket over part of its height. For direct depth-first cuts, it checks
 the reachable targets of the reordered levels against the actual stock up to
-the blank top. The [coverage test](../cam/spikes/s5-front/src/native/taper.rs)
+the blank top. The [coverage test](../crates/chipwise-roughing-adapter/src/native/taper.rs)
 allows the job tolerance at the scheduled floors and edges. It evaluates
 the roughing staircase, which can leave steps along a sloping surface.
 The original lower levels then use the resulting stock. A failed attempt

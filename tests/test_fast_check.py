@@ -17,7 +17,6 @@ def metadata():
         "chipwise-cutter": ["chipwise-tools"],
         "chipwise-contact": [],
         "chipwise-report": [],
-        "chipwise-part-insight": [],
         "chipwise-cam": ["chipwise-feeds"],
         "chipwise-cam-server": ["chipwise-cam", "chipwise-report"],
     }
@@ -94,7 +93,7 @@ def test_posted_program_checker_inputs_select_cam_tests(path, metadata):
 
 
 @pytest.mark.parametrize(("path", "reader"), [
-    ("cam/tools/default-library.json", "chipwise-part-insight"),
+    ("cam/tools/default-library.json", "chipwise-cam"),
     ("tests/fixtures/native-face-apply-normalization.json", "chipwise-tools"),
     ("tests/fixtures/native-face-apply-normalization.json", "chipwise-cutter"),
     ("crates/chipwise-tools/tests/fixtures/fusion-shop-library.json", "chipwise-cutter"),

@@ -4,7 +4,7 @@ For one-way strokes on open steps, the [minimum-pass study](shoulders.md) gives 
 
 **Try more pass depths before building a longer-horizon planner.** An open 7 × 5 mm shoulder gave a convincing counterexample to immediate removal per second. Planning to completion saved a stroke and 22% of modeled motion time. Halving the depth increment let a strictly local volume-first rule save the same stroke. Neither held-out profile needed lookahead to reach the best stroke count. The measurements bound the opportunity in a finite family of through cuts. They give no estimate of production cycle-time improvement.
 
-[All plans and costs](plans.csv) · [Rectangular screen](matrix.csv) · [Stock replay](replay.csv) · [Search](study.py) · [Kernel witness](../../../crates/chipwise/examples/roughing_horizon/main.rs) · [Focused tests](test_study.py)
+[All plans and costs](plans.csv) · [Rectangular screen](matrix.csv) · [Stock replay](replay.csv) · [Search](study.py) · [Kernel witness at 368c3d6c7](https://github.com/gardnervickers/chipwise/blob/368c3d6c7d828f1cb95fe006b45daca187b70f60/crates/chipwise/examples/roughing_horizon/main.rs) · [Focused tests](test_study.py)
 
 ## What changed the decision
 
@@ -55,6 +55,9 @@ At `e39800f60`, the [replay driver](replay.py) checked 162 complete policy resul
 For a next test, offer a few width and depth alternatives to the existing strategy and compare complete orders against an edge-start and a center-start greedy route. Use the actual incoming StockView and shared motion chain. Require a repeated gain after resolved entries, turns, tool assembly clearance, engagement and final coverage on unseen non-prismatic inputs before funding general search. No new stock provider, posting behavior or user-facing control is warranted here.
 
 ## Reproduce
+
+The experimental Cargo driver is archived at `368c3d6c7`. Use that checkout
+for these commands. Its output is research evidence, independent of the live planner.
 
 From the repository root on the stated revision with these research files present, in the project environment, run the following. Python 3.10+ uses only the standard library. Keep assertions enabled.
 

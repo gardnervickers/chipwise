@@ -29,7 +29,7 @@ Even within one operation a loop can be ambiguous. The [area resolver](../../cra
 
 On a fresh import with one 10 mm Adaptive operation and no drilling, the unrestricted path had no cutting endpoints in either 15 mm counterbore. With the top outer loop, Center and +20 mm, both contained cuts reaching Z −6.6 mm. That is partial coverage. The first descent began outside the stock. I could not reproduce the reported first ramp onto the ledge.
 
-The [native adapter](../../cam/spikes/s5-front/src/native/inputs.rs) reserves recognized bores for unbounded, unoriented roughing. Adding a boundary can change that policy. The [center limit](../../crates/chipwise-cam/src/engine/roughing_picks.rs) constrains where the tool may travel. It cannot request an entry from the side.
+The [native adapter](../../crates/chipwise-roughing-adapter/src/native/inputs.rs) reserves recognized bores for unbounded, unoriented roughing. Adding a boundary can change that policy. The [center limit](../../crates/chipwise-cam/src/engine/roughing_picks.rs) constrains where the tool may travel. It cannot request an entry from the side.
 
 Keep model scope, eligibility of cavities and holes, containment and entry independent. With no additional boundary, Adaptive should use the setup model and stock without manufacturing any picks. A boundary that encloses all eligible cuts should leave eligibility unchanged. Test this on an open shelf and an enclosed stepped bore, varying tool reach and orientation. A cavity switch alone cannot establish which bores the tool can machine.
 

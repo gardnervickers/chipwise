@@ -71,7 +71,7 @@ The 2 mm side margin and 1 mm top and bottom margins define one blank
 for both operations. Face 3 supplied the outer deck loop, and the
 rectangular pocket chain is the deck's separate eight-edge opening in
 the +X/−Y quadrant. The Stay off case uses the 17 faces of the drafted pocket from
-the [inspection report](../../../cam/samples/insight/mold.report.txt).
+the inspection report at `955fd066a:cam/samples/insight/mold.report.txt`.
 
 On NixOS at `955fd066a`, the planner's measured stock at the operation
 boundary and the final posted replay gave the following results.

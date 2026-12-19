@@ -76,7 +76,6 @@ pub(crate) fn source_fingerprint(root: &Path, mut watch: impl FnMut(&Path)) -> i
         collect(&path, &mut files)?;
     }
     packages(&root.join("crates"), &mut files, &mut watch)?;
-    package(&root.join("cam/spikes/s5-front"), &mut files, &mut watch)?;
     for relative in VENDORED_PACKAGES {
         package(&root.join(relative), &mut files, &mut watch)?;
     }

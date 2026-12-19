@@ -145,7 +145,7 @@ function finalStock({dims,min,max}, removal) {
 
 export class LabScene extends Viewport {
   constructor(host, onSource, capture) {
-    super(host, (index) => this.select(index));
+    super(host);
     this.onSource = onSource;
     this.capture = capture;
     this.stockMode = 'initial';
@@ -350,8 +350,6 @@ export class LabScene extends Viewport {
     if (bounds.isEmpty()) return;
     bounds.getCenter(this.center);
     this.span = bounds.getSize(new THREE.Vector3()).length()*1.12;
-    this.fitted = true;
-    this.regionZoom = false;
     this.cameraDirty = true;
     this.render();
   }
@@ -359,7 +357,7 @@ export class LabScene extends Viewport {
   resetCamera() {
     this.finding.visible = false;
     this.selectLines([]);
-    this.cameraView('Iso');
+    this.resetDirection();
     this.fit();
   }
 

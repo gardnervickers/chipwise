@@ -4,7 +4,7 @@ import pytest
 
 from mymill_feeds.panel_cli import calculate_operation
 from mymill_feeds.tool_values import MissingToolValues, validate_attribute, validate_values
-from mymill_feeds.workspace_cli import calculate_batch
+from mymill_feeds.batch import calculate_batch
 
 
 def request(**geometry):

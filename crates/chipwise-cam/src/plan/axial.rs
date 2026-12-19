@@ -1110,7 +1110,7 @@ fn select(
                 && !(candidate.group["optional_thread"] == true
                     && candidate.group["model_diameter"]
                         .as_f64()
-                        .is_some_and(chipwise_part_insight::near_nominal_metric))
+                        .is_some_and(crate::thread_recognition::near_nominal_metric))
         })),
         AxialMode::Points => unreachable!("points have no model candidates"),
     }

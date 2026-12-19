@@ -44,20 +44,16 @@ def check_distributions():
     with tarfile.open(source) as archive:
         names = {str(Path(name).relative_to(f"chipwise-{version}"))
                  for name in archive.getnames()}
-    required = {"setup.py", "Cargo.toml", "Cargo.lock", "crates/chipwise-feeds/Cargo.toml",
-                "crates/chipwise-feeds/build.rs",
-                "crates/chipwise-feeds/src/bin/chipwise-feeds-native.rs",
-                "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py",
-                "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
-                "cam/lab/index.html", "cam/lab/vendor/three.module.min.js",
-                "cam/lab/vendor/LICENSE",
-                "cam/workbench/index.html", "cam/workbench/vendor/three.module.min.js",
-                "cam/workbench/vendor/LICENSE",
-                "cam/tools/default-library.json",
-                "crates/chipwise-cam/Cargo.toml", "crates/chipwise-post/Cargo.toml",
-                "crates/chipwise-cam-server/Cargo.toml"}
-    required.update(str(path.relative_to(ROOT)) for path in
-                    (ROOT / "crates/chipwise-feeds/src").rglob("*") if path.is_file())
+    # The Python command suite ships only its native calculator and inputs.
+    # Requiring a partial CAM checkout here used to hide missing library sources.
+    required = {"setup.py", "Cargo.toml", "Cargo.lock", "nix/feeds.nix",
+                "flake.nix", "flake.lock", "crates/chipwise-feeds/build.rs",
+                "mymill_feeds/native_backend.py", "mymill_feeds/native_calculations.py"}
+    native = {"chipwise-feeds", "chipwise-trig"}
+    for crate in native:
+        required.add(f"crates/{crate}/Cargo.toml")
+        required.update(str(path.relative_to(ROOT)) for path in
+                        (ROOT / "crates" / crate / "src").rglob("*") if path.is_file())
     missing = required - names
     if missing:
         raise SystemExit(f"Source distribution is missing required inputs: {sorted(missing)}")
@@ -70,11 +66,11 @@ def check_distributions():
     for name in names | wheel_names:
         path = Path(name)
         parts = path.parts
-        if "cut_quality" in parts or path.name in {"motion_review.py", "test_motion_review.py"}:
-            raise SystemExit(f"Distribution includes offline cut review tools: {name}")
-        if ("runtime.json" in parts or ".mymill-feeds-session.yaml" in parts
-                or "archive" in parts or "stepcam" in parts
-                or "target" in parts or "node_modules" in parts or ".cache" in parts or parts[:2] == ("cam", "vendor")):
+        if (parts[:1] == ("cam",) or parts[:2] == ("docs", "research")
+                or (len(parts) > 1 and parts[0] == "crates" and parts[1] not in native)):
+            raise SystemExit(f"Calculator distribution contains CAM inputs: {name}")
+        if {"runtime.json", ".mymill-feeds-session.yaml", "archive", "stepcam",
+                "target", "node_modules", ".cache"} & set(parts):
             raise SystemExit(f"Distribution contains excluded runtime/archive content: {name}")
 
 
@@ -199,8 +195,7 @@ RUST_ASSETS = (
     ("crates/chipwise-feeds/src/tables/builtin_profiles.json", ("chipwise-cam",)),
     ("mymill_feeds/profiles/machines/", ("chipwise-tools",)),
     ("cam/tools/", ("chipwise-tools", "chipwise-cutter", "chipwise-cam")),
-    ("cam/tools/default-library.json", ("chipwise-part-insight",)),
-    ("cam/samples/", ("chipwise-cam", CAM_SERVER, "chipwise-part-insight")),
+    ("cam/samples/", ("chipwise-cam", CAM_SERVER)),
     ("cam/fixtures/", ("chipwise-cam", CAM_SERVER)),
     ("cam/acceptance/check_ngc.py", ("chipwise-cam", CAM_SERVER)),
     ("cam/acceptance/challenges.json", ("chipwise-cam", CAM_SERVER)),

@@ -2052,7 +2052,7 @@ impl CutContext<'_> {
         }
         if kind == ThreadMill {
             let hand = match crate::plan::thread_hand(target) {
-                Some(chipwise_part_insight::ThreadHand::Left) => "left",
+                Some(crate::thread_recognition::ThreadHand::Left) => "left",
                 None if tool["thread_hand"] == "left" => "left",
                 _ => "right",
             };

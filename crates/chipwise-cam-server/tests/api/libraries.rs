@@ -295,7 +295,8 @@ async fn libraries_assets_and_local_host_are_available() {
         "/lab/main.js",
         "/lab/lib/api.js",
         "/lab/lib/viewport.js",
-        "/lab/vendor/three.module.min.js",
+        "/workbench/vendor/three.module.min.js",
+        "/workbench/vendor/LICENSE",
     ] {
         let response = request("GET", path, "text/html", Body::empty(), None).await;
         response_bytes(response, StatusCode::OK).await;

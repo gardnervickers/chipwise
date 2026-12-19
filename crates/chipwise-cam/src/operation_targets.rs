@@ -501,7 +501,7 @@ pub(crate) fn thread_dimensions(operation: &Operation, group: &mut Value) -> Res
             return Err("The major diameter must match the finished bore in the model.".into());
         }
         let expected =
-            chipwise_part_insight::standard_tap_drill(major, pitch).unwrap_or(major - pitch);
+            crate::thread_recognition::standard_tap_drill(major, pitch).unwrap_or(major - pitch);
         if (pilot - expected).abs() > 0.035 {
             return Err(format!(
                 "M{major}×{pitch} needs a Ø{expected} mm pilot. This hole has a Ø{pilot} mm pilot."
@@ -510,7 +510,7 @@ pub(crate) fn thread_dimensions(operation: &Operation, group: &mut Value) -> Res
         if let (Some(top), Some(bottom)) =
             (group["top_z"].as_f64(), group["pilot_bottom_z"].as_f64())
         {
-            let length = chipwise_part_insight::inferred_thread_depth(
+            let length = crate::thread_recognition::inferred_thread_depth(
                 top - bottom,
                 pitch,
                 group["through"] == true,

@@ -1,5 +1,11 @@
 > Run these commands from this Chipwise checkout. Set `FUSION_CAM_CONFIG_ROOT` to the mill configuration checkout; machine/catalog paths below are relative to that checkout, not this utility repository. See README.md.
 
+The Python package and its Nix apps contain the calculator adapters. The source
+distribution includes the native calculator and its math dependency. Run
+`nix run .#chipwise-agent -- list-profiles` from the extracted source to build
+the matching calculator. A wheel needs `FUSION_CAM_FEEDS_NATIVE` pointing at a
+matching executable. Use the repository for the STEP workbench and CAM library.
+
 # Feeds And Speeds
 
 This repo now includes a local calculator at `mymill_feeds`.
@@ -101,7 +107,7 @@ The named `--tool` profile path still exists as a fallback, but the intended v2 
 
 ## Agent CLI
 
-`chipwise-agent` (alias `mymill-feeds-agent`) keeps the same core operations as the human CLI, but always emits stable JSON with a top-level `ok` flag and exits non-zero on errors.
+`chipwise-agent` keeps the same core operations as the human CLI, but always emits stable JSON with a top-level `ok` flag and exits non-zero on errors.
 
 Examples:
 
@@ -151,7 +157,7 @@ Bundled materials now include `steel_1018`, `steel_4140`, `titanium` and `alumin
 
 ## Fusion Tool Library Recipes
 
-`chipwise-recipes` (alias `mymill-fusion-recipes`) reads exported CAM tool-library JSON, extracts tool geometry, runs the same `mymill_feeds` calculator for selected materials and strategies, and writes auditable recipe JSON. It does not mutate Fusion libraries directly.
+`chipwise-recipes` reads exported CAM tool-library JSON, extracts tool geometry, runs the same `mymill_feeds` calculator for selected materials and strategies, and writes auditable recipe JSON. It does not mutate Fusion libraries directly.
 
 ```sh
 nix run .#chipwise-recipes -- \

@@ -112,7 +112,6 @@
   "crates/chipwise-ops-surface/src/smooth_guide.rs": 2,
   "crates/chipwise-ops-surface/src/waterline/flats.rs": 1,
   "crates/chipwise-ops-surface/src/waterline/levels.rs": 4,
-  "crates/chipwise-part-insight/src/features.rs": 1,
   "crates/chipwise-sim/src/motion/tests.rs": 2,
   "crates/chipwise-sim/src/verdict.rs": 1,
   "crates/chipwise-stockview/src/analytic.rs": 4,

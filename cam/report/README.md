@@ -5,9 +5,9 @@ per fixture orientation. It produces a self-contained, printable HTML sheet,
 an ASCII text twin and the JSON model used by both renderers. The job,
 readiness and verification results come from snapshot data.
 
-Open [the manifold example](examples/manifold-setup-sheet.html) in a browser.
-Use its Print button for Letter or A4. The [text twin](examples/manifold-setup-sheet.txt)
-and [JSON model](examples/manifold-setup-sheet.json) use the same fixture.
+Open [the manifold example](../../crates/chipwise-report/tests/fixtures/manifold/setup-sheet.html) in a browser.
+Use its Print button for Letter or A4. The [text twin](../../crates/chipwise-report/tests/fixtures/manifold/setup-sheet.txt)
+and [JSON model](../../crates/chipwise-report/tests/fixtures/manifold/setup-sheet.json) use the same fixture.
 
 ## CLI
 

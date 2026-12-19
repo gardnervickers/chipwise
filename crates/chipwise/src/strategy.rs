@@ -49,7 +49,7 @@ pub fn defaults() -> Registry {
     let mut registry = Registry::with_builtin_strategies();
     registry.register_recorded_strategy(
         OpKind::Roughing,
-        chipwise_s5_adapter::NativeAdapter,
+        chipwise_roughing_adapter::NativeAdapter,
         evidence::ADAPTIVE_ROUGHING.provider,
     );
     registry

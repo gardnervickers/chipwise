@@ -22,7 +22,7 @@ nix develop -c cargo run --release --locked -p chipwise-camcheck -- \
 nix develop -c python3 -m http.server 8737 --bind 127.0.0.1 --directory cam
 ```
 
-Open `http://127.0.0.1:8737/lab/?data=.cache/lab-data/#coupon/pocket-box/flat6`. Repeat `--case ID` to export a subset and use `--tier full` to include the additional setups. A failed acceptance verdict is included in the export. CLI errors indicate that the export could not complete. Serve the page and data over HTTP(S). For a data URL on another origin, that server must permit browser reads via CORS.
+Open `http://127.0.0.1:8737/lab/?data=.cache/lab-data/#coupon/pocket-box/flat6`. Repeat `--case ID` to export a subset and use `--tier full` to include the additional setups. A failed acceptance verdict is included in the export. CLI errors indicate that the export could not complete. Serve the page and data over HTTP(S) with `lab/` and `workbench/vendor/` under the same root. For a data URL on another origin, that server must permit browser reads via CORS.
 
 ## Inspect a case
 
@@ -36,7 +36,7 @@ Open `http://127.0.0.1:8737/lab/?data=.cache/lab-data/#coupon/pocket-box/flat6`.
 
 ## Data contract
 
-Current top-level JSON responses carry Lab `schema_version: 2`. The browser also loads version 1. The nested report and baseline retain the camcheck `CaseReport` schema.
+Current top-level JSON responses carry Lab `schema_version: 2`. Re-export older datasets before loading them. The nested report and baseline retain the camcheck `CaseReport` schema.
 
 | Resource | Live GET | Static relative to `data` |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Encode the full case ID as one URL segment for live calls. Static files use the 
 
 The scene bundle records `case_id`, title, tags, stock shape, resolved tools, `part`, named `fixtures` and `face_sets`. Meshes carry flat XYZ `positions` in mm, flat triangle indices and, when available, `face_ids` per triangle. Tool envelope lengths and diameters are in mm. `transform_frames` maps each named setup to a row-major affine matrix that takes its witness points back to the reference part frame.
 
-Barrel tools include a `revolved` object whose `profile.segments` are the catalog assembly's directed lines and arcs in radial/axial millimetres measured from the programmed tip. The parallel `components` array identifies the cutter, neck, shank or holder. Lab and the workbench use that geometry for the displayed tool assembly.
+Tools include a `revolved` object whose `profile.segments` are the catalog assembly's directed lines and arcs in radial/axial millimetres measured from the programmed tip. The parallel `components` array identifies the cutter, neck, shank or holder. Lab and the workbench use that geometry for the displayed tool assembly.
 
 `timeline` is a compact projection of the canonical document through `sweep::motion`. Each row contains twelve `poses` floats in start tip, start axis, end tip, end axis order, two `times` in seconds, one `tool` number and one `source` index into `sources`. The one-based simulator line is the row index plus one. A source carries `op_id`, zero-based `span` and `item`, `kind` and the canonical `tag`. `total_s` includes event gaps. The browser holds the prior pose through a gap after motion begins.
 
@@ -65,36 +65,31 @@ The Lab reads metrics from `cam/acceptance/metrics` relative to the source workt
 
 The optional `comparison` block in the scene contains `toolpath.positions` as flat XYZ line-segment pairs, `metrics` entries with `metric`, `unit`, nullable `lab` and `reference` numbers, and optional `final_stock` in the same mesh format. Its geometry uses the reference part frame.
 
-## Visual regression
+## Browser checks
 
-From `cam/lab`, run `nix develop ../.. -c npm run lab` to check the fixture. Set `CHIPWISE_LAB_DATA` to an exported directory or `CHIPWISE_WEB_URL` to a running workbench URL. Use `CHROMIUM_PATH` for an installed Chromium or Chrome and `CHROMIUM_SINGLE_PROCESS=1` on runners that restrict Chromium helper processes. The captures use a fixed viewport, device scale of 1, fit-to-part camera and exact start, half-time and end playheads. Linux uses SwiftShader. The panels capture includes the gate and mutation evidence.
-
-The script compares against `tests/lab-baseline/<case-id>/{start,middle,end,panels}.png`. It counts pixels with any channel error above 14 and allows up to 0.2% differing pixels at the same dimensions. Captures, mismatch images and `summary.json` go to `CHIPWISE_LAB_RESULTS` or a reported temporary directory. Inspect the images and run `nix develop ../.. -c npm run lab -- --update` to accept intentional changes.
-
-To regenerate the three-coupon capture fixture from the repository root, run:
+Run these in the project shell from `cam/lab` with Playwright installed.
+Set `CHROMIUM_PATH` to a compatible browser executable if needed.
 
 ```sh
-lab_fixture_metrics=$(mktemp -d)
-CHIPWISE_LAB_METRICS="$lab_fixture_metrics" nix develop -c cargo run --release --locked \
-  -p chipwise-camcheck -- lab --out cam/lab/tests/lab-fixtures --tier fast \
-  --case coupon/helical-groove/ball4 --case coupon/pocket-box/flat6 --case coupon/sphere-cap/ball6
-nix develop -c node cam/lab/tests/lab-fixture.mjs
-rmdir "$lab_fixture_metrics"
+npm ci
+npm run lab
+npm run lab -- --machine
 ```
 
-The Node step adds the synthetic comparison to the pocket case. The comparison rendering is exercised separately from the shared reference frames so the same images can validate live and static serving. Start the live server with an empty `CHIPWISE_LAB_METRICS` directory when comparing against these no-baseline fixture images in a checkout that has tracked metrics.
+By default each command exports its three cases from the current native case
+registry into a private temporary directory. The part check adds a synthetic
+comparison to exercise the overlay, checks playback, stock and finding selection,
+and saves start, middle, end and panel images. A scene that stays identical at all
+three times fails the check. The machine check exercises three distinct rotary configurations.
+Each command prints its results directory. Set `CHIPWISE_LAB_RESULTS` to
+choose one.
 
-### Machine replay checks
+For a visual comparison, run the control in the same browser on the same machine.
+Review the frames, then point `CHIPWISE_LAB_BASELINE` at that results directory
+for the candidate. The check requires all four frames per case and allows 0.2%
+of pixels to differ by more than 14 in any channel. Without a baseline the
+summary records that no reference images were compared.
 
-From the repository root, export the three profiles used by the browser checks.
-
-```sh
-nix develop -c cargo run --release --locked -p chipwise-camcheck -- \
-  lab --out /tmp/chipwise-lab-data --tier fast \
-  --case coupon/helical-groove/ball4 --case coupon/pocket-box/flat6 \
-  --case coupon/turbine-blade/ball4
-cd cam/lab
-CHIPWISE_LAB_DATA=/tmp/chipwise-lab-data nix develop ../.. -c npm run lab -- --machine
-```
-
+To use an existing export set `CHIPWISE_LAB_DATA` to its directory. For the
+machine check include the helical groove, pocket box and turbine blade cases.
 Use `CHIPWISE_WEB_URL` in place of `CHIPWISE_LAB_DATA` to check live serving. The checks compare sampled poses on the single-table, table-table and head/table profiles and verify a clearance turn and clock synchronization. The blade scrub benchmark reports CPU submission time, time through WebGL completion and animation-frame intervals in Chrome. It writes the timing summary and two captures under `CHIPWISE_LAB_RESULTS`.

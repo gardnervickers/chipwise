@@ -1,7 +1,7 @@
 """Palette, profile parsing and Fusion tool import against the native calculator."""
 import pytest
 
-from mymill_feeds.profiles import _build_machine_profile, load_machine_profile
+from mymill_feeds.profiles import _build_machine_profile
 
 
 def test_machine_profile_infers_envelope_from_spindle_ranges():
@@ -11,20 +11,6 @@ def test_machine_profile_infers_envelope_from_spindle_ranges():
                          {"name": "high", "min_rpm": 1500, "max_rpm": 4000, "peak_torque_rpm": 1500}],
     })
     assert (machine.min_rpm, machine.max_rpm) == (100, 4000)
-
-
-def test_palette_machine_save_accepts_json_round_trip(tmp_path, monkeypatch):
-    import json
-    from dataclasses import asdict
-    from mymill_feeds import workspace_cli
-    machine = load_machine_profile("pm728vt")
-    expected = json.loads(json.dumps(asdict(machine)))
-    saved = {}
-    monkeypatch.setattr(workspace_cli.YamlRepository, "save_machine", lambda self, rid, m: saved.update(m=m))
-    monkeypatch.setattr(workspace_cli, "catalog", lambda: {})
-    values = {key: getattr(machine, key) for key in workspace_cli.MACHINE_FIELDS}
-    workspace_cli.save_machine("pm728vt", values, expected)
-    assert saved["m"].name == "pm728vt"
 
 
 def test_palette_falls_back_to_lighter_cut_instead_of_deflection_failure():

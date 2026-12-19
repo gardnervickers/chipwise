@@ -589,7 +589,7 @@ class CalculatorPane(Static):
                 error_box.update(outcome.error or "Calculation failed")
         self._capture_session()
         if not silent:
-            self.app.notify("Feeds and speeds updated", title="mymill-feeds")
+            self.app.notify("Feeds and speeds updated", title="Chipwise")
 
     def _capture_session(self) -> None:
         self.session.doc_min = self.query_one("#calc-doc-min", Input).value

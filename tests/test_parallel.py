@@ -8,7 +8,7 @@ import pytest
 
 from mymill_feeds import parallel
 from mymill_feeds.recipe_cli import main as recipe_main
-from mymill_feeds.workspace_cli import calculate_batch
+from mymill_feeds.batch import calculate_batch
 
 
 def _square_unless_three(value):

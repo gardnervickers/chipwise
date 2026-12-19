@@ -6,24 +6,24 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { exportCases } from './lab-fixture.mjs';
 import { captureMachineCase, machineCases } from './lab-machine.mjs';
 
 const tests = dirname(fileURLToPath(import.meta.url));
 const web = resolve(tests, '..');
-const baselines = resolve(tests, 'lab-baseline');
-const fixture = resolve(tests, 'lab-fixtures');
+const vendor = resolve(web, '../workbench/vendor');
 const live = process.env.CHIPWISE_WEB_URL;
 const data = process.env.CHIPWISE_LAB_DATA;
-const update = process.argv.includes('--update');
+const baselines = process.env.CHIPWISE_LAB_BASELINE;
 const machine = process.argv.includes('--machine');
-assert(process.argv.slice(2).every((arg) => ['--update','--machine'].includes(arg)) && !(update && machine),
-  'Usage: npm run lab -- [--update | --machine]');
+assert(process.argv.slice(2).every(arg => arg === '--machine'), 'Usage: npm run lab -- [--machine]');
 assert(!(live && data), 'Choose CHIPWISE_WEB_URL or CHIPWISE_LAB_DATA');
-assert(!machine || live || data, 'Machine checks require CHIPWISE_WEB_URL or CHIPWISE_LAB_DATA');
-const fixtureMode = !live && (!data || resolve(data) === fixture);
+assert(!(machine && baselines), 'Pixel comparisons apply to part replay only');
+const fixtureMode = !live && !data;
 const output = process.env.CHIPWISE_LAB_RESULTS
   ? resolve(process.env.CHIPWISE_LAB_RESULTS)
   : await mkdtemp(resolve(tmpdir(), 'chipwise-lab-'));
+assert(!baselines || resolve(baselines) !== output, 'Use different baseline and result directories');
 const tolerance = { channel: 14, fraction: 0.002 };
 const viewport = { width: 1440, height: 960 };
 const contentType = {
@@ -40,8 +40,10 @@ function staticServer(dataRoot) {
       const url = new URL(request.url, 'http://localhost');
       const path = decodeURIComponent(url.pathname);
       const fromData = path.startsWith('/lab-data/');
-      const root = fromData ? dataRoot : web;
+      const fromVendor = path.startsWith('/workbench/vendor/');
+      const root = fromData ? dataRoot : fromVendor ? vendor : web;
       const relative = fromData ? path.slice('/lab-data/'.length)
+        : fromVendor ? path.slice('/workbench/vendor/'.length)
         : path === '/lab/' ? 'index.html' : path.replace(/^\/(lab\/)?/, '');
       const file = resolve(root, relative);
       const type = contentType[extname(file)];
@@ -121,14 +123,11 @@ async function compare(browserPage, expected, actual) {
 
 async function checkFrame(browserPage, id, name, png) {
   const actualPath = casePath(output, id, name + '.png');
-  const baselinePath = casePath(baselines, id, name + '.png');
   const diffPath = casePath(output, id, name + '.diff.png');
   await write(actualPath, png);
   await rm(diffPath, { force: true });
-  if (update) {
-    await write(baselinePath, png);
-    return { name, match: true, updated: true };
-  }
+  if (!baselines) return { name, match:true, compared:false };
+  const baselinePath = casePath(baselines, id, name + '.png');
   let expected;
   try {
     expected = await readFile(baselinePath);
@@ -141,7 +140,7 @@ async function checkFrame(browserPage, id, name, png) {
     await write(diffPath, Buffer.from(diff, 'base64'));
     return { name, ...result, actualPath, diffPath };
   }
-  return { name, ...result };
+  return { name, ...result, compared:true };
 }
 
 const state = (page) => page.evaluate(() => window.labCapture.state());
@@ -232,6 +231,8 @@ async function captureCase(page, url, entry, record) {
     }
     await checkComparison(page, current, record);
     await resetCamera(page);
+    let startImage;
+    record.changedPixels = 0;
     for (const [name, fraction] of [['start', 0], ['middle', 0.5], ['end', 1], ['panels', 0]]) {
       const frameStart = performance.now();
       const renderMs = await page.evaluate((seconds) => {
@@ -244,9 +245,17 @@ async function captureCase(page, url, entry, record) {
         ? await page.screenshot({ ...options, fullPage: true })
         : await scene.screenshot(options);
       const captureMs = Math.round(performance.now() - frameStart);
+      // Do not accept a lost WebGL context or a blank, frozen viewport as
+      // a new visual reference. Check the captured pixels even without a baseline.
+      if (name === 'start') startImage = png;
+      if (name === 'middle' || name === 'end') {
+        const delta = await compare(page, startImage, png);
+        record.changedPixels = Math.max(record.changedPixels, delta.different);
+      }
       const frame = await checkFrame(page, entry.id, name, png);
       record.frames.push({ ...frame, renderMs, captureMs });
     }
+    assert(record.changedPixels > 0, 'Playback rendered the same scene at all three times');
     record.gate = await checkFocus(page, 'data-gate-location');
     record.mutation = await checkFocus(page, 'data-mutation-witness');
     assert.deepEqual(errors, [], 'Lab browser errors');
@@ -258,9 +267,9 @@ async function captureCase(page, url, entry, record) {
   }
 }
 
-async function run() {
+async function run(fixture) {
   const server = live ? null : staticServer(data ? resolve(data) : fixture);
-  const summary = { provider: live ? 'live' : 'static', tolerance, viewport, cases: [] };
+  const summary = { provider: live ? 'live' : 'static', baseline: baselines ?? null, tolerance, viewport, cases: [] };
   let browser;
   try {
     if (server) {
@@ -272,9 +281,9 @@ async function run() {
     if (server) url.searchParams.set('data', '../lab-data/');
     const indexUrl = new URL(live ? '/api/lab/cases' : '/lab-data/index.json', base);
     const singleProcess = process.env.CHROMIUM_SINGLE_PROCESS === '1';
-    const args = ['--disable-crashpad-for-testing', '--enable-unsafe-swiftshader',
-      ...(singleProcess ? ['--single-process', '--use-gl=angle', '--use-angle=swiftshader-webgl', '--disable-gpu-sandbox']
-        : process.platform === 'linux' ? ['--use-angle=swiftshader'] : [])];
+    const args = ['--disable-crashpad-for-testing', '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
+      ...(singleProcess ? ['--single-process', '--use-gl=angle', '--disable-gpu-sandbox']
+        : [])];
     browser = process.env.CHIPWISE_CHROMIUM_CDP
       ? await chromium.connectOverCDP(process.env.CHIPWISE_CHROMIUM_CDP)
       : await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args });
@@ -285,8 +294,8 @@ async function run() {
     assert(response.ok(), `Case index returned HTTP ${response.status()}`);
     const index = await response.json();
     assert(index.cases.length, 'The Lab index has no cases');
+    assert.equal(index.schema_version, 2, 'Re-export cases with the current chipwise-camcheck');
     if (machine) {
-      assert.equal(index.schema_version,2);
       for (const id of machineCases.keys()) assert(index.cases.some((entry) => entry.id === id), 'Missing case ' + id);
     }
     for (const entry of index.cases) {
@@ -334,4 +343,10 @@ async function run() {
   if (failed) process.exitCode = 1;
 }
 
-await run();
+const fixture = fixtureMode ? await mkdtemp(resolve(tmpdir(), 'chipwise-lab-cases-')) : null;
+try {
+  if (fixture) await exportCases(fixture, machine);
+  await run(fixture);
+} finally {
+  if (fixture) await rm(fixture, {recursive:true, force:true});
+}

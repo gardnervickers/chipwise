@@ -1,16 +1,9 @@
-include flake.nix flake.lock pytest.ini AGENTS.md docs-feeds-and-speeds.md
+include flake.nix flake.lock nix/feeds.nix docs-feeds-and-speeds.md
+recursive-include docs/feeds *.md
 include Cargo.toml Cargo.lock
-recursive-include crates *.rs *.json *.ngc *.step *.md *.tbl Cargo.toml
-recursive-include cam *.py *.patch *.json *.js *.mjs *.ts *.tsx *.css *.html *.md *.step *.LICENSE *.woff2
-include cam/LICENSE cam/lab/vendor/LICENSE cam/workbench/vendor/LICENSE
-include cam/workbench/vendor/fonts/*.txt
-prune cam/lab/node_modules
-prune cam/workbench/node_modules
-prune cam/vendor
-prune crates/chipwise/examples/cut_quality
-exclude cam/acceptance/trials/motion_review.py cam/acceptance/trials/test_motion_review.py
-recursive-include tests *.py *.cjs *.yaml *.json *.ini *.tbl *.md
-recursive-include docs *.md *.tsv
-recursive-include scripts *.py *.sh
+include crates/chipwise-feeds/Cargo.toml crates/chipwise-feeds/build.rs
+include crates/chipwise-trig/Cargo.toml
+graft crates/chipwise-feeds/src
+graft crates/chipwise-trig/src
+prune tests
 global-exclude runtime.json .mymill-feeds-session.yaml *.py[cod] .DS_Store
-include nix/feeds.nix

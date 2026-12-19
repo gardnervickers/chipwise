@@ -2,7 +2,7 @@ import { api } from './lib/api.js';
 import { ClientEventLog, errorFields, SeekLog } from './lib/event-log.js';
 import { scrubberEnd, scrubberTime } from './lib/simulation.js';
 import { h, tag } from './lib/ui.js';
-import { AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, boundSymbol, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
+import { readLabData, AXIS_COLOR, COMPARISON_COLOR, MOVE_STYLES, caseFromHash, caseHash, dataSource, boundSymbol, gateDiff, movePose, mutationProof, playbackAt, sourceAt } from './logic.js';
 import { LabScene } from './scene.js';
 import { jointNames, machineHead, mapTime, nearLimit } from './machine.js';
 
@@ -79,9 +79,7 @@ async function read(url, signal) {
     const failure = await response.json().catch(() => null);
     throw Object.assign(new Error(failure?.error || 'HTTP ' + response.status),{status:response.status});
   }
-  const payload = await response.json();
-  if (![1,2].includes(payload.schema_version)) throw new Error('Unsupported Lab data version ' + payload.schema_version);
-  return payload;
+  return readLabData(await response.json());
 }
 
 function renderList() {

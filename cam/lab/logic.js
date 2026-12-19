@@ -1,3 +1,19 @@
+// The index, case and report share one wire version. The nested oracle
+// report has its own version. Old cutter records cannot drive this renderer.
+export function readLabData(payload) {
+  if (payload?.schema_version !== 2) {
+    throw new Error('Unsupported Lab data version ' + payload?.schema_version +
+      '. Export the cases again with the current chipwise-camcheck.');
+  }
+  for (const tool of payload.tools ?? []) {
+    const segments = tool.revolved?.profile?.segments;
+    if (!Array.isArray(segments) || !segments.length) {
+      throw new Error('Missing cutter profile for ' + tool.id + '. Re-export the Lab case.');
+    }
+  }
+  return payload;
+}
+
 export const MOVE_STYLES = Object.freeze({
   cut: {label:'Cutting', color:'#79cdf7'},
   link: {label:'Linking / lead', color:'#ffd27c', dash:[1.15,.55]},

@@ -5,7 +5,7 @@ use chipwise_cam::{
     engine::NextRegistry,
     spec::{adaptive, targets::ROUGHING},
 };
-use chipwise_s5_adapter::NativeAdapter;
+use chipwise_roughing_adapter::NativeAdapter;
 
 pub fn registry() -> &'static NextRegistry {
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();

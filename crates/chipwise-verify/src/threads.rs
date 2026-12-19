@@ -23,11 +23,13 @@ pub struct ThreadedHole {
     pub face: usize,
     /// Such as `M5×0.8`.
     pub designation: String,
-    /// The centre of the hole's opening and the unit direction into it.
+    /// The centre of the hole's opening, in mm.
     pub mouth: Point,
+    /// Unit direction from the opening into the hole.
     pub axis: Point,
-    /// The modelled hole's radius and the thread's major radius, in mm.
+    /// The modelled hole's radius, in mm.
     pub radius: f64,
+    /// Major radius of the thread, in mm.
     pub major_radius: f64,
     /// Usable thread length from the opening, in mm.
     pub depth: f64,

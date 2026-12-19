@@ -16,6 +16,7 @@ use crate::intent::{HoleIntent, HoleReference, HoleStop, ResolvedHoles};
 use crate::spec::OpKind;
 use std::collections::BTreeMap;
 
+use crate::thread_recognition::ThreadHand;
 use chipwise_camcore::{
     chart::ChartGeometry,
     link::{ClearanceChoice, LinkOptions, OrderingMode},
@@ -29,7 +30,6 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, RPlane, Thread, ThreadMill, ThreadMillForm,
 };
-use chipwise_part_insight::ThreadHand;
 use chipwise_stockview::{Grid2, PlaneFrame, StockView};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};

@@ -12,7 +12,7 @@ Use this skill when the task is to inspect the calculator data or compute feeds 
 Run from the fusion-cam-tools repository root. For the local mill and catalog, first set `FUSION_CAM_CONFIG_ROOT=/Users/gardnervickers/src/github.com/gardnervickers/mymill`; machine-specific configuration remains in that checkout. Prefer the packaged entrypoint:
 
 ```sh
-nix run .#mymill-feeds-agent -- list-tools
+nix run .#chipwise-agent -- list-tools
 ```
 
 If you are already inside the dev shell, this is equivalent:
@@ -33,26 +33,26 @@ env PYTHONPATH=. python -m mymill_feeds.agent_cli list-tools
 List available profiles:
 
 ```sh
-nix run .#mymill-feeds-agent -- list-profiles
-nix run .#mymill-feeds-agent -- list-profiles materials
+nix run .#chipwise-agent -- list-profiles
+nix run .#chipwise-agent -- list-profiles materials
 ```
 
 List calculator tools:
 
 ```sh
-nix run .#mymill-feeds-agent -- list-tools
+nix run .#chipwise-agent -- list-tools
 ```
 
 Inspect one tool:
 
 ```sh
-nix run .#mymill-feeds-agent -- show-tool --tool-id speed_tiger_1_4_3fl
+nix run .#chipwise-agent -- show-tool --tool-id speed_tiger_1_4_3fl
 ```
 
 Compute a recommendation from flags:
 
 ```sh
-nix run .#mymill-feeds-agent -- recommend \
+nix run .#chipwise-agent -- recommend \
   --tool-id speed_tiger_1_4_3fl \
   --material aluminum \
   --strategy adaptive_roughing \

@@ -25,7 +25,6 @@ chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
 chipwise-ops-rotary = { path = "../chipwise-ops-rotary" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }
-chipwise-part-insight = { path = "../chipwise-part-insight" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
@@ -35,6 +34,7 @@ serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 specify-core = { path = "../../cam/vendor/specify-core", default-features = false }
+step-io = "0.3.0"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
@@ -44,7 +44,7 @@ chipwise-dexel = { path = "../chipwise-dexel" }
 rayon.workspace = true
 # Adaptive Roughing, which the application registers for roughing, so
 # whole-job tests plan roughing as the app does.
-chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
+chipwise-roughing-adapter = { path = "../chipwise-roughing-adapter" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-sim = { path = "../chipwise-sim" }

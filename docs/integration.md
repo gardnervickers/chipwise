@@ -20,6 +20,8 @@ node --test --test-concurrency=1 cam/workbench/tests/browser/geometry-workflows.
 node --test cam/workbench/tests/browser/path-view.browser.mjs cam/workbench/tests/browser/stock-view.browser.mjs
 ```
 
+For [Lab replay](../cam/lab/README.md#browser-checks), generate cases from the current registry. Use a control capture on the same hardware and browser for pixel comparisons. Check that playback changes the scene even when the reference images match.
+
 ## Integrated evidence
 
 Run `scripts/check.sh` in the project shell on the combined source tree. It covers native builds, Rust tests, Python, packaging, workbench unit tests, type checking and the fast CAM comparison. Report the selected tiers and exceptions. Browser interaction tests and physical cutting are separate.

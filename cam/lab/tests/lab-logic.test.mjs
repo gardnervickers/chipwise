@@ -3,8 +3,22 @@ import test from 'node:test';
 import { scrubberEnd, scrubberTime } from '../lib/simulation.js';
 import {
   AXIS_COLOR, MOVE_STYLES, axisTicks, caseFromHash, caseHash, dataSource, boundSymbol, gateDiff, moveClass,
-  mutationProof, playbackAt,
+  mutationProof, playbackAt, readLabData,
 } from '../logic.js';
+
+test('Lab rejects stale exports before playback and checks every cutter', () => {
+  for (const schema_version of [1, 3, undefined]) {
+    assert.throws(() => readLabData({schema_version}), /Export the cases again/);
+  }
+  const report = {schema_version:2, report:{schema_version:1}};
+  assert.equal(readLabData(report), report);
+  const tool = {id:'drill', revolved:{profile:{segments:[{kind:'line'}]}}};
+  for (const bad of [{}, {revolved:{profile:{segments:[]}}}]) {
+    assert.throws(() => readLabData({schema_version:2, tools:[tool, {id:'next', ...bad}]}),
+      /Missing cutter profile for next/);
+  }
+  assert.deepEqual(readLabData({schema_version:2, tools:[tool]}).tools, [tool]);
+});
 
 test('canonical motion intentions use distinct path styles', () => {
   const byKind = {

@@ -227,18 +227,18 @@ def test_bore_3d_feed_for_small_center_circle(native_profile):
         math.hypot(math.pi * (6.7 - 6.35), result["preset"]["doc_mm"]))
 
 
-def test_legacy_catalog_keeps_material_machine_discovery(monkeypatch):
+def test_profile_discovery_does_not_require_the_calculator(monkeypatch):
+    from mymill_feeds.profiles import list_builtin_profiles
     monkeypatch.delenv("FUSION_CAM_FEEDS_BACKEND", raising=False)
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE", raising=False)
-    from mymill_feeds.workspace_cli import catalog
-    result = catalog()
-    assert result["materials"] and result["machines"]
+    assert "aluminum" in list_builtin_profiles("materials")
+    assert "mymill" in list_builtin_profiles("machines")
 
 
 def test_configured_catalog_propagates_native_failure(monkeypatch):
     monkeypatch.setenv("FUSION_CAM_FEEDS_BACKEND", "rust")
     monkeypatch.delenv("FUSION_CAM_FEEDS_NATIVE", raising=False)
     from mymill_feeds.native_backend import NativeBackendError
-    from mymill_feeds.workspace_cli import catalog
+    from mymill_feeds.cut_profiles import cut_profile_catalog
     with pytest.raises(NativeBackendError, match="not configured"):
-        catalog()
+        cut_profile_catalog()

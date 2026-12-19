@@ -66,16 +66,16 @@ fn scan(root: &Path, dir: &Path, found: &mut BTreeMap<String, Vec<String>>) {
 fn strategies_keep_no_stock_model_of_their_own() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = BTreeMap::new();
-    for (parent, prefixes) in [
-        ("crates", &["chipwise-ops-", "chipwise-adaptive"][..]),
-        ("cam/spikes", &[""][..]),
-    ] {
-        for entry in fs::read_dir(root.join(parent)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            let src = Path::new(parent).join(&name).join("src");
-            if prefixes.iter().any(|prefix| name.starts_with(prefix)) && root.join(&src).is_dir() {
-                scan(&root, &src, &mut found);
-            }
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let src = Path::new("crates").join(&name).join("src");
+        let reads_stock = name.starts_with("chipwise-ops-")
+            || matches!(
+                name.as_str(),
+                "chipwise-adaptive" | "chipwise-roughing-adapter"
+            );
+        if reads_stock && root.join(&src).is_dir() {
+            scan(&root, &src, &mut found);
         }
     }
     let allowed: BTreeMap<String, Vec<String>> =

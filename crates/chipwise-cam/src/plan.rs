@@ -1101,17 +1101,17 @@ pub(crate) struct Thread {
     pub(crate) pitch: f64,
     pub(crate) full_depth: Option<f64>,
     drill: Option<f64>,
-    basis: chipwise_part_insight::ThreadBasis,
-    confidence: chipwise_part_insight::Confidence,
-    hand: Option<chipwise_part_insight::ThreadHand>,
+    basis: crate::thread_recognition::ThreadBasis,
+    confidence: crate::thread_recognition::Confidence,
+    hand: Option<crate::thread_recognition::ThreadHand>,
     /// Only a candidate to pick: the hole merely has a tap drill's
     /// diameter. A Specify answer, a thread the STEP authors and a
     /// sample's known tap drill are not optional.
     pub(crate) optional: bool,
 }
 
-pub(crate) fn thread_hand(target: &Value) -> Option<chipwise_part_insight::ThreadHand> {
-    use chipwise_part_insight::ThreadHand;
+pub(crate) fn thread_hand(target: &Value) -> Option<crate::thread_recognition::ThreadHand> {
+    use crate::thread_recognition::ThreadHand;
 
     match target.get("hand") {
         Some(Value::String(hand)) if hand == "left" => Some(ThreadHand::Left),
@@ -1130,7 +1130,7 @@ pub(crate) fn threads(
     analysis: &Value,
     warnings: &mut Vec<PlanWarning>,
 ) -> HashMap<String, Thread> {
-    use chipwise_part_insight::{
+    use crate::thread_recognition::{
         Confidence, ThreadBasis, ThreadGuess, recognize_thread_diameter, standard_tap_drill,
         thread_size,
     };
@@ -1547,14 +1547,15 @@ fn attach_thread(hole: &mut Hole, thread: Option<&Thread>, warnings: &mut Vec<Pl
         let top = hole.bore_top_z;
         let length = top - hole.bottom_z;
         let full = thread.full_depth.filter(|d| *d > 0.).or_else(|| {
-            chipwise_part_insight::inferred_thread_depth(
+            crate::thread_recognition::inferred_thread_depth(
                 length,
                 thread.pitch,
                 hole.bottom == "through",
             )
         });
         if let Some(full) = full.filter(|full| *full <= length + LEVEL_EPS) {
-            let nominal = thread.basis == chipwise_part_insight::ThreadBasis::NominalMajorDiameter
+            let nominal = thread.basis
+                == crate::thread_recognition::ThreadBasis::NominalMajorDiameter
                 || (hole.diameter - thread.major).abs() <= LEVEL_EPS;
             let pilot = if nominal {
                 thread.drill
@@ -2969,7 +2970,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             if options.tap_threads
                 && matches!(
                     thread_hand(thread),
-                    None | Some(chipwise_part_insight::ThreadHand::Right)
+                    None | Some(crate::thread_recognition::ThreadHand::Right)
                 )
             {
                 thread["kind"] = json!(strategy_targets::TAP_KIND);
@@ -3285,8 +3286,8 @@ mod warning_tests {
             pitch: 1.,
             full_depth: Some(full_depth),
             drill: Some(5.),
-            basis: chipwise_part_insight::ThreadBasis::AuthoredThread,
-            confidence: chipwise_part_insight::Confidence::High,
+            basis: crate::thread_recognition::ThreadBasis::AuthoredThread,
+            confidence: crate::thread_recognition::Confidence::High,
             hand: None,
             optional: false,
         };

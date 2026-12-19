@@ -1,0 +1,24 @@
+[package]
+name = "chipwise-roughing-adapter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native adaptive roughing planner"
+
+[dependencies]
+clipper2-rust = "=1.2.0"
+chipwise-adaptive = { path = "../chipwise-adaptive" }
+rayon.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+chipwise-cam = { path = "../chipwise-cam" }
+chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-trig = { path = "../chipwise-trig" }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+
+[dev-dependencies]
+chipwise-kinematics = { path = "../chipwise-kinematics" }

@@ -126,7 +126,7 @@ def test_native_explicit_profile_snapshots_remain_authoritative(native):
 
 
 def test_native_parallel_batch_keeps_order_profiles_and_job_errors(native):
-    from mymill_feeds.workspace_cli import calculate_batch
+    from mymill_feeds.batch import calculate_batch
     jobs = [{"id": str(i), "fingerprint": "fp-" + str(i), "revision": "r" + str(i),
              "request": request(machine_profile="mymill" if i % 2 else "pm728vt",
                                 aggressiveness=20 + 5 * i)} for i in range(13)]

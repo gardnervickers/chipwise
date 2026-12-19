@@ -11,7 +11,7 @@ chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-cam = { path = "../chipwise-cam" }
 haecceity = { path = "../../cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity", default-features = false }
 chipwise-dexel = { path = "../chipwise-dexel" }
-chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
+chipwise-roughing-adapter = { path = "../chipwise-roughing-adapter" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-finding = { path = "../chipwise-finding" }
