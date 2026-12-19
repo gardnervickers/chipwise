@@ -35,4 +35,6 @@ Run `scripts/check.sh` in the project shell on the combined source tree. It cove
 | [Suite rules](../scripts/suite_rules.py) | Defines timing budgets, enforcement flags and slow-list limits. A reported duration can exceed a budget while enforcement is disabled. |
 | [CAM metrics](../cam/acceptance/metrics/README.md) | Measures geometric and motion properties against defined cases. Results depend on resolution and tolerances. |
 
+The default check reports Rust tests over 5 seconds and flags those over 60 seconds. Its 300-second suite budget excludes Rust test compilation. Both the 60-second limit and the suite budget are advisory by default. The [suite rules](../scripts/suite_rules.py) describe how to enforce them on a quiet host.
+
 For remote builds, use a separate source directory and verify its commit or source manifest. An existing build cache speeds compilation. A passing test against an older checkout cannot validate pending edits. Cargo's `quick` and `ci` profiles have separate build products.

@@ -122,9 +122,7 @@ CHECK_CAM_FAST = acceptance_command()
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
 
 
-# The full check builds the Rust test binaries before the lanes start, so
-# the suite cap counts running the tests only and the build is reported
-# beside it (Gardner, 2026-12-10: "compilation can be cached").
+# Report Rust build time separately from the suite budget.
 BUILD_RUST_STEP = "Build Rust tests"
 BUILD_RUST = ("cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--workspace", "--no-run")
 
@@ -420,7 +418,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fast", action="store_true", help="check only affected inputs")
     parser.add_argument("--slow", action="store_true",
-                        help="run only the slow test tier (scripts/slow-tests.txt), after a batch lands")
+                        help="run the slow Rust tests, release oracles and slow planning budgets")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all", action="store_true", help="select every fast-tier check")
     selection.add_argument("--since", metavar="REF", help="compare against REF instead of the origin/main merge base")

@@ -1,12 +1,6 @@
-# Slow tier: end-to-end sample tests that run after a batch lands on main
-# instead of in the gate (Gardner, 2026-12-03). See docs/integration.md.
-#
-# One test per line: <package> <test function name>. Seconds are from a
-# nextest run on a 14-core Mac with RAYON_NUM_THREADS=2.
-#
-# This list only shrinks (AGENTS.md "Tests", scripts/suite_rules.py): preflight
-# refuses a change that adds a line. Delete a line when its test is converted
-# to coupons, joins its sample's integration test or takes a few seconds.
-# Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
+# End-to-end jobs excluded from the default gate. See docs/integration.md.
+# Each line names a package and test. Comments record historical seconds on
+# NixOS with eight slots and RAYON_NUM_THREADS=2. Preflight checks additions
+# against scripts/slow-tests.allow.json.
 chipwise-cam-server authored_mold # 318
 chipwise-cam-server authored_manifold # 167

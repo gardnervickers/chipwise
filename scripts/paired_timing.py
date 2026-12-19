@@ -16,7 +16,7 @@ TIMING_TOLERANCE (default 0.15) of the base's: it did not make planning
 slower, the host did. Both runs must succeed with budgets off, so a real test
 failure still fails.
 
-`save-base` runs after a batch lands green on main. It copies the test
+`save-base` copies the reference build's test
 binaries that EXPR (a nextest filterset) selects into TIMING_BASE_DIR
 (default <target>/timing-base/<commit>), keeping the newest two commits.
 """

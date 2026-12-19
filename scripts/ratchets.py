@@ -1,23 +1,11 @@
 #!/usr/bin/env python3
-"""Run every allowance ratchet in seconds, before each handoff.
+"""Run Rust and workbench checks that read *.allow.json files.
 
 usage: scripts/ratchets.sh [--list]
 
-A ratchet scans the sources against an allowance file (*.allow.json): the
-kind and setting literals, the standard trig calls, the stock model's names
-and the strategies' private stock types. About half of the landing rounds on
-9 December went red, nearly all on these, each after a 10 to 20 minute round
-trip; here they fail in seconds, so every handoff runs them (AGENTS.md
-"Tests").
-
-The Rust ratchets are the test binaries under crates/*/tests/ that read an
-allowance file. They are built alone, which compiles only their crates'
-libraries, usually already built by the worker's focused tests. The Node
-ratchets are the workbench tests that read one. Both are found by scanning,
-so a new ratchet joins without a list to keep.
-
-A count over its allowance needs the literal or call removed. A count under
-it only needs the allowance lowered, which the lane also does on landing.
+Discovery scans the tests for references to allowances. Investigate a new
+dependency or restricted use before changing a limit. Lower stale counts
+when the last use goes away.
 """
 import argparse
 import os

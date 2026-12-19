@@ -1,39 +1,14 @@
 #!/usr/bin/env python3
-"""The numbers and checks behind AGENTS.md "Tests", in one place.
+"""Time the suite and check additions to the slow tier. See docs/integration.md.
 
 usage: scripts/suite_rules.py slow-list [--base REF]
 
-Gardner, 2026-12-07: the whole suite runs in under five minutes on the gate
-host, a test takes a few seconds at most, and the after-merge slow tier is
-being emptied. Three checks keep it that way:
+Preflight compares the slow list with the merge base. New entries require
+a matching allowance in scripts/slow-tests.allow.json. Unused allowances fail.
 
-1. The slow list (scripts/slow-tests.txt) only shrinks. `slow-list` fails
-   when a change adds a line to it, measured against the merge base with
-   --base (origin/main unless given). The one way past it is an entry in
-   scripts/slow-tests.allow.json naming the test, the reason and who approved
-   it; an entry for a test that is not on the list fails too. Preflight runs
-   this on every landing.
-2. Every gate run names the tests over the per-test budget
-   (CHIPWISE_TEST_BUDGET, 5 s) and those over the hard limit
-   (CHIPWISE_GATE_TEST_LIMIT, 60 s). A test over the limit cannot move to the
-   slow list any more: its check goes to a coupon or a lower level. The gate
-   fails on one once TEST_LIMIT_ENFORCED is set below, or with
-   CHIPWISE_ENFORCE_TEST_LIMIT=1. scripts/rust_tests.py does this from the
-   nextest report.
-3. Every full check prints its time against the suite cap (300 s) and the
-   number of tests still outside the suite on the slow list. The cap counts
-   running the tests only: the check builds the Rust test binaries first and
-   reports that build beside the cap (Gardner, 2026-12-10: "it should apply
-   to running the tests only. compilation can be cached"). Over the cap it
-   fails once SUITE_CAP_ENFORCED is set below, or with
-   CHIPWISE_ENFORCE_SUITE_CAP=1. scripts/check.py does this.
-
-The two timed failures start switched off, because a check the suite does not
-meet yet would stop every landing. Each is switched on in the change that
-first shows a quiet-host run meeting it, and stays on. Wall time on a shared
-host rises with its load, so even when on they are reported but not enforced
-while the one-minute load is above CHIPWISE_TIME_MAX_LOAD (the CPU count
-unless set).
+Rust test durations come from nextest. The full check reports the Rust build
+separately. CHIPWISE_ENFORCE_TEST_LIMIT=1 and CHIPWISE_ENFORCE_SUITE_CAP=1
+enable the respective limits when host load allows timing comparisons.
 """
 import argparse
 import json
@@ -47,17 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SLOW_LIST = ROOT / "scripts" / "slow-tests.txt"
 SLOW_ALLOWANCES = ROOT / "scripts" / "slow-tests.allow.json"
 
-# The whole suite, on the gate host.
 SUITE_CAP = 300.0
-# Set to True in the change that first brings the full check under the cap on
-# a quiet host. Never set it back.
 SUITE_CAP_ENFORCED = False
-# "A few seconds at most": tests over this are named after every gate run.
 TEST_BUDGET = float(os.environ.get("CHIPWISE_TEST_BUDGET", "5"))
-# No gate test may take longer than this.
 TEST_LIMIT = float(os.environ.get("CHIPWISE_GATE_TEST_LIMIT", "60"))
-# Set to True in the change that first shows a gate run on a quiet host with no
-# test over the limit. Never set it back.
 TEST_LIMIT_ENFORCED = False
 
 
@@ -85,8 +53,8 @@ def slow_allowances(path=SLOW_ALLOWANCES):
 def slow_list_problems(now, before, allowed):
     """Why this slow list may not land: lines it gained, and allowances for nothing."""
     problems = [
-        f"{package} {name} was added to scripts/slow-tests.txt. The slow list only shrinks: test the"
-        " behaviour on a coupon or at a lower level (AGENTS.md \"Tests\")."
+        f"{package} {name} was added to scripts/slow-tests.txt. Reproduce the"
+        " behaviour on a coupon or at a lower level (docs/integration.md)."
         for package, name in sorted(set(now) - set(before) - set(allowed))]
     problems += [
         f"scripts/slow-tests.allow.json allows {package} {name}, which is not on the slow list. Remove the entry."
@@ -135,7 +103,7 @@ def per_test_verdict(over_budget, load, max_load, enforced, budget=TEST_BUDGET, 
         return [], True
     total = sum(seconds for seconds, _, _ in over_budget)
     lines = [f"{len(over_budget)} gate test(s) took over the {budget:.0f} s budget, {total:.0f} s in all"
-             f" (AGENTS.md \"Tests\"). Slowest:"]
+             " (docs/integration.md). Slowest:"]
     lines += [f"  {seconds:7.1f} s  {package} {name}" for seconds, package, name in over_budget[:shown]]
     if len(over_budget) > shown:
         lines.append(f"  and {len(over_budget) - shown} more")
@@ -150,7 +118,7 @@ def per_test_verdict(over_budget, load, max_load, enforced, budget=TEST_BUDGET, 
     if load > max_load:
         lines.append(f"Not enforced: the host's load is {load:.1f}, above {max_load:.0f}. Run again on a quieter host.")
         return lines, True
-    lines.append("The gate fails on these. The slow list takes no new tests: move each check to a coupon or a"
+    lines.append("The gate fails on these. Look for a smaller equivalent check on a coupon or at a"
                  " lower level.")
     return lines, False
 
@@ -168,7 +136,7 @@ def suite_time_verdict(seconds, slow_count, load, max_load, enforced, cap=SUITE_
         return line + " Reported only: the cap is not enforced yet (scripts/suite_rules.py).", True
     if load > max_load:
         return line + f" Not enforced: the load is above {max_load:.0f}. Run again on a quieter host.", True
-    return line + " The check fails: speed up or remove tests (AGENTS.md \"Tests\").", False
+    return line + " The check fails. Check the slowest tests (docs/integration.md).", False
 
 
 def suite_cap_enforced():

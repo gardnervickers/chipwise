@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
-"""Catch the cheap gate failures in about two minutes, before handing a branch off.
+"""Check crate layers, slow-list changes, Rust contracts and Node unit tests.
 
 usage: scripts/preflight.sh [--bless] [--list] [--full] [--base REF]
 
-The full gate (scripts/check.sh) takes 10+ minutes and most of its reds have
-been stale goldens and ratchets that fail in seconds. Preflight runs exactly
-those, against the whole workspace, so a change in one crate that moves a
-golden owned by another (a new setting reaches operation-kind-names.txt,
-operation_metadata_capture, ...) shows up here:
-
-1. crate layering (scripts/check_crate_layers.py), and that the change adds
-   no test to the slow list (scripts/suite_rules.py);
-2. a build of every Rust test binary in the workspace, so compile errors in
-   any crate's tests surface;
-3. every contract test: Rust tests that pin a golden file (they honour
-   UPDATE_GOLDEN=1), an allowlist ratchet (*.allow.json) or the list of
-   toolpath kinds (they read the strategy specs, the registry's kinds or the
-   workbench manifest's toolpathKinds, so a new kind moves them; one that
-   also plans a job stays in the gate). They are found by scanning the
-   sources, so a new one joins preflight without a list to keep. Tests listed
-   in scripts/slow-tests.txt stay out;
-4. every Node test (Lab and workbench), about 3 s.
+Rust contracts cover golden files, allowances and toolpath registries.
+The scoped build compiles the selected packages' tests. Both Lab and
+workbench unit tests run independently of that selection.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
 UPDATE_GOLDEN=1, then the Node tests (the workbench tests read the
@@ -31,7 +16,7 @@ a fixture to refresh. Ratchet allowlists are never rewritten.
 
 --list prints the contract tests and exits.
 
-Steps 2 and 3 cover only what the change can reach. The change is every path
+Rust checks cover the packages selected by the change. The change is every path
 that differs from the merge base with --base (origin/main unless given),
 uncommitted and untracked files included:
 
@@ -49,7 +34,7 @@ This rests on what the contract tests read today: the ratchets scan the
 crates' src/ directories, never a tests/ directory. --full and --bless always
 take the whole workspace.
 
-Preflight does not replace the gate; the lane still runs scripts/check.sh.
+For the integrated check use scripts/check.sh. See docs/integration.md.
 """
 import argparse
 import os

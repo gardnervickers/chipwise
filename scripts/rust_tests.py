@@ -8,12 +8,9 @@ tests from all binaries run side by side, so one slow binary no longer holds up
 the rest. Doctests, which nextest does not run, follow with `cargo test --doc`.
 Without nextest the gate tier falls back to `cargo test`.
 
-Tiers: the tests listed in scripts/slow-tests.txt form the slow tier, which
-runs after a batch lands on main (docs/integration.md). `gate` (the default)
-runs everything else, `slow` runs only the slow tier and `all` runs both.
-The slow and all tiers then run the release oracles listed in
-scripts/release-oracles.txt: #[ignore]d full-count versions of seeded tests
-whose spread runs in the gate.
+The default gate excludes scripts/slow-tests.txt. The slow tier selects
+those tests and the all tier includes both sets. Slow and all also exercise
+the full cases in scripts/release-oracles.txt. See docs/integration.md.
 
 Parallelism: CHIPWISE_TEST_JOBS tests at once (default RUST_TEST_THREADS, else
 8; 4 for the slow tier), each with a rayon pool of RAYON_NUM_THREADS threads

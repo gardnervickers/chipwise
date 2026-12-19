@@ -5,11 +5,12 @@
 # usage: scripts/timing.sh [--tier gate|slow|all]
 #        scripts/timing.sh --save-base
 #
-# The gate tier holds the quick budget tests and runs with the gate; the slow
-# tier holds the heavy sample budgets and runs on main after a batch lands,
-# with scripts/check.sh --slow. --save-base keeps main's budget test binaries
-# for paired comparisons (scripts/paired_timing.py); run it on main after a
-# batch lands green.
+# The gate tier checks quick cases and the slow tier checks heavy samples.
+# Use --save-base on the reference build before paired comparisons.
+# See scripts/paired_timing.py.
+#
+# Time comparable jobs at equal coverage. Budget tests run separately
+# from the integrated check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
