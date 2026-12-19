@@ -125,19 +125,55 @@ async fn parallel_finish_rows_run_one_way_or_zig_zag() {
 }
 
 #[tokio::test]
-async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
+async fn surface_finishes_offer_cutting_ramps_only_when_authorized() {
     let manifest = get("/api/manifest").await;
     let kinds = manifest["toolpathKinds"].as_array().unwrap();
-    for id in ["parallel", "waterline"] {
+    for id in ["parallel", "waterline", "steepShallow", "scallop"] {
         let kind = kinds.iter().find(|kind| kind["id"] == id).unwrap();
-        let field = kind["schema"]["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|field| field["key"] == "rampAngle")
-            .unwrap_or_else(|| panic!("{id} offers no ramp angle"));
-        assert_eq!(field["default"], 10.0, "{id}: {field}");
-        assert_ne!(field["tier"], "hidden", "{id}: {field}");
+        let fields = kind["schema"]["fields"].as_array().unwrap();
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|field| field["key"] == key)
+                .unwrap_or_else(|| panic!("{id} lacks {key}"))
+        };
+        assert_eq!(field("allowFinishRamps")["default"], false);
+        assert_eq!(field("finishLeads")["default"], "auto");
+        assert_eq!(field("stockToLeave")["step"], "passes");
+        assert_eq!(field("stockToLeave")["editable"], true);
+        assert_eq!(field("rampAngle")["default"], 3.0);
+        for key in ["ramp", "rampAngle"] {
+            assert_eq!(
+                field(key)["visibleWhen"],
+                json!({"key":"allowFinishRamps","truthy":true})
+            );
+            assert_eq!(field(key)["editable"], true);
+            assert_ne!(field(key)["tier"], "hidden");
+        }
+        let custom = json!({"key":"finishLeads","equals":"custom"});
+        for key in [
+            "leadInRadius",
+            "leadInLine",
+            "leadInSweep",
+            "leadInVertical",
+            "leadInPerpendicular",
+            "leadOutDifferent",
+        ] {
+            assert_eq!(field(key)["visibleWhen"], custom, "{id} {key}");
+        }
+        for key in [
+            "leadOutRadius",
+            "leadOutLine",
+            "leadOutSweep",
+            "leadOutVertical",
+            "leadOutPerpendicular",
+        ] {
+            assert_eq!(
+                field(key)["visibleWhen"],
+                json!({"all":[custom,{"key":"leadOutDifferent","truthy":true}]}),
+                "{id} {key}"
+            );
+        }
     }
 
     let (job, added, id) = cube_parallel(json!({"stepover": 2, "stickout": 25})).await;
@@ -145,7 +181,7 @@ async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
         .edit(
             "PATCH",
             &format!("/ops/{id}"),
-            json!({"params": {"rampAngle": 5}}),
+            json!({"params": {"allowFinishRamps":true, "rampAngle": 5, "stockToLeave":0.15}}),
             rev(&added),
         )
         .await;
@@ -154,4 +190,5 @@ async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
     assert_eq!(op["status"], "generated", "{op}");
     assert_eq!(op["params"]["rampAngle"]["value"], 5, "{op}");
     assert_eq!(op["params"]["rampAngle"]["source"], "override", "{op}");
+    assert_eq!(op["params"]["stockToLeave"]["value"], 0.15, "{op}");
 }

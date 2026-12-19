@@ -441,6 +441,70 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
     );
 }
 
+#[test]
+fn pivot_arc_on_a_turned_diameter_follows_the_rotated_interior() {
+    // Both ends and the centre lie on the A table's X axis at Z20.
+    // The midpoint [10, 5, 20] must instead be commanded at [10, 0, 25].
+    let job = Job::new(
+        "xyza-table",
+        vec![LoweredItem::Move(movement(
+            TcpMotion::Arc {
+                center: [10., 0., 20.],
+                normal: [0., 0., 1.],
+                sweep: std::f64::consts::PI,
+            },
+            [15., 0., 20., 90., 0., 0.],
+            [5., 0., 20., 90., 0., 0.],
+        ))],
+    );
+    for dialect in [PIVOT, "iso-pivot"] {
+        let post = job.post(dialect, &Options::default());
+        assert_eq!(post.checks.arcs, 0);
+        assert_eq!(post.checks.linearized_arcs, 1);
+        let lines = post.move_lines[0].lines.unwrap();
+        let mut peak = 0.0_f64;
+        for block in post
+            .text
+            .lines()
+            .skip(lines.first - 1)
+            .take(lines.last - lines.first + 1)
+        {
+            assert_eq!(words(block, 'Y'), Some(0.0), "{block}");
+            peak = peak.max(words(block, 'Z').unwrap());
+        }
+        assert!(peak > 24.99 && peak <= 25., "{peak}");
+    }
+}
+
+#[test]
+fn pivot_arc_checks_interior_travel_on_a_retained_helix() {
+    // At a whole turn the YZ helix can be posted directly. Z peaks at
+    // one third of the sweep, above both endpoints and the midpoint.
+    let mut job = Job::new(
+        "xyza-table",
+        vec![LoweredItem::Move(movement(
+            TcpMotion::Arc {
+                center: [10., 0., 0.],
+                normal: [1., 0., 0.],
+                sweep: 3. * std::f64::consts::FRAC_PI_2,
+            },
+            [10., 5., 0., 360., 0., 0.],
+            [12., 0., -5., 360., 0., 0.],
+        ))],
+    );
+    for dialect in [PIVOT, "iso-pivot"] {
+        // 482 work offset + 12 gauge + 5 radius = 499, just inside Z500.
+        job.setup.work_offset = Some([0., 0., 482.]);
+        let post = job.post(dialect, &Options::default());
+        assert_eq!(post.checks.arcs, 1);
+        let lines = post.move_lines[0].lines.unwrap();
+        job.setup.work_offset = Some([0., 0., 484.]);
+        let error = job.verify(dialect, &Options::default(), &post.text);
+        assert!(error.location.is_some_and(|p| p.z > 4.), "{error}");
+        at(error, ErrorKind::TravelExceeded, Some(lines.first), 0);
+    }
+}
+
 /// On a wrapped table the A words are angles modulo 360, negative while the
 /// table turns negative, so a controller that turns by the word's sign and
 /// one that turns the shorter way both follow the plan. The program reads

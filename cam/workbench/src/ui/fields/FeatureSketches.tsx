@@ -8,6 +8,64 @@ function cylinder(x: number) {
 }
 
 export const featureSketches = {
+  machineOverOpenings: () => sketch(<>
+    {[false, true].map(over => <g key={String(over)} transform={`translate(${over ? 151 : 9} 0)`}>
+      <path d="M4 20H122V85H4Z M47 53A14 14 0 1 0 19 53A14 14 0 1 0 47 53Z M69 37H101V69H69Z"
+        fill="var(--press)" fill-rule="evenodd" stroke={grey} stroke-width="1.4" />
+      {line('M12 31H114 M12 75H114', blue, 1.7)}
+      {line(over ? 'M12 53H114' : 'M12 53H17 M49 53H67 M103 53H114', blue, 1.7)}
+      {note(63,105,over ? 'On' : 'Off')}
+    </g>)}
+  </>),
+  surfaceSelection: () => sketch(<>
+    {[false, true].map(outline => <g key={String(outline)} transform={`translate(${outline ? 150 : 6} 0)`}>
+      {part('M4 37L31 17H126L99 37V80H4ZM99 37L126 17V60L99 80')}
+      <path d="M17 35L35 21H108L90 35Z" fill={outline ? 'none' : 'var(--accent-bg)'}
+        stroke={blue} stroke-width={outline ? 2.4 : 1.4} />
+      {outline ? <>{dot(17,35)}{dot(35,21)}{dot(108,21)}{dot(90,35)}
+        {guide('M17 38V64M90 38V64')}{span(17,61,90,61)}</>
+        : <>{line('M27 31H91L96 27H32L37 23H101', blue, 1.7)}{dot(63,27)}</>}
+      {note(64,103,outline ? 'Projected limit' : 'Surface contact')}
+    </g>)}
+  </>),
+  floorSelection: () => sketch(<>
+    {[false, true].map(indexed => <g key={String(indexed)} transform={`translate(${indexed ? 151 : 9} 0)`}>
+      {part('M4 80V55H21L94 27H121V80Z')}
+      {line('M21 55L94 27', indexed ? blue : gold, 3)}
+      <g transform={`translate(57 41) rotate(${indexed ? -21 : 0})`}>
+        {stock('M-10 -38H10V-4H-10Z')}{arrow(19,-34,19,-5)}
+      </g>
+      {note(61,103,indexed ? 'Square to tool' : 'Sloped face')}
+    </g>)}
+  </>),
+  loopLimit: () => sketch(<>
+    {[false, true].map(center => <g key={String(center)} transform={`translate(${center ? 151 : 8} 0)`}>
+      <rect x="10" y="19" width="106" height="65" rx="19" stroke={grey} stroke-width="2" />
+      {center ? line('M10 65V38Q10 19 29 19H97Q116 19 116 38V66')
+        : line('M22 65V38Q22 31 29 31H97Q104 31 104 38V66')}
+      {tool(66, center ? 19 : 31,12)}
+      {note(63,105,center ? 'Center on loop' : 'Tool inside')}
+    </g>)}
+  </>),
+  profileSelection: () => sketch(<>
+    {[true, false].map(wall => <g key={String(wall)} transform={`translate(${wall ? 4 : 149} 0)`}>
+      {part('M10 40L39 14H126L97 40V81H10ZM97 40L126 14V55L97 81')}
+      {wall ? <><path d="M10 40H97V81H10Z" fill="var(--accent-bg)" stroke={blue} stroke-width="1.8" />
+        {dot(53,60)}{arrow(11,85,97,85)}</>
+        : <>{line('M10 40L39 14H126L97 40Z',blue,2.4)}{dot(97,40)}{dot(10,40)}</>}
+      {note(66,105,wall ? 'Wall face' : 'Face contour')}
+    </g>)}
+  </>),
+  rotarySelection: () => sketch(<>
+    {[true, false].map(band => <g key={String(band)} transform={`translate(${band ? 10 : 154} 0)`}>
+      {cylinder(0)}
+      <path d="M24 20H79A12 30 0 0 1 79 80H24A12 30 0 0 0 24 20Z" fill={band ? 'var(--amber-bg)' : 'none'} stroke={grey} />
+      <path d="M36 36H90Q94 48 90 64H36Q40 48 36 36Z" fill="var(--accent-bg)" stroke={blue} />
+      {band ? [34,45,56,67].map(x => <path key={x} d={`M${x} 20a12 30 0 0 1 0 60`} stroke={gold} stroke-width="2" />)
+        : line('M41 41H86V47H42V53H86V59H41',blue,1.5)}
+      {note(56,104,band ? 'Band limits' : 'Surface contact')}
+    </g>)}
+  </>),
   wrappedSelection: () => sketch(<>
     {[0,1].map(i => <g key={i} transform={`translate(${12+i*144} 0)`}>
       {cylinder(0)}

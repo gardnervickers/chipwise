@@ -6,7 +6,7 @@ globalThis.document = {addEventListener() {}, querySelector() {}};
 globalThis.history = {replaceState() {}};
 const {S, setViewport} = await import('../src/app/state.ts');
 const {apply, attach, dropPreview, enqueue, onEvent, showJob} = await import('../src/app/session.ts');
-const {inspectTarget} = await import('../src/app/machiningTarget.ts');
+const {inspectCutGaps, inspectTarget, surfacePatchPreview} = await import('../src/app/machiningTarget.ts');
 const {api} = await import('../src/api.ts');
 const turn = () => new Promise(setImmediate);
 
@@ -153,4 +153,65 @@ test('queued edits mask older targets and a discarded preview retires its stream
   secondReply.resolve({job:targetSnapshot(copy, 3, draft)});
   await two;
   assert.equal(activeTarget()?.target, base.setups[0].ops[0].readouts.machiningTarget);
+});
+
+test('cut gaps follow only the focused completed revision, including a refusal', async t => {
+  t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});
+  const snapshot = (id, rev) => {
+    const job = targetSnapshot(id, rev);
+    const op = job.setups[0].ops[0];
+    op.status = 'refused';
+    op.readouts.cutOmissions = {count:1, causes:[{code:'plan.finish_stock',count:1}]};
+    return job;
+  };
+  api.job = async id => snapshot(id, 11);
+  await attach('gaps');
+  S.selected = 'hole';
+  const old = S.doc.ops.get('hole');
+  assert.ok(inspectCutGaps(old));
+  S.pendingFields.set('hole:stepover', {value:0.5});
+  assert.equal(inspectCutGaps(old), false);
+  S.pendingFields.clear();
+  S.selected = 'other';
+  assert.equal(inspectCutGaps(old), false);
+  S.selected = 'hole';
+  onEvent({type:'rev', rev:12, state:'planning'});
+  assert.equal(inspectCutGaps(old), false);
+  apply(snapshot('gaps', 12));
+  assert.equal(inspectCutGaps(old), false);
+  assert.ok(inspectCutGaps(S.doc.ops.get('hole')));
+  apply(targetSnapshot('gaps', 13));
+  assert.equal(inspectCutGaps(S.doc.ops.get('hole')), false);
+});
+
+test('surface patches follow Geometry and only the current target attempt', async t => {
+  t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});
+  const mesh = {vertices:[[0, 0, 2], [1, 0, 2], [0, 1, 3]], triangles:[[0, 1, 2]]};
+  const target = resolvedTarget({kind:'parallel', surfacePatchCount:1, surfacePatchMesh:mesh});
+  api.job = async id => targetSnapshot(id, 1, target);
+  await attach('patches');
+  S.selected = 'hole';
+  const activePatches = () => surfacePatchPreview(activeTarget());
+  assert.equal(activePatches(), null);
+  S.geometryTab = 'hole';
+  assert.equal(activePatches(), mesh);
+  S.playing = true;
+  assert.equal(activePatches(), null);
+  S.playing = false;
+  S.pendingFields.set('hole:openingMode', {value:'protect'});
+  assert.equal(activePatches(), null);
+  S.pendingFields.clear();
+
+  onEvent({type:'rev', rev:2, state:'planning'});
+  assert.equal(activePatches(), null);
+  planOp(2, 0);
+  const nextMesh = {...mesh, triangles:[[1, 2, 0]]};
+  proposeTarget(2, 0, {...target, surfacePatchMesh:nextMesh});
+  assert.equal(activePatches(), nextMesh);
+  planOp(2, 1);
+  assert.equal(activePatches(), null);
+  apply(targetSnapshot('patches', 2, {...target, surfacePatchMesh:undefined}));
+  S.geometryTab = 'hole';
+  assert.equal(activeTarget().target.surfacePatchCount, 1);
+  assert.equal(activePatches(), null);
 });

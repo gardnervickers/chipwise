@@ -1,7 +1,7 @@
 //! Sampled Voronoi skeletons with radii evaluated on the original boundary.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use spade::{ConstrainedDelaunayTriangulation, HasPosition, Point2 as SitePoint, Triangulation};
@@ -390,42 +390,6 @@ fn triangulate(
     Err(Plane2dError::Resolution("medial-axis boundary constraints"))
 }
 
-fn interior_faces(cdt: &Cdt) -> Result<Vec<bool>> {
-    let mut adjacent = vec![Vec::new(); cdt.num_all_faces()];
-    for edge in cdt.undirected_edges() {
-        let directed = edge.as_directed();
-        let [a, b] = [directed.face().index(), directed.rev().face().index()];
-        let constrained = edge.is_constraint_edge();
-        adjacent[a].push((b, constrained));
-        adjacent[b].push((a, constrained));
-    }
-    let outer = cdt.outer_face().index();
-    let mut interior = vec![None; adjacent.len()];
-    interior[outer] = Some(false);
-    let mut work = VecDeque::from([(outer, false)]);
-    while let Some((a, side)) = work.pop_front() {
-        for &(b, across_boundary) in &adjacent[a] {
-            let next_side = side ^ across_boundary;
-            match interior[b] {
-                Some(prior) if prior != next_side => {
-                    return Err(Plane2dError::Topology(
-                        "medial-axis sampled boundary parity",
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    interior[b] = Some(next_side);
-                    work.push_back((b, next_side));
-                }
-            }
-        }
-    }
-    Ok(interior
-        .into_iter()
-        .map(|side| side == Some(true))
-        .collect())
-}
-
 fn add_dual(
     triangulation: &SampledTriangulation,
     chart: SamplingFrame,
@@ -433,7 +397,7 @@ fn add_dual(
     skeleton: &mut Skeleton,
 ) -> Result<f64> {
     let cdt = &triangulation.cdt;
-    let in_faces = interior_faces(cdt)?;
+    let in_faces = super::triangulate::interior_faces(cdt)?;
     let mut centers = vec![None; in_faces.len()];
     for face in cdt.inner_faces().filter(|face| in_faces[face.index()]) {
         let point = chart.point(face.circumcenter());

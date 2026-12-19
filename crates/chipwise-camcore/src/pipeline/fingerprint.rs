@@ -6,6 +6,7 @@ use chipwise_geom::TriMesh;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+use crate::pattern::GuideFootprint;
 use crate::select::{AvoidGeometry, Selection};
 
 use super::{CollisionResponse, Linker, OpInput, PlanEnv, PlanOptions};
@@ -14,7 +15,7 @@ mod encoding;
 
 /// Camcore cache version. Bump the suffix when key encoding or planning
 /// behavior changes incompatibly within the same package version.
-pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/14");
+pub const CAMCORE_FINGERPRINT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/16");
 
 /// A 32-byte SHA-256 content key, serialized as lowercase hexadecimal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -293,6 +294,11 @@ fn operation_hasher(
     // cannot change the frame boundaries of any following component.
     h.write_bytes(component_key(|key| job.chart.fingerprint(key))?.as_bytes());
     h.write_bytes(component_key(|key| job.pattern.fingerprint(key))?.as_bytes());
+    h.write_str(match job.pattern.guide_footprint() {
+        GuideFootprint::Tip => "tip",
+        GuideFootprint::Contact => "contact",
+        GuideFootprint::Mixed => "mixed",
+    });
     h.write_bytes(component_key(|key| job.policy.fingerprint(key))?.as_bytes());
     h.write_bytes(component_key(|key| env.admissible.fingerprint(key))?.as_bytes());
     if let Some(obstacles) = env.pose_obstacles {
@@ -312,6 +318,10 @@ fn operation_hasher(
         h.mesh(obstacle.source.fingerprint_mesh()?);
     }
     h.mesh(env.part);
+    if let Some(drive) = job.pattern.drive_surface() {
+        h.write_str("drive-surface");
+        h.mesh(drive.mesh());
+    }
     if !env.scene.authorized_removal().is_empty() {
         h.write_value(env.scene.authorized_removal());
     }

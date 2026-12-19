@@ -1,7 +1,7 @@
 //! Geometry selection, chart containment and operation-local avoid zones.
 
 use chipwise_geom::{
-    FaceId, Point2, Polyline3, TriMesh, Unit3,
+    FaceId, Point2, Point3, Polyline3, TriMesh, Unit3,
     plane2d::{Contour2, Region2},
     tolerance::{ToleranceBudget, ToleranceStage},
 };
@@ -9,10 +9,18 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod obstacles;
 mod projection;
+mod reach;
 mod region;
 
+pub use reach::model_contact_domain;
 pub(crate) use region::{SelectionRegion, derive_region};
 pub use region::{copy_to_bounds, intersect_chart_regions};
+
+fn mesh_triangles(mesh: &TriMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {
+    mesh.triangles()
+        .iter()
+        .map(|triangle| triangle.map(|id| mesh.vertices()[id as usize]))
+}
 
 /// Shortest continuous piece retained when selecting by face, height or
 /// slope. Patterns can use the same limit to avoid placing a whole pass

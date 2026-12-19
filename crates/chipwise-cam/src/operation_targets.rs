@@ -39,6 +39,8 @@ mod edge_loop;
 pub use edge_loop::{ChainSide, GeometryChain};
 pub(crate) mod roughing;
 mod slot;
+pub(crate) mod surface;
+use surface::SurfaceExtent;
 mod trace;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -285,6 +287,9 @@ pub(crate) fn geometry(
         if targets.empty {
             return Err("Select geometry for this toolpath.".into());
         }
+        if operation.kind == OpKind::RotaryRough && !targets.chains.is_empty() {
+            return Err("Rotary Rough cuts full turns. Remove the machining boundary and set the start and end along the axis.".into());
+        }
         if targets.whole || targets.generated_scope.is_some() {
             let mut other = targets.clone();
             other.whole = false;
@@ -296,6 +301,9 @@ pub(crate) fn geometry(
                     return Err("This toolpath does not accept a whole-model selection.".into());
                 }
                 other.stock_chains.clear();
+                if operation.kind == OpKind::RotaryFinish {
+                    other.chains.clear();
+                }
             }
             if !other.is_empty() {
                 return Err("Choose a scope or individual picks, not both.".into());
@@ -666,7 +674,13 @@ fn resolve_geometry(
             }
             _ if surface_pick => {
                 if let Some(floors) = feature_chains::area_faces(targets, surface, true)? {
-                    return feature_chains::surface_geometry(operation, templates, surface, floors);
+                    return feature_chains::surface_geometry(
+                        operation,
+                        templates,
+                        surface,
+                        floors,
+                        rules.resolution,
+                    );
                 }
             }
             _ => {}
@@ -984,6 +998,12 @@ fn geometry_without_chains(
         // The parallel template carries the full protected mesh even if the
         // automatic shallow pass cuts only a band of contact slopes.
         for candidate in &mut matches {
+            if no_targets
+                && candidate["indices"].is_array()
+                && let Some(extent) = SurfaceExtent::of(&crate::plan::mesh_triangles(candidate)?)
+            {
+                extent.record(candidate);
+            }
             let geometry = candidate.as_object_mut().expect("finish template");
             geometry.remove("slope_from_deg");
             geometry.remove("slope_to_deg");
@@ -993,10 +1013,10 @@ fn geometry_without_chains(
         // An authored outside contour can follow the model's projection
         // when no simple vertical exterior is recognized in this setup.
         0 if no_targets && kind == OpKind::OutsideProfile => silhouette_profile(surface, templates),
-        // A user-added Scallop toolpath's Auto selection is the reachable
-        // model in its existing setup. Setup discovery and suggestions
-        // still decide independently whether to offer a scallop toolpath.
-        0 if no_targets && kind == OpKind::ScallopFinish => {
+        // A model scope or a standalone machining boundary needs the
+        // protected setup mesh even when this index has no generated
+        // surface pass. Explicit faces and filters never widen to it.
+        0 if no_targets && surface_finish => {
             let model = templates
                 .iter()
                 .find(|candidate| {
@@ -1004,12 +1024,13 @@ fn geometry_without_chains(
                         && candidate.get("refusal").is_none()
                         && candidate["face_ranges"].is_array()
                 })
-                .ok_or("No qualified setup surface is available for scallop finishing.")?;
-            let floor = deepest_upward_z(model, &[])
-                .ok_or("No upward-facing setup surface is available for scallop finishing.")?;
+                .ok_or("No qualified setup surface is available for surface finishing.")?;
+            let extent = SurfaceExtent::of(&crate::plan::mesh_triangles(model)?)
+                .ok_or("No upward-facing setup surface is available for surface finishing.")?;
             let mut finish = model.clone();
             let reserve = model["surface_error_mm"].as_f64().unwrap_or(0.0);
-            finish["floor_z"] = json!(floor - reserve);
+            finish["floor_z"] = json!(extent.low - reserve);
+            extent.record(&mut finish);
             finish["stock_to_leave_mm"] = json!(reserve);
             finish["kind"] = json!(kind);
             Ok(finish)
@@ -1297,38 +1318,14 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
         &template["face_ranges"],
         &unique,
     )?;
-    // A deliberately selected wall is finished where the cutter can reach
-    // it: upright triangles count with those facing up; only undercuts,
-    // which face down, are out of reach from above.
-    let upward = triangles.iter().filter(|[a, b, c]| {
-        let (u, v) = (
-            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
-            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
-        );
-        let normal = [
-            u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0],
-        ];
-        let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
-        length > 0.0 && normal[2] >= -1e-6 * length
-    });
-    let (low, high) = upward
-        .flatten()
-        .map(|point| point[2])
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), z| {
-            (low.min(z), high.max(z))
-        });
-    if low > high {
-        return Err(
-            "selected faces face only downward in this setup, out of reach from above".into(),
-        );
-    }
+    let extent = SurfaceExtent::of(&triangles)
+        .ok_or("These faces point away from the tool. Change the tool direction or select faces on the tool side.")?;
     let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
     let mut geometry = template.clone();
     geometry["faces"] = json!(unique);
-    geometry["selected_floor_z"] = json!(low - error);
-    geometry["selected_finish_flat"] = json!(high - low <= 1e-6);
+    geometry["selected_floor_z"] = json!(extent.low - error);
+    geometry["selected_finish_flat"] = json!(extent.high - extent.low <= 1e-6);
+    extent.record(&mut geometry);
     Ok(geometry)
 }
 
@@ -1713,23 +1710,33 @@ mod tests {
             .iter()
             .find(|template| template["kind"] == OpKind::Roughing)
             .unwrap();
-        let op = Operation {
-            targets: Some(OperationTargets::default()),
-            ..Operation::new(OpKind::ScallopFinish)
-        };
-        let targets = geometry(
-            &op,
-            std::slice::from_ref(model),
-            &SurfaceTargets::new(&part, setup),
-        )
-        .unwrap();
-        assert_eq!(targets["kind"], OpKind::ScallopFinish);
-        assert_eq!(targets["face_ranges"], model["face_ranges"]);
-        assert!(targets["floor_z"].is_number());
+        for kind in [
+            OpKind::ParallelFinish,
+            OpKind::SteepShallowFinish,
+            OpKind::ScallopFinish,
+            OpKind::WaterlineFinish,
+        ] {
+            let op = Operation {
+                targets: Some(OperationTargets {
+                    whole: true,
+                    ..Default::default()
+                }),
+                ..Operation::new(kind)
+            };
+            let targets = geometry(
+                &op,
+                std::slice::from_ref(model),
+                &SurfaceTargets::new(&part, setup),
+            )
+            .unwrap();
+            assert_eq!(targets["kind"], kind);
+            assert_eq!(targets["face_ranges"], model["face_ranges"]);
+            assert!(targets["floor_z"].is_number());
+        }
 
         let contour = Operation {
-            kind: OpKind::OutsideProfile,
-            ..op
+            targets: Some(OperationTargets::default()),
+            ..Operation::new(OpKind::OutsideProfile)
         };
         let profile = geometry(
             &contour,

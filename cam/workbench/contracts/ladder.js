@@ -98,6 +98,26 @@ export class Ladder {
     return best;
   }
 
+  // Explicit surface picking starts on the actual face, even when a
+  // recognized feature happens to own exactly the same set of faces.
+  // Wider targets are deliberate Tab alternatives. Never trim a group
+  // down to the subset that would be eligible.
+  faceChoices(id, eligible) {
+    const face = this.faceOf.get(id);
+    if (!face) return [];
+    const choices = [{rung:'oneFace', faces:face.faces}];
+    const add = (rung, ids) => {
+      if (!ids || ids.length < 2 || !ids.every(f => eligible(this.faceOf.get(f)))) return;
+      const members = new Set(ids);
+      if (!choices.some(c => c.faces.length === members.size && c.faces.every(f => members.has(f)))) {
+        choices.push({rung, faces:ids});
+      }
+    };
+    add('group', this.group(id)?.faces);
+    add('sameSurface', this.surfaces.get(face.surfaceKey));
+    return choices;
+  }
+
   // Every rung at a face and, near an edge, at that edge; largest first.
   rungs(face, edge, opening = null, pockets = false) {
     const out = [];
@@ -307,14 +327,36 @@ export class Ladder {
     return loops[0]?.ids ?? null;
   }
 
-  // The plan-view box round a pick's outline, or round its edges when they
-  // close no loop; none for a pick that stands upright (a wall has no area
-  // in plan view). Points are in the setup's frame.
+  // A boundary needs one authored loop. STEP knows a single face's outer
+  // trim even when setup XY sees that face edge-on.
+  boundaryLoop(feature) {
+    const own = feature?.edges ?? (feature?.points ? [feature.id] : null);
+    const faces = new Set(feature?.faces ?? []);
+    const face = faces.size === 1 ? this.faceOf.get([...faces][0]) : null;
+    const ids = own ?? (face?.outerWireCount === 1 ? face.wires?.[0] : null);
+    const border = ids
+      ? this.edges.filter((edge) => ids.includes(edge.id))
+      : this.edges.filter((edge) => (edge.faces ?? []).filter((id) => faces.has(id)).length === 1);
+    if (ids && border.length !== ids.length) return null;
+    const loops = closedLoops(border);
+    return loops.length === 1 && loops[0].ids.length === border.length ? loops[0].ids : null;
+  }
+
+  // The model references for a picked envelope. The planner measures
+  // their extent in the operation chart.
+  envelopeEdges(feature) {
+    if (feature?.edges?.length) return feature.edges;
+    if (feature?.points) return [feature.id];
+    const faces = new Set(feature?.faces ?? []);
+    return this.edges.filter((e) => (e.faces ?? []).some((f) => faces.has(f))).map((edge) => edge.id);
+  }
+
+  // Setup-view extents used for chain labels and classification.
   box(feature) {
     const ids = this.outline(feature);
     const faces = new Set(feature?.faces ?? []);
     const edges = ids ? ids.map((id) => this.edges.find((e) => e.id === id)) : this.edges.filter((e) => (e.faces ?? []).some((f) => faces.has(f)));
-    const points = edges.filter(Boolean).flatMap((e) => e.points);
+    const points = edges.filter(Boolean).flatMap((edge) => edge.points);
     if (!points.length) return null;
     const box = boxOf(points);
     return box.maxX - box.minX > 1e-6 && box.maxY - box.minY > 1e-6 ? box : null;

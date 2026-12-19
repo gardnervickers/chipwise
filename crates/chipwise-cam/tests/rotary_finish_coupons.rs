@@ -1,12 +1,6 @@
-//! Rotary finish on small bar coupons with known answers, one feature each:
-//! an eccentric round, a journal step, a groove between two shoulders and a
-//! slot along the bar. Each picks every face of the coupon and asks for a
-//! full turn, with a ball mill and with a flat end mill. Coupon dimensions
-//! are in `cam/fixtures/coupons/make_coupons.py`.
-//!
-//! The expectations record what the planner does today. Each piece of the
-//! rotary finishing plan (docs/research/2026-12-11-indexed-roughing-and-
-//! rotary-finishing-plan.md, workstream A) moves the cases it fixes.
+//! Rotary Finish on bar coupons with known cap faces, radial contact and
+//! inaccessible features. Check mixed selections with both ball and flat
+//! cutters, then plan again on the reachable subset.
 
 use std::time::{Duration, Instant};
 
@@ -30,8 +24,8 @@ fn coupon(step: &[u8]) -> Part {
     analyse_step(step).unwrap()
 }
 
-/// A job with a full-turn rotary finish of every face of a coupon on 12.4
-/// mm bar, and the finish's id.
+/// A job picking the coupon's faces other than transverse caps, and the
+/// finish's id.
 fn finish_job(part: &Part, tool: &str, stepover: Option<f64>) -> (Job, String) {
     let mut job: Job = serde_json::from_value(json!({
         "schema_version": 2,
@@ -51,6 +45,10 @@ fn finish_job(part: &Part, tool: &str, stepover: Option<f64>) -> (Job, String) {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|face| {
+            face["kind"] != "plane"
+                || face["direction"][0].as_f64().unwrap_or_default().abs() < 1.0 - 1e-9
+        })
         .map(|face| face["id"].as_u64().unwrap())
         .collect();
     let picks = OperationTargets {
@@ -99,51 +97,68 @@ const JOURNAL_STEP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-jo
 const GROOVE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-groove.step");
 const SLOT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/rot-slot.step");
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct OmittedFaces {
-    across_axis: usize,
-    outside_radial_reach: usize,
-}
-
-impl OmittedFaces {
-    fn from_notes<'a>(notes: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut counts = Self::default();
-        for note in notes {
-            let (faces, explanation) = note.split_once(": ").expect(note);
-            let count: usize = faces
-                .strip_prefix("Left out ")
-                .and_then(|faces| faces.split_ascii_whitespace().next())
-                .and_then(|count| count.parse().ok())
-                .expect(note);
-            assert!(count > 0, "{note}");
-            let cause = match explanation {
-                "not around the rotary axis" => &mut counts.across_axis,
-                reason if reason.starts_with("this tool cannot reach") => {
-                    &mut counts.outside_radial_reach
-                }
-                _ => panic!("unexpected rotary limit: {note}"),
-            };
-            assert_eq!(*cause, 0, "duplicate rotary limit: {note}");
-            *cause = count;
-        }
-        counts
-    }
-}
-
-/// Across-axis faces and faces outside the cutter's radial reach are omitted
-/// independently. These limit notes report counts. Changing the picks tests
-/// which specific faces contribute to each omission.
 fn finishes(name: &str, step: &[u8], tool: &str, across: &[u64], unreached: &[u64]) {
     finishes_part(name, &coupon(step), tool, across, unreached);
 }
 
 fn finishes_part(name: &str, part: &Part, tool: &str, across: &[u64], unreached: &[u64]) {
     let stepover = if tool == "bm3" { 0.5 } else { 2.0 };
-    let (job, id) = finish_job(part, tool, Some(stepover));
+    let (mut job, id) = finish_job(part, tool, Some(stepover));
     let registry = NextRegistry::with_builtin_strategies();
+    let mut with_caps = job.clone();
+    let picked = &mut with_caps.operations[0].targets.as_mut().unwrap().faces;
+    picked.extend(across);
+    picked.sort_unstable();
+    let planned = Planner::default()
+        .plan_preview_with_registry(part, with_caps, &registry)
+        .unwrap();
+    let rejected = outcome(&planned, &id, Duration::ZERO);
+    let ids = |faces: &[u64]| {
+        faces
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    assert!(
+        rejected
+            .reason
+            .contains(&format!("Picked faces ({}) lie across", ids(across))),
+        "{name} ({tool}): {}",
+        rejected.reason
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|program| { program.toolpaths.iter().all(|path| path.op.0 != id) })
+    );
+
+    if !unreached.is_empty() {
+        let estimates = Planner::default()
+            .rotary_finish_estimates(part, &job, &id, &[tool.to_owned()], &registry)
+            .unwrap();
+        let estimate = &estimates[0];
+        assert_ne!(estimate["status"], "estimated", "{name}: {estimate}");
+        let reason = estimate["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&format!(
+                "radial cutting contact with this tool on picked faces ({}).",
+                ids(unreached)
+            )),
+            "{name}: {reason}"
+        );
+        job.operations[0]
+            .targets
+            .as_mut()
+            .unwrap()
+            .faces
+            .retain(|face| !unreached.contains(face));
+    }
+    let expected = job.operations[0].targets.as_ref().unwrap().faces.clone();
     let started = Instant::now();
     let planned = Planner::default()
-        .plan_preview_with_registry(part, job.clone(), &registry)
+        .plan_preview_with_registry(part, job, &registry)
         .unwrap();
     let outcome = outcome(&planned, &id, started.elapsed());
     assert_eq!(outcome.status, "planned", "{name}: {}", outcome.reason);
@@ -156,74 +171,25 @@ fn finishes_part(name: &str, part: &Part, tool: &str, across: &[u64], unreached:
         planned.programs[0]
             .toolpaths
             .iter()
-            .any(|path| path.op.0 == id),
-        "{name}: no rotary path"
+            .any(|path| path.op.0 == id)
     );
-    let expected = OmittedFaces {
-        across_axis: across.len(),
-        outside_radial_reach: unreached.len(),
-    };
-    assert_eq!(
-        OmittedFaces::from_notes(outcome.notes.iter().map(String::as_str)),
-        expected,
-        "{name} ({tool}): {:?}",
-        outcome.notes
-    );
+    assert!(outcome.notes.is_empty(), "{name}: {:?}", outcome.notes);
     let intent = planned.operation_outcomes[0].intent().unwrap();
     let Target::RotaryFinish(finish) = &intent.target else {
         panic!("{name}: unexpected machining intent {intent:?}");
     };
-    let ids = |faces: &[chipwise_geom::FaceId]| {
-        faces
+    assert_eq!(
+        finish
+            .band
+            .faces
             .iter()
             .map(|face| u64::from(face.0))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(&finish.band.across_axis), across, "{name} ({tool})");
-    assert_eq!(ids(&finish.band.unreached), unreached, "{name} ({tool})");
-
-    for (removed, expected) in [
-        (
-            across,
-            OmittedFaces {
-                across_axis: 0,
-                outside_radial_reach: unreached.len(),
-            },
-        ),
-        (
-            unreached,
-            OmittedFaces {
-                across_axis: across.len(),
-                outside_radial_reach: 0,
-            },
-        ),
-    ] {
-        if removed.is_empty() {
-            continue;
-        }
-        let mut subset = job.clone();
-        subset.operations[0]
-            .targets
-            .as_mut()
-            .unwrap()
-            .faces
-            .retain(|face| !removed.contains(face));
-        let estimates = Planner::default()
-            .rotary_finish_estimates(part, &subset, &id, &[tool.to_owned()], &registry)
-            .unwrap();
-        let estimate = &estimates[0];
-        assert_eq!(estimate["status"], "estimated", "{name}: {estimate}");
-        let notes = estimate["notes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|note| note.as_str().unwrap());
-        assert_eq!(
-            OmittedFaces::from_notes(notes),
-            expected,
-            "{name} ({tool}) without faces {removed:?}: {estimate}"
-        );
-    }
+            .collect::<Vec<_>>(),
+        expected,
+        "{name} ({tool})"
+    );
+    assert!(finish.band.across_axis.is_empty());
+    assert!(finish.band.unreached.is_empty());
 }
 
 #[test]
@@ -416,7 +382,7 @@ fn coupon_rotary_finish_lines_along_the_axis_cut_one_way_with_a_locked() {
     let ways: Vec<f64> = zigzag
         .iter()
         .map(|(from, to, _)| to.x - from.x)
-        .filter(|dx| dx.abs() > 0.5)
+        .filter(|dx| dx.abs() > 1.0e-5)
         .collect();
     assert!(ways.iter().any(|dx| *dx > 0.0) && ways.iter().any(|dx| *dx < 0.0));
 }
@@ -573,4 +539,79 @@ fn coupon_rotary_finish_stops_short_of_the_chuck() {
     // The holder is far wider than the 1 mm of bar between the
     // jaws and the part.
     assert!(held > free + 1.0, "{free} {held} {note}");
+}
+
+/// The same pair of full circles must refuse Around and limit axial zig-zag.
+#[test]
+fn coupon_rotary_finish_circular_boundary_limits_axial_zigzag() {
+    use chipwise_toolpath::{MoveKind, Span};
+
+    let part = coupon(JOURNAL_STEP);
+    let (mut job, id) = finish_job(&part, "bm3", Some(1.0));
+    let caps = [1, 2];
+    let chains = caps
+        .into_iter()
+        .map(|face| {
+            let candidates = part.face_chains(face).unwrap();
+            candidates
+                .into_iter()
+                .max_by(|a, b| {
+                    let radius = |chain| {
+                        let point = part.resolve_chain(chain).unwrap()[0];
+                        point[1].hypot(point[2])
+                    };
+                    radius(a).total_cmp(&radius(b))
+                })
+                .unwrap()
+        })
+        .collect();
+    job.operations[0].targets.as_mut().unwrap().chains = chains;
+    let registry = NextRegistry::with_builtin_strategies();
+    let rejected = Planner::default()
+        .plan_preview_with_registry(&part, job.clone(), &registry)
+        .unwrap();
+    assert!(
+        outcome(&rejected, &id, Duration::ZERO)
+            .reason
+            .contains("cannot follow a machining boundary")
+    );
+    let overrides = &mut job.operations[0].overrides;
+    overrides.insert("rotary_layout".into(), json!("along"));
+    overrides.insert("linking".into(), json!("zigzag"));
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let outcome = outcome(&planned, &id, Duration::ZERO);
+    assert_eq!(outcome.status, "planned", "{}", outcome.reason);
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap();
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .filter(|motion| motion.kind == MoveKind::Cut)
+                .map(|motion| [motion.curve.start().x, motion.curve.end().x])
+                .collect::<Vec<_>>(),
+            Span::Simultaneous { samples, .. } => samples
+                .windows(2)
+                .filter_map(|pair| {
+                    (pair[1].kind == MoveKind::Cut).then_some([pair[0].tip.x, pair[1].tip.x])
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .flatten()
+        .collect();
+    assert!(!cuts.is_empty(), "empty bounded cut");
+    assert!(
+        cuts.iter().all(|x| (1.4..=10.6).contains(x)),
+        "Cut endpoints ranged from {} to {}",
+        cuts.iter().copied().fold(f64::INFINITY, f64::min),
+        cuts.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
 }

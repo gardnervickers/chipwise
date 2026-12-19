@@ -197,7 +197,7 @@ impl Part {
     }
 
     /// Resolve a standalone edge in its native STEP sample direction.
-    pub(super) fn native_edge_curve(
+    pub(crate) fn native_edge_curve(
         &self,
         id: &str,
     ) -> Result<(GeometryChain, Vec<[f64; 3]>), String> {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use chipwise_toolpath::Clearance;
 
 use crate::pipeline::{
-    EntryBlock, LinkRefusal, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage,
+    EntryBlock, LinkRefusal, OmittedCut, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage,
 };
 
 use super::{
@@ -27,6 +27,26 @@ pub(super) fn obstruction(error: &PlanError) -> bool {
         )
 }
 
+impl State {
+    // The same checkpoint that rolls back a refusal also restores its
+    // preview budget. A large band still counts every rejected piece.
+    pub(super) fn omit(&mut self, error: PlanError, pass: Option<&ResolvedPass>, partial: bool) {
+        let error = match pass {
+            Some(pass)
+                if self.left_out.len() + self.entry_refusals.len() < OmittedCut::MAX_TRACES =>
+            {
+                error.with_cut(pass)
+            }
+            _ => error,
+        };
+        if partial {
+            self.entry_refusals.push(error);
+        } else {
+            self.left_out.push(error);
+        }
+    }
+}
+
 struct BlockedExit {
     reason: PlanError,
     can_shorten: bool,
@@ -43,15 +63,23 @@ impl Recovery {
         &mut self,
         state: &State,
         checks: &Checks<'_, '_, '_>,
+        passes: &[ResolvedPass],
         reason: PlanError,
     ) -> Result<(), PlanError> {
-        let Some(last) = state
-            .reports
-            .last()
-            .filter(|_| checks.options.schedule.skip_unlinkable && obstruction(&reason))
-        else {
+        let Some(last) = state.reports.last() else {
             return Err(reason);
         };
+        if !checks.options.schedule.skip_unlinkable || !obstruction(&reason) {
+            if reason.link_refusal == Some(LinkRefusal::FinalRetract) {
+                let pass = &passes[last.piece_index];
+                return Err(if last.reversed {
+                    reason.with_cut(&super::order::reverse_piece(pass))
+                } else {
+                    reason.with_cut(pass)
+                });
+            }
+            return Err(reason);
+        }
         // At most one search for a shorter exit, even if the rechecked
         // departure fails again against a subsequent rolling snapshot.
         let can_shorten = !self.0.contains_key(&last.piece_index);
@@ -123,7 +151,7 @@ impl Recovery {
             return Ok(true);
         }
         if partial {
-            state.entry_refusals.push(error);
+            state.omit(error, Some(pass), true);
             return Ok(false);
         }
         Err(error)
@@ -199,7 +227,7 @@ impl Attempt<'_, '_, '_, '_> {
                 let mut error = self.checks.error(at, PlanErrorKind::CollisionUnresolved,
                     "Could not verify shank and holder clearance from stock on this stretch. Check tool reach and remaining stock.");
                 error.link_refusal = Some(LinkRefusal::CutStockClearance);
-                state.left_out.push(error);
+                state.omit(error, run.piece(pass).as_ref(), false);
                 continue;
             }
             let Some(piece) = run.piece(pass) else {
@@ -211,7 +239,7 @@ impl Attempt<'_, '_, '_, '_> {
                     return Err(error);
                 }
                 if !self.try_shorter(state, &piece, false)? {
-                    state.left_out.push(error);
+                    state.omit(error, Some(&piece), false);
                 }
             }
         }

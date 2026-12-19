@@ -10,7 +10,7 @@ import { pickedTargets, scopeSummary } from '../../contracts/construct.js';
 import { api } from '../api.ts';
 import { inspectionHere, inspectionPoint, setSection } from './stockInspection.ts';
 import { alongAxis, faceKey, keepFaceSets, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
-import { accepts, withTarget } from '../../contracts/features.js';
+import { accepts, faceRefusal, withTarget } from '../../contracts/features.js';
 import { chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
 import { compound } from '../../contracts/compound.js';
@@ -23,7 +23,7 @@ import { currentMode, featureModes, geometrySpec, modeLabel, modeWidens } from '
 import { axialCapabilities, axialRimAtWallEnd, axialRimPick, axialRimsShareHole, axialRimWalls, axialSeedMode, axialSettings, withAxialSettings } from '../lib/axialSelection.ts';
 import { limitLine, limitOverlay, limitPair } from '../lib/parallelLimits.ts';
 import { activeDial, pickDialFace, syncDial } from './angle.ts';
-import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
+import { featureLabel, indexes, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { previewEdit } from './preview.ts';
@@ -35,6 +35,7 @@ import { pickFree, select, setSelection } from './select.ts';
 import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandleGeometry, stockHandles, stockNow, axisMapOf } from './setup.ts';
 import { edit, orient, withPending } from './edits.ts';
 import { num } from '../lib/format.ts';
+import { finishPoint, pointText, point3, pointFrame } from '../lib/partPoint.ts';
 import type { Job } from '../types.ts';
 import { update } from './view.ts';
 
@@ -79,15 +80,23 @@ export function syncPicking() {
   const op = openOp();
   if ((S.valuePick?.pick === 'polylineStation' || S.valuePick?.pick === 'operationPoint')
       && S.valuePick.rev !== S.job?.rev) S.valuePick = null;
+  const finish = finishPointPicking(op);
+  if (S.valuePick?.pick === 'finishPoint' && !finish) S.valuePick = null;
   const box = pickBox(op);
-  const shown = Boolean(box || op && S.geometryTab === op.id);
+  const direction = op && S.orientPick?.op === op.id;
+  const shown = Boolean(finish || direction || box || op && S.geometryTab === op.id);
   const caps = shown && op.orientation ? geometryCaps(op) : null;
   const contour = Boolean(caps?.contourSide && caps.placement);
   if ((contour || box && op.orientation?.kind === 'rotary') && !op.readouts?.selectionFrame) previewPickAxis(op);
-  if (viewport.picking !== shown) viewport.setPicking(shown);
+  const action = finish ? finish.key : direction ? 'direction' : box === 'cut' ? `cut-${pickMode(op)}` : box;
+  const picker = action ? `${op.id}/${action}` : null;
+  // A lens belongs to the picker that produced it. A different picker
+  // must wait for a fresh hover, even if the cursor has not moved.
+  if (viewport.activePicker && viewport.activePicker !== picker) hideLens();
+  if (viewport.picking !== shown || (viewport.activePicker ?? null) !== picker) viewport.setPicking(shown, picker);
   // Drawn again only when what it shows can have changed, so the lines a
   // hover drew stay until the pointer moves.
-  const key = shown ? JSON.stringify([op.id, box, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
+  const key = shown ? JSON.stringify([op.id, box, finish?.key, S.job?.rev, targetsOf(op), S.geo, S.geoSave, Boolean(S.valuePick), Boolean(S.orientPick),
     contour ? pickAxes(op, true)?.work : null, S.features.get(S.doc.opSetup.get(op.id))?.length]) : S.orientPick ? 'direction' : null;
   if (key !== (S.pickShown ?? null)) { S.pickShown = key; showPicks(); }
 }
@@ -216,26 +225,13 @@ export function aimAtCursor(detail: any): any {
   const all = ladder.rungs(hit?.face, edge, opening, Boolean(pockets));
   if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op), (f: any) => takes(op, f)) : {rungs:all, start:0};
-  // Faces starts at the face. Tab can take a tangent or same-surface group.
-  if (op && !S.live && pickMode(op) === 'faces') {
-    rungs = rungs.filter((r: any) => ['oneFace', 'group', 'sameSurface'].includes(r.rung));
-    start = Math.max(0, rungs.findIndex((r: any) => r.rung === 'oneFace'));
-    if (detail.shift) {
-      const single = rungs.find((r: any) => r.rung === 'oneFace');
-      if (single) return {hit, ...single, rungs, index:start};
-    }
-  }
   // Edges takes the tangent chain at the cursor; Tab steps to the one edge.
   if (op && !S.live && pickMode(op) === 'edges') { rungs = all.filter((r: any) => r.rung === 'chain' || r.rung === 'oneEdge'); start = 0; if (!rungs.length) return {hit}; }
   const spot = `${opening?.id}|${hit?.face}|${edge?.id}|${op?.id}|${op && pickMode(op)}`;
   if (S.rung?.spot !== spot) S.rung = {spot, index:start};
   if (detail.alt) S.rung.index = rungs.length - 1;
   const index = rungs.length ? Math.min(S.rung.index, rungs.length - 1) : -1;
-  // With an explicit Faces mode, an ineligible face remains visible with
-  // the refusal tag. Never substitute a feature or a nearby edge.
-  const at = rungs[index] ?? (op && !S.live && pickMode(op) === 'faces'
-    ? {rung:'oneFace', feature:ladder.faceOf.get(hit?.face)}
-    : all[0]);
+  const at = rungs[index] ?? all[0];
   for (const r of all) if (r.feature.synthetic) S.made.set(r.feature.id, r.feature);
   return {hit, feature:at.feature, rung:at.rung, rungs, index};
 }
@@ -271,15 +267,20 @@ function loopOptions(op: any, edge: any, face: any, detail: any) {
   return out;
 }
 
-// What pick lists need from the part: a pick's outline loop and plan-view
-// box, the region a face belongs to, and names for them.
+// Model references for pick lists and names for their geometry.
 export function geoOf(setup: string | null) {
   const ladder = setup && ladderOf(setup);
   if (!ladder) return null;
   return {
-    outline:(f: any) => ladder.outline(f), box:(f: any) => ladder.box(f), loopName:(ids: string[]) => ladder.loopName(ids),
+    outline:(f: any) => ladder.outline(f), boundaryLoop:(f: any) => ladder.boundaryLoop(f),
+    envelopeEdges:(f: any) => ladder.envelopeEdges(f), loopName:(ids: string[]) => ladder.loopName(ids),
     region:(face: any) => ladder.group(face), label:(f: any) => pickName(f), chainName:(chain: any) => chain.closed ? loopName(setup, chain) : null,
   };
+}
+
+export function operationPartBounds(op: any) {
+  if (op.orientation) return S.job?.planning ? undefined : op.readouts?.selectionFrame?.partBounds;
+  return S.job?.setups.find((s) => s.id === S.doc.opSetup.get(op.id))?.partBounds;
 }
 
 // A pick's name as the tag and chips show it.
@@ -374,6 +375,16 @@ export function pickAxes(op: any, resolved = false) {
 
 const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
+// A point picked in the setup view only acquires indexed coordinates
+// once the resolved operation has supplied a datum as well as an axis.
+export function selectionPoint(op: any, point: number[]) {
+  if (!op.orientation) return point;
+  const frame = op.readouts?.selectionFrame;
+  const setup = S.job?.setups.find(s => s.id === S.doc.opSetup.get(op.id))?.frame;
+  if (S.job?.planning || !frame?.originModel || !setup) return null;
+  return toWork(frame, toModel(setup, point));
+}
+
 // Plane normals and points arrive in setup work coordinates. An index
 // changes both the meaning of "wall" and the height of a level plane.
 // Keep the setup feature intact for other operations sharing this ladder.
@@ -382,11 +393,8 @@ function indexedPlane(op: any, feature: any, axes: ReturnType<typeof pickAxes>) 
   const nz = dot(feature.normal, axes.work);
   const looks = nz >= .999999 ? 'up' : nz <= -.999999 ? 'down' : Math.abs(nz) < .001 ? 'upright' : 'sloped';
   const name = looks === 'upright' ? 'Wall face' : 'Planar face';
-  const frame = op.readouts?.selectionFrame;
-  const setup = S.job?.setups.find(s => s.id === S.doc.opSetup.get(op.id))?.frame;
-  // An axis preview alone has no height datum.
-  const z = (looks === 'up' || looks === 'down') && feature.planePoint && setup && frame?.originModel
-    ? toWork(frame, toModel(setup, feature.planePoint))[2] : null;
+  const z = (looks === 'up' || looks === 'down') && feature.planePoint
+    ? selectionPoint(op, feature.planePoint)?.[2] ?? null : null;
   return {...feature, looks, name, z};
 }
 
@@ -413,7 +421,15 @@ export function pickProblem(op: any, feature: any) {
   const candidate = op.orientation && feature.normal ? indexedPlane(op, feature, axes) : feature;
   if (feature.floorNormal && axes && pickMode(op) === 'pockets' && dot(feature.floorNormal, axes.model) < .999999)
     return 'Tool direction must face this pocket floor';
-  if (!accepts(S.manifest, op.kind, candidate) && !canPickNominalHole(op, candidate)) return `Not for ${S.manifest!.kindLabel(op.kind)}`;
+  if (!accepts(S.manifest, op.kind, candidate) && !canPickNominalHole(op, candidate)) {
+    const kind = S.manifest!.kind(op.kind);
+    const faces = kind?.schema?.targets?.faces;
+    if (faces?.length && S.manifest!.feature(feature.kind)?.address === 'faces') {
+      const reason = faceRefusal(faces, candidate, Boolean(S.job?.rotaryAxes?.length && indexes(kind)));
+      if (reason) return reason;
+    }
+    return `Not for ${S.manifest!.kindLabel(op.kind)}`;
+  }
   if (feature.dia != null && !alongAxis(feature, axes?.model)) return 'Not along the tool direction';
   if (feature.opening?.axis && !feature.opening.exit && axes && dot(feature.opening.axis, axes.work) > 0)
     return 'Blind hole opens away from the tool';
@@ -486,13 +502,14 @@ function tagFor(feature: any, rung: string, loop: any) {
   const live = op && liveField(op);
   if (live?.control.pick) return {text:'', light:true};
   const word = RUNG_WORDS[rung] ?? '';
-  const off = op && !live && pickProblem(op, feature);
+  const geo = op && geoOf(S.doc.opSetup.get(op.id));
+  const off = live ? live.control.pickProblem?.(feature, geo) : op && pickProblem(op, feature);
   const picked = op && !live && pickBox(op) === 'cut' && axialPicking(op) ? axialSeed(op, feature)?.held
     : op && Boolean(pickAt(picksFor(op), feature));
   if (off && !picked) {
     return {text:pickName(feature), word, no:off, light:false};
   }
-  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : picked)
+  const on = op ? (live ? live.control.has(live.state, feature, geo) : picked)
     : S.sel?.ids.includes(feature.id);
   return {text:pickName(feature), word, on, light:true};
 }
@@ -1015,10 +1032,14 @@ export function queueGeometryField(op: any, field: any, value: any) {
   const key = `${op.id}:${field.key}`;
   const entry = S.pending.get(key);
   if (entry && !entry.sent) { entry.value = value; redraw(); return; }
-  const pending = {value, sent:false, accepted:false};
+  const baseRev = field.pickList && !S.preview ? S.job?.rev : null;
+  const pending = {value, sent:false, accepted:false, resetValue:field.type === 'bool' ? field.default : undefined};
   S.pending.set(key, pending);
   redraw();
   void previewEdit(`Change ${field.label}`, async (id) => {
+    if (baseRev != null && S.preview?.baseRev !== baseRev) {
+      throw new Error('The job changed while this geometry was being picked.');
+    }
     pending.sent = true;
     const body = pending.value == null ? {reset:[field.key]} : {params:{[field.key]:pending.value}};
     const result = await api.editOp(id, op.id, body);
@@ -1093,6 +1114,7 @@ function valueAt(pick: string, detail: any): any {
   }
   if (pick === 'axialPoint') return axialPointAt(detail);
   if (pick === 'operationPoint') return operationPointAt(detail);
+  if (pick === 'finishPoint') return finishPointAt(detail);
   if (pick === 'edgeAngle' || pick === 'startPoint') {
     const edge = edgeAtCursor(detail);
     if (!edge) return null;
@@ -1192,16 +1214,34 @@ export function startPolylineStationPick(op: any, key: string, points: number[][
   update();
 }
 
-const point3 = (value: any): value is [number, number, number] =>
-  Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+function finishFields(op: any) {
+  return op ? S.manifest!.fields(op.kind).filter((f: any) => f.pick === 'finishPoint') : [];
+}
+
+function finishPointPicking(op: any) {
+  const pick = S.valuePick;
+  return op && pick?.op === op.id && pick.pick === 'finishPoint' && pick.rev === S.job?.rev
+    && finishFields(op).some((f: any) => f.key === pick.key && stepOpen(f.step)) && pick;
+}
+
+function finishPointAt(detail: any) {
+  if (!finishPointPicking(openOp())) return null;
+  const setup = S.job?.setups.find(item => item.id === viewport.active);
+  const hit = viewport.pick(detail.x, detail.y);
+  const work = hit?.point?.toArray();
+  if (!setup || !pointFrame(setup.frame) || !point3(work)) return null;
+  // The viewport has already undone the displayed index in its hit test.
+  const point = finishPoint(toModel(setup.frame, work));
+  if (!point) return null;
+  const saved = point.map(v => Math.round(v * 1e4) / 1e4) as [number, number, number];
+  return {face:faceAt(hit), value:{point:saved}, text:pointText(saved)};
+}
 
 function operationPointFrames(op: any) {
   if (!op || S.job?.planning || S.edits.size) return null;
   const setup = S.job?.setups.find((item) => item.id === S.doc.opSetup.get(op.id))?.frame;
   const chart = op.orientation ? op.readouts?.selectionFrame : setup;
-  const validFrame = (frame: any) => point3(frame?.originModel)
-    && Array.isArray(frame.rotation) && frame.rotation.length === 3 && frame.rotation.every(point3);
-  return validFrame(setup) && validFrame(chart) ? {setup, chart} : null;
+  return pointFrame(setup) && pointFrame(chart) ? {setup, chart} : null;
 }
 
 export function startOperationPointPick(op: any, key: string, receive: (point: [number, number]) => void) {
@@ -1245,7 +1285,8 @@ function pickValue({op:opId, key, pick, receive}: any, detail: any) {
   if (pick === 'axialPoint' || pick === 'polylineStation' || pick === 'operationPoint') { receive(at.value); update(); return; }
   const op = S.doc.ops.get(opId);
   const field = op && S.manifest!.fields(op.kind).find((f: any) => f.key === key);
-  void previewEdit(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
+  if (pick === 'finishPoint') edit({type:'toolpath', op}, field, at.value);
+  else void previewEdit(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
   update();
 }
 
@@ -1327,6 +1368,20 @@ export function syncSnaps() {
   if (S.panel?.kind === 'bodies') { viewport.setSnaps([], null, []); return; }
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
+  const finishing = openOp();
+  const fields = finishFields(finishing).filter((f: any) => stepOpen(f.step));
+  if (fields.length && !S.playing && !S.inspection) {
+    const setup = S.job?.setups.find(item => item.id === viewport.active);
+    const params = withPending(finishing).params;
+    const marks = fields.flatMap(({key, pointRole}: any) => {
+      const point = finishPoint(stateOf(params?.[key]).value);
+      const start = pointRole === 'start';
+      return setup?.frame && point ? [{
+        point:toWork(setup.frame, point), kind:start ? 'faceCentre' : 'edgeMid', ref:start ? 'model' : 'fixture',
+      }] : [];
+    });
+    if (marks.length) { viewport.setSnaps(marks); return; }
+  }
   if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }
   const setup = S.job!.setups.find((x) => x.id === S.zeroPick)!;
   const box = S.snapBox ?? 'stock';

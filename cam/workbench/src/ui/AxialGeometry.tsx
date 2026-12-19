@@ -275,6 +275,7 @@ function ResolvedSites({op, shown, query, disabled, updating, exclude, clear}: {
       detail:[position(site.center), ...axialLevels(site)].join(' · ')};
   });
   const reasons: Record<string, string> = {missingSeed:'Missing seed', ambiguousSeed:'Ambiguous seed', missingExclusion:'Missing exclusion',
+    unrecognizedCounterboreWall:'No counterbore stage on this wall', unsuitableCounterboreFace:'Pick a counterbore wall',
     inaccessible:'Inaccessible from this setup', occluded:'Occluded', outsideContainment:'Outside containment boundary', excluded:'Excluded'};
   return <div class="axial-sites" hidden={!visible}>
     <details>

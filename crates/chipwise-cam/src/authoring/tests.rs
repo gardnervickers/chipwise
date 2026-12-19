@@ -184,6 +184,7 @@ fn saved_and_edited_pins_obey_the_same_withdrawals_in_both_spellings() {
         (EdgeChamfer, &settings::CHAMFER_ANGLE, json!(60)),
         (EdgeChamfer, &settings::CUT_DIRECTION, json!("climb")),
         (Trace, &settings::LEAD_OVERLAP, json!(0)),
+        (WaterlineFinish, &settings::LEAD_OVERLAP, json!(0)),
         (Trace, &settings::CUT_DIRECTION, json!("conventional")),
         (WaterlineFinish, &settings::CUT_DIRECTION, json!("climb")),
         (Slot, &settings::STEPOVER, json!(0.4)),
@@ -313,5 +314,46 @@ fn obsolete_planner_overrides_cannot_be_ignored_as_display_values() {
         op.overrides.insert(key.into(), json!("automatic"));
         assert!(option_problem(&op).unwrap().contains("Unknown option"));
         assert!(validate_options(CommandId::ClearMaterial, adaptive::KIND, &op.overrides).is_err());
+    }
+}
+
+#[test]
+fn finish_link_pins_are_typed_and_belong_only_to_surface_methods() {
+    let command = CommandId::FinishFaces;
+    let valid = json!({"finish_start":[1,2,3],"finish_end":[3,2,1],"allow_finish_ramps":false,"finish_leads":"none"});
+    for method in super::command(command).methods {
+        let expected = matches!(
+            method.id,
+            "parallel" | "waterline" | "steep_shallow" | "scallop"
+        );
+        if expected {
+            let saved = json!({"operations":[{"id":"a", "setup":"top", "command": command, "method": method.id, "overrides":valid}]});
+            let job = read_job_value(saved).unwrap();
+            let reopened = read_job(&serde_json::to_vec(&job).unwrap()).unwrap();
+            let op = &reopened.operations[0];
+            assert_eq!(op.overrides, *valid.as_object().unwrap());
+            assert_eq!(pinned_problem(op), None);
+        }
+        for (key, value) in valid.as_object().unwrap() {
+            let pin = Map::from_iter([(key.clone(), value.clone())]);
+            assert_eq!(
+                validate_options(command, method.id, &pin).is_ok(),
+                expected,
+                "{} {key}",
+                method.id
+            );
+        }
+    }
+    for pin in [
+        json!({"finish_start":[0,1]}),
+        json!({"finishEnd":{"point":[0,null,2]}}),
+        json!({"finish_end":{"point":[0,1,2]}}),
+        json!({"allowFinishRamps":"yes"}),
+        json!({"finish_leads":"on"}),
+    ] {
+        assert!(
+            validate_options(command, "parallel", pin.as_object().unwrap()).is_err(),
+            "{pin}"
+        );
     }
 }

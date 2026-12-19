@@ -5,22 +5,23 @@
 // targets change only when it is added or saved, and a save the server
 // refuses leaves the draft as it was, with why.
 import { api } from '../api.ts';
-import { scopeTargets, selectionReset } from '../../contracts/construct.js';
+import { scopeOf, scopeTargets, selectedScope, selectionReset } from '../../contracts/construct.js';
 import { chainEnds, chainPreview, chainSources } from '../../contracts/chains.js';
 import { RUNG_WORDS, type Ladder } from '../../contracts/ladder.js';
 import { closingChoices, fitWallRun, floorEdges, openWallRuns, planContourLoopPick, planEdgePick, type Closure, type EdgePick } from '../lib/chainRoute.ts';
-import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, ready, redoPick, replacesGeometry, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
+import { applyDraft, asModel, capsOf, coplanarWith, faceContourEdges, faceKey, flipChainSide, hasOtherContourTargets, heldEdges, heldFaces, idleEditor, itemsOf, pickChain, pickFaces, pickWallRun, proposeFloor, ready, redoPick, replacesGeometry, reverseRow, sceneOf, seatCompletion, sectorAngle, startDraft, undoPick, wrappedEnds,
   type Caps, type Chain, type Draft, type Editor, type FaceId, type ItemKind, type Items, type Known, type LoopFilter, type TargetEdit } from '../lib/geometryEdit.ts';
 import type { GeometryHover } from '../ui/GeometryEditor.tsx';
 import { S, lensSig, viewport } from './state.ts';
 import { previewEdit } from './preview.ts';
 import { activeChain, pauseChain } from './chains.ts';
-import { opAction, withPending } from './edits.ts';
+import { opAction, withPending, writeDirection } from './edits.ts';
+import { indexes } from './inspect.ts';
 import { canvasPoint, facesOf, floorContourProblem, hideLens, ladderOf, pickAxes, pickName, pickProblem, setTargets, showPicks, targetsOf } from './picking.ts';
-import { addChoices, featureModes, geometrySpec, type GeometryRole } from '../lib/geometryFlow.ts';
+import { addChoices, featureModes, geometrySpec, selectionMeaning, selectionWord, type GeometryRole } from '../lib/geometryFlow.ts';
 import { chainRole, geometryRole, guideRoles, primaryRole } from '../../contracts/geometry.js';
 import { ADDITIONAL_AXIAL_STOCK, changeGroupOverride, groupAtFace, groupKey, hasDuplicateGroup, selectableFaces, surfaceActions, surfaceKey,
-  type GeometryGroup, type GroupOverride, type SurfaceAction } from '../lib/geometryGroups.ts';
+  type GeometryGroup, type GroupOverride, type GroupParam, type SurfaceAction } from '../lib/geometryGroups.ts';
 import { update } from './view.ts';
 import type { Job } from '../types.ts';
 
@@ -52,6 +53,14 @@ export function geometryWorkflow(op: any) {
   };
 }
 
+function canLimit(op: any) {
+  const {primary, rotaryBoundary} = geometryWorkflow(op);
+  if (!rotaryBoundary) return true;
+  if (selectionMeaning(primary, op.params).boundaryProblem) return false;
+  return !rotaryBoundary.requires?.includes('primary') || geometryItems(op).faceSets.length > 0
+    || selectedScope(scopeOf(S.manifest, op.kind), targetsOf(op));
+}
+
 export function choosePicking(op: any, kind?: ItemKind) {
   const {spec, primary, chain, guides, rotaryBoundary, wallsWithGuides} = geometryWorkflow(op);
   if (!kind) {
@@ -61,7 +70,7 @@ export function choosePicking(op: any, kind?: ItemKind) {
   const allowed = addChoices(kind === 'chain' ? chain : primary);
   const current = geometryEditor(op);
   const items = geometryItems(op);
-  if (rotaryBoundary?.requires?.includes('primary') && kind === 'chain' && !items.faceSets.length) return;
+  if (rotaryBoundary && kind === 'chain' && !canLimit(op)) return;
   if (!allowed.includes(kind) || current.draft || geometrySaving(op)) return;
   if (guides.length && kind === 'chain' && items.chains.length >= guides.length) return;
   if (guides.length && !wallsWithGuides && (kind === 'chain' ? items.faceSets.length : items.chains.length)) return;
@@ -103,8 +112,7 @@ export function geometryKnown(op: any): Known {
 }
 
 export function geometrySources(op: any) {
-  const {rotaryBoundary} = geometryWorkflow(op);
-  if (rotaryBoundary?.requires?.includes('primary') && !geometryItems(op).faceSets.length) return [];
+  if (!canLimit(op)) return [];
   const caps = geometryCaps(op);
   return caps.chains.length ? chainSources(S.job, op, caps.chains) : [];
 }
@@ -342,7 +350,7 @@ export function saveSurfaceAssignment(op: any, job: Job) {
   });
 }
 
-export function editGeometryGroup(op: any, group: Pick<GeometryGroup, 'selector' | 'role'>, index: number | null, field: string, value: number | null, label: string, shown: Job) {
+export function editGeometryGroup(op: any, group: Pick<GeometryGroup, 'selector' | 'role'>, index: number | null, field: string, value: GroupParam | null, label: string, shown: Job) {
   const stored: GroupOverride[] = op.groupOverrides ?? [];
   const groupOverrides = changeGroupOverride(stored, group, index, field, value, !surfaceGroupRole(op)?.adjustment);
   if (groupOverrides) void writeGeometryGroups(op, groupOverrides, label, shown);
@@ -519,6 +527,58 @@ export function closingRoutes(op: any): Closure[] {
 // either end of the chain. `no` says why a click would do nothing.
 interface Aim {key: string, pointer?: {x:number, y:number}, stack?: {ids:string[], index:number}, title: string, word: string, on: boolean, no: string | null,
   faces?: FaceId[], plan?: EdgePick | null, wallRun?: Chain, wallFloor?: string}
+// A plane has one slope relative to the operation axis. Do not infer a
+// slope for an entire curved face from one picked point.
+function planeSlope(face: any, axis: number[]) {
+  if (face?.shape !== 'plane' || !face.normal) return null;
+  const [x, y, z] = face.normal;
+  const cosine = (axis[0]*x + axis[1]*y + axis[2]*z) / Math.hypot(x, y, z);
+  if (!Number.isFinite(cosine)) return null;
+  if (cosine < -1e-6) return 'away';
+  if (cosine > .999999) return 0;
+  if (Math.abs(cosine) < .001) return 90;
+  return Number((Math.acos(cosine) * 180 / Math.PI).toFixed(1));
+}
+
+// A projected border is useful even on a back-facing face. Only contact
+// selections use the normal, for the hover, draft and saved selection.
+export function geometryFaceTitle(op: any, face: any, role = geometryWorkflow(op).primary) {
+  const name = pickName(face);
+  const axis = role?.purpose === 'surface' && pickAxes(op)?.work;
+  if (!axis) return name;
+  const slope = planeSlope(face, axis);
+  if (slope === 'away') return name + ' · Faces away from tool';
+  return slope == null || slope === 0 || slope === 90 ? name : name + ' · ' + slope + '° slope';
+}
+
+export function geometryFaceDetail(op: any, ids: readonly FaceId[]) {
+  if (!ids.length) return null;
+  const role = geometryWorkflow(op).primary;
+  if (ids.length > 1 && role?.purpose !== 'surface') return null;
+  const faces = ladderOf(S.doc.opSetup.get(op.id))?.faceOf;
+  if (!faces) return null;
+  const selected = ids.every(id => faces.has(id)) ? ids : asModel(ids, faces.keys());
+  if (selected.length === 1) {
+    const face = faces.get(selected[0]);
+    return face ? geometryFaceTitle(op, face, role) : null;
+  }
+  const axis = pickAxes(op)?.work;
+  if (!axis) return null;
+  let away = 0, counted = 0, low = 90, high = 0;
+  for (const id of selected) {
+    const slope = planeSlope(faces.get(id), axis);
+    if (slope === 'away') away++;
+    else if (slope != null) {
+      counted++;
+      low = Math.min(low, slope);
+      high = Math.max(high, slope);
+    }
+  }
+  if (away) return `${away} facing away from tool`;
+  if (counted !== ids.length) return null;
+  return low === high ? `${low}° slope` : `${low}–${high}° slopes`;
+}
+
 function aimAt(op: any, detail: any, advance = 0): Aim | null {
   const draft = geometryEditor(op).draft;
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
@@ -528,7 +588,16 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
   if (draft.kind !== 'chain') {
     const face = hit?.face != null ? ladder.faceOf.get(hit.face) : null;
     if (!face) return null;
-    const ids: FaceId[] = face.faces;
+    const role = geometryWorkflow(op).primary;
+    const choices = draft.kind === 'faces' && !detail.shift
+      ? ladder.faceChoices(hit.face, (candidate: any) => !pickProblem(op, candidate)) : [];
+    const keys = choices.map(({rung}: any) => `face:${hit.face}:${rung}`);
+    const before = S.geoAim?.stack;
+    const previous = before && before.ids.every((id: string, i: number) => id === keys[i]) && before.ids.length === keys.length
+      ? before.index : 0;
+    const index = choices.length ? (previous + advance + choices.length) % choices.length : 0;
+    const stack = choices.length > 1 ? {ids:keys, index} : undefined;
+    const ids: FaceId[] = choices[index]?.faces ?? face.faces;
     const have = new Set(draft.faces.map(faceKey));
     const on = ids.every((id) => have.has(faceKey(id)));
     const held = heldFaces(items, draft);
@@ -540,8 +609,12 @@ function aimAt(op: any, detail: any, advance = 0): Aim | null {
       no = pickProblem(op, face) ?? (ids.some((id) => held.has(faceKey(id))) ? 'In another face set' : null);
     }
     const sector = face.cylinder ?? face.seat;
-    const word = sector ? `${sectorAngle(sector.degrees)} face` : RUNG_WORDS.oneFace;
-    return {key:`f${face.id}:${on}:${no}`, title:pickName(face), word, on, no, faces:ids};
+    const description = index ? `${ids.length} ${choices[index].rung === 'group' ? 'tangent faces' : 'on same surface'}`
+      : sector ? `${sectorAngle(sector.degrees)} face` : RUNG_WORDS.oneFace;
+    const word = selectionWord(role, op.params, draft.kind, description);
+    const name = draft.kind === 'faces' && !index ? geometryFaceTitle(op, face, role) : pickName(face);
+    const title = index || sector && word !== description ? `${name} · ${description}` : name;
+    return {stack, key:`f${face.id}:${index}:${on}:${no}`, title, word, on, no, faces:ids};
   }
   const caps = geometryCaps(op);
   const contourAxis = caps.contourSide ? pickAxes(op, caps.placement)?.work : undefined;
@@ -612,6 +685,29 @@ export function geometryAim(op: any, detail: any, advance = 0) {
   showPicks();
 }
 
+// Offer a paired edit only for a lone plane and a floor operation. No
+// pending picks, multi-face choices, groups or boundaries can disappear
+// as a side effect of changing direction.
+function proposedAlignment(op: any, draft: Draft, aim: Aim): Draft['alignment'] {
+  if (draft.kind !== 'faces' || (draft.steps.length && !draft.alignment) || draft.fromFaceContours
+      || aim.faces?.length !== 1 || !S.job?.rotaryAxes?.length || !indexes(S.manifest?.kind(op.kind))
+      || geometryWorkflow(op).primary?.purpose !== 'floor' || !pickAxes(op)
+      || op.groupOverrides?.length || S.pending.has(op.id)) return;
+  const t = targetsOf(op);
+  if (t.faces?.length > 1 || Object.keys(t).some(k => !['faces','faceSetSizes','whole','empty'].includes(k))) return;
+  const face = aim.faces[0];
+  const plane = ladderOf(S.doc.opSetup.get(op.id))?.faceOf.get(face);
+  if (plane?.shape !== 'plane' || !plane.normal || !pickProblem(op, plane)) return;
+  return {face, revision:S.job.rev, replace:Boolean(t.faces?.length || t.whole)};
+}
+
+export function acceptAlignment(op: any) {
+  const draft = geometryEditor(op).draft;
+  const choice = draft?.alignment;
+  if (!draft || !choice || geometrySaving(op) || !geometryLive(op) || choice.revision !== S.job?.rev) return;
+  saveDraft(op, {targets:{faces:[choice.face]}}, draft, choice);
+}
+
 export function geometryClick(op: any, detail: any) {
   const editor = geometryEditor(op);
   const draft = editor.draft;
@@ -620,7 +716,7 @@ export function geometryClick(op: any, detail: any) {
   const shown: Aim | null = S.geoAim;
   // A view or model update between hover and click may replace a
   // multi-edge route with another valid route. Never apply it unseen.
-  if (draft.kind === 'chain' && shown?.pointer && shown.pointer.x === detail.x && shown.pointer.y === detail.y &&
+  if ((draft.kind === 'chain' || shown?.stack) && shown?.pointer && shown.pointer.x === detail.x && shown.pointer.y === detail.y &&
       (shown.key !== aim?.key || shown.no !== aim?.no ||
        shown.wallRun?.reversed !== aim?.wallRun?.reversed || shown.wallRun?.side !== aim?.wallRun?.side)) {
     geometryAim(op, detail);
@@ -628,7 +724,10 @@ export function geometryClick(op: any, detail: any) {
   }
   if (!aim) return;
   let next: Draft;
-  if (aim.no) next = {...draft, message:aim.no};
+  if (aim.no) {
+    const alignment = proposedAlignment(op, draft, aim);
+    next = alignment ? proposeFloor(draft, alignment) : {...draft, message:aim.no};
+  }
   else if (draft.kind !== 'chain') {
     next = pickFaces(draft, aim.faces!, heldFaces(geometryItems(op), draft)) ?? {...draft, message:'In another face set'};
   }
@@ -691,13 +790,13 @@ export function partScene(op: any, groupFaces?: FaceId[]) {
     return face ? faceContourEdges(face, recipe?.loops ?? 'all') ?? [] : [];
   });
   const rowLines = row?.faceContours ? items.chains.flatMap(drawn) : pointed?.lines ?? [];
-  const contourAim = recipe && aim && !aim.no && !aim.on ? contourEdges(aim.faces ?? []) : [];
+  const contourAim = recipe && aim && !aim.no ? contourEdges(aim.faces ?? []) : [];
   const coplanarContours = recipe && row?.faces ? contourEdges(row.faces) : [];
   return {
-    saved:assignment ? [] : groupFaces ? asModel(groupFaces, model) : row ? asModel(row.faces ?? [], model)
+    saved:assignment || row?.faceContours || coplanarContours.length ? [] : groupFaces ? asModel(groupFaces, model) : row ? asModel(row.faces ?? [], model)
       : group ? asModel(group.selector.faces, model) : savedFaces(op),
-    hover:aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
-    draft:asModel(assignment?.faces ?? (wallFloor && !row ? [wallFloor] : draft?.faces) ?? [], model),
+    hover:!recipe && aim && !aim.no ? asModel(aim.faces ?? [], model) : [],
+    draft:recipe ? [] : asModel(assignment?.faces ?? (wallFloor && !row ? [wallFloor] : draft?.faces) ?? [], model),
     savedLines:row ? rowLines : [...scene.saved.chains, ...editor.hideSaved ? [] : targets.stockChains ?? []].flatMap(drawn),
     labels:[...pointed?.labels ?? [], ...draftChain?.labels ?? []],
     draftLines:recipe && !pointed ? route(contourEdges(recipe.faces)) : draftChain?.lines ?? [],
@@ -740,15 +839,21 @@ export function reverseSavedChain(op: any, index: number) {
   if (edit) geometryTargets(op, edit);
 }
 
-export function saveDraft(op: any, edit: TargetEdit, draft: Draft) {
+export function saveDraft(op: any, edit: TargetEdit, draft: Draft, alignment?: Draft['alignment']) {
   const baseRev = S.preview ? null : S.job?.rev;
   const save = {op:op.id, accepted:false};
   S.geoSave = save;
   let message = '';
   update();
-  void previewEdit(draft.index == null ? 'Add geometry' : 'Change geometry', async (id) => {
+  const label = alignment ? 'Align tool and select floor' : draft.index == null ? 'Add geometry' : 'Change geometry';
+  void previewEdit(label, async (id) => {
     try {
       if (baseRev != null && S.preview?.baseRev !== baseRev) throw new Error('The job changed while this geometry was being picked.');
+      if (alignment) {
+        const active = () => S.geoSave === save && S.geo?.editor.draft === draft;
+        if (baseRev == null && S.job?.rev !== alignment.revision) throw new Error('The job changed. Pick the floor again.');
+        return await writeDirection(id, op.id, {face:`face-${faceKey(alignment.face)}`}, {active, also:edit});
+      }
       return await api.commands(id, [{action:'edit', target:op.id, body:{targets:edit.targets}}]);
     }
     catch (error: any) { message = error.message; throw error; }

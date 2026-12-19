@@ -4,7 +4,7 @@ use chipwise_contact::{
     ClearanceScene, LinearMove, PoseCurve, SweepOptions, ToolPose, swept_clearance, swept_gouge,
 };
 use chipwise_cutter::Assembly;
-use chipwise_finding::{Class, Finding, Severity};
+use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Curve3, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
 use chipwise_toolpath::{
     Clearance, InterpRule, Move, MoveKind, MoveTag, Pose, PoseSample, RepositionReason, Span,
@@ -69,6 +69,25 @@ pub struct OmittedCut {
     /// part-frame witness when the refusal had one, what it measured and,
     /// as `detail`, its words.
     pub finding: Finding,
+    /// Exact piece counts by finding code for a band with mixed refusals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub causes: Vec<(Code, usize)>,
+    /// Representative rejected pieces. Never used to reconstruct motion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<OmissionTrace>,
+    /// This detail is already included in a band's counts and traces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counted_in_band: bool,
+}
+
+/// Sampled tool tips in part coordinates. Draw as separate dots, never
+/// interpolate across unsampled bends, gaps or non-cutting moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OmissionTrace {
+    /// Refusal for this particular piece, even in a mixed band.
+    pub code: Code,
+    /// Tip samples, in order, on the original cutting curves.
+    pub tips: Vec<[f64; 3]>,
 }
 
 /// How much an [OmittedCut] leaves out.
@@ -88,6 +107,9 @@ pub enum Omission {
 }
 
 impl OmittedCut {
+    /// Retain bounded geometry even on very dense finishes.
+    pub const MAX_TRACES: usize = 48;
+
     /// The piece `error` refused.
     pub fn piece(error: &PlanError) -> Self {
         let mut finding = error.finding();
@@ -96,39 +118,93 @@ impl OmittedCut {
         Self {
             scope: Omission::Piece,
             finding,
+            causes: Vec::new(),
+            traces: error
+                .omitted
+                .as_deref()
+                .map(|cut| cut.traces.clone())
+                .unwrap_or_default(),
+            counted_in_band: false,
         }
     }
 
     /// One note for a band of `of` scheduled pieces that passed over or
     /// left out `pieces`, or `None` when it left none.
     pub(crate) fn band(pieces: Vec<Self>, of: usize) -> Option<Self> {
-        let common = (0..pieces.len()).max_by_key(|&index| {
-            let count = pieces
-                .iter()
-                .filter(|other| other.same_cause(&pieces[index]))
-                .count();
-            (count, std::cmp::Reverse(index))
-        })?;
+        // Keep the first of the commonest reasons as the primary finding.
+        // A stock height at an entry is a measurement, not a different cause.
+        let mut causes = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            let code = &piece.finding.code;
+            match causes.iter_mut().find(|(other, _, _)| other == code) {
+                Some((_, count, _)) => *count += 1,
+                None => causes.push((code.clone(), 1usize, index)),
+            }
+        }
+        let common = causes
+            .iter()
+            .max_by_key(|(_, count, index)| (*count, std::cmp::Reverse(*index)))?
+            .2;
         Some(Self {
             scope: Omission::Band {
                 left: pieces.len(),
                 of,
             },
-            ..pieces[common].clone()
+            finding: pieces[common].finding.clone(),
+            causes: causes
+                .into_iter()
+                .map(|(code, count, _)| (code, count))
+                .collect(),
+            traces: pieces
+                .into_iter()
+                .flat_map(|piece| piece.traces)
+                .take(Self::MAX_TRACES)
+                .collect(),
+            counted_in_band: false,
         })
-    }
-
-    /// Whether two omissions have one cause: the same finding code, and a
-    /// measurement on both or neither. Where the measurement stands and its
-    /// value differ from piece to piece without changing the cause.
-    fn same_cause(&self, other: &Self) -> bool {
-        self.finding.code == other.finding.code
-            && self.finding.observed.is_some() == other.finding.observed.is_some()
     }
 
     /// The part-frame witness, when the refusal had one.
     pub fn at(&self) -> Option<Point3> {
         self.finding.at.map(|at| Point3::from_array(at.xyz))
+    }
+}
+
+impl PlanError {
+    /// Capture only this rejected piece, never an inferred connector.
+    pub(crate) fn with_cut(mut self, pass: &ResolvedPass) -> Self {
+        let curves = || {
+            pass.samples
+                .windows(2)
+                .enumerate()
+                .filter(|(_, pair)| pair[1].kind == MoveKind::Cut)
+                .map(|(i, pair)| resolved_curve(pass, i, pair))
+        };
+        let length: f64 = curves().map(|curve| curve.length()).sum();
+        let mut cut = OmittedCut::piece(&self);
+        if length.is_finite() && length > 0.0 {
+            let steps = (length / 0.8).ceil().clamp(4.0, 48.0) as usize;
+            let mut tips = Vec::with_capacity(steps + 1);
+            let mut start = 0.0;
+            for curve in curves() {
+                let end = start + curve.length();
+                while tips.len() < steps {
+                    let at = length * (tips.len() as f64 / steps as f64);
+                    if at > end {
+                        break;
+                    }
+                    tips.push(curve.point_at(at - start).to_array());
+                }
+                start = end;
+            }
+            tips.push(curves().next_back().unwrap().end().to_array());
+            cut.traces.push(OmissionTrace {
+                code: cut.finding.code.clone(),
+                tips,
+            });
+        }
+        self.omitted = Some(Box::new(cut));
+        self
     }
 }
 

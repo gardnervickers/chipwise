@@ -2511,6 +2511,11 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     // A withdrawn option no longer has an active editor or native_param,
     // but either spelling may still be pinned on the saved operation.
     op.overrides.retain(|native, _| keep(native));
+    // The draft is presented while the replacement plan is running. Do not
+    // carry forward the last plan's parameter tags for a reset setting.
+    if let Some(params) = op.params.as_object_mut() {
+        params.retain(|stored, _| keep(stored));
+    }
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
@@ -2766,9 +2771,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
             if value.is_null() {
                 return None;
             }
-            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
-            return (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
-                .then(|| "Containment needs ordered X and Y bounds.".into());
+            return chipwise_cam::finish_selection::validate_containment(value).err();
         }
         ValueKind::ProfileStart => {
             return match value.as_str() {
@@ -2848,7 +2851,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         .then(|| format!("Enter a spindle speed between {min} and {max} RPM."))
 }
 
-/// A depth or stickout picked on the part becomes a point in the part's
+/// A reference picked on the part becomes a point in the part's
 /// frame for this plan, read again from the face or edge every time (#83).
 fn picked_point(pick: &Value, id: &str, setups: &[Setup], part: &Part) -> Result<Value, String> {
     let down = setups
@@ -2856,12 +2859,13 @@ fn picked_point(pick: &Value, id: &str, setups: &[Setup], part: &Part) -> Result
         .find(|setup| setup.id == id)
         .map_or([0.0, 0.0, -1.0], |setup| setup.axes.z.direction.map(|v| -v));
     let point = chipwise_cam::spec::resolve_part_pick(part, pick, down)
-        .ok_or("The face or edge picked for a depth is no longer on the part. Pick it again.")?;
+        .ok_or("The picked face or edge is no longer on the part. Pick it again.")?;
     Ok(json!(point))
 }
 
 fn resolve_linked_picks(op: &mut Operation, setups: &[Setup], part: &Part) -> Result<(), String> {
-    for key in [fields::REACH_POINT.native, fields::TRACE_DEPTH_TO.native] {
+    for field in fields::PART_POINTS {
+        let key = field.native;
         if let Some(pick) = op.overrides.get(key).filter(|pick| pick.is_object()) {
             let point = picked_point(pick, &op.setup, setups, part)?;
             op.overrides.insert(key.into(), point);

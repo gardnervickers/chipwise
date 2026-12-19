@@ -157,6 +157,10 @@ fn authored_geometry_follows_reordered_step_through_save_and_prepare() {
         "parallel_finish",
         limits(&old_edges, &old_wall),
     );
+    let pick = json!({"params":{"finishStart":before_pick, "finishEnd":{"point":RIM[0]}}});
+    draft
+        .edit("edit", Some(&finish), &pick, None, &old)
+        .unwrap();
     let draft = reopen(&draft);
 
     let (proposed, report) = draft.reimport(&old, &new);
@@ -199,6 +203,8 @@ fn authored_geometry_follows_reordered_step_through_save_and_prepare() {
         );
         let expected_limits = limits(edges, face);
         let overrides = &operation(&finish).overrides;
+        assert_eq!(overrides["finish_start"], json!(expected));
+        assert_eq!(overrides["finish_end"], json!(RIM[0]));
         assert_eq!(overrides["boundary"], expected_limits["boundary"]);
         assert_eq!(overrides["avoid"], expected_limits["avoid"]);
         let loop_edges: Vec<String> =

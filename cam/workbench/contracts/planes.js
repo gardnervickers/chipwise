@@ -9,7 +9,9 @@
 // its heights are cylinders about it. A fixed-axis operation on a rotary also
 // says where the part turns to its orientation: a safe cylinder about the
 // rotary, or a sphere about the pivot, outside which the tool waits.
-import { num } from '../src/lib/format.ts';
+import { num, sentence } from '../src/lib/format.ts';
+import { toWork } from './items.js';
+import { point3, pointFrame, pointText } from '../src/lib/partPoint.ts';
 
 // One colour per height, in the order the schema lists them.
 export const HEIGHT_COLORS = ['#8fd6ff', '#b9a7ff', '#f5a524', '#7ee0b5', '#ff9d7a'];
@@ -263,6 +265,29 @@ export function movedBottom(heights, stockTop, start, end, slot) {
   return {...heights, bottom:{...bottom, offset:Math.round((end - origin)*1000)/1000}};
 }
 
+// Omitted pieces are in the original part frame, including indexed
+// operations. The display setup, not the cutting chart, carries them.
+const GAP_COLORS = ['#ffac42', '#be75ff', '#fc79b9', '#04c9c3', '#ff795e', '#90bcff'];
+// The first refusal carries its own witness. A preview trace may be
+// decimated, associated with a later refusal or absent altogether.
+export function firstCutGap(omitted, frame) {
+  const reason = omitted?.firstReason?.trim();
+  const at = pointFrame(frame) && point3(omitted?.xyzPart) ? toWork(frame, omitted.xyzPart) : null;
+  const location = point3(at) ? `Setup ${pointText(at)}` : '';
+  return reason || location ? {reason, location} : null;
+}
+
+export function cutGaps(omitted, frame) {
+  return (omitted?.causes ?? []).map(({code, count, reason}, i) => {
+    const traces = pointFrame(frame) ? (omitted.tracesPart ?? []).filter(t =>
+      t.code === code && t.tips?.length && t.tips.every(point3)) : [];
+    const points = traces.flatMap(trace => trace.tips.map(p => toWork(frame, p)));
+    const shown = traces.length < count ? ` · ${traces.length} shown` : '';
+    return {code, color:GAP_COLORS[i % GAP_COLORS.length], points,
+      label:`${count} · ${sentence(reason)}${shown}`};
+  });
+}
+
 // Only display published decisions. Neither a residual stock estimate nor
 // the change in depth between two unrelated sites describes a skipped cut.
 export function pathNotes(readouts) {
@@ -270,7 +295,7 @@ export function pathNotes(readouts) {
   const omitted = readouts?.cutOmissions;
   if (omitted?.count > 0) {
     notes.push({title:omitted.count === 1 ? '1 cut omitted' : `${omitted.count} cuts omitted`,
-      detail:omitted.firstReason || ''});
+      detail:omitted.causes?.map(({count,reason}) => `${count} · ${sentence(reason)}`).join(' · ') || omitted.firstReason || ''});
   }
   const trims = readouts?.avoidance?.filter(span => span.action === 'trimmed') ?? [];
   if (trims.length) {

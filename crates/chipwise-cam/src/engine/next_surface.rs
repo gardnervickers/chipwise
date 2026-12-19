@@ -2,7 +2,7 @@
 
 use chipwise_camcore::{
     link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking, TimingLog},
-    pattern::{Pass, Pattern, PatternCtx},
+    pattern::{GuideFootprint, Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
@@ -24,8 +24,8 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::{
-    AvoidSpec, BoundarySource, BoundarySpec, FlatProtection, contact_target, height_range,
-    surface_contact,
+    AvoidSpec, BoundarySource, BoundarySpec, ContainmentSpec, FlatProtection, contact_target,
+    height_range, surface_contact,
 };
 use crate::intent::{ParallelRows, SurfaceFinish, SurfaceIntent, WaterlineLevels};
 
@@ -41,11 +41,11 @@ use super::{
     leads::{LeadRecord, Leads},
 };
 
-/// Entry ramp angle for surface finishes, in degrees. A finish enters the
-/// thin skin roughing leaves, not solid stock, so it descends more steeply
-/// than the linker's default. On the Mold cross finish this halves the fed
-/// entry length and enters 18 more of its cutting pieces (#98).
-pub(super) const FINISH_ENTRY_RAMP_DEG: f64 = 10.0;
+mod access;
+mod openings;
+
+/// Applied only after the operator enables material-removing ramps.
+pub(super) const FINISH_ENTRY_RAMP_DEG: f64 = 3.0;
 
 /// Descend at `angle` radians in every ramped entry style.
 fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
@@ -101,9 +101,9 @@ impl NextPlanner for FinishingPlanner {
         let geometry = input.geometry;
         let error = |message: String| input_error(operation, message);
         let cut = operation.calculated();
-        let tool = input.require_tool_id(
-            "Select a finishing cutter that fits this machine and can reach the requested floor.",
-        )?;
+        let advice =
+            "Select a finishing cutter that fits this machine and can reach the requested floor.";
+        let tool = input.require_tool_id(advice)?;
 
         let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
             _ if operation.kind() == super::spec::targets::STEEP_SHALLOW_FINISH => {
@@ -127,7 +127,6 @@ impl NextPlanner for FinishingPlanner {
             move |op| finish_rates(op, machine).ok(),
             || finish_rates(operation, machine).map_err(error),
         )?;
-        let ramp_angle = entry_ramp_angle(operation).map_err(error)?;
         let allowance = wanted(&STOCK_TO_LEAVE)?
             .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
             .unwrap_or(0.0);
@@ -140,7 +139,12 @@ impl NextPlanner for FinishingPlanner {
                         error("Spline stay-down linking must be true or false.".into())
                     })
                 })?;
-        let (mut selection, expanded_target) = selection_with_rows(&input, allowance)?;
+        let SurfaceSelection {
+            mut selection,
+            expanded_target,
+            opening_groups,
+        } = selection_with_rows(&input, allowance)?;
+        let patches = openings::resolve(&input, opening_groups)?;
 
         let resolved = input.frame.clone().map_err(error)?;
         let frame = resolved.frame;
@@ -174,14 +178,34 @@ impl NextPlanner for FinishingPlanner {
         // parallel pass with the same cutter.
         let partial_coverage = geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
-        let finish = resolve_finish(&input, kind, selection, frame)?;
-        let leads = match &finish {
-            SurfaceFinish::Waterline { .. }
-            | SurfaceFinish::SteepShallow { steep: Some(_), .. } => {
-                Some(Leads::of(operation, 0.0).map_err(error)?)
-            }
-            _ => None,
+        let mut domain = Aabb2 {
+            min: bounds.min.truncate(),
+            max: bounds.max.truncate(),
         };
+        if matches!(kind, FinishKind::Parallel | FinishKind::SteepShallow)
+            && matches!(selection.target, Target::WholePart)
+            && selection.containment.is_empty()
+        {
+            // Only the nominal cutting profile contributes to this
+            // envelope. Mounting and reach remain chain concerns.
+            let profile = input.require_tool(advice)?;
+            let radius = profile["diameter"]
+                .as_f64()
+                .filter(|diameter| diameter.is_finite() && *diameter > 0.0)
+                .ok_or_else(|| error("A surface finish needs a positive tool diameter.".into()))?
+                / 2.0;
+            domain = chipwise_camcore::select::model_contact_domain(
+                domain,
+                input.part_mesh().map_err(error)?,
+                frame,
+                radius,
+                crate::job::mill_corner_radius(profile).unwrap_or(0.0),
+                allowance,
+            );
+        }
+        let finish = resolve_finish(&input, kind, selection, frame)?;
+        let access =
+            access::FinishAccess::read(operation, input.require_tool(advice)?).map_err(error)?;
         let preserve_order = kind != FinishKind::Scallop
             && LINK_ORDER.decode(operation.overrides().get(LINK_ORDER.key())) == Some("pattern");
         let ball = input
@@ -192,25 +216,22 @@ impl NextPlanner for FinishingPlanner {
             .filter(|radius| radius.is_finite() && *radius > 0.0);
         let intent = SurfaceIntent {
             frame: resolved,
-            domain: Aabb2 {
-                min: bounds.min.truncate(),
-                max: bounds.max.truncate(),
-            },
+            domain,
             floor_z: depth,
             normal_offset_mm: allowance,
             finish_tolerance_mm: input.job().finish_tolerance_mm(),
+            patches,
             finish,
         };
         let controls = Controls {
             feeds,
             rpm,
             timing_log,
-            ramp_angle,
+            access,
             clearance,
             partial_coverage,
             spline_stay_down,
             preserve_order,
-            leads,
             ball,
         };
         input.plan_intent(tool, intent, chain, |goal| {
@@ -400,12 +421,11 @@ struct Controls {
     feeds: MoveFeeds,
     rpm: f64,
     timing_log: Option<TimingLog>,
-    ramp_angle: f64,
+    access: access::FinishAccess,
     clearance: Option<f64>,
     partial_coverage: bool,
     spline_stay_down: bool,
     preserve_order: bool,
-    leads: Option<Leads>,
     ball: Option<f64>,
 }
 
@@ -421,12 +441,11 @@ impl Controls {
             feeds,
             rpm,
             timing_log,
-            ramp_angle,
+            access,
             clearance,
             partial_coverage,
             spline_stay_down,
             preserve_order,
-            leads,
             ball,
         } = self;
         let operation = input.operation;
@@ -445,7 +464,22 @@ impl Controls {
         let axis = goal.frame.policy();
         let feed = feeds.cut;
         let allowance = goal.normal_offset_mm;
-        let depth = goal.floor_z;
+        let drive = if goal.patches.is_empty() {
+            None
+        } else {
+            Some(
+                crate::intent::SurfacePatch::drive_mesh(
+                    &goal.patches,
+                    input.part_mesh().map_err(error)?,
+                )
+                .map_err(error)?,
+            )
+        };
+        let drive_bvh = drive.as_ref().map(|mesh| {
+            Bvh::new(mesh).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            )
+        });
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             if let Some(z) = clearance {
                 goal.frame.raise_clearance(&mut options, z);
@@ -458,7 +492,7 @@ impl Controls {
             // Every band, probe and tuning plan records its link choices
             // in the one log the stamped rates are checked against.
             options.runtime.timing_log = timing_log.clone();
-            set_entry_ramp_angle(&mut options.entry.styles, ramp_angle.to_radians());
+            let record = access.configure(&mut options, &goal.finish);
             let job = OpInput {
                 op: OpId(operation.id().to_owned()),
                 tool: ToolId(tool.into()),
@@ -470,14 +504,22 @@ impl Controls {
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,
                 allowance,
-                depth,
+                depth: goal.floor_z,
                 feeds,
                 clearance_margin: options.clearance.safe_distance
                     + options.clearance.retract_distance,
                 parameters: Default::default(),
             };
-            let selected = job.with_selection(selection);
-            chain(&selected.as_input(), options)
+            let mut selected = job.with_selection(selection);
+            if let Some(surface) = &drive_bvh {
+                selected = selected.with_drive_surface(surface);
+            }
+            let mut result = chain(&selected.as_input(), options)?;
+            result
+                .record
+                .leads
+                .extend(record.iter().flat_map(LeadRecord::outcomes));
+            Ok(result)
         };
         let submit = |pattern: &dyn Pattern,
                       prefix: &dyn Pattern,
@@ -524,9 +566,14 @@ impl Controls {
             } = rows;
             let mut options = LinkOptions {
                 schedule: chipwise_camcore::link::ScheduleOptions {
+                    allow_reverse: !preserve_order && direction == CuttingDirection::Zigzag,
                     ordering: link_order(
                         preserve_order,
-                        OrderingMode::ShortestLink,
+                        if direction == CuttingDirection::Zigzag {
+                            OrderingMode::ContinuousRows
+                        } else {
+                            OrderingMode::ShortestLink
+                        },
                         OrderingMode::AsGiven,
                     ),
                     ..Default::default()
@@ -537,9 +584,6 @@ impl Controls {
                     ..Default::default()
                 },
                 transfers: chipwise_camcore::link::TransferOptions {
-                    // Beside a wall that still carries its allowance, drop
-                    // straight onto the start of a row.
-                    drop_beside_stock_rim: 1.0,
                     // Rows that cut both ways step across to the next row on
                     // the surface. Twice the row spacing covers neighbours
                     // whose ends do not line up.
@@ -548,11 +592,22 @@ impl Controls {
                     } else {
                         0.0
                     },
+                    // A neighbouring row can stop short of its partner at
+                    // an opening. Permit up to one tool radius of tangential
+                    // alignment, independently of the transverse step.
+                    row_turn_extension: (direction == CuttingDirection::Zigzag).then(|| {
+                        input
+                            .tool
+                            .and_then(|t| t["diameter"].as_f64())
+                            .unwrap_or(0.)
+                            * 0.5
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()
             };
             // A straight raster can usually enter across the blank edge.
+            options.entry.local_ramp_starts = direction == CuttingDirection::Zigzag;
             options.entry.styles.sort_by_key(|style| match style {
                 EntryStyle::FromOutsideStock { .. } => 0,
                 EntryStyle::RampAlongPass { .. } => 1,
@@ -574,16 +629,21 @@ impl Controls {
         let waterline = |selection: &Selection,
                          levels: WaterlineLevels|
          -> Result<PlannedOperation, NextPlanError> {
-            let mesh = input.part_mesh().map_err(error)?;
             let WaterlineLevels {
                 stepdown_mm: stepdown,
                 flat_stepover_mm: stepover,
             } = levels;
-            let part = Bvh::new(mesh).with_simd_candidates(
-                input.contact_backend == chipwise_contact::ContactBackend::Simd,
-            );
+            let primary;
+            let part = if let Some(drive) = &drive_bvh {
+                drive
+            } else {
+                primary = Bvh::new(input.part_mesh().map_err(error)?).with_simd_candidates(
+                    input.contact_backend == chipwise_contact::ContactBackend::Simd,
+                );
+                &primary
+            };
             let pattern = Waterline {
-                part: &part,
+                part,
                 allowance,
                 stepdown,
                 detect_flats: true,
@@ -591,7 +651,7 @@ impl Controls {
                 stepover,
                 max_scallop: None,
             };
-            let mut options = LinkOptions {
+            let options = LinkOptions {
                 schedule: chipwise_camcore::link::ScheduleOptions {
                     // Levels finish area by area, each through all its levels,
                     // as Fusion orders contours by area (#183).
@@ -608,7 +668,6 @@ impl Controls {
                     ..Default::default()
                 },
                 transfers: chipwise_camcore::link::TransferOptions {
-                    drop_beside_stock_rim: 1.0,
                     // A level steps down the wall to the next one, and
                     // a flat's row steps across to the next, where the
                     // two are within twice their spacing.
@@ -617,20 +676,7 @@ impl Controls {
                 },
                 ..Default::default()
             };
-            // A waterline pass has no lead unless one is set. A lead
-            // that is set comes before the pass's own entry and may cut
-            // the finishing skin on its way to the wall. Roughing leaves
-            // steps beside the wall, so the lead is tried again with a
-            // vertical arc that starts above them. Where neither fits,
-            // the planning record says so.
-            let leads = leads.expect("waterline levels have resolved lead settings");
-            let record = (leads.lead_in.is_some() || leads.lead_out.is_some()).then(|| {
-                options.leads.cutting = true;
-                leads.offer(&mut options, |lead| {
-                    Some(lead.radius.max(lead.line_length).max(stepdown))
-                })
-            });
-            let mut planned = submit(
+            submit(
                 &pattern.fixed(axis.0, feed),
                 &pattern
                     .fixed(axis.0, feed)
@@ -638,12 +684,7 @@ impl Controls {
                 WATERLINE_ENTRY_PROBE_PASSES,
                 options,
                 selection,
-            )?;
-            planned
-                .record
-                .leads
-                .extend(record.iter().flat_map(LeadRecord::outcomes));
-            Ok(planned)
+            )
         };
 
         let mut planned = match &goal.finish {
@@ -654,7 +695,7 @@ impl Controls {
                 spiral,
             } => {
                 let cusp = *cusp_mm;
-                let mesh = input.part_mesh().map_err(error)?;
+                let mesh = drive.as_ref().unwrap_or(input.part_mesh().map_err(error)?);
                 let surface = std::sync::OnceLock::new();
                 let plan = |target: f64| {
                     let mut pattern = Scallop::new(mesh, target).with_cusp_metric(&axis, None);
@@ -678,7 +719,6 @@ impl Controls {
                             ..Default::default()
                         },
                         transfers: chipwise_camcore::link::TransferOptions {
-                            drop_beside_stock_rim: 1.0,
                             rapid_air_links: true,
                             ..Default::default()
                         },
@@ -772,8 +812,7 @@ impl Controls {
             }
         };
         if planned.path.is_some()
-            && let Ok(to_setup) = crate::plan::setup_transform(input.resolved_setup)
-            && let Some(note) = crate::coverage_warning(&planned.omitted, &to_setup)
+            && let Some(note) = crate::coverage_warning(&planned.omitted)
         {
             planned
                 .execution
@@ -830,17 +869,22 @@ fn finish_rates(
     let feed = positive_number(op, &FEED)?;
     let plunge = positive_number(op, &PLUNGE)?;
     let rpm = positive_number(op, &SPINDLE_RPM)?;
-    let angle = entry_ramp_angle(op)?;
-    let ramp = match authored_number(op, &RAMP)?.filter(|&value| value > 0.0) {
-        Some(ramp) => ramp,
-        None => super::ramp_feed::entry_ramp_feed(
-            op.calculated(),
-            Some(rpm),
-            plunge,
-            feed,
-            machine,
-            angle,
-        ),
+    let ramp = if access::ramps_enabled(op)? {
+        let angle = entry_ramp_angle(op)?;
+        match authored_number(op, &RAMP)?.filter(|&value| value > 0.0) {
+            Some(ramp) => ramp,
+            None => super::ramp_feed::entry_ramp_feed(
+                op.calculated(),
+                Some(rpm),
+                plunge,
+                feed,
+                machine,
+                angle,
+            ),
+        }
+    } else {
+        // Any lateral approach in air uses the ordinary cutting rate.
+        feed
     };
     Ok(super::ramp_feed::Rates {
         feed,
@@ -968,6 +1012,10 @@ struct EntryPrefix<'a> {
 }
 
 impl Pattern for EntryPrefix<'_> {
+    fn guide_footprint(&self) -> GuideFootprint {
+        self.pattern.guide_footprint()
+    }
+
     fn requires_containment_overlap(&self) -> bool {
         self.pattern.requires_containment_overlap()
     }
@@ -1108,13 +1156,19 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 }
 
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
-    selection_with_rows(input, 0.0).map(|(selection, _)| selection)
+    selection_with_rows(input, 0.0).map(|selected| selected.selection)
+}
+
+struct SurfaceSelection {
+    selection: Selection,
+    expanded_target: bool,
+    opening_groups: Vec<(Option<bool>, Vec<chipwise_geom::FaceId>)>,
 }
 
 fn selection_with_rows(
     input: &NextPlanInput<'_>,
     allowance: f64,
-) -> Result<(Selection, bool), NextPlanError> {
+) -> Result<SurfaceSelection, NextPlanError> {
     let error = |message| input_error(input.operation, message);
     let kind = input.operation.kind();
     let target = contact_target(input.geometry).map_err(error)?;
@@ -1170,7 +1224,11 @@ fn selection_with_rows(
             });
         }
     }
-    Ok((selection, contact.expanded))
+    Ok(SurfaceSelection {
+        selection,
+        expanded_target: contact.expanded,
+        opening_groups: contact.opening_groups,
+    })
 }
 
 pub(super) fn selection_for_target(
@@ -1185,7 +1243,9 @@ pub(super) fn selection_for_target(
             return Err(error("Only one finishing boundary is supported.".into()));
         }
         (Some(boundary), None) => Some(authored_boundary(boundary, input.part).map_err(error)?),
-        (None, Some(rectangle)) => Some(containment_boundary(rectangle).map_err(error)?),
+        (None, Some(value)) => {
+            Some(containment_boundary(value, input.part, &input.frame).map_err(error)?)
+        }
         (None, None) => None,
     };
     let mut containment: Vec<_> = containment.into_iter().collect();
@@ -1262,17 +1322,53 @@ fn authored_boundary(value: &Value, part: &crate::Part) -> Result<Boundary, Stri
     })
 }
 
-fn containment_boundary(value: &Value) -> Result<Boundary, String> {
-    let bounds = ["minX", "maxX", "minY", "maxY"]
-        .map(|field| value[field].as_f64().filter(|n| n.is_finite()));
-    let [Some(x0), Some(x1), Some(y0), Some(y1)] = bounds else {
-        return Err("Containment needs finite X and Y bounds in setup coordinates".into());
+fn containment_boundary(
+    value: &Value,
+    part: &crate::Part,
+    frame: &Result<super::frame::OperationFrame, String>,
+) -> Result<Boundary, String> {
+    let spec = ContainmentSpec::parse(value)?;
+    spec.validate(None)?;
+    let geometry = match spec {
+        ContainmentSpec::Rectangle {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        } => rectangle(min_x, max_x, min_y, max_y)?,
+        ContainmentSpec::PickedEdges { edges } => {
+            let to_chart = frame.as_ref().map_err(Clone::clone)?.frame.inverse();
+            let mut projected = Vec::new();
+            for edge in &edges {
+                let (_, points) = part.native_edge_curve(edge)?;
+                projected.extend(points.into_iter().map(|p| {
+                    let p = to_chart
+                        .apply_point(PointIn::new(Point3::from_array(p)))
+                        .into_inner();
+                    Point2::new(p.x, p.y)
+                }));
+            }
+            // A diagonal edge-on projection can span both chart axes and still
+            // enclose no area. Require a witness away from the projected line.
+            let origin = projected[0];
+            let axis = projected
+                .iter()
+                .map(|p| *p - origin)
+                .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                .expect("resolved edges have vertices");
+            let length = axis.length();
+            if !projected
+                .iter()
+                .any(|p| axis.perp_dot(*p - origin).abs() > length * 1e-6)
+            {
+                return Err("Picked containment has no area in the operation plane.".into());
+            }
+            let bounds = Aabb2::from_points(projected);
+            rectangle(bounds.min.x, bounds.max.x, bounds.min.y, bounds.max.y)?
+        }
     };
-    if x0 >= x1 || y0 >= y1 {
-        return Err("Containment needs ordered X and Y bounds".into());
-    }
     Ok(Boundary {
-        geometry: rectangle(x0, x1, y0, y1)?,
+        geometry,
         tool: ToolContainment::Center,
         offset: 0.0,
     })
@@ -1781,10 +1877,8 @@ mod tests {
                 [steep.omitted.clone(), shallow.omitted.clone()].concat()
             );
             assert_eq!(
-                crate::coverage_warning(&joined.omitted, &|xyz| xyz).as_deref(),
-                Some(
-                    "Leaves 6 of 20 cuts uncut: they meet unroughed stock. Rough this area first."
-                )
+                crate::coverage_warning(&joined.omitted).as_deref(),
+                Some("Skipped 6 of 20 cuts because no clear entry was found.")
             );
         }
         // A record may name a pass no move is tagged with. It moves with its
@@ -1923,6 +2017,74 @@ mod tests {
         assert!(!holder.contains("Rough an entry opening"), "{holder}");
         let plain = refused(None, None);
         assert!(plain.contains("Rough an entry opening"), "{plain}");
+    }
+
+    #[test]
+    fn picked_containment_uses_the_current_operation_chart() {
+        use chipwise_geom::Unit3;
+
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let face_edges = |normal: [f64; 3]| {
+            let face = part.analysis["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["direction"] == serde_json::json!(normal))
+                .unwrap();
+            let id = face["id"].as_u64().unwrap() as usize;
+            part.face_chains(id).unwrap().remove(0).edges
+        };
+        let make_frame = |origin: [f64; 3], x: [f64; 3], y: [f64; 3]| {
+            let x = Unit3::new(super::Point3::from_array(x)).unwrap();
+            let y = Unit3::new(super::Point3::from_array(y)).unwrap();
+            Ok(super::super::frame::OperationFrame {
+                frame: super::Rigid::from_axes(super::Point3::from_array(origin), x, y, 1e-9)
+                    .unwrap(),
+                axis: Unit3::new(x.get().cross(y.get())).unwrap(),
+            })
+        };
+        let bounds = |value, frame| {
+            let boundary = super::containment_boundary(&value, &part, frame).unwrap();
+            assert_eq!(boundary.tool, super::ToolContainment::Center);
+            let super::BoundaryGeometry::Chart(outline) = boundary.geometry else {
+                panic!("expected an operation-chart rectangle");
+            };
+            [
+                outline.bounds().min.to_array(),
+                outline.bounds().max.to_array(),
+            ]
+        };
+        // Index the side of the plate towards the tool and use a shifted XYZ datum.
+        let side = serde_json::json!({"edges": face_edges([0., 1., 0.])});
+        let indexed = make_frame([2., 15., 1.], [1., 0., 0.], [0., 0., 1.]);
+        let check = |got: [[f64; 2]; 2], expected: [[f64; 2]; 2]| {
+            assert!(
+                got.into_iter()
+                    .flatten()
+                    .zip(expected.into_iter().flatten())
+                    .all(|(a, b)| (a - b).abs() < 1e-8),
+                "{got:?} != {expected:?}"
+            );
+        };
+        check(bounds(side.clone(), &indexed), [[-22., -1.], [18., 11.]]);
+
+        // The same side goes edge-on in a setup with an in-plane rotation.
+        // Both XY extents are still positive.
+        let t = std::f64::consts::FRAC_1_SQRT_2;
+        let edge_on = make_frame([0.; 3], [t, t, 0.], [-t, t, 0.]);
+        let reason = super::containment_boundary(&side, &part, &edge_on).unwrap_err();
+        assert!(reason.contains("no area"), "{reason}");
+
+        // A tilted setup uses the top's own height when projecting its edges.
+        let top = serde_json::json!({"edges": face_edges([0., 0., 1.])});
+        let tilted = make_frame([0., 0., 2.], [1., 0., 0.], [0., 0.6, 0.8]);
+        check(bounds(top, &tilted), [[-20., -1.], [20., 17.]]);
+
+        let manual = serde_json::json!({"minX":1, "maxX":3, "minY":-4, "maxY":5});
+        assert_eq!(bounds(manual.clone(), &indexed), bounds(manual, &tilted));
     }
 
     #[test]

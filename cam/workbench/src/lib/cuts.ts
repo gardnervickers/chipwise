@@ -44,7 +44,12 @@ export function compoundChips(widget: string, v: any, geo?: any): {label: string
       : source.kind === 'parallelLimits' ? 'Between two limits' : 'Silhouette of the part';
     return [{label, op:'clear'}];
   }
-  if (control === compound.containment) return v ? [{label:`Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`, op:'clear'}] : [];
+  if (control === compound.containment) {
+    if (!v) return [];
+    const label = v.edges?.length ? `Picked box · ${v.edges.length} edges`
+      : `Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`;
+    return [{label, op:'clear'}];
+  }
   if (control === compound.avoid) return (Array.isArray(v) ? v : []).map((z: any, i: number) => ({label:z.name || `Zone ${i + 1}`, op:`remove.${i}`}));
   return [];
 }

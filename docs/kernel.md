@@ -119,6 +119,40 @@ an edit. Choosing a fresh Pattern clears the old Linking choice. Pass angle
 applies to rows. Waterline's flat-area stepover controls the rows across
 detected flats, while axial spacing controls the levels on the walls.
 
+[Fixed-axis surface finishes](../crates/chipwise-cam/src/engine/next_surface/access.rs)
+use the same contact and access rules after indexing. Pick faces for the
+contact area, and use **Stock to leave** for a normal allowance. The
+[automatic depth](../crates/chipwise-cam/src/operation_targets/surface.rs)
+allows the rounded nose to reach an inclined face. A manual depth stops
+the tool tip. The
+[linker](../crates/chipwise-camcore/src/link/routes.rs) compares checked
+routes over the directed strokes. A connected run has a single entry and
+exit. **Preferred start** and **Preferred end** are points on the part.
+They influence the order and free loop seams within the operation's
+constraints. Coverage takes priority over proximity to those points.
+
+In Parallel and Waterline, **Machine over holes and pockets** defaults to
+on in Geometry. Pick the surrounding faces together. Each **Machine**
+group in Surface Manager inherits the operation setting until you set its
+own value. A face belongs to the last applicable group. Remaining picked
+faces form one group. With **Model surfaces**, use a Machine group to
+identify the surface to continue.
+
+The [opening resolver](../crates/chipwise-cam/src/engine/next_surface/openings.rs)
+continues a surface across openings completely surrounded by its group.
+Green patches in Geometry show the continuation. An open slot stays open.
+An explicit tool boundary still clips the passes, and Avoid still applies.
+The original part and incoming stock remain the basis for clearance.
+This choice makes no assumption that a bore has been drilled. Flat finish
+has its own controls for crossing a gap and machining its lower floor.
+
+Automatic leads look for a tangent approach from clear space. A custom
+lead can specify separate arrival and departure geometry. **Allow cutting
+ramps** permits a separate ramp or helix through stock. Turning it off
+still permits leads, surface cuts and turns that remove material. Review
+[the entry study](research/2026-12-18-parallel-finishing.md#entry-and-exit-on-prepared-stock)
+for the distinction and the effect of a preparation pass.
+
 [Mill slot](../crates/chipwise-cam/src/operation_targets/slot.rs) can use
 a planar round-ended floor with straight vertical walls even when the rim
 follows a curved surface. The lower boundary establishes the slot geometry.

@@ -105,13 +105,12 @@ impl Curve {
             && norm(sub(self.at(1.0 - 1e-12), self.to)) <= 1e-6
     }
 
-    pub fn chord_pieces(self, budget: f64) -> Option<usize> {
+    pub fn chord_pieces(self, budget: f64, kind: chipwise_toolpath::MoveKind) -> Option<usize> {
         // sagitta <= r * delta^2 / 8. A helix's axial coordinate is linear.
         let theta = (8.0 * budget / self.radius()).sqrt().min(1.0);
         let pieces = (self.sweep / theta).ceil();
-        (1.0..=100_000.0)
-            .contains(&pieces)
-            .then_some(pieces as usize)
+        let count = chipwise_kinematics::lower::arc_chords(kind, self.sweep, pieces as usize);
+        (1..=100_000).contains(&count).then_some(count)
     }
 }
 

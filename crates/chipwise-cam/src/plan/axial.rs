@@ -30,16 +30,24 @@ struct Omission {
     reason: OmissionReason,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum OmissionReason {
     MissingSeed,
     AmbiguousSeed,
     MissingExclusion,
     Inaccessible,
+    UnsuitableCounterboreFace,
+    UnrecognizedCounterboreWall,
     Occluded,
     OutsideContainment,
     Excluded,
+}
+
+#[derive(Default)]
+struct SeedDiagnostics {
+    inaccessible: HashSet<String>,
+    counterbore_faces: HashMap<u64, OmissionReason>,
 }
 
 pub(crate) fn geometry(
@@ -196,7 +204,19 @@ pub(crate) fn geometry(
         })
         .collect();
     let mut candidates = Vec::new();
-    let mut inaccessible = HashSet::new();
+    let mut diagnostics = SeedDiagnostics::default();
+    if operation.kind == OpKind::Counterbore {
+        diagnostics.counterbore_faces = targets
+            .faces
+            .iter()
+            .copied()
+            .chain(references.iter().filter_map(|(_, slot)| *slot))
+            .filter_map(|slot| {
+                let face = faces.get(&slot)?;
+                Some((slot, counterbore_face_issue(slot, face, all_features)))
+            })
+            .collect();
+    }
     let openings = if operation.kind == OpKind::Spot {
         spot::Openings::new(cx.mesh, &faces, all_features, |p| cx.frames[name].point(p))
     } else {
@@ -225,8 +245,10 @@ pub(crate) fn geometry(
                 hole, feature, &cx, name, operation, selection, &openings,
             )?),
             Err(_) => {
-                inaccessible.insert(id.to_owned());
-                inaccessible.extend(members.into_iter().map(face_id));
+                diagnostics.inaccessible.insert(id.to_owned());
+                diagnostics
+                    .inaccessible
+                    .extend(members.into_iter().map(face_id));
             }
         }
     }
@@ -237,9 +259,15 @@ pub(crate) fn geometry(
         &rim_picks,
         selection,
         tolerance,
-        &inaccessible,
+        &diagnostics,
     );
-    let unresolved = !omissions.is_empty();
+    let refusal = if omissions.is_empty() {
+        None
+    } else if operation.kind == OpKind::Counterbore {
+        Some(counterbore_refusal(&omissions))
+    } else {
+        Some("One or more selected hole references need repair in this setup.".to_owned())
+    };
     if !selection.containment.is_empty() {
         let boundary =
             crate::operation_targets::axial_boundary(part, setup, &selection.containment)?;
@@ -277,7 +305,7 @@ pub(crate) fn geometry(
         && omissions
             .iter()
             .any(|omission| matches!(omission.reason, OmissionReason::Occluded));
-    if !unresolved {
+    if refusal.is_none() {
         specialize_threads(operation, &mut selected, selection)?;
     }
     if !targets.features.is_empty()
@@ -311,9 +339,8 @@ pub(crate) fn geometry(
     if !rims.is_empty() {
         geometry["resolved_chains"] = json!(rims);
     }
-    if unresolved {
-        geometry["refusal"] =
-            json!("One or more selected hole references need repair in this setup.");
+    if let Some(refusal) = refusal {
+        geometry["refusal"] = json!(refusal);
     } else if blocked_all {
         geometry["refusal"] = json!("The selected holes are blocked from this approach.");
     }
@@ -363,6 +390,69 @@ fn face_ids(feature: &Value) -> Vec<u64> {
 
 fn face_id(face: u64) -> String {
     format!("face-{face}")
+}
+
+/// This classifies unresolved picks only. A cylindrical face or a hole
+/// feature membership alone does not establish a safe counterbore stage.
+fn counterbore_face_issue(slot: u64, face: &Value, features: &[Value]) -> OmissionReason {
+    let Some(diameter) = face["radius"]
+        .as_f64()
+        .filter(|_| face["kind"] == "cylinder")
+        .map(|radius| 2. * radius)
+    else {
+        return OmissionReason::UnsuitableCounterboreFace;
+    };
+    let mut wider_than_pilot = false;
+    for feature in features.iter().filter(|feature| {
+        feature["family"] == HOLE_FEATURE_FAMILY
+            && feature["faces"]
+                .as_array()
+                .is_some_and(|faces| faces.iter().any(|face| face.as_u64() == Some(slot)))
+    }) {
+        let record = &feature["record"];
+        if record["diameter"]
+            .as_f64()
+            .is_some_and(|pilot| diameter > pilot + LEVEL_EPS)
+        {
+            let Ok(steps) = steps_of(record) else {
+                return OmissionReason::UnsuitableCounterboreFace;
+            };
+            if steps
+                .iter()
+                .any(|(step, _)| (step - diameter).abs() <= LEVEL_EPS)
+            {
+                return OmissionReason::UnsuitableCounterboreFace;
+            }
+            wider_than_pilot = true;
+        }
+    }
+    if wider_than_pilot {
+        OmissionReason::UnrecognizedCounterboreWall
+    } else {
+        OmissionReason::UnsuitableCounterboreFace
+    }
+}
+
+fn counterbore_refusal(omissions: &[Omission]) -> String {
+    use OmissionReason::*;
+    let has = |reason| omissions.iter().any(|omission| omission.reason == reason);
+    let mut messages = Vec::new();
+    if has(MissingSeed) || has(MissingExclusion) {
+        messages.push("One or more selected hole references need repair in this setup.");
+    }
+    if has(AmbiguousSeed) {
+        messages.push("The selected reference matches multiple counterbore stages. Pick the wall or rim of the intended stage.");
+    }
+    if has(Inaccessible) {
+        messages.push("The selected hole cannot be approached in this orientation. Align the tool with the hole axis from the larger opening.");
+    }
+    if has(UnsuitableCounterboreFace) {
+        messages.push("The selected face does not identify a counterbore stage in this orientation. Pick the wall or rim of the larger bore.");
+    }
+    if has(UnrecognizedCounterboreWall) {
+        messages.push("The selected wider wall has no recognized counterbore stage. For an interrupted seat with a planar floor, select the floor for Adaptive Roughing and Flat Finish in this orientation.");
+    }
+    messages.join(" ")
 }
 
 fn stages(
@@ -901,17 +991,22 @@ fn select(
     rims: &RimPicks,
     selection: &AxialSelection,
     tolerance: f64,
-    inaccessible: &HashSet<String>,
+    diagnostics: &SeedDiagnostics,
 ) -> (Vec<Candidate>, Vec<Omission>) {
-    let bad_seed = |id: String, picked: Option<u64>| Omission {
-        reason: if inaccessible.contains(&id)
-            || picked.is_some_and(|face| inaccessible.contains(&face_id(face)))
+    let bad_seed = |id: String, picked: Option<u64>| {
+        let face_issue = picked
+            .and_then(|slot| diagnostics.counterbore_faces.get(&slot))
+            .copied();
+        let reason = if face_issue == Some(OmissionReason::UnrecognizedCounterboreWall) {
+            OmissionReason::UnrecognizedCounterboreWall
+        } else if diagnostics.inaccessible.contains(&id)
+            || picked.is_some_and(|face| diagnostics.inaccessible.contains(&face_id(face)))
         {
             OmissionReason::Inaccessible
         } else {
-            OmissionReason::MissingSeed
-        },
-        id,
+            face_issue.unwrap_or(OmissionReason::MissingSeed)
+        };
+        Omission { id, reason }
     };
     let mut omissions: Vec<_> = selection
         .exclude
@@ -1163,6 +1258,87 @@ mod tests {
     use super::*;
     use crate::DiameterRange;
 
+    #[test]
+    fn counterbore_distinguishes_unrecognized_walls_from_broken_face_references() {
+        let mut part = crate::analyse_step(include_bytes!(
+            "../../../../cam/fixtures/coupons/holes.step"
+        ))
+        .unwrap();
+        let setup = json!({
+            "id":"top", "rotation":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "origin_model":[0.,0.,0.], "stock":part.bbox,
+        });
+        let feature = part.analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|feature| feature["record"]["cbore"].is_object())
+            .unwrap();
+        let record = &part.analysis["features"][feature]["record"];
+        let diameter = record["cbore"]["diameter"].as_f64().unwrap();
+        let wall = face_ids(&part.analysis["features"][feature])
+            .into_iter()
+            .find(|id| part.analysis["faces"][*id as usize]["radius"] == diameter / 2.)
+            .unwrap();
+        let reference = part.face_reference(wall as usize).unwrap();
+        let floor = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| face["kind"] == "plane")
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let operation = Operation::new(OpKind::Counterbore);
+        let pick = |part: &crate::Part, faces, face_references| {
+            geometry(
+                &operation,
+                &OperationTargets {
+                    faces,
+                    face_references,
+                    ..Default::default()
+                },
+                part,
+                &setup,
+            )
+            .unwrap()
+        };
+        let valid = pick(&part, vec![wall], Vec::new());
+        assert_eq!(valid["diameter"], diameter, "{valid}");
+        assert!(valid["refusal"].is_null(), "{valid}");
+        let unsuitable = pick(&part, vec![floor], Vec::new());
+        assert_eq!(
+            unsuitable["axialOmissions"][0]["reason"],
+            "unsuitableCounterboreFace"
+        );
+
+        // Preserve the wall and reference, but model recognition of only a
+        // pilot from the far side, with no qualified enlargement.
+        let record = &mut part.analysis["features"][feature]["record"];
+        record["cbore"] = Value::Null;
+        record["axis"] = json!([0., 0., 1.]);
+        record["bottom"] = json!("unknown");
+        let invalid = pick(&part, vec![u64::MAX], vec![reference]);
+        assert_eq!(invalid["axialSites"], json!([]));
+        assert_eq!(invalid["axialOmissions"][0]["reason"], "missingSeed");
+        assert_eq!(
+            invalid["axialOmissions"][1]["reason"],
+            "unrecognizedCounterboreWall"
+        );
+        let refusal = invalid["refusal"].as_str().unwrap();
+        assert!(
+            refusal.contains("need repair") && refusal.contains("Flat Finish"),
+            "{refusal}"
+        );
+
+        let intact_only = pick(&part, vec![wall], Vec::new());
+        let refusal = intact_only["refusal"].as_str().unwrap();
+        assert!(
+            refusal.contains("planar floor") && !refusal.contains("repair"),
+            "{refusal}"
+        );
+    }
+
     fn candidate(id: &str, face: u64, diameter: f64, top: f64, bottom: f64) -> Candidate {
         Candidate {
             site: AxialSite {
@@ -1208,7 +1384,7 @@ mod tests {
                 &RimPicks::default(),
                 selection,
                 0.01,
-                &HashSet::new(),
+                &SeedDiagnostics::default(),
             );
             assert!(omitted.is_empty());
             matches
@@ -1282,7 +1458,7 @@ mod tests {
             &RimPicks::default(),
             &AxialSelection::default(),
             0.01,
-            &HashSet::new(),
+            &SeedDiagnostics::default(),
         );
         assert!(matched.is_empty());
         assert!(matches!(omissions[0].reason, OmissionReason::AmbiguousSeed));

@@ -27,10 +27,17 @@ export function targetSpec(op: any) {
   const kind = manifest.kind(op.kind);
   const fields = manifest.fields(op.kind);
   const t = kind?.schema?.targets;
-  const hasBoundary = fields.some((f: any) => widgetOf(f) === 'boundary' && f.editable) || Boolean(chainRole(t)?.chainKinds?.includes('closed'));
-  // A rectangle to stay inside gives way to a boundary where the kind has one.
-  const yields = (f: any) => widgetOf(f) === 'containment' && hasBoundary;
-  const lists = fields.filter((f: any) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
+  const boundary = fields.find((f: any) => widgetOf(f) === 'boundary' && f.editable);
+  const envelope = fields.find((f: any) => widgetOf(f) === 'containment');
+  const authored = (field: any) => field && stateOf(op.params?.[field.key]).value != null;
+  const yields = (f: any) => {
+    if (envelope?.pickList) {
+      return f === envelope && authored(boundary) && !authored(envelope)
+        || f === boundary && authored(envelope) && !authored(boundary);
+    }
+    return f === envelope && Boolean(boundary || chainRole(t)?.chainKinds?.includes('closed'));
+  };
+  const lists = fields.filter((f: any) => f.editable && f.pickList && compound[widgetOf(f)] && !yields(f));
   return {kind, fields, t, yields, lists};
 }
 
@@ -43,7 +50,7 @@ export function opGroups(op: any) {
   const previous = S.planned.get(op.id);
   const initialSettings = op.status === 'planning' && (!previous || previous.status === 'disabled');
   for (const f of fields) {
-    const authored = geometryInput(f) || f.family === 'tabs';
+    const authored = geometryInput(f) || f.family === 'tabs' || f.pick === 'finishPoint';
     if ((authored || f.type === 'bool') && f.editable && !(f.key in values) && f.default != null) {
       values[f.key] = {value:f.default, source:'default'};
     }

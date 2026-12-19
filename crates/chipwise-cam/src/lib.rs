@@ -43,6 +43,8 @@ pub mod plan;
 mod plan_warning;
 mod projection;
 pub use plan_warning::{PlanWarning, PlanWarningCode, WarningTarget};
+mod omissions;
+use omissions::coverage_warning;
 mod problems;
 mod publication;
 pub mod reimport;
@@ -2161,20 +2163,8 @@ fn plan_job(
                             }
                             if published.is_some() {
                                 outcome["status"] = json!("planned");
-                                if let Some(first) = result.omitted.first() {
-                                    let count: usize = result
-                                        .omitted
-                                        .iter()
-                                        .map(|cut| match cut.scope {
-                                            Omission::Piece => 1,
-                                            Omission::Band { left, .. } => left,
-                                        })
-                                        .sum();
-                                    outcome["cutOmissions"] = json!({
-                                        "count": count,
-                                        "firstReason": omission_reason(first),
-                                        "xyzPart": first.at().map(|point| point.to_array()),
-                                    });
+                                if let Some(gaps) = omissions::readout(&result.omitted) {
+                                    outcome["cutOmissions"] = gaps;
                                 }
                                 if !result.fixture_leftovers.is_empty() {
                                     outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
@@ -2299,6 +2289,12 @@ fn plan_job(
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
+                            if let engine::NextPlanError::Pipeline { source, .. } = &error
+                                && let Some(cut) = source.omitted.as_deref()
+                                && let Some(gaps) = omissions::readout(std::slice::from_ref(cut))
+                            {
+                                outcome["cutOmissions"] = gaps;
+                            }
                             outcome["reason"] = json!(error.reason(setup));
                             refusal = Some(error.finding());
                             outcome["diagnostic"] = error.diagnostic(setup);
@@ -2368,6 +2364,7 @@ fn plan_job(
                     "rotation": frame["rotation"],
                     "originModel": frame["origin_model"],
                     "stockBounds": frame["stock"],
+                    "partBounds": frame.get("selection_part_bounds").unwrap_or(&frame["part_bounds"]),
                 });
             }
             if let Some((planned, published)) = planned {
@@ -3062,6 +3059,7 @@ fn publish_operation(operation: &mut Operation, outcome: &Value) {
 
 fn remove_internal_mesh(target: &mut Value) {
     if let Some(target) = target.as_object_mut() {
+        operation_targets::surface::clear_support(target);
         for field in ["positions", "indices", "face_ranges"] {
             target.remove(field);
         }
@@ -4364,7 +4362,7 @@ fn collision_errors(
     for cut in omitted {
         match cut.scope {
             Omission::Band { .. } => {
-                if let Some(warning) = coverage_warning(std::slice::from_ref(cut), to_setup) {
+                if let Some(warning) = coverage_warning(std::slice::from_ref(cut)) {
                     errors.push(json!({"code":"no_entry", "text":warning}));
                 }
             }
@@ -4409,6 +4407,7 @@ fn skipped_left_out(error: &engine::NextPlanError, setup: &Value) -> Value {
         "status": "skipped",
         "reason": format!("No cuts: the tool cannot reach {reach}, so it is left uncut."),
         "diagnostic": error.diagnostic(setup),
+        "cutOmissions": omissions::readout(&pieces),
         "wall_leftovers": named_left_out(
             &pieces,
             to_setup.as_ref().map(|to_setup| to_setup as &dyn Fn([f64; 3]) -> [f64; 3]),
@@ -4445,76 +4444,6 @@ fn named_left_out(
             leftover
         })
         .collect()
-}
-
-/// What blocks the cuts an omission's refusal names, and what to do about
-/// it, from the refusal's finding code and whether it measured stock. A
-/// refusal with no advice of its own has none.
-fn coverage_advice(cut: &OmittedCut) -> Option<(&'static str, &'static str)> {
-    use chipwise_camcore::pipeline::plan_code as code;
-    const STOCK: (&str, &str) = ("meet unroughed stock", "Rough this area first.");
-    let finding = &cut.finding;
-    if finding.code.scope() != code::SCOPE {
-        return None;
-    }
-    match finding.code.name() {
-        code::ENTRY_BLOCKED if finding.observed.is_some() => Some(STOCK),
-        // The tool cannot lift out of the previous cut for stock above its
-        // flutes, which roughing removes.
-        code::ENTRY_WITHDRAWAL => Some(STOCK),
-        code::ENTRY_HOLDER => Some((
-            "would bring the tool's shank or holder onto stock above the part",
-            "Use a longer stickout, or face the top first.",
-        )),
-        code::AVOID_ZONE => Some((
-            "would cross a protected floor",
-            "Change the pass angle or finish that floor separately.",
-        )),
-        code::FINAL_RETRACT => Some((
-            "end where the tool cannot lift out",
-            "Use a tool with longer flutes or reach.",
-        )),
-        _ => None,
-    }
-}
-
-/// One warning for a finish that left cuts without a way in: how much it
-/// finishes and what blocks the rest, from the bands of partial coverage
-/// among `omitted`. A toolpath linked in bands has one for each, counted
-/// together; the reason is that of the band that left the most cuts.
-pub(crate) fn coverage_warning(
-    omitted: &[OmittedCut],
-    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
-) -> Option<String> {
-    let (mut missed, mut total, mut reason) = (0, 0, None::<(usize, &OmittedCut)>);
-    for cut in omitted {
-        let Omission::Band { left, of } = cut.scope else {
-            continue;
-        };
-        if reason.is_none_or(|(most, _)| left > most) {
-            reason = Some((left, cut));
-        }
-        missed += left;
-        total += of;
-    }
-    let (_, cut) = reason?;
-    let finished = (100 * total.saturating_sub(missed) + total / 2) / total.max(1);
-    Some(match coverage_advice(cut) {
-        Some((blocked, advice)) if 2 * missed > total => {
-            format!("Finishes only {finished}% of the faces: most cuts {blocked}. {advice}")
-        }
-        Some((blocked, advice)) => {
-            format!("Leaves {missed} of {total} cuts uncut: they {blocked}. {advice}")
-        }
-        None => {
-            let place = cut.at().map_or_else(String::new, |at| {
-                let [x, y, z] = to_setup(at.to_array()).map(plan::r);
-                format!(" At setup X{x:.3}, Y{y:.3}, Z{z:.3} mm:")
-            });
-            let why = omission_reason(cut);
-            format!("{finished}% of the faces finished; the rest have no clear entry.{place} {why}")
-        }
-    })
 }
 
 /// The share of a path's feed time spent before the point nearest `at`.
@@ -4711,8 +4640,7 @@ mod avoidance_tests {
         assert_eq!(errors[1]["code"], "no_entry");
         assert_eq!(
             errors[1]["text"],
-            "80% of the faces finished; the rest have no clear entry. \
-             At setup X20.000, Y0.000, Z0.000 mm: No admissible entry reaches this piece."
+            "Skipped 2 of 10 cuts because no clear entry was found."
         );
         let outcome: OperationOutcome = serde_json::from_value(json!({
             "id":"op", "setup":"top", "status":"planned", "errors": errors,
@@ -4745,32 +4673,33 @@ mod avoidance_tests {
         let entry = "No admissible entry, lead-in or link reaches this piece.";
         let stock = no_entry(at, None, Some(2.0), entry);
         let holder = |height| no_entry(at, Some(EntryBlock::Holder), height, entry);
-        let warning = |bands: &[_]| super::coverage_warning(bands, &|xyz| xyz).unwrap();
+        let warning = |bands: &[_]| super::coverage_warning(bands).unwrap();
         assert_eq!(
             warning(&[band(stock.clone(), 6, 8), band(holder(None), 1, 2)]),
-            "Finishes only 30% of the faces: most cuts meet unroughed stock. Rough this area first."
+            "Skipped 7 of 10 cuts (6 because no clear entry was found, 1 because shank or holder clearance at entry was not verified)."
         );
-        let holder_advice = "Leaves 2 of 10 cuts uncut: they would bring the tool's shank or \
-                             holder onto stock above the part. Use a longer stickout, or face the top first.";
+        let holder_advice =
+            "Skipped 2 of 10 cuts because shank or holder clearance at entry was not verified.";
         assert_eq!(warning(&[band(holder(None), 2, 10)]), holder_advice);
-        // Stock measured where the holder meets it does not make it a
-        // roughing problem, and other words keep the class.
         assert_eq!(warning(&[band(holder(Some(2.0)), 2, 10)]), holder_advice);
         let mut reworded = holder(Some(2.0));
         reworded.finding.detail = Some("Incoming stock stands 9 mm above the tip.".into());
         assert_eq!(warning(&[band(reworded, 2, 10)]), holder_advice);
-        // Words that once named a class do not make one.
-        let unnamed = no_entry(at, None, None, "Incoming stock stands near an avoid zone.");
-        assert_eq!(
-            warning(&[band(unnamed, 1, 4)]),
-            "75% of the faces finished; the rest have no clear entry. At setup X1.000, Y2.000, \
-             Z3.000 mm: Incoming stock stands near an avoid zone."
-        );
-        let unplaced = no_entry(None, None, None, entry);
-        assert_eq!(
-            warning(&[band(unplaced, 1, 4)]),
-            format!("75% of the faces finished; the rest have no clear entry. {entry}")
-        );
+        // Neither a stock height nor a message proves the stock was excessive.
+        for cut in [
+            stock.clone(),
+            no_entry(
+                None,
+                None,
+                None,
+                "Incoming stock stands near an avoid zone.",
+            ),
+        ] {
+            assert_eq!(
+                warning(&[band(cut, 1, 4)]),
+                "Skipped 1 of 4 cuts because no clear entry was found."
+            );
+        }
         let refused = |refusal| {
             let cut = left_out(
                 at,
@@ -4780,18 +4709,18 @@ mod avoidance_tests {
             );
             warning(&[band(cut, 1, 4)])
         };
-        assert!(refused(LinkRefusal::AvoidZone).contains("would cross a protected floor"));
-        assert!(refused(LinkRefusal::FinalRetract).contains("end where the tool cannot lift out"));
+        assert!(refused(LinkRefusal::AvoidZone).contains("protected zone"));
+        assert!(refused(LinkRefusal::FinalRetract).contains("no clear final retract"));
         let withdrawal = no_entry(
             at,
             Some(EntryBlock::Withdrawal { clearance_mm: 0.2 }),
             None,
             entry,
         );
-        assert!(warning(&[band(withdrawal, 1, 4)]).contains("meet unroughed stock"));
+        assert!(warning(&[band(withdrawal, 1, 4)]).contains("withdrawal from the previous cut"));
         // Pieces alone make no coverage warning.
-        assert!(super::coverage_warning(&[stock], &|xyz| xyz).is_none());
-        assert!(super::coverage_warning(&[], &|xyz| xyz).is_none());
+        assert!(super::coverage_warning(&[stock]).is_none());
+        assert!(super::coverage_warning(&[]).is_none());
     }
 
     /// A pencil or rest finish that keeps no collision names the pieces it

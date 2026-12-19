@@ -1051,6 +1051,8 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
         },
         schedule: ScheduleOptions {
             ordering: OrderingMode::InsideOut,
+            preferred_start: Some(Point3::X),
+            preferred_end: Some(Point3::Y),
             allow_reverse: true,
             allow_reseam: true,
             winding_balance: Some(WindingBalance { axis: Unit3::Z }),
@@ -1059,6 +1061,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
         },
         entry: EntryOptions {
             styles: vec![EntryStyle::Plunge],
+            local_ramp_starts: true,
             disable_fixture_ramps: true,
         },
         leads: LeadOptions {
@@ -1073,6 +1076,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
             side: LeadSide::Left,
             require_lateral: true,
             cutting: true,
+            at_run_ends: true,
         },
         transfers: TransferOptions {
             prefer_local_link: true,
@@ -1088,6 +1092,7 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
             drop_beside_stock_rim: 0.75,
             drop_approach_angle: Some(0.05),
             cutting_step_max_length: 2.5,
+            row_turn_extension: Some(1.5),
             full_retract_between_pieces: true,
             rapid_air_links: true,
             air_feed_mm_min: Some(2500.),
@@ -1154,4 +1159,62 @@ fn link_policy_round_trips_all_groups_but_excludes_runtime_state() {
     }
     assert!(serde_json::from_str::<LinkOptions>(r#"{"entry":[],"entry":[]}"#).is_err());
     assert!(serde_json::from_str::<LinkOptions>(r#"{"entry_probe":true}"#).is_err());
+}
+
+#[test]
+fn guide_footprint_is_part_of_the_pattern_contract() {
+    use chipwise_camcore::pattern::{GuideFootprint, Pass, PatternCtx};
+    use chipwise_camcore::pipeline::PlanError;
+
+    // Same parameters and pattern identity. Only the guide domain
+    // differs, so it cannot reuse the other pattern's projected rows.
+    struct Guides(ParallelLines, GuideFootprint);
+    impl Pattern for Guides {
+        fn guide_footprint(&self) -> GuideFootprint {
+            self.1
+        }
+
+        fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            self.0.generate(ctx)
+        }
+        fn fingerprint(&self, h: &mut FingerprintHasher) {
+            self.0.fingerprint(h)
+        }
+    }
+    with_case(|job, env| {
+        let hybrid = Guides(pattern(0.25), GuideFootprint::Mixed);
+        let direct = Guides(pattern(0.25), GuideFootprint::Tip);
+        let mixed = key(&job.with_pattern(&hybrid).as_input(), &env);
+        let tip = key(&job.with_pattern(&direct).as_input(), &env);
+        assert_ne!(key(&job, &env), mixed);
+        assert_ne!(key(&job, &env), tip);
+        assert_ne!(mixed, tip);
+    });
+}
+
+#[test]
+fn drive_surface_follows_selection_and_pattern_replacements_and_keys_resolution() {
+    with_case(|job, env| {
+        let shape = |height, face| {
+            let patch = mesh(height, face);
+            let drive = Bvh::new(&patch);
+            let selection = Selection::default();
+            let selected = job.with_selection(&selection).with_drive_surface(&drive);
+            let input = selected.as_input();
+            let direct = key(&input, &env);
+            assert_eq!(
+                key(&input.with_pattern(job.pattern).as_input(), &env),
+                direct
+            );
+            assert_eq!(
+                key(&input.with_selection(&selection).as_input(), &env),
+                direct
+            );
+            direct
+        };
+        let base = shape(0., FaceId(0));
+        assert_ne!(base, key(&job, &env));
+        assert_ne!(base, shape(0.1, FaceId(0)));
+        assert_ne!(base, shape(0., FaceId(1)));
+    });
 }

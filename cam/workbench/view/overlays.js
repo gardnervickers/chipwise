@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 
 export const LOOKS = {saved:0x8fd6ff, draft:0xff8a2a, proposed:0xb98cff};
+export const SURFACE_PATCH_COLOR = '#6edb86';
 // The kinds of line in draw order: a later kind lies over an earlier one.
 const KINDS = ['saved', 'draft', 'proposed'];
 // A proposed line's dash and gap, in CSS pixels along the screen.

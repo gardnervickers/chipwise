@@ -34,6 +34,8 @@ const END: Point3 = Point3::new(6.0, 0.0, 0.0);
 mod ramps;
 #[path = "link/seams.rs"]
 mod seams;
+#[path = "link/sweeps.rs"]
+mod sweeps;
 
 struct Row(Vec<PoseSample>);
 
@@ -1744,12 +1746,38 @@ fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
         error.finding().limit,
         Some(entry_options(Vec::new()).stock.margin)
     );
-    // The refusal stands where the tool is stuck.
+    // The withdrawal witness belongs to the preceding pass, while the
+    // rejected cut is on a different row.
     assert_eq!(error.location, Some(END), "{error}");
+    let trace = &error.omitted.as_deref().unwrap().traces[0];
+    assert_eq!(trace.code.as_str(), "plan.entry_withdrawal");
+    assert_eq!(trace.tips[0], far.to_array());
+    assert!(error.left_out.is_empty());
     assert_eq!(
         error.message,
         "No admissible entry, lead-in or link reaches this piece. Could not verify clearance above the flutes while lifting out of the previous pass. Try longer flutes or rough the wall first."
     );
+}
+
+#[test]
+fn a_fatal_final_retract_locates_the_last_cut_without_making_it_skippable() {
+    let stock = AnalyticStock::new(projecting_lip(1.0), BUDGET.total()).unwrap();
+    let mut policy = entry_options(Vec::new());
+    policy.stock.local_clearance = true;
+    let error = linked_pattern(
+        &undercut_tool(),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        policy,
+        None,
+        &Row::new([START, END], Unit3::Z),
+    )
+    .unwrap_err();
+    assert_eq!(error.link_refusal, Some(LinkRefusal::FinalRetract));
+    assert!(error.left_out.is_empty());
+    let cut = error.omitted.unwrap();
+    assert_eq!(cut.traces[0].tips.last(), Some(&END.to_array()));
 }
 
 /// Rows linked with `skip_unlinkable` under the lip at `END`.
@@ -1841,6 +1869,24 @@ fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
     assert!(code(&band).starts_with("plan.entry_"), "{band:?}");
     assert!(band.at().is_some(), "{band:?}");
     assert_eq!(report.omitted[0], band);
+    assert!(piece.counted_in_band);
+    assert_eq!(
+        band.causes,
+        [
+            (band.finding.code.clone(), 1),
+            (piece.finding.code.clone(), 1)
+        ]
+    );
+    assert_eq!(band.traces.len(), 2);
+    let entry = &band.traces[0];
+    assert_eq!(entry.tips[0], inside.to_array());
+    assert_eq!(
+        entry.tips.last(),
+        Some(&(inside + Vec3::X * 0.3).to_array())
+    );
+    let exit = &band.traces[1];
+    assert_eq!(exit.code.as_str(), "plan.final_retract");
+    assert_eq!(exit.tips.last(), Some(&END.to_array()));
 }
 
 #[test]
@@ -2854,6 +2900,43 @@ fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn a_fully_rejected_band_bounds_preview_geometry_but_refuses_every_row() {
+    let stock = blank(0.9);
+    let tool = fluted(0.8, 0.25, 3.0);
+    let mut options = entry_options(Vec::new());
+    options.schedule.allow_partial_coverage = true;
+    options.stock.linking = StockLinking::Incoming;
+    let n = OmittedCut::MAX_TRACES + 2;
+    let rows = Rows(
+        (0..n)
+            .map(|i| {
+                let shift = Vec3::Y * (i as f64 / n as f64);
+                Row::new([START + shift, END + shift], Unit3::Z)
+            })
+            .collect(),
+    );
+    let error = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        options,
+        None,
+        &rows,
+    )
+    .unwrap_err();
+    assert!(error.left_out.is_empty(), "a failure must remain a refusal");
+    let band = error.omitted.unwrap();
+    assert_eq!(band.scope, Omission::Band { left: n, of: n });
+    assert_eq!(band.causes, [(band.finding.code.clone(), n)]);
+    assert_eq!(band.traces.len(), OmittedCut::MAX_TRACES);
+    for (i, trace) in band.traces.iter().enumerate() {
+        assert_eq!(trace.code.as_str(), "plan.entry_holder");
+        assert_eq!(trace.tips[0], rows.0[i].0[0].tip.to_array());
+    }
 }
 
 #[test]

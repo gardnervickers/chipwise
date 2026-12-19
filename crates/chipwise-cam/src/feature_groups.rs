@@ -11,6 +11,7 @@ use crate::{Part, spec::OpKind};
 pub const ADDITIONAL_AXIAL_STOCK: &str = "additionalAxialStock";
 pub const ADDITIONAL_CLEARANCE: &str = "additionalClearance";
 pub const CUT_OVER_HOLES: &str = "cutOverHoles";
+pub const MACHINE_OVER_OPENINGS: &str = crate::spec::settings::MACHINE_OVER_OPENINGS.client;
 pub const WALL_FLOOR_CLEARANCE: &str = "leaveFloors";
 const FLAT_KEYS: &[&str] = &[ADDITIONAL_AXIAL_STOCK, CUT_OVER_HOLES];
 const WALL_KEYS: &[&str] = &[WALL_FLOOR_CLEARANCE];
@@ -495,6 +496,7 @@ pub(crate) struct ResolvedSurfaceAssignment {
     pub role: SurfaceRole,
     pub faces: Vec<FaceId>,
     pub clearance_mm: f64,
+    pub machine_over_openings: Option<bool>,
 }
 
 /// Verify the edit against the same rules used when planning.
@@ -532,16 +534,29 @@ pub(crate) fn resolve_surface(
         if !selectors.insert((entry.role, faces.clone())) {
             return Err(format!("{} duplicates the same faces and role.", name()));
         }
-        let additional = match (entry.role, entry.params.len()) {
-            (_, 0) => 0.0,
-            (SurfaceRole::Avoid, 1) if entry.params.contains_key(ADDITIONAL_CLEARANCE) => entry
-                .params[ADDITIONAL_CLEARANCE]
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .ok_or_else(|| format!("{} needs a finite additional clearance.", name()))?,
+        let (additional, machine_over_openings) = match (entry.role, entry.params.len()) {
+            (_, 0) => (0.0, None),
+            (SurfaceRole::Avoid, 1) if entry.params.contains_key(ADDITIONAL_CLEARANCE) => (
+                entry.params[ADDITIONAL_CLEARANCE]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("{} needs a finite additional clearance.", name()))?,
+                None,
+            ),
+            (SurfaceRole::Machine, 1) if entry.params.contains_key(MACHINE_OVER_OPENINGS) => {
+                let enabled = entry.params[MACHINE_OVER_OPENINGS]
+                    .as_bool()
+                    .ok_or_else(|| {
+                        format!(
+                            "{} needs Machine over holes and pockets to be true or false.",
+                            name()
+                        )
+                    })?;
+                (0.0, Some(enabled))
+            }
             _ => return Err(format!("{} has settings unsupported by this role.", name())),
         };
-        rows.push((entry.role, additional));
+        rows.push((entry.role, additional, machine_over_openings));
         for face in faces {
             winners.insert(face, row);
         }
@@ -553,7 +568,7 @@ pub(crate) fn resolve_surface(
     faces_by_row
         .into_iter()
         .map(|(row, faces)| {
-            let (role, additional) = rows[row];
+            let (role, additional, machine_over_openings) = rows[row];
             let clearance_mm = if role == SurfaceRole::Avoid {
                 base + additional
             } else {
@@ -570,6 +585,7 @@ pub(crate) fn resolve_surface(
                 role,
                 faces,
                 clearance_mm,
+                machine_over_openings,
             })
         })
         .collect()
@@ -579,6 +595,39 @@ pub(crate) fn resolve_surface(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn surface_opening_overrides_follow_the_winning_machine_assignment() {
+        let faces = BTreeSet::from([FaceId(1), FaceId(2), FaceId(3), FaceId(4), FaceId(5)]);
+        let mut overrides: Vec<GroupOverride> = serde_json::from_value(json!([
+            {"selector":{"faces":[1, 2, 3]},"params":{"machineOverOpenings":false}},
+            {"selector":{"faces":[2, 4]},"params":{"machineOverOpenings":true}},
+            {"selector":{"faces":[3]},"role":"avoid","params":{}},
+            {"selector":{"faces":[5]},"params":{}}
+        ]))
+        .unwrap();
+        let resolve =
+            |rows: &[GroupOverride]| resolve_surface(OpKind::ParallelFinish, &faces, rows, 0.1);
+        let rows = resolve(&overrides).unwrap();
+        assert_eq!(rows[0].faces, [FaceId(1)]);
+        assert_eq!(rows[0].machine_over_openings, Some(false));
+        assert_eq!(rows[1].faces, [FaceId(2), FaceId(4)]);
+        assert_eq!(rows[1].machine_over_openings, Some(true));
+        assert_eq!(rows[2].role, SurfaceRole::Avoid);
+        assert_eq!(rows[2].machine_over_openings, None);
+        assert_eq!(rows[3].machine_over_openings, None);
+
+        overrides[1]
+            .params
+            .insert(MACHINE_OVER_OPENINGS.into(), Value::Null);
+        assert!(resolve(&overrides).is_err());
+        overrides[1].params.clear();
+        assert_eq!(resolve(&overrides).unwrap()[1].machine_over_openings, None);
+        overrides[2]
+            .params
+            .insert(MACHINE_OVER_OPENINGS.into(), Value::Bool(true));
+        assert!(resolve(&overrides).is_err());
+    }
 
     fn wall_override(faces: &[u32], clearance: f64) -> GroupOverride {
         GroupOverride {

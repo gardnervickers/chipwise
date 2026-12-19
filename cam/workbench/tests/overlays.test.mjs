@@ -127,6 +127,33 @@ function bareViewport() {
   return view;
 }
 
+test('virtual patches use the setup frame, hide in playback and dispose on setup removal', () => {
+  const view = bareViewport();
+  const s = view.setup('indexed');
+  const frame = {originModel:[1, 2, 3], rotation:[[0, -1, 0], [1, 0, 0], [0, 0, 1]]};
+  const mesh = {vertices:[[2, 3, 4], [3, 3, 4], [2, 4, 5]], triangles:[[2, 0, 1]]};
+  view.setSurfacePatches('indexed', frame, mesh);
+  const patches = view.surfacePatches;
+  s.group.updateMatrixWorld();
+  const point = new THREE.Vector3().fromBufferAttribute(patches.geometry.attributes.position, 0);
+  point.applyMatrix4(patches.matrixWorld);
+  assert.ok(point.distanceTo(new THREE.Vector3(-1, 1, 1)) < 1e-8);
+  assert.deepEqual([...patches.geometry.index.array], [2, 0, 1]);
+  assert.equal(patches.parent, s.group);
+  assert.ok(patches.material.depthTest);
+  assert.equal(patches.material.depthWrite, false);
+  view.setLive(true);
+  assert.equal(patches.visible, false);
+  view.setLive(false);
+  assert.equal(patches.visible, true);
+  let freed = 0;
+  for (const resource of [patches.geometry, patches.material]) resource.addEventListener('dispose', () => freed++);
+  view.clearSetups();
+  assert.equal(patches.parent, null);
+  assert.equal(view.surfacePatches, null);
+  assert.equal(freed, 2);
+});
+
 // Loads a part of three triangles, faces 7, 8 and 9, into a setup, as the
 // server's mesh would arrive.
 async function withPart(view, id) {
@@ -306,4 +333,34 @@ test('retiring a timeline removes the obsolete stock from the scene', () => {
   assert.equal(disposed, 1);
   assert.equal(setup.volume, null);
   assert.ok(view.need);
+});
+
+test('omitted cut dots follow only their setup and stay out of playback and collision stops', async () => {
+  const view = bareViewport();
+  await withPart(view, 'a');
+  await withPart(view, 'b');
+  view.activate('a', false);
+  const points = [[1, 2, 3], [2, 4, 6], [12, 3, 1]];
+  const causes = [{points, color:'#efac33'}, {points:[[4, 7, 5]], color:'#abcdef'}];
+  view.setCutGaps('a', causes);
+  const gaps = view.cutGaps;
+  assert.equal(gaps.parent, view.setups.get('a').group);
+  assert.equal(gaps.children.length, 2);
+  const [dots, other] = gaps.children;
+  assert.equal(dots.isPoints, true);
+  assert.equal(dots.material.depthTest, false);
+  assert.deepEqual(Array.from(dots.geometry.attributes.position.array), points.flat());
+  assert.notEqual(dots.material.color.getHex(), other.material.color.getHex());
+  assert.equal(view.setups.get('a').errors?.children?.length ?? 0, 0);
+  view.activate('b', false);
+  assert.equal(gaps.parent.visible, false);
+  view.activate('a', false);
+  view.reveal();
+  assert.equal(gaps.visible, false);
+  view.emphasize();
+  assert.equal(gaps.visible, true);
+  view.setCutGaps('b', causes);
+  assert.equal(gaps.parent, null);
+  view.setCutGaps(null);
+  assert.equal(view.cutGaps, null);
 });

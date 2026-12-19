@@ -39,7 +39,9 @@ pub use fingerprint::{
 };
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
-pub use linker::{DirectRetractLinker, Linked, Linker, Omission, OmittedCut, ResolvedPasses};
+pub use linker::{
+    DirectRetractLinker, Linked, Linker, Omission, OmissionTrace, OmittedCut, ResolvedPasses,
+};
 pub use machine_obstacles::{LazyStockDistance, MachineObstacles};
 pub use prepared::{PathCollision, PreparedPreview, preview_prepared};
 pub use resolve::{

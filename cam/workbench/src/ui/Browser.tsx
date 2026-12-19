@@ -158,7 +158,7 @@ function OpRow({op, setup, drag}: {op: any, setup: string, drag: Drag}) {
   const changed = cq ? [cq.cuts === 'stopped' && 'No longer cuts', cq.cuts === 'started' && 'Now cuts',
     cq.selection && 'Selection changed', cq.moved && 'Moved'].filter(Boolean).join(' · ') : '';
   const said = changed && <span class={cx('cq', cq.cuts && 'cuts')} title={cq.cuts === 'stopped' ? shown.reason ?? undefined : undefined}>{changed}</span>;
-  const note = !off && shown.status === 'generated' && pathNotes(shown.readouts)[0];
+  const note = !off && !previous && shown.status === 'generated' && pathNotes(shown.readouts)[0];
   let sub;
   if (draft) sub = <small>{said}{needsLine(draftNeedsOf(op)) || 'Planning'}</small>;
   else if (state && !off) sub = <small>{said}{rowText(state, state === 'calc' ? elapsed(plan) : '')}</small>;

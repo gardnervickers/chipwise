@@ -63,6 +63,11 @@ const COUPONS: [(&str, &[u8], usize); 3] = [
     ),
 ];
 
+const TOP_PREP: FloorPreparation = FloorPreparation {
+    skin_mm: 0.2,
+    at_model_top: true,
+};
+
 #[test]
 fn contact_is_an_equivalent_width_even_at_a_point_outside_the_part() {
     use chipwise_camcore::pipeline::{PlanError, Stage};
@@ -87,7 +92,7 @@ fn contact_is_an_equivalent_width_even_at_a_point_outside_the_part() {
         observed_mm: Some(4.),
         stock_above_tip_mm: None,
     });
-    let diagnostic = floor_link_error(source.into(), &setup, true).diagnostic(&setup);
+    let diagnostic = floor_link_error(source.into(), &setup, true, TOP_PREP).diagnostic(&setup);
     assert_eq!(diagnostic["finishStockLimit"], "equivalentWidth");
     assert!(diagnostic.get("finishStockObservedMm").is_none());
     assert_eq!(diagnostic["equivalentSideWidthMm"], 4.);
@@ -122,7 +127,16 @@ fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() 
         observed_mm: Some(1.17),
         stock_above_tip_mm: None,
     });
-    let diagnostic = floor_link_error(source.into(), &setup, false).diagnostic(&setup);
+    let diagnostic = floor_link_error(
+        source.into(),
+        &setup,
+        false,
+        FloorPreparation {
+            skin_mm: 0.12,
+            at_model_top: false,
+        },
+    )
+    .diagnostic(&setup);
     assert_eq!(diagnostic["code"], "finish_stock");
     assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
     assert_eq!(diagnostic["finishStockObservedMm"], 1.17);
@@ -132,7 +146,9 @@ fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() 
     assert!(detail.starts_with(
         "Incoming stock stands 1.17 mm above the floor at setup X4.00, Y5.00, Z-1.00 mm."
     ));
-    assert!(detail.contains("Rough this area first"));
+    assert!(detail.contains("Adaptive Roughing in the same orientation"));
+    assert!(detail.contains("0.12 mm above the programmed cut"));
+    assert!(!detail.contains("overhang"));
     assert!(!detail.contains("Reworded"));
 
     let mut unresolved = PlanError::new(
@@ -149,7 +165,8 @@ fn flat_finish_depth_advice_uses_the_measurement_independent_of_error_wording() 
         observed_mm: None,
         stock_above_tip_mm: None,
     });
-    let diagnostic = floor_link_error(unresolved.into(), &setup, false).diagnostic(&setup);
+    let diagnostic =
+        floor_link_error(unresolved.into(), &setup, false, TOP_PREP).diagnostic(&setup);
     assert_eq!(diagnostic["code"], "finish_stock_unresolved");
     assert_eq!(diagnostic["at"], json!({"frame":"setup","xyz":[4.,5.,-1.]}));
     assert!(diagnostic.get("finishStockObservedMm").is_none());
@@ -258,7 +275,7 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                     assert!(
                         notes.iter().any(|note| note.starts_with(
                             "Finishing through more stock than a finish takes. Incoming stock stands 1.00 mm above the floor at setup"
-                        ) && note.contains("Rough this area first")),
+                        ) && note.contains("Rough this area first") && note.contains("cutter overhang")),
                         "{notes:?}"
                     );
                     let mut grouped = operation.clone();
@@ -493,6 +510,10 @@ fn flat_finish_default_coupon_operations_on_precleared_stock() {
                             panic!("one selected level")
                         };
                         assert!((plane.nominal_floor_z - depth).abs() < 1e-6);
+                        // Each coupon has a top and an enclosed floor, including
+                        // both sides of the flip coupon with opposite tool axes.
+                        let prep = FloorPreparation::for_goal(goal, setup);
+                        assert_eq!(prep.at_model_top, depth == -1., "{sample} {depth}");
                         assert!(!plane.faces.is_empty());
                         let to_chart = goal.frame.frame.inverse();
                         let path = planned.path.as_ref().unwrap();

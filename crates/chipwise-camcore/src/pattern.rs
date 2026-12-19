@@ -273,6 +273,20 @@ impl SchedulingConstraints {
     }
 }
 
+/// Chart area a pattern needs from a selected face. This only establishes
+/// where to generate candidate guides. The resolver checks each guide's
+/// actual tip or contact separately, including any authored containment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideFootprint {
+    /// The unshifted face shadow. Use for tip guides and for strategies
+    /// that derive contact positions directly from the mesh or level set.
+    Tip,
+    /// Project every guide onto contact with the operation's projection.
+    Contact,
+    /// The pattern can mix projected and independently positioned guides.
+    Mixed,
+}
+
 /// A reusable operation pattern. Results have stable IDs and traversal order.
 pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
@@ -327,6 +341,11 @@ pub trait Pattern: Send + Sync {
         _scheduling: Option<SchedulingConstraints>,
     ) -> Option<Result<Vec<Pass>, PlanError>> {
         None
+    }
+
+    /// The default searches both the face shadow and projected tool reach.
+    fn guide_footprint(&self) -> GuideFootprint {
+        GuideFootprint::Mixed
     }
 
     /// Require a filled containment selection to overlap the incoming stock,
@@ -393,6 +412,13 @@ pub trait Pattern: Send + Sync {
     fn operation_selection(&self) -> Option<&Selection> {
         None
     }
+
+    /// Operation-local surface used to locate cutting contacts. A drive
+    /// surface has no authority to change the clearance scene or stock.
+    #[doc(hidden)]
+    fn drive_surface(&self) -> Option<&chipwise_geom::Bvh<'_>> {
+        None
+    }
 }
 
 /// Direction of successive parallel rows.
@@ -441,6 +467,10 @@ fn row_tangent(angle: f64) -> Vec2 {
 }
 
 impl Pattern for ParallelLines {
+    fn guide_footprint(&self) -> GuideFootprint {
+        GuideFootprint::Contact
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         h.write_str("chipwise/parallel-lines");
         h.write_f64(self.angle);

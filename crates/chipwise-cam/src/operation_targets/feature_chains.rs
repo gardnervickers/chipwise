@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{SurfaceTargets, geometry_without_chains};
 use crate::{
     GeometryChain, Operation, OperationTargets, plan,
-    spec::{OpKind, targets as kinds},
+    spec::{OpKind, Resolution, targets as kinds},
 };
 
 /// Return the actual trimming wires of the selected machining levels, including islands.
@@ -339,13 +339,13 @@ pub(super) fn slot_rim(
         .or_else(|_| super::guide_chains::capsule_rim(slot, surface, rim_z))
 }
 
-/// Compose per-face regions only when the machining faces share one level.
-/// A stacked or curved drive-surface selection remains three-dimensional.
+/// Resolve the contact targets and the wires available as reusable chains.
 pub(super) fn surface_geometry(
     operation: &Operation,
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
     floors: Vec<u64>,
+    resolution: Resolution,
 ) -> Result<Value, String> {
     use chipwise_geom::{BooleanOp, OffsetOptions, Region2};
     let mut scoped = operation.clone();
@@ -354,6 +354,13 @@ pub(super) fn surface_geometry(
     picks.faces.sort_unstable();
     picks.faces.dedup();
     let mut geometry = geometry_without_chains(&scoped, templates, surface)?;
+    if resolution == Resolution::Surface {
+        // A drive face qualifies cutter contact. Its trim wires can be
+        // reused as chains when explicitly requested by another operation.
+        geometry["resolved_chains"] = json!(face_wires(surface, &floors)?);
+        return Ok(geometry);
+    }
+    // Rest retains its planar region when the machining faces share one level.
     let transform = plan::setup_transform(surface.setup)?;
     let level = |id: u64| -> Result<f64, String> {
         let p =

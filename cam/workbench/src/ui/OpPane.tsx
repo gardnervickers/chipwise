@@ -3,7 +3,7 @@
 // at a time, each tab's fields drawn from the kind's schema. What went wrong
 // sits under the tab, where it can grow without moving the fields under the
 // cursor. Every edit applies at once and undoes.
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { previewEdit } from '../app/preview.ts';
 import { kindChoice } from '../../contracts/features.js';
@@ -12,11 +12,12 @@ import { fluteLength, jobToolChoices, sharesMount } from '../../contracts/drawer
 import { widgetOf } from '../../contracts/fields.js';
 import { timingLabel, timingTitle } from '../../contracts/feedback.js';
 import { changedFrom, problemStep, roughingOrderLine, stepLine } from '../../contracts/opsteps.js';
-import { cutDepthComparison, depthLine, pathNotes } from '../../contracts/planes.js';
+import { cutDepthComparison, cutGaps, depthLine, firstCutGap, pathNotes } from '../../contracts/planes.js';
 import { clearanceGroups } from '../../contracts/status.js';
 import { S, version, viewport } from '../app/state.ts';
 import { keptRow, updating } from '../app/plan.ts';
-import { inspectTarget } from '../app/machiningTarget.ts';
+import { operationPartBounds } from '../app/picking.ts';
+import { inspectCutGaps, inspectTarget } from '../app/machiningTarget.ts';
 import { planWarning, previousTimes } from '../app/feedback.ts';
 import { activeDial, angleInputs, closeDial, commitAngle, dial, directionIndex, toggleDialTurn } from '../app/angle.ts';
 import { cutData, indexes, needsTargets, openStep, openTab, opGroups, toolChosen, toolField, toolpathFieldWarnings } from '../app/inspect.ts';
@@ -28,6 +29,7 @@ import { changeKindOf, deselect } from '../app/select.ts';
 import { GeometrySelectionActions, GeometryWorkflow, light } from './GeometryWorkflow.tsx';
 import { MachiningTargetView } from './MachiningTarget.tsx';
 import { clock, num, rotaryDirection, rotaryIndexLabel, sentence } from '../lib/format.ts';
+import { surfaceGroupRole } from '../app/geometry.ts';
 import { programmedFeeds } from '../lib/values.ts';
 import { recipeValue, toolRecipeRows } from '../lib/toolRecipe.ts';
 import { IconButton, Input, cx } from './kit.tsx';
@@ -38,7 +40,6 @@ const isTool = (f: any) => widgetOf(f) === 'tool';
 const isHeights = (f: any) => compound[widgetOf(f)] === compound.heights;
 const inFeedTable = (f: any) => f.table === 'feeds';
 
-const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
 
 // Which way the tool points while this toolpath cuts: setup Z, along a face
 // or edge picked on the part (kept linked to it, and flippable), or typed
@@ -266,6 +267,28 @@ function CutCalculator({op, ready}: {op: any, ready: boolean}) {
   </div>;
 }
 
+function RejectedCuts({op, setup}: {op:any, setup:string}) {
+  const omitted = op.readouts.cutOmissions;
+  const frame = S.job?.setups.find(row => row.id === setup)?.frame;
+  const first = op.status === 'generated' && firstCutGap(omitted, frame);
+  const causes = useMemo(() => cutGaps(omitted, frame), [omitted, frame]);
+  useLayoutEffect(() => {
+    viewport.setCutGaps(setup, causes);
+    return () => viewport.setCutGaps(null);
+  }, [setup, causes]);
+  return <div class="sec">
+    <strong>{omitted.count} cut {omitted.count === 1 ? 'piece' : 'pieces'} {op.status === 'refused' ? 'rejected' : 'omitted'}</strong>
+    {causes.map(({code, color, points, label}) => <p key={code} class="note">
+      {points.length > 0 && <span aria-hidden="true" style={{color}}>● </span>}{label}
+    </p>)}
+    {first && <details>
+      <summary>First omitted cut</summary>
+      {first.location && <p class="note">{first.location}</p>}
+      {first.reason && <p class="note">{first.reason}</p>}
+    </details>}
+  </div>;
+}
+
 export function OpPane({op: raw}: {op: any}) {
   version.value;
   const op = withPending(raw);
@@ -282,7 +305,9 @@ export function OpPane({op: raw}: {op: any}) {
   // Built paths carry contacts and refusals, but field warnings still
   // belong to the snapshot until the replacement plan arrives.
   const previous = previousTimes();
-  const currentPath = !previous && op === raw && op.status === 'generated' && !updating(op.id);
+  const current = !previous && op === raw && op.enabled !== false && !updating(op.id);
+  const currentPath = current && op.status === 'generated';
+  const gaps = current && inspectCutGaps(op);
   if (currentPath) {
     const order = values.traversal;
     if (order && op.readouts?.roughingOrder) values.traversal = {...order, resultLine:roughingOrderLine(order.value, op.readouts.roughingOrder)};
@@ -307,10 +332,10 @@ export function OpPane({op: raw}: {op: any}) {
     <ToolPick op={op} editable={editable} id={id} />};
   for (const name of Object.keys(compound)) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
-      c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit,
+      c={{op, field, state, editable, bounds:operationPartBounds(op), kind, onEdit,
         currentPath:op === raw && op.status === 'generated' && !S.job!.planning && !S.edits.size}} />;
   }
-  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context, warningsBelow:true,
+  const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit, live:true, context, values, warningsBelow:true,
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,
     onValuePick:(field, on) => opAction(op, 'value-pick', on ? {key:field.key, pick:field.pick} : {})};
   const passes = op.readouts?.contourPasses ?? op.readouts?.borePasses;
@@ -333,16 +358,22 @@ export function OpPane({op: raw}: {op: any}) {
         toolTypes(op), op.readouts?.toolFits) : [];
     const feeds = [...core, ...more].filter(inFeedTable);
     const rest = [...core.filter((f: any) => !lead.includes(f)), ...more].filter((f: any) => !feeds.includes(f));
+    // Put the operation's surface choices next to the face picks, above per-group overrides.
+    const surfaceSettings = step.targets && surfaceGroupRole(op)?.membership === 'modelFaces'
+      ? rest.filter((f: any) => f.family === 'geometry') : [];
+    const otherFields = rest.filter((f: any) => !surfaceSettings.includes(f));
     // The chip it actually cuts, after chip thinning: the feed per tooth it
     // programs reads heavier than it is on a light radial pass.
     const chip = op.readouts?.chipLoad;
     body = <>
-      {step.targets && <GeometryWorkflow op={op} />}
+      {step.targets && tilts && <Direction op={op} />}
+      {step.targets && <GeometryWorkflow op={op} surfaceSettings={surfaceSettings.length > 0
+        && <div class="sec"><Fields fields={surfaceSettings} values={values} ctx={fctx} /></div>} />}
       {lead.length > 0 && <div class="sec">
         <Fields fields={lead} values={values} ctx={fctx} />
         <ToolRecipeReview op={op} fields={groups.flatMap(({core, more}: any) => [...core, ...more])} values={values} />
       </div>}
-      {lead.length > 0 && tilts && <Direction op={op} />}
+      {lead.length > 0 && !step.targets && tilts && <Direction op={op} />}
       {feeds.length > 0 && <div class="sec">
         <FeedTable fields={feeds} values={values} scope={op.id} onEdit={onEdit} live warningsBelow />
         {programmed.length > 0 ? <details open><summary>Programmed spindle and feeds</summary>
@@ -361,7 +392,7 @@ export function OpPane({op: raw}: {op: any}) {
         {feeds.length > 0 && chosenTool(op) &&
           <CutCalculator key={JSON.stringify([S.job!.jobId, op.id, S.job!.rev])} op={op} ready={op.enabled !== false && !needs.geometry} />}
       </div>}
-      {rest.length > 0 && <div class="sec"><Fields fields={rest} values={values} ctx={fctx} /></div>}
+      {otherFields.length > 0 && <div class="sec"><Fields fields={otherFields} values={values} ctx={fctx} /></div>}
     </>;
   }
   // The cut as the machine will see it, and what the plan says about this
@@ -397,7 +428,8 @@ export function OpPane({op: raw}: {op: any}) {
     {group?.step.targets && <GeometrySelectionActions op={op} />}
     <div class="pbody">
       {body}
-      {currentPath && pathNotes(op.readouts).map(({title, detail}) =>
+      {gaps && <RejectedCuts op={op} setup={setup} />}
+      {currentPath && pathNotes({...op.readouts, cutOmissions:null}).map(({title, detail}) =>
         <div key={title} class="sec"><strong>{title}</strong>{detail && <p class="note">{detail}</p>}</div>)}
       {fieldWarnings.length > 0 && <div class="sec">
         {fieldWarnings.map(({field, text}) => <div key={field.key} class={cx('callout', previous && 'info')} id={`f-${op.id}-${field.key}-warning`}>

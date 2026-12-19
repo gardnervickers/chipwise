@@ -217,6 +217,7 @@ impl BandedContour {
                 side: self.options.direction.clear_side(),
                 require_lateral: true,
                 cutting: true,
+                at_run_ends: false,
             },
             stock: chipwise_camcore::link::StockOptions {
                 linking: StockLinking::Incoming,

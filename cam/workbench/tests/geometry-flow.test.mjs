@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { chainRole, geometryRole, guideRoles, primaryRole } from '../contracts/geometry.js';
 import { applyDraft, capsOf, itemsOf, pickChain, removeRow, startDraft } from '../src/lib/geometryEdit.ts';
-import { addChoices, choiceState, currentMode, featureModes, geometrySpec, itemChosen, itemLabel, modeLabel, modeWidens } from '../src/lib/geometryFlow.ts';
+import { addChoices, choiceState, currentMode, featureModes, geometrySpec, itemChosen, itemLabel, modeLabel, modeWidens, selectionMeaning, selectionWord } from '../src/lib/geometryFlow.ts';
 
 const role = (id, label, inputs, fields = {}) => ({id, label, inputs, ...fields});
 const kind = (...roles) => ({geometry:{roles}});
@@ -100,4 +100,29 @@ test('the mode stays chosen while offered and scope never appears selected while
   assert.deepEqual(choiceState({...base, scope:false}), {pick:false, scope:false});
   assert.deepEqual(choiceState({...base, inProgress:true}), {pick:true, scope:false});
   assert.deepEqual(choiceState({...base, explicit:true}), {pick:true, scope:false});
+});
+
+test('surface contact, machining limits and profiles keep distinct meanings for the same source picks', () => {
+  const action = (purpose, input) => selectionWord({purpose}, {}, input, 'pick');
+  assert.equal(action('surface', 'faces'), 'Finish surface');
+  assert.equal(action('surface', 'chain'), 'Tool inside outline');
+  assert.equal(action('surface', 'faceContours'), 'Limit by face outlines');
+  assert.equal(action('floor', 'faces'), 'Finish floor');
+  assert.equal(action('profile', 'faces'), 'Profile wall');
+  assert.equal(action('profile', 'chain'), 'Follow contour');
+  assert.equal(action('profile', 'faceContours'), 'Follow face outlines');
+  assert.equal(action(null, 'faces'), 'pick');
+});
+
+test('only independent axial rows can accept exact rotary boundaries', () => {
+  const finish = {purpose:'rotaryFinish'};
+  for (const rotaryLayout of ['around', 'along']) for (const linking of ['oneWay', 'zigzag']) {
+    const params = {rotaryLayout:{value:rotaryLayout}, linking:{value:linking}};
+    const meaning = selectionMeaning(finish, params);
+    const clips = rotaryLayout === 'along' && linking === 'zigzag';
+    assert.equal(meaning.band, !clips);
+    assert.equal(meaning.boundaryProblem === null, clips);
+    assert.equal(selectionWord(finish, params, 'faces', 'face'), clips ? 'Finish surface' : 'Set band limits');
+    assert.equal(selectionMeaning({purpose:'rotaryBand'}, params).band, true);
+  }
 });

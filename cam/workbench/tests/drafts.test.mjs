@@ -11,7 +11,7 @@ import { pill } from '../contracts/status.js';
 globalThis.document = {addEventListener() {}, querySelector() {}, getElementById() {}};
 globalThis.history = {replaceState() {}};
 const {S, setViewport, toastSig} = await import('../src/app/state.ts');
-const {apply, attach, canRedo, canUndo, redo, undo} = await import('../src/app/session.ts');
+const {apply, attach, canRedo, canUndo, chain, redo, refresh, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview} = await import('../src/app/preview.ts');
 const {applyHold, draftNeedsOf, draftOf, draftStatus, draftToolpath} = await import('../src/app/construct.ts');
 const {edit, opAction} = await import('../src/app/edits.ts');
@@ -50,7 +50,9 @@ const clone = (x) => structuredClone(x);
 // Jobs by id with their undo stacks, as the server keeps them. A new toolpath
 // stays empty until the operator selects a cutter.
 function server(t) {
+  assert.equal(S.preview, null, 'a new server cannot inherit a preview from another test');
   const jobs = new Map(), log = [], holds = new Map();
+  const gates = [];
   let copies = 0, made = 0;
   const snapshot = (id, rev) => ({jobId:id, rev, planning:false, planRevision:rev, file:{name:'part.step'},
     settings:{machine:{profileId:'mill'}}, readiness:{state:'ready'}, history:{undo:null, redo:null},
@@ -133,7 +135,22 @@ function server(t) {
     return fail(400, `unexpected ${method} ${tail}`);
   }
   t.mock.method(globalThis, 'fetch', fetch);
-  const hold = (key) => { const h = Promise.withResolvers(); holds.set(key, h); return h; };
+  const hold = (key) => {
+    const h = Promise.withResolvers();
+    holds.set(key, h);
+    gates.push(h);
+    return h;
+  };
+  t.after(async () => {
+    // Every mock reuses the same job ids. Reopening the base of an active
+    // preview intentionally keeps that preview. Finish its requests and
+    // discard the draft while its own server is still handling fetches.
+    for (const gate of gates) gate.resolve();
+    await chain(async () => {});
+    select(null);
+    discardPreview();
+    await chain(refresh);
+  });
   const sent = (from = 0) => log.slice(from).filter((r) => r.method !== 'GET' && !r.path.endsWith('/preview'));
   return {jobs, log, hold, sent, add};
 }

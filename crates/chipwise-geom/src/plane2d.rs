@@ -21,6 +21,8 @@ mod profile;
 mod region;
 mod section;
 mod tabs;
+mod triangulate;
+pub use triangulate::{triangulate_polygon, triangulate_with_interior};
 
 pub use boolean::{Boolean2, BooleanOp};
 pub use contour::{Contour2, Flattened2, Seg2};

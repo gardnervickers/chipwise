@@ -17,6 +17,20 @@ const MAX_TESSELLATION: usize = 1_048_576;
 const MAX_REFINEMENT: u8 = 14;
 const MAX_TRACE: usize = 65_536;
 
+/// Retain the direction change of a circular lead when the machine or
+/// post must approximate it with lines. Positional error alone can reduce
+/// a small half-turn to two right-angle corners. At 15° per chord a
+/// circular lead misses each endpoint tangent by at most 7.5° before
+/// coordinate rounding. Never relax a tighter chord-error requirement or
+/// turn a failed geometric count (zero) into a usable one.
+pub fn arc_chords(kind: MoveKind, sweep_rad: f64, geometric: usize) -> usize {
+    if geometric == 0 || kind != MoveKind::Lead {
+        return geometric;
+    }
+    let angle = std::f64::consts::PI / 12.;
+    geometric.max((sweep_rad.abs() / angle).ceil() as usize)
+}
+
 pub(super) struct Motion<'a> {
     pub from: Joints,
     pub to: Joints,
@@ -122,12 +136,13 @@ impl Context<'_> {
         } else {
             0
         };
+        let sweep = curve.sweep().unwrap_or_default();
+        let count = arc_chords(movement.kind, sweep, count);
         if count == 0 || count > MAX_TESSELLATION {
             return Err(LoweringError::Tessellation { at: at.clone() });
         }
         let length = curve.length();
         let radial = curve.radius().unwrap_or_default();
-        let sweep = curve.sweep().unwrap_or_default();
         let deviation = 2.0 * radial * chipwise_trig::sin(sweep / (4.0 * count as f64)).powi(2);
         self.result.max_tessellation_deviation_mm =
             self.result.max_tessellation_deviation_mm.max(deviation);

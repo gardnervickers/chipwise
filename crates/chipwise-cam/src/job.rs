@@ -227,16 +227,9 @@ impl<'a> Library<'a> {
             return None;
         }
         let tool = self.tools.iter().copied().find(|t| id(t) == tool_id)?;
-        let diameter_mm = diameter(tool);
-        let corner_radius_mm = match tool["type"].as_str()? {
-            "ball_mill" => diameter_mm / 2.0,
-            "bull_mill" => tool["corner_radius"].as_f64()?,
-            "end_mill" => 0.0,
-            _ => return None,
-        };
         Some(ReferenceTool {
-            diameter_mm,
-            corner_radius_mm,
+            diameter_mm: diameter(tool),
+            corner_radius_mm: mill_corner_radius(tool)?,
             allowance_mm,
         })
     }
@@ -246,6 +239,27 @@ impl<'a> Library<'a> {
         self.max_shank
             .is_none_or(|limit| shank(tool) <= limit + 1e-9)
     }
+}
+
+pub(crate) fn mill_corner_radius(tool: &Value) -> Option<f64> {
+    match tool["type"].as_str()? {
+        "ball_mill" => Some(diameter(tool) / 2.0),
+        "bull_mill" => tool["corner_radius"].as_f64(),
+        "end_mill" => Some(0.0),
+        _ => None,
+    }
+}
+
+/// A surface specifies contact. Its implicit search floor must
+/// also admit the tip below an oblique contact. Authored bottoms and vise
+/// stops apply independently to the tip after this geometric default.
+fn contact_search_floor(target: &Value, tool: &Value, kind: CutKind) -> Option<f64> {
+    // Both a tool-centre level and a raster are positioned by the tip.
+    // A selected face specifies contact, independent of traversal.
+    if !matches!(kind, CutKind::Parallel | CutKind::Waterline) {
+        return target["selected_floor_z"].as_f64();
+    }
+    crate::operation_targets::surface::tip_floor(target, mill_corner_radius(tool).unwrap_or(0.0))
 }
 
 /// A tool's shank diameter: its cutting diameter when none is given.
@@ -1716,8 +1730,7 @@ impl CutContext<'_> {
             None
         };
         let floor = floor.or_else(|| {
-            target["selected_floor_z"]
-                .as_f64()
+            contact_search_floor(target, tool, kind)
                 .or_else(|| {
                     if kind == Roughing && !self.roughing_full_depth {
                         target["feature_floor_z"].as_f64()

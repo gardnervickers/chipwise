@@ -1,7 +1,7 @@
 //! Resolve an operation's planning coordinates independently of the physical mount.
 
 use crate::spec::OpKind;
-use chipwise_geom::{Point3, PointIn, Unit3};
+use chipwise_geom::{Aabb3, Point3, PointIn, Unit3};
 use chipwise_kinematics::{JointName, Joints, MachineModel, RotaryTravel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
 use chipwise_stockview::StockBlank;
@@ -203,14 +203,17 @@ pub(crate) fn prepare(
         .into_inner();
     set_stock_height_levels(&mut setup, env.blank, origin, index.axis);
     let to_chart = index.frame.inverse();
-    let (bottom, top) =
+    let bounds = Aabb3::from_points(
         env.part
             .vertices()
             .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(bottom, top), &p| {
-                let z = to_chart.apply_point(PointIn::new(p)).into_inner().z;
-                (bottom.min(z), top.max(z))
-            });
+            .map(|&p| to_chart.apply_point(PointIn::new(p)).into_inner()),
+    );
+    let (bottom, top) = (bounds.min.z, bounds.max.z);
+    setup["selection_part_bounds"] = json!(Bounds {
+        min: bounds.min.to_array(),
+        max: bounds.max.to_array(),
+    });
     setup["part_bounds"]["min"][2] = json!(bottom);
     setup["part_bounds"]["max"][2] = json!(top);
     // Geometry authored in the index chart, by a user or by the default plan.

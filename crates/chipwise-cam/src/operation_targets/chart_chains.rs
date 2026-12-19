@@ -143,13 +143,18 @@ fn rotary(
         return Err(format!("{kind} does not take stock contours."));
     }
     if targets.whole && matches!(kind, OpKind::RotaryRough | OpKind::RotaryFinish) {
-        return templates
+        let mut geometry = templates
             .iter()
             .find(|candidate| {
                 candidate["kind"] == kind && candidate["target_key"] == "rotary-surface"
             })
             .cloned()
-            .ok_or_else(|| "There are no turned faces in this setup.".into());
+            .ok_or("There are no turned faces in this setup.")?;
+        if kind == OpKind::RotaryFinish && !targets.chains.is_empty() {
+            geometry["part_chains"] = json!(resolve_paths(surface.part, &targets.chains)?);
+            geometry["resolved_chains"] = json!(targets.chains);
+        }
+        return Ok(geometry);
     }
     let mut geometry = match operation.geometry.as_ref() {
         Some(source) => {
@@ -543,29 +548,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(paired["swarf_synchronization"], manual);
-        for kind in [OpKind::RotaryFinish, OpKind::RotaryRough] {
-            assert!(
-                resolve(
-                    kind,
-                    OperationTargets {
-                        chains: rims.clone(),
-                        ..Default::default()
-                    }
-                )
-                .is_err()
-            );
-            let scoped = resolve(
-                kind,
+        assert!(
+            resolve(
+                OpKind::RotaryFinish,
                 OperationTargets {
                     chains: rims.clone(),
-                    faces: vec![face],
                     ..Default::default()
-                },
+                }
             )
-            .unwrap();
-            assert_eq!(scoped["part_chains"], trace["part_chains"]);
-            assert_eq!(scoped["target_faces"], json!([face]));
-        }
+            .is_err()
+        );
+        let picked_and_bounded = OperationTargets {
+            chains: rims.clone(),
+            faces: vec![face],
+            ..Default::default()
+        };
+        let scoped = resolve(OpKind::RotaryFinish, picked_and_bounded.clone()).unwrap();
+        assert_eq!(scoped["part_chains"], trace["part_chains"]);
+        assert_eq!(scoped["target_faces"], json!([face]));
+        let rough_error = resolve(OpKind::RotaryRough, picked_and_bounded).unwrap_err();
+        assert!(
+            rough_error.contains("Rotary Rough cuts full turns"),
+            "{rough_error}"
+        );
+        let turned = Operation {
+            targets: Some(OperationTargets {
+                whole: true,
+                chains: rims.clone(),
+                ..Default::default()
+            }),
+            ..Operation::new(OpKind::RotaryFinish)
+        };
+        let template = json!({
+            "kind": OpKind::RotaryFinish,
+            "target_key": "rotary-surface",
+            "target_faces": [face],
+            "rotary_extent": "full_turn"
+        });
+        let bounded_turned = super::super::geometry(&turned, &[template], &surface).unwrap();
+        assert_eq!(bounded_turned["target_faces"], json!([face]));
+        assert_eq!(bounded_turned["part_chains"], trace["part_chains"]);
+        assert_eq!(bounded_turned["resolved_chains"], json!(rims));
+
         // A native cylinder can have an unpickable trim. Its complete face
         // remains usable, while edited scopes require a resolved trim.
         let pick = Operation {

@@ -174,7 +174,11 @@ pub(crate) fn snapshot(
                         && let Some(available) = &surface_faces
                         && feature_groups::surface_roles(op.kind).contains(&feature_groups::SurfaceRole::Avoid)
                     {
-                        view["geometryGroups"] = json!(surface_geometry_groups(op, geometry, available));
+                        let machine_over_openings = view["params"][fields::MACHINE_OVER_OPENINGS.client]["value"]
+                            .as_bool()
+                            .unwrap_or(fields::MACHINE_OVER_OPENINGS_DEFAULT);
+                        view["geometryGroups"] =
+                            json!(surface_geometry_groups(op, geometry, available, machine_over_openings));
                     }
                     // Attach evidence after rendering so cached wording cannot carry
                     // a previous revision's witness into the current operation.
@@ -1562,6 +1566,7 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Saved/calculated readouts cannot supply the current plan's objective.
     if let Some(fields) = readouts.as_object_mut() {
         fields.remove("machiningTarget");
+        fields.remove("cutOmissions");
     }
     let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
@@ -1611,8 +1616,11 @@ fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Va
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
     if op.enabled && !working {
-        // Linker decisions belong to the published path, independent of replay stock.
-        if outcome["status"] == "planned" && outcome["cutOmissions"].is_object() {
+        // Only the current planner can identify rejected pieces. A refusal
+        // may still locate a gap even though there is no path to replay.
+        if matches!(status, "generated" | "refused" | "skipped")
+            && outcome["cutOmissions"].is_object()
+        {
             view["readouts"]["cutOmissions"] = outcome["cutOmissions"].clone();
         }
         // Keep the complete span record beside a bounded inspector summary.
@@ -1787,8 +1795,9 @@ fn surface_geometry_groups(
     op: &Operation,
     geometry: &Value,
     available: &BTreeSet<FaceId>,
+    machine_over_openings: bool,
 ) -> Vec<Value> {
-    use feature_groups::{ADDITIONAL_CLEARANCE, GroupSelector, SurfaceRole};
+    use feature_groups::{ADDITIONAL_CLEARANCE, GroupSelector, MACHINE_OVER_OPENINGS, SurfaceRole};
     use spec::params::STOCK_TO_LEAVE;
 
     let base = STOCK_TO_LEAVE
@@ -1829,6 +1838,17 @@ fn surface_geometry_groups(
                 inherited.insert(ADDITIONAL_CLEARANCE.into(), json!(base));
                 params.insert(ADDITIONAL_CLEARANCE.into(), json!(base + adjustment));
                 labels.insert(ADDITIONAL_CLEARANCE.into(), json!("Additional clearance"));
+            } else {
+                let effective = entry.params.get(MACHINE_OVER_OPENINGS)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(machine_over_openings);
+                keys.push(MACHINE_OVER_OPENINGS);
+                inherited.insert(MACHINE_OVER_OPENINGS.into(), json!(machine_over_openings));
+                params.insert(MACHINE_OVER_OPENINGS.into(), json!(effective));
+                labels.insert(
+                    MACHINE_OVER_OPENINGS.into(),
+                    json!(fields::MACHINE_OVER_OPENINGS.label),
+                );
             }
             let shadowed = faces
                 .iter()
@@ -1909,6 +1929,23 @@ fn calculated_params(
     );
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
+    }
+    let openings = &fields::MACHINE_OVER_OPENINGS;
+    if native_param(op.kind.as_str(), openings.client).is_some() {
+        let default = json!(fields::MACHINE_OVER_OPENINGS_DEFAULT);
+        let entry = if let Some(value) = op
+            .overrides
+            .get(openings.native)
+            .or_else(|| op.overrides.get(openings.client))
+            .filter(|value| !value.is_null())
+        {
+            let mut entry = parameter(value.clone(), "override", "");
+            entry["calc"] = default;
+            entry
+        } else {
+            parameter(default, "auto", "")
+        };
+        params.insert(openings.client.into(), entry);
     }
     if let Some(preferences) = preferences {
         chipwise_cam::authoring::starting_parameters(
@@ -2139,6 +2176,7 @@ struct OperationMotionSummary {
     cutting: f64,
     rapids: f64,
     ramps: f64,
+    plunges: f64,
     linking: f64,
     // Portion of linking due only to the generated setup shutdown lift.
     setup_withdrawal: f64,
@@ -2151,7 +2189,13 @@ struct OperationMotionSummary {
 
 impl OperationMotionSummary {
     fn seconds(&self) -> f64 {
-        self.cutting + self.rapids + self.ramps + self.linking + self.tool_change + self.dwell
+        self.cutting
+            + self.rapids
+            + self.ramps
+            + self.plunges
+            + self.linking
+            + self.tool_change
+            + self.dwell
     }
 
     fn time_breakdown(&self, tool_change_seconds: Option<f64>) -> Value {
@@ -2159,6 +2203,7 @@ impl OperationMotionSummary {
             "cutting": rounded(self.cutting, 100.),
             "rapids": rounded(self.rapids, 100.),
             "ramps": rounded(self.ramps, 100.),
+            "plunges": rounded(self.plunges, 100.),
             "linking": rounded(self.linking, 100.),
             "toolChange": (self.tool_changes == 0 || tool_change_seconds.is_some())
                 .then(|| rounded(self.tool_change, 100.)),
@@ -2283,9 +2328,8 @@ pub(crate) fn operation_motion_summary(
                 MoveKind::Cut => {
                     summary.cutting += duration;
                 }
-                MoveKind::Ramp | MoveKind::Plunge => {
-                    summary.ramps += duration;
-                }
+                MoveKind::Ramp => summary.ramps += duration,
+                MoveKind::Plunge => summary.plunges += duration,
                 MoveKind::Rapid => {
                     summary.rapids += duration;
                     let high = z(movement.from).max(z(movement.to));
@@ -2849,7 +2893,7 @@ mod tests {
         .unwrap();
         let available = BTreeSet::from([FaceId(2), FaceId(9)]);
         let geometry = json!({"stock_to_leave_mm":0.25, "target_faces":[2]});
-        let rows = surface_geometry_groups(&op, &geometry, &available);
+        let rows = surface_geometry_groups(&op, &geometry, &available, true);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["order"], 0);
         assert_eq!(rows[0]["selector"]["faces"], json!([2, 9]));
@@ -2860,12 +2904,32 @@ mod tests {
         assert_eq!(rows[0]["overrides"]["additionalClearance"], -0.125);
         assert_eq!(rows[1]["order"], 2);
         assert_eq!(rows[1]["role"], "machine");
-        assert_eq!(rows[1]["editableKeys"], json!([]));
+        assert_eq!(rows[1]["editableKeys"], json!(["machineOverOpenings"]));
+        assert_eq!(rows[1]["inherited"]["machineOverOpenings"], true);
+        assert_eq!(rows[1]["params"]["machineOverOpenings"], true);
+        assert_eq!(rows[1]["overrides"], json!({}));
         assert_eq!(rows[1]["shadowedFaces"], 0);
+
+        op.group_overrides[2]
+            .params
+            .insert("machineOverOpenings".into(), json!(false));
+        let explicit = surface_geometry_groups(&op, &geometry, &available, true);
+        assert_eq!(explicit[1]["inherited"]["machineOverOpenings"], true);
+        assert_eq!(explicit[1]["params"]["machineOverOpenings"], false);
+        assert_eq!(explicit[1]["overrides"]["machineOverOpenings"], false);
+        assert_eq!(
+            explicit[1]["labels"]["machineOverOpenings"],
+            "Machine over holes and pockets"
+        );
+        assert!(explicit[0]["params"]["machineOverOpenings"].is_null());
+
+        op.group_overrides[2].params.clear();
+        let inherited_off = surface_geometry_groups(&op, &geometry, &available, false);
+        assert_eq!(inherited_off[1]["params"]["machineOverOpenings"], false);
 
         op.overrides.insert("stock_to_leave_mm".into(), json!(0.5));
         op.group_overrides.pop();
-        let repaired = surface_geometry_groups(&op, &geometry, &available);
+        let repaired = surface_geometry_groups(&op, &geometry, &available, false);
         assert_eq!(repaired.len(), 1);
         assert_eq!(repaired[0]["shadowedFaces"], 0);
         assert_eq!(repaired[0]["params"]["additionalClearance"], 0.375);
@@ -2873,6 +2937,38 @@ mod tests {
             op.group_overrides[1].selector.faces,
             vec![FaceId(2), FaceId(7)]
         );
+    }
+
+    #[test]
+    fn surface_opening_setting_is_read_back_without_a_plan() {
+        let read = |op: &Operation| {
+            calculated_params(
+                op,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                None,
+            )
+        };
+        for kind in [
+            OpKind::ParallelFinish,
+            OpKind::WaterlineFinish,
+            OpKind::ScallopFinish,
+            OpKind::SteepShallowFinish,
+        ] {
+            let mut op = Operation::new(kind);
+            let params = read(&op);
+            assert_eq!(params["machineOverOpenings"]["value"], true);
+            assert_eq!(params["machineOverOpenings"]["source"], "auto");
+            op.overrides
+                .insert("machine_over_openings".into(), json!(false));
+            let params = read(&op);
+            assert_eq!(params["machineOverOpenings"]["value"], false);
+            assert_eq!(params["machineOverOpenings"]["source"], "override");
+            assert_eq!(params["machineOverOpenings"]["calc"], true);
+        }
+        assert!(!read(&Operation::new(OpKind::FlatFinish)).contains_key("machineOverOpenings"));
     }
 
     #[test]
@@ -3908,6 +4004,119 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["planFaces"], json!(["face-26"]));
         assert_eq!(blockers, Vec::<Value>::new());
+    }
+
+    #[test]
+    fn reset_removes_previous_plan_override_tags_from_the_planning_view() {
+        let mut draft = Draft::new("part.step", "");
+        let mut op = Operation {
+            id: "finish".into(),
+            setup: "top".into(),
+            enabled: true,
+            ..Operation::new(OpKind::ParallelFinish)
+        };
+        op.overrides
+            .insert("finish_end".into(), json!([4., 5., 6.]));
+        op.overrides.insert("pass_angle_deg".into(), json!(35.));
+        op.params = json!({
+            "finish_start":{"source":"override", "value":[1.,2.,3.]},
+            "finish_end":{"source":"override", "value":[4.,5.,6.]},
+            "passAngle":{"source":"override", "value":35., "calc":0.},
+        });
+        draft.engine.operations.push(op);
+        draft
+            .ops
+            .entry("finish".into())
+            .or_default()
+            .params
+            .insert("finishStart".into(), json!([1., 2., 3.]));
+        let part = Part {
+            model: None,
+            sha256: String::new(),
+            bbox: chipwise_cam::Bounds {
+                min: [0.; 3],
+                max: [10.; 3],
+            },
+            analysis: json!({}),
+            mesh: json!({}),
+        };
+        let render = |draft: &Draft| {
+            operation_view(
+                draft,
+                &Value::Null,
+                &draft.engine.operations[0],
+                &Value::Null,
+                &Value::Null,
+                &json!({"status":"generated"}),
+                1,
+                0.,
+                true,
+                &DiagnosticLabels::new(Some(draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let before = render(&draft);
+        assert_eq!(
+            before["params"]["finishStart"]["value"],
+            json!([1., 2., 3.])
+        );
+        assert_eq!(before["params"]["passAngle"]["value"], 35.);
+        draft
+            .edit(
+                "edit",
+                Some("finish"),
+                &json!({"reset":["finishStart","pass_angle_deg"]}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let after = render(&draft);
+        assert_eq!(after["status"], "planning", "{after}");
+        assert!(after["params"]["finishStart"]["value"].is_null(), "{after}");
+        assert_ne!(after["params"]["passAngle"]["value"], 35., "{after}");
+        assert_ne!(
+            after["params"]["passAngle"]["source"], "override",
+            "{after}"
+        );
+        assert_eq!(
+            after["params"]["finishEnd"], before["params"]["finishEnd"],
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn rejected_cuts_belong_only_to_the_current_outcome() {
+        let draft = Draft::new("part.step", "");
+        let gaps = json!({"count":1, "tracesPart":[{"code":"plan.final_retract","tips":[[1,2,3],[4,5,6]]}]});
+        let render = |enabled, working, outcome: Value| {
+            let op = Operation {
+                readouts: json!({"cutOmissions":{"count":99}}),
+                enabled,
+                ..Operation::new(OpKind::ScallopFinish)
+            };
+            let mut notes = Vec::new();
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &json!({}),
+                &outcome,
+                1,
+                0.,
+                working,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut notes,
+            );
+            view["readouts"]["cutOmissions"].clone()
+        };
+        for status in ["planned", "refused", "skipped"] {
+            let outcome = json!({"status":status,"cutOmissions":gaps});
+            assert_eq!(render(true, false, outcome.clone()), gaps);
+            assert!(render(true, true, outcome.clone()).is_null());
+            assert!(render(false, false, outcome).is_null());
+            assert!(render(true, false, json!({"status":status})).is_null());
+        }
     }
 
     #[test]

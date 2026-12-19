@@ -17,6 +17,7 @@ mod prepared;
 mod progress;
 mod recovery;
 mod rim;
+mod routes;
 mod runway;
 mod seam;
 mod stock;
@@ -63,7 +64,7 @@ use self::{
     check::{Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, SupportCache},
     clearance::{assembly_radius, clearance_surface},
     live::LiveStock,
-    order::{order, reverse_piece},
+    order::reverse_piece,
     stock::{LocalStock, corners},
 };
 
@@ -273,6 +274,8 @@ pub struct LinkReport {
 /// They have no connectors and may still be omitted or refused.
 pub type DraftObserver<'a> = dyn Fn(&[ResolvedPass]) + Sync + 'a;
 
+type LinkOutcome = (Vec<Span>, LinkReport, Vec<PathCollision>);
+
 /// Default production linker for chart-based and simultaneous strategies.
 #[derive(Clone)]
 pub struct StandardLinker<'a> {
@@ -404,10 +407,13 @@ impl<'a> StandardLinker<'a> {
         cuts: CutClearance,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
         job_check(passes, job, env, &self.options)?;
-        let mut schedule = order(passes, job, env, &self.options)?;
+        let (mut schedule, mut regions) = order::scheduled(passes, job, env, &self.options)?;
         if self.options.schedule.allow_reseam && !self.options.transfers.prefer_local_link {
             seam::mark_loops(passes, &mut schedule);
         }
+        let positioned =
+            order::positioned(passes, &schedule, job, env, &self.options, &mut regions)?;
+        drop(regions);
         // Each cutting move is swept once, as emitted, before any piece is
         // linked. Links, retries and the fallback below rely on it. Only an
         // arc or helix emitted reversed can owe more than a move emitted as
@@ -439,13 +445,16 @@ impl<'a> StandardLinker<'a> {
             .map(|(pass, reversed)| (pass.as_ref(), *reversed))
             .collect();
         audit_cuts(&pieces, job, env, audit)?;
+        let sweeps = order::rows::candidates(passes, &self.options, job, env)?;
         if let Some(report) = self.draft
             && matches!(cuts, CutClearance::Resolved { .. })
             && self.options.runtime.entry_probe.is_none()
             && !schedule.is_empty()
         {
             env.cancellation.check(&job.op, Stage::Linking)?;
-            let ordered: Vec<_> = schedule
+            let ordered: Vec<_> = sweeps
+                .first()
+                .map_or(&schedule, |s| &s.steps)
                 .iter()
                 .map(|item| {
                     let piece = &passes[item.index];
@@ -459,26 +468,40 @@ impl<'a> StandardLinker<'a> {
             report(&ordered);
             env.cancellation.check(&job.op, Stage::Linking)?;
         }
-        let result = self.link_once(passes, &schedule, job, env, cuts);
-        if self.options.transfers.prefer_local_link
-            && result.as_ref().is_err_and(|error| {
-                matches!(
-                    error.kind,
-                    PlanErrorKind::CollisionUnresolved | PlanErrorKind::NoAdmissibleEntry
-                )
-            })
-        {
-            // A bare exit may make a later connection unavailable. Reuse the
-            // resolved cuts and try the configured leads from the same incoming
-            // snapshot. The speculative rolling commits were private.
-            let mut fallback = Self {
-                draft: None,
-                ..self.clone()
-            };
-            fallback.options.transfers.prefer_local_link = false;
-            return fallback.link_once(passes, &schedule, job, env, cuts);
+        let chosen = routes::choose(
+            passes,
+            &sweeps,
+            &schedule,
+            positioned.as_deref(),
+            &self.options,
+            || env.cancellation.check(&job.op, Stage::Linking),
+            |route| {
+                let result = self.link_once(passes, route, job, env, cuts);
+                if self.options.transfers.prefer_local_link
+                    && result.as_ref().is_err_and(|error| {
+                        matches!(
+                            error.kind,
+                            PlanErrorKind::CollisionUnresolved | PlanErrorKind::NoAdmissibleEntry
+                        )
+                    })
+                {
+                    // A bare exit may make a later connection unavailable. Reuse the
+                    // resolved cuts and try the configured leads from the same incoming
+                    // snapshot. The speculative rolling commits were private.
+                    let mut fallback = Self {
+                        draft: None,
+                        ..self.clone()
+                    };
+                    fallback.options.transfers.prefer_local_link = false;
+                    return fallback.link_once(passes, route, job, env, cuts);
+                }
+                result
+            },
+        )?;
+        if let Some(log) = &self.options.runtime.lead_log {
+            log.record(&chosen.1.pieces);
         }
-        result
+        Ok(chosen)
     }
 
     /// Link `passes` in the order of `schedule`, whose cutting moves have
@@ -486,11 +509,12 @@ impl<'a> StandardLinker<'a> {
     fn link_once(
         &self,
         passes: &[ResolvedPass],
-        schedule: &[order::PieceOrder],
+        route: &routes::Route<'_>,
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         cuts: CutClearance,
     ) -> Result<(Vec<Span>, LinkReport, Vec<PathCollision>), PlanError> {
+        let schedule = route.steps;
         // The pipeline checked each piece in this fixed scene before linking,
         // in a way entries and retraces may lean on.
         let resolved = matches!(
@@ -819,7 +843,7 @@ impl<'a> StandardLinker<'a> {
                             break;
                         };
                         env.cancellation.check(&job.op, Stage::Linking)?;
-                        recovery.blocked_exit(&state, &checks, error)?;
+                        recovery.blocked_exit(&state, &checks, passes, error)?;
                         if let Some((position, mark)) = linked_pieces.pop() {
                             // Reconsider every later piece, including any
                             // partial-coverage refusals, in schedule order.
@@ -830,8 +854,8 @@ impl<'a> StandardLinker<'a> {
                         }
                         break 'batch true;
                     };
-                    let pass = &passes[item.index];
-                    let pass = if item.reversed {
+                    let (pass, piece) = route.resolve(&checks, passes, *item)?;
+                    let pass = if piece.reversed {
                         Cow::Owned(reverse_piece(pass))
                     } else {
                         Cow::Borrowed(pass)
@@ -850,10 +874,17 @@ impl<'a> StandardLinker<'a> {
                             if let Some((profile, start)) = link_profile.as_mut().zip(start) {
                                 profile.finish_time += start.elapsed();
                             }
-                            result?;
+                            result.map_err(|error| {
+                                if error.kind.is_finish_stock_refusal() && !retry && probe.is_none()
+                                {
+                                    error.with_cut(&pass)
+                                } else {
+                                    error
+                                }
+                            })?;
                         }
                         let cut =
-                            recovery.link(&mut state, &checks, surface, &pass, *item, retry)?;
+                            recovery.link(&mut state, &checks, surface, &pass, piece, retry)?;
                         if on_demand
                             && cut
                             && let Some(check) = finish_stock
@@ -906,10 +937,17 @@ impl<'a> StandardLinker<'a> {
                         Err(error)
                             if may_omit && probe.is_none() && recovery::obstruction(&error) =>
                         {
-                            state.left_out.push(error);
+                            state.omit(error, Some(&pass), false);
                             linked += 1;
                         }
                         Err(error) => {
+                            if probe.is_none()
+                                && (error.kind == PlanErrorKind::NoAdmissibleEntry
+                                    || error.link_refusal
+                                        == Some(crate::pipeline::LinkRefusal::CutStockClearance))
+                            {
+                                return Err(error.with_cut(&pass));
+                            }
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
                             {
@@ -956,17 +994,6 @@ impl<'a> StandardLinker<'a> {
             )?;
         }
 
-        if !state.left_out.is_empty() && state.reports.is_empty() {
-            // Refuse with the first, carrying every piece left out so the
-            // caller can name each one.
-            let left_out = std::mem::take(&mut state.left_out);
-            let mut first = left_out[0].clone();
-            first.left_out = left_out.into_boxed_slice();
-            return Err(first);
-        }
-        if !state.entry_refusals.is_empty() && state.reports.is_empty() {
-            return Err(state.entry_refusals.swap_remove(0));
-        }
         let mut omitted: Vec<_> = state.left_out.iter().map(OmittedCut::piece).collect();
         if self.options.schedule.allow_partial_coverage {
             let refusals: Vec<_> = state
@@ -979,7 +1006,27 @@ impl<'a> StandardLinker<'a> {
             // several separately covered or refused pieces.
             let total = state.reports.len() + refusals.len();
             if let Some(band) = OmittedCut::band(refusals, total) {
+                for piece in &mut omitted {
+                    piece.counted_in_band = true;
+                    piece.traces = Vec::new();
+                }
                 omitted.insert(0, band);
+            }
+        }
+        if state.reports.is_empty() {
+            if !state.left_out.is_empty() {
+                // Keep the original skip policy and name every missing piece.
+                let mut first = state.left_out[0].clone();
+                state.left_out.append(&mut state.entry_refusals);
+                first.left_out = std::mem::take(&mut state.left_out).into_boxed_slice();
+                return Err(first);
+            }
+            if !state.entry_refusals.is_empty() {
+                // With no linked path this remains a refusal. Retain band
+                // evidence without setting the skippable left_out field.
+                let mut first = state.entry_refusals.swap_remove(0);
+                first.omitted = omitted.into_iter().next().map(Box::new);
+                return Err(first);
             }
         }
         if let Some(mut work) = local_profile {
@@ -1010,9 +1057,6 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
-        if let Some(log) = &self.options.runtime.lead_log {
-            log.record(&state.reports);
-        }
         Ok((
             path.spans,
             LinkReport {

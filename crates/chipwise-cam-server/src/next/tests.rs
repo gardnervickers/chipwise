@@ -531,9 +531,10 @@ async fn flat_finish_fresh_coupons_require_roughing() {
                 assert_eq!(floor["status"], "generated", "{floor}");
                 let timing = &floor["timeBreakdown"];
                 let cutting = timing["cutting"].as_f64().unwrap();
-                let ramps = timing["ramps"].as_f64().unwrap();
+                let entries =
+                    timing["ramps"].as_f64().unwrap() + timing["plunges"].as_f64().unwrap();
                 eprintln!(
-                    "{sample} {}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+                    "{sample} {}: {entries:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
                     setup["side"],
                     floor["playbackTime"].as_f64().unwrap(),
                 );

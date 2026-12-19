@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [Surface contact and continuous Parallel finishing](2026-12-18-parallel-finishing.md) (Dec 18–19 2026) | Machining over holes and pockets, indexed bevels, shared edges, tool reach and entry cost. |
 | [Editing a running plan](editor/README.md) (Dec 16 2026) | Switchback input, WebGL waits, planning, incremental playback and saving. |
 | [Fusion Adaptive in narrow passages](roughing-breadth/extended.md) (Dec 16 2026) | Entry space, cutting radius and return travel in 240 planar trials. |
 | [Roughing across connected features](roughing-breadth/README.md) (Dec 16 2026) | Fusion traces, 35 planar comparisons, eight mixed parts and entry sensitivity. |

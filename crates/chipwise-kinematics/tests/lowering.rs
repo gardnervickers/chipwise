@@ -1828,3 +1828,41 @@ fn branch_choice_follows_material_cost_and_travel_before_tie_order() {
         );
     }
 }
+
+#[test]
+fn small_oblique_leads_keep_tangent_resolution_at_loose_positional_tolerance() {
+    let machine = profiles::named("xyzbc-head-head").unwrap();
+    let axis = Unit3::new(Vec3::new(0.3, -0.4, 1.)).unwrap();
+    let (x, y) = axis.any_orthonormal_pair();
+    let start = x.get() * 0.08;
+    let curve = Curve3::arc_from_center(start, -start, Point3::ZERO, axis, 1e-9).unwrap();
+    let mut path = constant_axis(axis, curve);
+    let Span::ConstantAxis { moves, .. } = &mut path.spans[0] else {
+        unreachable!()
+    };
+    moves[0].kind = MoveKind::Lead;
+    let result = lower(
+        &[path],
+        &machine,
+        &Setup::default(),
+        &LowerOptions::default(),
+        None,
+    )
+    .unwrap();
+    let segments: Vec<_> = motion(&result.items)
+        .map(|mv| {
+            assert_eq!(mv.semantic, MoveKind::Lead);
+            Unit3::new(tip(mv.to) - tip(mv.from)).unwrap()
+        })
+        .collect();
+    assert!(segments.len() >= 12);
+    assert!(segments[0].angle_to(&y).to_degrees() <= 7.5 + 1e-7);
+    assert!(segments.last().unwrap().angle_to(&-y).to_degrees() <= 7.5 + 1e-7);
+    for pair in segments.windows(2) {
+        assert!(pair[0].angle_to(&pair[1]).to_degrees() <= 15. + 1e-7);
+    }
+    use chipwise_kinematics::lower::arc_chords;
+    assert_eq!(arc_chords(MoveKind::Lead, 3., 0), 0);
+    assert_eq!(arc_chords(MoveKind::Lead, 3., 100), 100);
+    assert_eq!(arc_chords(MoveKind::Cut, 3., 2), 2);
+}

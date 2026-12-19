@@ -11,7 +11,9 @@ use chipwise_geom::{
 };
 use chipwise_stockview::StockView;
 
-use super::{AvoidGeometry, BoundaryGeometry, Target, ToolContainment, projection};
+use super::{
+    AvoidGeometry, BoundaryGeometry, Target, ToolContainment, mesh_triangles, projection, reach,
+};
 use crate::{
     chart::{ChartGeometry, StandardChart},
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
@@ -205,24 +207,40 @@ pub(crate) fn derive_region(
         let mesh = subset
             .materialize(env.part)
             .map_err(|detail| geometry("the target faces", detail.into()))?;
-        // A cutter beside an upright face reaches it from a radius away.
-        let reach = within_reach(
+        // A drive face limits contact, not the cutter centre. Keep the
+        // tip-only footprint separate: a pattern may still override an
+        // individual guide with CheckOnly, which has no contact witness.
+        let reach = reach::within_reach(
             chart,
             mesh_triangles(&mesh),
             radius + env.tolerance.total(),
             depth,
         )
         .map_err(|detail| geometry("the target face silhouette", detail))?;
-        let shadow = construction
-            .shadow(reach, 0.0)
-            .map_err(|detail| geometry("the target face silhouette", detail))?;
-        construction
-            .intersect(&mut result.region, shadow.pattern)
-            .map_err(|detail| geometry("the target region", detail))?;
+        let mut footprint = |triangles: &[[Point3; 3]]| {
+            let shadow = construction
+                .shadow(triangles.iter().copied(), 0.0)
+                .map_err(|detail| geometry("the target face silhouette", detail))?;
+            let mut region = job.region.cloned();
+            construction
+                .intersect(&mut region, shadow.pattern)
+                .map_err(|detail| geometry("the target region", detail))?;
+            Ok::<_, PlanError>(region)
+        };
+        result.target = footprint(&reach)?;
+        // Limit support normalization to one triangle-union grid step.
+        let resolution = (options.tolerance_mm / 128.0).min(share);
+        result.region = match reach::guide_triangles(job, env, &mesh, reach, resolution) {
+            Some(guides) => {
+                let region = footprint(&guides.triangles)?;
+                construction.deviation_mm += guides.deviation_mm;
+                region
+            }
+            None => result.target.clone(),
+        };
         if result.region.as_ref().is_some_and(is_empty) {
             return Err(empty("projecting the selected target faces"));
         }
-        result.target.clone_from(&result.region);
     }
 
     // Check overlap at the pattern's starting level. Other levels reuse
@@ -793,53 +811,6 @@ fn silhouette_contours(
         }
     }
     Ok(traces)
-}
-
-/// The target triangles, with each upright one swept across the tool axis
-/// by `reach` to either side. An upright face casts no shadow along the
-/// axis, yet the tool positions that touch it lie within a radius of it.
-fn within_reach(
-    chart: &dyn ChartGeometry,
-    triangles: impl Iterator<Item = [Point3; 3]>,
-    reach: f64,
-    depth: f64,
-) -> Result<Vec<[Point3; 3]>, Plane2dError> {
-    // Within about 1° of parallel to the axis counts as upright: such a
-    // face's own shadow is a sliver.
-    const UPRIGHT: f64 = 0.02;
-    let mut swept = Vec::new();
-    for triangle @ [a, b, c] in triangles {
-        swept.push(triangle);
-        let normal = (b - a).cross(c - a);
-        let length = normal.length();
-        if length <= 0.0 || reach <= 0.0 {
-            continue;
-        }
-        let axis = chart
-            .lift(chart.to_chart((a + b + c) / 3.0)?, depth)?
-            .normal
-            .get();
-        let along = normal.dot(axis);
-        if along.abs() > UPRIGHT * length {
-            continue;
-        }
-        let Some(out) = (normal - axis * along).try_normalize() else {
-            continue;
-        };
-        for shift in [out * reach, -out * reach] {
-            for [p, q] in [[a, b], [b, c], [c, a]] {
-                swept.push([p, q, q + shift]);
-                swept.push([p, q + shift, p + shift]);
-            }
-        }
-    }
-    Ok(swept)
-}
-
-fn mesh_triangles(mesh: &TriMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {
-    mesh.triangles()
-        .iter()
-        .map(|triangle| triangle.map(|id| mesh.vertices()[id as usize]))
 }
 
 fn scale_region(region: &Region2, scale: Vec2, tol: f64) -> Result<Region2, Plane2dError> {

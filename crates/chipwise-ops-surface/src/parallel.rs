@@ -1,7 +1,9 @@
 //! Chart-space raster finishing with adaptive contact in the camcore pipeline.
 
 use chipwise_camcore::{
-    pattern::{DirectionHint, LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
+    pattern::{
+        DirectionHint, GuideFootprint, LineDirection, ParallelLines, Pass, Pattern, PatternCtx,
+    },
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::Unit2;
@@ -36,6 +38,10 @@ pub struct ParallelFinish {
 }
 
 impl Pattern for ParallelFinish {
+    fn guide_footprint(&self) -> GuideFootprint {
+        GuideFootprint::Contact
+    }
+
     fn requires_containment_overlap(&self) -> bool {
         true
     }

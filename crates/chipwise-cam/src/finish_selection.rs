@@ -70,6 +70,9 @@ pub(crate) struct SurfaceContact {
     pub refinish: BTreeSet<FaceId>,
     pub avoid: Vec<Avoid>,
     pub expanded: bool,
+    /// Disjoint winners. A row only encloses an opening with its own
+    /// faces. Unassigned explicit picks form the primary surface group.
+    pub opening_groups: Vec<(Option<bool>, Vec<FaceId>)>,
 }
 
 pub(crate) fn surface_contact(
@@ -86,14 +89,20 @@ pub(crate) fn surface_contact(
     };
     let mut avoid = Vec::new();
     let mut excluded = BTreeSet::new();
+    let mut primary = refinish.clone();
+    let mut opening_groups = Vec::new();
     let mut expanded = false;
     for row in resolved {
+        for face in &row.faces {
+            primary.remove(face);
+        }
         match row.role {
             SurfaceRole::Machine => {
-                for face in row.faces {
+                for &face in &row.faces {
                     let added = refinish.insert(face);
                     expanded |= added && matches!(target, Target::Faces(_));
                 }
+                opening_groups.push((row.machine_over_openings, row.faces));
             }
             SurfaceRole::Avoid => {
                 excluded.extend(row.faces.iter().copied());
@@ -114,7 +123,11 @@ pub(crate) fn surface_contact(
     if matches!(&target, Target::Faces(faces) if faces.is_empty()) {
         return Err("No machining faces remain in the surface selection.".into());
     }
+    if !primary.is_empty() {
+        opening_groups.push((None, primary.into_iter().collect()));
+    }
     Ok(SurfaceContact {
+        opening_groups,
         target,
         refinish,
         avoid,
@@ -387,7 +400,10 @@ fn validate_setting(
                     }
                 }
                 BoundarySource::ParallelLimits { picks } => {
-                    if !kind.parse().is_ok_and(|kind| spec::targets::geometry_declaration(kind).parallel_limits) {
+                    if !kind
+                        .parse()
+                        .is_ok_and(|kind| spec::targets::geometry_declaration(kind).parallel_limits)
+                    {
                         return Err("This toolpath does not support parallel limits.".into());
                     }
                     if let Some(part) = part {
@@ -412,14 +428,7 @@ fn validate_setting(
             .map_err(invalid)?
             .into_iter()
             .try_for_each(|zone| zone.checked(part).map(|_| ())),
-        "containment" => {
-            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
-            if matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d) {
-                Ok(())
-            } else {
-                Err("Containment needs ordered X and Y bounds.".into())
-            }
-        }
+        "containment" => ContainmentSpec::parse(value)?.validate(part),
         _ if value
             .as_f64()
             .is_some_and(|angle| (0.0..=90.0).contains(&angle)) =>
@@ -428,6 +437,73 @@ fn validate_setting(
         }
         _ => Err("Finishing slope must be between 0 and 90 degrees.".into()),
     }
+}
+
+/// A manual rectangle uses the operation's chart. A picked rectangle
+/// retains model edges so the envelope follows the current tool direction.
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub(crate) enum ContainmentSpec {
+    Rectangle {
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    },
+    PickedEdges {
+        edges: Vec<String>,
+    },
+}
+
+impl ContainmentSpec {
+    pub(crate) fn parse(value: &Value) -> Result<Self, String> {
+        Self::deserialize(value).map_err(|_| {
+            if value.get("edges").is_some() {
+                "A picked box needs model edges without manual bounds.".to_owned()
+            } else {
+                "Containment needs finite X and Y bounds in operation coordinates.".to_owned()
+            }
+        })
+    }
+
+    pub(crate) fn validate(&self, part: Option<&Part>) -> Result<(), String> {
+        match self {
+            Self::Rectangle {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            } => {
+                if [min_x, max_x, min_y, max_y].iter().all(|n| n.is_finite())
+                    && min_x < max_x
+                    && min_y < max_y
+                {
+                    Ok(())
+                } else {
+                    Err("Containment needs ordered X and Y bounds in operation coordinates.".into())
+                }
+            }
+            Self::PickedEdges { edges } => {
+                if edges.is_empty()
+                    || edges.iter().any(|edge| pick_id(edge, "edge-").is_none())
+                    || edges.iter().collect::<BTreeSet<_>>().len() != edges.len()
+                {
+                    return Err("Pick distinct model edges for containment.".into());
+                }
+                if let Some(part) = part {
+                    for edge in edges {
+                        part.native_edge_curve(edge)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Check raw authored containment before a part or operation frame is available.
+pub fn validate_containment(value: &Value) -> Result<(), String> {
+    ContainmentSpec::parse(value)?.validate(None)
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]

@@ -1,12 +1,14 @@
 //! Project one resolved objective into the workbench. The live proposal and
-//! the retained snapshot use exactly the same projection. Never send meshes,
-//! infer a target from settings or measure coverage from these values.
+//! the retained snapshot use exactly the same projection. Virtual surface
+//! patches can include a bounded, display-only mesh in part coordinates.
+//! Never infer a target from settings or measure coverage from these values.
 
 use chipwise::strategy::select::{Selection, Target as Scope};
 use chipwise_cam::intent::{
     Bands, ChamferIntent, ContourDirection, FloorOpeningMode, HoleIntent, HoleKind, HoleStop,
     MachiningIntent, ProfileIntent, RestSource, RotaryBandIntent, RoughingIntent, SlotEnd,
-    SurfaceFinish, SurfaceIntent, SwarfInput, TabPlane, Target, Traversal, WallIntent,
+    SurfaceFinish, SurfaceIntent, SurfacePatch, SwarfInput, TabPlane, Target, Traversal,
+    WallIntent,
 };
 use chipwise_geom::PointIn;
 use serde::Serialize;
@@ -309,14 +311,66 @@ pub(crate) fn machining_target(intent: &MachiningIntent) -> Option<Value> {
     if view.groups.is_empty() {
         return None;
     }
-    Some(json!({
+    let mut target = json!({
         "operation": intent.operation,
         "setup": intent.setup,
         "kind": intent.kind.as_str(),
         "tool": intent.tool,
         "summary": view.summary,
         "groups": view.groups,
-    }))
+    });
+    if let Target::Surface(goal) = &intent.target
+        && !goal.patches.is_empty()
+    {
+        target["surfacePatchCount"] = json!(goal.patches.len());
+        if let Some(mesh) = surface_patch_mesh(&goal.patches) {
+            target["surfacePatchMesh"] = json!(mesh);
+        }
+    }
+    Some(target)
+}
+
+#[derive(Serialize)]
+struct SurfacePatchMesh {
+    vertices: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+fn surface_patch_mesh(patches: &[SurfacePatch]) -> Option<SurfacePatchMesh> {
+    // Each preview is carried in both progress events and the job readout.
+    // Keep the whole patch set or omit it, so a hole without overlay cannot
+    // appear protected just because its triangles came late in the payload.
+    const MAX_VERTICES: usize = 512;
+    const MAX_TRIANGLES: usize = 1024;
+    let mut mesh = SurfacePatchMesh {
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+    };
+    for patch in patches {
+        let vertex_count = patch.vertices.len();
+        if vertex_count > MAX_VERTICES - mesh.vertices.len()
+            || patch.triangles.len() > MAX_TRIANGLES - mesh.triangles.len()
+            || patch.triangles.is_empty()
+            || patch.vertices.iter().any(|vertex| !vertex.is_finite())
+            || patch
+                .triangles
+                .iter()
+                .flatten()
+                .any(|&index| index as usize >= vertex_count)
+        {
+            return None;
+        }
+        let offset = mesh.vertices.len() as u32;
+        mesh.vertices
+            .extend(patch.vertices.iter().map(|vertex| vertex.to_array()));
+        mesh.triangles.extend(
+            patch
+                .triangles
+                .iter()
+                .map(|tri| tri.map(|index| index + offset)),
+        );
+    }
+    (!mesh.triangles.is_empty()).then_some(mesh)
 }
 
 // Heights and inspection use absolute radii. The wrap reference need not
@@ -738,6 +792,51 @@ fn rotary_band(band: &RotaryBandIntent) -> Vec<Fact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_geom::{FaceId, Point3};
+
+    #[test]
+    fn patch_preview_keeps_part_coordinates_and_rebases_triangle_indices() {
+        let vertices = vec![
+            Point3::new(2., 0., 1.),
+            Point3::new(3., 0., 2.),
+            Point3::new(2., 1., 1.),
+        ];
+        let patches = [
+            SurfacePatch {
+                faces: vec![FaceId(2)],
+                vertices: vertices.clone(),
+                triangles: vec![[2, 0, 1]],
+                face_of: vec![FaceId(2)],
+            },
+            SurfacePatch {
+                faces: vec![FaceId(3)],
+                vertices: vertices
+                    .iter()
+                    .map(|vertex| *vertex + Point3::new(0., 0., 3.))
+                    .collect(),
+                triangles: vec![[0, 2, 1]],
+                face_of: vec![FaceId(3)],
+            },
+        ];
+        let mesh = surface_patch_mesh(&patches).unwrap();
+        assert_eq!(mesh.vertices[0], [2., 0., 1.]);
+        assert_eq!(mesh.vertices[3], [2., 0., 4.]);
+        assert_eq!(mesh.triangles, [[2, 0, 1], [3, 5, 4]]);
+    }
+
+    #[test]
+    fn patch_preview_omits_an_over_budget_set_in_full() {
+        let patch = |vertices, triangles| SurfacePatch {
+            faces: vec![FaceId(1)],
+            vertices: vec![Point3::ZERO; vertices],
+            triangles: vec![[0, 1, 2]; triangles],
+            face_of: vec![FaceId(1); triangles],
+        };
+        assert!(surface_patch_mesh(&[patch(512, 1024)]).is_some());
+        assert!(surface_patch_mesh(&[patch(256, 1), patch(257, 1)]).is_none());
+        assert!(surface_patch_mesh(&[patch(3, 512), patch(3, 513)]).is_none());
+        assert!(surface_patch_mesh(&[patch(2, 1)]).is_none());
+    }
 
     #[test]
     fn extra_mesh_stock_stays_with_the_site_that_needs_it() {

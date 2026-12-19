@@ -466,3 +466,22 @@ test('selection controls paths independently of the tool tab, clock and incoming
   v.previewTool(null, 'finish');
   assert.equal(s.paths.group.visible, false);
 });
+
+test('starting another pick after scrubbing exposes the model without undoing a scrub on redraw', () => {
+  const {v} = viewport();
+  v.setPicking(true);
+  v.reveal();
+  assert.equal(v.revealed, true);
+  v.setPicking(true, 'op/geometry');
+  assert.equal(v.revealed, false);
+  v.reveal();
+  v.setPicking(true, 'op/geometry');
+  assert.equal(v.revealed, true);
+  v.setPicking(true, 'op/direction');
+  assert.equal(v.revealed, false);
+  v.reveal();
+  v.setPicking(true, null);
+  assert.equal(v.revealed, true, 'ending the pick alone leaves the view alone');
+  v.setPicking(true, 'op/direction');
+  assert.equal(v.revealed, false, 'a second pick in the same control is a new request');
+});

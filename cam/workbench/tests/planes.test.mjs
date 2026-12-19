@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, pathNotes, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
+import { chartToModel, cutGaps, firstCutGap, pathNotes, cutDepthComparison, depthLine, dragLevel, movedBottom, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../contracts/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -160,4 +160,37 @@ test('a default contour plane drags relative to the new contour, independent of 
     assert.match(row.source, /selected contour/);
     assert.deepEqual(movedBottom({}, 3, z, z + 0.25, slot), {bottom:{from:'contour', offset:0.25}});
   }
+});
+
+test('the actual rejected pieces stay separate after a setup flip and counts include unshown cuts', () => {
+  const omitted = {
+    count:4,
+    causes:[
+      {code:'plan.entry_blocked', count:3, reason:'no clear entry was found'},
+      {code:'plan.final_retract', count:1, reason:'no clear final retract was found'},
+    ],
+    tracesPart:[
+      {code:'plan.final_retract', tips:[[5,3,-5],[3,4,-1]]},
+      {code:'plan.entry_blocked', tips:[[0,5,-2],[1,6,-3]]},
+      {code:'plan.entry_blocked', tips:[[10,6,-3],[10,7,-3]]},
+    ],
+  };
+  const [entry, exit] = cutGaps(omitted, flipped);
+  assert.deepEqual(entry.points, [[0,-5,-23],[1,-6,-22],[10,-6,-22],[10,-7,-22]]);
+  assert.deepEqual(exit.points, [[5,-3,-20],[3,-4,-24]]);
+  assert.notEqual(entry.color, exit.color);
+  assert.match(entry.label, /3 · No clear entry was found · 2 shown/);
+  assert.match(exit.label, /1 · No clear final retract was found$/);
+  assert.deepEqual(cutGaps(omitted, null).flatMap(c => c.points), []);
+  assert.deepEqual(cutGaps(null, flipped), []);
+  assert.equal(pathNotes({cutOmissions:omitted})[0].title, '4 cuts omitted');
+});
+
+test('a partial path explains the actual first refusal in the setup frame even without a preview', () => {
+  const reason = 'Stock stands 0.6 mm above this entry.';
+  const omitted = {firstReason:reason, xyzPart:[4,2,-2]};
+  assert.deepEqual(firstCutGap(omitted, flipped), {reason, location:'Setup X 4 · Y -2 · Z -23 mm'});
+  assert.deepEqual(firstCutGap(omitted, null), {reason, location:''});
+  assert.deepEqual(firstCutGap({...omitted,xyzPart:[3,NaN,2]}, flipped), {reason, location:''});
+  assert.equal(firstCutGap({tracesPart:[{tips:[[4,2,1]]}]}, flipped), null);
 });

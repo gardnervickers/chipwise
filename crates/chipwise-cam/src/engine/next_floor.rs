@@ -379,7 +379,10 @@ impl NextPlanner for Planner {
                 safe,
                 input.resolved_setup,
                 |links, _| chain(&selected.as_input(), links),
-                |error| floor_link_error(error, input.resolved_setup, one_way),
+                |error| {
+                    let prep = FloorPreparation::for_goal(goal, input.operation_setup);
+                    floor_link_error(error, input.resolved_setup, one_way, prep)
+                },
             )?;
             planned.spindle_rpm = Some(rpm);
             planned
@@ -410,7 +413,38 @@ fn parameter<'a, T: ?Sized>(op: PlanOperation<'a>, param: &Param<T>) -> Option<&
         .filter(|value| !value.is_null())
 }
 
-fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> NextPlanError {
+struct FloorPreparation {
+    skin_mm: f64,
+    at_model_top: bool,
+}
+
+impl FloorPreparation {
+    fn for_goal(goal: &FloorIntent, operation_setup: &Value) -> Self {
+        // Compare modeled levels at plan precision in the operation chart.
+        // The reported location uses the parent setup, which can have a different tool axis.
+        let top = operation_setup["part_bounds"]["max"][2]
+            .as_f64()
+            .map(crate::plan::r);
+        let at_model_top = top.is_some_and(|top| {
+            !goal.planes.is_empty()
+                && goal
+                    .planes
+                    .iter()
+                    .all(|p| crate::plan::r(p.nominal_floor_z) == top)
+        });
+        Self {
+            skin_mm: goal.incoming_skin_mm,
+            at_model_top,
+        }
+    }
+}
+
+fn floor_link_error(
+    mut error: NextPlanError,
+    setup: &Value,
+    one_way: bool,
+    prep: FloorPreparation,
+) -> NextPlanError {
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error
@@ -423,26 +457,32 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> N
                     let [x, y, z] = transform(point.to_array());
                     format!("at setup X{x:.2}, Y{y:.2}, Z{z:.2} mm")
                 });
-            *message = match (source.finish_stock, witness.as_deref()) {
-                (
-                    Some(FinishStockEvidence {
-                        dimension: FinishStockLimit::Depth,
-                        observed_mm: Some(height),
-                        configured_limit_mm,
-                        checked_limit_mm: checked,
-                        ..
-                    }),
-                    Some(at),
-                ) => {
-                    let tolerance = checked - configured_limit_mm;
-                    format!(
-                        "Incoming stock stands {height:.2} mm above the floor {at}. The stock check allows {checked:.2} mm including {tolerance:.2} mm of tolerance."
-                    )
+            if source.kind == PlanErrorKind::ExcessFinishStock
+                && let Some(FinishStockEvidence {
+                    dimension: FinishStockLimit::Depth,
+                    observed_mm: Some(height),
+                    configured_limit_mm,
+                    checked_limit_mm: checked,
+                    ..
+                }) = source.finish_stock
+            {
+                // A group or operation allowance may already lift the cut above the model.
+                let tolerance = checked - configured_limit_mm;
+                let at = witness.map_or_else(String::new, |at| format!(" {at}"));
+                *message = format!(
+                    "Incoming stock stands {height:.2} mm above the floor{at}. The stock check allows {checked:.2} mm including {tolerance:.2} mm of tolerance. Rough this area first with Adaptive Roughing in the same orientation. Aim to leave {} mm above the programmed cut.",
+                    prep.skin_mm
+                );
+                if prep.at_model_top {
+                    message.push_str(" At open edges, clear the stock under the cutter overhang.");
                 }
-                (_, Some(at)) => format!("{} Check {at}.", source.message),
-                (_, None) => source.message.clone(),
-            };
-            message.push_str(super::finish_excess::stock_advice(source, setup));
+            } else {
+                *message = match witness {
+                    Some(at) => format!("{} Check {at}.", source.message),
+                    None => source.message.clone(),
+                };
+                message.push_str(super::finish_excess::stock_advice(source, setup));
+            }
             return error;
         }
         if source.kind != PlanErrorKind::NoAdmissibleEntry {

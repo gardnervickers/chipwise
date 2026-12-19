@@ -339,6 +339,26 @@ pub(super) fn resolve_passes(
             "Supply a finite nonnegative axis turn limit in radians per mm.",
         ));
     }
+    // Only pass generation, selection and contact location see the
+    // drive surface. Keep the original scene for physical sweeps and
+    // the physical faces for every avoid volume. Linking receives the
+    // caller's unmodified environment.
+    let physical_part = env.part;
+    let drive_env;
+    let env = if let Some(drive) = job.pattern.drive_surface() {
+        if drive.mesh().triangles().is_empty() {
+            return Err(error(Stage::Contact, "Supply a nonempty drive surface."));
+        }
+        drive_env = PlanEnv {
+            part: drive.mesh(),
+            part_bvh: drive,
+            cancellation: env.cancellation.clone(),
+            ..*env
+        };
+        &drive_env
+    } else {
+        env
+    };
     let selection = job.selection();
     let has_filters = selection.has_filters();
     let has_selection = has_filters || !selection.avoid.is_empty();
@@ -438,7 +458,7 @@ pub(super) fn resolve_passes(
         measure_stage(
             &mut stats,
             |times| &mut times.selection_ms,
-            || AvoidMeshes::for_job(job, env.part, Stage::Clearance, env.tolerance.total()),
+            || AvoidMeshes::for_job(job, physical_part, Stage::Clearance, env.tolerance.total()),
         )?
     };
     let avoids = avoid_meshes

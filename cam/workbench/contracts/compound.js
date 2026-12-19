@@ -67,16 +67,19 @@ const boundary = {
   },
   // As a pick list: the loop round one picked region keeps the cutter inside.
   title:'Machining boundary',
+  pickProblem(feature, geo) {
+    return geo?.boundaryLoop(feature) ? null : 'Pick a face with one outer trim or one closed edge loop';
+  },
   has(state, feature, geo) {
     const edges = state?.value?.source?.edges;
-    const loop = geo?.outline(feature);
+    const loop = geo?.boundaryLoop(feature);
     return Boolean(edges && loop && same([...edges].sort(), [...loop].sort()));
   },
   toggle(state, feature, name, geo) {
     if (this.has(state, feature, geo)) return null;
-    const edges = geo?.outline(feature);
+    const edges = geo?.boundaryLoop(feature);
     if (!edges) return undefined;
-    return {source:{kind:'edgeLoop', edges}, mode:'inside', offset:0};
+    return {source:{kind:'edgeLoop', edges}, mode:state?.value?.mode ?? 'inside', offset:state?.value?.offset ?? 0};
   },
 };
 
@@ -98,6 +101,9 @@ const height = {
 
 const containment = {
   editor:true,
+  parts(state) {
+    return Object.fromEntries(RECT.map(([k]) => [k, state.value?.[k]]));
+  },
   read(parts, state) {
     if (parts.__op === 'clear') return state.value == null ? {same:true} : {reset:true};
     if (RECT.every(([k]) => String(parts[k] ?? '').trim() === '')) return state.value == null ? {same:true} : {reset:true};
@@ -105,16 +111,20 @@ const containment = {
     if (!rect) return {draft:parts, error:incomplete};
     return RECT.every(([key]) => rect[key] === state.value?.[key]) ? {same:true} : {value:rect};
   },
-  // As a pick list: the plan-view box round one picked region.
+  // The operation measures the picked edges in its current chart.
   title:'Stay inside',
+  pickProblem(feature, geo) {
+    return geo?.envelopeEdges(feature)?.length ? null : 'Pick model geometry with edges';
+  },
   has(state, feature, geo) {
-    const box = geo?.box(feature);
-    return Boolean(box && state?.value && RECT.every(([k]) => Math.abs(box[k] - state.value[k]) < 1e-3));
+    const saved = state?.value?.edges;
+    const edges = geo?.envelopeEdges(feature);
+    return Boolean(saved?.length && edges?.length && same([...saved].sort(), [...edges].sort()));
   },
   toggle(state, feature, name, geo) {
     if (this.has(state, feature, geo)) return null;
-    const box = geo?.box(feature);
-    return box ? Object.fromEntries(RECT.map(([k]) => [k, Math.round(box[k]*1e4)/1e4])) : undefined;
+    const edges = geo?.envelopeEdges(feature);
+    return edges?.length ? {edges} : undefined;
   },
 };
 

@@ -342,7 +342,12 @@ fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
     assert_eq!(rough.allowance_mm, 0.125);
     assert!(rough.band.boundary.is_none());
     assert!(rough.band.face_sector_rad.is_some());
-    let finish = inspect(&part, OpKind::RotaryFinish, geometry.clone(), &|_, _| {
+    let finish = inspect(&part, OpKind::RotaryFinish, geometry.clone(), &|op, _| {
+        assert_eq!(
+            op.selection().target,
+            chipwise_camcore::select::Target::WholePart
+        );
+        assert!(op.selection().containment.is_empty());
         Ok(PlannedOperation::default())
     })
     .unwrap();
@@ -392,7 +397,14 @@ fn flat_picks_limit_finish_but_rough_turns_an_entire_band() {
         geometry,
         json!({"rotary_layout":"along", "linking":"zigzag"}),
         &|op, _| {
-            assert_eq!(op.selection().containment.len(), 1);
+            let [boundary] = &op.selection().containment[..] else {
+                panic!()
+            };
+            assert_eq!(boundary.offset, 0.0);
+            assert_eq!(
+                op.selection().target,
+                chipwise_camcore::select::Target::Faces(vec![FaceId(face as u32)])
+            );
             Ok(PlannedOperation::default())
         },
     )

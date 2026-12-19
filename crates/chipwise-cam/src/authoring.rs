@@ -22,7 +22,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK_MM;
 
 mod derived;
-pub use derived::{derived_parameters, starting_parameters};
+pub use derived::{derived_parameters, inactive_finish_parameter, starting_parameters};
 pub(crate) mod planar;
 pub use crate::engine::wrapped_pocket::selection::{WrappedEnds, wrapped_ends};
 pub use planar::{PocketFloor, pocket_floor};
@@ -426,7 +426,7 @@ fn withdrawn_options(kind: spec::OpKind) -> &'static [&'static Setting] {
     match kind {
         EdgeChamfer => const { &[&CHAMFER_ANGLE, &CUT_DIRECTION] },
         Trace => const { &[&LEAD_OVERLAP, &CUT_DIRECTION] },
-        WaterlineFinish => const { &[&CUT_DIRECTION] },
+        WaterlineFinish => const { &[&CUT_DIRECTION, &LEAD_OVERLAP] },
         SwarfFinish => const { &[&CLEARANCE] },
         Spot => const { &[&PECK, &CHIP_BREAK] },
         Slot | Bore | Holes | Drilling | Counterbore => const { &[&STEPOVER] },
@@ -598,11 +598,7 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
         .then(|| "Each tab position must contain X and Y.".into()),
         ValueKind::Slope => (!number().is_some_and(|angle| (0.0..=90.0).contains(&angle)))
             .then(|| "Finishing slope must be between 0 and 90 degrees.".into()),
-        ValueKind::Containment => {
-            let bounds = ["minX", "maxX", "minY", "maxY"].map(|field| value[field].as_f64());
-            (!matches!(bounds, [Some(a), Some(b), Some(c), Some(d)] if a < b && c < d))
-                .then(|| "Containment needs ordered X and Y bounds.".into())
-        }
+        ValueKind::Containment => crate::finish_selection::validate_containment(value).err(),
         ValueKind::ProfileStart => {
             let point = |items: &Vec<Value>| {
                 items.len() == 2 && items.iter().all(|n| n.as_f64().is_some_and(f64::is_finite))

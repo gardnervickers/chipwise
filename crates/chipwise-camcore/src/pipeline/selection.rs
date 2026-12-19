@@ -2,13 +2,14 @@
 
 use std::sync::LazyLock;
 
+use chipwise_geom::Bvh;
 use chipwise_geom::plane2d::{Contour2, Region2};
 
 use crate::{
     axis::AxisPolicy,
     chart::Chart,
     link::{PreparedAudit, PreparedStream},
-    pattern::{Pass, Pattern, PatternCtx, PreparedJudge, SchedulingConstraints},
+    pattern::{GuideFootprint, Pass, Pattern, PatternCtx, PreparedJudge, SchedulingConstraints},
     select::{AvoidGeometry, BoundaryGeometry, Selection},
 };
 
@@ -70,6 +71,7 @@ impl<'a> OpInput<'a> {
             base: self,
             pattern: SelectedPattern {
                 pattern,
+                drive: self.pattern.drive_surface(),
                 selection: self.selection(),
             },
         }
@@ -81,6 +83,7 @@ impl<'a> OpInput<'a> {
             base: self,
             pattern: SelectedPattern {
                 pattern: self.pattern,
+                drive: self.pattern.drive_surface(),
                 selection,
             },
         }
@@ -93,7 +96,16 @@ pub struct SelectedOpInput<'a> {
     pattern: SelectedPattern<'a>,
 }
 
-impl SelectedOpInput<'_> {
+impl<'a> SelectedOpInput<'a> {
+    /// Supply the contact geometry for the selected pass generator, in
+    /// part coordinates with the original face identities. It may include
+    /// virtual extensions of the selected faces. Clearance, linking and
+    /// removal still refer to the physical job.
+    pub fn with_drive_surface(mut self, drive: &'a Bvh<'a>) -> Self {
+        self.pattern.drive = Some(drive);
+        self
+    }
+
     /// Borrow this selected job in the standard input type.
     pub fn as_input(&self) -> OpInput<'_> {
         OpInput {
@@ -106,6 +118,7 @@ impl SelectedOpInput<'_> {
 struct SelectedPattern<'a> {
     pattern: &'a dyn Pattern,
     selection: &'a Selection,
+    drive: Option<&'a Bvh<'a>>,
 }
 
 impl Pattern for SelectedPattern<'_> {
@@ -156,6 +169,10 @@ impl Pattern for SelectedPattern<'_> {
         self.pattern.generate_scene_poses(ctx, job, env, scheduling)
     }
 
+    fn guide_footprint(&self) -> GuideFootprint {
+        self.pattern.guide_footprint()
+    }
+
     fn requires_containment_overlap(&self) -> bool {
         self.pattern.requires_containment_overlap()
     }
@@ -175,6 +192,10 @@ impl Pattern for SelectedPattern<'_> {
         contours: &[Contour2],
     ) -> Result<Vec<Pass>, PlanError> {
         self.pattern.generate_on(ctx, contours)
+    }
+
+    fn drive_surface(&self) -> Option<&Bvh<'_>> {
+        self.drive
     }
 
     fn operation_selection(&self) -> Option<&Selection> {

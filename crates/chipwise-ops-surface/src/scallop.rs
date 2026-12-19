@@ -16,7 +16,7 @@ use std::{
 
 use chipwise_camcore::{
     axis::{AxisEnv, AxisPolicy},
-    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pattern::{GuideFootprint, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
     select::Selection,
 };
@@ -389,6 +389,10 @@ fn finish_guide(points: Vec<Point3>, tolerance: f64) -> Result<Polyline3, String
 }
 
 impl Pattern for Scallop<'_> {
+    fn guide_footprint(&self) -> GuideFootprint {
+        GuideFootprint::Tip
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         self.generate_selected(ctx, &Selection::default(), ctx.region)
     }

@@ -40,7 +40,17 @@ function withoutSelection(targets) {
 export function scopeOf(manifest, id) {
   const g = schemaPart(manifest, id, 'targets')?.geometry;
   const s = g?.absence === 'scope' ? g.scope : undefined;
-  return {picks:Boolean(g?.roles?.length), whole:Boolean(s), label:s?.label ?? '', ...(s ? {id:s.id} : {}), ...(s?.filter ? {filter:s.filter} : {})};
+  const separate = s && g.roles?.some((role) => role.id === 'rotaryBoundary');
+  return {picks:Boolean(g?.roles?.length), whole:Boolean(s), label:s?.label ?? '', ...(s ? {id:s.id} : {}), ...(s?.filter ? {filter:s.filter} : {}),
+    ...(separate ? {independentBoundary:true} : {})};
+}
+
+// A rotary boundary limits a surface selection. It cannot select the
+// surface on its own, and changing the surface must keep the limit.
+function primaryPicks(scope, targets) {
+  if (!scope.independentBoundary) return explicitTargets(targets);
+  const {chains, chainSource, ...primary} = targets ?? {};
+  return explicitTargets(primary);
 }
 
 const toolField = (manifest, id) => manifest.fields(baseOf(manifest, id)).find((f) => widgetOf(f) === 'tool' && f.editable !== false);
@@ -51,11 +61,15 @@ export const selectionReset = (targets) => ({...withoutSelection(targets), empty
 export function scopeTargets(manifest, kind, targets) {
   const scope = scopeOf(manifest, kind);
   if (!scope.whole) return null;
-  return {...withoutSelection(targets), ...(scope.filter ? {filter:scope.filter} : {whole:true})};
+  const next = withoutSelection(targets);
+  if (scope.independentBoundary) {
+    for (const k of ['chains', 'chainSource', 'chainUses']) if (targets?.[k] != null) next[k] = targets[k];
+  }
+  return {...next, ...(scope.filter ? {filter:scope.filter} : {whole:true})};
 }
 
 export function selectedScope(scope, targets) {
-  if (!scope.whole || targets?.empty || explicitTargets(targets)) return false;
+  if (!scope.whole || targets?.empty || primaryPicks(scope, targets)) return false;
   return scope.filter ? targets?.filter === scope.filter : targets?.whole === true;
 }
 
@@ -66,12 +80,13 @@ export function scopeSummary(manifest, op, targets = op.targets) {
 }
 
 export function pickedTargets(manifest, op, targets) {
-  const filter = scopeOf(manifest, op.kind).filter;
+  const scope = scopeOf(manifest, op.kind);
+  const filter = scope.filter;
   if (explicitTargets(targets)) {
     const picked = {...targets};
     if (filter && picked.filter === filter) delete picked.filter;
     delete picked.empty;
-    delete picked.whole;
+    if (!selectedScope(scope, picked)) delete picked.whole;
     return picked;
   }
   // A successful removal of the final authored pick keeps the selection
@@ -98,7 +113,8 @@ export function draftNeeds(manifest, op) {
   const alternativeMissing = alternatives?.length && !alternatives.some((roles) =>
     useCount.size === roles.length && roles.every((id) => (useCount.get(id) ?? 0) >= geometryRole(schema, id).min));
   const guideOverflow = guides.length > 0 && chains.length > guides.reduce((count, guide) => count + (guide.max ?? 1), 0);
-  const boundaryMissing = rotaryBoundary?.requires?.includes('primary') && chains.length > 0 && !targets?.faces?.length;
+  const boundaryMissing = rotaryBoundary?.requires?.includes('primary') && (chains.length > 0 || targets?.chainSource)
+    && !targets?.faces?.length && !selectedScope(scope, targets);
   return {
     tool:takesTool(manifest, op.kind) && !(op.toolSource === 'override' && op.toolId),
     geometry:Boolean(alternativeMissing || guideOverflow || boundaryMissing || scope.picks && !explicitTargets(targets) && !selectedScope(scope, targets)),
@@ -276,7 +292,7 @@ export function changeOffer(manifest, op, choice, features = [], scoped = op.tar
   let geometry = null;
   // Only the declared scope filter is a transferable choice.
   if (filters(before) && !filtered) geometry = {targets:null, dropped:named(before)};
-  else if (explicitTargets(before)) geometry = explicitTargets(targets) ? {targets, dropped} : {targets:null, dropped:[...dropped, ...named(targets)]};
+  else if (!selectedScope(from, before) && explicitTargets(before)) geometry = explicitTargets(targets) ? {targets, dropped} : {targets:null, dropped:[...dropped, ...named(targets)]};
   // With no picks it ran over its kind's scope, if that was chosen. It
   // carries only to a kind with the same scope, with the target settings
   // that went with it (stock contours, say); another scope is another

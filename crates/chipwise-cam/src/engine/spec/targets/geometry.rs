@@ -31,9 +31,23 @@ pub enum GeometryInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum FeatureMode {
-    Faces,
     Edges,
     Pockets,
+}
+
+/// The physical meaning of picks, independent of shape eligibility.
+/// In particular a face can describe contact, a level, a profile, or
+/// the extent of turns. A picked trim is a different input from a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GeometryPurpose {
+    Surface,
+    Floor,
+    Profile,
+    RotaryBand,
+    RotaryFinish,
+    Flank,
+    WrappedFloor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -79,6 +93,8 @@ const fn is_false(value: &bool) -> bool {
 pub struct GeometryRole {
     pub id: GeometryRoleId,
     pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purpose: Option<GeometryPurpose>,
     pub inputs: &'static [GeometryInput],
     /// Minimum members when the role is used.
     pub min: u8,
@@ -123,6 +139,7 @@ pub struct GeometryRole {
 const EMPTY: GeometryRole = GeometryRole {
     id: GeometryRoleId::Primary,
     label: "",
+    purpose: None,
     inputs: &[],
     min: 1,
     ordered: false,
@@ -143,7 +160,7 @@ const EMPTY: GeometryRole = GeometryRole {
     adjustment: None,
 };
 
-use FeatureMode::{Edges as PickEdges, Faces as PickFaces, Pockets as PickPockets};
+use FeatureMode::{Edges as PickEdges, Pockets as PickPockets};
 use GeometryInput::{AxialSites, Chain, FaceContours, Faces};
 
 const OPEN_CLOSED: &[&str] = &["open", "closed"];
@@ -168,11 +185,13 @@ const ROUGHING: GeometryRole = GeometryRole {
     ..AREA
 };
 const SURFACE: GeometryRole = GeometryRole {
-    feature_modes: &[PickFaces],
+    label: "Surfaces to finish",
+    purpose: Some(GeometryPurpose::Surface),
     ..AREA
 };
 const FLAT: GeometryRole = GeometryRole {
-    label: "Floors",
+    label: "Floors to finish",
+    purpose: Some(GeometryPurpose::Floor),
     ..ROUGHING
 };
 const SLOTS: GeometryRole = GeometryRole {
@@ -191,6 +210,7 @@ const STOCK_OUTLINE: GeometryRole = GeometryRole {
 
 const CONTOUR: GeometryRole = GeometryRole {
     label: "Contours",
+    purpose: Some(GeometryPurpose::Profile),
     face_completion: Some(FaceCompletion::Cylinder),
     inputs: &[Chain, Faces, FaceContours],
     ordered: true,
@@ -229,6 +249,7 @@ const TRACE: GeometryRole = GeometryRole {
 
 const WRAPPED_POCKET: GeometryRole = GeometryRole {
     label: "Pocket floor",
+    purpose: Some(GeometryPurpose::WrappedFloor),
     inputs: &[Chain, Faces, FaceContours],
     face_completion: Some(FaceCompletion::WrappedEnds),
     max_faces_with_chains: Some(1),
@@ -238,9 +259,15 @@ const WRAPPED_POCKET: GeometryRole = GeometryRole {
 };
 
 const ROTARY_FACES: GeometryRole = GeometryRole {
-    label: "Faces",
+    label: "Rotary band",
+    purpose: Some(GeometryPurpose::RotaryBand),
     inputs: &[Faces],
     ..EMPTY
+};
+
+const ROTARY_FINISH_FACES: GeometryRole = GeometryRole {
+    purpose: Some(GeometryPurpose::RotaryFinish),
+    ..ROTARY_FACES
 };
 
 const ROTARY_BOUNDARY: GeometryRole = GeometryRole {
@@ -254,6 +281,7 @@ const ROTARY_BOUNDARY: GeometryRole = GeometryRole {
 
 const SWARF_WALLS: GeometryRole = GeometryRole {
     label: "Walls",
+    purpose: Some(GeometryPurpose::Flank),
     inputs: &[Faces],
     ..EMPTY
 };
@@ -390,16 +418,11 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
             parallel_limits: true,
             ..scoped(&[ROUGHING, STOCK_OUTLINE], "setup-model", "Setup model")
         },
-        Rest | RestRough | Pencil => scoped(&[SURFACE], "setup-model", "Setup model"),
-        ParallelFinish | WaterlineFinish | SteepShallowFinish => scoped(
+        Rest | RestRough | Pencil => scoped(&[AREA], "setup-model", "Setup model"),
+        ParallelFinish | WaterlineFinish | SteepShallowFinish | ScallopFinish => scoped(
             &[SURFACE, SURFACE_GROUPS],
-            "suggested-surfaces",
-            "Suggested surfaces",
-        ),
-        ScallopFinish => scoped(
-            &[SURFACE, SURFACE_GROUPS],
-            "suggested-surfaces-or-model",
-            "Suggested surfaces or model",
+            "setup-surfaces",
+            "Model surfaces",
         ),
         FlatFinish => scoped(
             &[FLAT, STOCK_OUTLINE, FLOOR_GROUPS],
@@ -434,8 +457,9 @@ pub fn geometry_declaration(kind: OpKind) -> GeometryDeclaration {
             ..declared(&[SWARF_WALLS, LOWER_GUIDE, UPPER_GUIDE])
         },
         WrappedPocket => declared(&[WRAPPED_POCKET]),
-        RotaryRough | RotaryFinish => scoped(
-            &[ROTARY_FACES, ROTARY_BOUNDARY],
+        RotaryRough => scoped(&[ROTARY_FACES], "turned-faces", "Turned faces"),
+        RotaryFinish => scoped(
+            &[ROTARY_FINISH_FACES, ROTARY_BOUNDARY],
             "turned-faces",
             "Turned faces",
         ),

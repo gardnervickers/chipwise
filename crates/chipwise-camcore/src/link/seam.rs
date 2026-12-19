@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use chipwise_geom::Curve3;
+use chipwise_geom::{Curve3, Point3};
 use chipwise_toolpath::{CompensationSide, MoveKind};
 
 use crate::pipeline::{CutAudit, PlanError, ResolvedPass, audit_cuts, resolved_curve};
@@ -12,7 +12,7 @@ use crate::pipeline::{CutAudit, PlanError, ResolvedPass, audit_cuts, resolved_cu
 use super::{
     check::{ANGULAR_EPS, CURVE_EPS, Checks},
     entry::split,
-    order::PieceOrder,
+    order::{PieceOrder, endpoint},
 };
 
 /// Keep both ends of every pattern-approved connection, even if its
@@ -66,6 +66,148 @@ fn independent_loop(pass: &ResolvedPass) -> bool {
             Curve3::Arc { normal, .. } => normal.get().dot(axis).abs() >= 1.0 - ANGULAR_EPS,
             Curve3::Helix { .. } => false,
         })
+}
+
+/// The caller also checks `movable_start` for dependencies on other pieces.
+/// Keep the existing seam on a tie. Only rotate once, after the search.
+pub(super) fn preferred(
+    pass: &ResolvedPass,
+    start: Option<Point3>,
+    end: Option<Point3>,
+) -> Option<ResolvedPass> {
+    let station = preferred_station(pass, start, end)?;
+    rotate(pass, station.index, station.distance)
+}
+
+/// Score a free loop during ordering without copying the loop per proposal.
+pub(super) fn preferred_gap(pass: &ResolvedPass, point: Point3, incoming: bool) -> Option<f64> {
+    preferred_station(
+        pass,
+        incoming.then_some(point),
+        (!incoming).then_some(point),
+    )
+    .map(|s| s.gap)
+}
+
+struct Station {
+    index: usize,
+    distance: f64,
+    gap: f64,
+}
+
+fn preferred_station(
+    pass: &ResolvedPass,
+    start: Option<Point3>,
+    end: Option<Point3>,
+) -> Option<Station> {
+    let target = start.or(end)?;
+    if pass.samples.len() < 2 || !independent_loop(pass) || pass.info.finish_link.is_some() {
+        return None;
+    }
+    let cost = |a: Point3, b: Point3| {
+        start.map_or(0., |p| a.distance(p)) + end.map_or(0., |p| b.distance(p))
+    };
+    let mut best = None;
+    let mut gap = cost(endpoint(pass, true), endpoint(pass, false));
+    for (index, pair) in pass.samples.windows(2).enumerate() {
+        let curve = resolved_curve(pass, index, pair);
+        let mut offer = |distance, point| {
+            let score = cost(point, point);
+            if score < gap {
+                best = Some(Station {
+                    index,
+                    distance,
+                    gap: score,
+                });
+                gap = score;
+            }
+        };
+        if index > 0
+            && smooth_join(
+                resolved_curve(pass, index - 1, &pass.samples[index - 1..=index]),
+                curve,
+            )
+        {
+            offer(0., pair[0].contact.map_or(pair[0].tip, |c| c.point));
+        }
+        if pass.axis_decisions.get(index) != pass.axis_decisions.get(index + 1) {
+            continue;
+        }
+        let length = curve.length();
+        let mut interior = |s: f64| {
+            if s > CURVE_EPS && length - s > CURVE_EPS {
+                // As in rotate(), an interior split has no contact witness.
+                offer(s, curve.point_at(s));
+            }
+        };
+        // If the projection falls beyond a sharp corner, keep a legal
+        // interior station as in alternatives().
+        interior(length * 0.5);
+        let s = projection(curve, target);
+        interior(s);
+        if let Some((a, b)) = start.zip(end) {
+            let t = projection(curve, b);
+            interior(t);
+            // A single loop serves both picks. On a line, unfold their
+            // perpendicular offsets onto opposite sides. The straight
+            // segment between them crosses at the minimum summed distance.
+            if let Curve3::Line { from, to } = curve {
+                let along = (to - from) / length;
+                let h = (a - from - along * s).length();
+                let k = (b - from - along * t).length();
+                if h + k > 0. {
+                    interior(s + (t - s) * (h / (h + k)));
+                }
+                continue;
+            }
+            // On an arc, also refine locally in four equal subarcs, keeping
+            // both individual radial projections as candidates.
+            let count = 4;
+            let score = |s| {
+                let p = curve.point_at(s);
+                a.distance(p) + b.distance(p)
+            };
+            for i in 0..count {
+                let mut lo = length * i as f64 / count as f64;
+                let mut hi = length * (i + 1) as f64 / count as f64;
+                for _ in 0..56 {
+                    if hi - lo <= CURVE_EPS {
+                        break;
+                    }
+                    let third = (hi - lo) / 3.;
+                    if score(lo + third) <= score(hi - third) {
+                        hi -= third;
+                    } else {
+                        lo += third;
+                    }
+                }
+                interior((lo + hi) * 0.5);
+            }
+        }
+    }
+    best
+}
+
+/// Directed distance along the supporting line or circle. An arc may be
+/// inclined or sweep past pi. Its normal determines the positive sense.
+fn projection(curve: Curve3, p: Point3) -> f64 {
+    match curve {
+        Curve3::Line { from, to } => (p - from).dot(to - from) / curve.length(),
+        Curve3::Arc {
+            from,
+            center,
+            normal,
+            ..
+        } => {
+            let axis = normal.get();
+            let radius = from - center;
+            let radial = radius - axis * radius.dot(axis);
+            let v = p - center;
+            let angle = chipwise_trig::atan2(axis.dot(radial.cross(v)), radial.dot(v));
+            angle.rem_euclid(std::f64::consts::TAU) * radial.length()
+        }
+        Curve3::Helix { .. } => unreachable!("independent loops exclude helices"),
+    }
 }
 
 /// Try nearby stations first, measured along the whole loop. This keeps

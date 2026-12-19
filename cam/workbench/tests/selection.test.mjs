@@ -193,6 +193,23 @@ test('a pick has an outline loop and a plan-view box for staying inside it', () 
   assert.equal(ladder.outline(ring[0]), null);
 });
 
+test('an edge-on face supplies its STEP outer trim and all edges for an envelope', () => {
+  const points = [[2, 8, 0], [12, 8, 0], [12, 8, 5], [2, 8, 5]];
+  const outer = points.map((p, i) => ({
+    id:`edge-${i + 1}`, kind:'f3', faces:['face-1'], vertices:[i, (i + 1) % 4],
+    points:[p, points[(i + 1) % 4]],
+  }));
+  const hole = {id:'edge-9', kind:'f3', faces:['face-1'], vertices:[7, 7],
+    points:[[8, 8, 3], [6, 8, 4], [4, 8, 3], [6, 8, 2], [8, 8, 3]]};
+  const mask = {...face(1), outerWireCount:1, wires:[outer.map((e) => e.id), [hole.id]]};
+  const ladder = new Ladder(manifest, [mask, hole, ...outer]);
+  assert.equal(ladder.box(mask), null);
+  assert.deepEqual(ladder.boundaryLoop(mask), mask.wires[0]);
+  assert.deepEqual(ladder.envelopeEdges(mask), [hole.id, ...mask.wires[0]]);
+  assert.equal(ladder.boundaryLoop({faces:['face-1', 'face-3']}), null);
+  assert.deepEqual(ladder.boundaryLoop(hole), [hole.id]);
+});
+
 test('an edge gives the row angle it runs at across the setup, and an upright edge none', () => {
   assert.equal(edgeAngle([[0, 0, 0], [10, 0, 0]]), 0);
   assert.equal(edgeAngle([[10, 0, 0], [0, 0, 0]]), 0);

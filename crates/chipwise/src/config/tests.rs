@@ -2932,6 +2932,78 @@ fn surface_edits_repair_one_detached_row_without_losing_the_other() {
 }
 
 #[test]
+fn surface_opening_edits_round_trip_and_reset_operation_and_group_pins() {
+    let mut part = example_part();
+    part.mesh = json!({"faces":[[0,2],[2,3]]});
+    let mut draft = Draft::new("example.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    let body = json!({
+        "kind":"parallel", "setup":"top", "targets":{"whole":true},
+        "params":{"machineOverOpenings":false}
+    });
+    let added = draft.edit("add", None, &body, None, &part).unwrap();
+    let id = added["opId"].as_str().unwrap();
+    let pin = |draft: &Draft| {
+        draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .get("machine_over_openings")
+            .cloned()
+    };
+    let groups = json!([
+        {"selector":{"faces":[0,1]},"params":{"machineOverOpenings":true}},
+        {"selector":{"faces":[1]},"params":{"machineOverOpenings":false}}
+    ]);
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"groupOverrides":groups}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let mut draft = read_draft(json!(draft)).unwrap();
+    assert_eq!(pin(&draft), Some(json!(false)));
+    assert_eq!(
+        json!(draft.prepare(&part).unwrap().operations[0].group_overrides),
+        groups
+    );
+
+    let invalid = json!({"params":{"machineOverOpenings":"false"}});
+    assert!(draft.check_options("edit", Some(id), &invalid).is_err());
+    let invalid = json!({"groupOverrides":[
+        {"selector":{"faces":[1]},"role":"avoid","params":{"machineOverOpenings":false}}
+    ]});
+    assert!(draft.edit("edit", Some(id), &invalid, None, &part).is_err());
+
+    let mut inherited = groups.clone();
+    inherited[1]["params"] = json!({});
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"groupOverrides":inherited}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(json!(draft.engine.operations[0].group_overrides), inherited);
+    draft
+        .edit(
+            "edit",
+            Some(id),
+            &json!({"reset":["machine_over_openings"]}),
+            None,
+            &part,
+        )
+        .unwrap();
+    assert_eq!(pin(&read_draft(json!(draft)).unwrap()), None);
+
+    let flat = json!({"kind":"flatFinish","params":{"machineOverOpenings":false}});
+    assert!(draft.check_options("add", None, &flat).is_err());
+}
+
+#[test]
 fn explicit_scope_survives_only_a_method_with_the_same_population() {
     for (before, compatible) in [(OpKind::FlatFinish, false), (OpKind::WaterlineFinish, true)] {
         let mut op = Operation::new(before);
@@ -3045,4 +3117,69 @@ fn contour_bottom_pin_is_replaced_or_reset_with_heights() {
             .overrides
             .contains_key(fields::FLOOR_Z.native)
     );
+}
+
+#[test]
+fn finish_link_settings_round_trip_duplicate_reindex_and_reset() {
+    let part = example_part();
+    for kind in ["parallel", "waterline"] {
+        let mut draft = Draft::new("part.step", &part.sha256);
+        draft.add_setup("top", None).unwrap();
+        let body = json!({"kind":kind, "setup":"top", "params":{
+            "finishStart":{"point":[-5.0,3.0,9.0]}, "finishEnd":[4.0,1.0,6.0],
+            "finishLeads":"custom", "leadInLine":0.5, "leadOutDifferent":true, "leadOutVertical":1.2,
+            "allowFinishRamps":true, "ramp":127.0, "rampAngle":2.0
+        }});
+        draft.check_options("add", None, &body).unwrap();
+        let added = draft.edit("add", None, &body, None, &part).unwrap();
+        let id = added["opId"].as_str().unwrap();
+        let copy = draft
+            .edit("duplicate", Some(id), &json!({}), None, &part)
+            .unwrap();
+        let copy = copy["opId"].as_str().unwrap();
+        let mut draft = read_draft(json!(draft)).unwrap();
+        draft
+            .edit(
+                "edit",
+                Some(copy),
+                &json!({"orientation":{"kind":"rotary","a":90}}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let job = draft.prepare(&part).unwrap();
+        assert_eq!(job.operations.len(), 2);
+        for op in &job.operations {
+            assert_eq!(op.overrides["finish_start"], json!([-5., 3., 9.]));
+            assert_eq!(op.overrides["finish_end"], json!([4., 1., 6.]));
+            assert_eq!(op.overrides["finish_leads"], "custom");
+            assert_eq!(op.overrides["lead_in_line_mm"], 0.5);
+            assert_eq!(op.overrides["lead_out_different"], true);
+            assert_eq!(op.overrides["lead_out_vertical_radius_mm"], 1.2);
+            assert_eq!(op.overrides["allow_finish_ramps"], true);
+            assert_eq!(op.overrides["ramp_mm_min"], 127.0);
+            assert_eq!(op.overrides["ramp_angle_deg"], 2.0);
+            assert_eq!(authoring::option_problem(op), None);
+        }
+        draft
+            .edit(
+                "edit",
+                Some(copy),
+                &json!({"reset":["finish_start","finishEnd","allowFinishRamps"]}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let restored = read_draft(json!(draft)).unwrap().prepare(&part).unwrap();
+        for op in restored.operations {
+            for key in ["finish_start", "finish_end", "allow_finish_ramps"] {
+                assert_eq!(op.overrides.contains_key(key), op.id == id, "{kind} {key}");
+            }
+            assert_eq!(op.overrides["ramp_angle_deg"], 2.0);
+            assert_eq!(
+                authoring::inactive_finish_parameter(&op, &fields::RAMP_ANGLE),
+                op.id == copy
+            );
+        }
+    }
 }

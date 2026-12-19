@@ -233,13 +233,16 @@ pub(crate) fn shape_set<'a>(get: impl Fn(&'static str) -> Option<&'a Value>) -> 
         .any(|key| get(key).is_some())
 }
 
-/// The lead-in a toolpath takes while its lead settings are unchanged, for
-/// 2D Contour, including profiles constrained to model walls.
+/// Default lead size for 2D Contour and the custom surface lead editor.
 /// An unset radius stays cutter-sized once other lead settings change; a
 /// profile under wear compensation takes its straight lead only while none
 /// is set. `tool` is the toolpath's cutter from the tool library.
 pub fn default_lead(operation: &Operation, tool: &Value) -> Option<DefaultLead> {
-    use super::spec::{params::COMPENSATION, targets};
+    use super::spec::{
+        OpKind,
+        params::{COMPENSATION, FINISH_LEADS, finish_lead_default},
+        targets,
+    };
     let get = |key: &'static str| {
         operation
             .overrides
@@ -250,6 +253,17 @@ pub fn default_lead(operation: &Operation, tool: &Value) -> Option<DefaultLead> 
         targets::OUTSIDE_PROFILE => {
             if COMPENSATION.decode(get(COMPENSATION.key())) == Some("wear") && !shape_set(get) {
                 return Some(DefaultLead::WearLine);
+            }
+        }
+        OpKind::WaterlineFinish
+        | OpKind::ParallelFinish
+        | OpKind::ScallopFinish
+        | OpKind::SteepShallowFinish => {
+            let mode = FINISH_LEADS
+                .decode(get(FINISH_LEADS.key()))
+                .unwrap_or_else(|| finish_lead_default(operation.kind, shape_set(get)));
+            if mode != "custom" {
+                return None;
             }
         }
         _ => return None,

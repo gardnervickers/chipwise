@@ -45,13 +45,24 @@ export function declares(manifest, kind, feature) {
 // A face listed without its looks is taken.
 const FLOORS = new Set(['planarUp', 'floor']);
 export function facesTake(targets, face) {
-  if (!face.looks) return true;
+  return faceRefusal(targets, face) === null;
+}
+
+// Qualification and the cursor explanation use the same face classification.
+// The caller supplies the plane as it looks along the current cutter axis.
+export function faceRefusal(targets, face, canIndex = false) {
+  if (!face.looks) return null;
   if (targets.every((t) => FLOORS.has(t) || t === 'boreWall')) {
-    return face.looks === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
+    if (face.looks === 'up' || targets.includes('boreWall') && face.shape === 'cylinder') return null;
+    if (face.shape && face.shape !== 'plane') return 'Pick a flat floor facing the tool';
+    return canIndex ? 'Set Tool direction from this face first' : 'The floor must face the tool squarely';
   }
-  if (targets.every((t) => t === 'upwardSurface')) return face.looks !== 'down';
-  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.looks === 'upright' || face.looks === 'curved';
-  return true;
+  if (targets.every((t) => t === 'upwardSurface') && face.looks === 'down')
+    return canIndex ? 'Face points away. Change Tool direction' : 'Face points away from the tool';
+  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')
+      && face.looks !== 'upright' && face.looks !== 'curved')
+    return 'Pick a wall parallel to the tool or use Face Contours for its rim';
+  return null;
 }
 
 // Match the complete selection to declared inputs in catalogue order.

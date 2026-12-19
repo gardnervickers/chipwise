@@ -655,6 +655,15 @@ fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
         let id = kind["id"].as_str().unwrap_or_default().to_owned();
         let display = chipwise_cam::spec::client_display(&id);
+        let picked_envelope = chipwise_cam::spec::spec_for_client(&id)
+            .or_else(|| chipwise_cam::spec::spec(&id))
+            .is_some_and(|strategy| {
+                use chipwise_cam::spec::OpKind;
+                matches!(
+                    strategy.native_kind,
+                    OpKind::FlatFinish | OpKind::SwarfFinish
+                ) || chipwise_cam::finish_selection::supports_kind(strategy.native_kind.as_str())
+            });
         if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
             feed_rows(&id, fields);
             linking_rows(fields);
@@ -664,6 +673,14 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         let exit = kind["schema"]["heights"]["throughBottom"]
             .as_str()
             .map(str::to_owned);
+        use chipwise_cam::spec::settings::{
+            ALLOW_FINISH_RAMPS, FINISH_END, FINISH_START, RAMP, STOCK_TO_LEAVE,
+        };
+        let finish_ramps = kind["schema"]["fields"].as_array().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field["key"] == ALLOW_FINISH_RAMPS.client)
+        });
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
@@ -676,14 +693,20 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 .into_iter()
                 .find(|family| family.as_str() == name)
                 .unwrap_or_else(|| panic!("field family {name:?} ({key}) is not a spec family"));
-            let step = if family == SettingFamily::Holes && DEPTH_FIELDS.contains(&key) {
+            let finishing_ramp_feed = finish_ramps && key == RAMP.client;
+            let step = if finishing_ramp_feed {
+                "linking"
+            } else if family == SettingFamily::Holes && DEPTH_FIELDS.contains(&key) {
                 "heights"
-            } else if key == chipwise_cam::spec::settings::LINKING.client {
+            } else if key == chipwise_cam::spec::settings::LINKING.client
+                || (finish_ramps && key == STOCK_TO_LEAVE.client)
+            {
                 "passes"
             } else {
                 family_step(family)
             };
-            let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
+            let core = finishing_ramp_feed
+                || matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
             if field["native"].as_str().is_some_and(|native| {
@@ -694,7 +717,12 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             }) {
                 field["fromToolRecipe"] = json!(true);
             }
-            use chipwise_cam::spec::settings::{BREAKTHROUGH, HEIGHTS, LEAVE_FLOORS};
+            use chipwise_cam::spec::settings::{
+                BOUNDARY, BREAKTHROUGH, CONTAINMENT, HEIGHTS, LEAVE_FLOORS,
+            };
+            if key == BOUNDARY.client || key == CONTAINMENT.client && picked_envelope {
+                field["pickList"] = json!(true);
+            }
             // The exit control already carries the extra depth. The scalar
             // below it is a projection of that same request.
             if exit.is_some() && key == BREAKTHROUGH.client && field["editable"] != true {
@@ -721,6 +749,13 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 } else if key == START_POINT.client {
                     // A closed pass can start at a point picked on an edge.
                     field["pick"] = json!("startPoint");
+                } else if key == FINISH_START.client || key == FINISH_END.client {
+                    field["pick"] = json!("finishPoint");
+                    field["pointRole"] = json!(if key == FINISH_START.client {
+                        "start"
+                    } else {
+                        "end"
+                    });
                 } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
                     .iter()
                     .any(|s| key == s.client)
@@ -745,7 +780,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             }
             // Feeds read as one table under the cutter, always shown; next
             // to the spindle, the plain feed is the cutting feed.
-            if family == SettingFamily::Feeds {
+            if family == SettingFamily::Feeds && !finishing_ramp_feed {
                 field["table"] = json!("feeds");
                 field["core"] = json!(true);
                 if key == "feed" && field["label"] == "Feed" {
@@ -810,14 +845,12 @@ fn automatic_rows(fields: &mut Vec<Value>) {
     });
 }
 
-/// Linking has stay down within, entry, ramp angle and order, and on a
-/// toolpath that leads in and out along its cut, the lead block and the
-/// start point. Each is shown only where the toolpath has it. The rest of
-/// its links are automatic, so they are left out rather than tucked away.
+/// Keep the explicit linking controls offered by each strategy. Surface
+/// finishing puts the ramp angle and feed beside the ramp permission.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, OUTSIDE_ONLY, PATTERN, RAMP_ANGLE,
-        START_POINT, STAY_DOWN,
+        ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
+        LINK_ORDER, LINKING, OUTSIDE_ONLY, PATTERN, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -833,12 +866,26 @@ fn linking_rows(fields: &mut Vec<Value>) {
                 &RAMP_ANGLE,
                 &LINK_ORDER,
                 &START_POINT,
+                &ALLOW_FINISH_RAMPS,
+                &FINISH_LEADS,
+                &FINISH_START,
+                &FINISH_END,
             ]
             .iter()
             .chain(LEADS)
             .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
     });
+    for key in [&RAMP, &RAMP_ANGLE] {
+        let ramp_toggle = fields
+            .iter()
+            .position(|field| field["key"] == ALLOW_FINISH_RAMPS.client);
+        let row = fields.iter().position(|field| field["key"] == key.client);
+        if let (Some(toggle), Some(row)) = (ramp_toggle, row) {
+            let field = fields.remove(row);
+            fields.insert(toggle + usize::from(row > toggle), field);
+        }
+    }
     for field in fields.iter_mut() {
         if linking.contains(&field["family"].as_str().unwrap_or_default())
             && field["tier"] != "hidden"
@@ -1029,6 +1076,32 @@ pub(crate) fn manifest() -> &'static Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_finish_containment_declares_model_pick_support() {
+        use chipwise_cam::spec::settings::{BOUNDARY, CONTAINMENT};
+        let picks = |id| {
+            manifest()["toolpathKinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|kind| kind["id"] == id)
+                .unwrap()["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["pickList"] == true)
+                .filter_map(|field| field["key"].as_str())
+                .collect::<Vec<_>>()
+        };
+        for id in ["parallel", "waterline", "scallop", "flatFinish"] {
+            let fields = picks(id);
+            assert!(fields.contains(&BOUNDARY.client), "{id}: {fields:?}");
+            assert!(fields.contains(&CONTAINMENT.client), "{id}: {fields:?}");
+        }
+        assert!(!picks("adaptive").contains(&CONTAINMENT.client));
+        assert!(!picks("contour").contains(&CONTAINMENT.client));
+    }
 
     #[test]
     fn explanations_follow_the_physical_meaning_of_shared_settings() {
@@ -1480,6 +1553,15 @@ mod tests {
                     assert_eq!(labels, ["Spindle"], "{id}");
                     seen[1] = true;
                 }
+                HoleCycle::None
+                    if kind["schema"]["fields"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|field| field["key"] == "allowFinishRamps") =>
+                {
+                    assert_eq!(labels, ["Spindle", "Cutting", "Plunge"], "{id}");
+                }
                 HoleCycle::None if labels.contains(&"Ramp") => {
                     assert_eq!(labels.first(), Some(&"Spindle"), "{id}");
                     assert!(labels.ends_with(&["Ramp", "Plunge"]), "{id}: {labels:?}");
@@ -1530,7 +1612,8 @@ mod tests {
     #[test]
     fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
         use chipwise_cam::spec::settings::{
-            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, OUTSIDE_ONLY, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            ALLOW_FINISH_RAMPS, ENTRY, FINISH_END, FINISH_LEADS, FINISH_START, FLOOR_ENTRY, LEADS,
+            LINK_ORDER, OUTSIDE_ONLY, RAMP, RAMP_ANGLE, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
@@ -1550,7 +1633,12 @@ mod tests {
                         OUTSIDE_ONLY.client,
                         RAMP_ANGLE.client,
                         LINK_ORDER.client,
-                        START_POINT.client
+                        START_POINT.client,
+                        ALLOW_FINISH_RAMPS.client,
+                        FINISH_LEADS.client,
+                        FINISH_START.client,
+                        FINISH_END.client,
+                        RAMP.client,
                     ]
                     .contains(&key),
                     "{} {}",
@@ -1564,6 +1652,65 @@ mod tests {
         }
         assert!(seen > 0);
         assert!(leads > 0);
+    }
+
+    #[test]
+    fn surface_finishing_links_expose_preferences_and_conditional_ramps() {
+        use chipwise_cam::spec::OpKind;
+        let manifest = manifest();
+        let mut seen = 0;
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let surface = [
+                OpKind::ParallelFinish,
+                OpKind::WaterlineFinish,
+                OpKind::ScallopFinish,
+                OpKind::SteepShallowFinish,
+            ]
+            .iter()
+            .any(|op| kind["nativeKind"] == op.as_str());
+            let fields = kind["schema"]["fields"].as_array().unwrap();
+            let field = |key| fields.iter().find(|field| field["key"] == key);
+            let label = &kind["id"];
+            assert_eq!(field("allowFinishRamps").is_some(), surface, "{label}");
+            if !surface {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(
+                field("allowFinishRamps").unwrap()["default"],
+                false,
+                "{label}"
+            );
+            assert_eq!(field("finishLeads").unwrap()["default"], "auto", "{label}");
+            let custom = json!({"key":"finishLeads", "equals":"custom"});
+            assert_eq!(
+                field("leadInRadius").unwrap()["visibleWhen"],
+                custom,
+                "{label}"
+            );
+            assert_eq!(
+                field("leadOutRadius").unwrap()["visibleWhen"],
+                json!({"all":[custom, {"key":"leadOutDifferent", "truthy":true}]}),
+                "{label}"
+            );
+            for (key, role) in [("finishStart", "start"), ("finishEnd", "end")] {
+                let point = field(key).unwrap();
+                assert_eq!(point["pointRole"], role, "{label}");
+                assert_eq!(point["pick"], "finishPoint", "{label}");
+                assert_eq!(point["step"], "linking", "{label}");
+            }
+            for key in ["rampAngle", "ramp"] {
+                let ramp = field(key).unwrap();
+                assert_eq!(ramp["step"], "linking", "{label}");
+                assert_eq!(
+                    ramp["visibleWhen"],
+                    json!({"key":"allowFinishRamps", "truthy":true}),
+                    "{label}"
+                );
+            }
+            assert_eq!(field("rampAngle").unwrap()["default"], 3.0, "{label}");
+        }
+        assert!(seen >= 4);
     }
 
     #[test]
@@ -1611,6 +1758,42 @@ mod tests {
                 assert!(field.get("visibleWhen").is_none(), "{field}");
             }
         }
+    }
+
+    #[test]
+    fn surface_finishes_offer_machine_over_openings_under_geometry() {
+        use chipwise_cam::spec::{OpKind, settings::MACHINE_OVER_OPENINGS as setting};
+        let manifest = manifest();
+        let mut found = Vec::new();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let field = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["key"] == setting.client);
+            let native: OpKind = serde_json::from_value(kind["nativeKind"].clone()).unwrap();
+            if !matches!(
+                native,
+                OpKind::ParallelFinish
+                    | OpKind::WaterlineFinish
+                    | OpKind::ScallopFinish
+                    | OpKind::SteepShallowFinish
+            ) {
+                assert!(field.is_none(), "{native}");
+                continue;
+            }
+            found.push(native);
+            let field = field.unwrap_or_else(|| panic!("{native} lacks {}", setting.client));
+            assert_eq!(field["native"], setting.native);
+            assert_eq!(field["type"], "bool");
+            assert_eq!(field["default"], true);
+            assert_eq!(field["editable"], true);
+            assert_eq!(field["step"], "geometry");
+            assert_ne!(field["tier"], "hidden");
+            assert_eq!(field["help"]["figure"], "machineOverOpenings");
+        }
+        assert!(found.contains(&OpKind::ParallelFinish));
+        assert!(found.contains(&OpKind::WaterlineFinish));
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

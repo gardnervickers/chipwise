@@ -695,12 +695,22 @@ async fn turned_floor_picks_resolve_at_their_index() {
         .await;
         let op = added["op"]["id"].as_str().unwrap().to_owned();
         // Turned to face the tool, the back face is an upward floor.
+        let mut edit = json!({"orientation":{"kind":"tool_axis","axis":[0.,1.,0.]},
+            "targets":{"faces":[format!("face-{back}")]}});
+        if kind == targets::FLAT_FINISH {
+            let edges: std::collections::BTreeSet<_> = part
+                .face_chains(back as usize)
+                .unwrap()
+                .into_iter()
+                .flat_map(|wire| wire.edges)
+                .collect();
+            edit["params"]["containment"] = json!({"edges":edges});
+        }
         call(
             &app,
             "PATCH",
             &format!("{job}/ops/{op}"),
-            json!({"orientation":{"kind":"tool_axis","axis":[0.,1.,0.]},
-                "targets":{"faces":[format!("face-{back}")]}}),
+            edit,
             StatusCode::OK,
         )
         .await;
@@ -722,6 +732,12 @@ async fn turned_floor_picks_resolve_at_their_index() {
         assert!(
             (op["readouts"]["rotaryIndex"]["A"].as_f64().unwrap().abs() - 90.).abs() < 1e-6,
             "{op}"
+        );
+        let bounds = &op["readouts"]["selectionFrame"]["partBounds"];
+        let width = bounds["max"][1].as_f64().unwrap() - bounds["min"][1].as_f64().unwrap();
+        assert!(
+            (width - (part.bbox.max[2] - part.bbox.min[2])).abs() < 1e-6,
+            "{bounds}"
         );
         let path = paths.iter().find(|path| path.op.0 == id.as_str()).unwrap();
         let lowest = path

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::DiagnosticLabels;
 
-pub(crate) const ENTRY_ADVICE: &str = "The planner could not find a clear approach or withdrawal. Check whether roughing this area first, a smaller cutter, or a smaller selection gives the tool room to enter.";
+pub(crate) const ENTRY_ADVICE: &str = "The planner could not verify a clear approach or withdrawal. Check the entry location and tool reach.";
 
 // A planner reason starts with the operation's name ("Rough stock: ...");
 // the refusal sits under that name already.
@@ -798,6 +798,7 @@ mod tests {
         let info = refusal(&measured, "wrappedPocket", &labels);
         assert_eq!(info["title"], "No clear approach to the cut");
         assert!(info["detail"].as_str().unwrap().contains("2.50 mm"));
+        assert!(!info["detail"].as_str().unwrap().contains("rough"));
         assert!(info.get("entryAttempt").is_none());
         assert!(info.get("contactAt").is_none());
     }

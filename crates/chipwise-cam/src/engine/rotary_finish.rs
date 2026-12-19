@@ -105,12 +105,20 @@ impl PickedBand {
         let mesh = input.part_mesh().map_err(invalid)?;
         let probe = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        // A face runs around the axis when its surface faces away from the
-        // axis everywhere: a round, a flat along the bar, an eccentric lobe.
-        // Others are left out with a note, not refused.
-        let (faces, dropped): (Vec<u32>, Vec<u32>) = faces
-            .into_iter()
-            .partition(|&face| runs_around(mesh, face, probe.axis()));
+        let finishing = operation.kind() == super::spec::targets::ROTARY_FINISH;
+        let (faces, dropped): (Vec<u32>, Vec<u32>) = faces.into_iter().partition(|&face| {
+            if finishing {
+                has_radial_surface(mesh, face, probe.axis())
+            } else {
+                runs_around(mesh, face, probe.axis())
+            }
+        });
+        if finishing && explicitly_picked(input) && !dropped.is_empty() {
+            return Err(invalid(format!(
+                "Picked faces ({}) lie across this setup's rotary axis. Remove these faces from Rotary Finish and evaluate them in an indexed setup.",
+                face_ids(&dropped)
+            )));
+        }
         if faces.is_empty() {
             return Err(invalid(format!(
                 "None of the picked faces runs around the rotary axis for {verb}"
@@ -227,6 +235,9 @@ impl PickedBand {
     ) -> Result<RotaryBandIntent, String> {
         let boundary = ResolvedChains::read(geometry)?
             .map(|ResolvedChains { chains, paths }| {
+                if chains.iter().any(|chain| !chain.closed) {
+                    return Err("Select closed chains for the rotary machining boundary.".into());
+                }
                 let (region, around) = frame
                     .project_loops(&paths)
                     .map_err(|error| error.to_string())?;
@@ -286,6 +297,15 @@ impl PickedBand {
             .partition(|face| reached.binary_search(face).is_ok());
         if unreached.is_empty() {
             return Ok(self);
+        }
+        if explicitly_picked(input) {
+            return Err(super::input_error(
+                input.operation,
+                format!(
+                    "Rotary Finish could not find radial cutting contact with this tool on picked faces ({}). Try a smaller tool or evaluate these faces in an indexed setup.",
+                    face_ids(&unreached)
+                ),
+            ));
         }
         if faces.is_empty() {
             return Err(super::input_error(
@@ -473,10 +493,44 @@ fn runs_around(mesh: &chipwise_geom::TriMesh, face: u32, axis: Unit3) -> bool {
         })
 }
 
+/// A transverse cap has no area facing a tool held radially, regardless
+/// of the cap's position. Leave positive-area sloped or blended patches
+/// to the reach map, which evaluates the actual cutter and occlusion.
+fn has_radial_surface(mesh: &chipwise_geom::TriMesh, face: u32, axis: Unit3) -> bool {
+    let vertices = mesh.vertices();
+    mesh.face_triangle_ranges(FaceId(face))
+        .iter()
+        .cloned()
+        .flatten()
+        .filter_map(|index| mesh.triangles().get(index as usize))
+        .any(|&[a, b, c]| {
+            let [a, b, c] = [a, b, c].map(|vertex| vertices[vertex as usize]);
+            let normal = (b - a).cross(c - a);
+            let area2 = normal.length();
+            area2 > 0.0 && normal.cross(axis.get()).length() > area2 * 1e-9
+        })
+}
+
+fn explicitly_picked(input: &NextPlanInput<'_>) -> bool {
+    input
+        .operation
+        .targets()
+        .is_some_and(|targets| !targets.faces.is_empty())
+        || input.geometry.get("target_key").is_none()
+}
+
+fn face_ids(faces: &[u32]) -> String {
+    faces
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Which ends of a sector are open, so its arcs may run past them: beyond
 /// the edge, within the cutter's radius and along the band, the part stands
 /// no higher than the picked faces do at the edge. A wall rising past the
-/// edge closes it. Also the faces met in the run-off beyond each open edge.
+/// edge closes it.
 fn open_edges(
     mesh: &chipwise_geom::TriMesh,
     frame: &WrapFrame,
@@ -485,15 +539,14 @@ fn open_edges(
     edges: [f64; 2],
     reach: f64,
     envelope: f64,
-) -> Result<([bool; 2], Vec<u32>), String> {
+) -> Result<[bool; 2], String> {
     const RISE_MM: f64 = 0.05;
     let period = std::f64::consts::TAU * envelope;
     let vertices = mesh.vertices();
-    // Per side: the picked faces' height at the edge, the part's height
-    // just past it, and the faces there.
+    // Per side: the picked faces' height at the edge and the part's height
+    // just past it.
     let mut edge_height = [0.0_f64; 2];
     let mut past_height = [0.0_f64; 2];
-    let mut beyond = [Vec::new(), Vec::new()];
     for (index, triangle) in mesh.triangles().iter().enumerate() {
         let face = mesh.face_of()[index].0;
         let mut corners = Vec::with_capacity(3);
@@ -538,21 +591,9 @@ fn open_edges(
                     past_height[side] = past_height[side].max(distance);
                 }
             }
-            if !own && high > 1e-6 && low < reach {
-                beyond[side].push(face);
-            }
         }
     }
-    let open = [0, 1].map(|side| past_height[side] <= edge_height[side] + RISE_MM);
-    // Only faces round the axis are cut in the run-off, not an end face.
-    let mut faces: Vec<u32> = (0..2)
-        .filter(|&side| open[side])
-        .flat_map(|side| beyond[side].iter().copied())
-        .filter(|&face| runs_around(mesh, face, frame.axis()))
-        .collect();
-    faces.sort_unstable();
-    faces.dedup();
-    Ok((open, faces))
+    Ok([0, 1].map(|side| past_height[side] <= edge_height[side] + RISE_MM))
 }
 
 /// Operation override that asks a rotary finish for its cost only, without
@@ -713,6 +754,28 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let invalid = |message: String| super::input_error(operation, message);
+        let along = match parameter(operation, &ROTARY_LAYOUT) {
+            None => false,
+            value => match ROTARY_LAYOUT.decode(value) {
+                Some("around") => false,
+                Some("along") => true,
+                _ => return Err(invalid("Choose passes around or along the axis".into())),
+            },
+        };
+        let one_way = match parameter(operation, &LINKING) {
+            None => true,
+            value => LINKING.decode(value) != Some("zigzag"),
+        };
+        let can_clip_passes = along && !one_way;
+        if !can_clip_passes
+            && (input.geometry.get("resolved_chains").is_some()
+                || input.geometry.get("part_chains").is_some())
+        {
+            return Err(invalid(
+                "This layout cannot follow a machining boundary. Choose passes along the axis with zig-zag linking, or remove the machining boundary."
+                    .into(),
+            ));
+        }
         let tool = input.require_tool_id("Select a cutter for this rotary finish")?;
         let calculated = operation.calculated();
         let number = |param: &Param<f64>| {
@@ -840,30 +903,14 @@ impl NextPlanner for Planner {
             let axial = target.band.axial_mm;
             let offset = target.contact_offset_mm;
             let ridge = target.ridge_mm;
-            // Rows around the axis unless the operation asks for lines along
-            // it; the layout is never switched for the user.
-            let along = match parameter(operation, &ROTARY_LAYOUT) {
-                None => false,
-                value => match ROTARY_LAYOUT.decode(value) {
-                    Some("around") => false,
-                    Some("along") => true,
-                    _ => return Err(invalid("Choose passes around or along the axis".into())),
-                },
+            // Prepared entries and returns can cross unselected surfaces.
+            // Only independent axial passes can be split at a face or outline
+            // without removing that prepared motion.
+            let selection = if can_clip_passes {
+                selection(&frame, &target.band).map_err(invalid)?
+            } else {
+                Default::default()
             };
-            let one_way = match parameter(operation, &LINKING) {
-                None => true,
-                value => LINKING.decode(value) != Some("zigzag"),
-            };
-            // These layouts rely on one continuous pass with prepared entries
-            // and returns. Clipping that pass could sever the ramps. A picked
-            // sector alone has no extra containment boundary.
-            if target.band.boundary.is_some() && (if along { one_way } else { sector.is_some() }) {
-                return Err(invalid(
-                    "Rotary sector rows and one-way axial lines cannot follow a machining boundary. Choose zig-zag passes along the axis."
-                        .into(),
-                ));
-            }
-            let mut selection = selection(&frame, &target.band).map_err(invalid)?;
             let selected: Vec<_> = target.band.faces.iter().map(|face| face.0).collect();
             // A sector's arcs run on past an open edge by the cutter's radius
             // before turning back, as Fusion's passes run off, and turn back at
@@ -874,10 +921,10 @@ impl NextPlanner for Planner {
                 .unwrap_or(0.0)
                 / 2.0;
             let mut run_off = [0.0; 2];
-            if sector.is_some() && cutter_radius > 0.0 {
+            if !along && sector.is_some() && cutter_radius > 0.0 {
                 let mesh = input.part_mesh().map_err(invalid)?;
                 let edges = [start_arc, start_arc + sweep];
-                let (open, beyond) = open_edges(
+                let open = open_edges(
                     mesh,
                     &frame,
                     &selected,
@@ -890,16 +937,6 @@ impl NextPlanner for Planner {
                 for side in 0..2 {
                     if open[side] {
                         run_off[side] = cutter_radius;
-                    }
-                }
-                if open.iter().any(|open| *open) {
-                    for boundary in &mut selection.containment {
-                        boundary.offset = -cutter_radius;
-                    }
-                    if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
-                        faces.extend(beyond.into_iter().map(FaceId));
-                        faces.sort_unstable_by_key(|face| face.0);
-                        faces.dedup();
                     }
                 }
             }
@@ -949,16 +986,10 @@ impl NextPlanner for Planner {
                 Some(given) => given,
                 None => (WIDEST_STEP_SHARE * 2.0 * bottom.radius()).max(stepover),
             };
-            let faces: Vec<u32> = match &selection.target {
-                chipwise_camcore::select::Target::Faces(faces) => {
-                    faces.iter().map(|face| face.0).collect()
-                }
-                _ => selected,
-            };
             let placed = rows::place_rows(
                 &map,
                 &bottom,
-                &faces,
+                &selected,
                 axial,
                 ridge,
                 [LEAST_STEP_SHARE * most, most],
@@ -1156,7 +1187,10 @@ fn selection(
         Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     };
     let Some(boundary) = &band.boundary else {
-        return Ok(Selection::default());
+        return Ok(Selection {
+            target: Target::Faces(band.faces.clone()),
+            ..Selection::default()
+        });
     };
     let mut region = &boundary.region;
     let copies;
@@ -1247,6 +1281,35 @@ mod tests {
             MeshBuildOptions::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_wholly_transverse_faces_are_rejected_before_reach_on_a_tilted_axis() {
+        // Three triangles in the rotated basis: a cap, a steep slope that the
+        // roughing normal limit excludes, and a cap patch sharing the slope's
+        // face ID. A partly radial blend still goes to the reach map.
+        let axis = Unit3::new(Vec3::new(1., 2., 3.)).unwrap();
+        let (u, v) = axis.any_orthonormal_pair();
+        let u = u.get();
+        let v = v.get();
+        let root = Point3::new(2., 5., -1.);
+        let vertices = vec![root, root + u, root + v, root + v + axis.get() * 0.25];
+        let mesh = TriMesh::new(
+            vertices,
+            vec![[0, 1, 2], [0, 1, 3], [0, 2, 1]],
+            vec![FaceId(0), FaceId(1), FaceId(1)],
+            (0..2)
+                .map(|id| FaceInfo {
+                    id: FaceId(id),
+                    hint: SurfaceHint::Freeform,
+                })
+                .collect(),
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        assert!(!has_radial_surface(&mesh, 0, axis));
+        assert!(has_radial_surface(&mesh, 1, axis));
+        assert!(!runs_around(&mesh, 1, axis));
     }
 
     #[test]

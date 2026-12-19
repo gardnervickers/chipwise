@@ -1774,8 +1774,7 @@ impl<'a> Writer<'a> {
             let planes = if self.wear_active.is_some() {
                 &[Plane::Xy]
             } else if self.plan.pivot {
-                // A turned part turns its arcs out of the principal planes.
-                if self.pivot_is_identity(motion, &[curve.from, curve.to, curve.center])? {
+                if self.pivot_is_identity(motion)? {
                     &[Plane::Xy, Plane::Zx, Plane::Yz][..]
                 } else {
                     &[]
@@ -1803,7 +1802,7 @@ impl<'a> Writer<'a> {
                     ));
                 }
                 let count = curve
-                    .chord_pieces(self.plan.posted.checks.linearization_mm)
+                    .chord_pieces(self.plan.posted.checks.linearization_mm, motion.semantic)
                     .ok_or_else(|| self.bad("Arc exceeds the post linearization work limit"))?;
                 let mut previous = from;
                 for i in 1..=count {
@@ -2142,17 +2141,21 @@ impl<'a> Writer<'a> {
             .unwrap_or_default())
     }
 
-    /// Whether the machine's kinematics leave these work points where they
-    /// are at the move's rotary angles, so an arc through them keeps its plane.
-    fn pivot_is_identity(&self, motion: &TcpMove, points: &[Point]) -> Result<bool, Error> {
+    /// The arc writer uses work coordinates directly. Require the locked
+    /// transform to fix every point. A turned table can fix both ends and
+    /// the centre of a semicircle while rotating the rest of it.
+    fn pivot_is_identity(&self, motion: &TcpMove) -> Result<bool, Error> {
+        if self.request.machine.rotaries().iter().any(|axis| {
+            axis.side == chipwise_tools::RotarySide::Table
+                && motion.from[axis.name.index()] % 360.0 != 0.0
+        }) {
+            return Ok(false);
+        }
+        // With all table stages at whole turns, the head and gauge can
+        // only add a constant translation. Measure it at the work origin.
         let gauge = self.gauge(motion)?;
-        let angles = abc(motion.from);
-        Ok(points.iter().all(|&point| {
-            norm(sub(
-                pivot::carriage(self.plan.kin.as_ref(), point, angles, gauge),
-                point,
-            )) <= 1e-9
-        }))
+        let origin = pivot::carriage(self.plan.kin.as_ref(), [0.; 3], abc(motion.from), gauge);
+        Ok(origin == [0.; 3])
     }
 
     /// Write a straight tip move for a controller without TCP: apply the

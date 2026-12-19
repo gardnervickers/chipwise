@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { num } from '../lib/format.ts';
-import type { TargetInspection } from '../app/machiningTarget.ts';
+import { surfacePatchPreview, type TargetInspection } from '../app/machiningTarget.ts';
+import { S, viewport } from '../app/state.ts';
 import type { TargetFact } from '../types.ts';
+import { SURFACE_PATCH_COLOR } from '../../view/overlays.js';
 
 function valueOf(fact: TargetFact, exact = false) {
   const {value, unit} = fact;
@@ -26,6 +28,17 @@ function Facts({facts}: {facts: TargetFact[]}) {
 
 export function MachiningTargetView({inspection}: {inspection: TargetInspection | null}) {
   const target = inspection?.target;
+  // A setup or part replacement can publish its target before the mesh
+  // arrives. Wait for the viewport's geometry to match the snapshot.
+  const mesh = S.sceneKey ? surfacePatchPreview(inspection) : null;
+  const setup = target?.setup;
+  const frame = S.job?.setups.find(row => row.id === setup)?.frame;
+  useLayoutEffect(() => {
+    const view = viewport;
+    if (!view || !mesh || !setup || !frame) return;
+    view.setSurfacePatches(setup, frame, mesh);
+    return () => view.setSurfacePatches(null);
+  }, [mesh, setup, frame]);
   const {common, named} = useMemo(() => {
     const groups = target?.groups.filter(group => group.facts.length) ?? [];
     return {common:groups.filter(group => !group.label), named:groups.filter(group => group.label)};
@@ -39,6 +52,10 @@ export function MachiningTargetView({inspection}: {inspection: TargetInspection 
   const summary = <span class="target-summary">
     <strong>Machining target</strong>
     {inspection.target.summary && <span>{inspection.target.summary}</span>}
+    {!!target?.surfacePatchCount && <span title={!target.surfacePatchMesh ? '3D preview unavailable' : undefined}>
+      {mesh && <span aria-hidden="true" style={{color:SURFACE_PATCH_COLOR}}>● </span>}
+      {target.surfacePatchCount} virtual {target.surfacePatchCount === 1 ? 'patch' : 'patches'}
+    </span>}
     {inspection.provisional && <span class="target-provisional">Provisional</span>}
   </span>;
   if (!common.length && !named.length) return inspection.target.summary

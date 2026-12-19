@@ -10,20 +10,21 @@ import { typing } from '../src/lib/typing.ts';
 
 globalThis.document = {addEventListener() {}, querySelector() {}};
 globalThis.history = {replaceState() {}};
-const {S, setViewport, toast, toastSig} = await import('../src/app/state.ts');
+const {S, lensSig, setViewport, toast, toastSig} = await import('../src/app/state.ts');
 // The last toast's timer would hold the process open for seconds.
 after(() => toast('', false, 0));
 const {attach, canRedo, canUndo, chain, enqueue, redo, refresh, saveJob, undo} = await import('../src/app/session.ts');
 const {applyPreview, discardPreview, previewEdit} = await import('../src/app/preview.ts');
 const {edit, opAction, withPending} = await import('../src/app/edits.ts');
-const {click} = await import('../src/app/picking.ts');
+const {click, hover, onPickStep} = await import('../src/app/picking.ts');
 const {openTab} = await import('../src/app/inspect.ts');
 const {angleInputs, directionIndex, indexA} = await import('../src/app/angle.ts');
 const {applyHold} = await import('../src/app/construct.ts');
 const {api, previewRefusal, PREVIEW_OPEN} = await import('../src/api.ts');
 
-setViewport({
+const view = {
   active:'top', setups:new Map(), tool:{}, layers:{}, picking:false,
+  setPicking(on, picker) { this.picking = on; this.activePicker = picker; },
   clearSetups() {}, placeSetup() {}, setPart() {}, setFixtures() {}, layoutMachine() {}, home() {}, setOpen() {}, activate() {},
   setBodyLook() {}, setMarker() {}, showTool() {}, setWorking() {}, setEditing() {}, previewTool() {}, holdTool() {},
   emphasize() {}, setHighlight() {}, setAxis() {}, setErrors() {}, setSnaps() {}, setPlanes() {}, setTurn() {}, setLines() {},
@@ -32,7 +33,8 @@ setViewport({
   project:([x, y]) => ({x, y}), seen:() => true,
   pick:(x) => x >= 0 ? {face:x} : null,
   undive() {},
-});
+};
+setViewport(view);
 S.manifest = new Manifest({toolpathKinds:[{id:'k', name:'Mill', schema:{fields:[]}}],
   featureKinds:[{id:'edge', address:'edges', generic:true}], entityKinds:{setup:{label:'Setup', fields:[]}}});
 Object.assign(api, {
@@ -118,6 +120,7 @@ function server(t) {
       if (body.toolId) o.toolId = body.toolId;
       if (Object.hasOwn(body, 'orientation')) o.orientation = body.orientation;
       Object.assign(o.params, body.params ?? {});
+      for (const key of body.reset ?? []) delete o.params[key];
     }));
     return Response.json(change(entry, () => {}));
   }
@@ -137,6 +140,90 @@ async function open(t, rev = 3) {
 const opOf = (id) => S.doc.ops.get(id);
 const target = (id) => ({type:'toolpath', op:opOf(id)});
 
+test('finishing point picks survive the displayed index and support cancel, replace, clear and undo', async (t) => {
+  const srv = server(t);
+  const base = srv.add('job');
+  const setup = base.snap.setups[0];
+  setup.frame = {originModel:[28, 3, -11], rotation:[[1,0,0],[0,0,1],[0,-1,0]]};
+  const start = {key:'finishStart', label:'Preferred start', pick:'finishPoint', pointRole:'start', type:'compound', step:'linking', core:true, editable:true};
+  const end = {...start, key:'finishEnd', label:'Preferred end', pointRole:'end'};
+  const manifest = new Manifest({toolpathKinds:[{id:'k', name:'Parallel', schema:{fields:[start, end]}}],
+    operationRoute:[{id:'linking', label:'Linking'}]});
+  t.mock.method(S.manifest, 'kind', manifest.kind.bind(manifest));
+  t.mock.method(S.manifest, 'fields', manifest.fields.bind(manifest));
+  const originalRoute = S.manifest.operationRoute;
+  S.manifest.operationRoute = manifest.operationRoute;
+  t.after(async () => {
+    await discardPreview();
+    await settle();
+    S.manifest.operationRoute = originalRoute;
+  });
+  const operation = srv.op(base.snap, 'finish');
+  operation.orientation = {kind:'rotary', a:90};
+  operation.readouts = {selectionFrame:{originModel:[30, 4, -10], rotation:[[0,1,0],[0,0,-1],[-1,0,0]]}};
+  const marks = t.mock.method(view, 'setSnaps', () => {});
+  t.mock.method(view, 'pick', (x) => x >= 0 ? {face:'face-1', point:{toArray:() => [x, 8, -4]}} : null);
+  await attach('job');
+  await settle();
+  S.selected = 'finish';
+  openTab('linking');
+  const pick = (field) => opAction(opOf(S.selected), 'value-pick', {key:field.key, pick:field.pick});
+  const cancel = () => opAction(opOf('finish'), 'value-pick');
+  const at = (x) => ({x, y:1});
+  const saved = () => opOf('finish').params;
+  assert.equal(view.activePicker ?? null, null);
+  pick(start);
+  assert.equal(view.activePicker, 'finish/finishStart');
+  click(at(-1));
+  assert.equal(view.activePicker, 'finish/finishStart');
+  assert.equal(S.preview, null);
+  hover(at(5));
+  assert.equal(lensSig.value.title, 'X 33 · Y 7 · Z -3 mm');
+  click(at(5));
+  await settle();
+  assert.deepEqual(saved().finishStart, {point:[33, 7, -3]});
+  assert.equal(view.activePicker, null);
+  pick(start);
+  hover(at(8));
+  cancel();
+  assert.equal(lensSig.value, null);
+  assert.deepEqual(saved().finishStart, {point:[33, 7, -3]});
+  pick(start);
+  click(at(8));
+  await settle();
+  assert.deepEqual(saved().finishStart, {point:[36, 7, -3]});
+  pick(end);
+  click(at(2));
+  await settle();
+  assert.deepEqual(saved().finishEnd, {point:[30, 7, -3]});
+  const both = marks.mock.calls.findLast(({arguments:[snaps]}) => snaps?.length === 2).arguments[0];
+  assert.deepEqual(both.map(({point, kind}) => [point, kind]), [[[8,8,-4], 'faceCentre'], [[2,8,-4], 'edgeMid']]);
+  edit(target('finish'), start, null, true);
+  await settle();
+  assert.equal(saved().finishStart, undefined);
+  assert.deepEqual(saved().finishEnd, {point:[30, 7, -3]});
+  await undo();
+  await settle();
+  assert.deepEqual(saved().finishStart, {point:[36, 7, -3]});
+  // The unindexed operation has its own preference in the same part frame.
+  S.selected = 'rough';
+  assert.equal(opOf('rough').orientation, undefined);
+  openTab('linking');
+  pick(start);
+  click(at(4));
+  await settle();
+  assert.deepEqual(opOf('rough').params.finishStart, {point:[32, 7, -3]});
+  assert.deepEqual(saved().finishStart, {point:[36, 7, -3]});
+  const writes = srv.writes(S.jobId);
+  assert.deepEqual(writes.filter(({method}) => method === 'PATCH').map(({body}) => body), [
+    {params:{finishStart:{point:[33, 7, -3]}}},
+    {params:{finishStart:{point:[36, 7, -3]}}},
+    {params:{finishEnd:{point:[30, 7, -3]}}},
+    {reset:['finishStart']},
+    {params:{finishStart:{point:[32, 7, -3]}}},
+  ]);
+});
+
 test('a face direction can be replaced by an edge, flipped, restored, and explicitly cleared', async (t) => {
   const srv = server(t);
   const base = srv.add('job');
@@ -152,6 +239,7 @@ test('a face direction can be replaced by an edge, flipped, restored, and explic
   const orientation = () => opOf('rough').orientation;
   action('direction-repick');
   assert.equal(S.cutLive, null);
+  assert.equal(view.activePicker, 'rough/direction');
   assert.deepEqual(orientation(), face);
   click({x:22, y:11});
   assert.equal(S.orientPick.phase, 'checking');
@@ -241,12 +329,20 @@ test('cancel, an unreachable face, tab change, and stale direction proof preserv
   click({x:8, y:0});
   await settle();
   action('direction-cancel');
+  assert.equal(view.activePicker, null);
   action('direction-repick');
   reply.resolve();
   await settle();
   assert.equal(S.orientPick.phase, 'ready');
+  assert.equal(view.activePicker, 'rough/direction');
   openTab('geometry');
   assert.equal(S.orientPick, null);
+  // Mirror mounting the Geometry pane after the tab changes.
+  onPickStep(opOf('rough'));
+  assert.equal(view.picking, true);
+  assert.equal(view.activePicker, null);
+  onPickStep(null);
+  assert.equal(view.picking, false);
   assert.deepEqual(patches(), []);
 
   action('direction-repick');

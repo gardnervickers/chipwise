@@ -40,6 +40,11 @@ pub(super) const PROFILE_COMMON: &[&Setting] = &[
     &HEIGHTS,
     &COOLANT,
 ];
+pub(super) const SURFACE_COMMON: &[&Setting] = fields!(
+    PROFILE_COMMON,
+    &[&MACHINE_OVER_OPENINGS, &STOCK_TO_LEAVE],
+    super::FINISH_LINKS
+);
 pub(super) const SWARF_COMMON: &[&Setting] = &[
     &SPINDLE_RPM,
     &FEED,
@@ -159,7 +164,6 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
-    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -176,18 +180,6 @@ pub(super) const WATERLINE_FIELDS: &[&Setting] = &[
     &RA,
     &SLOPE_MIN,
     &SLOPE_MAX,
-    &RAMP_ANGLE,
-    &LEAD_IN_RADIUS,
-    &LEAD_IN_SWEEP,
-    &LEAD_IN_LINE,
-    &LEAD_IN_PERPENDICULAR,
-    &LEAD_IN_VERTICAL,
-    &LEAD_OUT_DIFFERENT,
-    &LEAD_OUT_RADIUS,
-    &LEAD_OUT_SWEEP,
-    &LEAD_OUT_LINE,
-    &LEAD_OUT_PERPENDICULAR,
-    &LEAD_OUT_VERTICAL,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -206,7 +198,6 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
-    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -589,14 +580,24 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
     ("leaveFloors", STANDARD),
 ];
 
-// Surface finishes enter the skin roughing leaves at a steeper default
-// than the linker's solid-stock ramp.
+const SURFACE_PLUNGE: (&str, SettingOverride) = (
+    "plunge",
+    SettingOverride {
+        label: Some("Plunge"),
+        ..STANDARD
+    },
+);
+const SURFACE_RAMP: (&str, SettingOverride) = (
+    "ramp",
+    SettingOverride {
+        label: Some("Ramp feed"),
+        ..STANDARD
+    },
+);
 const SURFACE_RAMP_ANGLE: (&str, SettingOverride) = (
     "rampAngle",
     SettingOverride {
-        default: Some(DefaultValue::Number(
-            super::super::next_surface::FINISH_ENTRY_RAMP_DEG,
-        )),
+        default: Some(DefaultValue::Number(super::params::FINISH_ENTRY_RAMP_DEG)),
         ..STANDARD
     },
 );
@@ -610,22 +611,26 @@ const SURFACE_FLOOR_Z: (&str, SettingOverride) = (
 );
 
 pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
+    SURFACE_PLUNGE,
+    SURFACE_RAMP,
+    SURFACE_RAMP_ANGLE,
     SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
-    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const WATERLINE: &[(&str, SettingOverride)] = &[
+    SURFACE_PLUNGE,
+    SURFACE_RAMP,
+    SURFACE_RAMP_ANGLE,
     SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("stepdown", STANDARD),
     ("ra", STANDARD),
-    SURFACE_RAMP_ANGLE,
     (
         "stepover",
         SettingOverride {
@@ -636,6 +641,9 @@ pub(super) const WATERLINE: &[(&str, SettingOverride)] = &[
 ];
 
 pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+    SURFACE_PLUNGE,
+    SURFACE_RAMP,
+    SURFACE_RAMP_ANGLE,
     SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
@@ -659,10 +667,12 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[
+    SURFACE_PLUNGE,
+    SURFACE_RAMP,
+    SURFACE_RAMP_ANGLE,
     SURFACE_FLOOR_Z,
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),

@@ -1,5 +1,8 @@
 use std::{cell::Cell, collections::VecDeque};
 
+mod runs;
+pub(super) mod turn;
+
 use chipwise_contact::ToolPose;
 use chipwise_geom::{Curve3, Unit3};
 use chipwise_toolpath::{
@@ -19,7 +22,8 @@ use super::{
     check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
     clearance::{Turn, chord_outside, exit, raise, transfer},
     cut_spans,
-    entry::{self, Access, Lead},
+    entry::{self, Access},
+    lead::{self, Lead},
     motion_move, motion_span,
     order::PieceOrder,
     runway, tag,
@@ -40,6 +44,8 @@ pub(super) struct State {
     /// stock, on the spans emitted so far. `None` refuses such a piece.
     pub(super) findings: Option<Vec<PathCollision>>,
     end: Option<Endpoint>,
+    /// The departure belongs to the connection that leaves this run.
+    pending: Option<lead::LeadEnd>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     section: Option<PassSection>,
     /// Set while linking a piece when an entry that passed its own checks
@@ -66,6 +72,7 @@ pub(super) struct Checkpoint {
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     cut_track: u64,
+    pending: Option<(lead::LeadEnd, PieceLinkReport)>,
     section: Option<PassSection>,
 }
 
@@ -73,6 +80,9 @@ impl State {
     pub(super) fn checkpoint(&self, cut_track: &super::check::CutTrack) -> Checkpoint {
         Checkpoint {
             cut_track: cut_track.mark(),
+            pending: self
+                .pending
+                .map(|end| (end, *self.reports.last().expect("cut awaiting departure"))),
             spans: self.spans.len(),
             reports: self.reports.len(),
             entry_refusals: self.entry_refusals.len(),
@@ -91,6 +101,10 @@ impl State {
             findings.retain(|hit| hit.span < checkpoint.spans);
         }
         self.reports.truncate(checkpoint.reports);
+        self.pending = checkpoint.pending.map(|(end, before)| {
+            *self.reports.last_mut().expect("departure checkpoint") = before;
+            end
+        });
         self.entry_refusals.truncate(checkpoint.entry_refusals);
         self.left_out.truncate(checkpoint.left_out);
         self.end = checkpoint.end;
@@ -293,18 +307,20 @@ impl Route {
             _ => false,
         };
         open && self.lead.requested(&checks.options.leads.inbound)
-            && self.out.requested(&checks.options.leads.outbound)
+            && (checks.options.leads.at_run_ends
+                || self.out.requested(&checks.options.leads.outbound))
     }
 }
 
 impl State {
-    pub(super) fn piece(
+    fn emit_piece(
         &mut self,
         checks: &Checks<'_, '_, '_>,
         surface: Clearance,
         pass: &ResolvedPass,
         item: PieceOrder,
         retry_after_prefix: bool,
+        joined: Option<Connection>,
     ) -> Result<Outcome, PlanError> {
         checks
             .env
@@ -328,8 +344,10 @@ impl State {
                 "Wear compensation requires a fixed axis throughout the profile.",
             ));
         }
-        let original = self.route(checks, surface, pass, false, retry_after_prefix);
-        let search = item.movable_start
+        let continuous = joined.is_some();
+        let original = self.route(checks, surface, pass, false, retry_after_prefix, joined);
+        let search = !continuous
+            && item.movable_start
             && pass.split_before.is_none()
             && pass.split_after.is_none()
             && match &original {
@@ -447,6 +465,8 @@ impl State {
             checks.options.transfers.spline_stay_down,
             item.reversed,
         );
+        self.pending =
+            Self::run_eligible(checks, pass).then(|| lead::LeadEnd::new(pass, false, checks));
         self.reports.push(PieceLinkReport {
             piece_index: item.index,
             pass_id: pass.info.id,
@@ -480,7 +500,8 @@ impl State {
                 .env
                 .cancellation
                 .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
-            let plan = match self.route(checks, surface, &candidate, true, retry_after_prefix) {
+            let plan = match self.route(checks, surface, &candidate, true, retry_after_prefix, None)
+            {
                 Ok(Outcome::Cut(plan)) if !plan.locate_cut_stock && plan.preferred(checks) => plan,
                 Ok(_) => continue,
                 Err(error) if super::recovery::obstruction(&error) => continue,
@@ -524,6 +545,7 @@ impl State {
         pass: &ResolvedPass,
         alternative: bool,
         retry_after_prefix: bool,
+        joined: Option<Connection>,
     ) -> Result<Outcome<Route>, PlanError> {
         let wear = pass.info.wear.is_some();
         let approaches: &[Approach] = if alternative {
@@ -537,7 +559,11 @@ impl State {
         self.withdrawal_blocked.set(false);
         self.rejected_entry.set(None);
         let tag = tag(pass.info.id);
-        let mut leads = entry::leads(checks, pass, true);
+        let mut leads = if joined.is_some() {
+            vec![]
+        } else {
+            lead::choices(checks, pass, true)
+        };
         if alternative {
             leads.retain(|lead| lead.requested(&checks.options.leads.inbound));
         }
@@ -553,8 +579,11 @@ impl State {
         checks.machine.seed(self.end.map(Endpoint::pose));
         // Why the first lead candidate passed over was, and what was in its
         // way, for the report. Only that first candidate is explained.
-        let (selected, lead_in_blocked) =
-            self.select_entry(checks, surface, pass, &leads, bare, approaches, &tag)?;
+        let (selected, lead_in_blocked) = if let Some(join) = joined {
+            (Some((Lead::bare(at(&pass.samples[0])), join)), None)
+        } else {
+            self.select_entry(checks, surface, pass, &leads, bare, approaches, &tag)?
+        };
         // Whether some entry reaches the piece with the machine ignored.
         let without_machine = || {
             let withdrawal_blocked = self.withdrawal_blocked.get();
@@ -628,8 +657,13 @@ impl State {
         }
 
         let last = &pass.samples[pass.samples.len() - 1];
-        let mut exit_choices = entry::leads(checks, pass, false);
-        if alternative {
+        let defer = Self::run_eligible(checks, pass);
+        let mut exit_choices = if defer {
+            vec![Lead::bare(at(last))]
+        } else {
+            lead::choices(checks, pass, false)
+        };
+        if alternative && !defer {
             exit_choices.retain(|lead| lead.requested(&checks.options.leads.outbound));
         }
         if checks.options.transfers.prefer_local_link
@@ -710,13 +744,22 @@ impl State {
         } else {
             None
         };
+        let styles = &checks.options.leads.inbound;
         let mut lead_in_blocked: Option<Rejection> = None;
         for &approach in approaches {
             let cutting = approach == Approach::CuttingLead;
             if selected.is_some() {
                 break;
             }
+            // Minimize exposure within a roll without competing with
+            // a different style further down the user's priority list.
+            let mut best = f64::INFINITY;
+            let mut chosen_roll = None;
             for &lead in leads {
+                let roll = lead.roll_index(styles);
+                if chosen_roll.is_some() && roll != chosen_roll {
+                    break;
+                }
                 if bare.is_some() && lead.motion.is_none() {
                     continue;
                 }
@@ -724,9 +767,29 @@ impl State {
                     lead_block(checks, lead, true, cutting, lead_in_blocked.is_none())?
                 {
                     lead_in_blocked.get_or_insert(block);
-                } else if let Some(connection) = connect(lead, approach)? {
+                    continue;
+                }
+                let cost = if roll.is_some() {
+                    let Some(cost) =
+                        runs::approach_cost(checks, lead.motion.expect("automatic roll"))?
+                    else {
+                        lead_in_blocked.get_or_insert((LeadBlock::Path, Some(LeadObstacle::Stock)));
+                        continue;
+                    };
+                    cost
+                } else {
+                    0.
+                };
+                if cost >= best {
+                    continue;
+                }
+                if let Some(connection) = connect(lead, approach)? {
                     selected = Some((lead, connection));
-                    break;
+                    best = cost;
+                    chosen_roll = roll;
+                    if cost == 0. {
+                        break;
+                    }
                 } else {
                     lead_in_blocked.get_or_insert((LeadBlock::Approach, None));
                 }
@@ -736,6 +799,13 @@ impl State {
             && let Some(error) = limited
         {
             return Err(error);
+        }
+        if selected
+            .as_ref()
+            .is_some_and(|(lead, _)| lead.roll_index(styles) == Some(0))
+        {
+            // The bank and sweep of a roll are internal alternatives.
+            lead_in_blocked = None;
         }
         Ok((selected, lead_in_blocked))
     }
@@ -759,6 +829,9 @@ impl State {
                 } else if out.motion.is_none()
                     || self.withdraw(checks, upper, out.outer, cutting)?.is_some()
                 {
+                    if out.roll_index(&checks.options.leads.outbound) == Some(0) {
+                        lead_out_blocked = None;
+                    }
                     return Ok((Some((out, cutting)), lead_out_blocked));
                 } else {
                     lead_out_blocked.get_or_insert((LeadBlock::Approach, None));
@@ -840,7 +913,7 @@ impl State {
                 .cancellation
                 .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
             let pass = &passes[item.index];
-            let leads = entry::leads(checks, pass, true);
+            let leads = lead::choices(checks, pass, true);
             let Some(&lead) = leads.first() else {
                 return Ok(Some(checks.no_entry(at(&pass.samples[0]))));
             };
@@ -860,7 +933,7 @@ impl State {
             if !checks.cut_enclosed(pass) {
                 break;
             }
-            let exits = entry::leads(checks, pass, false);
+            let exits = lead::choices(checks, pass, false);
             let Some(&exit) = exits.first() else {
                 break;
             };
@@ -899,8 +972,8 @@ impl State {
         }
         self.end = Some(Endpoint {
             lead: out,
-            tangent: if spline_stay_down {
-                endpoint_tangent(pass, out, false)
+            tangent: if spline_stay_down || checks.options.transfers.row_turn_extension.is_some() {
+                endpoint_tangent(pass, out.outermost(), false)
             } else {
                 None
             },
@@ -1021,12 +1094,13 @@ impl State {
                 // containment edge, outside extrapolation must not cut: it
                 // may only cross air up to the cutter's reach of the cut.
                 let air_only = matches!(style, EntryStyle::FromOutsideStock { .. })
-                    && pass.split_before.is_some_and(|reason| {
-                        !matches!(
-                            reason,
-                            SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
-                        )
-                    });
+                    && (checks.options.leads.at_run_ends
+                        || pass.split_before.is_some_and(|reason| {
+                            !matches!(
+                                reason,
+                                SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
+                            )
+                        }));
                 let margin = if checks.finish_stock.is_some()
                     && matches!(
                         style,
@@ -1332,12 +1406,39 @@ impl State {
         // the next. The step is a cut like the rows themselves: the flutes
         // may meet stock, and the rest of the tool and the part are checked
         // as on any move.
-        if previous.cut_here
+        let ordinary_step = previous.cut_here
             && same_limits
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
             && d > CURVE_EPS
-            && !curved
+            && !curved;
+        // A drive face can end at an open rim. An explicit boundary or
+        // obstacle does not authorize an overrun beyond the endpoints.
+        if ordinary_step
+            && proposed.is_none()
+            && checks.finish_stock.is_none()
+            && checks.options.transfers.row_turn_extension.is_some()
+            && d <= checks.options.turn_reach()
+            && turn::permitted(checks.job, previous.split, pass.split_before)
+            && let Some(start) = previous.tangent
+            && let Some(end) = endpoint_tangent(pass, lead.outermost(), true)
+            && let Some(turn) = turn::connect(
+                from,
+                start,
+                to,
+                end,
+                checks.options,
+                crate::pipeline::validation_options(checks.env).continuity,
+            )
+        {
+            stats::link_candidate();
+            if checks.path(&turn, true, 0.0)? {
+                let mut connection = Connection::new(LinkKind::StayDown);
+                connection.add(turn, checks, tag);
+                return Ok(Some(connection));
+            }
+        }
+        if ordinary_step
             && d <= cutting_step_reach
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
@@ -1361,7 +1462,7 @@ impl State {
             && d > CURVE_EPS
             && d <= checks.options.stay_down_reach()
             && let Some(start) = previous.tangent
-            && let Some(end) = endpoint_tangent(pass, lead, true)
+            && let Some(end) = endpoint_tangent(pass, lead.outermost(), true)
         {
             let chord = (to.tip - from.tip) / d;
             // Collinear connectors already have an exact line representation.
@@ -1900,6 +2001,9 @@ impl State {
     ) -> Result<(), PlanError> {
         if let Some(previous) = self.end {
             let tag = tag(previous.pass);
+            if self.pending.is_some() {
+                self.leave_run(checks, surface)?;
+            }
             let withdrawal = self.departure(checks, surface)?;
             self.spans.extend(
                 withdrawal
@@ -1943,15 +2047,17 @@ impl State {
     }
 }
 
-fn endpoint_tangent(pass: &ResolvedPass, lead: Lead, incoming: bool) -> Option<Unit3> {
+pub(super) fn endpoint_tangent(
+    pass: &ResolvedPass,
+    lead: Option<Motion>,
+    incoming: bool,
+) -> Option<Unit3> {
     if pass.info.wear.is_some() {
         return None;
     }
     let index = if incoming { 0 } else { pass.samples.len() - 2 };
     let pair = &pass.samples[index..=index + 1];
-    let curve = lead
-        .outermost()
-        .map_or_else(|| resolved_curve(pass, index, pair), |motion| motion.curve);
+    let curve = lead.map_or_else(|| resolved_curve(pass, index, pair), |motion| motion.curve);
     let length = curve.length();
     (length > CURVE_EPS).then(|| curve.tangent_at(if incoming { 0.0 } else { length }))
 }

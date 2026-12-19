@@ -288,7 +288,10 @@ fn xyz_uses_plain_length_and_preserves_xy_helix() {
 
 #[test]
 fn both_angle_dialects_and_iso_vector_use_configured_transitions() {
-    let job = Job::new("xyza-table-tcp", vec![line([0.; 6], [4., 3., 2., 20., 0., 0.])]);
+    let job = Job::new(
+        "xyza-table-tcp",
+        vec![line([0.; 6], [4., 3., 2., 20., 0., 0.])],
+    );
     let linux = Options {
         tcp_on_m: Some(151),
         tcp_off_m: Some(152),
@@ -475,7 +478,10 @@ fn rotary_feed_time_and_unwrapped_word_mutations() {
 #[test]
 fn tcp_length_and_work_frame_mutations_report_physical_lines() {
     let options = Options::default();
-    let mut job = Job::new("xyza-table-tcp", vec![line([0.; 6], [5., 6., 7., 20., 0., 0.])]);
+    let mut job = Job::new(
+        "xyza-table-tcp",
+        vec![line([0.; 6], [5., 6., 7., 20., 0., 0.])],
+    );
     job.setup.work_from_part = mount_rx(0.2, [10., 2., 4.]);
     let post = job.post("linuxcnc-tcp", &options);
     let h = post.tool_changes[0].length_line;
@@ -779,4 +785,45 @@ fn linear_travel_is_checked_inside_the_arc() {
     .unwrap_err();
     assert!(error.location.is_some_and(|p| p.x > 500.0));
     at(error.clone(), ErrorKind::TravelExceeded, error.line, 0);
+}
+
+#[test]
+fn chorded_leads_survive_quantization_as_turns() {
+    let mut job = tilted_arc(0.33);
+    let LoweredItem::Move(motion) = &mut job.lowered.items[0] else {
+        unreachable!()
+    };
+    motion.semantic = MoveKind::Lead;
+    motion.from[0] = 0.035;
+    motion.to[1] = 0.035;
+    motion.to[2] = 0.;
+    let post = job.post("iso-tcp", &Options::default());
+    assert_eq!(post.checks.linearized_arcs, 1);
+    // Coordinates in the program already include the mount transform.
+    let kin = job.machine.kinematics(&Setup::default()).unwrap();
+    let sim = decode_with_tools(
+        &post.text,
+        &post.machine_config,
+        kin.as_ref(),
+        &[],
+        None,
+        &post.gauge_lengths,
+    );
+    let directions: Vec<_> = sim
+        .moves
+        .iter()
+        .map(|m| {
+            Unit3::new(Vec3::from_array(std::array::from_fn(|i| {
+                m.to[i] - m.from[i]
+            })))
+            .unwrap()
+        })
+        .collect();
+    assert!(directions.len() >= 6);
+    for pair in directions.windows(2) {
+        // The actual G-code gets a little extra for rounded endpoints.
+        let angle = pair[0].angle_to(&pair[1]).to_degrees();
+        assert!(angle < 18., "{angle}");
+    }
+    assert!(post.checks.max_tip_error_mm <= 0.001);
 }

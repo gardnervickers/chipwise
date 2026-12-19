@@ -60,6 +60,8 @@ native trace
 native waterline_finish
 native wrapped_pocket
 native wrapped_trace
+setting allowFinishRamps
+setting allow_finish_ramps
 setting avoid
 setting bandEnd
 setting bandEndFrom
@@ -118,13 +120,19 @@ setting edgeOverlap
 setting edge_overlap_mm
 setting feed
 setting feed_mm_min
+setting finishEnd
+setting finishLeads
 setting finishPasses
 setting finishSkim
 setting finishSkimFeed
+setting finishStart
 setting finishStepover
+setting finish_end
+setting finish_leads
 setting finish_passes
 setting finish_skim_feed_mm_min
 setting finish_skim_mm
+setting finish_start
 setting finish_stepover_mm
 setting floorEntry
 setting floorOffset
@@ -170,6 +178,8 @@ setting leaveWalls
 setting linkOrder
 setting link_order
 setting linking
+setting machineOverOpenings
+setting machine_over_openings
 setting maxFanning
 setting maxSegment
 setting maxTilt

@@ -163,12 +163,13 @@ export function flipChainSide(chain: Chain): Chain {
 // go forward through, latest last. Both are the draft's own: the job's
 // history sees only the item added or saved.
 type ChainSettings = Pick<Chain, 'closed' | 'side' | 'offset' | 'flipSide' | 'startExtension' | 'endExtension'>;
-export interface Step {kind: ItemKind, faces: FaceId[], chain: Chain | null, emptyChainSettings?: ChainSettings, restorePlacement?: boolean}
+export interface Step {alignment?:Draft['alignment'], kind: ItemKind, faces: FaceId[], chain: Chain | null, emptyChainSettings?: ChainSettings, restorePlacement?: boolean}
 export interface Draft {
   kind: ItemKind, index: number | null, base: string | null,
   faces: FaceId[], chain: Chain | null, steps: Step[], redo: Step[],
   emptyChainSettings?: ChainSettings,
   message?: string,
+  alignment?: {face:FaceId, revision:number, replace:boolean},
   loops?: LoopFilter,
   fromFaceContours?: boolean,
   boundary?: {base:string, max:number, retained:number, origin:Origin},
@@ -253,12 +254,19 @@ const CLEARED = (closed: boolean) => `Side and offset cleared: the chain is now 
 
 const current = (draft: Draft, restorePlacement?: boolean): Step => ({kind:draft.kind, faces:draft.faces, chain:draft.chain,
   emptyChainSettings:draft.emptyChainSettings,
+  ...(draft.alignment && {alignment:draft.alignment}),
   ...(restorePlacement ? {restorePlacement} : {})});
+
+// A proposed floor is a pick, even though accepting it requires a
+// separate tool-direction edit. Its face stays distinct from saved faces.
+export function proposeFloor(draft: Draft, alignment: NonNullable<Draft['alignment']>): Draft {
+  return {...draft, steps:[...draft.steps, current(draft)], redo:[], alignment, message:undefined};
+}
 
 // A new pick: the picks undone before it can no longer be redone.
 function stepped(draft: Draft, faces: FaceId[], path: Chain | null, restorePlacement?: boolean): Draft {
   const steps = [...draft.steps, current(draft, restorePlacement)];
-  if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined,
+  if (!path) return {...draft, faces, chain:null, steps, redo:[], message:undefined, alignment:undefined,
     emptyChainSettings:draft.chain ? chainSettings(draft.chain) : draft.emptyChainSettings};
   const {chain, cleared} = onPath(path, draft.chain);
   return {...draft, faces, chain, steps, redo:[], emptyChainSettings:undefined, message:cleared ? CLEARED(chain.closed) : undefined};
@@ -427,7 +435,7 @@ function restore(draft: Draft, step: Step): Step {
   const chain = !step.restorePlacement && then && now && now.closed === then.closed
     ? onPath({edges:then.edges, closed:then.closed, reversed:then.reversed,
       waypoints:then.waypoints ?? (now.waypoints && [])}, now).chain : then;
-  return {kind:step.kind, faces:step.faces, chain, emptyChainSettings:step.emptyChainSettings};
+  return {kind:step.kind, faces:step.faces, chain, emptyChainSettings:step.emptyChainSettings, alignment:step.alignment};
 }
 
 // Back one pick, kept to redo.
@@ -538,6 +546,7 @@ export function commitLabel(draft: Draft, targets?: any) {
 }
 
 export function ready(draft: Draft, caps: Caps) {
+  if (draft.alignment) return false; // Reorienting the tool needs its own explicit confirmation.
   if (draft.kind === 'faceContours') return Boolean(caps.faceContours && draft.faces.length);
   if (draft.kind === 'faces') return caps.faces && draft.faces.length > 0;
   const c = draft.chain;
@@ -581,6 +590,7 @@ function changedUse(t: any, before: Chain, after: Chain) {
 
 // The draft as one item of the targets, every other item as it is.
 export function applyDraft(targets: any, items: Items, draft: Draft): TargetEdit | {error: string} {
+  if (draft.alignment) return {error:'Confirm the new floor and tool direction together.'};
   const t = targets ?? {};
   if (draft.kind === 'faceContours') {
     const current = items.faceContours ? JSON.stringify(items.faceContours) : null;
@@ -693,5 +703,5 @@ export function sceneOf(items: Items, editor: Editor): Scene {
     faces:items.faceSets.flatMap((set, i) => d?.kind === 'faces' && d.index === i ? [] : set),
     chains:(d?.kind === 'faceContours' || d?.fromFaceContours) && items.faceContours ? [] : items.chains.filter((_, i) => !(d?.kind === 'chain' && d.index === i)),
   };
-  return {saved, draft:d && {faces:d.faces, chain:d.chain}};
+  return {saved, draft:d && {faces:d.alignment ? [d.alignment.face] : d.faces, chain:d.chain}};
 }

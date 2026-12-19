@@ -532,6 +532,29 @@ pub struct StrategySpec {
     pub heights: heights::HeightSupport,
 }
 
+/// Surface setting groups controlled by other operator choices.
+pub(crate) enum FinishLinkCondition {
+    Ramps,
+    Custom,
+    SeparateExit,
+}
+
+impl FinishLinkCondition {
+    fn visibility(self) -> VisibleWhen {
+        const CUSTOM: VisibleWhen = VisibleWhen::Equals {
+            key: FINISH_LEADS.client,
+            value: "custom",
+        };
+        match self {
+            Self::Ramps => VisibleWhen::Truthy {
+                key: ALLOW_FINISH_RAMPS.client,
+            },
+            Self::Custom => CUSTOM,
+            Self::SeparateExit => VisibleWhen::All(&[CUSTOM, LEAD_OUT_VISIBLE]),
+        }
+    }
+}
+
 impl StrategySpec {
     const fn new(
         ui_kinds: &'static [UiKind],
@@ -594,7 +617,30 @@ impl StrategySpec {
         self.finishing == FinishClass::Rest
     }
 
+    pub(crate) fn finish_link_condition(&self, field: &Setting) -> Option<FinishLinkCondition> {
+        if self.finishing != FinishClass::Surface {
+            return None;
+        }
+        if field.native == RAMP.native || field.native == RAMP_ANGLE.native {
+            return Some(FinishLinkCondition::Ramps);
+        }
+        if LEAD_GEOMETRY
+            .iter()
+            .any(|shape| shape.native == field.native)
+        {
+            return Some(if field.visible_when == Some(LEAD_OUT_VISIBLE) {
+                FinishLinkCondition::SeparateExit
+            } else {
+                FinishLinkCondition::Custom
+            });
+        }
+        None
+    }
+
     pub fn visibility(&self, field: &Setting) -> Option<VisibleWhen> {
+        if let Some(condition) = self.finish_link_condition(field) {
+            return Some(condition.visibility());
+        }
         if field.client == settings::STEPDOWN.client
             && self
                 .settings
@@ -685,7 +731,21 @@ macro_rules! ui_kinds {
 use settings::*;
 
 const CLEARANCE_LAST: &[&Setting] = &[&CLEARANCE, &HEIGHTS];
-const FINISH_SELECTION: &[&Setting] = fields!(&[&RA, &FLOOR_Z], FINISH_LIMITS);
+const FINISH_LINKS: &[&Setting] = fields!(
+    &[
+        &FINISH_START,
+        &FINISH_END,
+        &ALLOW_FINISH_RAMPS,
+        &RAMP_ANGLE,
+        &RAMP,
+        &FINISH_LEADS
+    ],
+    LEAD_GEOMETRY,
+);
+const FINISH_SELECTION: &[&Setting] = fields!(
+    &[&RA, &FLOOR_Z, &STOCK_TO_LEAVE, &MACHINE_OVER_OPENINGS],
+    FINISH_LIMITS
+);
 
 macro_rules! client_aliases {
     ($id:expr => $display:expr $(, $alias:literal)* $(,)?) => {
@@ -786,6 +846,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("parallel" => ClientDisplay::named("Parallel finish")),
+        inspector_common: client::SURFACE_COMMON,
         inspector_fields: client::PARALLEL_FIELDS,
         overrides: client::PARALLEL,
         chain: Chain::Finishing,
@@ -804,8 +865,9 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE, &LINKING, &LINK_ORDER, &RAMP_ANGLE],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING, &LINK_ORDER],
                 &[&CUT_DIRECTION],
+                FINISH_LINKS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -815,6 +877,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("waterline" => ClientDisplay::WATERLINE),
+        inspector_common: client::SURFACE_COMMON,
         inspector_fields: client::WATERLINE_FIELDS,
         overrides: client::WATERLINE,
         chain: Chain::Finishing,
@@ -833,8 +896,8 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &STEPOVER, &LINK_ORDER, &RAMP_ANGLE],
-                LEADS,
+                &[&STEPDOWN, &STEPOVER, &LINK_ORDER],
+                FINISH_LINKS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -893,6 +956,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("steepShallow" => ClientDisplay::named("Steep and shallow finish")),
+        inspector_common: client::SURFACE_COMMON,
         inspector_fields: client::STEEP_SHALLOW_FIELDS,
         overrides: client::STEEP_SHALLOW,
         chain: Chain::Finishing,
@@ -923,8 +987,8 @@ static SPECS: &[StrategySpec] = &[
                     &LINKING,
                     &LINK_ORDER,
                     &CUT_DIRECTION,
-                    &RAMP_ANGLE
                 ],
+                FINISH_LINKS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -934,6 +998,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("scallop" => ClientDisplay::named("Scallop finish")),
+        inspector_common: client::SURFACE_COMMON,
         inspector_fields: client::FINISH_3D_FIELDS,
         overrides: client::FINISH_3D,
         chain: Chain::Finishing,
@@ -951,7 +1016,8 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN, &WHEN_BLOCKED],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &CUT_DIRECTION, &RAMP_ANGLE],
+                &[&STEPOVER, &CUT_DIRECTION],
+                FINISH_LINKS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),

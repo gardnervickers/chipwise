@@ -50,7 +50,7 @@ export function template(text: string | null | undefined, record: any): string {
     const out = part.replace(/\{([\w.]+)\}/g, (_, path) => {
       const v = get(record, path);
       if (v == null || v === '') { missing = true; return ''; }
-      return typeof v === 'number' ? num(v, 1) : v;
+      return typeof v === 'number' ? num(v, path === 'z' ? 3 : 1) : v;
     });
     return missing ? '' : out;
   }).filter(Boolean).join(' · ');

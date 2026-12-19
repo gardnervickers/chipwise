@@ -17,7 +17,7 @@ use serde::{
     ser::SerializeStruct,
 };
 
-/// Scheduling preference subject to depth overlap and same-pass precedence.
+/// Scheduling preference subject to depth overlap and pass precedence.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderingMode {
@@ -29,6 +29,12 @@ pub enum OrderingMode {
     AsPrepared,
     /// Choose nearby ready pieces and improve their order with bounded local search.
     ShortestLink,
+    /// Across one level of independent, alternating surface strokes, join
+    /// neighbours into sweeps and visit nearby sweeps first. Clipped portions
+    /// of a guide can be machined independently. With `allow_reverse`,
+    /// incomplete linear sweeps may also be entered from the other end.
+    /// Other work retains the normal shortest-link precedence rules.
+    ContinuousRows,
     /// Finish each chart level before descending to the next.
     ByDepth,
     /// Finish each connected chart region through all depths.
@@ -240,6 +246,12 @@ pub enum LeadStyle {
     Shape(LeadShape),
     /// Use the cut endpoint directly.
     None,
+    /// Roll onto or away from the true 3D tangent. The local surface
+    /// normal and spindle axis define the available approach planes.
+    SurfaceRoll {
+        /// Nominal radius in mm.
+        radius: f64,
+    },
 }
 
 /// A material-entry candidate, attempted in the supplied sequence.
@@ -376,6 +388,10 @@ impl StockOptions {
 pub struct ScheduleOptions {
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
+    /// Desired first contact in part coordinates. Never overrides precedence or coverage.
+    pub preferred_start: Option<chipwise_geom::Point3>,
+    /// Desired last contact in part coordinates, subject to the same constraints.
+    pub preferred_end: Option<chipwise_geom::Point3>,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
     pub allow_reverse: bool,
     /// The starts of independent closed cuts are automatic. The linker may
@@ -398,7 +414,11 @@ pub struct ScheduleOptions {
 
 impl ScheduleOptions {
     fn valid(&self, linking: StockLinking) -> bool {
-        !self.allow_partial_coverage || linking == StockLinking::Incoming
+        (!self.allow_partial_coverage || linking == StockLinking::Incoming)
+            && [self.preferred_start, self.preferred_end]
+                .into_iter()
+                .flatten()
+                .all(|p| p.is_finite())
     }
 }
 
@@ -418,6 +438,9 @@ pub struct LeadOptions {
     /// must be in air, and the entire lead still clears the part, fixtures,
     /// and non-cutting tool surfaces. Default is false.
     pub cutting: bool,
+    /// Apply leads only where a checked, direct continuation cannot join
+    /// two cuts. Keep the incoming stock unchanged during these trials.
+    pub at_run_ends: bool,
 }
 
 impl Default for LeadOptions {
@@ -428,6 +451,7 @@ impl Default for LeadOptions {
             side: LeadSide::Auto,
             require_lateral: false,
             cutting: false,
+            at_run_ends: false,
         }
     }
 }
@@ -445,7 +469,9 @@ impl LeadOptions {
                 .iter()
                 .chain(&self.outbound)
                 .all(|style| match *style {
-                    LeadStyle::TangentArc { radius, .. } => positive(radius),
+                    LeadStyle::SurfaceRoll { radius } | LeadStyle::TangentArc { radius, .. } => {
+                        positive(radius)
+                    }
                     LeadStyle::TangentArcWithLine { radius, length } => {
                         positive(radius) && positive(length)
                     }
@@ -473,6 +499,9 @@ pub struct EntryOptions {
     /// a straight ramp, a zigzag ramp, an outside entry up to 20 mm and a
     /// plunge if the tool is a drill.
     pub styles: Vec<EntryStyle>,
+    /// Probe shorter ramps over a stroke and shorter helices. The usual
+    /// clear approach and complete cutting sweep are still required.
+    pub local_ramp_starts: bool,
     /// Skip the automatic back-and-forth ramp on a fixture-trimmed path.
     pub disable_fixture_ramps: bool,
 }
@@ -491,6 +520,7 @@ impl Default for EntryOptions {
                 EntryStyle::FromOutsideStock { max_distance: 20.0 },
                 EntryStyle::Plunge,
             ],
+            local_ramp_starts: false,
             disable_fixture_ramps: false,
         }
     }
@@ -560,11 +590,16 @@ pub struct TransferOptions {
     /// slope in radians. The original axial plunge through the skin remains.
     /// Requires a positive rim allowance. Default off.
     pub drop_approach_angle: Option<f64>,
-    /// Longest step in mm that may be cut straight from the end of one
+    /// Longest step in mm that may be cut from the end of one
     /// piece to the start of the next, as between rows that cut both ways.
     /// Its flutes may meet stock; a longer or blocked step is linked
     /// through air. Default is 0, which never cuts a step.
     pub cutting_step_max_length: f64,
+    /// Try a tangent return between opposed strokes. The turn itself must
+    /// fit the cutting step. This many extra mm may be cut along one
+    /// tangent to align staggered rows. The stay-down limit caps the
+    /// whole connector. None (the default) keeps ordinary straight steps.
+    pub row_turn_extension: Option<f64>,
     /// Require a transfer on the retract surface between pieces, bypassing
     /// direct links, stay-down links and local lifts. Default is false.
     pub full_retract_between_pieces: bool,
@@ -603,6 +638,7 @@ impl Default for TransferOptions {
             drop_beside_stock_rim: 0.0,
             drop_approach_angle: None,
             cutting_step_max_length: 0.0,
+            row_turn_extension: None,
             full_retract_between_pieces: false,
             rapid_air_links: false,
             air_feed_mm_min: None,
@@ -619,6 +655,7 @@ impl TransferOptions {
             self.max_stay_down_distance.unwrap_or(0.0),
             self.direct_link_max_length,
             self.cutting_step_max_length,
+            self.row_turn_extension.unwrap_or(0.),
             self.drop_beside_stock_rim,
             self.min_lift_stock_gap,
         ]
@@ -718,9 +755,22 @@ impl LinkOptions {
             .min(self.stay_down_reach())
     }
 
+    /// Broad-phase radius only. A longer chord is never a cutting step.
+    pub(super) fn turn_reach(&self) -> f64 {
+        let step = self.cutting_step_reach();
+        if step == 0. {
+            return 0.;
+        }
+        (step + self.transfers.row_turn_extension.unwrap_or(0.)).min(self.stay_down_reach())
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.stock.valid(self.schedule.ordering)
             && self.schedule.valid(self.stock.linking)
+            && (!self.leads.at_run_ends
+                || (self.stock.linking == StockLinking::Incoming
+                    && !self.leads.require_lateral
+                    && !self.transfers.prefer_local_link))
             && self.leads.valid()
             && self.entry.valid()
             && self.transfers.valid()
@@ -851,11 +901,13 @@ flat_wire! {
     require_lateral_leads: leads.require_lateral if std::ops::Not::not,
     cutting_leads: leads.cutting if std::ops::Not::not,
     entry: entry.styles,
+    local_ramp_starts: entry.local_ramp_starts if std::ops::Not::not,
     max_stay_down_distance: transfers.max_stay_down_distance if Option::is_none,
     between: transfers.between if is_default,
     min_lift_height: transfers.min_lift_height,
     min_lift_stock_gap: transfers.min_lift_stock_gap,
     spline_stay_down: transfers.spline_stay_down if std::ops::Not::not,
+    row_turn_extension: transfers.row_turn_extension if Option::is_none,
     lift_profile: transfers.lift_profile,
     exterior_row_links: transfers.exterior_row_links if std::ops::Not::not,
     direct_link_max_length: transfers.direct_link_max_length,
@@ -881,4 +933,7 @@ flat_wire! {
     exact_link_corners: transfers.exact_link_corners if std::ops::Not::not,
     chip_clearance: transfers.chip_clearance if std::ops::Not::not,
     join_contact_transitions: transfers.join_contact_transitions if std::ops::Not::not,
+    preferred_start: schedule.preferred_start if Option::is_none,
+    preferred_end: schedule.preferred_end if Option::is_none,
+    at_run_ends: leads.at_run_ends if std::ops::Not::not,
 }

@@ -72,6 +72,42 @@ pub fn starting_parameters(
     }
 }
 
+fn finish_leads(op: &Operation) -> &str {
+    op.overrides
+        .get(fields::FINISH_LEADS.native)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            let shape = crate::engine::leads::shape_set(|key| {
+                op.overrides.get(key).filter(|v| !v.is_null())
+            });
+            spec::params::finish_lead_default(op.kind, shape)
+        })
+}
+
+/// A stored ramp or lead setting may be dormant. Keep its requested
+/// value for later editing, but do not report it as effective.
+pub fn inactive_finish_parameter(op: &Operation, field: &Setting) -> bool {
+    use spec::FinishLinkCondition::*;
+    match op.kind.spec().finish_link_condition(field) {
+        Some(Ramps) => {
+            op.overrides
+                .get(fields::ALLOW_FINISH_RAMPS.native)
+                .and_then(Value::as_bool)
+                != Some(true)
+        }
+        Some(Custom) => finish_leads(op) != "custom",
+        Some(SeparateExit) => {
+            finish_leads(op) != "custom"
+                || op
+                    .overrides
+                    .get(fields::LEAD_OUT_DIFFERENT.native)
+                    .and_then(Value::as_bool)
+                    != Some(true)
+        }
+        None => false,
+    }
+}
+
 /// Values derived from the planned geometry, entry moves and selected tool.
 /// Use as defaults before applying native parameter tags and fixture limits.
 /// An inspector can also show these suggestions before a path is available.
@@ -83,10 +119,27 @@ pub fn derived_parameters(
     mut add: impl FnMut(&'static Setting, &Value, &str),
 ) {
     let calculated = op.calculated.as_ref().unwrap_or(&Value::Null);
+    if op.kind.spec().finishing == spec::FinishClass::Surface {
+        let stock = geometry
+            .get(fields::STOCK_TO_LEAVE.native)
+            .and_then(Value::as_f64)
+            .unwrap_or(NO_STOCK_ALLOWANCE_MM);
+        add(&fields::STOCK_TO_LEAVE, &json!(stock), "auto");
+        add(&fields::ALLOW_FINISH_RAMPS, &json!(false), "auto");
+        add(&fields::FINISH_LEADS, &json!(finish_leads(op)), "auto");
+        if !inactive_finish_parameter(op, &fields::RAMP_ANGLE) {
+            add(
+                &fields::RAMP_ANGLE,
+                &json!(spec::params::FINISH_ENTRY_RAMP_DEG),
+                "auto",
+            );
+        }
+    }
     // Until the lead is set, its rows show the lead the toolpath takes: the
     // cutter-sized arc, or the straight line wear compensation turns on along.
     use crate::engine::leads::{DefaultLead, WEAR_LEAD_LINE_MM, default_lead};
-    match default_lead(op, tool) {
+    match default_lead(op, tool).filter(|_| !inactive_finish_parameter(op, &fields::LEAD_IN_RADIUS))
+    {
         Some(DefaultLead::Arc(radius)) => add(&fields::LEAD_IN_RADIUS, &json!(radius), "calc"),
         Some(DefaultLead::WearLine) => {
             add(&fields::LEAD_IN_RADIUS, &json!(0.0), "calc");
@@ -98,12 +151,14 @@ pub fn derived_parameters(
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed
     // until a ramp feed is set, it shows the plunge feed.
-    if spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
-        strategy
-            .settings
-            .iter()
-            .any(|setting| setting.client == fields::RAMP.client)
-    }) {
+    if !inactive_finish_parameter(op, &fields::RAMP)
+        && spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
+            strategy
+                .settings
+                .iter()
+                .any(|setting| setting.client == fields::RAMP.client)
+        })
+    {
         let planned = &op.readouts[crate::engine::ramp_feed::RAMP_FEED_READOUT];
         if planned.is_number() {
             add(&fields::RAMP, planned, "calc");

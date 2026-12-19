@@ -38,6 +38,7 @@ mod finding;
 mod links;
 #[path = "lower_motion.rs"]
 mod motion;
+pub use motion::arc_chords;
 #[path = "lower_operation.rs"]
 mod operation;
 pub use operation::{Carried, OperationLowering, OperationSpan, OperationStore};

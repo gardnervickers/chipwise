@@ -282,6 +282,9 @@ pub struct PlanError {
     /// Every piece `skip_unlinkable` left out, when it left out all of
     /// them; this error is the first. Empty otherwise.
     pub left_out: Box<[PlanError]>,
+    /// Rejected piece or band for inspection only. Unlike `left_out`, this
+    /// does not make an otherwise fatal refusal skippable.
+    pub omitted: Option<Box<super::OmittedCut>>,
     /// Resolution's proof that the operation had nothing to cut: every
     /// sample of every generated pass was measured outside the selection,
     /// counted here by the limit that excluded it, and nothing else split,
@@ -498,6 +501,7 @@ impl PlanError {
             pose_hit: None,
             message: message.into(),
             left_out: Box::default(),
+            omitted: None,
             outside_selection: None,
         }
     }

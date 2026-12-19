@@ -76,7 +76,23 @@ impl PassResolver<'_, '_, '_> {
                     self.touches_face(contact.point, faces)
                 } else {
                     match sample.tag.source.as_slice() {
-                        [face] => Some(faces.contains(&FaceId(*face))),
+                        [face] if faces.contains(&FaceId(*face)) => Some(true),
+                        // The locator returns one triangle. At a trim edge
+                        // the same witness belongs to both incident faces.
+                        // Keep the actual source for avoid and provenance,
+                        // and do not inflate the face by a machining tolerance.
+                        [_] => {
+                            let bounds = self.context.env.part.bounds();
+                            let scale = bounds
+                                .min
+                                .abs()
+                                .max(bounds.max.abs())
+                                .max_element()
+                                .max(1.0);
+                            let roundoff = (128.0 * f64::EPSILON * scale)
+                                .min(self.context.env.tolerance.share(ToleranceStage::Contact));
+                            self.intersects_faces(contact.point, faces, roundoff)
+                        }
                         _ => None,
                     }
                 }
@@ -139,6 +155,11 @@ impl PassResolver<'_, '_, '_> {
         if faces.contains(&nearest.face) {
             return Some(true);
         }
+        self.intersects_faces(point, faces, reach)
+    }
+
+    fn intersects_faces(&self, point: Point3, faces: &[FaceId], reach: f64) -> Option<bool> {
+        let bvh = self.context.env.part_bvh;
         let mut near = Vec::new();
         let bounds = Aabb3::from_points([point]).expanded(reach);
         bvh.triangles_in_aabb(&bounds, &mut near).ok()?;

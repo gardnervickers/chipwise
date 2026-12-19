@@ -68,8 +68,9 @@ pub struct RotaryRoughIntent {
     pub allowance_mm: f64,
 }
 
-/// Finish the selected surfaces within their band. Extra run-off beyond
-/// open edges belongs to generation and never widens this request.
+/// Finish a band of the part defined by the selected surfaces. Axial
+/// zig-zag passes can also restrict cutting contact to those surfaces and
+/// follow an independent boundary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RotaryFinishIntent {
     pub frame: RotaryFrame,
@@ -77,7 +78,7 @@ pub struct RotaryFinishIntent {
     /// A full turn was selected independently of the picked faces' span.
     pub full_turn_requested: bool,
     /// Start and sweep in chart mm, excluding run-off. None is one turn.
-    /// The projected boundary and contact faces remain separate constraints.
+    /// The projected boundary and the selected faces keep their own identity.
     pub sector_mm: Option<[f64; 2]>,
     /// Signed displacement of the tool axis from the rotary axis.
     pub contact_offset_mm: f64,

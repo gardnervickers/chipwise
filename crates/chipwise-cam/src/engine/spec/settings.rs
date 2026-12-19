@@ -43,6 +43,8 @@ macro_rules! settings {
 }
 
 use DefaultValue::{Bool, Number, Text};
+
+pub const MACHINE_OVER_OPENINGS_DEFAULT: bool = true;
 use UnitDisplay::{ClientAndNative, Hidden};
 use ValueKind::{Choice, NonNegative, Percent, Positive, Signed, Slope, Whole};
 
@@ -126,6 +128,10 @@ settings! {
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP = ("ramp", "ramp_mm_min", "Ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP_ANGLE = ("rampAngle", "ramp_angle_deg", "Ramp angle", Deg, Positive, None, Standard, family = SettingFamily::Leads);
+    ALLOW_FINISH_RAMPS = ("allowFinishRamps", "allow_finish_ramps", "Allow cutting ramps", None, ValueKind::Bool("Choose whether to allow cutting ramps."), Some(Bool(false)), Standard, family = SettingFamily::Links);
+    FINISH_LEADS = ("finishLeads", "finish_leads", "Leads", None, Choice(&["auto", "custom", "none"]), Some(Text("auto")), Standard, choices = options!("auto" => "Automatic", "custom" => "Custom", "none" => "None"), family = SettingFamily::Leads);
+    FINISH_START = ("finishStart", "finish_start", "Preferred start", None, ValueKind::PartPoint, None, Standard, family = SettingFamily::Links);
+    FINISH_END = ("finishEnd", "finish_end", "Preferred end", None, ValueKind::PartPoint, None, Standard, family = SettingFamily::Links);
     WHEN_BLOCKED = ("whenBlocked", "when_blocked", "When blocked", None, Choice(&["auto", "refuse", "trim", "pullAway"]), Some(Text("auto")), Standard, choices = options!("auto" => "Automatic", "refuse" => "Refuse posting", "trim" => "Trim", "pullAway" => "Pull away, then trim"), family = SettingFamily::Links);
     STAY_DOWN = ("stayDown", "max_stay_down_mm", "Stay down within", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
@@ -163,6 +169,7 @@ settings! {
     // Adaptive Roughing's hole and entry policy; the spellings are
     // spec::adaptive's RESERVE_HOLES and OUTSIDE_ONLY keys.
     RESERVE_HOLES = ("reserveHoles", "reserve_holes", "Reserve holes", None, ValueKind::Bool("Choose whether to leave recognized holes for their hole operations."), Some(Bool(false)), Standard, family = SettingFamily::Geometry);
+    MACHINE_OVER_OPENINGS = ("machineOverOpenings", "machine_over_openings", "Machine over holes and pockets", None, ValueKind::Bool("Choose whether to machine over enclosed openings on selected surfaces."), Some(Bool(MACHINE_OVER_OPENINGS_DEFAULT)), Standard, family = SettingFamily::Geometry);
     OUTSIDE_ONLY = ("outsideOnly", "outside_only", "Outside entry only", None, ValueKind::Bool("Choose whether every entry approaches from outside the stock."), Some(Bool(false)), Standard, family = SettingFamily::Links);
     ADAPTIVE_TRAVERSAL = (TRAVERSAL, TRAVERSAL, "Roughing order", None,
         Choice(&[Traversal::LevelFirst.as_str(), Traversal::DepthFirst.as_str(), Traversal::Compare.as_str()]),
@@ -316,7 +323,7 @@ settings! {
     MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES, family = SettingFamily::Threads);
 }
 
-const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
+pub(super) const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
     key: "leadOutDifferent",
 };
 
@@ -374,6 +381,10 @@ pub fn display_unit(key: &str) -> Unit {
 /// A draft keeps the pick until the part and the setup are available.
 pub const LINKED_MEASUREMENTS: [(&Setting, &Setting); 2] =
     [(&STICKOUT, &REACH_POINT), (&TRACE_DEPTH, &TRACE_DEPTH_TO)];
+
+/// Part references kept linked until the draft is prepared for planning.
+/// Only the measurement picks also constrain the tool's required reach.
+pub const PART_POINTS: &[&Setting] = &[&REACH_POINT, &TRACE_DEPTH_TO, &FINISH_START, &FINISH_END];
 
 pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POINT];
 pub const REST_COMMON: &[&Setting] = &[

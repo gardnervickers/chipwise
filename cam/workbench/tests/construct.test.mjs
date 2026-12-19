@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { kindChoice } from '../contracts/features.js';
-import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, pickedTargets, scopeOf, scopeSummary, scopeTargets, selectionReset } from '../contracts/construct.js';
+import { changeCommands, changeOffer, draftEdit, draftNeeds, explicitTargets, geometryWords, incomplete, insertionPoint, needsLine, newToolpath, pickedTargets, scopeOf, selectedScope, scopeSummary, scopeTargets, selectionReset } from '../contracts/construct.js';
 
 const BOTH = {tool:true, geometry:true}, TOOL = {tool:true, geometry:false}, GEOMETRY = {tool:false, geometry:true}, NONE = {tool:false, geometry:false};
 
@@ -359,4 +359,31 @@ test('an explicit axial All selection completes a draft without a default scope'
   const op = {...source, kind:'swarf', targets:{axial:{mode:'all'}}};
   assert.equal(explicitTargets(op.targets), true);
   assert.equal(draftNeeds(manifest, op).geometry, false);
+});
+
+test('the turned surface is independent of its optional machining boundary', () => {
+  const surface = {id:'turned', label:'Turned faces'};
+  const rotary = geometry('Band', ['faces'], {scope:surface});
+  rotary.roles.push({id:'rotaryBoundary', inputs:['chain'], chainKinds:['closed'], requires:['primary']});
+  const m = new Manifest({toolpathKinds:[
+    {id:'finish', name:'Finish', schema:{fields:[], targets:{geometry:rotary}}},
+    {id:'rough', name:'Rough', schema:{fields:[], targets:{geometry:geometry('Band', ['faces'], {scope:surface})}}},
+  ]});
+  const choice = scopeOf(m, 'finish');
+  const op = {kind:'finish', targets:{whole:true}};
+  for (const boundary of [{chains:[{edges:['edge-4'], closed:true}]}, {chainSource:'other'}]) {
+    const limited = {...op.targets, ...boundary};
+    assert.deepEqual(pickedTargets(m, op, limited), limited);
+    assert.deepEqual(draftNeeds(m, {...op, targets:limited}), NONE);
+    assert.deepEqual(draftNeeds(m, {...op, targets:boundary}), GEOMETRY);
+    assert.equal(selectedScope(choice, limited), true);
+    const picked = pickedTargets(m, op, {...limited, faces:['face-2']});
+    assert.deepEqual(picked, {...boundary, faces:['face-2']});
+    assert.equal(selectedScope(choice, picked), false);
+    assert.deepEqual(scopeTargets(m, op.kind, picked), limited);
+    assert.deepEqual(scopeTargets(m, 'rough', picked), {whole:true});
+  }
+  // An ordinary area chain still changes the primary selection.
+  const chain = {chains:[{edges:['edge-4'], closed:true}]};
+  assert.deepEqual(pickedTargets(manifest, {kind:'rough'}, {...chain, whole:true}), chain);
 });

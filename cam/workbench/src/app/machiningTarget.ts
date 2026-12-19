@@ -1,6 +1,7 @@
 import { publishedPlan } from '../../contracts/progress.js';
 import { S, redraw } from './state.ts';
 import type { MachiningTarget, Op } from '../types.ts';
+import { surfaceAssignmentDraft } from './geometry.ts';
 
 export interface TargetInspection {target: MachiningTarget, provisional: boolean}
 
@@ -51,6 +52,18 @@ export function recordTarget(event: {rev: number, pass: number, op: string, targ
   redraw();
 }
 
+// Omission geometry has no provisional form. Unlike the editable target,
+// it belongs to a completed attempt for this operation and revision.
+export function inspectCutGaps(op: Op) {
+  const job = S.job;
+  return Boolean(job && job.jobId === S.jobId && job.planRevision === job.rev &&
+    newestRevision() === job.rev && !job.planning && !job.planError &&
+    S.selected === op.id && op.enabled !== false && S.doc?.ops.get(op.id) === op &&
+    S.preview?.state !== 'forking' && !S.edits.size && !S.pending.size && !S.pendingFields.size &&
+    !(S.geo?.op === op.id && S.geo.editor.draft) &&
+    ['generated','refused','skipped'].includes(op.status) && op.readouts?.cutOmissions?.causes?.length);
+}
+
 export function inspectTarget(op: Op): TargetInspection | null {
   const job = S.job;
   const rev = newestRevision();
@@ -70,4 +83,15 @@ export function inspectTarget(op: Op): TargetInspection | null {
   return retained && belongsTo(retained, op.id, setup) && Array.isArray(retained.groups)
     ? {target:retained, provisional:false}
     : null;
+}
+
+export function surfacePatchPreview(inspection: TargetInspection | null) {
+  if (!inspection) return null;
+  const {target, provisional} = inspection;
+  const op = S.doc?.ops.get(target.operation);
+  if (!target.surfacePatchMesh || !op || S.geometryTab !== op.id || S.playing || S.inspection ||
+      S.panel || S.adding || surfaceAssignmentDraft(op)) return null;
+  if (!provisional && (S.pending.has(op.id) ||
+      [...S.pendingFields.keys()].some(key => key.startsWith(`${op.id}:`)))) return null;
+  return target.surfacePatchMesh;
 }

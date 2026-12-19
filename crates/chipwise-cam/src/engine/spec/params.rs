@@ -119,9 +119,13 @@ impl Param<bool> {
 
 pub const FEED: Param<f64> = Param::new(&settings::FEED);
 pub const PLUNGE: Param<f64> = Param::new(&settings::PLUNGE);
-/// Ramped entry feed; a toolpath that takes it ramps at its plunge feed
-/// when it is not set.
+/// User-specified ramp feed. The strategy chooses the unpinned rate.
 pub const RAMP: Param<f64> = Param::new(&settings::RAMP);
+pub(crate) const FINISH_ENTRY_RAMP_DEG: f64 = super::super::next_surface::FINISH_ENTRY_RAMP_DEG;
+pub const ALLOW_FINISH_RAMPS: Param<bool> = Param::new(&settings::ALLOW_FINISH_RAMPS);
+pub const FINISH_LEADS: Param<str> = Param::new(&settings::FINISH_LEADS);
+pub const FINISH_START: Param<Value> = Param::new(&settings::FINISH_START);
+pub const FINISH_END: Param<Value> = Param::new(&settings::FINISH_END);
 pub const WHEN_BLOCKED: Param<str> = Param::new(&settings::WHEN_BLOCKED);
 pub const STAY_DOWN: Param<f64> = Param::new(&settings::STAY_DOWN);
 pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
@@ -129,6 +133,16 @@ pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);
 pub const CLEARANCE: Param<f64> = Param::new(&settings::CLEARANCE);
 pub const MULTIPLE_DEPTHS: Param<bool> = Param::new(&settings::MULTIPLE_DEPTHS);
+
+/// Waterline already allowed a pinned shape before offering an explicit
+/// mode. Only those operations have a shape with meaning on its own.
+pub(crate) fn finish_lead_default(kind: super::OpKind, shape_set: bool) -> &'static str {
+    if kind == super::OpKind::WaterlineFinish && shape_set {
+        "custom"
+    } else {
+        "auto"
+    }
+}
 
 /// Enable geometric depth levels explicitly. A stored stepdown can survive
 /// toggling the mode, but is read only when depth levels are active.
@@ -279,6 +293,7 @@ pub const FACE_RUN_PAST: Param<f64> = Param::new(&settings::FACE_RUN_PAST);
 pub const FACE_OVERLAP: Param<f64> = Param::new(&settings::FACE_OVERLAP);
 pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
 pub const FLOOR_OPENINGS: Param<str> = Param::new(&settings::FLOOR_OPENINGS);
+pub const MACHINE_OVER_OPENINGS: Param<bool> = Param::new(&settings::MACHINE_OVER_OPENINGS);
 pub const CUT_OVER_HOLES: Param<f64> = Param::new(&settings::CUT_OVER_HOLES);
 pub const FLOOR_ENTRY: Param<str> = Param::new(&settings::FLOOR_ENTRY);
 pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);

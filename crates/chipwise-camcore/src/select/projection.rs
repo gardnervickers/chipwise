@@ -375,7 +375,32 @@ fn sample_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chart::CylinderChart;
+    use crate::chart::{CylinderChart, PlaneChart};
+
+    #[test]
+    fn part_loop_follows_the_plane_and_refuses_an_edge_on_index() {
+        use chipwise_geom::Rigid;
+
+        let path = Polyline3::new(vec![
+            Point3::new(2.0, 4.0, 0.0),
+            Point3::new(8.0, 4.0, 0.0),
+            Point3::new(8.0, 4.0, 3.0),
+            Point3::new(2.0, 4.0, 3.0),
+            Point3::new(2.0, 4.0, 0.0),
+        ])
+        .unwrap();
+        let side = PlaneChart::new(
+            Rigid::from_axes(Point3::new(1.0, 4.0, 2.0), Unit3::X, Unit3::Z, 1e-9).unwrap(),
+        );
+        let region = edge_loop(&side, &path, 1e-5).unwrap().0;
+        assert!(region.bounds().min.distance(Point2::new(1.0, -2.0)) < 1e-8);
+        assert!(region.bounds().max.distance(Point2::new(7.0, 1.0)) < 1e-8);
+        let t = std::f64::consts::FRAC_1_SQRT_2;
+        let x = Unit3::new(Point3::new(t, t, 0.0)).unwrap();
+        let y = Unit3::new(Point3::new(-t, t, 0.0)).unwrap();
+        let edge_on = PlaneChart::new(Rigid::from_axes(Point3::ZERO, x, y, 1e-9).unwrap());
+        assert!(edge_loop(&edge_on, &path, 1e-5).is_err());
+    }
 
     #[test]
     fn part_loop_through_cylinder_axis_has_no_certified_projection() {

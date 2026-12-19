@@ -306,9 +306,9 @@ pub(crate) fn assert_floor_generated(op: &Value) {
     assert_eq!(op["status"], "generated", "{op}");
     let timing = &op["timeBreakdown"];
     let cutting = timing["cutting"].as_f64().unwrap();
-    let ramps = timing["ramps"].as_f64().unwrap();
+    let entries = timing["ramps"].as_f64().unwrap() + timing["plunges"].as_f64().unwrap();
     eprintln!(
-        "{}: {ramps:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
+        "{}: {entries:.2} s entries, {cutting:.2} s cutting, {:.2} s motion",
         op["toolId"],
         op["playbackTime"].as_f64().unwrap(),
     );
@@ -317,7 +317,7 @@ pub(crate) fn assert_floor_generated(op: &Value) {
         op["params"]["pattern"]["value"].as_str(),
         Some("zigzag" | "offset" | "offset-outside-in")
     ) {
-        assert!(ramps < 0.75 * cutting, "{op}");
+        assert!(entries < 0.75 * cutting, "{op}");
     }
 }
 

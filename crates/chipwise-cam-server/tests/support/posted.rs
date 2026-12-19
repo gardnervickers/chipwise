@@ -253,6 +253,8 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
             let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
             // Verification independently times the posted lowering, without
             // dwell gaps. Playback uses that clock even before verification.
+            let mut ramps = 0.;
+            let mut plunges = 0.;
             let seconds: f64 = segments["op"]
                 .as_array()
                 .unwrap()
@@ -260,9 +262,24 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
                 .enumerate()
                 .filter(|(_, op)| **op == index)
                 .map(|(i, _)| {
-                    segments["t1"][i].as_f64().unwrap() - segments["t0"][i].as_f64().unwrap()
+                    let elapsed =
+                        segments["t1"][i].as_f64().unwrap() - segments["t0"][i].as_f64().unwrap();
+                    let kind = segments["move"][i].as_u64().unwrap() as usize;
+                    match segments["moves"][kind].as_str().unwrap() {
+                        "ramp" => ramps += elapsed,
+                        "plunge" => plunges += elapsed,
+                        _ => {}
+                    }
+                    elapsed
                 })
                 .sum();
+            for (label, expected) in [("ramps", ramps), ("plunges", plunges)] {
+                let shown = op["timeBreakdown"][label].as_f64().unwrap();
+                assert!(
+                    (shown - expected).abs() <= 0.005001,
+                    "{label} {shown} vs {expected}"
+                );
+            }
             assert!(
                 (seconds - path["machineTime"].as_f64().unwrap()).abs() < 1e-6,
                 "{path}"

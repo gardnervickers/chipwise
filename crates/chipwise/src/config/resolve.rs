@@ -243,7 +243,10 @@ fn resolve_option(
         source: Unresolved,
         calculated,
     };
-    if !op.enabled || op.status.as_deref() != Some("planned") {
+    if !op.enabled
+        || op.status.as_deref() != Some("planned")
+        || authoring::inactive_finish_parameter(op, field)
+    {
         return result;
     }
     let fixture = &calc["fixtureParams"][key];
@@ -353,6 +356,66 @@ mod tests {
         let refused = resolve_option(&fields::FEED, &op, None, None);
         assert_eq!(refused.requested, Some(Number(42.)));
         assert_eq!((refused.effective, refused.source), (None, Unresolved));
+    }
+
+    #[test]
+    fn finish_link_readback_distinguishes_dormant_pins_from_active_inputs() {
+        let mut op = Operation::new(OpKind::WaterlineFinish);
+        op.status = Some("planned".into());
+        for (field, value) in [
+            (&fields::LEAD_IN_RADIUS, 1.5),
+            (&fields::LEAD_OUT_LINE, 0.8),
+            (&fields::RAMP, 138.),
+            (&fields::RAMP_ANGLE, 4.),
+        ] {
+            op.overrides.insert(field.native.into(), json!(value));
+            op.params[field.native] = json!({"value":value,"source":"override"});
+        }
+        let active = |op: &Operation, field: &Setting| {
+            let result = resolve_option(field, op, None, None);
+            assert!(result.requested.is_some());
+            result.effective.is_some()
+        };
+        let mode = |op: &Operation| {
+            let mut mode = Value::Null;
+            authoring::derived_parameters(
+                op,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                |field, value, _| {
+                    if field.native == fields::FINISH_LEADS.native {
+                        mode = value.clone();
+                    }
+                },
+            );
+            mode
+        };
+        assert_eq!(mode(&op), "custom");
+        assert!(active(&op, &fields::LEAD_IN_RADIUS));
+        assert!(!active(&op, &fields::LEAD_OUT_LINE));
+        assert!(!active(&op, &fields::RAMP));
+        assert!(!active(&op, &fields::RAMP_ANGLE));
+
+        op.overrides
+            .insert(fields::LEAD_OUT_DIFFERENT.native.into(), json!(true));
+        op.overrides
+            .insert(fields::ALLOW_FINISH_RAMPS.native.into(), json!(true));
+        assert!(active(&op, &fields::LEAD_OUT_LINE));
+        assert!(active(&op, &fields::RAMP));
+        assert!(active(&op, &fields::RAMP_ANGLE));
+        for explicit in ["none", "auto"] {
+            op.overrides
+                .insert(fields::FINISH_LEADS.native.into(), json!(explicit));
+            assert!(!active(&op, &fields::LEAD_IN_RADIUS));
+            assert!(!active(&op, &fields::LEAD_OUT_LINE));
+        }
+        op.overrides.remove(fields::FINISH_LEADS.native);
+        op.kind = OpKind::ParallelFinish;
+        assert_eq!(mode(&op), "auto");
+        assert!(!active(&op, &fields::LEAD_IN_RADIUS));
+        op.kind = OpKind::OutsideProfile;
+        assert!(active(&op, &fields::LEAD_IN_RADIUS));
     }
 
     #[test]

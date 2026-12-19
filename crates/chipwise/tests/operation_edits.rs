@@ -296,6 +296,44 @@ fn native_finish_boundaries_and_linked_limits_are_checked_together() {
 }
 
 #[test]
+fn finish_link_points_are_finite_typed_part_coordinates() {
+    let (mut doc, id) = cube();
+    let pin = |point| Edit::Set {
+        operation: &id,
+        setting: &settings::FINISH_START,
+        value: OptionValue::Point(point),
+    };
+    let start = [-4., 6., 8.];
+    assert!(doc.apply(pin(start)).is_err());
+    doc.apply(Edit::Method {
+        operation: &id,
+        command: CommandId::FinishFaces,
+        method: "parallel",
+    })
+    .unwrap();
+    let before = doc.save();
+    assert!(doc.apply(pin([1., f64::NAN, 2.])).is_err());
+    assert_eq!(doc.save(), before);
+    doc.apply(pin(start)).unwrap();
+    let mut loaded = Document::load(doc.part().clone(), &doc.save()).unwrap();
+    assert_eq!(
+        loaded.job().operations[0].overrides[settings::FINISH_START.native],
+        serde_json::json!(start)
+    );
+    loaded
+        .apply(Edit::Reset {
+            operation: &id,
+            setting: &settings::FINISH_START,
+        })
+        .unwrap();
+    assert!(
+        !loaded.job().operations[0]
+            .overrides
+            .contains_key(settings::FINISH_START.native)
+    );
+}
+
+#[test]
 fn a_reach_pick_must_resolve_on_the_bound_part() {
     let (mut doc, id) = cube();
     let pick = |face: &str| Edit::Set {

@@ -16,6 +16,11 @@ export interface TargetGroup {
   facts: TargetFact[];
 }
 
+export interface SurfacePatchMesh {
+  vertices: [number, number, number][];
+  triangles: [number, number, number][];
+}
+
 export interface MachiningTarget {
   operation: string;
   setup: string;
@@ -23,4 +28,6 @@ export interface MachiningTarget {
   tool: string;
   summary: string;
   groups: TargetGroup[];
+  surfacePatchCount?: number;
+  surfacePatchMesh?: SurfacePatchMesh;
 }

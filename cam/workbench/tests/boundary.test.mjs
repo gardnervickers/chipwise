@@ -47,6 +47,29 @@ test('a rectangle starts from the part box and refuses an inverted edit', () => 
   assert.deepEqual(control.read({mode:'none'}, saved, ctx), {reset:true});
 });
 
+test('rectangle defaults wait for the operation bounds, and authored coordinates stay fixed', () => {
+  const noFrame = control.read({mode:'rectangle'}, unset, {});
+  assert.ok(noFrame.draft && noFrame.error);
+  const saved = {value:control.read({mode:'rectangle'}, unset, ctx).value};
+  const indexed = {bounds:{min:[-30, -8, 0], max:[10, 4, 25]}};
+  assert.equal(control.parts(saved, indexed).minY, -5);
+  assert.equal(control.read({mode:'rectangle'}, unset, indexed).value.source.minY, -8);
+});
+
+test('a containment box keeps linked model edges and accepts explicit coordinates in their place', () => {
+  const containment = compound.containment;
+  const edges = ['edge-22', 'edge-13', 'edge-5'];
+  const geo = {envelopeEdges:() => edges};
+  const picked = containment.toggle(unset, {}, '', geo);
+  assert.deepEqual(picked, {edges});
+  assert.ok(containment.has({value:picked}, {}, {envelopeEdges:() => [...edges].reverse()}));
+  assert.equal(containment.toggle({value:picked}, {}, '', geo), null);
+  const manual = {minX:1, maxX:3, minY:-4, maxY:5};
+  assert.deepEqual(containment.read(manual, {value:picked}), {value:manual});
+  assert.deepEqual(containment.parts({value:manual}), manual);
+  assert.deepEqual(containment.read({__op:'clear'}, {value:picked}), {reset:true});
+});
+
 test('an edge loop needs a picked loop; a picked one survives a cutter change', () => {
   const none = control.read({mode:'edgeLoop'}, unset, ctx);
   assert.ok(none.draft && none.error);
@@ -64,4 +87,14 @@ test('between limits requires two model references and preserves them through co
   assert.deepEqual(control.read({cutter:'center', offset:'0.25'}, saved, ctx),
     {value:{...value, mode:'center', offset:0.25}});
   assert.deepEqual(control.read({mode:'none'}, saved, ctx), {reset:true});
+});
+
+test('replacing a limit by picking a new loop keeps the explicit cutter rule and signed offset', () => {
+  const old = {value:{source:{kind:'rectangle', minX:0, maxX:10, minY:0, maxY:5}, mode:'overhang', offset:-0.4}};
+  const edges = ['edge-11','edge-23','edge-5'];
+  const geo = {boundaryLoop:() => edges};
+  const picked = control.toggle(old, {}, '', geo);
+  assert.deepEqual(picked, {source:{kind:'edgeLoop',edges}, mode:'overhang', offset:-0.4});
+  assert.equal(control.toggle({value:picked}, {}, '', geo), null);
+  assert.equal(control.toggle(unset, {}, '', geo).mode, 'inside');
 });

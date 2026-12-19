@@ -44,8 +44,12 @@ export function withPending(op: any) {
   if (S.pending.has(op.id)) out = {...out, targets:targetsOf(op), resolvedTargets:null};
   for (const [key, entry] of S.pending) {
     const [id, field] = key.split(':');
-    if (id === op.id && field) out = {...out, params:{...out.params,
-      [field]:{...stateOf(out.params?.[field]), value:entry.value, source:'override'}}};
+    if (id === op.id && field) {
+      const reset = entry.value == null && typeof entry.resetValue === 'boolean';
+      out = {...out, params:{...out.params,
+        [field]:{...stateOf(out.params?.[field]), value:reset ? entry.resetValue : entry.value,
+          source:reset ? 'default' : 'override'}}};
+    }
   }
   for (const [key, entry] of S.pendingFields) {
     const [id, field] = key.split(':');
@@ -95,8 +99,10 @@ export function edit(target: Target, field: any, value: any, reset = false) {
     }).then(() => {
       if (pending !== S.pendingFields || pending.get(key) !== entry) return;
       pending.delete(key);
+      if (field.pick === 'finishPoint') syncSnaps();
       redraw();
     });
+    if (field.pick === 'finishPoint') syncSnaps();
     redraw();
     return;
   }
@@ -160,39 +166,10 @@ function rememberDirection(id: string, op: string, axis: any) {
 // request is a pick ({face} or {edge}) or a whole orientation.
 export function orient(opId: string, request: any, label: string, pick?: DirectionPick) {
   if (pick) pick.phase = 'checking';
-  const body = request.kind ? {orientation:request} : request;
   let committed = false;
   const active = () => !pick || S.orientPick === pick || committed;
   const edit = previewEdit(label, async (id) => {
-    const current = () => S.jobId === id && active();
-    if (!current()) return;
-    const previous = S.doc.ops.get(opId)?.orientation;
-    const preview = await api.axisPreview(id, opId, body);
-    if (!current()) return;
-    if (preview.rev < (S.job?.rev ?? 0)) {
-      toast('The job changed. Pick the direction again.');
-      return;
-    }
-    if (!preview.inTravel) {
-      const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round((v as number) * 10) / 10}°`).join(', ');
-      toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
-        : `Out of reach: the nearest is ${Number(preview.errorDeg.toPrecision(3))}° off, at ${angles}.`, true, 8000);
-      return;
-    }
-    if (pick) { pick.phase = 'saving'; redraw(); }
-    try {
-      // The reachability check and write must address the same job revision.
-      const result = await api.editOp(id, opId, {orientation:preview.orientation}, preview.rev);
-      committed = true;
-      if (S.jobId !== id) return;
-      if (result?.job) S.axisAngles.set(opId, {rev:result.job.rev, angles:preview.angles, pickPoint:preview.pickPoint});
-      const axis = preview.orientation?.kind === 'tool_axis' ? preview.orientation : previous;
-      if (axis?.kind === 'tool_axis') rememberDirection(id, opId, axis);
-      if (pick && S.orientPick === pick) S.orientPick = null;
-      return result;
-    } finally {
-      if (pick) pick.phase = 'checking';
-    }
+    return writeDirection(id, opId, request, {active, committed:() => { committed = true; }, pick});
   }, active);
   update();
   return edit.then((result) => {
@@ -200,6 +177,44 @@ export function orient(opId: string, request: any, label: string, pick?: Directi
     update();
     return result;
   });
+}
+
+// An aligned floor pick is one edit. The proposed tool direction and
+// the selected floor either both reach the same revision or neither does.
+export async function writeDirection(id: string, opId: string, request: any,
+  options: {active: () => boolean, committed?: () => void, pick?: DirectionPick, also?: {targets: any}}) {
+  const {active, pick, also} = options;
+  const body = request.kind ? {orientation:request} : request;
+  const current = () => S.jobId === id && active();
+  if (!current()) return;
+  const previous = S.doc.ops.get(opId)?.orientation;
+  const preview = await api.axisPreview(id, opId, body);
+  if (!current()) return;
+  if (also && preview.rev !== S.job?.rev) throw new Error('The job changed. Pick the floor again.');
+  if (preview.rev < (S.job?.rev ?? 0)) {
+    toast('The job changed. Pick the direction again.');
+    return;
+  }
+  if (!preview.inTravel) {
+    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round((v as number) * 10) / 10}°`).join(', ');
+    toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
+      : `Out of reach: the nearest is ${Number(preview.errorDeg.toPrecision(3))}° off, at ${angles}.`, true, 8000);
+    return;
+  }
+  if (pick) { pick.phase = 'saving'; redraw(); }
+  try {
+    // The reachability check and write must address the same job revision.
+    const result = await api.editOp(id, opId, {orientation:preview.orientation, ...also}, preview.rev);
+    options.committed?.();
+    if (S.jobId !== id) return;
+    if (result?.job) S.axisAngles.set(opId, {rev:result.job.rev, angles:preview.angles, pickPoint:preview.pickPoint});
+    const axis = preview.orientation?.kind === 'tool_axis' ? preview.orientation : previous;
+    if (axis?.kind === 'tool_axis') rememberDirection(id, opId, axis);
+    if (pick && S.orientPick === pick) S.orientPick = null;
+    return result;
+  } finally {
+    if (pick) pick.phase = 'checking';
+  }
 }
 
 // An action on the open toolpath.
@@ -221,7 +236,7 @@ export function opAction(op: any, name: string, data: any = {}) {
   if (name === 'value-pick') {
     pauseChain();
     S.live = S.orientPick = S.heightGhost = null;
-    S.valuePick = data.key ? {op:op.id, key:data.key, pick:data.pick} : null;
+    S.valuePick = data.key ? {op:op.id, key:data.key, pick:data.pick, rev:S.job?.rev} : null;
     if (!S.valuePick) { viewport.setLines(); viewport.setHighlight(selectionFaces()); }
     update();
     return;

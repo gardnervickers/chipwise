@@ -9,12 +9,13 @@ globalThis.document ??= {addEventListener() {}, querySelector() { return null; }
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const { S, jobState, lensSig, setViewport, toastSig } = await import('../src/app/state.ts');
 const { applyPreview } = await import('../src/app/preview.ts');
-const { click, featuresBox, hover, onPickStep, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
+const { click, featuresBox, hover, onPickStep, operationPartBounds, pickBox, pickChip, pickMode, removeLastPick, startAxialPointPick, targetsOf, untarget } = await import('../src/app/picking.ts');
 const { withoutTarget } = await import('../contracts/features.js');
 const geo = await import('../src/app/geometry.ts');
 const { applyDraft, closeDraft, flipDraftSide, heldFaces, offsetDraft, pickFaces, pickWallRun, placeDraft, reverseDraft, startDraft } = await import('../src/lib/geometryEdit.ts');
 const { api } = await import('../src/api.ts');
 const { opAction } = await import('../src/app/edits.ts');
+const { targetSpec } = await import('../src/app/inspect.ts');
 const { onKey } = await import('../src/app/keys.ts');
 
 // A square floor 0..10 in X and Y, its rim as four edges, an upright wall
@@ -35,7 +36,7 @@ const view = {
   pick(x, y) { return this.under == null ? null : {face:this.under, point:{toArray:() => [x/10, y/10, 0]}}; },
   viewRay:(x, y) => ({origin:[x/10, y/10, 20], direction:[0, 0, -1]}),
   project:(p) => ({x:p[0] * 10, y:p[1] * 10}), seen:() => true, markAt:() => null,
-  setPicking(on) { this.picking = on; },
+  setPicking(on, picker) { this.picking = on; this.activePicker = picker; },
   setHighlight(saved = [], hover = [], draft = []) { this.lit = [saved, hover, draft]; },
   setLines(saved = [], labels = [], draft = [], proposed = []) { this.lines = {saved, labels, draft, proposed}; },
   setEditing() {}, setAxis() {}, previewTool() {}, holdTool() {}, setBodyLook() {}, setSnaps() {}, setPlanes() {}, setTurn() {},
@@ -467,7 +468,7 @@ test('faces: only those the toolpath takes, one set saved on Add, a refused save
   start(op, 'faces');
   view.under = 'face-2';
   hover(pointer(5, 5));
-  assert.equal(lensSig.value.no, 'Not for Trace floors');
+  assert.equal(lensSig.value.no, 'The floor must face the tool squarely');
   click(pointer(5, 5));
   assert.deepEqual(draftOf(op).faces, []);
   view.under = 'face-1';
@@ -994,6 +995,33 @@ test('compound pick counts use the active input and its latest value through pen
   assert.equal(pickChip().state, 'Nothing picked');
 });
 
+test('linked containment is offered until a machining boundary is authored and vice versa', () => {
+  const op = open();
+  const boundary = {key:'boundary', widget:'boundary', editable:true, pickList:true};
+  const containment = {key:'containment', widget:'containment', editable:true, pickList:true};
+  S.manifest.kind(op.kind).schema.fields = [boundary, containment];
+  assert.deepEqual(targetSpec(op).lists, [boundary, containment]);
+  op.params.boundary = {value:{source:{kind:'silhouette'}}};
+  assert.deepEqual(targetSpec(op).lists, [boundary]);
+  delete op.params.boundary;
+  op.params.containment = {value:{edges:['edge-0','edge-1','edge-2','edge-3']}};
+  assert.deepEqual(targetSpec(op).lists, [containment]);
+});
+
+test('an indexed rectangle never defaults to stale or zero-angle bounds', () => {
+  const op = open();
+  const setupBounds = {min:[-5, -4, 0], max:[5, 4, 2]};
+  const indexedBounds = {min:[-5, -2, -4], max:[5, 0, 4]};
+  S.job.setups[0].partBounds = setupBounds;
+  assert.deepEqual(operationPartBounds(op), setupBounds);
+  op.orientation = {kind:'rotary', a:90};
+  assert.equal(operationPartBounds(op), undefined);
+  op.readouts = {selectionFrame:{partBounds:indexedBounds}};
+  assert.deepEqual(operationPartBounds(op), indexedBounds);
+  S.job.planning = true;
+  assert.equal(operationPartBounds(op), undefined);
+});
+
 test('stock contours take a separate declared role and preserve the saved scope', () => {
   const op = open();
   const t = S.manifest.kind(op.kind).schema.targets;
@@ -1270,4 +1298,170 @@ test('a changed pick under a stationary pointer must be previewed before it can 
   assert.equal(S.geoAim.wallRun.edges.length, 1);
   click(pointer(5,0));
   assert.deepEqual(draftOf(op).chain.edges, ['edge-0']);
+});
+
+test('face picks preview the exact group Tab would add and never include an ineligible peer', () => {
+  const op = open();
+  const t = S.manifest.kind(op.kind).schema.targets;
+  t.geometry.roles[0].purpose = 'surface';
+  const first = {...features[0], surfaceKey:3, adjacent:[{face:'face-3', angleDeg:0}]};
+  S.features.set('top', [first, {...features[1], surfaceKey:3}, features[2]]);
+  start(op, 'faces');
+  view.under = first.id;
+  const pt = pointer(5,5);
+  geo.geometryAim(op, pt);
+  assert.equal(lensSig.value.word, 'Finish surface');
+  assert.deepEqual(view.lit[1], [first.id]);
+  assert.match(lensSig.value.step, /1\/2/);
+  geo.geometryAim(op, pt, 1);
+  assert.deepEqual(view.lit[1], ['face-1','face-3']);
+  assert.match(lensSig.value.title, /tangent faces/);
+  click(pt);
+  assert.deepEqual(draftOf(op).faces, ['face-1','face-3']);
+  assert.equal(draftOf(op).steps.length, 1);
+});
+
+test('Face Contours previews the selected wires and never paints the surface as a contact pick', () => {
+  const op = open();
+  S.manifest.kind(op.kind).schema.targets.geometry = geometry('area','Surfaces', {purpose:'surface', inputs:['faces','faceContours']});
+  const floor = {...features[0], wires:[['edge-0','edge-1','edge-2','edge-3'],['edge-4']], outerWireCount:1};
+  S.features.set('top', [floor, ...edges]);
+  view.under = floor.id;
+  start(op, 'faceContours');
+  const pt = pointer(5,5);
+  hover(pt);
+  assert.equal(lensSig.value.word, 'Limit by face outlines');
+  assert.deepEqual(view.lit[1], []);
+  assert.equal(view.lines.proposed.length, 5);
+  click(pt);
+  assert.deepEqual(view.lit[2], []);
+  geo.setContourLoops(op, 'inner');
+  assert.deepEqual(view.lines.draft, points('edge-4'));
+  geo.setContourLoops(op, 'outer');
+  assert.equal(view.lines.draft.length, 4);
+  assert.deepEqual(geo.geometryForApply().edit.targets, {faceContours:{faces:[1], loops:'outer'}});
+});
+
+function indexedFloor(t, targets = {faces:['face-1']}) {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const op = open();
+  op.targets = targets;
+  S.job.rotaryAxes = ['A'];
+  const schema = S.manifest.kind(op.kind).schema;
+  schema.app_supported = [{chart:'tilted', axis:'fixed'}];
+  schema.targets.geometry = geometry('floor', 'Floor faces', {purpose:'floor', inputs:['faces']});
+  start(op, 'faces');
+  view.under = 'face-2';
+  return op;
+}
+
+test('aligning with a new floor submits one checked edit and keeps the old floor until confirmation', async t => {
+  const op = indexedFloor(t);
+  const orientation = {kind:'tool_axis', axis:[0,1,0], from:{face:2}};
+  const preview = t.mock.method(api, 'axisPreview', async () => ({rev:1, inTravel:true, orientation, angles:{A:90}}));
+  const write = t.mock.method(api, 'editOp', async () => ({rev:2}));
+  click(pointer(5,5));
+  assert.deepEqual(draftOf(op).alignment, {face:'face-2', revision:1, replace:true});
+  hover(null);
+  assert.deepEqual(view.lit[2], ['face-2'], 'the proposed floor stays visible when moving to confirm it');
+  assert.equal(geo.geometryForApply(), null, 'Apply must not save the old floor while a change of direction is pending');
+  assert.deepEqual(op.targets, {faces:['face-1']});
+  assert.equal(geo.geometryHistory(op, false), true);
+  assert.equal(draftOf(op).alignment, undefined);
+  assert.deepEqual(op.targets, {faces:['face-1']});
+  assert.equal(geo.geometryHistory(op, true), true);
+  assert.deepEqual(draftOf(op).alignment, {face:'face-2', revision:1, replace:true});
+  assert.deepEqual(view.lit[2], ['face-2']);
+  assert.equal(preview.mock.callCount(), 0);
+  assert.equal(write.mock.callCount(), 0);
+  geo.acceptAlignment(op);
+  geo.acceptAlignment(op);
+  await flush();
+  assert.deepEqual(preview.mock.calls.map(c => c.arguments), [['test', op.id, {face:'face-2'}]]);
+  assert.deepEqual(write.mock.calls.map(c => c.arguments), [['test', op.id, {orientation, targets:{faces:['face-2']}}, 1]]);
+  assert.equal(draftOf(op), null);
+  assert.equal(S.preview.steps, 1);
+});
+
+test('a failed reach check preserves the picked floor and allows retry on the same revision', async t => {
+  const op = indexedFloor(t, {});
+  const preview = t.mock.method(api, 'axisPreview', async () => ({rev:1, inTravel:false, errorDeg:15, angles:{A:75}}));
+  const write = t.mock.method(api, 'editOp', async () => ({rev:2}));
+  click(pointer(5,5));
+  assert.equal(draftOf(op).alignment?.replace, false);
+  geo.acceptAlignment(op);
+  await flush();
+  assert.equal(write.mock.callCount(), 0);
+  assert.equal(S.preview.steps, 0);
+  assert.deepEqual(op.targets, {});
+  assert.equal(draftOf(op).alignment?.face, 'face-2');
+  S.job.rev++;
+  geo.acceptAlignment(op);
+  await flush();
+  assert.equal(preview.mock.callCount(), 1);
+  assert.equal(write.mock.callCount(), 0);
+});
+
+test('aligning to a new floor cannot discard other faces, limits, overrides or pending picks', t => {
+  const op = indexedFloor(t, {faces:['face-1', 'face-3']});
+  click(pointer(5,5));
+  assert.equal(draftOf(op).alignment, undefined);
+  op.targets = {faces:['face-1'], chains:[{edges:['edge-0']}]};
+  click(pointer(5,5));
+  assert.equal(draftOf(op).alignment, undefined);
+  op.targets = {};
+  op.groupOverrides = [{selector:{kind:'faces', faces:[1]}}];
+  click(pointer(5,5));
+  assert.equal(draftOf(op).alignment, undefined);
+  delete op.groupOverrides;
+  view.under = 'face-1';
+  click(pointer(5,5));
+  view.under = 'face-2';
+  click(pointer(5,5));
+  assert.equal(draftOf(op).alignment, undefined);
+  assert.deepEqual(draftOf(op).faces, ['face-1']);
+});
+
+test('a picked drive plane reports slope and facing in the tool frame only for contact picks', () => {
+  const op = open();
+  const role = S.manifest.kind(op.kind).schema.targets.geometry.roles[0];
+  role.purpose = 'surface';
+  const tilt = face('face-1', [0, Math.SQRT1_2, -Math.SQRT1_2], 'sloped');
+  S.features.set('top', [tilt, ...edges]);
+  start(op, 'faces');
+  view.under = tilt.id;
+  geo.geometryAim(op, pointer(5,5));
+  assert.match(lensSig.value.title, /Faces away from tool/);
+  S.job.setups[0].frame = {rotation:[[1,0,0],[0,1,0],[0,0,1]]};
+  op.orientation = {kind:'tool_axis', axis:[0,1,0]};
+  geo.geometryAim(op, pointer(5,5));
+  assert.match(lensSig.value.title, /45° slope/);
+  assert.doesNotMatch(geo.geometryFaceTitle(op, tilt, {...role, purpose:'floor'}), /slope|Faces away/);
+  op.orientation = {kind:'tool_axis', axis:[0,1,-1]};
+  assert.doesNotMatch(geo.geometryFaceTitle(op, tilt), /slope|Faces away/);
+});
+
+test('a face set reports its range in the current index and drops stale or partial slopes', () => {
+  const op = open();
+  const role = S.manifest.kind(op.kind).schema.targets.geometry.roles[0];
+  role.purpose = 'surface';
+  S.job.setups[0].frame = {rotation:[[1,0,0],[0,1,0],[0,0,1]]};
+  S.features.set('top', [
+    face('face-1',[0,1,-1],'sloped'), face('face-2',[0,-1,-1],'sloped'),
+    face('face-3',[0,0,-1],'down'), {...face('face-4',[0,0,-1],'down'),shape:'cylinder'},
+  ]);
+  const pair = [1, 'face-2'];
+  assert.equal(geo.geometryFaceDetail(op, pair), '2 facing away from tool');
+  op.orientation = {kind:'tool_axis', axis:[0,1,0]};
+  assert.equal(geo.geometryFaceDetail(op, pair), '1 facing away from tool');
+  op.orientation = {kind:'rotary', a:180};
+  op.readouts = {selectionFrame:{rotation:[[1,0,0],[0,-1,0],[0,0,-1]]}};
+  assert.equal(geo.geometryFaceDetail(op, pair), '45° slope');
+  assert.equal(geo.geometryFaceDetail(op, [...pair, '3']), '0–45° slopes');
+  assert.equal(geo.geometryFaceDetail(op, [...pair, 4]), null);
+  S.job.planning = true;
+  assert.equal(geo.geometryFaceDetail(op, pair), null);
+  S.job.planning = false;
+  role.purpose = 'floor';
+  assert.equal(geo.geometryFaceDetail(op, pair), null);
 });

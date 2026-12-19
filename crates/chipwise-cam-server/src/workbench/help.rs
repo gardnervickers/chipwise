@@ -285,6 +285,14 @@ const COMMON: &[(&Setting, Card)] = &[
     ),
     (&PATTERN, ROWS),
     (
+        &MACHINE_OVER_OPENINGS,
+        Card(
+            "Machine over holes and pockets",
+            "machineOverOpenings",
+            "Continue the finish path over holes and pockets enclosed by selected machining faces. Pick the surrounding faces or add a Machine group. The toolpath checks the actual stock for clearance.",
+        ),
+    ),
+    (
         &FLOOR_OPENINGS,
         Card(
             "Crossing openings",
@@ -336,9 +344,9 @@ const COMMON: &[(&Setting, Card)] = &[
     (
         &CONTAINMENT,
         Card(
-            "Setup XY limits",
+            "Tool-view XY limits",
             "windowLimit",
-            "Clip the working region to a rectangle in setup coordinates. The selected geometry still determines what to cut.",
+            "Keep the tool center in a rectangle viewed along the tool axis. A box fitted to the model follows the picked geometry as the tool direction changes.",
         ),
     ),
     (
@@ -483,7 +491,7 @@ const COMMON: &[(&Setting, Card)] = &[
         Card(
             "Stock to leave",
             "wallSkin",
-            "Keep this allowance on the target surface after the rest cut. Reduce it to remove more of the remaining material.",
+            "Leave this much material on the target surface for a later pass. Set zero to finish to the model.",
         ),
     ),
     (&SPRING_PASSES, SPRING),
@@ -497,6 +505,38 @@ const COMMON: &[(&Setting, Card)] = &[
     (&LEAD_OUT_PERPENDICULAR, LEAD_NORMAL),
     (&LEAD_IN_VERTICAL, LEAD_Z),
     (&LEAD_OUT_VERTICAL, LEAD_Z),
+    (
+        &ALLOW_FINISH_RAMPS,
+        Card(
+            "Allow cutting ramps",
+            "rampGrade",
+            "Allow a separate ramp or helix through stock if a clear approach is unavailable. The angle applies to these moves. Curved leads and turns between rows can still cut.",
+        ),
+    ),
+    (
+        &FINISH_LEADS,
+        Card(
+            "Leads",
+            "leadPair",
+            "Automatic rolls onto and off the surface where space permits. Custom sets the shape at each end of a continuous run. None skips those leads. Connected rows share a turn.",
+        ),
+    ),
+    (
+        &FINISH_START,
+        Card(
+            "Preferred start",
+            "",
+            "Choose a point on the part to favor a nearby first stroke or loop start. The planner keeps cut direction, required order and coverage.",
+        ),
+    ),
+    (
+        &FINISH_END,
+        Card(
+            "Preferred end",
+            "",
+            "Choose a point on the part to favor a nearby last stroke or loop end. A single closed loop starts and ends at the same seam.",
+        ),
+    ),
     (
         &LEAD_OUT_DIFFERENT,
         Card(

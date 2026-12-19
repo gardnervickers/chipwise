@@ -12,12 +12,12 @@ use chipwise_gcode::{
         source_lines,
     },
 };
-use serde::Serialize;
 use chipwise_kinematics::{
     AXIS_DEPARTURE_TOLERANCE_DEG, LoweredItem, Point, Pose, add, axis_departure_deg, cross, dot,
     norm, rotate, scale, sub,
 };
 use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
+use serde::Serialize;
 
 use super::{
     AxisDeparture, Checks, CutFeeds, DecodedMove, Error, ErrorKind, OperationHeights, Request,
@@ -661,7 +661,6 @@ pub(super) fn join_axis_departures(
     })
 }
 
-
 fn compare_events(
     request: &Request<'_>,
     plan: &Plan<'_>,
@@ -1053,15 +1052,14 @@ fn check_piece(
         maximum += pivot_chord;
     }
     checks.max_tip_error_mm = checks.max_tip_error_mm.max(maximum);
-    if plan.pivot {
-        return check_pivot_travel(request, entry, segment);
+    if plan.pivot && arc.is_none() {
+        return check_pivot_line_travel(request, entry, segment);
     }
     check_travel(request, plan, entry, segment, arc, blend_mm)
 }
 
-/// Travel of a block whose linear axes are programmed directly. They move
-/// linearly, so their extremes are at the block's ends.
-fn check_pivot_travel(
+/// Directly commanded straight blocks reach their extremes at the ends.
+fn check_pivot_line_travel(
     request: &Request<'_>,
     entry: (usize, &TcpMove),
     segment: &Segment,
@@ -1214,8 +1212,14 @@ fn check_travel(
                 },
             )
         };
-        let angles = add(a, scale(sub(b, a), f));
-        let carriage = xyz(plan.kin.joints_for_tip(tip, joints(tip, angles), length));
+        let carriage = if plan.pivot {
+            // A retained pivot arc commands the carriage directly. Its
+            // interior needs the same decoded curve bound as a TCP arc.
+            tip
+        } else {
+            let angles = add(a, scale(sub(b, a), f));
+            xyz(plan.kin.joints_for_tip(tip, joints(tip, angles), length))
+        };
         (tip, add(add(carriage, offset), [0.0, 0.0, length]))
     };
     let limits = request.machine.linear();

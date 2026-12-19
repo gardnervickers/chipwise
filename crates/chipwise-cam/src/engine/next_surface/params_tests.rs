@@ -1,3 +1,4 @@
+use chipwise_camcore::pattern::GuideFootprint;
 use serde_json::{Value, json};
 
 use crate::engine::{
@@ -102,7 +103,7 @@ fn surface_shared_parameter_errors() {
         ),
         (
             json!({"overrides": {"containment": "bad"}}),
-            "test-op: Containment needs finite X and Y bounds in setup coordinates",
+            "test-op: Containment needs finite X and Y bounds in operation coordinates.",
         ),
         (
             json!({"overrides": {"avoid": [{"name": "fixture", "faces": ["bad"]}]}}),
@@ -255,7 +256,7 @@ fn surface_scallop_parameter_errors() {
 }
 
 #[test]
-fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
+fn cutting_ramps_need_consent_and_use_the_requested_angle() {
     use chipwise_camcore::link::EntryStyle;
 
     let ramped = |entry: &[EntryStyle]| -> Vec<f64> {
@@ -271,10 +272,20 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
             })
             .collect()
     };
-    for (overrides, angle) in [(json!({}), 10.0), (json!({"ramp_angle_deg": 5.0}), 5.0)] {
+    for (overrides, angle) in [
+        (json!({}), None),
+        (
+            json!({"allow_finish_ramps": false, "ramp_angle_deg": 90., "ramp_mm_min": 23.}),
+            None,
+        ),
+        (json!({"allow_finish_ramps": true}), Some(3.0)),
+        (
+            json!({"allow_finish_ramps": true, "ramp_angle_deg": 5.0}),
+            Some(5.0),
+        ),
+    ] {
         for library in ["Parallel", "Waterline", "Scallop"] {
             let mut operation = baseline(library);
-            // Both requested angles exceed the shallow-ramp model's domain.
             operation["calculated"]["ramp_capable"] = json!(true);
             operation["calculated"]["feed_mm_min"] = json!(5000.);
             operation["calculated"]["slotting_feed_mm_min"] = json!(3000.);
@@ -287,11 +298,35 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
                 &operation,
                 &|input, links| {
                     let angles = ramped(&links.entry.styles);
+                    assert!(links.entry.disable_fixture_ramps);
+                    assert_eq!(links.transfers.drop_beside_stock_rim, 0.0);
+                    let Some(angle) = angle else {
+                        assert!(angles.is_empty());
+                        assert!(!links.entry.local_ramp_starts);
+                        assert!(matches!(
+                            links.entry.styles.as_slice(),
+                            [EntryStyle::FromOutsideStock { .. }]
+                        ));
+                        assert_eq!(input.feeds.ramp, input.feeds.cut);
+                        return Ok(Default::default());
+                    };
+                    assert_eq!(links.entry.local_ramp_starts, library == "Parallel");
                     assert!(!angles.is_empty(), "{library}");
                     for entry in angles {
                         assert!((entry - angle).abs() < 1e-9, "{library}: {entry}");
                     }
-                    let ramp = 50.0;
+                    let ramp = if angle > 3. {
+                        50.0
+                    } else {
+                        super::super::ramp_feed::entry_ramp_feed(
+                            &operation["calculated"],
+                            Some(1000.),
+                            50.,
+                            5000.,
+                            5000.,
+                            angle,
+                        )
+                    };
                     assert!(
                         (input.feeds.ramp - ramp).abs() < 1e-9,
                         "{library}: {}",
@@ -306,7 +341,7 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
     finishing_errors(
         "Parallel",
         &[(
-            json!({"overrides": {"ramp_angle_deg": 90}}),
+            json!({"overrides": {"allow_finish_ramps":true,"ramp_angle_deg": 90}}),
             "test-op: Ramp angle must be greater than 0 and less than 90 degrees.",
         )],
     );
@@ -319,7 +354,7 @@ fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_or
     for (overrides, parallel, waterline) in [
         (
             json!({}),
-            OrderingMode::ShortestLink,
+            OrderingMode::ContinuousRows,
             OrderingMode::ByRegion,
         ),
         (
@@ -338,6 +373,12 @@ fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_or
                 &operation,
                 &|_, links| {
                     assert_eq!(links.schedule.ordering, ordering, "{library}");
+                    let raster = library == "Parallel";
+                    assert_eq!(
+                        links.transfers.row_turn_extension,
+                        raster.then_some(TOOL_DIAMETER * 0.5)
+                    );
+                    assert!(!links.entry.local_ramp_starts);
                     Ok(Default::default())
                 },
             )
@@ -346,9 +387,59 @@ fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_or
     }
 }
 
-// A waterline pass has no lead unless one is set. A set lead is offered to
-// the linker ahead of the pass's own entry, with the record that says where
-// it did not fit.
+#[test]
+fn surface_access_uses_part_points_and_only_the_active_lead_settings() {
+    use chipwise_camcore::link::LeadStyle;
+    use chipwise_geom::Point3;
+
+    for library in ["Parallel", "Waterline", "Scallop"] {
+        for mode in ["auto", "custom", "none"] {
+            let mut op = baseline(library);
+            op["overrides"] = json!({
+                "finish_leads": mode,
+                "finish_start":[7.,-4.,1.], "finish_end":[5.,0.,-8.],
+                "lead_in_radius_mm": 1.1, "lead_out_different":true,
+                "lead_out_radius_mm":0.4,
+            });
+            plan_with_stub(
+                &FinishingPlanner,
+                &json!({"floor_z":-2.}),
+                Some(&json!({"id":"test-tool","diameter":TOOL_DIAMETER})),
+                &op,
+                &|_, options| {
+                    assert_eq!(
+                        options.schedule.preferred_start,
+                        Some(Point3::new(7., -4., 1.))
+                    );
+                    assert_eq!(
+                        options.schedule.preferred_end,
+                        Some(Point3::new(5., 0., -8.))
+                    );
+                    for (styles, radius) in [
+                        (&options.leads.inbound, 1.1),
+                        (&options.leads.outbound, 0.4),
+                    ] {
+                        match mode {
+                            "auto" => {
+                                assert!(matches!(styles[0], LeadStyle::SurfaceRoll { radius: 1.5 }))
+                            }
+                            "custom" => assert!(
+                                matches!(styles[0], LeadStyle::Shape(s) if s.radius == radius),
+                                "{styles:?}"
+                            ),
+                            _ => assert_eq!(styles, &[LeadStyle::None]),
+                        }
+                    }
+                    Ok(Default::default())
+                },
+            )
+            .unwrap();
+        }
+    }
+}
+
+// A pinned waterline shape remains explicit. Other cuts get the shared
+// surface lead policy, with one pair of leads per continuous run.
 #[test]
 fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
     use chipwise_camcore::link::LeadStyle;
@@ -367,23 +458,24 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
             &|_, links| {
                 for styles in [&links.leads.inbound, &links.leads.outbound] {
                     if leads {
-                        let [
-                            LeadStyle::Shape(lead),
-                            LeadStyle::Shape(raised),
-                            LeadStyle::None,
-                        ] = styles.as_slice()
-                        else {
+                        let [LeadStyle::Shape(lead), LeadStyle::None] = styles.as_slice() else {
                             panic!("{styles:?}");
                         };
                         assert_eq!((lead.radius, lead.vertical_radius), (1.5, 0.0));
-                        // The same lead again, starting above the roughing steps.
-                        assert_eq!(raised.radius, 1.5);
-                        assert!(raised.vertical_radius >= 1.5);
+                        // No extra descending arc when the author asked for a level lead.
                     } else {
-                        assert_eq!(styles.as_slice(), [LeadStyle::None]);
+                        assert_eq!(
+                            styles.as_slice(),
+                            [
+                                LeadStyle::SurfaceRoll {
+                                    radius: TOOL_DIAMETER / 2.
+                                },
+                                LeadStyle::None
+                            ]
+                        );
                     }
                 }
-                assert_eq!(links.leads.cutting, leads);
+                assert!(links.leads.cutting && links.leads.at_run_ends);
                 assert_eq!(links.runtime.lead_log.is_some(), leads);
                 // One level it cannot enter does not refuse the others.
                 assert!(links.schedule.allow_partial_coverage);
@@ -439,13 +531,7 @@ fn scallop_routes_independent_arcs_locally_and_keeps_authored_order() {
                     links.entry.styles.first(),
                     Some(EntryStyle::FromOutsideStock { .. })
                 ));
-                assert!(
-                    links
-                        .entry
-                        .styles
-                        .iter()
-                        .any(|entry| matches!(entry, EntryStyle::Helix { .. }))
-                );
+                assert_eq!(links.entry.styles.len(), 1);
                 Ok(Default::default())
             },
         )
@@ -709,6 +795,43 @@ fn surface_intent_scallop_binds_the_corner_radius_and_clips_the_height() {
         assert_eq!(
             intent,
             &serde_json::from_value::<crate::intent::MachiningIntent>(value).unwrap()
+        );
+    }
+}
+
+#[test]
+fn both_hybrid_bands_honor_the_same_tip_limit_below_contact_or_at_an_explicit_stop() {
+    use std::cell::RefCell;
+    for (authored, floor) in [(None, -2.6), (Some(-1.7), -1.7)] {
+        let mut operation = baseline("Parallel");
+        operation["kind"] = json!("steep_shallow_finish");
+        operation["calculated"]["params"]["floor_z_mm"] = json!({"value":floor});
+        operation["overrides"] = json!({
+            "slope_from_deg":30., "slope_to_deg":60.,
+            (super::CROSSOVER_SLOPE.key()):45., (super::SLOPE_OVERLAP.key()):10.
+        });
+        if let Some(bottom) = authored {
+            operation["overrides"]["floor_z_mm"] = json!(bottom);
+        }
+        let seen = RefCell::new(Vec::new());
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"machining_faces":[0], "selected_floor_z":-2.}),
+            Some(&json!({"id":"ball","diameter":TOOL_DIAMETER})),
+            &operation,
+            &|op, _| {
+                seen.borrow_mut()
+                    .push((op.pattern.guide_footprint(), op.depth));
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen.into_inner(),
+            vec![
+                (GuideFootprint::Tip, floor),
+                (GuideFootprint::Contact, floor)
+            ]
         );
     }
 }

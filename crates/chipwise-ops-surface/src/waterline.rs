@@ -4,7 +4,7 @@ mod flats;
 mod levels;
 
 use chipwise_camcore::{
-    pattern::{Pass, PassInfo, Pattern, PatternCtx},
+    pattern::{GuideFootprint, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
     select::{Selection, Target},
 };
@@ -81,6 +81,10 @@ impl FixedWaterline<'_, '_> {
 }
 
 impl Pattern for Waterline<'_> {
+    fn guide_footprint(&self) -> GuideFootprint {
+        GuideFootprint::Tip
+    }
+
     fn requires_containment_overlap(&self) -> bool {
         true
     }
@@ -100,6 +104,10 @@ impl Pattern for Waterline<'_> {
 }
 
 impl Pattern for FixedWaterline<'_, '_> {
+    fn guide_footprint(&self) -> GuideFootprint {
+        self.waterline.guide_footprint()
+    }
+
     fn requires_containment_overlap(&self) -> bool {
         self.waterline.requires_containment_overlap()
     }

@@ -10,6 +10,7 @@ import { readFeed, readText, positiveLimitProblem } from '../../lib/values.ts';
 import { settled, wholeNumber } from '../../lib/typing.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 import { FieldHelp } from './FieldHelp.tsx';
+import { finishPoint, pointText } from '../../lib/partPoint.ts';
 
 export interface FieldCtx {
   scope: string;
@@ -18,6 +19,7 @@ export interface FieldCtx {
   widgets?: Record<string, (field: any, state: any, opts: {id: string, editable: boolean}) => ComponentChildren>;
   // Sibling values the visibility rules read.
   context?: Record<string, unknown>;
+  values?: Record<string, any>;
   // The field whose value is being read off the part.
   valuePick?: string | null;
   // Fields of a setup or its workholding: job-wide ones say so.
@@ -53,14 +55,16 @@ function options(field: any, manifest: any, current: any) {
   return list;
 }
 
-export function PickButton({field, ctx}: {field: any, ctx: FieldCtx}) {
+export function PickButton({field, ctx, action}: {field: any, ctx: FieldCtx, action?: string}) {
   const on = ctx.valuePick === field.key;
-  return <button type="button" class={cx('ico small', on && 'on')} aria-pressed={on} title={PICKS[field.pick]} aria-label={PICKS[field.pick]}
+  const title = action ?? PICKS[field.pick];
+  return <button type="button" class={cx('ico small', on && 'on')} aria-pressed={on} title={title} aria-label={title}
     onClick={() => ctx.onValuePick?.(field, !on)}><Crosshair /></button>;
 }
 
 export function ResetButton({field, state, unit, onEdit}: {field: any, state: any, unit: string, onEdit: FieldCtx['onEdit']}) {
-  const back = state.calc != null ? `Back to ${num(state.calc, 3)}${unit ? ' ' + unit : ''}` : 'Back to the plan';
+  const back = typeof state.calc === 'boolean' ? `Back to ${state.calc ? 'On' : 'Off'}`
+    : state.calc != null ? `Back to ${num(state.calc, 3)}${unit ? ' ' + unit : ''}` : 'Back to the plan';
   return <button type="button" class="reset" title={back} aria-label={back} onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button>;
 }
 
@@ -110,6 +114,22 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     setRejected(null);
     if (override) ctx.onEdit(...args);
   }} />;
+  if (field.pick === 'finishPoint') {
+    const point = finishPoint(value);
+    const text = point ? pointText(point) : '';
+    const active = ctx.valuePick === field.key;
+    const name = field.label.toLowerCase();
+    const action = active ? `Cancel picking ${name}` : `${point ? 'Replace' : 'Pick'} ${name}`;
+    return <div class={cls}>{label}<div class="ctl">
+      <output id={id} class="ro" aria-describedby={description} title={text || undefined}>{text || 'Automatic'}</output>
+      {editable && <PickButton field={field} ctx={ctx} action={action} />}
+      {editable && point && <button type="button" class="reset" title={`Clear ${name}`} aria-label={`Clear ${name}`}
+        onClick={() => {
+          if (active) ctx.onValuePick?.(field, false);
+          ctx.onEdit(field, null, true);
+        }}>×</button>}
+    </div><Extras field={field} state={state} ctx={ctx} /></div>;
+  }
   if (widget && ctx.widgets?.[widget]) {
     // The heights read as their own rows under the tab of the same name.
     return <div class={cls}>{(compound as any)[widget] !== compound.heights && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
@@ -153,14 +173,19 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
     const placeholder = state.awaitingInitialValue ? 'Updating…' : state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
     // Typed live, a whole number in range is sent when the typing pauses.
-    const live = ctx.live ? (text: string) => wholeNumber(field, text, state.max, unit) : undefined;
+    const read = (text: string) => field.shareOf ? readFeed(field, text, ctx.values) : readText(field, text);
+    const live = ctx.live ? (text: string) => {
+      if (!field.shareOf) return wholeNumber(field, text, state.max, unit);
+      const next = read(text);
+      return settled(text, next) && !positiveLimitProblem(next, state.max, unit);
+    } : undefined;
     return <div class={cls}>{label}<div class="ctl">
       <NumberBox id={id} describedBy={description} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false || Boolean(bad)}
         live={live} onRestore={() => { setRejected(null); ctx.onEdit(field, override ? value : {source:'calc'}, !override); }}
         onCommit={(text) => {
           // A live box sends only what differs from what it last sent.
           if (!live && text === shown) return;
-          const next = readText(field, text);
+          const next = read(text);
           const message = positiveLimitProblem(next, state.max, unit);
           if (message) { setRejected({text, message, max:state.max}); return; }
           setRejected(null);

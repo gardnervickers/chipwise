@@ -1,6 +1,6 @@
 use super::*;
 use chipwise_camcore::{
-    chart::{Chart as ChartMap, CylinderChart, StandardChart},
+    chart::{Chart as ChartMap, ChartGeometry, CylinderChart, StandardChart},
     pattern::ChartPath,
     pipeline::{Linker, Projection},
     select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
@@ -522,5 +522,225 @@ fn check_only_trims_by_tip_depth_even_when_both_original_vertices_are_outside() 
         pass.samples
             .iter()
             .all(|sample| (0.8..=2.0).contains(&sample.tip.z))
+    );
+}
+
+#[test]
+fn oblique_contact_reaches_the_lower_rim_in_a_turned_chart_without_widening_a_fence() {
+    use chipwise_camcore::pattern::{LineDirection, ParallelLines};
+    // z = 3x/4. In chart coordinates the unit normal is (-.6, 0, .8).
+    // A 2 mm bull with a .5 corner reaches the low edge with its axis
+    // .5 + .5 * .6 = .8 mm beyond it, a ball at .6 and a flat at 1.
+    let pattern = ParallelLines {
+        angle: std::f64::consts::FRAC_PI_2,
+        stepover: 0.1,
+        direction: LineDirection::Zigzag,
+        extend: 0.0,
+    };
+    let selection = Selection {
+        target: Target::Faces(vec![FaceId(42)]),
+        ..Default::default()
+    };
+    for (rotation, shape, expected, allowance) in [
+        (
+            DQuat::IDENTITY,
+            CutterShape::Flat { diameter: 2.0 },
+            1.0,
+            0.0,
+        ),
+        (
+            DQuat::from_rotation_x(1.3),
+            CutterShape::Ball { diameter: 2.0 },
+            0.6,
+            0.0,
+        ),
+        (
+            DQuat::from_rotation_y(-0.7),
+            CutterShape::Bull {
+                diameter: 2.0,
+                corner_radius: 0.5,
+            },
+            0.8,
+            0.0,
+        ),
+        (
+            DQuat::from_rotation_x(-0.4),
+            CutterShape::Ball { diameter: 2.0 },
+            0.72,
+            0.2,
+        ),
+    ] {
+        let shift = Vec3::new(11.0, -7.0, 9.0);
+        let chart = PlaneChart::new(Rigid::from_rotation_translation(rotation, shift).unwrap());
+        let axis = chart.lift(Point2::ZERO, 0.).unwrap().normal;
+        let part = mesh(
+            [(0., -2.), (4., -2.), (4., 2.), (0., 2.)]
+                .map(|(x, y)| rotation * Vec3::new(x, y, 0.75 * x) + shift)
+                .to_vec(),
+            vec![[0, 1, 2], [0, 2, 3]],
+        );
+        let bvh = Bvh::new(&part);
+        let scene = scene(&part);
+        let cutter = assembly(shape);
+        let fixed = Fixed(axis);
+        let admissible = Admissible::Single(axis);
+        let env = env(&bvh, &scene, &cutter, &admissible);
+        let mut job = op(&chart, &pattern, &fixed);
+        job.allowance = allowance;
+        let limits = Region2::rectangle(Point2::new(0., -2.), Point2::new(4., 2.)).unwrap();
+        for fenced in [false, true] {
+            job.region = fenced.then_some(&limits);
+            let selected = job.with_selection(&selection);
+            let path = resolve(&selected.as_input(), &env).unwrap();
+            let mut first = f64::INFINITY;
+            let mut last = f64::NEG_INFINITY;
+            let mut nearest = f64::INFINITY;
+            for sample in path.passes.iter().flat_map(|p| &p.samples) {
+                let contact = sample.contact.expect("selected slope contact");
+                let [x, _, z] = (rotation.inverse() * (contact.point - shift)).to_array();
+                assert!((z - 0.75 * x).abs() < BUDGET.total());
+                nearest = nearest.min(x);
+                let axis_x = (rotation.inverse() * (sample.tip - shift)).x;
+                first = first.min(axis_x);
+                last = last.max(axis_x);
+            }
+            assert!(
+                (last - (4.0 - expected)).abs() < 0.11,
+                "last axis {last}, expected offset {expected}"
+            );
+            if fenced {
+                assert!(
+                    first >= -BUDGET.total() && nearest > 0.5,
+                    "{first} {nearest}"
+                );
+            } else {
+                assert!(
+                    first < -expected + 0.11,
+                    "first axis {first}, expected offset {expected}"
+                );
+                assert!(nearest < 0.11, "first contact {nearest}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_contact_preserves_short_rows_but_a_nearby_parallel_face_does_not() {
+    use chipwise_camcore::pattern::{LineDirection, ParallelLines};
+    let drive = FaceId(7);
+    let other = FaceId(3);
+    let selection = Selection {
+        target: Target::Faces(vec![drive]),
+        ..Default::default()
+    };
+    let raster = ParallelLines {
+        angle: 0.0,
+        stepover: 0.5,
+        direction: LineDirection::Zigzag,
+        extend: 0.0,
+    };
+    let run = |cover: bool, drive_first: bool| {
+        // The 0.4 mm strip gets only one interior sample. Its neighbours
+        // meet it at each endpoint. For the negative control another
+        // face covers it, closer than the contact tolerance but distinct.
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        let mut labels = Vec::new();
+        let mut add = |id, left, right, z| {
+            let i = vertices.len() as u32;
+            vertices.extend([
+                Point3::new(left, -1., z),
+                Point3::new(right, -1., z),
+                Point3::new(right, 1., z),
+                Point3::new(left, 1., z),
+            ]);
+            triangles.extend([[i, i + 1, i + 2], [i, i + 2, i + 3]]);
+            labels.extend([id; 2]);
+        };
+        if drive_first {
+            add(drive, -0.2, 0.2, 0.);
+        }
+        add(other, -2., -0.2, 0.);
+        add(other, 0.2, 2., 0.);
+        if cover {
+            add(other, -1., 1., 1e-4);
+        }
+        if !drive_first {
+            add(drive, -0.2, 0.2, 0.);
+        }
+        let part = TriMesh::new(
+            vertices,
+            triangles,
+            labels,
+            [drive, other]
+                .map(|id| FaceInfo {
+                    id,
+                    hint: SurfaceHint::Freeform,
+                })
+                .to_vec(),
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let bvh = Bvh::new(&part);
+        let scene = scene(&part);
+        let cutter = assembly(CutterShape::Ball { diameter: 1. });
+        let admissible = Admissible::Single(Unit3::Z);
+        let env = env(&bvh, &scene, &cutter, &admissible);
+        resolve(
+            &op(&chart(), &raster, &Fixed(Unit3::Z))
+                .with_selection(&selection)
+                .as_input(),
+            &env,
+        )
+    };
+    for first in [false, true] {
+        let result = run(false, first).unwrap();
+        assert_eq!(result.passes.len(), 4);
+        for row in result.passes {
+            let a = row.samples.first().unwrap().tip;
+            let b = row.samples.last().unwrap().tip;
+            assert!((a.distance(b) - 0.4).abs() < 1e-8, "{a:?} {b:?}");
+        }
+        let refused = run(true, first).unwrap_err();
+        assert_eq!(refused.kind, PlanErrorKind::MotionRemoved, "{refused}");
+    }
+}
+
+#[test]
+fn drive_surface_changes_contact_but_cannot_replace_the_physical_scene() {
+    let (part, assembly, chart, pattern) = (flat_part(), ball(), chart(), linear_guide());
+    let (bvh, scene) = (Bvh::new(&part), scene(&part));
+    let env = env(&bvh, &scene, &assembly, &Admissible::All);
+    let job = op(&chart, &pattern, &Fixed(Unit3::Z));
+    let selection = Selection {
+        target: Target::Faces(vec![FaceId(42)]),
+        ..Default::default()
+    };
+    let at = |z| box_mesh(Point3::new(-5., -4., -1.), Point3::new(5., 4., z));
+    let over = at(0.45);
+    let raised = Bvh::new(&over);
+    let selected = job.with_selection(&selection).with_drive_surface(&raised);
+    let result = resolve(&selected.as_input(), &env).unwrap();
+    assert_eq!(result.passes.len(), 1);
+    assert!(
+        result.passes[0]
+            .samples
+            .iter()
+            .all(|s| (s.tip.z - 0.45).abs() < 1e-7)
+    );
+
+    let inside = at(-0.25);
+    let recessed = Bvh::new(&inside);
+    let lower = job.with_selection(&selection).with_drive_surface(&recessed);
+    let failure = resolve(&lower.as_input(), &env).unwrap_err();
+    assert_eq!(failure.stage, Stage::Clearance);
+    assert_eq!(failure.kind, PlanErrorKind::CollisionUnresolved);
+
+    let original = resolve(&job, &env).unwrap();
+    assert!(
+        original.passes[0]
+            .samples
+            .iter()
+            .all(|s| s.tip.z.abs() < 1e-7)
     );
 }

@@ -675,3 +675,223 @@ fn draft_preserves_reversed_axes_and_boundaries_even_if_linking_fails() {
         );
     });
 }
+
+fn with_positions(
+    passes: &[ResolvedPass],
+    mode: OrderingMode,
+    start: Option<Point3>,
+    end: Option<Point3>,
+) -> Vec<PieceOrder> {
+    with_env(&plane(), |job, env| {
+        let mut options = LinkOptions::default();
+        options.schedule.ordering = mode;
+        options.schedule.preferred_start = start;
+        options.schedule.preferred_end = end;
+        let (ordinary, mut regions) = scheduled(passes, job, env, &options).unwrap();
+        positioned(passes, &ordinary, job, env, &options, &mut regions)
+            .unwrap()
+            .unwrap_or(ordinary)
+    })
+}
+
+#[test]
+fn positioned_joint_picks_choose_distinct_contacts_without_reversing() {
+    use chipwise_toolpath::Contact;
+    let mut passes = [
+        row(1, 0., 0., 0.),
+        row(2, 10., 0., 0.),
+        row(3, 15., 0., 0.),
+        row(4, 25., 0., 0.),
+    ];
+    // Piece 2 is closest at both ends. Losing its start costs 1 mm,
+    // losing its end costs 5 mm. The nearest tip points to another row.
+    let p = Point3::new(15., 1., 0.);
+    passes[1].samples[0].contact = Some(Contact {
+        point: p,
+        normal: Unit3::Z,
+    });
+    let end = endpoint(&passes[1], false);
+    for mode in [
+        OrderingMode::ByDepth,
+        OrderingMode::ShortestLink,
+        OrderingMode::ContinuousRows,
+    ] {
+        let steps = with_positions(&passes, mode, Some(p), Some(end));
+        assert_eq!(pass_ids(&passes, &steps), [3, 1, 4, 2]);
+        assert!(steps.iter().all(|s| !s.reversed));
+        let only_start = with_positions(&passes, mode, Some(p), None);
+        assert_eq!(only_start[0].index, 1);
+    }
+    for mode in [OrderingMode::AsGiven, OrderingMode::AsPrepared] {
+        let steps = with_positions(&passes, mode, Some(p), Some(end));
+        assert_eq!(pass_ids(&passes, &steps), [1, 2, 3, 4]);
+    }
+}
+
+#[test]
+fn positioned_respects_regions_sections_depth_and_material_entry() {
+    let mut passes = [row(0, 0., 0., 0.), row(1, 0., 0.75, 0.), row(2, 0., 5., 0.)];
+    let target = Some(endpoint(&passes[2], true));
+    let placed = |passes: &[ResolvedPass], mode| {
+        pass_ids(passes, &with_positions(passes, mode, target, None))
+    };
+    assert_eq!(placed(&passes, OrderingMode::ByRegion), [1, 0, 2]);
+    assert_eq!(placed(&passes, OrderingMode::ByDepth), [2, 0, 1]);
+    passes[2].info.depth = -0.5;
+    assert_eq!(placed(&passes, OrderingMode::ByDepth), [1, 0, 2]);
+    passes[2].info.depth = 0.;
+    passes[2].info.section = Some(crate::pattern::PassSection::BoundaryCleanup);
+    assert_eq!(placed(&passes, OrderingMode::ByDepth), [1, 0, 2]);
+    passes[1].info.prepared_entry = true;
+    assert_eq!(placed(&passes, OrderingMode::ByDepth), [0, 1, 2]);
+    passes[1].info.prepared_entry = false;
+    passes[1].info.wear = Some(CompensationSide::Left);
+    assert_eq!(placed(&passes, OrderingMode::ByDepth), [0, 1, 2]);
+}
+
+#[test]
+fn positioned_respects_split_precedence_in_both_directions_and_cancels() {
+    let mut passes = [
+        row(0, 0., 0., 0.),
+        row(1, 10., 0., 0.),
+        row(1, 1., 0., 0.),
+        row(2, 11., 0., 0.),
+    ];
+    passes[1].split_after = Some(SplitReason::SweepCollision);
+    passes[2].split_before = Some(SplitReason::SweepCollision);
+    let start = Some(endpoint(&passes[2], true));
+    let end = Some(endpoint(&passes[1], false));
+    let steps = with_positions(&passes, OrderingMode::ByDepth, start, end);
+    assert_eq!(
+        steps.iter().map(|s| s.index).collect::<Vec<_>>(),
+        [0, 1, 2, 3]
+    );
+    with_env(&plane(), |job, env| {
+        let mut options = LinkOptions::default();
+        options.schedule.ordering = OrderingMode::ByDepth;
+        options.schedule.preferred_start = start;
+        let (ordinary, mut regions) = scheduled(&passes, job, env, &options).unwrap();
+        env.cancellation.cancel();
+        let error = positioned(&passes, &ordinary, job, env, &options, &mut regions).unwrap_err();
+        assert!(matches!(error.kind, PlanErrorKind::Cancelled));
+    });
+}
+
+#[test]
+fn positioned_inclined_arc_keeps_both_directed_subarcs_and_their_guide() {
+    use crate::link::seam;
+    let rotation = DQuat::from_rotation_x(0.67) * DQuat::from_rotation_y(-0.91);
+    let center = Point3::new(-7., 3., 5.);
+    let normal = Unit3::new(rotation * Vec3::Z).unwrap();
+    let from = center + rotation * (4. * Vec3::X);
+    let target = center + rotation * Vec3::new(0., -6., 2.);
+    let expected = center + rotation * (-4. * Vec3::Y);
+    let mut pass = piece(1, 0., [(from, normal); 2]);
+    pass.curves = vec![Curve3::arc_from_center(from, from, center, normal, 1e-8).unwrap()];
+    pass.guide_parameters = Some(vec![1., 9.]);
+    pass.samples[1].feed = Feed::PerMinute(254.);
+    let moved = seam::preferred(&pass, None, Some(target)).unwrap();
+    let [tail, head] = moved.curves.as_slice() else {
+        panic!("expected a single split")
+    };
+    assert!(tail.start().distance(expected) < 1e-9);
+    assert_eq!(
+        (tail.end(), head.start(), head.end()),
+        (from, from, tail.start())
+    );
+    assert!((tail.sweep().unwrap() - FRAC_PI_2).abs() < 1e-10);
+    assert!((head.sweep().unwrap() - 3. * FRAC_PI_2).abs() < 1e-10);
+    for subarc in &moved.curves {
+        assert!(
+            matches!(*subarc, Curve3::Arc {center: c, normal: n, ..} if c == center && n == normal)
+        );
+    }
+    let params = moved.guide_parameters.unwrap();
+    assert!((params[0] - 7.).abs() < 1e-9 && params[0] == params[2]);
+    assert!(
+        moved
+            .samples
+            .iter()
+            .all(|s| s.axis == normal && s.feed == pass.samples[1].feed)
+    );
+    assert!(seam::preferred(&pass, Some(from), None).is_none());
+    pass.split_after = Some(SplitReason::SweepCollision);
+    assert!(seam::preferred(&pass, Some(target), None).is_none());
+}
+
+#[test]
+fn positioned_single_loop_serves_both_picks_without_inventing_contact() {
+    use crate::link::seam;
+    let mut pass = row(1, 0., 0., 0.);
+    let points = [
+        Point3::ZERO,
+        10. * Point3::X,
+        Point3::new(10., 5., 0.),
+        5. * Point3::Y,
+        Point3::ZERO,
+    ];
+    pass.samples = points
+        .into_iter()
+        .map(|tip| PoseSample {
+            tip,
+            contact: Some(chipwise_toolpath::Contact {
+                point: tip,
+                normal: Unit3::Z,
+            }),
+            ..pass.samples[0].clone()
+        })
+        .collect();
+    pass.guide_parameters = None;
+    // Distances in the XZ plane unfold to the crossing of (2,1) to
+    // (8,-2) at x=4. The outbound cut continues along positive X.
+    let start = Point3::new(2., 0., 1.);
+    let end = Point3::new(8., 0., 2.);
+    let moved = seam::preferred(&pass, Some(start), Some(end)).unwrap();
+    assert_eq!(moved.samples[0].tip, 4. * Point3::X);
+    assert_eq!(moved.samples.last().unwrap().tip, 4. * Point3::X);
+    assert_eq!(moved.samples[0].contact, None);
+    assert_eq!(moved.samples.last().unwrap().contact, None);
+    assert_eq!(
+        moved.samples[1..5]
+            .iter()
+            .map(|s| s.tip)
+            .collect::<Vec<_>>(),
+        &points[1..]
+    );
+    pass.samples.pop();
+    assert!(seam::preferred(&pass, Some(start), Some(end)).is_none());
+}
+
+#[test]
+fn positioned_orders_free_loops_by_the_reachable_seam() {
+    use crate::link::seam;
+    let mut circle = piece(1, 0., [(10. * Point3::X, Unit3::Z); 2]);
+    circle.curves = vec![
+        Curve3::arc_from_center(
+            circle.samples[0].tip,
+            circle.samples[0].tip,
+            Point3::ZERO,
+            Unit3::Z,
+            1e-8,
+        )
+        .unwrap(),
+    ];
+    let passes = [row(0, 0., 9., 0.), circle];
+    with_env(&plane(), |job, env| {
+        let mut options = LinkOptions::default();
+        options.schedule.ordering = OrderingMode::ByDepth;
+        options.schedule.allow_reseam = true;
+        options.schedule.preferred_start = Some(10. * Point3::Y);
+        let (mut ordinary, mut regions) = scheduled(&passes, job, env, &options).unwrap();
+        assert_eq!(
+            positioned(&passes, &ordinary, job, env, &options, &mut regions).unwrap(),
+            None
+        );
+        seam::mark_loops(&passes, &mut ordinary);
+        let proposal = positioned(&passes, &ordinary, job, env, &options, &mut regions)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pass_ids(&passes, &proposal), [1, 0]);
+        assert!(proposal[0].movable_start);
+    });
+}

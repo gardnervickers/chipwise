@@ -9,6 +9,7 @@ globalThis.document = {addEventListener() {}, querySelector() {}};
 const state = await import('../src/app/state.ts');
 const { S, jobState, lensSig, setViewport } = state;
 const { aimAtCursor, click, facesOf, floorContourProblem, hover, ladderOf, pickName, pickProblem, startOperationPointPick, syncPicking, targetsOf } = await import('../src/app/picking.ts');
+const { choosePicking, geometryForApply, geometryEditor, cancelGeometry } = await import('../src/app/geometry.ts');
 const { api } = await import('../src/api.ts');
 
 const pointer = {x:0, y:0};
@@ -32,6 +33,7 @@ function picker(features, orientation, rotation = identity) {
   S.pending.set(op.id, {targets:{}, sent:false});
   const view = {
     active:setup.id, layers:{}, picking:true,
+    setPicking(on, picker) { this.picking = on; this.activePicker = picker; },
     canvas:{getBoundingClientRect:() => ({left:0, top:0}), style:{}},
     pick:() => ({face:S.features.get(setup.id)[0].faces[0]}), markAt:() => null,
     faceVertices:id => S.features.get(setup.id).find(f => f.id === id).vertices,
@@ -61,7 +63,7 @@ test('From part at 28° lets the tilted floor be picked only from its outward si
   for (const orientation of [null, {kind:'tool_axis', axis:[0,c,-s]}]) {
     op.orientation = orientation;
     hover(pointer);
-    assert.equal(lensSig.value.no, 'Not for Finish flat faces');
+    assert.equal(lensSig.value.no, 'The floor must face the tool squarely');
     click(pointer);
     assert.deepEqual(targetsOf(op), {});
   }
@@ -148,7 +150,7 @@ test('the same physical floor is a face or a pocket handle in a displaced, index
   S.manifest.feature('plane').dimensions = 'at Z{z}';
   S.manifest.features.set('pocket', {address:'features', label:'Pocket'});
   Object.assign(S.manifest.kind('floor').schema.targets, {featureKinds:['pocket'],
-    geometry:{roles:[{id:'primary', inputs:['faces','faceContours'], featureModes:['pockets','faces']}]}});
+    geometry:{roles:[{id:'primary', inputs:['faces','faceContours'], featureModes:['pockets'], purpose:'floor'}]}});
   op.readouts = {selectionFrame:{originModel:[28,1,-11], rotation:[[1,0,0],[0,0,1],[0,-1,0]]}};
   assert.equal(pickName(floor), 'Planar face at Z7');
   const ladder = ladderOf('side');
@@ -158,11 +160,14 @@ test('the same physical floor is a face or a pocket handle in a displaced, index
   assert.deepEqual(targetsOf(op), {features:[recess.id]});
   assert.deepEqual(facesOf('side', targetsOf(op)), ['face-4', 'face-5', 'face-7']);
   S.pending.get(op.id).targets = {};
-  S.pickType = {op:op.id, value:'faces'};
-  assert.equal(aimAtCursor(pointer).feature, floor);
+  choosePicking(op, 'faces');
+  hover(pointer);
+  assert.equal(lensSig.value.word, 'Finish floor');
   click(pointer);
-  assert.deepEqual(targetsOf(op), {faces:[floor.id]});
-  S.pending.get(op.id).targets = {};
+  assert.deepEqual(geometryEditor(op).draft.faces, [floor.id]);
+  assert.deepEqual(geometryForApply().edit.targets, {faces:[floor.id]});
+  cancelGeometry(op);
+  S.cutLive = {op:op.id};
   op.readouts.selectionFrame.rotation = [[1,0,0],[0,0,-1],[0,1,0]];
   S.pickType = null;
   hover(pointer);
@@ -219,4 +224,17 @@ test('position picks use the resolved index frame and refuse a missing or stale 
   startOperationPointPick(op, 'position-input', receive);
   click(pointer);
   assert.deepEqual(picks, [[3, -7], [5, 8]]);
+});
+
+test('an indexable operation explains which setting can make the picked plane a floor', () => {
+  const f = face('facet', [0,.6,.8], 'sloped');
+  const op = picker([f], null);
+  S.manifest.kind('floor').schema.app_supported = [{chart:'tilted', axis:'fixed'}];
+  S.job.rotaryAxes = ['A'];
+  assert.match(pickProblem(op, f), /Tool direction/);
+  assert.match(pickProblem(op, {...f, shape:'cylinder', normal:null, looks:'curved'}), /flat floor/);
+  op.orientation = {kind:'tool_axis', axis:[0,.6,.8]};
+  assert.equal(pickProblem(op, f), null);
+  op.kind = 'wall';
+  assert.match(pickProblem(op, f), /wall parallel.*Face Contours/);
 });

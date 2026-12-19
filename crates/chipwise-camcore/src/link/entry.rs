@@ -3,17 +3,17 @@ use std::f64::consts::TAU;
 use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
+use chipwise_toolpath::{Feed, MoveKind};
 
 use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
 
 use super::{
-    EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
+    EntrySelection, EntryStyle,
     check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
+    lead::{EndFrame, Lead},
     runway::{MAX_RAMP_MOVES, level_runway, ramp_on_runway, skin_ramps},
 };
 
-const LEAD_SCALES: [f64; 3] = [1.0, 0.5, 0.25];
 const MAX_ENTRY_TURNS: u32 = 256;
 /// Height above the skin over a start where a drop beside stock slows from
 /// its fast feed to a plunge, in mm.
@@ -34,337 +34,6 @@ const HELIX_SWEEP_EPS: f64 = 1.0e-3;
 const DISC_RINGS: usize = 4;
 /// Steps up a cutter's profile in the search for where it is full width.
 const RING_STEPS: usize = 64;
-
-#[derive(Clone, Copy)]
-pub(super) struct Lead {
-    pub(super) outer: ToolPose,
-    pub(super) motion: Option<Motion>,
-    pub(super) extension: Option<Motion>,
-    /// Vertical arc on the outer end of a composed lead.
-    pub(super) vertical: Option<Motion>,
-    pub(super) selection: LeadSelection,
-}
-
-impl Lead {
-    /// Does this preserve the requested lead, including a deliberate choice
-    /// to omit it? A shortened lead or a different shape is a fallback.
-    pub(super) fn requested(self, styles: &[LeadStyle]) -> bool {
-        let Some(&wanted) = styles.first().filter(|s| **s != LeadStyle::None) else {
-            return self.motion.is_none();
-        };
-        match self.selection {
-            LeadSelection::Style {
-                index: 0,
-                scale: 1.0,
-            } => true,
-            // A strategy may also offer its original horizontal shape
-            // with a turn up off the floor. Retain every other dimension.
-            LeadSelection::Style { index, scale: 1.0 } => matches!(
-                (wanted, styles.get(index)),
-                (LeadStyle::Shape(shape), Some(LeadStyle::Shape(raised)))
-                    if shape.vertical_radius == 0.0 && raised.vertical_radius > 0.0
-                        && *raised == LeadShape { vertical_radius: raised.vertical_radius, ..shape }
-            ),
-            _ => false,
-        }
-    }
-
-    pub(super) fn motions(self, incoming: bool) -> impl Iterator<Item = Motion> {
-        if incoming {
-            [self.vertical, self.extension, self.motion]
-        } else {
-            [self.motion, self.extension, self.vertical]
-        }
-        .into_iter()
-        .flatten()
-    }
-
-    /// The lateral motion farthest from the cut.
-    pub(super) fn outermost(self) -> Option<Motion> {
-        self.vertical.or(self.extension).or(self.motion)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EndFrame {
-    pose: ToolPose,
-    tangent: Unit3,
-    side: Unit3,
-}
-
-impl EndFrame {
-    fn new(pass: &ResolvedPass, incoming: bool) -> Option<Self> {
-        let samples = &pass.samples;
-        let sample = if incoming {
-            samples.first()?
-        } else {
-            samples.last()?
-        };
-        let axis = sample.axis.get();
-        let travel = |p: &PoseSample| {
-            let d = if incoming {
-                p.tip - sample.tip
-            } else {
-                sample.tip - p.tip
-            };
-            Unit3::new(d - axis * axis.dot(d))
-        };
-        let curve = if incoming {
-            pass.curves.first()
-        } else {
-            pass.curves.last()
-        };
-        let tangent = match curve {
-            Some(curve) if !matches!(curve, Curve3::Line { .. }) => {
-                let t = curve
-                    .tangent_at(if incoming { 0.0 } else { curve.length() })
-                    .get();
-                Unit3::new(t - axis * axis.dot(t))
-            }
-            _ if incoming => samples.iter().skip(1).find_map(travel),
-            _ => samples.iter().rev().skip(1).find_map(travel),
-        }?;
-        let side = Unit3::new(axis.cross(tangent.get()))?;
-        Some(Self {
-            pose: at(sample),
-            tangent,
-            side,
-        })
-    }
-
-    fn sides(self, sample: &PoseSample, preference: LeadSide) -> [Option<Vec3>; 2] {
-        let left = self.side.get();
-        match preference {
-            LeadSide::Left => [Some(left), None],
-            LeadSide::Right => [Some(-left), None],
-            LeadSide::Auto => {
-                // A normal square to the side, as at the start of a pass
-                // on a symmetric profile, prefers neither. The roundoff of
-                // the frame it was found in must not pick one.
-                if sample
-                    .contact
-                    .is_some_and(|c| c.normal.get().dot(left) < -ANGULAR_EPS)
-                {
-                    [Some(-left), Some(left)]
-                } else {
-                    [Some(left), Some(-left)]
-                }
-            }
-        }
-    }
-
-    fn lead(self, style: LeadStyle, size: f64, side: Vec3, incoming: bool) -> Option<Lead> {
-        if let LeadStyle::Shape(shape) = style {
-            return self.shaped(shape, size, side, incoming);
-        }
-        let p = self.pose.tip;
-        let u = self.pose.axis.get();
-        let t = self.tangent.get();
-        let direction = if incoming { -1.0 } else { 1.0 };
-        let endpoints = |outer| if incoming { (outer, p) } else { (p, outer) };
-        let line = |outer| {
-            let (a, b) = endpoints(outer);
-            Curve3::line(a, b).ok()
-        };
-        let curve = match style {
-            LeadStyle::TangentArc { radius, .. } | LeadStyle::TangentArcWithLine { radius, .. } => {
-                let r = radius * size;
-                let side = if matches!(style, LeadStyle::TangentArc { vertical: true, .. }) {
-                    u
-                } else {
-                    side
-                };
-                let (a, b) = endpoints(p + (t * direction + side) * r);
-                Curve3::arc_from_center(a, b, p + side * r, Unit3::new(t.cross(side))?, CURVE_EPS)
-                    .ok()
-            }
-            LeadStyle::TangentLine { length } => line(p + t * (length * size * direction)),
-            LeadStyle::PerpendicularLine { length } => line(p + side * (length * size)),
-            LeadStyle::Ramp { length, angle } => {
-                line(p + (t * direction + u * angle.tan()) * (length * size))
-            }
-            LeadStyle::Helix { radius, pitch } => {
-                let outer = p + u * (size * pitch);
-                let (from, to) = endpoints(outer);
-                exact_helix(
-                    from,
-                    to,
-                    from + side * (size * radius),
-                    Unit3::new(t.cross(side))?,
-                    1,
-                )
-            }
-            LeadStyle::Shape(_) | LeadStyle::None => None,
-        }?;
-        let motion = Motion {
-            axis: self.pose.axis,
-            curve,
-            kind: MoveKind::Lead,
-        };
-        let outer_end = |motion: Motion| {
-            if incoming {
-                motion.start()
-            } else {
-                motion.end()
-            }
-        };
-        let end = outer_end(motion);
-        let extension = if let LeadStyle::TangentArcWithLine { length, .. } = style {
-            let outside = end.tip + side * (length * size);
-            let (from, to) = if incoming {
-                (outside, end.tip)
-            } else {
-                (end.tip, outside)
-            };
-            Some(Motion::line(from, to, self.pose.axis, MoveKind::Lead)?)
-        } else {
-            None
-        };
-        Some(Lead {
-            outer: extension.map_or(end, outer_end),
-            motion: Some(motion),
-            extension,
-            vertical: None,
-            selection: LeadSelection::None,
-        })
-    }
-
-    fn shaped(self, shape: LeadShape, size: f64, side: Vec3, incoming: bool) -> Option<Lead> {
-        let [arc, line, vertical] = super::lead::curves(
-            shape,
-            size,
-            self.pose.tip,
-            self.tangent.get(),
-            side,
-            self.pose.axis.get(),
-            incoming,
-        )?
-        .map(|curve| {
-            curve.map(|curve| Motion {
-                axis: self.pose.axis,
-                curve,
-                kind: MoveKind::Lead,
-            })
-        });
-        // Without an arc the line is the motion that meets the cut.
-        let (motion, extension) = if arc.is_some() {
-            (arc, line)
-        } else {
-            (line, None)
-        };
-        let outer = vertical.or(extension).or(motion)?;
-        Some(Lead {
-            outer: if incoming { outer.start() } else { outer.end() },
-            motion,
-            extension,
-            vertical,
-            selection: LeadSelection::None,
-        })
-    }
-}
-
-pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: bool) -> Vec<Lead> {
-    let samples = &pass.samples;
-    let sample = if incoming {
-        &samples[0]
-    } else {
-        &samples[samples.len() - 1]
-    };
-    let wear = pass.info.wear.is_some();
-    if pass.info.prepared_entry && !wear {
-        return vec![Lead {
-            outer: at(sample),
-            motion: None,
-            extension: None,
-            vertical: None,
-            selection: LeadSelection::None,
-        }];
-    }
-    let styles = if incoming {
-        &checks.options.leads.inbound
-    } else {
-        &checks.options.leads.outbound
-    };
-    let mut candidates = Vec::new();
-    let mut terminal = LeadSelection::Axial;
-    for (index, &style) in styles.iter().enumerate() {
-        // Wear compensation changes on a straight move in the cut plane.
-        let style = match style {
-            LeadStyle::Shape(shape) if wear => LeadStyle::Shape(LeadShape {
-                vertical_radius: 0.0,
-                ..shape
-            }),
-            style => style,
-        };
-        if style == LeadStyle::None {
-            terminal = LeadSelection::None;
-            break;
-        }
-        let Some(frame) = EndFrame::new(pass, incoming) else {
-            break;
-        };
-        for scale in LEAD_SCALES {
-            let sides = frame.sides(sample, checks.options.leads.side);
-            for side in sides.into_iter().flatten().take(
-                if matches!(
-                    style,
-                    LeadStyle::TangentLine { .. }
-                        | LeadStyle::Ramp { .. }
-                        | LeadStyle::TangentArc { vertical: true, .. }
-                ) || matches!(style, LeadStyle::Shape(shape) if shape.radius == 0.0 && !shape.perpendicular)
-                {
-                    1
-                } else {
-                    2
-                },
-            ) {
-                if let Some(mut lead) = frame.lead(style, scale, side, incoming)
-                    && (!wear || valid_wear_lead(lead, incoming, checks))
-                {
-                    lead.selection = LeadSelection::Style { index, scale };
-                    candidates.push(lead);
-                }
-            }
-        }
-    }
-    let split = if incoming {
-        pass.split_before
-    } else {
-        pass.split_after
-    };
-    if !wear
-        && (!checks.options.leads.require_lateral
-            || split.is_some_and(crate::pipeline::SplitReason::at_obstacle))
-    {
-        candidates.push(Lead {
-            outer: at(sample),
-            motion: None,
-            extension: None,
-            vertical: None,
-            selection: terminal,
-        });
-    }
-    candidates
-}
-
-fn valid_wear_lead(lead: Lead, incoming: bool, checks: &Checks<'_, '_, '_>) -> bool {
-    let Some(transition) = lead.outermost() else {
-        return false;
-    };
-    let delta = transition.curve.end() - transition.curve.start();
-    let minimum = if incoming {
-        MAX_WEAR_RADIUS_MM
-    } else {
-        2.0 * MAX_WEAR_RADIUS_MM
-    };
-    let post_allowance = checks
-        .env
-        .tolerance
-        .share(chipwise_geom::tolerance::ToleranceStage::Post);
-    matches!(transition.curve, Curve3::Line { .. })
-        && delta.dot(transition.axis.get()).abs() <= CURVE_EPS
-        && delta.length() > minimum + post_allowance
-}
 
 pub(super) struct Access {
     pub(super) start: ToolPose,
@@ -989,6 +658,13 @@ pub(super) fn candidates(
     let rise = (stock_top + checks.travel_margin(checks.options.stock.margin)).max(4.0 * CURVE_EPS);
     let cutter_radius = checks.env.assembly.cutter().profile().max_radius();
     let slope = |angle: f64| angle.tan();
+    let style = &checks.options.entry.styles[index];
+    let local_starts = checks.options.entry.local_ramp_starts
+        && lead.is_none()
+        && matches!(
+            style,
+            EntryStyle::Helix { .. } | EntryStyle::RampAlongPass { .. }
+        );
     let ramp_rises = |footprint: &dyn Fn(f64) -> Option<f64>| {
         // Candidate descent heights above the entry, lowest first; the global
         // rise from the stock enclosure is always last. Finishing tries a fed
@@ -1028,6 +704,16 @@ pub(super) fn candidates(
                 heights.push(near.tip.distance(target.tip).max(4.0 * CURVE_EPS));
             }
         }
+        // A bound over the entire ramp footprint includes material we can
+        // approach at feed. Only the access station needs a clear column.
+        // Probe shorter descents as well. These are proposals, with the same
+        // air, part and transfer checks as the conservative approach.
+        if local_starts {
+            let local = checks.options.stock.margin + checks.env.tolerance.total();
+            // Probe from the nominal clear gap through successively higher
+            // layers. Bound the extra work even with a very tall enclosure.
+            heights.extend((0..5).map(|i| local * f64::from(1 << i)));
+        }
         heights.retain(|&height| height < rise);
         heights.sort_by(f64::total_cmp);
         heights.dedup_by(|later, earlier| *later <= *earlier);
@@ -1047,7 +733,6 @@ pub(super) fn candidates(
     };
     let diameter = 2.0 * checks.env.assembly.cutter().profile().max_radius();
     let mut choices = Vec::new();
-    let style = &checks.options.entry.styles[index];
     // The linear portion of the selected lead supplies a checked ramp runway.
     // Other entry styles use the cut endpoint and its frame.
     if lead.is_some()
@@ -1075,7 +760,10 @@ pub(super) fn candidates(
         } => {
             if let Some(frame) = frame {
                 let radius = diameter * radius_fraction;
-                let sides = frame.sides(&samples[0], checks.options.leads.side);
+                let sides = frame.sides(
+                    samples[0].contact.map(|c| c.normal),
+                    checks.options.leads.side,
+                );
                 let mut helices = Vec::new();
                 for side in sides.into_iter().flatten() {
                     // The cutter stays over a disc around the helix axis.
@@ -1192,8 +880,24 @@ pub(super) fn candidates(
                     };
                     checks.live_run(target, frame.tangent.get() * reach, cutter_radius)
                 };
-                for rise in ramp_rises(&run)? {
-                    let length = rise / slope(*ramp_angle);
+                let mut rises = ramp_rises(&run)?;
+                // The last usable point of a short stroke can lie between
+                // two probes. Try it before giving up the runway.
+                let grade = slope(*ramp_angle);
+                let runway_rise = travel * grade;
+                if local_starts && runway_rise < rise {
+                    rises.retain(|&h| h < runway_rise - CURVE_EPS);
+                    if runway_rise > CURVE_EPS && travel > CURVE_EPS {
+                        rises.push(runway_rise);
+                    }
+                }
+                for rise in rises {
+                    // Avoid a rounding overshoot at the exact end station.
+                    let length = if local_starts && rise <= runway_rise {
+                        (rise / grade).min(travel)
+                    } else {
+                        rise / grade
+                    };
                     if length <= travel && clears_pass(length, rise) {
                         if let Some(motion) = Motion::line(
                             raised(target, rise).tip + frame.tangent.get() * length,
@@ -1378,9 +1082,16 @@ pub(super) fn candidates(
                     if pass_rides_over(pass, target, outer, cutter_radius, tolerance) {
                         continue;
                     }
-                    if let Some(motion) =
-                        Motion::line(outer, target.tip, target.axis, MoveKind::Ramp)
-                    {
+                    if let Some(motion) = Motion::line(
+                        outer,
+                        target.tip,
+                        target.axis,
+                        if checks.options.leads.at_run_ends {
+                            MoveKind::Lead
+                        } else {
+                            MoveKind::Ramp
+                        },
+                    ) {
                         add(vec![motion]);
                     }
                 }
@@ -1652,6 +1363,7 @@ pub(super) fn lines(points: &[Point3], axis: Unit3, kind: MoveKind) -> Vec<Motio
 #[cfg(test)]
 mod tests {
     use crate::pattern::PassInfo;
+    use chipwise_toolpath::PoseSample;
 
     use super::*;
 
@@ -1703,44 +1415,6 @@ mod tests {
         assert!(!rides_over(&tabbed, 0.2));
         // Without the tab nothing stands in the way.
         assert!(!rides_over(&loop_of(0.0), 4.0));
-    }
-
-    #[test]
-    fn a_normal_square_to_the_side_prefers_neither_in_any_frame() {
-        // A pass along +X whose tool points up +Z has its left along +Y.
-        let frame = EndFrame {
-            pose: ToolPose {
-                tip: Point3::ZERO,
-                axis: Unit3::Z,
-            },
-            tangent: Unit3::X,
-            side: Unit3::Y,
-        };
-        let sides = |normal: Vec3| {
-            let sample = PoseSample {
-                tip: Point3::ZERO,
-                axis: Unit3::Z,
-                kind: MoveKind::Cut,
-                feed: Feed::PerMinute(100.0),
-                tag: Default::default(),
-                contact: Some(chipwise_toolpath::Contact {
-                    point: Point3::ZERO,
-                    normal: Unit3::new(normal).unwrap(),
-                }),
-            };
-            frame.sides(&sample, LeadSide::Auto)
-        };
-        let (left, right) = (Some(Vec3::Y), Some(-Vec3::Y));
-        // Straight up, or off it by the roundoff of a turned part frame
-        // either way, the normal leaves the default order.
-        for lean in [0.0, 5e-16, -5e-16, -1e-13] {
-            assert_eq!(sides(Vec3::new(0.0, lean, 1.0)), [left, right], "{lean}");
-        }
-        // A wall that faces right is entered from the right first.
-        for lean in [-1e-9, -0.2, -1.0] {
-            assert_eq!(sides(Vec3::new(0.0, lean, 1.0)), [right, left], "{lean}");
-        }
-        assert_eq!(sides(Vec3::new(0.0, 0.2, 1.0)), [left, right]);
     }
 
     #[test]

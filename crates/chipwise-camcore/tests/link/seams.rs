@@ -345,3 +345,51 @@ fn moving_a_start_cannot_add_a_cutting_extension_through_stock() {
     assert_eq!(report.pieces, original.1.pieces);
     assert!(report.omitted.is_empty());
 }
+
+#[test]
+fn requested_seam_divides_one_directed_edge_and_keeps_coverage() {
+    let mill = tool(CutterShape::Ball { diameter: 0.5 });
+    for rotation in [DQuat::IDENTITY, DQuat::from_rotation_x(-0.87)] {
+        let row = rectangle(rotation, 0.);
+        let stock = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: rotation * Vec3::new(0., 0., -2.),
+                end: rotation * Vec3::new(0., 0., -0.65),
+                radius: 11.,
+            },
+            0.005,
+        )
+        .unwrap();
+        let point = rotation * Vec3::new(5., -2., 0.);
+        let mut options = LinkOptions::default();
+        options.stock.linking = StockLinking::Incoming;
+        options.leads.at_run_ends = true;
+        options.schedule.allow_reseam = true;
+        options.schedule.preferred_end = Some(point);
+        let (path, report) = linked_pattern(
+            &mill,
+            Some(&stock),
+            &[],
+            rotation,
+            options,
+            Some(&stock),
+            &row,
+        )
+        .unwrap();
+        assert!(report.omitted.is_empty());
+        let cuts: Vec<_> = fixed_moves(&path)
+            .filter(|m| m.kind == MoveKind::Cut)
+            .collect();
+        assert_eq!(cuts.len(), row.0.len());
+        assert!(cuts.first().unwrap().curve.start().distance(point) < 1e-8);
+        assert!(cuts.last().unwrap().curve.end().distance(point) < 1e-8);
+        assert!(
+            cuts[0]
+                .curve
+                .end()
+                .distance(rotation * Vec3::new(5., -5., 0.))
+                < 1e-8
+        );
+        assert!((cuts.iter().map(|m| m.curve.length()).sum::<f64>() - 30.).abs() < 1e-8);
+    }
+}

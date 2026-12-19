@@ -449,6 +449,7 @@ impl<'a> FloorFinish<'a> {
             },
             entry: chipwise_camcore::link::EntryOptions {
                 disable_fixture_ramps: one_way || self.ramp_skin.is_some(),
+                local_ramp_starts: false,
                 styles: if self.ramp_skin.is_some() {
                     let mut styles = vec![EntryStyle::FromOutsideStock { max_distance: 20.0 }];
                     if one_way {

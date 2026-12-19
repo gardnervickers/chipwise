@@ -9,6 +9,7 @@
 import '../styles/geometry.css';
 import { useId } from 'preact/hooks';
 import type { Closure } from '../lib/chainRoute.ts';
+import type { selectionMeaning } from '../lib/geometryFlow.ts';
 import { faceKey, applyDraft, clearPlacement, closeDraft, commitLabel, copyChains, directed, draftParts, extendDraft, featureChains, linkChains,
   flipChainSide, flipDraftSide, heldFaces, loopLabels, misplaced, offsetDraft, pickFaces, placeDraft, placementWords, ready, redoPick, removeRow, reverseDraft, reverseRow, rowLabel, rowParts, rowsOf, startDraft, takesChain,
   replacesFaces, sectorAngle, undoPick, withClosure, type SeatCompletion, type WrappedEnds,
@@ -36,6 +37,8 @@ export interface GeometryEditorProps {
   saving?: boolean, picking?: boolean, onResume?: () => void,
   chainRoles?: readonly string[],
   chainTitle?: string,
+  meaning?: ReturnType<typeof selectionMeaning>,
+  faceDetail?: (ids: readonly FaceId[]) => string | null,
   onEditor: (next: Editor) => void,
   onLoops: (loops: LoopFilter) => void,
   // A change to the targets; `applied` is the draft it saves, if any.
@@ -44,7 +47,7 @@ export interface GeometryEditorProps {
 }
 
 type DraftActionsProps = Pick<GeometryEditorProps,
-  'targets' | 'items' | 'caps' | 'editor' | 'seats' | 'saving' | 'onEditor' | 'onTargets' | 'onHover'>;
+  'targets' | 'items' | 'caps' | 'editor' | 'seats' | 'saving' | 'onEditor' | 'onTargets' | 'onHover'> & {onAlign?: () => void, staleAlignment?: boolean};
 
 // The action row is outside the scrolling Geometry panel. Keep the draft's
 // target edit here, including the explicit choice between partial and full seats.
@@ -70,10 +73,13 @@ export function GeometryDraftActions(p: DraftActionsProps) {
   const hideFull = () => p.onHover(null);
   return <fieldset class="geometry-confirm" aria-label="Geometry selection" disabled={saving}
     onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } }}>
-    <span class="geometry-confirm-state" role="status">{saving ? 'Saving selection…' : 'Selection pending'}</span>
+    <span class="geometry-confirm-state" role="status">{saving ? 'Saving selection…' : p.staleAlignment ? 'Job changed. Pick the floor again.' : draft.alignment
+      ? `Proposed floor · Face ${faceKey(draft.alignment.face)}` : 'Selection pending'}</span>
     <div class="acts">
       <button type="button" class="btn quiet" onClick={cancel}>Cancel</button>
-      {partial ? <>
+      {draft.alignment ? <button type="button" class="btn primary" disabled={!p.onAlign}
+        onClick={p.onAlign}>{draft.alignment.replace ? 'Align tool and replace floor' : 'Align tool and use this floor'}</button>
+      : partial ? <>
         <button type="button" class="btn" onClick={() => apply()}>Use {partial.partial} only</button>
         <button type="button" class="btn" onClick={() => apply(true)}
           onPointerEnter={showFull} onPointerLeave={hideFull} onFocus={showFull} onBlur={hideFull}>Use full 360°</button>
@@ -83,6 +89,14 @@ export function GeometryDraftActions(p: DraftActionsProps) {
 }
 
 const CLOSURES: Record<string, string> = {tangent:'Tangent', closest:'Closest boundary', parallel:'Parallel', join:'Join the ends'};
+
+function itemRole(p: GeometryEditorProps, kind: Row['kind'], index: number) {
+  if (kind === 'chain') return p.chainRoles?.[index] ?? p.chainTitle ?? p.meaning?.boundary;
+  if (kind === 'faceContours') return p.meaning?.boundary;
+  const name = p.meaning?.name;
+  if (!name) return;
+  return p.items.faceSets.length > 1 ? `${name} set ${index + 1}` : name;
+}
 
 export function GeometryEditor(p: GeometryEditorProps) {
   const {targets, items, caps, editor, known = {}, sources = [], saving} = p;
@@ -111,7 +125,8 @@ export function GeometryEditor(p: GeometryEditorProps) {
       {rows.map((row) => editing(row)
         ? <DraftRow key={`${row.kind}${row.index}`} {...p} draft={draft!} row={row} />
         : <SavedRow key={`${row.kind}${row.index}`} row={row} joined={joined} caps={caps} busy={busy}
-          role={row.kind === 'chain' ? p.chainRoles?.[row.index] ?? p.chainTitle : undefined}
+          role={itemRole(p, row.kind, row.index)}
+          face={row.kind === 'faces' && row.faces && !row.missing ? p.faceDetail?.(row.faces) : undefined}
           onHover={p.onHover} onEdit={() => edit(row)} onReverse={() => { const e = reverseRow(targets, items, row.index, caps.contourSide ? flipChainSide : undefined); if (e) p.onTargets(e); }}
           onRemove={(p.chainRoles || items.link) && row.kind === 'chain' ? undefined : () => { p.onHover(null); p.onTargets(removeRow(targets, items, row)); }} />)}
     </ul>}
@@ -214,19 +229,20 @@ function CompleteSeats({seats, items, editor, known, saving, onEditor, onHover}:
 // what is set on it on a second line, so nothing that matters is cut off.
 // While another item is picked it stays readable and lights on the part
 // when pointed at or focused; only opening it waits.
-function SavedRow({row, joined, caps, busy, role, onHover, onEdit, onReverse, onRemove}: {row: Row, joined: boolean, caps: Caps, busy: boolean,
+function SavedRow({row, joined, caps, busy, role, face, onHover, onEdit, onReverse, onRemove}: {row: Row, joined: boolean, caps: Caps, busy: boolean, face?: string | null,
   role?: string, onHover: (h: GeometryHover | null) => void, onEdit: () => void, onReverse: () => void, onRemove?: () => void}) {
   const show = () => onHover(row.kind === 'chain' ? {chain:row.chain} : {faces:row.faces, faceContours:row.kind === 'faceContours'});
   const hide = () => onHover(null);
   const lit = {onFocus:show, onBlur:hide};
   const what = row.kind === 'chain' ? 'edge' : 'face';
-  const label = role ?? rowLabel(row, caps, joined);
   const {main, detail} = rowParts(row, caps, joined);
+  const summary = face && row.faces && row.faces.length > 1 ? `${main} · ${face}` : face;
+  const label = role ? [role, summary ?? rowLabel(row, caps, joined)].join(' · ') : rowLabel(row, caps, joined);
   return <li class={cx('geo-item', row.kind, row.chain?.closed && 'closed')} onPointerEnter={show} onPointerLeave={hide}>
     <span class="sw" aria-hidden="true" />
     <button type="button" class="what" aria-label={`Edit ${label}`} title={`Edit ${label}`}
       aria-disabled={busy || undefined} onClick={() => { if (!busy) onEdit(); }} {...lit}>
-      <span class="main">{role ?? main}</span>{(role || detail.length > 0) && <span class="detail">{[...(role ? [main] : []), ...detail].join(' · ')}</span>}
+      <span class="main">{role ?? main}</span>{(role || detail.length > 0) && <span class="detail">{[...(role ? [summary ?? main] : []), ...detail].join(' · ')}</span>}
       <span class="ico small"><Icon name="edit" /></span>
     </button>
     {row.missing > 0 && <span class="warn">{row.missing === 1 ? `1 ${what}` : `${row.missing} ${what}s`} missing</span>}
@@ -248,11 +264,13 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
   const id = useId();
   const set = (next: Draft | null, refused?: string) => p.onEditor({...editor, draft:next ?? (refused ? {...draft, message:refused} : draft)});
   const chain = draft.chain;
-  const {title, count, picked, shape} = draftParts(draft, p.row?.missing);
-  const role = draft.kind === 'chain' ? p.chainRoles?.[draft.index ?? items.chains.length] ?? p.chainTitle : undefined;
+  const {title, count, picked, shape} = draftParts(draft.alignment ? {...draft, faces:[draft.alignment.face]} : draft, p.row?.missing);
+  const faceLabel = draft.kind === 'faces' && !draft.alignment && p.meaning?.purpose === 'surface'
+    ? p.faceDetail?.(draft.faces) : null;
+  const role = itemRole(p, draft.kind, draft.index ?? (draft.kind === 'faces' ? items.faceSets.length : items.chains.length));
   const refused = chain && !takesChain(caps, chain) ? chain.closed ? 'Open chains only' : 'Closed chains only' : '';
   const stray = Boolean(chain && misplaced(caps, chain));
-  const message = draft.message || refused || (stray ? 'This toolpath takes no side or offset.' : '')
+  const message = draft.message || (draft.alignment && 'Floor normal differs from the tool direction') || refused || (stray ? 'This toolpath takes no side or offset.' : '')
     || (p.row?.missing ? `${p.row.missing} missing ${draft.kind === 'chain' ? 'edge' : 'face'}${p.row.missing === 1 ? '' : 's'} will be dropped` : '');
   const partial = p.seats && extentOf(p.seats);
   const cancel = () => { p.onHover(null); p.onEditor({...editor, draft:null}); };
@@ -265,7 +283,7 @@ function DraftRow(p: GeometryEditorProps & {draft: Draft, row: Row | null}) {
         <span class="sw" aria-hidden="true" />
         <div class="what">
           <div class="title"><span id={`${id}-t`}>{role ?? title}</span>{(saving || p.picking) && <span class="live-hint">{saving ? 'Saving…' : 'Picking'}</span>}</div>
-          <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{shape && <span class="tally-shape">{shape}</span>}
+          <div class="tally" id={`${id}-n`}><span class={cx('tally-count', !picked && 'none')}>{count}</span>{(faceLabel || shape) && <span class="tally-shape">{faceLabel ?? shape}</span>}
             <AddCoplanar {...p} />
           </div>
         </div>

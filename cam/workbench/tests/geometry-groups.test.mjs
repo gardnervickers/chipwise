@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeGroupOverride, groupAtFace, groupKey, groupValue, hasDuplicateGroup, matchesGroupRow, selectableFaces, surfaceKey } from '../src/lib/geometryGroups.ts';
 
+test('turning off machining over openings stays explicit through reorder and resets to inheritance', () => {
+  const field = 'machineOverOpenings';
+  const machine = {selector:{faces:[1, 2]}, role:'machine', params:{}};
+  const other = {selector:{faces:[3]}, role:'machine', params:{[field]:true}};
+  const avoid = {selector:{faces:[4]}, role:'avoid', params:{additionalClearance:0}};
+  const rows = [machine, other, avoid];
+  const pinned = changeGroupOverride(rows, machine, 0, field, false, true);
+  assert.deepEqual(pinned, [{...machine, params:{[field]:false}}, other, avoid]);
+  assert.deepEqual(rows, [machine, other, avoid]);
+  assert.equal(groupValue({params:pinned[0].params, inherited:{[field]:true}}, field), false);
+  const reordered = [pinned[1], pinned[0], pinned[2]];
+  assert.equal(changeGroupOverride(reordered, machine, 0, field, null, true), null);
+  assert.deepEqual(changeGroupOverride(reordered, machine, 1, field, null, true), [other, machine, avoid]);
+  assert.equal(groupValue({params:machine.params, inherited:{[field]:true}}, field), true);
+  assert.equal(groupValue({params:machine.params, inherited:{[field]:false}}, field), false);
+});
+
 test('an allowance edit affects only one field of the selected feature', () => {
   const floor = {faces:[2, 1]};
   const wall = {faces:[3]};

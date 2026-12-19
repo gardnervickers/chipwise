@@ -4,13 +4,14 @@ export type SurfaceAction = 'machine' | 'avoid';
 export const surfaceActions: Record<SurfaceAction, string> = {machine:'Machine', avoid:'Avoid'};
 export interface GroupSelector {faces: FaceId[]}
 interface SurfaceSelection {selector: GroupSelector, role?: SurfaceAction}
-export interface GroupOverride extends SurfaceSelection {params: Record<string, number>}
+export type GroupParam = number | boolean;
+export interface GroupOverride extends SurfaceSelection {params: Record<string, GroupParam>}
 export interface GeometryGroup extends SurfaceSelection {
   label: string;
   editableKeys: string[];
-  params: Record<string, number>;
-  inherited: Record<string, number>;
-  overrides: Record<string, number>;
+  params: Record<string, GroupParam>;
+  inherited: Record<string, GroupParam>;
+  overrides: Record<string, GroupParam>;
   labels: Record<string, string>;
   order: number | null;
   shadowedFaces: number;
@@ -53,7 +54,7 @@ export function groupAtFace(groups: GeometryGroup[], face: number | string | nul
 }
 
 export function changeGroupOverride(saved: GroupOverride[], selection: SurfaceSelection, index: number | null,
-  field: string, value: number | null, keepMembership: boolean) {
+  field: string, value: GroupParam | null, keepMembership: boolean) {
   const row = index == null ? undefined : saved[index];
   if (index == null ? hasDuplicateGroup(saved, selection, undefined) : !row || surfaceKey(row) !== surfaceKey(selection)) return null;
   const params = {...row?.params};
@@ -62,7 +63,7 @@ export function changeGroupOverride(saved: GroupOverride[], selection: SurfaceSe
   const next = [...saved];
   if (Object.keys(params).length || row && keepMembership) {
     // A selected row may include labels, inherited values and plan results.
-    // Persist only the input contract, including explicit zero adjustments.
+    // Persist only the input contract, including explicit zero and false.
     const {selector, role} = row ?? selection;
     const entry = {selector, ...(role ? {role} : {}), params};
     if (index == null) next.push(entry);

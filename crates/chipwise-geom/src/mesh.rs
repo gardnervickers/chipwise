@@ -1,6 +1,7 @@
 //! Indexed triangle meshes, analytic face metadata, and topology.
 
 pub mod io;
+pub mod opening;
 pub mod sample;
 pub mod subdivide;
 

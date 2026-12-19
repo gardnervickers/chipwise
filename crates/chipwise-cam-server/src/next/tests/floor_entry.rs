@@ -106,6 +106,10 @@ async fn coupon_floor_finish_ramps_through_the_skin_when_asked_to() {
     let (kind, travel) = arrival(&moves);
     assert_eq!(kind, MoveKind::Plunge, "{moves:?}");
     assert!(travel < 1e-6, "{moves:?}");
+    let time = &op["timeBreakdown"];
+    assert!(moves.iter().all(|m| m.kind != MoveKind::Ramp));
+    assert_eq!(time["ramps"], 0.0, "{time}");
+    assert!(time["plunges"].as_f64().unwrap() > 0.0, "{time}");
     assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
 
     // Asked to ramp, it comes down along the row.
@@ -113,6 +117,8 @@ async fn coupon_floor_finish_ramps_through_the_skin_when_asked_to() {
     let (kind, travel) = arrival(&moves);
     assert_eq!(kind, MoveKind::Ramp, "{moves:?}");
     assert!(travel > 1.0, "the ramp travels {travel} mm: {moves:?}");
+    let time = &op["timeBreakdown"];
+    assert!(time["ramps"].as_f64().unwrap() > 0.0, "{time}");
     assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
 }
 

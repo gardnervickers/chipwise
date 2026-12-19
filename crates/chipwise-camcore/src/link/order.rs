@@ -17,6 +17,27 @@ use crate::{
 
 use super::{LinkOptions, OrderingMode, WindingBalance, stock::corners};
 
+mod positions;
+pub(super) mod rows;
+
+pub(super) use positions::{positioned, positioned_rows};
+
+/// Contact in the part frame at the boundary of the first or last cut.
+/// Each segment takes its intent from the arriving pose.
+pub(super) fn endpoint(pass: &ResolvedPass, incoming: bool) -> Point3 {
+    let mut cuts = pass
+        .samples
+        .windows(2)
+        .filter(|pair| pair[1].kind == MoveKind::Cut);
+    let sample = if incoming {
+        cuts.next().map_or(&pass.samples[0], |p| &p[0])
+    } else {
+        cuts.next_back()
+            .map_or_else(|| pass.samples.last().unwrap(), |p| &p[1])
+    };
+    sample.contact.map_or(sample.tip, |c| c.point)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PieceOrder {
     pub(super) index: usize,
@@ -80,12 +101,22 @@ pub(super) fn stable_prefix_len(
     }
 }
 
-pub(super) fn order(
+#[cfg(test)]
+fn order(
     passes: &[ResolvedPass],
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &LinkOptions,
 ) -> Result<Vec<PieceOrder>, PlanError> {
+    scheduled(passes, job, env, options).map(|(steps, _)| steps)
+}
+
+pub(super) fn scheduled(
+    passes: &[ResolvedPass],
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &LinkOptions,
+) -> Result<(Vec<PieceOrder>, Regions), PlanError> {
     let mut graph = Graph::new(passes.len());
     let mut last_of_pass = BTreeMap::<_, usize>::new();
     let mut pieces: Vec<Piece> = Vec::with_capacity(passes.len());
@@ -146,7 +177,7 @@ pub(super) fn order(
             })
             .collect()
     };
-    let balance = |mut schedule: Vec<PieceOrder>| {
+    let balance = |mut schedule: Vec<PieceOrder>| -> Result<_, PlanError> {
         if let Some(balance) = options
             .schedule
             .winding_balance
@@ -175,14 +206,14 @@ pub(super) fn order(
     });
     let mode = if options.schedule.ordering == OrderingMode::AsPrepared {
         if passes.iter().any(|pass| pass.info.prepared_entry) {
-            return Ok(given());
+            return Ok((given(), Regions::new(0)));
         }
         OrderingMode::AsGiven
     } else {
         options.schedule.ordering
     };
     if mode == OrderingMode::AsGiven && depth_ordered {
-        return balance(given());
+        return Ok((balance(given())?, Regions::new(0)));
     }
     let by_region = matches!(
         mode,
@@ -238,7 +269,7 @@ pub(super) fn order(
         })?;
     }
     if mode == OrderingMode::AsGiven && graph.respects_input() {
-        return balance(given());
+        return Ok((balance(given())?, regions));
     }
     graph.deduplicate();
 
@@ -249,17 +280,20 @@ pub(super) fn order(
         &footprints,
         period,
     );
-    let nearest = options.schedule.ordering == OrderingMode::ShortestLink;
+    let nearest = matches!(
+        mode,
+        OrderingMode::ShortestLink | OrderingMode::ContinuousRows
+    );
     let mut result = graph.schedule(&pieces, &priority, nearest, job, env)?;
     if nearest {
         improve(&graph, &pieces, &mut result, job, env)?;
         let input_priority: Vec<_> = (0..pieces.len()).collect();
         let baseline = graph.schedule(&pieces, &input_priority, false, job, env)?;
         if link_length(&pieces, &baseline) < link_length(&pieces, &result) {
-            return balance(baseline);
+            return Ok((balance(baseline)?, regions));
         }
     }
-    balance(result)
+    Ok((balance(result)?, regions))
 }
 
 impl WindingBalance {
@@ -413,7 +447,7 @@ impl Graph {
             let (key, reversed) = result
                 .last()
                 .zip(nearest.as_ref())
-                .and_then(|(&last, tree)| tree.nearest(endpoint(pieces, last, false)))
+                .and_then(|(&last, tree)| tree.nearest(piece_tip(pieces, last, false)))
                 .unwrap_or((first, false));
             let index = key.1;
             ready.remove(&key);
@@ -619,7 +653,9 @@ fn priority(
         OrderingMode::ByDepth => {
             indices.sort_by(|&a, &b| depth(a, b).then_with(|| key(a).cmp(&key(b))))
         }
-        OrderingMode::ShortestLink => indices.sort_by_key(|&index| key(index)),
+        OrderingMode::ShortestLink | OrderingMode::ContinuousRows => {
+            indices.sort_by_key(|&index| key(index))
+        }
         OrderingMode::ByRegion | OrderingMode::InsideOut | OrderingMode::OutsideIn => {
             let roots: Vec<_> = indices.iter().map(|&i| regions.root(i)).collect();
             let mut minima = vec![None; pieces.len()];
@@ -662,12 +698,12 @@ fn priority(
     rank
 }
 
-fn endpoint(pieces: &[Piece], step: PieceOrder, start: bool) -> Point3 {
+fn piece_tip(pieces: &[Piece], step: PieceOrder, start: bool) -> Point3 {
     pieces[step.index].ends[usize::from(start == step.reversed)]
 }
 
 fn distance(pieces: &[Piece], a: PieceOrder, b: PieceOrder) -> f64 {
-    endpoint(pieces, a, false).distance(endpoint(pieces, b, true))
+    piece_tip(pieces, a, false).distance(piece_tip(pieces, b, true))
 }
 
 fn link_length(pieces: &[Piece], steps: &[PieceOrder]) -> f64 {
@@ -963,7 +999,7 @@ fn visit_overlaps(
 #[path = "../../tests/link/order_tests.rs"]
 mod tests;
 
-struct Regions {
+pub(super) struct Regions {
     parent: Vec<usize>,
     size: Vec<usize>,
 }

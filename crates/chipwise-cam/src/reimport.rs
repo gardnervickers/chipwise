@@ -447,13 +447,14 @@ pub fn renumber_settings(
     let mut lost = Vec::new();
     let mut replacements = Vec::new();
     for (key, value) in values.iter() {
-        let setting = fields::LINKED_MEASUREMENTS
-            .into_iter()
-            .map(|(_, pick)| pick)
+        let setting = fields::PART_POINTS
+            .iter()
+            .copied()
             .chain([
                 &fields::START_POINT,
                 &fields::PROFILE_ENTRY,
                 &fields::BOUNDARY,
+                &fields::CONTAINMENT,
                 &fields::AVOID,
             ])
             .find(|field| key == field.native || key == field.client);
@@ -721,6 +722,14 @@ mod tests {
                     .unwrap(),
                     ..crate::Operation::new(crate::spec::OpKind::OutsideProfile)
                 },
+                crate::Operation {
+                    id: "surface-finish".into(),
+                    group_overrides: serde_json::from_value(serde_json::json!([
+                        {"selector":{"faces":[wall]},"params":{"machineOverOpenings":false}}
+                    ]))
+                    .unwrap(),
+                    ..crate::Operation::new(crate::spec::OpKind::ParallelFinish)
+                },
             ],
             ..Job::default()
         };
@@ -735,6 +744,12 @@ mod tests {
             job.operations[1].group_overrides[0].selector.faces,
             [chipwise_geom::FaceId(moved_wall as u32)]
         );
+        let surface = &job.operations[2].group_overrides[0];
+        assert_eq!(
+            surface.selector.faces,
+            [chipwise_geom::FaceId(moved_wall as u32)]
+        );
+        assert_eq!(surface.params["machineOverOpenings"].as_bool(), Some(false));
         let mut unreconciled = Job::default();
         let mut wall_operation = job.operations[1].clone();
         wall_operation.group_overrides[0].selector.faces = vec![chipwise_geom::FaceId(9999)];
@@ -822,6 +837,33 @@ mod tests {
             serde_json::json!({"faces":[4],"edges":["7","edge-7"],
             "name":"face-2"})
         );
+    }
+
+    #[test]
+    fn picked_containment_remaps_edges_or_reports_detachment() {
+        let part = analyse_step(BLIND_HOLE).unwrap();
+        let found = Matches {
+            edges: BTreeMap::from([(2, 7), (3, 5)]),
+            ..matches(&part, &part)
+        };
+        let mut linked = serde_json::from_value(serde_json::json!({
+            "containment": {"edges": ["edge-2", "edge-3"]},
+            "boundary": {"source": {"kind": "edgeLoop", "edges": ["edge-2"]}}
+        }))
+        .unwrap();
+        assert!(renumber_settings(&mut linked, &found).is_empty());
+        assert_eq!(
+            linked["containment"]["edges"],
+            serde_json::json!(["edge-7", "edge-5"])
+        );
+        assert_eq!(
+            linked["boundary"]["source"]["edges"],
+            serde_json::json!(["edge-7"])
+        );
+        linked["containment"]["edges"][1] = serde_json::json!("edge-999");
+        let before = linked.clone();
+        assert!(!renumber_settings(&mut linked, &found).is_empty());
+        assert_eq!(linked, before);
     }
 
     #[test]

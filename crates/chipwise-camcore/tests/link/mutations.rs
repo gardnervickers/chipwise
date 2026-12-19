@@ -337,6 +337,12 @@ fn finish_stock_refuses_excess_height_with_a_midspan_off_axis_witness() {
     let point = error.location.unwrap();
     assert!(point.x.abs() < 0.01 && (0.1..0.2).contains(&point.y));
     assert_eq!(point.z, 0.0);
+    // The witness is off-axis. The uncut path remains on the original row.
+    let trace = &error.omitted.as_deref().unwrap().traces[0];
+    assert_eq!(trace.code.as_str(), "plan.finish_stock");
+    assert!(trace.tips.iter().all(|tip| tip[1] == 0.0));
+    assert_eq!(trace.tips[0], (-Point3::X).to_array());
+    assert_eq!(trace.tips.last(), Some(&Point3::X.to_array()));
     let evidence = error.finish_stock.expect("depth evidence");
     assert_eq!(evidence.dimension, FinishStockLimit::Depth);
     assert!((evidence.observed_mm.unwrap() - 1.).abs() < 0.005);
@@ -433,6 +439,10 @@ fn finish_stock_unresolved_wall_sweep_has_no_excess_measurement() {
     assert_eq!(evidence.observed_mm, None);
     let finding = error.finding();
     assert_eq!(finding.code.as_str(), "plan.finish_stock_unresolved");
+    assert_eq!(
+        error.omitted.as_deref().unwrap().traces[0].code,
+        finding.code
+    );
     assert_eq!(finding.class, chipwise_finding::Class::Inconclusive);
     assert_eq!(finding.observed, None);
     assert_eq!(finding.at.unwrap().xyz, error.location.unwrap().to_array());

@@ -7,7 +7,7 @@ import { heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 import { Trail, headAt } from './trail.js';
-import { LOOKS, LineOverlay, faceLooks } from './overlays.js';
+import { LOOKS, LineOverlay, SURFACE_PATCH_COLOR, faceLooks } from './overlays.js';
 
 const V3 = THREE.Vector3;
 const ease = (t) => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
@@ -278,6 +278,7 @@ export class Viewport extends EventTarget {
   clearSetups(keep = []) {
     for (const [id, s] of this.setups) {
       if (keep.includes(id)) continue;
+      if (this.surfacePatches?.parent === s.group) this.setSurfacePatches(null);
       dispose(s.group); dispose(s.fixtures);
       s.volume?.dispose();
       this.work.remove(s.group); this.fixtures.remove(s.fixtures);
@@ -597,6 +598,53 @@ export class Viewport extends EventTarget {
       this.axis.renderOrder = 11;
       this.work.add(this.axis);
     }
+    this.dirty();
+  }
+
+  // Rejected cutting samples are neither machine moves nor collision
+  // stops. Dots show only positions the planner supplied, through the part.
+  setCutGaps(id, causes = []) {
+    if (this.cutGaps) {
+      this.cutGaps.removeFromParent();
+      dispose(this.cutGaps);
+      this.cutGaps = null;
+      this.dirty();
+    }
+    if (!id || !causes.some(cause => cause.points.length)) return;
+    const group = this.cutGaps = new THREE.Group();
+    for (const {points, color} of causes) {
+      if (!points.length) continue;
+      const dots = new THREE.Points(
+        new THREE.BufferGeometry().setFromPoints(points.map(p => new V3(...p))),
+        new THREE.PointsMaterial({color, size:4, sizeAttenuation:false, transparent:true, depthTest:false, depthWrite:false}));
+      dots.renderOrder = 10;
+      group.add(dots);
+    }
+    group.visible = !this.live;
+    this.setup(id).group.add(group);
+    this.dirty();
+  }
+
+  // Virtual target triangles in part coordinates, below the face highlights.
+  // They stay outside the part pick list and obey the part's depth occlusion.
+  setSurfacePatches(id, frame, mesh) {
+    if (this.surfacePatches) {
+      this.surfacePatches.removeFromParent();
+      dispose(this.surfacePatches);
+      this.surfacePatches = null;
+      this.dirty();
+    }
+    if (!id || !mesh?.triangles.length) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(mesh.vertices.flat(), 3));
+    geometry.setIndex(mesh.triangles.flat());
+    const patches = this.surfacePatches = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+      color:SURFACE_PATCH_COLOR, opacity:.64, transparent:true, depthWrite:false, side:THREE.DoubleSide,
+    }));
+    patches.applyMatrix4(workFromModel(frame));
+    patches.renderOrder = 3;
+    patches.visible = !this.live;
+    this.setup(id).group.add(patches);
     this.dirty();
   }
 
@@ -933,8 +981,13 @@ export class Viewport extends EventTarget {
 
   // While a toolpath's picks are being made, the part stands clear: no
   // stock left over it and no tool in front of it, and its path is faint.
-  setPicking(on) {
-    if (this.picking === Boolean(on)) return;
+  setPicking(on, picker = null) {
+    // A scrub can reveal stock while the Geometry tab stays open. Starting
+    // another pick needs the model clear again. Ordinary redraws during the
+    // same pick must leave the playhead and the display preferences alone.
+    const entering = picker != null && picker !== this.activePicker;
+    this.activePicker = picker;
+    if (this.picking === Boolean(on) && !entering) return;
     this.picking = Boolean(on);
     if (this.picking) {
       this.revealed = false;
@@ -966,6 +1019,14 @@ export class Viewport extends EventTarget {
   // or playback shows the actual machine pose, including when paused.
   setLive(live) {
     this.live = live;
+    if (this.cutGaps) {
+      this.cutGaps.visible = !live;
+      this.dirty();
+    }
+    if (this.surfacePatches) {
+      this.surfacePatches.visible = !live;
+      this.dirty();
+    }
     if (this.pickDirection) {
       this.pickDirection.visible = !live;
       this.dirty();

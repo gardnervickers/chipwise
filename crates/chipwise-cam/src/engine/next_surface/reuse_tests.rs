@@ -55,9 +55,14 @@ impl Dome {
             .unwrap()
             .id
             .clone();
-        let Value::Object(overrides) = overrides else {
+        let Value::Object(mut overrides) = overrides else {
             unreachable!()
         };
+        // These tests intentionally disable roughing and exercise distinct
+        // ramp and plunge rates in a full blank. Ask for that entry policy.
+        overrides.insert("allow_finish_ramps".into(), json!(true));
+        overrides.insert("ramp_angle_deg".into(), json!(10.0));
+        overrides.insert("finish_leads".into(), json!("none"));
         let finish = job
             .add_operation(
                 "parallel",
@@ -222,6 +227,36 @@ fn parallel(feed: Option<f64>, faced: bool) -> (Dome, Planned) {
         overrides[FEED.key()] = json!(feed);
     }
     Dome::new(overrides, faced)
+}
+
+/// Surface access and allowance are planning inputs, even when the
+/// selected seam or link ultimately happens to be the same.
+#[test]
+fn surface_access_and_allowance_edits_match_an_independent_plan() {
+    let (mut dome, _) = parallel(None, false);
+    let mut edits = Vec::new();
+    for (name, value) in [
+        ("finish_leads", json!("auto")),
+        ("finish_start", json!([7., -4., 1.])),
+        ("finish_end", json!([-4., 2., 3.])),
+        ("stock_to_leave_mm", json!(0.15)),
+        ("allow_finish_ramps", json!(false)),
+    ] {
+        edits.push((name, value));
+        let job = dome.edited(&edits);
+        let (warm, replanned) = dome.replans(&job);
+        assert!(replanned, "expected {name} to invalidate the earlier plan");
+        if name != "allow_finish_ramps" {
+            dome.path(&warm);
+        }
+        assert!(
+            bytes(&warm) == dome.fresh(&job),
+            "warm/fresh mismatch after {name}"
+        );
+        let (again, replanned) = dome.replans(&job);
+        assert!(!replanned, "unchanged plan was rebuilt after {name}");
+        assert!(bytes(&warm) == bytes(&again));
+    }
 }
 
 /// An edit of feed, plunge and spindle speed reuses the finish with the new
