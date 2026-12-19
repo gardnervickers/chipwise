@@ -1,11 +1,8 @@
-// The segments layer: toolpaths as fine lines, each move in the colour of
-// its type over a thin navy keyline, so a path reads over the part, the
-// picks, the stock and the background alike. The path in focus is drawn
-// dimmer ahead of the playhead and bright behind it; rapids stay quiet.
-// While the cutter plays with its own trail (trail.js), the path stays
-// behind it as context: narrower and fainter, the fainter the denser.
+// Static paths are a translucent drawing over the part. Projected density
+// sets the pen weight. A stencil bounds the accumulated opacity even when
+// hundreds of strokes converge. The live trail (trail.js) stays bold.
 import * as THREE from 'three';
-import { moveColor } from './moves.js';
+import { MOVES, moveColor } from './moves.js';
 
 const GHOST = new THREE.Color(0x8fd6ff);
 // Draw order of the paths and the trail over them. Three sorts first by the
@@ -15,23 +12,22 @@ export const PATH_ORDER = 5;
 const RAPID_FEED = 5000;
 // The keyline, the viewport's darkest navy.
 export const KEYLINE = 0x081528;
-// Widths in CSS pixels: the coloured core behind and ahead of the playhead,
-// and the keyline each side of it. A rapid is drawn at .65 of a cut's
-// width and strength (its weight, out of 255).
-export const WIDTH = {trail:2.2, ahead:1.7, edge:.75};
+// CSS pixels, independent of the drawing buffer's device pixel ratio.
+export const WIDTH = {trail:1.55, ahead:1, edge:.42};
 export const RAPID_WEIGHT = Math.round(.65*255);
 // A move ahead of the playhead keeps this much of its colour, faded toward
 // white: a touch paler than the trail, and narrower.
 export const AHEAD = .89;
 // Opacity of the core behind and ahead of the playhead, and of the keyline.
-// Picking lightens the keyline only, so a path still reads on lit faces.
-export const LOOKS = {shown:[1, 1, .85], quiet:[1, .98, .79], ghost:[.85, .85, .6]};
+// Even if two distant surfaces share a path and only one is edge-on, keep
+// (1 - core) * (1 - keyline) >= 1/4 of the face, >= 1/2 while picking.
+export const LOOKS = {shown:[.65, .55, .28], quiet:[.38, .33, .18], ghost:[.62, .55, .28]};
 // A path as context behind a trail: when it crosses its own box at most
 // `passes[0]` times it is drawn as `sparse`, from `passes[1]` on as `dense`,
 // and in between on a log scale. Each gives the core's opacity, the
 // keyline's share of it and the scale of the path's line widths: a dense
 // path recedes most, so the trail reads over it.
-export const CONTEXT = {sparse:{alpha:.7, keyline:.65, lineScale:.7}, dense:{alpha:.2, keyline:.45, lineScale:.55}, passes:[4, 150]};
+export const CONTEXT = {sparse:{alpha:.65, keyline:.43, lineScale:.7}, dense:{alpha:.2, keyline:.45, lineScale:.55}, passes:[4, 150]};
 
 // The context look and line scale of a path whose length is `passes`
 // times its box's diagonal.
@@ -41,6 +37,27 @@ export function context(passes) {
   const {sparse, dense} = CONTEXT, at = (a, b) => a + (b - a)*k;
   const a = at(sparse.alpha, dense.alpha);
   return {look:[a, a*.85, a*at(sparse.keyline, dense.keyline)], lineScale:at(sparse.lineScale, dense.lineScale)};
+}
+
+// Project the three face areas of the cut envelope into the view. Area
+// divided by stroke length estimates average row spacing. It is only a
+// rough guide on curved surfaces, disjoint regions and multiple levels.
+// This only sets contrast: no move is sampled out or geometrically offset.
+// Measure in CSS pixels at the centre of the cuts in their own setup frame.
+export function pathDetail(box, length) {
+  const size = box.getSize(new THREE.Vector3());
+  if (length <= 4*size.length()) return () => 1;
+  const area = new THREE.Vector3(size.y*size.z, size.x*size.z, size.x*size.y).divideScalar(length);
+  const centre = box.getCenter(new THREE.Vector3());
+  const mv = new THREE.Matrix4(), point = new THREE.Vector3();
+  return (matrix, camera, height) => {
+    mv.multiplyMatrices(camera.matrixWorldInverse,matrix);
+    const m = mv.elements;
+    const depth = camera.isPerspectiveCamera ? Math.max(camera.near, -point.copy(centre).applyMatrix4(mv).z) : 1;
+    const spacing = area.x*Math.abs(m[2]) + area.y*Math.abs(m[6]) + area.z*Math.abs(m[10]);
+    const pixels = spacing * height * camera.projectionMatrix.elements[5] / (2*depth);
+    return THREE.MathUtils.smoothstep(pixels,1,8);
+  };
 }
 
 const glsl = (n) => n.toFixed(4);
@@ -65,7 +82,11 @@ export const LINE = `uniform vec2 screen; uniform float ratio;
     vec4 a = projectionMatrix*s, b = projectionMatrix*e;
     vec2 d = normalize((b.xy/b.w - a.xy/a.w)*screen + 1e-9);
     radius = r;
+    #ifdef MULTISAMPLE
+    float reach = radius;
+    #else
     float reach = radius + 1.;
+    #endif
     vec4 p = position.x > .5 ? b : a;
     vec2 off = vec2(-d.y, d.x)*position.y*reach + d*(position.x*2. - 1.)*radius;
     gl_Position = p + vec4(off*2./screen*p.w, 0., 0.);
@@ -73,25 +94,34 @@ export const LINE = `uniform vec2 screen; uniform float ratio;
   }`;
 // Colours are sRGB bytes, written out as they are.
 const vertexShader = `attribute vec3 start; attribute vec3 end; attribute vec4 tint; attribute float segment;
-  uniform float done; uniform vec3 look; uniform float lineScale;
+  uniform float done; uniform vec3 look; uniform float lineScale; uniform bool travel; uniform float detail;
   ${LINE}
   void main() {
+    bool transfer = tint.a < 1.;
+    if (transfer && !travel) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
     bool past = segment < done;
     float r = (past ? ${glsl(WIDTH.trail)} : ${glsl(WIDTH.ahead)})*tint.a*ratio*.5*lineScale;
-    float strength = mix(.4, 1., tint.a);
+    float strength = (transfer ? .55 : 1.) * mix(.65, 1., detail);
     #ifdef KEYLINE
-    r += ${glsl(WIDTH.edge)}*tint.a*ratio*lineScale;
-    shade = vec4(${NAVY}, look.z*strength);
+    r += ${glsl(WIDTH.edge)}*tint.a*ratio*lineScale*detail;
+    shade = vec4(${NAVY}, look.z*strength*mix(.6,1.,detail));
     #else
     shade = vec4(past ? tint.rgb : mix(vec3(1.), tint.rgb, ${glsl(AHEAD)}), (past ? look.x : look.y)*strength);
     #endif
-    place(start, end, r);
+    place(start, end, r*mix(.65, 1., detail));
   }`;
 export const fragmentShader = `varying vec4 shade; varying float across; varying float radius;
   void main() {
-    float cover = clamp(radius + .5 - abs(across), 0., 1.);
-    if (cover <= 0.) discard;
+    #ifdef MULTISAMPLE
+    gl_FragColor = shade;
+    #else
+    float cover = clamp(radius + .5 - abs(across), 0., min(1.,2.*radius));
+    if (cover <= .05) discard;
     gl_FragColor = vec4(shade.rgb, shade.a*cover);
+    #endif
   }`;
 // One quad, drawn once per segment.
 export function segmentQuad(geometry) {
@@ -101,13 +131,15 @@ export function segmentQuad(geometry) {
 }
 
 // Small instances can cost as much as separate draws in software WebGL.
-// Give both passes a continuous triangle stream with the same four corners,
-// endpoint pairs, and shade per segment. Keep the dynamic trail independent.
-function pathGeometry(positions, tint) {
+// Give both passes a continuous triangle stream. Index the cuts and entries
+// before travel so an earlier rapid can't mask the cut it crosses in the
+// stencil. All vertex attributes, including playhead order, stay chronological.
+function pathGeometry(positions, tint, cutting) {
   const n = positions.length/6;
   const ends = new Float32Array(n*24), colors = new Uint8Array(n*16);
   const corners = new Int8Array(n*12), order = new Float32Array(n*4);
   const indices = n*4 < 65536 ? new Uint16Array(n*6) : new Uint32Array(n*6);
+  let nextCut = 0, nextTravel = cutting;
   for (let i = 0; i < n; i++) {
     const v = i*4, o = i*6;
     for (let j = 0; j < 4; j++) {
@@ -118,8 +150,9 @@ function pathGeometry(positions, tint) {
       for (let d = 0; d < 6; d++) ends[k*6+d] = positions[o+d];
       for (let d = 0; d < 4; d++) colors[k*4+d] = tint[v+d];
     }
-    indices[o] = v; indices[o+1] = v+1; indices[o+2] = v+2;
-    indices[o+3] = v; indices[o+4] = v+2; indices[o+5] = v+3;
+    const at = (tint[v+3] === 255 ? nextCut++ : nextTravel++)*6;
+    indices[at] = v; indices[at+1] = v+1; indices[at+2] = v+2;
+    indices[at+3] = v; indices[at+4] = v+2; indices[at+5] = v+3;
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setIndex(new THREE.BufferAttribute(indices,1));
@@ -133,15 +166,17 @@ function pathGeometry(positions, tint) {
 }
 
 export class PathLayer {
-  constructor({ghost = false} = {}) {
+  constructor({ghost = false, multisample = false} = {}) {
     this.group = new THREE.Group();
     this.group.renderOrder = PATH_ORDER;
     this.ghost = ghost;
+    this.multisample = multisample;
     this.ops = new Map();
     this.focused = null;
     this.times = new Map();
     this.quieted = false;
     this.subdued = false;
+    this.travel = {value:true};
     // The drawing buffer in device pixels and device pixels per CSS pixel,
     // read from the renderer as each path is drawn.
     this.screen = {value:new THREE.Vector2(800, 600)};
@@ -183,7 +218,8 @@ export class PathLayer {
     }
     // Each move's colour converted to sRGB once, not once per segment.
     const hexes = new Map();
-    let length = 0;
+    const cuts = new THREE.Box3(), point = new THREE.Vector3();
+    let length = 0, cutLength = 0, cutting = 0;
     for (let i = 0; i < n; i++) {
       const rapid = kinds?.[i] === 'rapid';
       const move = moves[i] ?? kinds?.[i];
@@ -191,37 +227,55 @@ export class PathLayer {
       if (hex === undefined) hexes.set(move, hex = (this.ghost ? GHOST : moveColor(move)).getHex());
       const t = i*4;
       tint[t] = hex >> 16 & 255; tint[t+1] = hex >> 8 & 255; tint[t+2] = hex & 255;
-      tint[t+3] = rapid || move === 'rapid' ? RAPID_WEIGHT : 255;
+      const travel = rapid || MOVES[move]?.travel;
+      tint[t+3] = travel ? RAPID_WEIGHT : 255;
       const o = i*6;
       const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);
+      if (!travel) {
+        cutting++;
+        cuts.expandByPoint(point.fromArray(positions,o));
+        cuts.expandByPoint(point.fromArray(positions,o+3));
+        cutLength += len;
+      }
       cumulative[i+1] = cumulative[i]+len/(rapid ? RAPID_FEED : feeds[i]);
       length += len;
     }
-    const geometry = pathGeometry(positions, tint);
+    const geometry = pathGeometry(positions, tint, cutting);
     geometry.boundingBox = new THREE.Box3().setFromArray(positions);
     geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
     // How many times the path crosses its own box: how dense it reads.
     const passes = length/Math.max(1e-9, geometry.boundingBox.min.distanceTo(geometry.boundingBox.max));
     // Segments before `done` are behind the playhead.
-    const uniforms = {screen:this.screen, ratio:this.ratio, done:{value:this.focused == null ? n : 0}, look:{value:new THREE.Vector3()}, lineScale:{value:1}};
+    const detail = pathDetail(cuts,cutLength);
+    const uniforms = {screen:this.screen, ratio:this.ratio, travel:this.travel, detail:{value:1},
+      done:{value:this.focused == null ? n : 0}, look:{value:new THREE.Vector3()}, lineScale:{value:1}};
     this.style(uniforms, passes);
     // The whole path's keyline first, then its colours over it, so no
     // keyline crosses a colour of its own path.
     const [edge, core] = [true, false].map((keyline, k) => {
+      // Cap ink per sample across the entire setup. Repeated visits and
+      // head-on rows mustn't turn into an opaque sheet. The trail and
+      // selection overlays remain independent of these two stencil bits.
+      const bit = (keyline ? 1 : 2) << (this.ghost ? 2 : 0);
+      const defines = keyline ? {KEYLINE:''} : {};
+      if (this.multisample) defines.MULTISAMPLE = '';
       const mesh = new THREE.Mesh(geometry,new THREE.ShaderMaterial({uniforms,vertexShader,fragmentShader,
-        defines:keyline ? {KEYLINE:''} : {},transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true}));
+        stencilWrite:true, stencilFunc:THREE.NotEqualStencilFunc, stencilRef:bit,
+        stencilFuncMask:bit, stencilWriteMask:bit, stencilZPass:THREE.ReplaceStencilOp,
+        defines,transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true}));
       mesh.renderOrder = PATH_ORDER+k;
       mesh.frustumCulled = false;
       mesh.raycast = () => {};
       mesh.visible = this.focused == null;
-      mesh.onBeforeRender = (renderer) => {
+      mesh.onBeforeRender = (renderer, _scene, camera) => {
         renderer.getDrawingBufferSize(this.screen.value);
         this.ratio.value = renderer.getPixelRatio();
+        uniforms.detail.value = detail(mesh.matrixWorld,camera,this.screen.value.y/this.ratio.value);
       };
       return mesh;
     });
     this.group.add(edge,core);
-    this.ops.set(id,{edge,core,uniforms,cumulative,n,passes});
+    this.ops.set(id,{edge,core,uniforms,cumulative,n,passes,cuts});
     if (focused) this.focus(id, this.focusT);
   }
 
@@ -286,5 +340,10 @@ export class PathLayer {
 
   focusBounds() {
     return this.ops.get(this.focused)?.edge.geometry.boundingBox ?? null;
+  }
+
+  cutBounds() {
+    const box = this.ops.get(this.focused)?.cuts;
+    return box && !box.isEmpty() ? box : null;
   }
 }

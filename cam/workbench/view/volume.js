@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { atTime, volumeBrickSize } from '../sim.js';
 
 const UPLOAD_BYTES = 2*1024*1024;
-const AMBER = new THREE.Color(0xffa424);
+const AMBER = new THREE.Color(0xd49056);
 
 // Stock left over the part, in mm, and its colour: green where the part is
 // nearly reached, through yellow and orange to red for thick stock. Colours
@@ -428,7 +428,11 @@ const fragmentShader = `
     bool oriented = dot(g, g) > 1e-7;
     vec3 outward = oriented ? normalize(-g / pitch) : vec3(0.0);
     vec3 n = oriented ? normalize(normalFromLocal * outward) : vec3(0.0);
-    float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
+    // A darker, more directional finish separates stock from the bright
+    // cutting lines. The quantitative thickness palette keeps its lighting.
+    float sky = .5 + .5 * n.z;
+    float key = max(0., dot(n, normalize(vec3(1., -3., 5.))));
+    float light = heat ? .62 + .22 * sky + .3 * key : .36 + .28 * sky + .48 * key;
     vec3 color = heat ? stockColor(thickness(hv, outward)) : amber;
     fragColor = linearToOutputTexel(vec4(color * light, 1.0));
     // MODEL cells are already excluded from the field. Depth-test the actual

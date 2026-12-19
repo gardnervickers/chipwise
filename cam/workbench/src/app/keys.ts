@@ -76,7 +76,11 @@ export function onKey(e: KeyboardEvent) {
   // while picking.
   if ((e.key === 'Delete' || e.key === 'Backspace') && deletesToolpath(target)) { e.preventDefault(); opAct('delete'); return; }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openActiveAdder(); return; }
-  if (target.closest?.('button,summary')) return;
-  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'f') viewport.fit();
+  // Selecting a toolpath leaves its row button focused. Space activates
+  // that control, but the operator can still frame the selected cuts.
+  if (e.key === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey
+    && !e.isComposing && !e.defaultPrevented && !target.isContentEditable) {
+    viewport.fit();
+  }
+  if (e.key === ' ' && !target.closest?.('button,summary')) { e.preventDefault(); togglePlay(); }
 }

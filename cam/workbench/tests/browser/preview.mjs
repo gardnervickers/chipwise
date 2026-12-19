@@ -10,6 +10,7 @@
 // cannot be exported: GET /file on it is refused, so a preview is read
 // through its job readout.
 import assert from 'node:assert/strict';
+import { hasPlan } from '../../contracts/status.js';
 
 const path = (response) => new URL(response.url()).pathname;
 const api = (url, rest) => new URL(`/api/jobs${rest}`, url).href;
@@ -34,12 +35,13 @@ export const inputsOf = (job) => job.setups.flatMap((setup) => setup.ops.map((op
   set:Object.fromEntries(Object.entries(op.params ?? {}).filter(([, p]) => p?.source === 'override').map(([key, p]) => [key, p.value])),
 })));
 
-// Reads a job until `check` holds on a plan made for its current revision.
+// Wait for publication, including a plan reused by this edit. Each caller
+// checks the authored change against the current job, not the plan's age.
 export async function jobWhen(page, url, id, check = () => true, tries = 750) {
   for (let i = 0; i < tries; i++) {
     const job = await readJob(page, url, id);
     if (job.planError) throw new Error(JSON.stringify(job.planError));
-    if (job.planRevision === job.rev && !job.planning && check(job)) return job;
+    if (hasPlan(job) && check(job)) return job;
     await page.waitForTimeout(200);
   }
   throw new Error(`job ${id} did not reach the expected state`);

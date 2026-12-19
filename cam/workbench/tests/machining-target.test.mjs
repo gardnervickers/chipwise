@@ -184,6 +184,34 @@ test('cut gaps follow only the focused completed revision, including a refusal',
   assert.equal(inspectCutGaps(S.doc.ops.get('hole')), false);
 });
 
+test('reused plans show the current surface and omissions until the next edit starts', async t => {
+  t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});
+  const mesh = {vertices:[[0, 0, 1], [1, 0, 1], [0, 2, 1]], triangles:[[0, 1, 2]]};
+  const target = resolvedTarget({kind:'parallel', surfacePatchCount:1, surfacePatchMesh:mesh});
+  const snapshot = rev => {
+    const job = targetSnapshot('reuse', rev, target);
+    job.planRevision = 3;
+    const op = job.setups[0].ops[0];
+    op.status = 'generated';
+    op.readouts.cutOmissions = {count:1, causes:[{code:'plan.finish_stock',count:1}]};
+    return job;
+  };
+  api.job = async () => snapshot(3);
+  await attach('reuse');
+  S.selected = 'hole';
+  const previous = S.doc.ops.get('hole');
+  apply(snapshot(5));
+  S.geometryTab = 'hole';
+  const current = S.doc.ops.get('hole');
+  assert.equal(inspectTarget(previous), null);
+  assert.equal(inspectCutGaps(previous), false);
+  assert.equal(surfacePatchPreview(inspectTarget(current)), mesh);
+  assert.ok(inspectCutGaps(current));
+  onEvent({type:'rev', rev:6, state:'planning'});
+  assert.equal(inspectTarget(current), null);
+  assert.equal(inspectCutGaps(current), false);
+});
+
 test('surface patches follow Geometry and only the current target attempt', async t => {
   t.mock.timers.enable({apis:['setTimeout','setInterval','Date']});
   const mesh = {vertices:[[0, 0, 2], [1, 0, 2], [0, 1, 3]], triangles:[[0, 1, 2]]};

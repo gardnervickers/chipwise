@@ -1389,12 +1389,11 @@ export function syncSnaps() {
 }
 
 // While the Stock tab is open, the stock is drawn round the part, as it
-// will be after a handle drag still under way. Otherwise the stock of the
-// setup in view stays outlined while toolpaths are made, unless the stock
-// layer is off.
+// will be after a handle drag still under way. Outside setup the stock
+// envelope is an optional reference, separate from remaining material.
 function stockBox() {
   const panel = S.panel?.kind === 'setup' && S.panel.tab === 'stock' ? setupOf() : null;
-  const setup = panel || viewport.layers.stock && S.job?.setups.find((x) => x.id === viewport.active);
+  const setup = panel || (S.panel?.kind === 'setup' || viewport.layers.guides) && S.job?.setups.find((x) => x.id === viewport.active);
   if (!setup?.stockBounds) return [];
   const stock = stockNow();
   if (panel && S.job?.setups[0]?.id === panel.id) {

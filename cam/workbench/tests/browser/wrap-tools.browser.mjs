@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { hasPlan } from '../../contracts/status.js';
 import { applyPreview, assertBaseUntouched, expectOk, inputsOf, jobWhen, previewStarted } from './preview.mjs';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
@@ -24,7 +25,7 @@ test('wrapped engraving offers compatible tools and clears the cutter on reset',
     const settled = async () => {
       for (let i = 0; i < 200; i++) {
         const snap = await (await page.request.get(job)).json();
-        if (!snap.planning && (snap.planRevision === snap.rev || !snap.setups?.length && snap.file?.modelBounds)) return snap;
+        if (hasPlan(snap) || (!snap.planning && !snap.setups?.length && snap.file?.modelBounds)) return snap;
         await page.waitForTimeout(50);
       }
       throw new Error('Plan did not settle');

@@ -34,7 +34,7 @@ function Nav() {
     <Cube />
     <div class="vtool" role="toolbar" aria-label="View">
       <IconButton icon="home" label="Home view" onClick={() => v.home()} />
-      <IconButton icon="fit" label="Fit to view (F)" onClick={() => v.fit()} />
+      <IconButton icon="fit" label={v?.pathSelection && lock === 'work' ? 'Fit selected cuts (F)' : 'Fit to view (F)'} onClick={() => v.fit()} />
       <hr />
       <IconButton icon="cube" label={view === 'machine' ? 'Show the part' : 'Show the machine'} pressed={view === 'machine'}
         onClick={act(() => { v.undive(); v.setView(view === 'machine' ? 'part' : 'machine'); })} />
@@ -66,7 +66,7 @@ function Layers() {
     const on = viewport.layers[id] === false;
     viewport.setLayer(id, on);
     if (!on && id === 'lens') lensSig.value = null;
-    if (id === 'stock') syncSnaps();
+    if (id === 'guides') syncSnaps();
     set((n) => n + 1);
   };
   const heat = () => {
@@ -76,17 +76,24 @@ function Layers() {
   };
   const stock = viewport.layers.stock !== false;
   const pitch = stock && viewport.heat && !viewport.transition ? overlayGridPitch() : null;
+  const layer = (id: string, label: string, title?: string, style?: string) =>
+    <button key={id} class={cx('row', style)} title={title} aria-pressed={viewport.layers[id] !== false} onClick={() => toggle(id)}><i />{label}</button>;
   return <div class="layers">
     <InspectionControl display={open} showThickness={pitch !== null} toggleDisplay={() => setOpen(!open)} />
     {!open && pitch !== null && <Scale pitch={pitch} />}
     {open && <div class="pop" role="group" aria-label="Show or hide">
-      {S.manifest.layers.filter((l: any) => l.id !== 'part').map((l: any) => <>
-        <button key={l.id} class={cx('row', l.accent === 'amber' && 'amber')} aria-pressed={viewport.layers[l.id] !== false} onClick={() => toggle(l.id)}><i />{l.label}</button>
+      {S.manifest.layers.map((l: any) => l.id === 'part' ? layer('edges', 'Model edges') : <>
+        {layer(l.id, l.label, undefined, l.accent)}
         {l.id === 'stock' && stock && <>
           <button class="row sub" aria-pressed={viewport.heat} onClick={heat} title="Colour the stock by how thick it stands over the part"><i />By thickness</button>
           {pitch !== null && <Scale pitch={pitch} />}
         </>}
+        {l.id === 'paths' && <>
+          {viewport.layers.paths !== false && layer('travel', 'Travel moves', 'Show links, rapids and retracts in the path. The live cutter trail always follows the motion.', 'sub')}
+          {layer('toolAssembly', 'Tool and holder')}
+        </>}
       </>)}
+      {layer('guides', 'Keep setup guides', 'Keep the work origin and original stock outline in view after setup.')}
     </div>}
   </div>;
 }

@@ -1,31 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import test from 'node:test';
-
-const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
+import { render } from './webgl.mjs';
 
 // Render the actual shader against an opaque part. The camera looks at the
 // same patch before and after a cut, with uncut stock behind the part.
 test('orbiting a paused replay preserves thin stock, thickness colour and occlusion',
   {timeout:30000}, async () => {
-    const { chromium } = require('playwright');
-    const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
-      args:['--enable-unsafe-swiftshader', '--use-angle=swiftshader']});
-    try {
-      const page = await browser.newPage();
-      const modules = new Map();
-      for (const path of ['view/volume.js', 'sim.js', 'vendor/three.module.min.js']) {
-        modules.set('/'+path, await readFile(new URL('../../'+path, import.meta.url)));
-      }
-      await page.route('**/*', (route) => {
-        const path = new URL(route.request().url()).pathname;
-        if (path === '/') return route.fulfill({contentType:'text/html', body:
-          '<script type="importmap">{"imports":{"three":"/vendor/three.module.min.js"}}</script>'});
-        return route.fulfill({contentType:'text/javascript', body:modules.get(path)});
-      });
-      await page.goto('http://workbench.test/');
-      const results = await page.evaluate(async () => {
+    const results = await render(
+      ['view/volume.js','sim.js'], async () => {
         const T = await import('three');
         const {StockVolume} = await import('./view/volume.js');
         const {decodeVolume} = await import('./sim.js');
@@ -90,16 +72,15 @@ test('orbiting a paused replay preserves thin stock, thickness colour and occlus
         renderer.dispose();
         return samples;
       });
-      for (const sample of results) {
-        const {thin,heat,before,after} = sample;
-        const ref = results.find(s => s.thin === thin && s.heat === heat).before;
-        const label = JSON.stringify(sample);
-        assert.ok(Math.max(...before)-Math.min(...before) > 25, label);
-        assert.ok(before.every((v,i) => Math.abs(v-ref[i]) <= 2), label);
-        assert.deepEqual(sample.buried,before,label);
-        assert.ok(after.every(v => Math.abs(v-136) <= 1), label);
-        assert.ok(Math.abs(sample.left-(4-sample.top)) < 1e-9, label);
-        assert.equal(sample.cleared,0,label);
-      }
-    } finally { await browser.close(); }
+    for (const sample of results) {
+      const {thin,heat,before,after} = sample;
+      const ref = results.find(s => s.thin === thin && s.heat === heat).before;
+      const label = JSON.stringify(sample);
+      assert.ok(Math.max(...before)-Math.min(...before) > 25, label);
+      assert.ok(before.every((v,i) => Math.abs(v-ref[i]) <= 2), label);
+      assert.deepEqual(sample.buried,before,label);
+      assert.ok(after.every(v => Math.abs(v-136) <= 1), label);
+      assert.ok(Math.abs(sample.left-(4-sample.top)) < 1e-9, label);
+      assert.equal(sample.cleared,0,label);
+    }
   });

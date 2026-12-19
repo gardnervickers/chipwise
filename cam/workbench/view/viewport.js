@@ -11,7 +11,7 @@ import { LOOKS, LineOverlay, SURFACE_PATCH_COLOR, faceLooks } from './overlays.j
 
 const V3 = THREE.Vector3;
 const ease = (t) => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
-const PART = new THREE.Color(0xc9d3e0), PART_DIM = new THREE.Color(0x8d99ad);
+const PART = new THREE.Color(0xd1deeb);
 const VIEWS = {
   top:[-Math.PI/2,.001], bottom:[-Math.PI/2,Math.PI-.001], front:[-Math.PI/2,Math.PI/2],
   back:[Math.PI/2,Math.PI/2], right:[0,Math.PI/2], left:[Math.PI,Math.PI/2],
@@ -51,6 +51,33 @@ function dispose(object) {
     child.geometry?.dispose();
     for (const material of [child.material].flat().filter(Boolean)) material.dispose();
   });
+}
+
+// The STEP edge strips are separate GLB nodes. Batch them into one depth-
+// tested drawing, without joining strips, drawing tessellation edges or
+// introducing a second picking surface.
+function partEdges(strips) {
+  const count = strips.reduce((n, strip) => n + Math.max(0, strip.geometry.attributes.position.count - 1), 0);
+  if (!count) return null;
+  const pairs = new Float32Array(count*6);
+  const point = new V3();
+  let offset = 0;
+  for (const strip of strips) {
+    const points = strip.geometry.attributes.position;
+    for (let i = 0; i < points.count; i++) {
+      point.fromBufferAttribute(points,i).applyMatrix4(strip.matrixWorld);
+      if (i > 0) { point.toArray(pairs,offset); offset += 3; }
+      if (i+1 < points.count) { point.toArray(pairs,offset); offset += 3; }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(pairs,3));
+  const edges = new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({
+    color:0x15283e, transparent:true, opacity:.56, depthWrite:false,
+  }));
+  edges.raycast = () => {};
+  edges.renderOrder = 1; // before stock and face highlights
+  return edges;
 }
 
 // Setup frames are {originModel, rotation} with rotation row-wise model→work.
@@ -112,13 +139,15 @@ export class Viewport extends EventTarget {
   constructor(canvas, cube) {
     super();
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+    this.renderer = new THREE.WebGLRenderer({canvas,antialias:true,alpha:true,stencil:true});
+    const gl = this.renderer.getContext();
+    this.multisample = gl.getParameter(gl.SAMPLES) > 1;
     this.renderer.setPixelRatio(Math.min(2,devicePixelRatio));
     this.renderer.localClippingEnabled = true;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(30,1,2,20000);
     this.camera.up.set(0,0,1);
-    const hemi = new THREE.HemisphereLight(0xffffff,0x35527e,1.3);
+    const hemi = new THREE.HemisphereLight(0xffffff,0x849bb9,1.15);
     hemi.position.set(0,0,1);
     this.key = new THREE.DirectionalLight(0xffffff,1.6);
     this.fill = new THREE.DirectionalLight(0xcfe4ff,.4);
@@ -133,7 +162,7 @@ export class Viewport extends EventTarget {
     this.stage.add(this.work,this.fixtures);
     this.scene.add(this.stage);
 
-    this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.25,roughness:.42,
+    this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.16,roughness:.54,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
     // A stock body from the file, seen through to the part inside it.
@@ -179,8 +208,8 @@ export class Viewport extends EventTarget {
     this.scene.add(this.tool);
     this.toolModels = new Map();
 
-    this.ghost = new THREE.Group();
-    this.work.add(this.ghost);
+    this.ghostPaths = new PathLayer({ghost:true,multisample:this.multisample});
+    this.work.add(this.ghostPaths.group);
     this.planes = new THREE.Group();
     this.work.add(this.planes);
     this.snaps = new THREE.Group();
@@ -200,7 +229,7 @@ export class Viewport extends EventTarget {
 
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
-    this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.layers = {stock:true, paths:true, fixtures:true, lens:true, edges:true, travel:true, guides:false, toolAssembly:true};
     this.heat = false;
     this.view = 'part';
     this.lock = 'work';
@@ -226,20 +255,46 @@ export class Viewport extends EventTarget {
 
   dirty() { this.need = true; }
 
+  // The setup panel always shows its work origin. Returning to a path
+  // restores the operator's preference without rebuilding the triad.
+  get pinned() { return this.pinnedSetup; }
+
+  set pinned(id) {
+    if (id === this.pinnedSetup) return;
+    this.pinnedSetup = id;
+    for (const s of this.setups.values()) this.syncOrigin(s);
+    this.dirty();
+  }
+
+  syncOrigin(s) {
+    if (s.origin) s.origin.visible = this.layers.guides || this.pinned === s.id;
+  }
+
   // Slow frames (software rendering, a weak GPU, a big stock volume) drop the
   // pixel ratio so the view stays responsive; quick ones earn it back.
-  adaptQuality(ms) {
+  adaptQuality(ms, finished) {
     const best = Math.min(2,devicePixelRatio), now = this.renderer.getPixelRatio();
     this.slow = ms > 120 ? (this.slow ?? 0)+1 : 0;
     this.quick = ms < 12 ? (this.quick ?? 0)+1 : 0;
     let next = now;
     if (this.slow >= 2 && now > .5) next = Math.max(.5,now*.7);
     else if (this.quick >= 90 && now < best) next = Math.min(best,now/.7);
+    this.refineAt = next < best ? finished + 450 : null;
     if (next === now) return;
     this.slow = this.quick = 0;
     this.renderer.setPixelRatio(next);
     this.resize();
     this.need = true;
+  }
+
+  // An idle viewport doesn't produce the 90 quick frames above. Give it
+  // one sharp redraw after the last drag, scrub or slow stock upload.
+  refineStill(now) {
+    if (this.need || this.refineAt == null || now < this.refineAt) return;
+    this.refineAt = null;
+    this.slow = this.quick = 0;
+    this.renderer.setPixelRatio(Math.min(2,devicePixelRatio));
+    this.resize();
   }
 
   get canRenderVolume() { return this.renderer.capabilities.isWebGL2; }
@@ -264,9 +319,10 @@ export class Viewport extends EventTarget {
       fixtures.visible = false;
       this.work.add(group);
       this.fixtures.add(fixtures);
-      const s = {id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer(),trail:new Trail(),volume:null,
+      const s = {id,group,fixtures,part:null,faces:new Map(),paths:new PathLayer({multisample:this.multisample}),trail:new Trail(),volume:null,
         center:new V3(),radius:80,frame:null,top:0};
       this.setups.set(id,s);
+      s.paths.travel.value = this.layers.travel !== false;
       s.paths.focus(this.pathSelection ?? null, null);
       // The trail shows and hides with its setup's paths.
       s.paths.group.add(s.trail.group);
@@ -316,7 +372,7 @@ export class Viewport extends EventTarget {
     s.originSize = size;
     s.originLabel = wcs;
     const origin = new THREE.Group();
-    const r = size*.045;
+    const r = size*.029;
     [[1,0,0,0xff6b6b],[0,1,0,0x7ee081],[0,0,1,0x8fd6ff]].forEach(([x,y,z,color]) => {
       const material = new THREE.MeshBasicMaterial({color,depthTest:false,transparent:true});
       const shaft = new THREE.Mesh(new THREE.CylinderGeometry(r,r,size*.78,10),material);
@@ -347,6 +403,7 @@ export class Viewport extends EventTarget {
       origin.add(sprite);
     }
     s.origin = origin;
+    this.syncOrigin(s);
     s.group.add(origin);
     this.dirty();
   }
@@ -394,11 +451,12 @@ export class Viewport extends EventTarget {
     for (const face of s.faces?.values() ?? []) {
       if (face.mesh) { s.group.remove(face.mesh); face.mesh.geometry.dispose(); }
     }
-    const part = new THREE.Group();
+    const part = new THREE.Group(), strips = [];
     s.faces = new Map();
     scene.updateMatrixWorld(true);
     scene.traverse((node) => {
-      if (!node.isMesh) return;   // edges arrive as line nodes; the shaded mesh reads cleaner without them
+      if (node.isLine) strips.push(node);
+      if (!node.isMesh) return;
       const geometry = node.geometry.clone().applyMatrix4(node.matrixWorld);
       const faceIds = geometry.userData?.faceIds;
       const mesh = new THREE.Mesh(geometry,this.partMaterial);
@@ -406,6 +464,11 @@ export class Viewport extends EventTarget {
       part.add(mesh);
       if (faceIds) this.indexFaces(s,geometry,faceIds);
     });
+    s.edges = partEdges(strips);
+    if (s.edges) {
+      s.edges.visible = this.layers.edges;
+      part.add(s.edges);
+    }
     dispose(scene);
     s.part = part;
     s.group.add(part);
@@ -917,7 +980,7 @@ export class Viewport extends EventTarget {
     } else this.stage.position.set(0,0,0);
     this.tool.position.copy(tip);
     this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
-    this.tool.visible = !this.angleTool && this.layers.paths && !this.toolQuiet() && this.toolKey !== undefined && this.toolKey !== '';
+    this.syncToolVisibility();
     this.head.position.set(0,90,tip.z+120);
   }
 
@@ -1045,18 +1108,31 @@ export class Viewport extends EventTarget {
 
   syncVisibility() {
     const moving = this.transition, quiet = (this.picking || this.editing) && !this.revealed;
+    if (this.ghostPaths) {
+      this.ghostPaths.group.visible = this.layers.paths && !moving;
+      this.ghostPaths.travel.value = this.layers.travel;
+    }
     for (const [id, s] of this.setups) {
       const shown = id === this.active || (moving && s === moving.from);
       const own = moving ? s === moving.from : id === this.active;
       s.group.visible = Boolean(own || (!moving && shown));
       if (s.volume) s.volume.mesh.visible = this.layers.stock && !quiet;
+      if (s.edges) s.edges.visible = this.layers.edges;
+      this.syncOrigin(s);
+      s.paths.travel.value = this.layers.travel !== false;
       s.paths.group.visible = this.layers.paths && !moving;
       s.paths.quiet(Boolean(this.picking));
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
-    this.tool.visible = this.layers.paths && !moving && !this.toolQuiet() && Boolean(this.toolKey);
+    this.syncToolVisibility();
     this.syncHolder();
     this.dirty();
+  }
+
+  syncToolVisibility() {
+    const visible = this.layers.toolAssembly !== false;
+    if (this.angleTool) this.angleTool.visible = visible;
+    this.tool.visible = visible && !this.angleTool && !this.transition && !this.toolQuiet() && Boolean(this.toolKey);
   }
 
   setLayer(name, on) {
@@ -1102,18 +1178,23 @@ export class Viewport extends EventTarget {
     return new V3(0,0,s ? s.center.z-(s.bottom ?? 0) : 0);
   }
 
+  // Camera distance needed to fit a sphere in either aspect ratio.
+  distanceForRadius(radius) {
+    const half = this.camera.fov/2*Math.PI/180;
+    const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
+    return radius/Math.sin(h);
+  }
+
   // Far enough to see the stock and, when shown, the workholding round it:
   // a chuck bigger than the bar must not leave the camera inside it.
   fitRadius() {
     const s = this.setups.get(this.active);
-    const half = this.camera.fov/2*Math.PI/180;
-    const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
     let radius = s?.radius ?? 100;
     if (s?.fixtures?.visible && s.fixtures.children.length) {
       const box = new THREE.Box3().setFromObject(s.fixtures);
       if (!box.isEmpty()) radius = Math.max(radius, box.getBoundingSphere(new THREE.Sphere()).radius);
     }
-    return radius*1.35/Math.sin(h);
+    return this.distanceForRadius(radius*1.35);
   }
 
   // Quiets everything but what a toolpath cuts, leaving the camera alone.
@@ -1140,7 +1221,20 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
-  fit() { this.camTo(this.cam.th,this.cam.ph,this.fitRadius(),this.baseTarget()); }
+  // Home includes workholding. Fit drills down to the operation in the
+  // current orientation, including indexed and machine views. Do not let
+  // a transfer to the next region or the reach of a chuck set the scale.
+  fit() {
+    const s = this.setups.get(this.active);
+    const box = s?.paths.cutBounds();
+    if (box && this.lock === 'work' && !this.transition) {
+      const target = s.group.localToWorld(box.getCenter(new V3()));
+      const radius = Math.max(1, box.getSize(new V3()).length()/2);
+      this.camTo(this.cam.th,this.cam.ph,this.distanceForRadius(radius*1.15),target);
+    } else {
+      this.camTo(this.cam.th,this.cam.ph,this.fitRadius(),this.baseTarget());
+    }
+  }
 
   standardView(name) {
     const v = VIEWS[name];
@@ -1162,11 +1256,9 @@ export class Viewport extends EventTarget {
     if (box.isEmpty()) return;
     const c = box.getCenter(new V3()).applyMatrix4(this.worldFromWork(s));
     const R = Math.max(12,box.getSize(new V3()).length()/2);
-    const half = this.camera.fov/2*Math.PI/180;
-    const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
     this.dimTarget = 1;
     if (this.lock === 'tool') c.set(0,0,6);
-    this.camTo(this.cam.th,Math.max(.55,Math.min(1.08,this.cam.ph)),Math.min(this.fitRadius(),R/Math.sin(h)*2.2),c,700);
+    this.camTo(this.cam.th,Math.max(.55,Math.min(1.08,this.cam.ph)),Math.min(this.fitRadius(),this.distanceForRadius(R*2.2)),c,700);
   }
 
   undive() {
@@ -1178,8 +1270,8 @@ export class Viewport extends EventTarget {
   applyDim() {
     const d = this.dim;
     this.fixtureMaterial.opacity = 1-.78*d;
+    this.fixtureMaterial.depthWrite = d < .01;
     this.grid.material.opacity = .13*(1-.5*d);
-    this.partMaterial.color.copy(PART).lerp(PART_DIM,d);
   }
 
   applyCamera() {
@@ -1314,7 +1406,7 @@ export class Viewport extends EventTarget {
     }
     this.angleTool.position.fromArray(tip);
     this.angleTool.quaternion.setFromUnitVectors(new V3(0,0,1),new V3(...direction));
-    this.tool.visible = false;
+    this.syncToolVisibility();
     this.dirty();
   }
 
@@ -1498,13 +1590,7 @@ export class Viewport extends EventTarget {
   }
 
   setGhost(ops) {
-    for (const child of [...this.ghost.children]) { this.ghost.remove(child); dispose(child); }
-    if (ops?.length) {
-      const layer = new PathLayer({ghost:true});
-      layer.set(ops);
-      layer.focus(null);
-      this.ghost.add(layer.group);
-    }
+    this.ghostPaths.set(ops ?? []);
     this.dirty();
   }
 
@@ -1611,12 +1697,14 @@ export class Viewport extends EventTarget {
     // The camera follows its lock target smoothly, so switching or moving never jumps.
     const want = this.lock === 'tool' ? this.tool.position : new V3();
     if (this.off.distanceToSquared(want) > 1e-4) { this.off.lerp(want,Math.min(1,dt*9)); this.need = true; }
+    this.refineStill(now);
     if (this.need) {
       this.need = false;
       this.applyCamera();
       const started = performance.now();
       this.renderer.render(this.scene,this.camera);
-      this.adaptQuality(performance.now()-started);
+      const finished = performance.now();
+      this.adaptQuality(finished-started,finished);
       this.dispatchEvent(new CustomEvent('render'));
     }
     requestAnimationFrame((t) => this.frame(t));

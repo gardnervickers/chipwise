@@ -55,7 +55,12 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
     await tags.first().waitFor();
 
     const row = (label) => page.locator('.hrow').filter({has:page.locator('summary b', {hasText:label})});
-    for (const [label, from, offset] of [['Feed height','contour',5], ['Top height','stockTop',0], ['Bottom height','contour',0]]) {
+    // An automatic top stays collapsed and has no offset until a reference is chosen.
+    const top = row('Top height');
+    await top.locator('summary').click();
+    assert.equal(await top.getByLabel('From', {exact:true}).inputValue(), '');
+    assert.equal(await top.getByLabel('Offset', {exact:true}).count(), 0);
+    for (const [label, from, offset] of [['Feed height','contour',5], ['Bottom height','contour',0]]) {
       const datum = row(label).getByLabel('From', {exact:true});
       await datum.waitFor();
       assert.equal(await datum.inputValue(), from);
@@ -70,6 +75,12 @@ test('scrubbing across toolpaths clears the previous height planes', {skip:!url 
 
     // A warning selects its own operation without following the clock.
     // Inject a marker so this UI check needs no failing machining plan.
+    // Wait for replay to load its own findings first. That replaces both
+    // the timeline and the markers, even when there were no findings.
+    await page.waitForFunction(() => {
+      const {S} = window.__workbench;
+      return S.planDone === `${S.jobId}:${S.job.rev}` && S.sims.get(S.timeline.spans[0].setup)?.timeline.verified;
+    }, null, {timeout:15000});
     await page.evaluate(() => {
       const {S, redraw} = window.__workbench;
       const {op, setup, t0, t1} = S.timeline.spans[0];

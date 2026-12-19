@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { hasPlan } from '../../contracts/status.js';
 
 const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
@@ -24,7 +25,7 @@ test('fixture coordinates follow the protected setup geometry', {skip:!url && 's
     const settled = async () => {
       for (let i = 0; i < 200; i++) {
         const snap = await (await page.request.get(job)).json();
-        if (!snap.planning && (snap.planRevision === snap.rev || !snap.setups?.length && snap.file?.modelBounds)) return snap;
+        if (hasPlan(snap) || (!snap.planning && !snap.setups?.length && snap.file?.modelBounds)) return snap;
         await page.waitForTimeout(50);
       }
       throw new Error('Plan did not settle');
@@ -51,7 +52,8 @@ test('fixture coordinates follow the protected setup geometry', {skip:!url && 's
       assert.equal(item.zMax, bottom);
       const drill = setup.ops[0];
       assert.equal(drill.refusal.code, 'breakthrough_fixture');
-      assert.match(drill.refusal.detail, /test-plate/);
+      assert.ok(drill.refusal.detail.includes(plate.name), drill.refusal.detail);
+      assert.ok(!drill.refusal.detail.includes(plate.id), drill.refusal.detail);
       assert.equal(drill.errors[0].code, 'collision');
       assert.ok(snapshot.readiness.blockers.some(b => b.kind === 'collision'));
       return item;

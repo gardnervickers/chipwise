@@ -7,7 +7,7 @@ globalThis.document ??= {addEventListener() {}, querySelector() { return null; }
 globalThis.location ??= {origin:'http://127.0.0.1/'};
 const { S, setViewport } = await import('../src/app/state.ts');
 const { opAction } = await import('../src/app/edits.ts');
-const { deletesToolpath } = await import('../src/app/keys.ts');
+const { deletesToolpath, onKey } = await import('../src/app/keys.ts');
 
 // A viewport that takes every call and answers nothing.
 const quiet = new Proxy(function () {}, {get:(_, key) => key === 'active' ? 'top' : key === 'canvas' ? {style:{}, focus() {}} : quiet, apply:() => undefined});
@@ -19,6 +19,27 @@ function open() {
     doc:{ops:new Map([['rough', op]]), opSetup:new Map([['rough', 'top']])}, selected:'rough', panel:null, adding:null, sel:null,
     chain:null, live:null, valuePick:null, orientPick:null, cutLive:{op:'rough'}, geometryTab:'rough'});
 }
+
+test('Fit works straight from a toolpath row without claiming typing or browser Find', (t) => {
+  open();
+  let fits = 0;
+  setViewport({fit() { fits++; }});
+  t.after(() => setViewport(quiet));
+  const press = (focus, extra = {}) => {
+    const target = {closest:sel => sel.split(',').includes(focus) ? {} : null};
+    const e = {target, key:'f', preventDefault() { this.defaultPrevented = true; }, ...extra};
+    const before = fits;
+    onKey(e);
+    return fits - before;
+  };
+  for (const focus of ['button','summary','canvas']) assert.equal(press(focus),1,focus);
+  for (const focus of ['input','select','textarea','[role="slider"]']) assert.equal(press(focus),0,focus);
+  for (const flag of ['metaKey','ctrlKey','altKey','defaultPrevented','isComposing']) {
+    assert.equal(press('canvas',{[flag]:true}),0,flag);
+  }
+  assert.equal(press('button',{target:{isContentEditable:true}}),0);
+  assert.equal(press('button',{key:' ',preventDefault:assert.fail}),0);
+});
 
 test('a click on the live Cut box keeps it live', () => {
   open();

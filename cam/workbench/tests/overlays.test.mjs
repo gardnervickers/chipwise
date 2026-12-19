@@ -303,9 +303,11 @@ test('an authored axis never obscures stock inspection or paused playback', () =
 
 test('snapshot refresh retains identical overlays and replaces changed geometry', () => {
   const view = Object.create(Viewport.prototype);
+  view.layers = {guides:false};
   view.snaps = new THREE.Group();
   view.planes = new THREE.Group();
-  const setup = {radius:60, group:new THREE.Group()};
+  const setup = {id:'top', radius:60, group:new THREE.Group()};
+  view.setups = new Map([[setup.id,setup]]);
   const update = z => {
     view.placeOrigin(setup);
     view.setSnaps([], null, [{box:{min:[0,0,0], max:[20,20,z]}, ref:'stock'}]);
@@ -313,12 +315,79 @@ test('snapshot refresh retains identical overlays and replaces changed geometry'
     return [setup.origin, view.snaps.children[0], view.planes.children[0]];
   };
   const initial = update(10);
+  assert.equal(initial[0].visible,false);
+  view.pinned = setup.id;
+  assert.equal(initial[0].visible,true);
+  view.pinned = null;
+  assert.equal(initial[0].visible,false);
+  view.layers.guides = true;
+  view.syncOrigin(setup);
+  assert.equal(initial[0].visible,true);
   update(10).forEach((mesh, i) => assert.equal(mesh, initial[i]));
   setup.radius = 100;
   update(12).forEach((mesh, i) => assert.notEqual(mesh, initial[i]));
   view.setSnaps();
   view.setPlanes();
   assert.equal(view.snaps.children.length + view.planes.children.length, 0);
+});
+
+test('model outlines batch STEP strips in work coordinates, stay out of face picking and clear on replacement', async () => {
+  const view = bareViewport();
+  view.layers.edges = true;
+  view.partMaterial = new THREE.MeshBasicMaterial();
+  const scene = new THREE.Group();
+  const strip = (...points) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map(p=>new THREE.Vector3(...p))));
+  const a = strip([0,0,0],[1,0,0],[1,1,0]);
+  const b = strip([-1,1,0],[-2,2,0]);
+  a.position.x = 3;
+  scene.position.z = 2;
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(4,4)),a,b);
+  view.loadMesh = async () => scene;
+  await view.setPart('top',null);
+  const s = view.setup('top');
+  const edges = s.edges;
+  assert.equal(edges.isLineSegments,true);
+  assert.deepEqual([...edges.geometry.attributes.position.array],[3,0,2,4,0,2, 4,0,2,4,1,2, -1,1,2,-2,2,2]);
+  assert.ok(edges.material.depthTest && !edges.material.depthWrite && edges.renderOrder < 2);
+  const hits = new THREE.Raycaster(new THREE.Vector3(-1,1,4),new THREE.Vector3(0,0,-1)).intersectObjects(s.part.children,false);
+  assert.ok(hits.length && hits.every(hit => hit.object.isMesh));
+  view.setLayer('edges',false);
+  assert.equal(edges.visible,false);
+  let freed = 0;
+  for (const r of [edges.geometry, edges.material]) r.addEventListener('dispose',()=>freed++);
+  view.loadMesh = async () => new THREE.Group();
+  await view.setPart('top',null);
+  assert.equal(freed,2);
+  assert.equal(s.edges,null);
+});
+
+test('a slow moving view recovers full resolution once, only after the last frame settles', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis,'devicePixelRatio');
+  Object.defineProperty(globalThis,'devicePixelRatio',{value:2, configurable:true});
+  t.after(()=>{
+    if (previous) Object.defineProperty(globalThis,'devicePixelRatio',previous);
+    else delete globalThis.devicePixelRatio;
+  });
+  const view = bareViewport();
+  let ratio = 2, resizes = 0;
+  view.renderer = {getPixelRatio:()=>ratio, setPixelRatio:value=>{ ratio=value; }};
+  view.resize = () => { resizes++; view.dirty(); };
+  view.adaptQuality(150,150);
+  view.adaptQuality(180,330);
+  assert.ok(ratio < 2);
+  view.refineStill(900);
+  assert.equal(resizes,1,'no interruption while another frame is due');
+  view.need = false;
+  view.adaptQuality(20,920);
+  view.refineStill(950);
+  assert.equal(resizes,1);
+  view.refineStill(1600);
+  assert.equal(ratio,2);
+  assert.equal(view.need,true);
+  view.need = false;
+  view.adaptQuality(200,1800);
+  view.refineStill(3000);
+  assert.equal(resizes,2);
 });
 
 test('retiring a timeline removes the obsolete stock from the scene', () => {

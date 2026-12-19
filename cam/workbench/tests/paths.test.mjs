@@ -7,7 +7,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { MOVES, moveCss } from '../view/moves.js';
-import { AHEAD, KEYLINE, LOOKS, PathLayer, WIDTH } from '../view/paths.js';
+import { AHEAD, KEYLINE, LOOKS, PathLayer, WIDTH, pathDetail } from '../view/paths.js';
 import { LOOKS as PICKS } from '../view/overlays.js';
 
 const path = (id, n) => ({id, positions:new Float32Array(Array.from({length:n * 6}, (_, i) => i)), kinds:Array(n).fill('feed'), motions:[{segments:n, feed:1000, move:'feed'}]});
@@ -58,7 +58,9 @@ test('each segment takes its move colour as sRGB bytes; rapids are narrower; the
   const {start, end, tint, segment, position} = geometry.attributes;
   for (let i = 0; i < drawn.n; i++) {
     const v = i*4;
-    assert.deepEqual([...geometry.index.array.slice(i*6, i*6+6)], [v,v+1,v+2,v,v+2,v+3]);
+    // The rapid contributes only after all cuts have had a chance to draw.
+    const draw = [0,1,4,2,3][i];
+    assert.deepEqual([...geometry.index.array.slice(draw*6, draw*6+6)], [v,v+1,v+2,v,v+2,v+3]);
     for (let j = 0; j < 4; j++) {
       const corner = v+j;
       assert.equal(segment.getX(corner), i);
@@ -124,7 +126,7 @@ test('the playhead moves the trail by segment time, without touching the geometr
   assert.equal(op.core.visible, false);
 });
 
-test('picking lightens the path yet keeps it plain, ahead of and behind the playhead', () => {
+test('picking lets selected faces show through, ahead of and behind the playhead', () => {
   const layer = new PathLayer();
   layer.put(path('a', 3));
   layer.focus('a', 0);
@@ -133,8 +135,10 @@ test('picking lightens the path yet keeps it plain, ahead of and behind the play
   layer.quiet(true);
   const quiet = layer.ops.get('a').uniforms.look.value.toArray();
   assert.deepEqual(quiet, LOOKS.quiet);
-  // Lighter than shown, but never faint: the colour stays most of the way opaque.
-  for (const [i, v] of quiet.entries()) assert.ok(v <= LOOKS.shown[i] && v >= (i < 2 ? .75 : .4));
+  // Both passes together leave at least half the face colour while picking.
+  assert.ok((1-quiet[0])*(1-quiet[2]) >= .5);
+  for (const [i, v] of quiet.entries()) assert.ok(v < LOOKS.shown[i] && v > 0 && v <= .5);
+  assert.ok(quiet[0] > quiet[1] && quiet[1] > quiet[2]);
   // A path made while picking takes the picking look, and loses it after.
   layer.put(path('b', 2));
   assert.deepEqual(layer.ops.get('b').uniforms.look.value.toArray(), LOOKS.quiet);
@@ -145,6 +149,89 @@ test('picking lightens the path yet keeps it plain, ahead of and behind the play
   // is thinner than either core.
   assert.ok(WIDTH.trail >= 1.2*WIDTH.ahead && WIDTH.trail - WIDTH.ahead >= .5);
   assert.ok(WIDTH.edge < WIDTH.ahead/2);
+});
+
+test('density responds to zoom and the setup transform, independent of travel and tessellation', () => {
+  const camera = new THREE.PerspectiveCamera(90,1,.1,1000);
+  camera.position.z = 100;
+  camera.updateMatrixWorld();
+  const setup = new THREE.Matrix4();
+  function raster(pieces, far) {
+    const layer = new PathLayer(), positions = [];
+    for (let y = -5; y <= 5; y += .25) {
+      for (let x = 0; x < pieces; x++) positions.push(20*x/pieces, y, 0, 20*(x+1)/pieces, y, 0);
+    }
+    const n = positions.length/6;
+    positions.push(20,5,0,far,100,500);
+    layer.put({id:'a', positions, motions:[{segments:n,move:'cut'}, {segments:1,move:'rapid'}]});
+    const {core,uniforms} = layer.ops.get('a');
+    const version = core.geometry.index.version;
+    return (ratio = 1) => {
+      core.matrixWorld.copy(setup);
+      core.onBeforeRender({getDrawingBufferSize:v => v.set(800*ratio,800*ratio), getPixelRatio:()=>ratio},null,camera);
+      assert.equal(core.geometry.index.version,version);
+      return uniforms.detail.value;
+    };
+  }
+  const a = raster(1,20), b = raster(8,5000);
+  assert.equal(a(),0);
+  camera.position.z = 30;
+  camera.updateMatrixWorld();
+  assert.ok(a() > 0 && a() < 1);
+  assert.equal(a(),b(2));
+  camera.position.z = 8;
+  camera.updateMatrixWorld();
+  assert.equal(a(),1);
+  setup.makeRotationX(Math.PI/2);
+  assert.equal(a(),0);
+  // A single edge-on profile and empty cutting bounds retain full weight.
+  const box = new THREE.Box3(new THREE.Vector3(),new THREE.Vector3(40,0,0));
+  assert.equal(pathDetail(box,40)(setup,camera,800),1);
+  assert.equal(pathDetail(new THREE.Box3(),0)(setup,camera,800),1);
+});
+
+test('travel gives way to cutting without hiding entries, reordering the clock or moving the focus', () => {
+  const layer = new PathLayer();
+  const moves = ['rapid','plunge','cut','link','lead','ramp','retract'];
+  layer.put(run('op',[100,1,5,2,3,4,50],moves.map(move=>({move,feed:500}))));
+  layer.focus('op',null);
+  const {core,uniforms, cumulative} = layer.ops.get('op');
+  assert.deepEqual([...core.geometry.index.array].filter((_,i)=>i%6===0).map(n=>n/4),[1,2,4,5,0,3,6]);
+  assert.deepEqual(tints(layer.ops.get('op')).map(t=>t[3]<255),[true,false,false,true,false,false,true]);
+  assert.deepEqual([layer.cutBounds().min.x,layer.cutBounds().max.x],[100,115]);
+  assert.deepEqual([layer.focusBounds().min.x,layer.focusBounds().max.x],[0,165]);
+  const original = cumulative.slice();
+  layer.travel.value = false;
+  assert.equal(uniforms.travel.value,false);
+  assert.deepEqual(cumulative,original);
+  layer.put(run('op',[11],[{move:'rapid'}]));
+  assert.equal(layer.ops.get('op').uniforms.travel.value,false);
+  assert.equal(layer.cutBounds(),null);
+});
+
+test('overlapping operations share one opacity cap per stroke and outline, ghosts get their own', () => {
+  const bits = (ghost, multisample) => {
+    const layer = new PathLayer({ghost,multisample});
+    layer.set([path('a',3),path('b',8)]);
+    return ['edge','core'].map(role=>{
+      const m = layer.ops.get('a')[role].material;
+      assert.equal(m.stencilWrite,true);
+      assert.equal(m.stencilFunc,THREE.NotEqualStencilFunc);
+      assert.equal(m.stencilZPass,THREE.ReplaceStencilOp);
+      assert.equal('MULTISAMPLE' in m.defines,multisample);
+      assert.equal(m.stencilRef,layer.ops.get('b')[role].material.stencilRef);
+      assert.equal(m.stencilFuncMask,m.stencilRef);
+      assert.equal(m.stencilWriteMask,m.stencilRef);
+      return m.stencilRef;
+    });
+  };
+  const all = [...bits(false,true),...bits(true,false)];
+  let mask = 0;
+  for (const bit of all) {
+    assert.ok(bit > 0 && bit < 256);
+    assert.equal(mask & bit,0);
+    mask |= bit;
+  }
 });
 
 test('a ghost draws every path whole in one colour, and picking leaves it alone', () => {

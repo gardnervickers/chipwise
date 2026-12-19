@@ -467,6 +467,58 @@ test('selection controls paths independently of the tool tab, clock and incoming
   assert.equal(s.paths.group.visible, false);
 });
 
+test('hiding static travel leaves replay intact and the cutter and path can be isolated separately', () => {
+  const {v,s} = viewport();
+  v.reveal();
+  v.setPlayhead('top',2.5,'op');
+  const trail = s.trail.geometry.instanceCount;
+  assert.ok(trail && v.tool.visible);
+  v.setLayer('travel',false);
+  assert.equal(s.paths.ops.get('op').uniforms.travel.value,false);
+  assert.equal(v.setup('other').paths.travel.value,false);
+  v.setPlayhead('top',2.5,'op');
+  assert.equal(s.trail.geometry.instanceCount,trail);
+  assert.equal(s.trail.group.visible,true);
+  v.setLayer('paths',false);
+  assert.equal(s.paths.group.visible,false);
+  assert.equal(v.tool.visible,true);
+  v.setLayer('toolAssembly',false);
+  v.setLayer('paths',true);
+  v.setPlayhead('top',3,'op');
+  assert.equal(v.tool.visible,false);
+  assert.equal(s.paths.group.visible,true);
+  assert.equal(s.paths.ops.get('op').uniforms.travel.value,false);
+  v.setAngleTool([1,2,3],[0,0,1],{diameter:4,stickout:5});
+  assert.equal(v.angleTool.visible,false);
+  v.setLayer('toolAssembly',true);
+  assert.equal(v.angleTool.visible,true);
+  assert.equal(v.tool.visible,false);
+  v.setAngleTool(null);
+  assert.equal(v.tool.visible,true);
+});
+
+test('fit in an indexed view centres the actual cut and home keeps the full setup', () => {
+  const {v,s} = viewport();
+  v.stage.add(v.work);
+  v.stage.position.set(-10,-20,0);
+  v.work.rotation.x = Math.PI/2;
+  v.work.position.set(1,2,3);
+  v.camera = new THREE.PerspectiveCamera(30,1,.1,1000);
+  v.cam = {th:1,ph:1,t:new THREE.Vector3(),r:300};
+  v.lock = 'work';
+  v.putPath('top',{id:'slot',positions:[-100,0,0, 2,6,7, 2,6,7, 6,6,7, 6,6,7, 6,0,300],
+    kinds:['rapid','feed','rapid'],motions:[{segments:1,move:'rapid'},{segments:1,move:'cut'},{segments:1,move:'retract'}]});
+  s.paths.focus('slot',null);
+  v.fit();
+  assert.ok(v.tween.b.t.distanceTo(new THREE.Vector3(-5,-25,9)) < 1e-9);
+  assert.ok(v.tween.b.r > 7 && v.tween.b.r < 12);
+  v.home();
+  assert.ok(v.tween.b.r > 100);
+  v.lock = 'tool';
+  v.fit();
+  assert.deepEqual(v.tween.b.t.toArray(),[0,0,6]);
+});
+
 test('starting another pick after scrubbing exposes the model without undoing a scrub on redraw', () => {
   const {v} = viewport();
   v.setPicking(true);

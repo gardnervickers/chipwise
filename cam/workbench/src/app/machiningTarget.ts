@@ -1,4 +1,5 @@
 import { publishedPlan } from '../../contracts/progress.js';
+import { hasPlan } from '../../contracts/status.js';
 import { S, redraw } from './state.ts';
 import type { MachiningTarget, Op } from '../types.ts';
 import { surfaceAssignmentDraft } from './geometry.ts';
@@ -52,12 +53,12 @@ export function recordTarget(event: {rev: number, pass: number, op: string, targ
   redraw();
 }
 
-// Omission geometry has no provisional form. Unlike the editable target,
-// it belongs to a completed attempt for this operation and revision.
+// Omission geometry has no provisional form. The server can publish an
+// earlier plan for this job. Check the current document and edit revision
+// separately from whether the server has published a plan.
 export function inspectCutGaps(op: Op) {
   const job = S.job;
-  return Boolean(job && job.jobId === S.jobId && job.planRevision === job.rev &&
-    newestRevision() === job.rev && !job.planning && !job.planError &&
+  return Boolean(job && job.jobId === S.jobId && hasPlan(job) && newestRevision() === job.rev &&
     S.selected === op.id && op.enabled !== false && S.doc?.ops.get(op.id) === op &&
     S.preview?.state !== 'forking' && !S.edits.size && !S.pending.size && !S.pendingFields.size &&
     !(S.geo?.op === op.id && S.geo.editor.draft) &&
@@ -77,7 +78,7 @@ export function inspectTarget(op: Op): TargetInspection | null {
   if (proposal && attemptOpen(p.rev) && belongsTo(proposal, op.id, setup)) {
     return {target:proposal, provisional:true};
   }
-  if (rev > job.rev || job.planRevision !== job.rev || job.planning || job.planError ||
+  if (rev > job.rev || !hasPlan(job) ||
       S.targetRevision?.rev === job.rev && S.targetRevision.state === 'error') return null;
   const retained: MachiningTarget | undefined = op.readouts?.machiningTarget;
   return retained && belongsTo(retained, op.id, setup) && Array.isArray(retained.groups)
