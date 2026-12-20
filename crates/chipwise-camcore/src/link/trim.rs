@@ -2,12 +2,17 @@
 //! exact subcurves of the input are candidates. The ordinary linker must
 //! still certify every retained cut, its approach and its departure.
 
+use std::ops::Range;
+
 use chipwise_geom::Point3;
 use chipwise_toolpath::MoveKind;
 
 use crate::pipeline::{PlanError, ResolvedPass, SplitReason, resolved_curve};
 
-use super::check::{Checks, Motion, sub_curve};
+use super::{
+    check::{Checks, Motion, sub_curve},
+    delivery::{Delivery, Station},
+};
 
 /// Bound extra sweep work on a blocked pass. Even after exhausting this
 /// budget, check each remaining original move and retain only proven runs.
@@ -51,7 +56,7 @@ impl Boundary {
 impl ResolvedPass {
     /// Back off only at clipped ends. Preserve the entry when only the
     /// final departure failed.
-    pub(super) fn stopped_short(&self, back: f64, keep_entry: bool) -> Option<Self> {
+    pub(super) fn retained_after_backoff(&self, back: f64, keep_entry: bool) -> Option<Run> {
         let front = !keep_entry && self.split_before.is_some_and(SplitReason::at_obstacle);
         let rear = self.split_after.is_some_and(SplitReason::at_obstacle);
         if !front && !rear {
@@ -63,12 +68,11 @@ impl ResolvedPass {
         {
             return None;
         }
-        Run {
+        Some(Run {
             from,
             to,
             blocked: None,
-        }
-        .piece(self)
+        })
     }
 }
 
@@ -80,6 +84,67 @@ pub(super) struct Run {
 }
 
 impl Run {
+    pub(super) fn interval(&self) -> Range<Station> {
+        Station::new(self.from.segment, self.from.fraction)
+            ..Station::new(self.to.segment, self.to.fraction)
+    }
+
+    pub(super) fn omitted(&self, pass: &ResolvedPass) -> impl Iterator<Item = Range<Station>> {
+        let mut delivery = Delivery::new(0..pass.samples.len() - 1);
+        let gap = delivery
+            .record(self.interval())
+            .expect("a retained run advances within its source pass");
+        gap.into_iter().chain(delivery.remaining())
+    }
+
+    /// Carry a station in this run back to its original directed curve.
+    pub(super) fn original(&self, station: Station) -> Station {
+        let segment = self.from.segment + station.segment;
+        if segment > self.to.segment {
+            return Station::new(self.to.segment, self.to.fraction);
+        }
+        let from = if segment == self.from.segment {
+            self.from.fraction
+        } else {
+            0.0
+        };
+        let to = if segment == self.to.segment {
+            self.to.fraction
+        } else {
+            1.0
+        };
+        let fraction = if station.fraction == 0.0 {
+            from
+        } else {
+            from + station.fraction * (to - from)
+        };
+        Station::new(segment, fraction)
+    }
+
+    pub(super) fn from_interval(interval: Range<Station>) -> Self {
+        let from = Boundary {
+            segment: interval.start.segment,
+            fraction: interval.start.fraction,
+        };
+        let end = interval.end;
+        let to = if end.fraction == 0.0 {
+            Boundary {
+                segment: end.segment - 1,
+                fraction: 1.0,
+            }
+        } else {
+            Boundary {
+                segment: end.segment,
+                fraction: end.fraction,
+            }
+        };
+        Self {
+            from,
+            to,
+            blocked: None,
+        }
+    }
+
     /// Keep all interior samples and their source records. Move an end
     /// only within its own fixed-axis primitive. Existing split causes at
     /// the original endpoints survive.
@@ -183,4 +248,73 @@ pub(super) fn stock_runs(
         }
     }
     Ok((runs.len() > 1).then_some(runs))
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_geom::{Curve3, Unit3};
+    use chipwise_toolpath::{Feed, PoseSample};
+
+    use super::*;
+    use crate::pattern::PassInfo;
+
+    #[test]
+    fn trim_omission_keeps_a_changing_axis_segment_and_the_end_of_an_arc() {
+        let start = Point3::ZERO;
+        let joint = Point3::X;
+        let end = Point3::Y;
+        let pass = ResolvedPass {
+            info: PassInfo::cut(3, 0.0),
+            samples: [(start, Unit3::X), (joint, Unit3::Z), (end, Unit3::Z)]
+                .map(|(tip, axis)| PoseSample {
+                    tip,
+                    axis,
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(100.0),
+                    contact: None,
+                    tag: Default::default(),
+                })
+                .to_vec(),
+            curves: vec![
+                Curve3::Line {
+                    from: start,
+                    to: joint,
+                },
+                Curve3::arc_from_center(joint, end, start, Unit3::Z, 0.0).unwrap(),
+            ],
+            guide_parameters: None,
+            axis_decisions: vec![],
+            off_contact: vec![],
+            split_before: Some(SplitReason::SweepCollision),
+            split_after: Some(SplitReason::SweepCollision),
+        };
+        let retained = pass.retained_after_backoff(0.25, false).unwrap();
+        let remaining = retained.piece(&pass).unwrap();
+        let [head, tail]: [_; 2] = retained
+            .omitted(&pass)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(head, Station::start(0)..Station::start(1));
+        assert_eq!(tail.end, Station::start(2));
+
+        let omitted_head = Run::from_interval(head).piece(&pass).unwrap();
+        assert_eq!(omitted_head.samples, pass.samples[..2]);
+        assert_eq!(omitted_head.curves, pass.curves[..1]);
+        let omitted_tail = Run::from_interval(tail).piece(&pass).unwrap();
+        assert!(matches!(
+            omitted_tail.curves.as_slice(),
+            [Curve3::Arc { .. }]
+        ));
+        assert_eq!(omitted_tail.curves[0].start(), remaining.curves[0].end());
+        assert_eq!(omitted_tail.curves[0].end(), end);
+
+        let later_trim = remaining.retained_after_backoff(0.125, false).unwrap();
+        let local = later_trim.interval();
+        let (from, to) = (retained.original(local.start), retained.original(local.end));
+        assert_eq!((from.segment, to.segment), (1, 1));
+        let original = pass.curves[1];
+        assert!((from.fraction * original.length() - 0.125).abs() < 1e-9);
+        assert!(((1.0 - to.fraction) * original.length() - 0.375).abs() < 1e-9);
+    }
 }

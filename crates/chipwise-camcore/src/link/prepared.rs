@@ -2,11 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{PlanError, PlanErrorKind, Stage};
+
+use super::delivery::{Delivery, Station};
 
 /// Provenance of an arriving planner chord.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -189,6 +191,63 @@ impl PreparedLeg {
         (self.locate(at).0 / extent).clamp(0.0, 1.0)
     }
 
+    /// Register one decoded chord against the expected directed visit. A
+    /// short circular chord identifies its local sweep. Unwrap its start
+    /// beside the preceding station so crossing a seam never spends the
+    /// same turn twice. Diameter chords cannot establish the direction.
+    fn decoded_interval(
+        &self,
+        piece: &DecodedPreparedLeg,
+        prior: f64,
+        length: f64,
+        step: f64,
+    ) -> Option<(f64, f64, f64)> {
+        let curve = self.curve();
+        let (from, to, endpoint_slack) = if let Some(turn) = self.turn {
+            use std::f64::consts::{PI, TAU};
+
+            let sweep = curve.sweep()?;
+            let axis = turn.normal.get();
+            let radial = |p: Point3| {
+                let p = p - turn.center;
+                p - axis * p.dot(axis)
+            };
+            let angle = |a: Vec3, b: Vec3| chipwise_trig::atan2(a.cross(b).dot(axis), a.dot(b));
+            let initial = radial(self.from);
+            let a = radial(piece.from);
+            let b = radial(piece.to);
+            let advance = angle(a, b);
+            if !(advance > 0.0 && advance < PI) {
+                return None;
+            }
+            let unwrap = |phi: f64, near: f64| phi + TAU * ((near - phi) / TAU).round();
+            let start = unwrap(angle(initial, a), prior * sweep);
+            let end = unwrap(angle(initial, b), start + advance);
+            // Endpoint tolerance may absorb rounding but cannot choose a
+            // different visit to a circular endpoint.
+            (
+                start / sweep,
+                end / sweep,
+                (step / length).min((PI / sweep).next_down()),
+            )
+        } else {
+            let direction = (self.to - self.from) / length;
+            let station = |p: Point3| (p - self.from).dot(direction) / length;
+            (station(piece.from), station(piece.to), step / length)
+        };
+        let on_curve =
+            |p: Point3, fraction: f64| p.distance(curve.point_at(length * fraction)) <= step;
+        if !(to > from
+            && on_curve(piece.from, from)
+            && on_curve(piece.to, to)
+            && (self.turn.is_none()
+                || on_curve((piece.from + piece.to) * 0.5, f64::midpoint(from, to))))
+        {
+            return None;
+        }
+        Some((from, to, endpoint_slack))
+    }
+
     pub(crate) fn error(
         &self,
         op: &OpId,
@@ -288,7 +347,8 @@ impl PreparedStream {
     }
 
     /// Refuse a posted result whose decoded, source-tagged segments omit any
-    /// supplied motion or depart from its straight chord by more than the post step.
+    /// supplied motion or depart from the registered curve by more than the
+    /// post step. Circular pieces must arrive as chords shorter than a half-turn.
     pub fn verify_decoded_coverage(
         &self,
         decoded: &[DecodedPreparedLeg],
@@ -310,29 +370,39 @@ impl PreparedStream {
             {
                 return Err(fail());
             }
-            let mut end = leg.from;
-            let mut found = false;
+            let mut delivery = Delivery::new(index..index + 1);
+            let mut previous: Option<(Point3, f64)> = None;
             while let Some(piece) = decoded.next_if(|piece| piece.span == index) {
-                let (from, to) = (leg.locate(piece.from), leg.locate(piece.to));
-                // A chord between two points of an arc departs from it most
-                // at its middle, so circular legs also check the midpoint.
-                let forward = match leg.turn {
-                    None => (piece.to - piece.from).dot(leg.to - leg.from) > 0.0,
-                    Some(_) => {
-                        to.0 > from.0 && leg.locate((piece.from + piece.to) * 0.5).1 <= posted_step
-                    }
-                };
-                if !(piece.from.distance(end) <= posted_step
-                    && from.1 <= posted_step
-                    && to.1 <= posted_step
-                    && forward)
-                {
+                let (end, prior) = previous.unwrap_or((leg.from, 0.0));
+                let (mut from, mut to, slack) = leg
+                    .decoded_interval(piece, prior, length, posted_step)
+                    .ok_or_else(fail)?;
+                if piece.from.distance(end) > posted_step {
                     return Err(fail());
                 }
-                end = piece.to;
-                found = true;
+                if previous.is_none() && from.abs() <= slack {
+                    from = 0.0;
+                } else if piece.from == end {
+                    // Shared endpoints have the same station. Computing
+                    // an unwrapped angle again can differ by a rounding bit.
+                    from = prior;
+                }
+                let last = decoded.peek().is_none_or(|next| next.span != index);
+                if last && (to - 1.0).abs() <= slack && piece.to.distance(leg.to) <= posted_step {
+                    to = 1.0;
+                }
+                if from < 0.0 || to > 1.0 {
+                    return Err(fail());
+                }
+                let gap = delivery
+                    .record(Station::new(index, from)..Station::new(index, to))
+                    .map_err(|()| fail())?;
+                if gap.is_some() {
+                    return Err(fail());
+                }
+                previous = Some((piece.to, to));
             }
-            if !found || !(end.distance(leg.to) <= posted_step) {
+            if delivery.remaining().is_some() {
                 return Err(fail());
             }
         }

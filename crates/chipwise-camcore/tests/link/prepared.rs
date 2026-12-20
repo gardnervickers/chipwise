@@ -755,6 +755,108 @@ fn prepared_decoded_coverage_refuses_a_lost_source_chord() {
 }
 
 #[test]
+fn decoded_coverage_distinguishes_the_two_visits_to_a_circle_seam() {
+    let seam = Point3::X;
+    let circle = PreparedLeg {
+        turn: Some(PreparedTurn {
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        }),
+        ..leg(seam, seam, MoveKind::Cut, PreparedIntent::Remove, 1)
+    };
+    let pattern = pattern(vec![circle]);
+    let curve = circle.curve();
+    let short = DecodedPreparedLeg {
+        span: 0,
+        from: seam,
+        to: curve.point_at(STEP / 2.0),
+    };
+    assert!(
+        pattern
+            .stream
+            .verify_decoded_coverage(&[short], STEP)
+            .is_err(),
+        "motion close to the seam has not delivered a turn"
+    );
+    let decoded: Vec<_> = curve
+        .flatten(STEP / 4.0)
+        .windows(2)
+        .map(|pair| DecodedPreparedLeg {
+            span: 0,
+            from: pair[0],
+            to: pair[1],
+        })
+        .collect();
+    pattern
+        .stream
+        .verify_decoded_coverage(&decoded, STEP)
+        .unwrap();
+
+    // Identical positions on successive visits cannot satisfy a second
+    // turn without another traversal around the circle.
+    let twice = PreparedLeg {
+        turn: circle.turn.map(|turn| PreparedTurn { turns: 1, ..turn }),
+        ..circle
+    };
+    let twice = PreparedStream {
+        legs: vec![twice],
+        ..pattern.stream
+    };
+    assert!(twice.verify_decoded_coverage(&decoded, STEP).is_err());
+    let replayed: Vec<_> = decoded
+        .iter()
+        .chain(&decoded)
+        .map(|piece| DecodedPreparedLeg {
+            span: piece.span,
+            from: piece.from,
+            to: piece.to,
+        })
+        .collect();
+    twice.verify_decoded_coverage(&replayed, STEP).unwrap();
+}
+
+#[test]
+fn decoded_strokes_cannot_get_credit_across_an_interruption() {
+    let pattern = pattern(vec![leg(
+        Point3::ZERO,
+        Point3::X,
+        MoveKind::Cut,
+        PreparedIntent::Remove,
+        1,
+    )]);
+    let first = DecodedPreparedLeg {
+        span: 0,
+        from: Point3::ZERO,
+        to: Point3::X * 0.5,
+    };
+    let missing = DecodedPreparedLeg {
+        span: 0,
+        from: Point3::X * (0.5 + STEP / 2.0),
+        to: Point3::X,
+    };
+    let resumed = DecodedPreparedLeg {
+        from: first.to,
+        ..missing
+    };
+    assert!(
+        pattern
+            .stream
+            .verify_decoded_coverage(&[first, missing], STEP)
+            .is_err()
+    );
+    let first = DecodedPreparedLeg {
+        span: 0,
+        from: Point3::ZERO,
+        to: Point3::X * 0.5,
+    };
+    pattern
+        .stream
+        .verify_decoded_coverage(&[first, resumed], STEP)
+        .unwrap();
+}
+
+#[test]
 fn prepared_audit_clears_the_column_at_a_terminal_cut_station() {
     let stock = box_stock(Point3::new(-0.5, -1.0, 0.0), Point3::new(0.5, 1.0, 0.3));
     let entry = Point3::new(0.8, 2.0, 0.0);

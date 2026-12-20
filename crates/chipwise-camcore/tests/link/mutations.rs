@@ -71,11 +71,19 @@ fn retreat_never_invents_a_pose_within_an_axis_change() {
         split_before: None,
         split_after: Some(super::SplitReason::PoseCollision),
     };
-    let shorter = pass.stopped_short(0.25, true).unwrap();
+    let shorter = pass
+        .retained_after_backoff(0.25, true)
+        .unwrap()
+        .piece(&pass)
+        .unwrap();
     assert_eq!(shorter.samples, pass.samples[..2]);
     assert_eq!(shorter.guide_parameters.unwrap(), [0.0, 1.0]);
     pass.samples[2].axis = Unit3::Z;
-    let straight = pass.stopped_short(0.25, true).unwrap();
+    let straight = pass
+        .retained_after_backoff(0.25, true)
+        .unwrap()
+        .piece(&pass)
+        .unwrap();
     assert_eq!(straight.samples[2].tip, 1.75 * Vec3::X);
     assert_eq!(straight.guide_parameters.unwrap(), [0.0, 1.0, 1.75]);
 }

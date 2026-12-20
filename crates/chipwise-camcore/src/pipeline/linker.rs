@@ -78,6 +78,22 @@ pub struct OmittedCut {
     /// This detail is already included in a band's counts and traces.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counted_in_band: bool,
+    /// Exact interval of a resolved piece when only part of it was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<OmittedInterval>,
+}
+
+/// Positions in the directed, seam-resolved piece presented to the linker.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OmittedInterval {
+    /// Operation-local index of the resolved piece, before scheduling.
+    pub piece_index: usize,
+    /// Whether scheduling reversed the resolved piece.
+    pub reversed: bool,
+    /// First omitted station as (curve index, fraction of nominal length).
+    pub start: (usize, f64),
+    /// End of the omission. The piece end is (number of curves, 0).
+    pub end: (usize, f64),
 }
 
 /// Sampled tool tips in part coordinates. Draw as separate dots, never
@@ -125,6 +141,7 @@ impl OmittedCut {
                 .map(|cut| cut.traces.clone())
                 .unwrap_or_default(),
             counted_in_band: false,
+            interval: error.omitted.as_deref().and_then(|cut| cut.interval),
         }
     }
 
@@ -161,6 +178,7 @@ impl OmittedCut {
                 .take(Self::MAX_TRACES)
                 .collect(),
             counted_in_band: false,
+            interval: None,
         })
     }
 

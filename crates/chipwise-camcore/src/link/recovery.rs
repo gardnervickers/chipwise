@@ -1,18 +1,21 @@
 //! Recover the reachable part of an obstacle-clipped cut. A blocked
 //! departure belongs to the preceding cut, not every later approach.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use chipwise_toolpath::Clearance;
 
 use crate::pipeline::{
-    EntryBlock, LinkRefusal, OmittedCut, PlanError, PlanErrorKind, ResolvedPass, SplitReason, Stage,
+    EntryBlock, LinkRefusal, OmittedCut, OmittedInterval, PlanError, PlanErrorKind, ResolvedPass,
+    SplitReason, Stage,
 };
 
 use super::{
     check::Checks,
+    delivery::Station,
     links::{Outcome, State},
     order::PieceOrder,
+    trim::Run,
 };
 
 /// Back off in mm along the cut. Try sub-millimetre retreats before
@@ -128,7 +131,7 @@ impl Recovery {
             item,
             retry_after_prefix,
         };
-        if retry && attempt.try_shorter(state, pass, blocked.is_some())? {
+        if retry && attempt.try_shorter(state, pass, None, &error, blocked.is_some())? {
             return Ok(true);
         }
         if retry
@@ -194,11 +197,16 @@ impl Attempt<'_, '_, '_, '_> {
         &self,
         state: &mut State,
         pass: &ResolvedPass,
+        source: Option<&Run>,
+        refusal: &PlanError,
         keep_entry: bool,
     ) -> Result<bool, PlanError> {
         let mut previous = None;
         for back in TRIM_BACK_MM {
-            let Some(shorter) = pass.stopped_short(back, keep_entry) else {
+            let Some(retained) = pass.retained_after_backoff(back, keep_entry) else {
+                break;
+            };
+            let Some(shorter) = retained.piece(pass) else {
                 break;
             };
             // On an arc several distances can end at the same sample.
@@ -206,12 +214,41 @@ impl Attempt<'_, '_, '_, '_> {
                 continue;
             }
             match self.try_cut(state, &shorter) {
-                Ok(()) => return Ok(true),
+                Ok(()) => {
+                    for gap in retained.omitted(pass) {
+                        let original = source.map_or_else(
+                            || gap.clone(),
+                            |source| source.original(gap.start)..source.original(gap.end),
+                        );
+                        let piece = Run::from_interval(gap).piece(pass);
+                        self.omit_interval(state, refusal.clone(), piece.as_ref(), original);
+                    }
+                    return Ok(true);
+                }
                 Err(error) if obstruction(&error) => previous = Some(shorter),
                 Err(error) => return Err(error),
             }
         }
         Ok(false)
+    }
+
+    fn omit_interval(
+        &self,
+        state: &mut State,
+        mut error: PlanError,
+        part: Option<&ResolvedPass>,
+        source: Range<Station>,
+    ) {
+        error.omitted = None;
+        let mut cut = OmittedCut::piece(&error);
+        cut.interval = Some(OmittedInterval {
+            piece_index: self.item.index,
+            reversed: self.item.reversed,
+            start: (source.start.segment, source.start.fraction),
+            end: (source.end.segment, source.end.fraction),
+        });
+        error.omitted = Some(Box::new(cut));
+        state.omit(error, part, false);
     }
 
     fn keep_clear_runs(
@@ -227,7 +264,7 @@ impl Attempt<'_, '_, '_, '_> {
                 let mut error = self.checks.error(at, PlanErrorKind::CollisionUnresolved,
                     "Could not verify shank and holder clearance from stock on this stretch. Check tool reach and remaining stock.");
                 error.link_refusal = Some(LinkRefusal::CutStockClearance);
-                state.omit(error, run.piece(pass).as_ref(), false);
+                self.omit_interval(state, error, run.piece(pass).as_ref(), run.interval());
                 continue;
             }
             let Some(piece) = run.piece(pass) else {
@@ -238,8 +275,8 @@ impl Attempt<'_, '_, '_, '_> {
                 if !obstruction(&error) {
                     return Err(error);
                 }
-                if !self.try_shorter(state, &piece, false)? {
-                    state.omit(error, Some(&piece), false);
+                if !self.try_shorter(state, &piece, Some(&run), &error, false)? {
+                    self.omit_interval(state, error, Some(&piece), run.interval());
                 }
             }
         }

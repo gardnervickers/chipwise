@@ -2108,7 +2108,10 @@ fn a_blocked_exit_can_shorten_only_an_obstacle_clipped_end() {
     }
     let (spans, report) = plan(Some(SplitReason::SweepCollision)).unwrap();
     assert_eq!(report.pieces.len(), 2);
-    assert!(report.omitted.is_empty());
+    let [tail] = report.omitted.as_slice() else {
+        panic!("expected the omitted tail, found {:?}", report.omitted);
+    };
+    assert_eq!(code(tail), "plan.final_retract");
     let cut = spans
         .iter()
         .find_map(|span| match span {
@@ -2119,6 +2122,17 @@ fn a_blocked_exit_can_shorten_only_an_obstacle_clipped_end() {
     assert_eq!(cut.curve.start(), START);
     let end = cut.curve.end();
     assert!(end.x < END.x && end.x > END.x - 0.5, "{end:?}");
+    let source = tail.interval.expect("directed source interval");
+    assert_eq!(source.piece_index, 0);
+    assert!(!source.reversed);
+    assert_eq!(source.start.0, 0);
+    assert!((START.lerp(END, source.start.1).distance(end)) < 1e-9);
+    assert_eq!(source.end, (1, 0.0));
+    let [trace] = tail.traces.as_slice() else {
+        panic!("expected one trace from the shortened end to the original end");
+    };
+    assert!((Point3::from_array(trace.tips[0]).distance(end)) < 1e-9);
+    assert_eq!(trace.tips.last(), Some(&END.to_array()));
 }
 
 #[test]
@@ -2410,6 +2424,30 @@ fn a_stock_interruption_on_a_circular_cut_keeps_two_arcs() {
     assert_eq!(cuts[1].curve.end(), END);
     assert!(cuts[0].curve.end().x < 1.75);
     assert!(cuts[1].curve.start().x > 4.25);
+    let original = Curve3::Arc {
+        from: START,
+        to: END,
+        center,
+        normal,
+    };
+    let source = report.omitted[0].interval.expect("omitted arc interval");
+    assert_eq!(source.piece_index, 0);
+    assert!(!source.reversed);
+    let (start, end) = (source.start, source.end);
+    assert_eq!((start.0, end.0), (0, 0));
+    assert!(start.1 > 0.0 && start.1 < end.1 && end.1 < 1.0);
+    assert!(
+        original
+            .point_at(start.1 * original.length())
+            .distance(cuts[0].curve.end())
+            < 1e-9
+    );
+    assert!(
+        original
+            .point_at(end.1 * original.length())
+            .distance(cuts[1].curve.start())
+            < 1e-9
+    );
     for m in cuts {
         let Curve3::Arc {
             center: actual,

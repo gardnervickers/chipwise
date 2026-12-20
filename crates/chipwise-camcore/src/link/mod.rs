@@ -7,6 +7,7 @@ mod clearance;
 mod cleared_plane;
 mod conformance;
 mod cycles;
+mod delivery;
 mod entry;
 mod finish_stock;
 mod in_piece;
