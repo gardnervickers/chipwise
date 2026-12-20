@@ -674,7 +674,7 @@ mod tests {
         // The surface an interior chamfer is certified against is the
         // plate's alone, not the stock block or fixture around it
         // (ux40 r2 S10).
-        let surface = machined.chamfer_surface().unwrap().mesh(&machined).unwrap();
+        let surface = machined.chamfer_mesh().unwrap();
         for vertex in surface.vertices() {
             assert!(
                 vertex.x.abs() <= 20. + 1e-6
@@ -768,10 +768,10 @@ mod tests {
             restored.edge_slot(&part.edge_reference(edge).unwrap()),
             Some(edge)
         );
-        let lazy = restored.chamfer_surface().unwrap();
+        let lazy = restored.step_source().unwrap();
         assert_eq!(lazy.geometry().unwrap().bounds().min, expected.min);
         for mesh in [
-            lazy.mesh(&restored).unwrap(),
+            restored.chamfer_mesh().unwrap(),
             &crate::engine::environment::part_mesh(&restored).unwrap(),
         ] {
             assert!(mesh.vertices().iter().any(|p| p.to_array() == expected.min));

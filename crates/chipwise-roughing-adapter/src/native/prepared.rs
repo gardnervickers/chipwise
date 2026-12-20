@@ -3,14 +3,14 @@
 
 use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
 use chipwise_camcore::{
-    link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
+    link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream, PreparedTurn},
     pattern::PreparedJudge,
 };
 use chipwise_geom::{Aabb2, Point3, PointIn, Unit3};
 use chipwise_stockview::CuttingBand;
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
-use crate::section::{LevelGap, MoveKind, PathPoint, PostedModel};
+use crate::section::{LevelGap, MoveKind, PathPoint, Polylines, PostedModel};
 
 /// The portion of a flat flute above the allowed axial cut must be in air.
 pub(super) struct AxialLimit {
@@ -22,8 +22,11 @@ pub(super) struct AxialLimit {
 
 impl AxialLimit {
     fn permits(&self, judge: &dyn PreparedJudge, axis: Unit3, leg: &PreparedLeg) -> bool {
-        leg.intent != PreparedIntent::Remove
-            || self.clear_above(judge.stock(), axis, leg.from, leg.to)
+        if leg.intent != PreparedIntent::Remove {
+            return true;
+        }
+        let (from, to, extra) = envelope(leg);
+        self.clear_above(judge.stock(), axis, from, to, extra)
     }
 
     /// With zero stepdown this asks whether the entire cutting sweep is in air.
@@ -33,6 +36,7 @@ impl AxialLimit {
         axis: Unit3,
         from: Point3,
         to: Point3,
+        extra: f64,
     ) -> bool {
         if self.flute <= self.stepdown {
             // No part of a valid flute extends above the allowed depth.
@@ -50,7 +54,7 @@ impl AxialLimit {
             from,
             to,
             axis,
-            radius_mm: self.radius,
+            radius_mm: self.radius + extra,
             low_mm: self.stepdown,
             high_mm: self.flute,
         }
@@ -129,6 +133,44 @@ impl Schedule {
         start == self.stream.legs.len()
     }
 
+    /// Bound stock above the proposed axial limit by subtracting only
+    /// accepted sweeps that clear the entire upper band. The stock view's
+    /// sampled footprint can miss a sliver beside a prior cutter path.
+    pub(super) fn upper_stock(
+        &self,
+        frame: &OperationFrame,
+        bounds: chipwise_geom::Aabb3,
+        band: std::ops::Range<f64>,
+        radius: f64,
+        flute: f64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Polylines, String> {
+        let inverse = frame.frame.inverse();
+        let chart = |p| inverse.apply_point(PointIn::new(p)).into_inner();
+        let mut clip = Aabb2::empty();
+        for x in [bounds.min.x, bounds.max.x] {
+            for y in [bounds.min.y, bounds.max.y] {
+                for z in [bounds.min.z, bounds.max.z] {
+                    clip.include_point(chart(Point3::new(x, y, z)).truncate());
+                }
+            }
+        }
+        // Account for output rounding before using an earlier cutter path
+        // as known empty volume.
+        let reserve = crate::tolerance::POSTED_TOLERANCE_MM;
+        let chords = self.stream.legs.iter().filter_map(|leg| {
+            if radius <= reserve || leg.intent != PreparedIntent::Remove || leg.turn.is_some() {
+                return None;
+            }
+            let from = chart(leg.from);
+            let to = chart(leg.to);
+            (from.z.max(to.z) <= band.start - reserve
+                && from.z.min(to.z) + flute >= band.end + reserve)
+                .then_some([from.truncate().to_array(), to.truncate().to_array()])
+        });
+        crate::level::uncut_upper_stock(clip, chords, radius - reserve, cancelled)
+    }
+
     /// A reordered removal must stay inside the pocket envelope. The
     /// ordinary continuation can then use its own rules on disjoint sweeps.
     pub(super) fn removal_confined(
@@ -143,15 +185,12 @@ impl Schedule {
             .filter(|leg| leg.intent == PreparedIntent::Remove)
             .all(|leg| {
                 let sweep = sweep_bounds(leg, frame, reserve);
-                leg.turn.is_none()
-                    && bounds.contains_point(sweep.min)
-                    && bounds.contains_point(sweep.max)
+                bounds.contains_point(sweep.min) && bounds.contains_point(sweep.max)
             })
     }
 
     /// The slab comparison is cropped to the pocket. Elsewhere, the same
-    /// removing sweeps must occur. Every prepared adapter move is linear;
-    /// an analytic turn would have to be enclosed by a different bound.
+    /// removing sweeps must occur.
     pub(super) fn same_removal_outside(
         &self,
         other: &Self,
@@ -164,9 +203,7 @@ impl Schedule {
                 return false;
             }
             let sweep = sweep_bounds(leg, frame, reserve);
-            leg.turn.is_some()
-                || !bounds.contains_point(sweep.min)
-                || !bounds.contains_point(sweep.max)
+            !bounds.contains_point(sweep.min) || !bounds.contains_point(sweep.max)
         };
         let geometry = |leg: &PreparedLeg| (leg.from, leg.to, leg.turn);
         self.stream
@@ -189,7 +226,7 @@ impl Schedule {
                     Feed::PerMinute(rate) => rate,
                     Feed::PerRevolution(_) => return f64::INFINITY,
                 };
-                60.0 * leg.from.distance(leg.to) / rate
+                60.0 * leg.curve().length() / rate
             })
             .sum()
     }
@@ -249,13 +286,12 @@ impl Schedule {
                 // wholly outside the taper. Compare additionally matches
                 // exterior sweeps against its level-first reference.
                 let outside = axial_scope.is_some_and(|scope| {
-                    leg.turn.is_none()
-                        && !sweep_bounds(
-                            leg,
-                            frame,
-                            limit.radius + limit.tolerance + judge.stock().sampling_error(),
-                        )
-                        .intersects(&scope)
+                    !sweep_bounds(
+                        leg,
+                        frame,
+                        limit.radius + limit.tolerance + judge.stock().sampling_error(),
+                    )
+                    .intersects(&scope)
                 });
                 !outside && !limit.permits(judge, self.stream.axis, leg)
             })
@@ -336,7 +372,14 @@ impl Schedule {
         self.stream.legs.push(PreparedLeg {
             from: a,
             to: b,
-            turn: None,
+            turn: to.centre.map(|[x, y]| PreparedTurn {
+                center: frame
+                    .frame
+                    .apply_point(PointIn::new(Point3::new(x, y, from.z_chart_depth)))
+                    .into_inner(),
+                normal: frame.axis,
+                turns: 0,
+            }),
             kind,
             feed,
             intent,
@@ -397,6 +440,22 @@ impl Feeds {
     }
 }
 
+/// A turn is enclosed by a disc moving along its axis, never just
+/// the endpoint chord. This bound suffices for both the upper flute
+/// check and the planar scope of a reordered cut.
+fn envelope(leg: &PreparedLeg) -> (Point3, Point3, f64) {
+    let Some(turn) = leg.turn else {
+        return (leg.from, leg.to, 0.);
+    };
+    let axis = turn.normal.get();
+    let end = turn.center + axis * (leg.to - leg.from).dot(axis);
+    (
+        turn.center,
+        end,
+        leg.from.distance(turn.center).max(leg.to.distance(end)),
+    )
+}
+
 fn sweep_bounds(leg: &PreparedLeg, frame: &OperationFrame, reserve: f64) -> Aabb2 {
     let inverse = frame.frame.inverse();
     let chart = |point| {
@@ -405,7 +464,8 @@ fn sweep_bounds(leg: &PreparedLeg, frame: &OperationFrame, reserve: f64) -> Aabb
             .into_inner()
             .truncate()
     };
-    Aabb2::from_points([chart(leg.from), chart(leg.to)]).expanded(reserve)
+    let (a, b, extra) = envelope(leg);
+    Aabb2::from_points([chart(a), chart(b)]).expanded(reserve + extra)
 }
 
 /// Whether the move from `a` to `b` descends into stock at the entry feed.
@@ -526,7 +586,7 @@ mod tests {
             let a = Point3::new(-2., y, z);
             let b = Point3::new(2., y, z);
             assert_eq!(
-                cutter.clear_above(stock.as_ref(), Unit3::Z, a, b),
+                cutter.clear_above(stock.as_ref(), Unit3::Z, a, b, 0.),
                 empty,
                 "{y} {z}"
             );
@@ -555,5 +615,114 @@ mod tests {
         };
         assert!(!limit.permits(&judge, Unit3::Z, &cutting_chord(0, 0.0)));
         assert!(limit.permits(&judge, Unit3::Z, &cutting_chord(0, 0.3)));
+    }
+
+    #[test]
+    fn an_upper_flute_or_scope_check_includes_the_bulge_of_a_turn() {
+        let stock = box_snapshot(
+            Aabb3 {
+                min: Point3::new(-0.3, -1.2, 3.1),
+                max: Point3::new(0.3, -0.9, 3.5),
+            },
+            0.025,
+        )
+        .unwrap();
+        let judge = RecordingJudge {
+            stock,
+            batches: vec![],
+        };
+        let limit = AxialLimit {
+            stepdown: 3.,
+            radius: 0.25,
+            flute: 4.,
+            tolerance: 0.1,
+        };
+        let mut leg = cutting_chord(0, 0.);
+        let frame = OperationFrame {
+            frame: chipwise_stockview::PlaneFrame::from_axes(
+                Point3::ZERO,
+                Unit3::X,
+                Unit3::Y,
+                1e-8,
+            )
+            .unwrap(),
+            axis: Unit3::Z,
+        };
+        let witness = chipwise_geom::Point2::new(0., -1.);
+        assert!(limit.permits(&judge, Unit3::Z, &leg));
+        assert!(!sweep_bounds(&leg, &frame, limit.radius).contains_point(witness));
+        leg.turn = Some(PreparedTurn {
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        });
+        assert!(!limit.permits(&judge, Unit3::Z, &leg));
+        assert!(sweep_bounds(&leg, &frame, limit.radius).contains_point(witness));
+    }
+
+    #[test]
+    fn a_scheduled_ramp_is_a_helix_and_level_lap_about_the_chart_normal() {
+        let frame = OperationFrame {
+            frame: chipwise_stockview::PlaneFrame::from_axes(
+                Point3::new(12., 1., -4.),
+                Unit3::Y,
+                Unit3::Z,
+                1e-8,
+            )
+            .unwrap(),
+            axis: Unit3::X,
+        };
+        let mut schedule = Schedule::new(OpId("bore".into()), ToolId("mill".into()), frame.axis);
+        let model = PostedModel {
+            cut_feed_mm_min: 1000.,
+            entry_feed_mm_min: 300.,
+            ramp_feed_mm_min: 425.,
+            flute_length_mm: 12.,
+            blank_max: [10.; 3],
+        };
+        let at = |x, z_chart_depth| PathPoint {
+            x,
+            y: 4.,
+            z_chart_depth,
+            kind: MoveKind::Ramp,
+            centre: Some([2., 4.]),
+        };
+        let path = [at(3., 1.), at(1., 0.9), at(3., 0.9), at(1., 0.9)];
+        for (chord, ab) in path.windows(2).enumerate() {
+            schedule.push(
+                ab[0],
+                ab[1],
+                &frame,
+                model,
+                PreparedSource {
+                    level: 0,
+                    pass: 0,
+                    chord: chord as u32,
+                },
+            );
+        }
+        let legs = &schedule.stream.legs;
+        assert_eq!(legs.len(), 3);
+        for leg in legs {
+            assert_eq!(leg.feed, Feed::PerMinute(425.));
+            assert_eq!(leg.kind, Kind::Ramp);
+            assert_eq!(leg.intent, PreparedIntent::Remove);
+            let turn = leg.turn.unwrap();
+            assert_eq!(turn.normal, Unit3::X);
+            assert_eq!(turn.center, Point3::new(leg.from.x, 3., 0.));
+        }
+        assert!(matches!(
+            legs[0].curve(),
+            chipwise_geom::Curve3::Helix { .. }
+        ));
+        assert!(
+            legs[1..]
+                .iter()
+                .all(|leg| matches!(leg.curve(), chipwise_geom::Curve3::Arc { .. }))
+        );
+        assert_eq!(legs[0].to, legs[2].to);
+        let pi = std::f64::consts::PI;
+        let length = chipwise_trig::hypot(pi, 0.1) + 2. * pi;
+        assert!((schedule.seconds(3000.) - length * 60. / 425.).abs() < 1e-9);
     }
 }

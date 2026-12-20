@@ -7,21 +7,21 @@ use chipwise::{
 };
 use serde_json::json;
 
-/// Y extent at X=0 of a 2 mm radius cutter moving along one chord.
+/// Y extent at X=0 of a round cutter moving along one chord.
 /// The extrema lie on an end disk or one of the two tangent edges.
-fn crossing(x: f64, y: f64, u: f64, v: f64) -> (f64, f64) {
+fn crossing(x: f64, y: f64, u: f64, v: f64, radius: f64) -> (f64, f64) {
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
     for (a, b) in [(x, y), (u, v)] {
-        if a.abs() <= 2. {
-            let half = (4. - a * a).sqrt();
+        if a.abs() <= radius {
+            let half = (radius * radius - a * a).sqrt();
             low = low.min(b - half);
             high = high.max(b + half);
         }
     }
     let (dx, dy) = (u - x, v - y);
     if dx != 0. {
-        for side in [-2., 2.] {
+        for side in [-radius, radius] {
             let scale = side / dx.hypot(dy);
             let t = (dy * scale - x) / dx;
             if (0. ..=1.).contains(&t) {
@@ -64,6 +64,17 @@ fn rough(order: &str, stepdown: f64, engagement: Option<f64>) -> ResultPath {
 }
 
 fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) -> ResultPath {
+    rough_tool(order, stepdown, engagement, width, "em4", 2.)
+}
+
+fn rough_tool(
+    order: &str,
+    stepdown: f64,
+    engagement: Option<f64>,
+    width: f64,
+    tool: &str,
+    radius: f64,
+) -> ResultPath {
     let part = Part::from_step(include_bytes!(
         "../../../cam/fixtures/coupons/open-steps.step"
     ))
@@ -94,7 +105,7 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
         ..Default::default()
     };
     let mut settings = json!({
-        "tool":"em4", "stepover_mm":width, "stepdown_mm":stepdown, "traversal":order,
+        "tool":tool, "stepover_mm":width, "stepdown_mm":stepdown, "traversal":order,
         "bottom_allowance_mm":0.2, "radial_allowance_mm":0.2
     });
     if let Some(pct) = engagement {
@@ -160,7 +171,7 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
     for m in &sim.motion().moves {
         let [x, y, z, ..] = m.from;
         let [u, v, w, ..] = m.to;
-        if m.is_non_cutting() || x.min(u) > 2. || x.max(u) < -2. {
+        if m.is_non_cutting() || x.min(u) > radius || x.max(u) < -radius {
             continuing = false;
             continue;
         }
@@ -168,7 +179,7 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
         if (x > 0.) != (u > 0.) {
             assert!(u < x, "wrong direction across the shoulder");
         }
-        let (low, high) = crossing(x, y, u, v);
+        let (low, high) = crossing(x, y, u, v, radius);
         if continuing {
             let prev = slices.last_mut().unwrap();
             assert_eq!(prev.2, z);
@@ -178,7 +189,7 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
         } else {
             slices.push((low, high, z));
         }
-        continuing = u.abs() <= 2.;
+        continuing = u.abs() <= radius;
     }
     assert!(!slices.is_empty());
     // Between consecutive cutter edges the surface is constant. Check
@@ -219,8 +230,8 @@ fn rough_width(order: &str, stepdown: f64, engagement: Option<f64>, width: f64) 
     let rows: Vec<_> = slices.iter().map(|&(_, high, z)| (high, z)).collect();
     // The difference between two swept edges includes the sampling
     // error of both contacts. The kernel samples with 128 cells per radius.
-    let width_error = 2. * (2. / 128.);
-    let limit = engagement.map_or(width, |pct| (0.04 * pct).min(width));
+    let width_error = 2. * (radius / 128.);
+    let limit = engagement.map_or(width, |pct| (2. * radius * pct / 100.).min(width));
     for p in rows.windows(2) {
         if p[0].1 == p[1].1 {
             assert!(
@@ -295,4 +306,17 @@ fn an_independent_cap_still_limits_rows_and_a_fitted_schedule_stays_in_order() {
     let capped = rough("depthFirst", 4., Some(15.));
     assert!(capped.rows.len() > ordered.rows.len());
     capped.check_against(&ordered);
+}
+
+#[test]
+fn a_wider_cutter_keeps_the_axial_limit_on_the_return() {
+    // The 6 mm tool and its 0.95 mm stepover leave a different upper
+    // swept rim. The resumed floor must obey the same 3 mm axial limit
+    // at every interval, including the near-wall cut.
+    let ordinary = rough_tool("levelFirst", 3., None, 0.95, "em6", 3.);
+    let deep = rough_tool("depthFirst", 3., None, 0.95, "em6", 3.);
+    deep.check_against(&ordinary);
+    if deep.orders["levelFirst"] == 1 {
+        assert_eq!(deep.rows, ordinary.rows);
+    }
 }

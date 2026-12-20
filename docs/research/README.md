@@ -4,6 +4,7 @@ These dated observations and proposals describe the revisions studied. Historica
 
 | Note | Informs |
 | --- | --- |
+| [What drives long returns and rough-wall stock?](crossings/posted.md) (Dec 20 2026) | Checked approaches, chain ordering, placed STEP projection, circular entry and narrow cuts between engagement samples. |
 | [Which part of the cutter meets stock?](2026-12-19-stock-observation.md) (Dec 19 2026) | Blind review of a shared stock query, first contact, interrupted walls and the limits of point witnesses. |
 | [Surface contact and continuous Parallel finishing](2026-12-18-parallel-finishing.md) (Dec 18–19 2026) | Machining over holes and pockets, indexed bevels, shared edges, tool reach and entry cost. |
 | [Editing a running plan](editor/README.md) (Dec 16 2026) | Switchback input, WebGL waits, planning, incremental playback and saving. |

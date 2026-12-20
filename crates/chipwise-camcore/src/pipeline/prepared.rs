@@ -31,7 +31,7 @@ use super::{
     CancellationToken, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHitKind,
     PoseObstacles, Projection, Stage,
 };
-use chipwise_geom::tolerance::ToleranceBudget;
+use chipwise_geom::tolerance::{ToleranceBudget, ToleranceStage};
 
 /// A witnessed collision on a canonical move, in part coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -854,6 +854,37 @@ impl Pending<'_> {
 }
 
 impl Walk<'_> {
+    /// Stock replay chords spend Fitting. For turns, use the operation's
+    /// share (capped by its tessellation allowance), so this audit and the
+    /// final commit can make the very same sweeps. StockView insets removal
+    /// evidence by the chord bound, profile bound and Post share, including
+    /// any straight cuts committed with this turn. Use the full Post share
+    /// here so a mixed run only grants less clearance for those lines.
+    ///
+    /// Keep the posted step for profile acceptance, all straight-only runs,
+    /// the analytic scene/assembly checks and every travel probe. Handoff
+    /// still requires the stock model's independent exact sweep comparison.
+    fn replay(&self, scope: &AuditScope<'_>, curved: bool) -> CommitOptions {
+        if !curved {
+            return self.commit;
+        }
+        let shares = ToleranceStage::ALL.map(|stage| match stage {
+            ToleranceStage::Fitting => scope
+                .tolerance
+                .share(stage)
+                .min(scope.tolerance.share(ToleranceStage::Tessellation)),
+            ToleranceStage::Post => scope.tolerance.share(stage),
+            _ => self.commit.budget.share(stage),
+        });
+        let Ok(budget) = ToleranceBudget::new(scope.tolerance.total(), shares) else {
+            return self.commit;
+        };
+        CommitOptions {
+            budget,
+            ..self.commit
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn audit(
         &mut self,
@@ -1122,6 +1153,7 @@ impl Walk<'_> {
         axis: Unit3,
         legs: Vec<PreparedLeg>,
     ) -> Option<Arc<dyn StockView>> {
+        let commit = self.replay(scope, legs.iter().any(|leg| leg.turn.is_some()));
         let stream = PreparedStream {
             op: scope.op.clone(),
             tool: scope.tool.clone(),
@@ -1130,9 +1162,7 @@ impl Walk<'_> {
         }
         .assemble(scope.op, scope.tool)
         .ok()?;
-        let next = stock
-            .commit_prepared(&stream, &self.tools, self.commit)
-            .ok()?;
+        let next = stock.commit_prepared(&stream, &self.tools, commit).ok()?;
         next.last_commit()?.collisions.is_empty().then_some(next)
     }
 
@@ -1303,7 +1333,7 @@ impl Walk<'_> {
             .assemble(scope.op, scope.tool)
             .map_err(|e| Witness::unknown(leg.from, e))?;
             let next = stock
-                .commit_prepared(&single, &self.tools, self.commit)
+                .commit_prepared(&single, &self.tools, self.replay(scope, leg.turn.is_some()))
                 .map_err(|e| Witness::unknown(leg.from, e))?;
             let actual = next
                 .last_commit()

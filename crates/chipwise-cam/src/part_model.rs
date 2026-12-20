@@ -14,8 +14,8 @@ use specify_core::features::Face;
 
 use crate::{
     Bounds,
-    chamfer_surface::ChamferSurface,
     geometry_identity::{EdgeReference, FaceReference, GeometryIdentity, ImportedEntity},
+    step_source::StepSource,
 };
 
 mod bores;
@@ -112,7 +112,7 @@ struct Recognition {
 
 /// Geometry checked when the STEP import or its cached analysis is admitted.
 pub struct PartModel {
-    pub(crate) clearance: ChamferSurface,
+    pub(crate) source: StepSource,
     source_sha256: String,
     mesh: PartMesh,
     recognition: Arc<Recognition>,
@@ -233,7 +233,7 @@ impl PartModel {
         let active_faces = vec![true; slots];
         let identity_key = Self::fingerprint(sha256, &identity, &active_faces);
         Ok(Self {
-            clearance: ChamferSurface::new(source, identity.product),
+            source: StepSource::new(source, identity.product, mesh["deflection_mm"].as_f64()),
             source_sha256: sha256.to_owned(),
             mesh: buffers,
             recognition: Arc::new(Recognition {
@@ -261,7 +261,7 @@ impl PartModel {
             .collect();
         let identity_key = Self::fingerprint(&self.source_sha256, &self.identity, &active_faces);
         Self {
-            clearance: self.clearance.reopened(),
+            source: self.source.reopened(),
             source_sha256: self.source_sha256.clone(),
             mesh: self.mesh.restricted(&active_faces),
             recognition: self.recognition.clone(),
@@ -379,7 +379,7 @@ impl PartModel {
         {
             return None;
         }
-        let part = self.clearance.geometry().ok()?;
+        let part = self.source.geometry().ok()?;
         if part.faces.len() != self.active_faces.len() || part.unresolved_faces().contains(&slot) {
             return None;
         }
@@ -447,6 +447,34 @@ impl PartModel {
             self.identity.edges.get(slot).copied().flatten()?,
         );
         Some(EdgeReference(entity))
+    }
+
+    /// A second triangulation must preserve the active face slots and the
+    /// imported source. A missing or ambiguous identity cannot qualify it.
+    pub(crate) fn matches_projection_source(
+        &self,
+        source: &specify_core::part::LoadedPart,
+    ) -> bool {
+        !source.rebuilt
+            && source.unresolved_faces.is_empty()
+            && source.unresolved_edges.is_empty()
+            && source.binding.source_sha256 == self.source_sha256
+            && source.binding.part == self.identity.product
+            && source.placements.first().is_some_and(|placement| {
+                (*placement != haecceity::step::IDENTITY) == self.identity.placed
+            })
+            && source.binding.face_count == self.active_faces.len()
+            && source.part.faces.len() == self.active_faces.len()
+            && self.active_faces.iter().enumerate().all(|(slot, &active)| {
+                !active
+                    || self.identity.faces[slot].is_some_and(|id| {
+                        source.part.face_source(slot).map(ImportedEntity::from) == Some(id)
+                    })
+            })
+    }
+
+    pub(crate) fn retains_face(&self, index: usize) -> bool {
+        self.active_faces.get(index) == Some(&true)
     }
 
     pub(crate) fn prepared_mesh(&self, swarf: bool) -> Result<TriMesh, String> {

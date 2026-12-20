@@ -369,7 +369,9 @@ impl Trial {
 
 enum LevelAdmission<'a> {
     Standard,
-    Shoulder,
+    Shoulder {
+        accepted: Option<(&'a prepared::Schedule, chipwise_geom::Aabb3)>,
+    },
     Core {
         target: &'a chipwise_geom::Region2,
         scoped: bool,
@@ -393,7 +395,7 @@ impl<'a> LevelAdmission<'a> {
     fn target(&self) -> Option<&'a chipwise_geom::Region2> {
         match self {
             Self::Core { target, .. } | Self::Wall { target, .. } => Some(target),
-            Self::Standard | Self::Shoulder | Self::Continuation(_) => None,
+            Self::Standard | Self::Shoulder { .. } | Self::Continuation(_) => None,
         }
     }
 }
@@ -488,6 +490,11 @@ impl LivePattern<'_> {
             stay_down_limit: self.stay_down_limit,
             outside_only: self.recipe.goal.outside_only,
             ramp_angle: self.recipe.goal.ramp_angle,
+            entry_error: {
+                use chipwise_geom::tolerance::ToleranceStage;
+                ctx.tolerance.share(ToleranceStage::Tessellation)
+                    + ctx.tolerance.share(ToleranceStage::Post)
+            },
             rates: self.rates(),
         };
         let mut index = 0;
@@ -944,12 +951,18 @@ impl LivePattern<'_> {
     ) -> Result<bool, PreparationError> {
         let trial = match trial {
             Trial::Shoulder(shelf) => {
+                let incoming_bounds = judge.stock().material_bounds();
                 for (offset, scheduled) in shelf.levels.iter().enumerate() {
-                    // Ordinary top-down cuts and the original shelf follow
-                    // the standard rules. Only the shared descent crosses
-                    // an uncut shelf and needs the additional axial proof.
-                    let mut descent = (offset == shelf.crossing)
+                    // The shared descent and subsequent cuts can meet
+                    // material that an ordinary upper step would clear.
+                    let mut checked = (offset >= shelf.crossing)
                         .then(|| branch.branch(Some(self.axial_limit(ctx))));
+                    let (schedule, accepted) = match &mut checked {
+                        Some(checked) => {
+                            (checked, incoming_bounds.map(|bounds| (&*branch, bounds)))
+                        }
+                        None => (&mut *branch, None),
+                    };
                     let accepted = self.prepare_level(
                         ctx,
                         judge,
@@ -957,16 +970,16 @@ impl LivePattern<'_> {
                         scheduled,
                         heights,
                         model,
-                        descent.as_mut().unwrap_or(branch),
+                        schedule,
                         candidate,
                         clock,
-                        LevelAdmission::Shoulder,
+                        LevelAdmission::Shoulder { accepted },
                     )?;
                     if !accepted {
                         return Ok(false);
                     }
-                    if let Some(descent) = descent {
-                        branch.take_branch(descent);
+                    if let Some(checked) = checked {
+                        branch.take_branch(checked);
                     }
                 }
                 if direct_reserve.is_some() {
@@ -1236,6 +1249,36 @@ impl LivePattern<'_> {
                 )
             })?;
         }
+        if let LevelAdmission::Shoulder {
+            accepted: Some((prefix, bounds)),
+        } = admission
+            && !level.section.removable_polylines.is_empty()
+        {
+            let axial = self.axial_limit(ctx);
+            let cap = level.depth + axial.stepdown;
+            // A ramp can rise above the floor. The full band up through
+            // the blank top covers its flute at the raised poses as well.
+            let top = heights.blank_top;
+            if cap < top
+                && !clock.time(1, || {
+                    let upper_stock = prefix.upper_stock(
+                        &self.recipe.goal.frame,
+                        bounds,
+                        cap..top,
+                        axial.radius,
+                        axial.flute,
+                        &|| ctx.cancellation.is_cancelled(),
+                    )?;
+                    crate::level::restrict_upper_stock(
+                        &mut level,
+                        &upper_stock,
+                        ctx.tolerance.total(),
+                    )
+                })?
+            {
+                return Ok(false);
+            }
+        }
         // Diagnostic: write each level's section for inspection.
         if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
             let name = format!("{}.{index}.json", ctx.op.0);
@@ -1256,6 +1299,7 @@ impl LivePattern<'_> {
             crate::level::plan(
                 &level,
                 wall,
+                heights.entry_error,
                 &|| ctx.cancellation.is_cancelled(),
                 &|points, link| heights.rates.level_seconds(level.depth, points, link),
             )
@@ -1288,7 +1332,7 @@ impl LivePattern<'_> {
                 axial_scope,
             )
         })?;
-        if matches!(admission, LevelAdmission::Shoulder)
+        if matches!(admission, LevelAdmission::Shoulder { .. })
             && (!driven.missed.is_empty() || driven.withheld > 0)
         {
             return Ok(false);

@@ -162,6 +162,7 @@ fn closed_slot_needs_an_entry_component_before_it_can_use_a_racetrack() {
     let out = slot(3.2);
     let entry = &out.motions[0];
     assert_eq!(entry.kind, Kind::Helix);
+    assert!(entry.circle.is_none());
     assert_eq!(entry.points.first(), entry.points.last());
     let span = |axis: usize| {
         let values = entry.points.iter().map(|p| p[axis]);
@@ -234,6 +235,12 @@ fn round_bore_is_entered_only_with_helix_room() {
     let wide = bore(room + 0.05);
     let entry = wide.motions.iter().find(|m| m.kind == Kind::Helix);
     let entry = entry.expect("no helix entry");
+    let circle = entry.circle.expect("round bore");
+    for point in &entry.points {
+        let dx = point[0] - circle.centre[0];
+        let dy = point[1] - circle.centre[1];
+        assert!((dx.hypot(dy) - circle.radius).abs() < 1e-9);
+    }
     let reach = entry
         .points
         .iter()

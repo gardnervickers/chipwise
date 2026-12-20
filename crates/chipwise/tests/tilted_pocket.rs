@@ -2,15 +2,83 @@
 //! Rough the tilted plate twice at one locked angle (#202).
 
 use chipwise::{
-    Document, Engine, EngineOptions, Job, Part, PlanControl, SimControl,
+    Document, Engine, EngineOptions, Job, Part, PlanControl, SimControl, Verification,
     job::{Origin, OriginZ, Setup, Stock, Workholding},
 };
 use chipwise_cam::Orientation;
+use chipwise_sim::motion::{Feed, MoveKind as Posted};
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
+// A distinct feed identifies entry motion across both posts, even when
+// the controller has no native command for this helix.
+const RAMP: f64 = 337.;
+const TILT: f64 = 28.;
+
 #[test]
 fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
+    // The TCP post commands the tilted part frame. The entry is oblique
+    // to its principal planes and needs linearization.
+    let result = rough("xyzac-table-table");
+    let (s, c) = TILT.to_radians().sin_cos();
+    let mut reached_floor = None;
+    let mut descending = false;
+    let mut end = None;
+    for m in result.setups()[0]
+        .motion()
+        .moves
+        .iter()
+        .filter(|m| m.feed == Some(Feed::PerMin(RAMP)))
+    {
+        assert_eq!(m.kind, Posted::Linear);
+        // Compare along the tool, since even level chords move in Z.
+        let from = c * m.from[2] - s * m.from[1];
+        let to = c * m.to[2] - s * m.to[1];
+        assert!(to <= from + 0.001 && to >= 4.2 - 0.001);
+        descending |= to < from - 0.001;
+        if (from - 4.2).abs() < 0.001 {
+            reached_floor.get_or_insert(m.from);
+            end = Some(m.to);
+        }
+    }
+    assert!(descending);
+    let first = reached_floor.expect("expected a floor lap at ramp feed");
+    let last = end.unwrap();
+    for i in 0..3 {
+        assert!((first[i] - last[i]).abs() < 0.001, "open floor lap");
+    }
+}
+
+#[test]
+fn indexed_adaptive_keeps_the_descent_and_floor_lap_in_the_carriage_plane() {
+    // The same 28° cut is horizontal in the locked table's carriage
+    // frame. Read the interpreted program, including the full floor lap.
+    let result = rough("xyza-table");
+    let mut descending = false;
+    let mut lap = 0.;
+    for mov in &result.setups()[0].motion().moves {
+        if mov.feed != Some(Feed::PerMin(RAMP)) {
+            continue;
+        }
+        let Posted::Arc { normal, sweep, .. } = mov.kind else {
+            panic!("expected circular entry at line {}", mov.line)
+        };
+        assert_eq!(normal[2].abs(), 1.);
+        assert!(normal[2] * sweep > 0., "expected a CCW entry");
+        if mov.from[2] > mov.to[2] {
+            assert_eq!(lap, 0.);
+            descending = true;
+        } else {
+            assert_eq!(mov.from[2], mov.to[2]);
+            assert!(descending);
+            lap += sweep.abs();
+        }
+    }
+    assert!(descending);
+    assert!((lap - std::f64::consts::TAU).abs() < 1e-6, "lap {lap}");
+}
+
+fn rough(machine: &str) -> Verification {
     let part = Part::from_step(include_bytes!(
         "../../../cam/fixtures/coupons/tilted-pocket.step"
     ))
@@ -25,13 +93,13 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
     };
     let id = setup.id.clone();
     let mut job = Job {
-        machine: "xyzac-table-table".into(),
+        machine: machine.into(),
         setups: vec![setup],
         stock: Stock::grown([0.; 3], [0., 0., 0.5]),
         workholding: Some(Workholding::None),
         ..Default::default()
     };
-    let (s, c) = 28f64.to_radians().sin_cos();
+    let (s, c) = TILT.to_radians().sin_cos();
     let axis = chipwise_geom::Vec3::new(0., -s, c);
     let first = job
         .add_operation(
@@ -58,6 +126,8 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
     op.overrides.insert("stepover_mm".into(), json!(1.5));
     op.overrides
         .insert("max_engagement_pct".into(), json!(35.0));
+    op.overrides.insert("ramp_mm_min".into(), json!(RAMP));
+    op.overrides.insert("ramp_angle_deg".into(), json!(3.75));
     let second = job.duplicate_operation(&first).unwrap();
     let document = Document::new(part, job);
     let engine = Engine::new(EngineOptions::default());
@@ -74,7 +144,7 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
         panic!("only the first roughing should cut")
     };
     assert_eq!(path.op.0, first);
-    let (mut flat, mut pocket) = (false, false);
+    let (mut flat, mut pocket, mut helix) = (false, false, false);
     for span in &path.spans {
         let (tool, moves) = match span {
             Span::ConstantAxis { axis, moves } => (axis, moves),
@@ -82,6 +152,11 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
             _ => panic!("expected locked-axis Adaptive motion"),
         };
         assert!((axis - tool.get()).length() < 1e-6);
+        helix |= moves.iter().any(|m| {
+            m.kind == MoveKind::Ramp
+                && m.curve.sweep().is_some()
+                && m.curve.start().dot(axis) > m.curve.end().dot(axis) + 1e-6
+        });
         for m in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
             let z = m.curve.start().dot(axis);
             assert!((z - m.curve.end().dot(axis)).abs() < 1e-6);
@@ -89,6 +164,7 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
             pocket |= (z - 4.2).abs() < 0.001;
         }
     }
+    assert!(helix, "retain the circular descent in part coordinates");
     assert!(flat && pocket, "expected both 0.2 mm allowances");
     let verification = engine
         .verify(&document, &plan, &SimControl::default())
@@ -114,4 +190,5 @@ fn indexed_roughing_reaches_the_flat_and_pocket_once_on_posted_replay() {
             );
         }
     }
+    verification
 }

@@ -1,6 +1,6 @@
 //! Planar roughing levels and the cuts proposed for audit.
 //! Coordinates are signed chart millimetres. Every point after the first tags
-//! the chord from the previous point with its move kind. The first is an anchor.
+//! the leg from the previous point with its move kind. The first is an anchor.
 
 use serde::Serialize;
 
@@ -25,6 +25,9 @@ pub struct PathPoint {
     pub y: f64,
     pub z_chart_depth: f64,
     pub kind: MoveKind,
+    /// Chart centre of the arriving CCW ramp leg, in its start plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centre: Option<Point>,
 }
 
 impl PathPoint {
@@ -109,6 +112,8 @@ pub(crate) struct HelixEntry {
     pub(crate) before_pass: usize,
     /// One counterclockwise turn, closed by repeating the first point.
     pub(crate) orbit: Vec<Point>,
+    /// Source circle if both the circle and the chord fallback fit.
+    pub(crate) circle: Option<chipwise_adaptive::Circle>,
 }
 
 /// Stock a level leaves, with the reason.

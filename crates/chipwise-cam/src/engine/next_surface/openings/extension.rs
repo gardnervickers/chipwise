@@ -112,7 +112,7 @@ pub(super) fn extend(
         return Err(UNRESOLVED.into());
     }
     let source = part
-        .chamfer_surface()
+        .step_source()
         .ok_or(UNKNOWN)?
         .geometry()
         .map_err(|_| UNKNOWN)?;

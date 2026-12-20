@@ -5,8 +5,11 @@
 use super::{Approximation, Contour2, OffsetOptions, Plane2dError, Region2, Result, kernel};
 use crate::{Aabb2, Point2};
 use cavalier_contours::polyline::{self, *};
-use clipper2_rust::{ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64};
+use clipper2_rust::{
+    ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64, Paths64, Point64,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 mod difference;
 
@@ -43,18 +46,34 @@ impl Region2 {
     /// or crossing rings after quantization. If the repaired rings still fail
     /// topology checks, retry on finer grids to resolve projection seams.
     pub fn union_triangles(triangles: &[[Point2; 3]], options: OffsetOptions) -> Result<Self> {
+        Self::union_triangle_paths(triangles, options, false)
+    }
+
+    /// Builds a filled projected union, cancelling opposing snapped edges
+    /// before clipping. Triangulations with the
+    /// same snapped boundary and winding produce the same clipping input.
+    /// Overlapping coverage is retained with its winding multiplicity.
+    pub fn union_mesh_triangles(triangles: &[[Point2; 3]], options: OffsetOptions) -> Result<Self> {
+        Self::union_triangle_paths(triangles, options, true)
+    }
+
+    fn union_triangle_paths(
+        triangles: &[[Point2; 3]],
+        options: OffsetOptions,
+        cancel_shared_edges: bool,
+    ) -> Result<Self> {
         let tolerance = options.checked_tolerance()?;
         let minimum_grid = kernel::INTEGER_GRID_FLOOR_MM;
         let mut grid = (tolerance / 8.0).max(minimum_grid);
         for _ in 0..2 {
-            match quantized_triangle_union(triangles, grid, 4.0 * grid) {
+            match triangle_union_on_grid(triangles, grid, 4.0 * grid, cancel_shared_edges) {
                 Err(Plane2dError::Topology(_)) if grid > minimum_grid => {
                     grid = (grid / 2.0).max(minimum_grid);
                 }
                 result => return result,
             }
         }
-        quantized_triangle_union(triangles, grid, 4.0 * grid)
+        triangle_union_on_grid(triangles, grid, 4.0 * grid, cancel_shared_edges)
     }
 
     /// Combines two regions and reports any chord, grid and cleanup approximation.
@@ -275,6 +294,15 @@ pub(super) fn quantized_triangle_union(
     grid: f64,
     repair_mm: f64,
 ) -> Result<Region2> {
+    triangle_union_on_grid(triangles, grid, repair_mm, false)
+}
+
+fn triangle_union_on_grid(
+    triangles: &[[Point2; 3]],
+    grid: f64,
+    repair_mm: f64,
+    cancel_shared_edges: bool,
+) -> Result<Region2> {
     let mut bounds = Aabb2::empty();
     for &point in triangles.iter().flatten() {
         if !point.is_finite() {
@@ -301,6 +329,11 @@ pub(super) fn quantized_triangle_union(
     if paths.is_empty() {
         return Ok(Region2::default());
     }
+    let paths = if cancel_shared_edges {
+        paths_from_triangle_edges(&paths)?
+    } else {
+        paths
+    };
     let mut clipper = Clipper64::new();
     clipper.add_subject(&paths);
     let mut union = Vec::new();
@@ -341,10 +374,138 @@ pub(super) fn quantized_triangle_union(
     }
 }
 
+// Under NonZero fill, a point's winding is the sum of each directed edge's
+// crossings. Opposite edges cancel and repeated edges still contribute their
+// full multiplicity. Reassembling the remaining balanced graph into closed
+// walks preserves those crossings, including at vertices where loops touch.
+fn paths_from_triangle_edges(triangles: &[Path64]) -> Result<Paths64> {
+    type Vertex = [i64; 2];
+    type Edge = (Vertex, Vertex);
+
+    let mut signed = BTreeMap::<Edge, isize>::new();
+    for triangle in triangles {
+        for (a, b) in triangle.iter().zip(triangle.iter().cycle().skip(1)) {
+            let a = [a.x, a.y];
+            let b = [b.x, b.y];
+            let (edge, step) = if a < b { ((a, b), 1) } else { ((b, a), -1) };
+            *signed.entry(edge).or_default() += step;
+        }
+    }
+
+    let mut outgoing = BTreeMap::<Edge, usize>::new();
+    for ((a, b), count) in signed {
+        if count != 0 {
+            let edge = if count > 0 { (a, b) } else { (b, a) };
+            outgoing.insert(edge, count.unsigned_abs());
+        }
+    }
+
+    let mut paths = Paths64::new();
+    while let Some((&(start, _), _)) = outgoing.first_key_value() {
+        let mut path = Path64::new();
+        let mut at = start;
+        loop {
+            path.push(Point64::new(at[0], at[1]));
+            let edge = outgoing
+                .range((at, [i64::MIN; 2])..=(at, [i64::MAX; 2]))
+                .next()
+                .map(|(&edge, _)| edge)
+                .ok_or(Plane2dError::Kernel("projected triangle boundary is open"))?;
+            let count = outgoing
+                .get_mut(&edge)
+                .expect("edge belongs to the boundary");
+            *count -= 1;
+            if *count == 0 {
+                outgoing.remove(&edge);
+            }
+            at = edge.1;
+            if at == start {
+                break;
+            }
+        }
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Containment;
+
+    #[test]
+    fn panel_diagonal_cannot_move_an_intersection_with_another_projection() {
+        // A quadrilateral panel overlaps a shallow projected band. The
+        // panel's two tessellations cover the same polygon, but delivering
+        // their interior diagonals to the integer clipper changes the
+        // rounding of an intersection on the outer boundary.
+        let point = |[x, y]: [i32; 2]| Point2::new(f64::from(x), f64::from(y)) / 1000.0;
+        let [a, b, c, d, e, f, g] = [
+            [0, 0],
+            [216, -590],
+            [659, -256],
+            [555, 30],
+            [-4, 12],
+            [9, -24],
+            [211, -578],
+        ]
+        .map(point);
+        // Common triangles fix the snap origin independently of the diagonal.
+        let common = [
+            [e, a, f],
+            [a, f, b],
+            [f, g, b],
+            [[-1000, -1000], [-999, -1000], [-1000, -999]].map(point),
+            [[1000, 1000], [999, 1000], [1000, 999]].map(point),
+        ];
+        let union = |panel: [[Point2; 3]; 2]| {
+            let triangles: Vec<_> = panel.into_iter().chain(common).collect();
+            Region2::union_mesh_triangles(
+                &triangles,
+                OffsetOptions {
+                    tolerance_mm: 0.008,
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(union([[a, b, c], [a, c, d]]), union([[a, b, d], [b, c, d]]));
+    }
+
+    #[test]
+    fn cancelling_triangle_edges_preserves_winding_and_thin_material() {
+        let mut triangles = Vec::new();
+        for (left, bottom, right, top) in [
+            (0.0, 0.0, 8.0, 2.0),
+            (0.0, 6.0, 8.0, 8.0),
+            (0.0, 2.0, 2.0, 6.0),
+            (6.0, 2.0, 8.0, 6.0),
+            (3.0, 3.0, 4.0, 4.0),     // Island in the hole.
+            (3.5, 3.25, 4.5, 3.75),   // Overlapping coverage.
+            (8.0, 8.0, 9.0, 9.0),     // Touches the outer ring at one vertex.
+            (10.0, 1.0, 10.002, 4.0), // A disconnected sliver two grid steps wide.
+        ] {
+            let [a, b, c, d] = [
+                Point2::new(left, bottom),
+                Point2::new(right, bottom),
+                Point2::new(right, top),
+                Point2::new(left, top),
+            ];
+            triangles.extend([[a, b, c], [a, c, d]]);
+        }
+        triangles.push(triangles[0]);
+        triangles.push(triangles[15]);
+        let options = OffsetOptions {
+            tolerance_mm: 0.008,
+        };
+        let union = Region2::union_mesh_triangles(&triangles, options).unwrap();
+        let ordinary = Region2::union_triangles(&triangles, options).unwrap();
+        assert_eq!(union.components().len(), 4);
+        assert!((union.area() - 50.256).abs() < 1e-10);
+        assert!((union.area() - ordinary.area()).abs() < 1e-10);
+        assert!(union.signed_clearance(Point2::new(5.0, 5.0)) < 0.0);
+        assert!(union.signed_clearance(Point2::new(3.5, 3.5)) > 0.0);
+        assert!(union.signed_clearance(Point2::new(10.001, 2.0)) > 0.0);
+    }
 
     #[test]
     fn union_guard_checks_missing_material_even_when_area_grows() {

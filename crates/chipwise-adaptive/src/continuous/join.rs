@@ -304,10 +304,6 @@ impl Planner {
     }
 }
 
-fn motion(kind: Kind, points: Vec<P>) -> Motion {
-    Motion { kind, points }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

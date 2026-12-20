@@ -322,10 +322,28 @@ fn bore_roughing_chooses_a_tool_with_room_to_enter() {
     let wall = allowance(&planned, PICKED, "radial_allowance_mm");
     let largest = chipwise_cam::spec::adaptive::largest_tool_for_bore(16., wall);
     assert!(diameter <= largest, "Ø{diameter} tool, largest Ø{largest}");
-    let reach = 8. - wall - diameter / 2. + 0.05;
-    for end in cut_ends(&planned, PICKED) {
-        let off = (end.x + 11.).hypot(end.y);
+    let reach = 8. - wall - diameter / 2.;
+    let ends = cut_ends(&planned, PICKED);
+    for end in &ends {
+        let off = chipwise_trig::hypot(end.x + 11., end.y);
         assert!(off <= reach, "cut {off:.3} from the bore axis");
+    }
+    // Probe the whole circumference just inside the requested allowance
+    // on the blind floor. Each witness needs an actual cutter footprint
+    // at depth. A single approach to one side cannot satisfy the check.
+    let floor = 6. + allowance(&planned, PICKED, "bottom_allowance_mm");
+    let probe_radius = 8. - wall - 0.05;
+    let at_floor = ends.iter().filter(|p| (p.z - floor).abs() < 1e-6);
+    for angle in 0..360 {
+        let (sin, cos) = chipwise_trig::sin_cos(f64::from(angle).to_radians());
+        let x = -11. + probe_radius * cos;
+        let y = probe_radius * sin;
+        assert!(
+            at_floor
+                .clone()
+                .any(|p| chipwise_trig::hypot(p.x - x, p.y - y) <= diameter / 2.),
+            "uncut band at {angle}° on Z{floor}"
+        );
     }
 }
 

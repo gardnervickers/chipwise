@@ -1,0 +1,97 @@
+{
+  "schema_version": 2,
+  "step": {
+    "filename": "manifold.step",
+    "sha256": "00076182e0a5488ab1c2200235d182e58a6e028860585df1d63a591cf0ad5028"
+  },
+  "units": "mm",
+  "material": "aluminum",
+  "machine": "generic-mill",
+  "postprocessor": "linuxcnc",
+  "post_options": {
+    "g28": false,
+    "pathMode": "exact",
+    "comments": true
+  },
+  "stock": {
+    "kind": "bounds",
+    "min": [
+      -52,
+      -37,
+      0
+    ],
+    "max": [
+      52,
+      37,
+      40
+    ]
+  },
+  "setups": [
+    {
+      "id": "top",
+      "origin": {
+        "z": "custom",
+        "custom": [
+          0,
+          0,
+          0
+        ]
+      },
+      "heights": {
+        "clearance": {
+          "from": "origin",
+          "offset": 50
+        },
+        "retract": {
+          "from": "origin",
+          "offset": 45
+        }
+      }
+    }
+  ],
+  "tool_library": {
+    "tools": [
+      {
+        "id": "em6",
+        "name": "6 mm flat end mill",
+        "type": "end_mill",
+        "number": 4,
+        "diameter": 6,
+        "flute_length": 22,
+        "overall_length": 57,
+        "stickout": 28,
+        "holder_length": 35,
+        "holder_diameter": 20,
+        "flutes": 3,
+        "tool_material": "carbide",
+        "shank_diameter": 6
+      }
+    ],
+    "only_use_these": true
+  },
+  "operations": [
+    {
+      "id": "c197ebc2-706d-57cc-acac-d1fba2d2c762",
+      "kind": "roughing",
+      "setup": "top",
+      "order": 0,
+      "name": "Adaptive rough manifold",
+      "targets": {},
+      "overrides": {
+        "tool": "em6",
+        "floor_z_mm": 28.5,
+        "radial_allowance_mm": 0.2,
+        "bottom_allowance_mm": 0.2,
+        "stepover_mm": 0.9,
+        "stepdown_mm": 3,
+        "max_engagement_pct": 15,
+        "spindle_rpm": 8000,
+        "feed_mm_min": 1200,
+        "plunge_mm_min": 300,
+        "ramp_mm_min": 300,
+        "cut_direction": "climb"
+      }
+    }
+  ],
+  "workholding": "none"
+}

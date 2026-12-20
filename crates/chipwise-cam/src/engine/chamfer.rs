@@ -30,6 +30,41 @@ use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, SettingMap};
 use crate::{chain::PlanInput, intent::ChamferIntent};
 
+/// An inner wire of an incident planar face identifies a pocket or bore rim.
+/// Other geometry keeps its existing planning surface.
+pub(super) fn interior(part: &crate::Part, geometry: &Value) -> bool {
+    if geometry.get("chamfer_guides").is_none() {
+        return false;
+    }
+    let regions = geometry["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(geometry), Vec::as_slice);
+    regions
+        .iter()
+        .flat_map(|r| r["chamfer_paths"].as_array().into_iter().flatten())
+        .any(|path| {
+            let Some(id) = path["edge_id"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
+                return false;
+            };
+            path["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|face| {
+                    let index = face as usize;
+                    part.analysis["faces"][index]["kind"] == "plane"
+                        && part.mesh["face_wires"][index]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .skip(1)
+                            .flat_map(|wire| wire.as_array().into_iter().flatten())
+                            .any(|edge| edge[0].as_u64() == Some(id))
+                })
+        })
+}
+
 pub(super) struct Planner;
 
 /// The deepest modeled seat sets the pass count. With material on the
@@ -375,7 +410,7 @@ impl NextPlanner for Planner {
                 Err(error) if collision_refusal(&error) => preview(&authored)?.ok_or(error)?,
                 result => result?,
             };
-            if crate::chamfer_surface::interior(input.part, input.geometry)
+            if interior(input.part, input.geometry)
                 && planned
                     .chamfer_notes
                     .iter()

@@ -56,6 +56,21 @@ pub fn plan_continuous(
     cancelled: &dyn Fn() -> bool,
     seconds: &TransitCost<'_>,
 ) -> Result<Output, String> {
+    plan_with_entry_error(input, 0., cancelled, seconds)
+}
+
+/// As [plan_continuous], reserving a maximum tool-centre error in mm
+/// for a circular entry's downstream linearization and rounding. Leave
+/// that fringe in the provisional material for all following cuts.
+pub fn plan_with_entry_error(
+    input: &Input,
+    entry_error: f64,
+    cancelled: &dyn Fn() -> bool,
+    seconds: &TransitCost<'_>,
+) -> Result<Output, String> {
+    if !(entry_error.is_finite() && entry_error >= 0.) {
+        return Err("Invalid circular entry error budget.".into());
+    }
     let control = Control { cancelled, seconds };
     control.check()?;
     let positive = |x: f64| x > 0. && x.is_finite();
@@ -103,7 +118,7 @@ pub fn plan_continuous(
     if guide_width < entry_width {
         planner.domain.set_opening(0.5 * guide_width / planner.cg);
     }
-    planner.flow(&control)?;
+    planner.flow(&control, entry_error)?;
     control.check()?;
     planner.out.left_area = planner.material.count() as f64 * planner.c * planner.c;
     Ok(planner.out)
@@ -204,36 +219,62 @@ impl Planner {
 
     fn open_front(
         &mut self,
-        orbit: Vec<P>,
+        mut entry: Motion,
+        error: f64,
         tip: Option<P>,
         trial: &mut Trial,
         dirty: &mut Option<[usize; 4]>,
     ) -> Result<(), String> {
-        // Replay only the actual chords of the final orbit in the cutting plane.
-        let mut removed = 0;
-        for ab in orbit.windows(2) {
-            if !self.legal(ab[0], ab[1]) {
-                return Err("Continuous roughing entry does not fit the cutting region.".into());
-            }
-            removed += trial
-                .sweep(self.fine(ab[0]), self.fine(ab[1]), self.r / self.c)
-                .cells;
+        // A legal chord alone says nothing about the arc outside it.
+        // Require the entire centre disc, including its wall margin. This
+        // also covers any inscribed chords used downstream.
+        entry.circle = entry.circle.filter(|circle| {
+            let p = self.coarse(circle.centre);
+            error < circle.radius
+                && circle.radius + error <= self.r
+                && self.domain.contains_chord(
+                    p,
+                    p,
+                    (circle.radius + error + WALL_MARGIN) / self.cg,
+                    0.001 / self.cg,
+                )
+        });
+        // Credit only removal common to both alternatives. The complete
+        // lap sweeps a disc of radius R + orbit. A tool-centre deviation
+        // <= error still clears the disc of radius R + orbit - error as
+        // the inset cutter reaches the centre. The chord sweep of that
+        // inset cutter lies inside this disc and the checked fallback.
+        let orbit = &entry.points;
+        if !orbit.windows(2).all(|ab| self.legal(ab[0], ab[1])) {
+            return Err("Continuous roughing entry does not fit the cutting region.".into());
         }
-        if removed == 0 {
+        let mut sweep = |radius: f64| {
+            orbit
+                .windows(2)
+                .map(|ab| {
+                    trial
+                        .sweep(self.fine(ab[0]), self.fine(ab[1]), radius / self.c)
+                        .cells
+                })
+                .sum::<u64>()
+        };
+        // The only stock in reach may be in the reserved fringe. A
+        // zero-cell trial changed nothing, so the checked chords can
+        // still open this front without losing the earlier prefix.
+        if entry.circle.is_some() && sweep(self.r - error) == 0 {
+            entry.circle = None;
+        }
+        if entry.circle.is_none() && sweep(self.r) == 0 {
             return Err("Continuous roughing could not open a new stock front.".into());
         }
         trial.commit(&mut self.material);
-        self.touch(dirty, &orbit, self.r);
+        self.touch(dirty, orbit, self.r);
         if let Some(at) = tip {
-            self.out.motions.push(Motion {
-                kind: Kind::Lift,
-                points: vec![at, orbit[0]],
-            })
+            self.out
+                .motions
+                .push(motion(Kind::Lift, vec![at, orbit[0]]));
         }
-        self.out.motions.push(Motion {
-            kind: Kind::Helix,
-            points: orbit,
-        });
+        self.out.motions.push(entry);
         Ok(())
     }
 
@@ -243,7 +284,7 @@ impl Planner {
         self.w / self.c
     }
 
-    fn flow(&mut self, control: &Control<'_>) -> Result<(), String> {
+    fn flow(&mut self, control: &Control<'_>, entry_error: f64) -> Result<(), String> {
         let level = ((self.r + self.standoff) / self.cg + 0.5) as f32 + 0.013_7;
         let free = ((self.r + self.standoff) / self.cg - 0.5) as f32;
         let reach = self.distance_to_domain();
@@ -275,7 +316,7 @@ impl Planner {
                     return Ok(());
                 };
                 second = opening.second;
-                self.open_front(opening.orbit, tip, &mut trial, &mut dirty)?;
+                self.open_front(opening.orbit, entry_error, tip, &mut trial, &mut dirty)?;
                 continue;
             };
             // Take a second entry only as the closed spiral gives way to
@@ -289,6 +330,7 @@ impl Planner {
             {
                 self.open_front(
                     round_orbit(centre, MAX_ORBIT * self.r),
+                    entry_error,
                     tip,
                     &mut trial,
                     &mut dirty,
@@ -356,4 +398,72 @@ impl Planner {
             }
         }
     }
+}
+
+#[test]
+fn an_entry_can_fit_its_chords_but_not_the_intervening_arc() {
+    // At half a sample step the supporting chord of R20 reaches only
+    // 19.981 mm. Move a wall through the arc, then through the chord.
+    let opening = |wall: f64, error: f64| {
+        let (s, c) = chipwise_trig::sin_cos(std::f64::consts::PI / 72.);
+        let point = |x: f64, y: f64| [c * x - s * y, s * x + c * y];
+        let input = Input {
+            radius: 24.,
+            width_of_cut: 6.,
+            cell: Some(0.5),
+            domain: vec![vec![
+                point(-30., -30.),
+                point(wall, -30.),
+                point(wall, 30.),
+                point(-30., 30.),
+            ]],
+            material: vec![vec![[-50., -50.], [50., -50.], [50., 50.], [-50., 50.]]],
+            link_clearance: None,
+            min_clearing_width: None,
+        };
+        let mut planner = prepare(&input, window(&input).unwrap(), 0.);
+        let mut trial = Trial::new(&planner.material);
+        planner.open_front(
+            round_orbit([0., 0.], 20.),
+            error,
+            None,
+            &mut trial,
+            &mut None,
+        )?;
+        Ok::<_, String>((planner.out.motions.pop().unwrap(), planner.material.count()))
+    };
+    let (round, remaining) = opening(20.1, 0.).unwrap();
+    assert!(round.circle.is_some());
+    let (fallback, left) = opening(19.995, 0.).unwrap();
+    assert!(fallback.circle.is_none());
+    assert_eq!(fallback.points, round.points);
+    assert_eq!(left, remaining);
+    assert!(opening(20.1, 0.2).unwrap().0.circle.is_none());
+    let (inset, more_left) = opening(21., 0.2).unwrap();
+    assert!(inset.circle.is_some());
+    assert!(more_left > remaining);
+    assert!(opening(19.97, 0.).is_err());
+}
+
+#[test]
+fn an_entry_reaching_only_the_reserved_fringe_can_still_open_with_chords() {
+    // A thin sliver at the landing is outside the inset sweep of radius
+    // 1.6 + 1.8, but the exact fallback reaches to X3.6.
+    let input = Input {
+        radius: 2.,
+        width_of_cut: 0.5,
+        cell: Some(0.025),
+        domain: vec![vec![[-5., -5.], [5., -5.], [5., 5.], [-5., 5.]]],
+        material: vec![vec![[3.5, -0.1], [3.55, -0.1], [3.55, 0.1], [3.5, 0.1]]],
+        link_clearance: None,
+        min_clearing_width: None,
+    };
+    let mut planner = prepare(&input, window(&input).unwrap(), 0.);
+    assert!(planner.material.count() > 0);
+    let mut trial = Trial::new(&planner.material);
+    planner
+        .open_front(round_orbit([0., 0.], 1.6), 0.2, None, &mut trial, &mut None)
+        .unwrap();
+    assert_eq!(planner.material.count(), 0);
+    assert!(planner.out.motions[0].circle.is_none());
 }

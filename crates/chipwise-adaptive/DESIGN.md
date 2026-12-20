@@ -33,8 +33,20 @@ The helpers in [lib.rs](src/lib.rs) support caller decisions.
 `min_strip_room` adds grid-phase allowance to that width.
 `min_helix_room` estimates the space needed for a round orbit at the
 default pitch. Actual entry still requires a fitting loop. The planner
-tries a round orbit or a racetrack, checks the chords and sweeps only the
-final orbit on this level. The caller handles the descent.
+tries a round orbit or a racetrack and checks its chords. A round orbit
+keeps its source circle when the entire centre disc fits inside the domain
+with the wall margin and the caller's entry error allowance. A racetrack
+always follows its checked lines.
+
+[plan_with_entry_error](src/continuous/mod.rs) reserves a maximum lateral
+deviation `e` for a circular entry's linearization and rounding. It credits
+only the floor lap of the checked chords with a cutter of radius `R − e`.
+For an orbit radius `r ≤ R − e`, every point in that sweep lies in the
+disc of radius `R + r − e` cleared by a complete circular lap within the
+allowance. A return or loaded cut can therefore rely on that removal with
+either entry. The raster can retain a thin fringe of extra stock. The
+adapter offers the actual descent and lap to the shared judge and retries
+the checked chords on refusal. The judge owns the accepted stock history.
 
 Long chambers can require repeated one-way strokes across the full width
 once an expanding spiral meets a wall. When two equally roomy centres in

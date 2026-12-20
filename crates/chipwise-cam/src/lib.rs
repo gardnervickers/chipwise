@@ -8,7 +8,6 @@ pub use axial_selection::{
 pub mod bodies;
 mod catalogs;
 pub mod chain;
-mod chamfer_surface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
@@ -36,7 +35,9 @@ pub use operation_settings::{
 };
 pub use operation_targets::{ChainSide, FaceContourLoops, FaceContours, GeometryChain};
 mod part_model;
+mod roughing_projection;
 mod step_placement;
+mod step_source;
 mod thread_recognition;
 pub use part_model::PartModel;
 mod machine_fit;
@@ -142,8 +143,8 @@ impl Part {
         })
     }
 
-    pub(crate) fn chamfer_surface(&self) -> Option<&chamfer_surface::ChamferSurface> {
-        self.model.as_ref().map(|model| &model.clearance)
+    pub(crate) fn step_source(&self) -> Option<&step_source::StepSource> {
+        self.model.as_ref().map(|model| &model.source)
     }
 
     pub fn summary(&self) -> Value {

@@ -7,7 +7,7 @@ mod guide;
 mod link;
 
 use bitmap::Bitmap;
-pub use continuous::{TransitCost, continuous_width, plan_continuous};
+pub use continuous::{TransitCost, continuous_width, plan_continuous, plan_with_entry_error};
 pub use field::P;
 use field::{Domain, Field, distance};
 use guide::Guide;
@@ -47,7 +47,7 @@ const MAX_ORBIT: f64 = 0.9;
 /// sine of a whole turn is not quite zero, so a last point worked out from
 /// the angle misses the first by a rounding error whenever the centre is
 /// near an axis, and the orbit would not be a closed loop.
-fn round_orbit(centre: P, orbit: f64) -> Vec<P> {
+fn round_orbit(centre: P, orbit: f64) -> Motion {
     let mut points: Vec<P> = (0..72)
         .map(|k| {
             let a = f64::from(k) / 72.0 * std::f64::consts::TAU;
@@ -58,7 +58,14 @@ fn round_orbit(centre: P, orbit: f64) -> Vec<P> {
         })
         .collect();
     points.push(points[0]);
-    points
+    Motion {
+        kind: Kind::Helix,
+        points,
+        circle: Some(Circle {
+            centre,
+            radius: orbit,
+        }),
+    }
 }
 /// Places tried for a racetrack entry in a pocket whose widest point has
 /// no room for one.
@@ -100,10 +107,29 @@ pub enum Kind {
     Helix,
 }
 
+/// Source geometry of one counterclockwise lap. Its equally spaced
+/// inscribed chords are retained as an independently checked alternative.
+#[derive(Clone, Copy, Debug)]
+pub struct Circle {
+    pub centre: P,
+    pub radius: f64,
+}
+
 #[derive(Clone)]
 pub struct Motion {
     pub kind: Kind,
     pub points: Vec<P>,
+    /// Present only for a round opening certified in the centre domain.
+    /// A racetrack or a chord-only opening is also tagged as a helix.
+    pub circle: Option<Circle>,
+}
+
+fn motion(kind: Kind, points: Vec<P>) -> Motion {
+    Motion {
+        kind,
+        points,
+        circle: None,
+    }
 }
 
 #[derive(Clone, Default)]
@@ -134,7 +160,7 @@ struct Racetrack {
 }
 
 struct Opening {
-    orbit: Vec<P>,
+    orbit: Motion,
     second: Option<P>,
 }
 
@@ -594,10 +620,7 @@ impl Planner {
         );
         self.scratch = scratch;
         let Some(route) = route else {
-            return Motion {
-                kind: Kind::Lift,
-                points: vec![from, to],
-            };
+            return motion(Kind::Lift, vec![from, to]);
         };
         let mut raw = vec![from];
         raw.extend(route.into_iter().map(|p| self.world(p)));
@@ -655,10 +678,7 @@ impl Planner {
             };
             if touches(&fine) {
                 self.out.lifted_for_contact += 1;
-                return Motion {
-                    kind: Kind::Lift,
-                    points: vec![from, to],
-                };
+                return motion(Kind::Lift, vec![from, to]);
             }
             fine
         };
@@ -674,10 +694,7 @@ impl Planner {
                 self.domain.clearance(self.coarse(p)) >= f64::from(inside)
             }) && !touches(&[a, b])
         });
-        Motion {
-            kind: Kind::Link,
-            points,
-        }
+        motion(Kind::Link, points)
     }
 
     /// Entry loop for a pocket too narrow for a round orbit: a racetrack
@@ -852,12 +869,12 @@ impl Planner {
             let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
             let room = clearance - inset;
             let orbit = (MAX_ORBIT * self.r).min(room);
-            let points = if orbit >= MIN_ORBIT * self.r {
+            let entry = if orbit >= MIN_ORBIT * self.r {
                 round_orbit(centre, orbit)
             } else if let Some(entry) = self.slot_entry(centre, room, inset) {
-                entry.points
+                motion(Kind::Helix, entry.points)
             } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
-                entry.points
+                motion(Kind::Helix, entry.points)
             } else {
                 // Too tight to enter. Block it so the level can finish.
                 let component = self.components[n];
@@ -874,7 +891,7 @@ impl Planner {
                 None
             };
             return Some(Opening {
-                orbit: points,
+                orbit: entry,
                 second,
             });
         }

@@ -1,0 +1,97 @@
+{
+  "schema_version": 2,
+  "step": {
+    "filename": "bracket.step",
+    "sha256": "118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf"
+  },
+  "units": "mm",
+  "material": "aluminum",
+  "machine": "generic-mill",
+  "postprocessor": "linuxcnc",
+  "post_options": {
+    "g28": false,
+    "pathMode": "exact",
+    "comments": true
+  },
+  "stock": {
+    "kind": "bounds",
+    "min": [
+      -62,
+      -42,
+      0
+    ],
+    "max": [
+      62,
+      42,
+      25
+    ]
+  },
+  "setups": [
+    {
+      "id": "top",
+      "origin": {
+        "z": "custom",
+        "custom": [
+          0,
+          0,
+          0
+        ]
+      },
+      "heights": {
+        "clearance": {
+          "from": "origin",
+          "offset": 35
+        },
+        "retract": {
+          "from": "origin",
+          "offset": 30
+        }
+      }
+    }
+  ],
+  "tool_library": {
+    "tools": [
+      {
+        "id": "em6",
+        "name": "6 mm flat end mill",
+        "type": "end_mill",
+        "number": 4,
+        "diameter": 6,
+        "flute_length": 22,
+        "overall_length": 57,
+        "stickout": 28,
+        "holder_length": 35,
+        "holder_diameter": 20,
+        "flutes": 3,
+        "tool_material": "carbide",
+        "shank_diameter": 6
+      }
+    ],
+    "only_use_these": true
+  },
+  "operations": [
+    {
+      "id": "c197ebc2-706d-57cc-acac-d1fba2d2c762",
+      "kind": "roughing",
+      "setup": "top",
+      "order": 0,
+      "name": "Adaptive rough bracket",
+      "targets": {},
+      "overrides": {
+        "tool": "em6",
+        "floor_z_mm": 8,
+        "radial_allowance_mm": 0.2,
+        "bottom_allowance_mm": 0.2,
+        "stepover_mm": 0.9,
+        "stepdown_mm": 3,
+        "max_engagement_pct": 15,
+        "spindle_rpm": 8000,
+        "feed_mm_min": 1200,
+        "plunge_mm_min": 300,
+        "ramp_mm_min": 300,
+        "cut_direction": "climb"
+      }
+    }
+  ],
+  "workholding": "none"
+}

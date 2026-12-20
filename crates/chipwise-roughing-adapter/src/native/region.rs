@@ -533,7 +533,7 @@ mod tests {
             max_engagement: std::f64::consts::FRAC_PI_4,
             cut_direction: CutDirection::Climb,
         };
-        let planar = PlanarLevels { part: &part };
+        let planar = PlanarLevels::new(&part);
         let bound = RegionBound {
             inner: &planar,
             picks: None,

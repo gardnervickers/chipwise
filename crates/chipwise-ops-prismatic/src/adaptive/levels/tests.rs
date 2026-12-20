@@ -114,7 +114,7 @@ fn levels_follow_the_committed_stock_to_the_allowance_floor() {
     let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::new(6.0, 2.0, 0.3))
         .unwrap()
         .mesh;
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
     let op = OpId("roughing".into());
     let cancellation = CancellationToken::default();
@@ -165,7 +165,7 @@ fn the_approach_shadow_stops_at_the_surface_in_the_operation_frame() {
     let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::new(6., 2., 3.))
         .unwrap()
         .mesh;
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let options = OffsetOptions {
         tolerance_mm: 0.005,
     };
@@ -501,7 +501,7 @@ fn axial_limit_is_inclusive_and_honours_cancellation() {
     let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::ONE)
         .unwrap()
         .mesh;
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.).unwrap());
     let op = OpId("roughing".into());
     let tool = tool();
@@ -559,7 +559,7 @@ fn roughing_levels_survive_the_global_stock_triangle_budget() {
     let part = Fixture::box_from_bounds("part", Point3::ZERO, Point3::new(max.x, max.y, 0.3))
         .unwrap()
         .mesh;
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
     let op = OpId("roughing".into());
     let cancellation = CancellationToken::default();
@@ -620,7 +620,7 @@ fn a_shadow_protects_overhanging_geometry_in_a_tilted_chart() {
     let part = model
         .transformed(&Rigid::<Part, Part>::from_rotation_translation(orient, origin).unwrap())
         .unwrap();
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let tool = tool();
     let op = OpId("tilted-roughing".into());
     let cancellation = CancellationToken::default();
@@ -744,7 +744,7 @@ fn open_stock_beside_a_wall_has_a_full_strip_of_air() {
         let chart = PlaneChart::new(
             Rigid::<Chart, Part>::from_rotation_translation(turn, Point3::ZERO).unwrap(),
         );
-        let family = PlanarLevels { part: &part };
+        let family = PlanarLevels::new(&part);
         let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
         let level = RoughingLevel {
             depth,
@@ -847,7 +847,7 @@ fn regional_levels_follow_directional_stock_under_remounting() {
     let part = Fixture::box_from_bounds("floor", Point3::ZERO, Point3::ONE)
         .unwrap()
         .mesh;
-    let family = PlanarLevels { part: &part };
+    let family = PlanarLevels::new(&part);
     let region = Region2::rectangle(Point2::ZERO, Point2::ONE).unwrap();
     let op = OpId("regional".into());
     let cancellation = CancellationToken::default();
@@ -964,5 +964,71 @@ fn a_split_mouth_closes_only_the_wall_that_reaches_each_level() {
                 .with_wall(&mesh, frame, &[FaceId(13), FaceId(14)])
                 .close_exposed_rim(2., &mut Vec::new())
         );
+    }
+}
+
+#[test]
+fn a_bounded_projection_keeps_a_shelf_within_its_axial_error() {
+    let orient = DQuat::from_rotation_x(0.37);
+    let origin = Point3::new(3.0, -2.0, 7.0);
+    let chart = PlaneChart::new(Rigid::from_rotation_translation(orient, origin).unwrap());
+    let part_frame = Rigid::<Part, Part>::from_rotation_translation(orient, origin).unwrap();
+    let axis = orient * Vec3::Z;
+    let stock = AnalyticStock::new(
+        StockBlank::Cylinder {
+            start: origin,
+            end: origin + 4.0 * axis,
+            radius: 10.0,
+        },
+        0.05,
+    )
+    .unwrap();
+    let shelf = |top| {
+        Fixture::box_from_bounds(
+            "retained shelf",
+            Point3::new(-2.0, -1.0, 0.0),
+            Point3::new(2.0, 1.0, top),
+        )
+        .unwrap()
+        .mesh
+        .transformed(&part_frame)
+        .unwrap()
+    };
+    let part = shelf(2.001);
+    let projection = shelf(1.997);
+    let ordinary = PlanarLevels::new(&part);
+    let bounded = PlanarLevels::new(&part).with_projection(&projection, 0.00401);
+    let tool = tool();
+    let op = OpId("bounded-shadow".into());
+    let cancellation = CancellationToken::default();
+    let ctx = context(&chart, &stock, tool.cutter(), &op, &cancellation);
+    let level = RoughingLevel {
+        depth: 2.0,
+        top: 3.0,
+    };
+    let original = ordinary.section(&ctx, level, &PARAMS).unwrap();
+    let refined = bounded.section(&ctx, level, &PARAMS).unwrap();
+    let radius = tool.cutter().profile().max_radius();
+    let allowance = PARAMS.radial_allowance;
+    assert!(refined.protected.signed_clearance(Point2::ZERO) > 0.0);
+    assert!(
+        refined
+            .wall_offset
+            .signed_clearance(Point2::new(2.0 + allowance + radius, 0.0))
+            > 0.0
+    );
+    let excess = Point2::new(2.0 + allowance + 0.013, 0.0);
+    assert!(original.protected.signed_clearance(excess) > 0.0);
+    assert!(refined.protected.signed_clearance(excess) < 0.0);
+
+    for allowance in [0.0, 0.002, 0.00401] {
+        let params = RoughingParams {
+            bottom_allowance: allowance,
+            ..PARAMS
+        };
+        let ordinary = ordinary.section(&ctx, level, &params).unwrap();
+        let bounded = bounded.section(&ctx, level, &params).unwrap();
+        assert_eq!(bounded.protected, ordinary.protected);
+        assert_eq!(bounded.centre_domain, ordinary.centre_domain);
     }
 }

@@ -270,11 +270,25 @@ measure this distinction separately from roughing order.
 
 On a turn, equal spacing between centerlines can expose very different
 amounts of the cutter. [Adaptive Roughing](../crates/chipwise-adaptive/DESIGN.md)
-measures new material on the climb side of each directed cut. It tries the
-exit, travel and first part of the next cut together. A checked lift is
-still possible. The bound applies to level cuts, with a separate helical
-entry. For one-sided cutting the effective width cannot exceed the cutter
-radius. The workbench preserves the requested width and reports the cap.
+measures new material on the climb side of each directed cut at the centres
+of the stock grid cells. A thin crescent between samples can produce a
+higher instantaneous width. Helical entry has its own checks. The planner
+tries the exit, travel and first part of the next cut together and can
+choose a checked lift. For one-sided cutting the effective width cannot
+exceed the cutter radius. The workbench preserves the requested width
+and reports the cap.
+
+The protected wall includes the authored allowance and the error in
+projecting the part into the cutting plane. For supported STEP solids,
+the importer can bound the distance from the placed CAD faces to a finer
+mesh. A planar level uses that mesh only when the bound is smaller than
+both the tessellation budget and bottom allowance. It clips below the tip
+by the same error it adds around the projected boundary. Otherwise the
+ordinary mesh and reserve apply. The refined projection cancels opposing
+edges after snapping to the planar grid. Changing a panel's interior
+diagonal then leaves the clipping input unchanged when its snapped
+boundary is the same. [Bracket and manifold measurements](research/crossings/posted.md)
+separate the effect of this change from changes to cut order.
 
 The [return plate comparison](research/continuous-eval/README.md) shows
 lower peak contact with more short moves, longer planning time and a little

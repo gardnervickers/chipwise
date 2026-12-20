@@ -114,6 +114,7 @@ pub trait LevelFamily: Sync {
 pub struct PlanarLevels<'a> {
     /// Retained tessellated part, in part coordinates.
     pub part: &'a TriMesh,
+    projection: Option<(&'a TriMesh, f64)>,
 }
 
 /// A cylindrical bore section to leave for the dedicated hole operation.
@@ -147,7 +148,23 @@ struct WithFeatures<'a> {
     picked_floor: Option<(&'a Region2, f64)>,
 }
 
-impl PlanarLevels<'_> {
+impl<'part> PlanarLevels<'part> {
+    /// Use the ordinary tessellated part and the operation tolerance.
+    pub fn new(part: &'part TriMesh) -> Self {
+        Self {
+            part,
+            projection: None,
+        }
+    }
+
+    /// Supply a mesh of the same placed part with a known one-sided
+    /// CAD-to-mesh distance bound. The regular geometry remains the
+    /// source for other section and access queries.
+    pub fn with_projection(mut self, mesh: &'part TriMesh, error: f64) -> Self {
+        self.projection = Some((mesh, error));
+        self
+    }
+
     /// Projection of retained material strictly above a chart elevation.
     /// Use the same clipped facets for access and the cutting section.
     pub fn shadow_above(
@@ -161,7 +178,7 @@ impl PlanarLevels<'_> {
             Point3::Z * depth,
         )?
         .then(frame);
-        projected_shadow(self.part, level, &[], depth, 0.0, options, Vec::new())
+        projected_shadow(self.part, level, &[], depth, 0.0, options, Vec::new(), None)
     }
 
     /// Keep stock within dedicated cylindrical bore regions.
@@ -384,6 +401,7 @@ impl LevelFamily for PlanarLevels<'_> {
                 0.0,
                 OffsetOptions { tolerance_mm },
                 Vec::new(),
+                None,
             )
             .map_err(|error| geometry_error(ctx, z, error.to_string()))?;
             Ok::<_, PlanError>(
@@ -578,20 +596,30 @@ impl PlanarLevels<'_> {
                 pending.push(bore);
             }
         }
+        let tessellation = ctx.tolerance.share(ToleranceStage::Tessellation);
+        let projection = self.projection.filter(|&(_, error)| {
+            error.is_finite()
+                && error >= 0.0
+                && error < tessellation
+                && error < params.bottom_allowance
+        });
+        let part = projection.map_or(self.part, |(mesh, _)| mesh);
+        let mesh_error = projection.map(|(_, error)| error);
         let shadow = projected_shadow(
-            self.part,
+            part,
             frame,
             floors,
             level.depth,
             params.floor_allowance(),
             options,
             caps,
+            mesh_error,
         )
         .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
         let shadow_time = started.elapsed() - stock_time;
         // Keep construction of the protected boundary conservative relative
         // to the projected facets and to the operation's tessellation share.
-        let reserve = ctx.tolerance.share(ToleranceStage::Tessellation)
+        let reserve = projection.map_or(tessellation, |(_, error)| error)
             + shadow.approximation().total_error_mm()
             + tol;
         let expand = |region: &Region2, distance| {
@@ -1086,6 +1114,7 @@ fn projected_shadow(
     bottom_allowance: f64,
     options: OffsetOptions,
     mut triangles: Vec<[Point2; 3]>,
+    mesh_error: Option<f64>,
 ) -> Result<Region2, Plane2dError> {
     let inverse = frame.inverse();
     let local: Vec<_> = mesh
@@ -1102,6 +1131,14 @@ fn projected_shadow(
             .max_element()
             .max(mesh.bounds().extent().length())
             .max(1.0);
+    // Any point of actual part above the cutter plane is within
+    // mesh_error of a triangle point. Project below the plane by the same
+    // error before growing the shadow by its XY component.
+    let plane_z = if let Some(error) = mesh_error.filter(|&error| error > 0.0) {
+        -error - axial_roundoff
+    } else {
+        axial_roundoff
+    };
     let protected_floors: Vec<_> = floors
         .iter()
         .filter(|floor| {
@@ -1119,8 +1156,8 @@ fn projected_shadow(
         // face at tool-tip level has no positive-height protected material.
         clip.clear();
         for (a, b) in points.into_iter().zip(points.into_iter().cycle().skip(1)) {
-            let above_a = a.z > axial_roundoff;
-            let above_b = b.z > axial_roundoff;
+            let above_a = a.z > plane_z;
+            let above_b = b.z > plane_z;
             if above_a {
                 clip.push(a.truncate());
             }
@@ -1130,7 +1167,7 @@ fn projected_shadow(
                 let (lo, hi) = if above_a { (b, a) } else { (a, b) };
                 clip.push(
                     lo.truncate()
-                        .lerp(hi.truncate(), (axial_roundoff - lo.z) / (hi.z - lo.z)),
+                        .lerp(hi.truncate(), (plane_z - lo.z) / (hi.z - lo.z)),
                 );
             }
         }
@@ -1138,7 +1175,14 @@ fn projected_shadow(
             triangles.extend(rest.windows(2).map(|pair| [*first, pair[0], pair[1]]));
         }
     }
-    Region2::union_triangles(&triangles, options)
+    if mesh_error.is_some() {
+        // A repeated STEP tessellation can choose the opposite diagonal of a
+        // panel. Cancel the snapped interior edges before computing any
+        // intersections with other projected faces.
+        Region2::union_mesh_triangles(&triangles, options)
+    } else {
+        Region2::union_triangles(&triangles, options)
+    }
 }
 
 fn error(

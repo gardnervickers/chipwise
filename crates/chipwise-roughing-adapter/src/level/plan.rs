@@ -8,6 +8,7 @@ const HELD_SKIN: f64 = 0.05;
 pub(crate) fn plan(
     level: &Level,
     wall: bool,
+    entry_error: f64,
     cancelled: &dyn Fn() -> bool,
     seconds: &chipwise_adaptive::TransitCost<'_>,
 ) -> Result<LevelPlan, String> {
@@ -72,7 +73,7 @@ pub(crate) fn plan(
         let name = format!("kernel.{}.{:.3}.txt", level.level, level.depth);
         let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
     }
-    let out = chipwise_adaptive::plan_continuous(&input, cancelled, seconds)?;
+    let out = chipwise_adaptive::plan_with_entry_error(&input, entry_error, cancelled, seconds)?;
     let mut passes = Vec::new();
     let mut links = Vec::new();
     let mut pending = None;
@@ -91,12 +92,14 @@ pub(crate) fn plan(
             }
             chipwise_adaptive::Kind::Helix => {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();
-                cleared.extend(sweep(&orbit, radius));
+                let inset = motion.circle.map_or(0., |_| entry_error);
+                cleared.extend(sweep(&orbit, radius - inset));
                 cleared.push(orbit);
                 pending = None;
                 entries.push(HelixEntry {
                     before_pass: passes.len(),
                     orbit: motion.points,
+                    circle: motion.circle,
                 });
             }
             // Offered to the judge, which checks it; the driver falls back
@@ -194,7 +197,7 @@ fn keeps_kernel_order_on_a_straight_strip_and_rechecks_cancellation() {
             .sum::<f64>()
     };
     let expected = chipwise_adaptive::plan_continuous(&input, &|| false, &seconds).unwrap();
-    let result = plan(&level, false, &|| false, &seconds).unwrap();
+    let result = plan(&level, false, 0., &|| false, &seconds).unwrap();
     assert!(!result.passes.is_empty());
     assert!(
         result.passes.iter().eq(expected
@@ -203,7 +206,7 @@ fn keeps_kernel_order_on_a_straight_strip_and_rechecks_cancellation() {
             .filter(|m| m.kind == chipwise_adaptive::Kind::Cut)
             .map(|m| &m.points))
     );
-    assert!(plan(&level, false, &|| true, &seconds).is_err());
+    assert!(plan(&level, false, 0., &|| true, &seconds).is_err());
 }
 
 #[test]
@@ -225,7 +228,7 @@ fn uses_existing_air_in_a_narrow_open_channel() {
             protected_polylines: vec![],
         },
     };
-    let output = plan(&level, false, &|| false, &|points, _| {
+    let output = plan(&level, false, 0., &|| false, &|points, _| {
         points
             .windows(2)
             .map(|w| chipwise_trig::hypot(w[0][0] - w[1][0], w[0][1] - w[1][1]))

@@ -1,9 +1,9 @@
 //! Geometry of a roughing level and the stock left by its cuts.
 
 use clipper2_rust::{
-    ClipType, EndType, FillRule, JoinType, Path64, Paths64, Point64, PointInPolygonResult,
-    PolyTree64, area_paths, boolean_op_tree_64, difference_64, inflate_paths_64, intersect_64,
-    point_in_polygon, union_64, union_subjects_64,
+    ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64, Paths64, Point64,
+    PointInPolygonResult, PolyTree64, area_paths, boolean_op_tree_64, difference_64,
+    inflate_paths_64, intersect_64, point_in_polygon, union_64, union_subjects_64,
 };
 
 use chipwise_cam::engine::AdaptiveGapReason;
@@ -292,6 +292,120 @@ fn continuous_sweep(
     span(&path, radius, open, open, cancelled)
 }
 
+fn axial_offset(paths: &Paths64, amount: f64, ends: EndType) -> Result<Paths64, String> {
+    let mut offset = ClipperOffset::new(2., SAG * GRID, false, false);
+    offset.add_paths(paths, JoinType::Round, ends);
+    let mut result = Paths64::new();
+    offset.execute(amount * GRID, &mut result);
+    if offset.error_code() == 0 {
+        Ok(result)
+    } else {
+        Err("Roughing axial stock offset failed".into())
+    }
+}
+
+fn axial_boolean(op: ClipType, subject: &Paths64, clip: &Paths64) -> Result<Paths64, String> {
+    let mut kernel = Clipper64::new();
+    kernel.add_subject(subject);
+    kernel.add_clip(clip);
+    let mut result = Paths64::new();
+    if kernel.execute(op, FillRule::NonZero, &mut result, None) {
+        Ok(result)
+    } else {
+        Err("Roughing axial stock polygon operation failed".into())
+    }
+}
+
+/// The part of an upper stock envelope the accepted cut chords have
+/// not cleared. Every chord supplied here spans the full axial band.
+pub(crate) fn uncut_upper_stock(
+    bounds: chipwise_geom::Aabb2,
+    chords: impl IntoIterator<Item = [Point; 2]>,
+    radius: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<Point>>, String> {
+    let mut runs = Paths64::new();
+    let mut path = Path64::new();
+    for [a, b] in chords {
+        if cancelled() {
+            return Err("Roughing level cancelled".into());
+        }
+        let [a, b] = [scaled(a), scaled(b)];
+        if a == b {
+            continue;
+        }
+        if path.last() != Some(&a) {
+            if !path.is_empty() {
+                runs.push(std::mem::take(&mut path));
+            }
+            path.push(a);
+        }
+        path.push(b);
+    }
+    if !path.is_empty() {
+        runs.push(path);
+    }
+    let swept = if runs.is_empty() {
+        Paths64::new()
+    } else {
+        axial_offset(&runs, radius, EndType::Round)?
+    };
+    let (lo, hi) = (bounds.min, bounds.max);
+    let stock = vec![ring(&[
+        [lo.x, lo.y],
+        [hi.x, lo.y],
+        [hi.x, hi.y],
+        [lo.x, hi.y],
+    ])];
+    Ok(polylines(&axial_boolean(
+        ClipType::Difference,
+        &stock,
+        &swept,
+    )?))
+}
+
+/// Constrain the cutter centres using the live upper band. Reject a
+/// changed order if this would leave reachable target past its tolerance.
+pub(crate) fn restrict_upper_stock(
+    level: &mut Level,
+    upper_stock: &[Vec<Point>],
+    tolerance: f64,
+) -> Result<bool, String> {
+    let section = &mut level.section;
+    if upper_stock.is_empty() || section.removable_polylines.is_empty() {
+        return Ok(true);
+    }
+    // The outer offset must enclose the forbidden capsule, even between
+    // the vertices of each rounded join. Include integer quantization and
+    // the posted tool-centre rounding allowance.
+    let reserve = SAG + 2. / GRID + crate::tolerance::POSTED_TOLERANCE_MM;
+    let stop = axial_offset(
+        &rings(upper_stock),
+        level.tool_radius + reserve,
+        EndType::Polygon,
+    )?;
+    if stop.is_empty() {
+        return Err("Roughing axial stock exclusion vanished".into());
+    }
+    let original = rings(&section.centre_domain_polylines);
+    let domain = axial_boolean(ClipType::Difference, &original, &stop)?;
+    let reachable = axial_offset(&original, level.tool_radius, EndType::Polygon)?;
+    let within_tolerance = axial_offset(&domain, level.tool_radius + tolerance, EndType::Polygon)?;
+    let lost = axial_boolean(ClipType::Difference, &reachable, &within_tolerance)?;
+    let target = rings(&section.removable_polylines);
+    if !axial_boolean(ClipType::Intersection, &target, &lost)?.is_empty() {
+        return Ok(false);
+    }
+    let walls = axial_boolean(
+        ClipType::Union,
+        &rings(&section.wall_offset_polylines),
+        &stop,
+    )?;
+    section.centre_domain_polylines = polylines(&domain);
+    section.wall_offset_polylines = polylines(&walls);
+    Ok(true)
+}
+
 // Open exterior targets can be inset from the physical blank. Extend those
 // components to their actual open edge so the first band can arrive from air.
 fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
@@ -335,6 +449,70 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
 #[cfg(test)]
 mod continuous_sweep_tests {
     use super::*;
+
+    #[test]
+    fn a_closed_cutter_run_does_not_clear_its_unswept_interior() {
+        let path = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.], [-4., -4.]];
+        let bounds = chipwise_geom::Aabb2::from_points(
+            [[-10., -10.], [10., 10.]]
+                .into_iter()
+                .map(chipwise_geom::Point2::from_array),
+        );
+        let upper = uncut_upper_stock(bounds, path.windows(2).map(|p| [p[0], p[1]]), 1., &|| false)
+            .unwrap();
+        let upper = rings(&upper);
+        let remains = |point| {
+            upper
+                .iter()
+                .filter(|ring| {
+                    point_in_polygon(scaled(point), ring) == PointInPolygonResult::IsInside
+                })
+                .count()
+                % 2
+                == 1
+        };
+        assert!(remains([0., 0.]));
+        assert!(remains([8., 8.]));
+        assert!(!remains([4., 0.]));
+    }
+
+    #[test]
+    fn an_axial_stock_corner_excludes_the_round_envelope_between_vertices() {
+        let square =
+            |low: f64, high: f64| vec![vec![[low, low], [high, low], [high, high], [low, high]]];
+        let mut level = Level {
+            level: 0,
+            top: 3.,
+            depth: 0.,
+            tool_radius: 2.,
+            stepover: 1.,
+            max_engagement_rad: 1.,
+            section: Section {
+                stock_polylines: square(-8., 8.),
+                removable_polylines: square(-7., -5.),
+                centre_domain_polylines: square(-8., 8.),
+                wall_offset_polylines: vec![],
+                protected_polylines: vec![],
+            },
+        };
+        assert!(restrict_upper_stock(&mut level, &square(0., 1.), 0.1).unwrap());
+        let domain = rings(&level.section.centre_domain_polylines);
+        let radius = level.tool_radius + crate::tolerance::POSTED_TOLERANCE_MM;
+        for i in 0..=64 {
+            let angle = std::f64::consts::FRAC_PI_2 * f64::from(i) / 64.;
+            let (sin, cos) = chipwise_trig::sin_cos(angle);
+            let point = scaled([1. + radius * cos, 1. + radius * sin]);
+            assert_eq!(
+                domain
+                    .iter()
+                    .filter(|ring| point_in_polygon(point, ring) == PointInPolygonResult::IsInside)
+                    .count()
+                    % 2,
+                0,
+                "entered the rounded keepout at {angle}"
+            );
+        }
+    }
 
     #[test]
     fn partitions_preserve_open_caps_closed_holes_and_crossing_joins() {

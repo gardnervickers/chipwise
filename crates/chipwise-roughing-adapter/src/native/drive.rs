@@ -110,6 +110,8 @@ pub(super) struct Heights<'a> {
     pub(super) outside_only: bool,
     /// Maximum descent from the cutting plane, in radians.
     pub(super) ramp_angle: f64,
+    /// Combined tessellation and output budget in mm.
+    pub(super) entry_error: f64,
     pub(super) rates: Rates<'a>,
 }
 
@@ -188,6 +190,7 @@ fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
         y,
         z_chart_depth,
         kind,
+        centre: None,
     }
 }
 
@@ -558,6 +561,56 @@ fn helix(orbit: &[Point], top: f64, depth: f64, ramp_angle: f64) -> Result<Vec<P
     Ok(path)
 }
 
+/// Return the checked polygon and, when representable, the same entry
+/// as turns. A chord with sagitta <= error spans at most 2a, so its run
+/// is at least sin(a)/a of the angular run. Reserve that loss in case a
+/// later lowering must use lines. If the longer ramp would exceed the
+/// motion budget, keep the original polygon at its own angle limit.
+fn entry_paths(
+    entry: &HelixEntry,
+    top: f64,
+    depth: f64,
+    heights: Heights<'_>,
+) -> Result<(Vec<PathPoint>, Option<Vec<PathPoint>>), String> {
+    if let Some(circle) = entry.circle {
+        let a = chipwise_trig::acos(1. - heights.entry_error / circle.radius);
+        let slope = chipwise_trig::tan(heights.ramp_angle);
+        let angle = if a > 0. {
+            chipwise_trig::atan(slope * chipwise_trig::sin(a) / a)
+        } else {
+            heights.ramp_angle
+        };
+        if let Ok(path) = helix(&entry.orbit, top, depth, angle) {
+            let turns = circular_ramp(circle.centre, entry.orbit.len() - 1, &path);
+            return Ok((path, Some(turns)));
+        }
+    }
+    Ok((helix(&entry.orbit, top, depth, heights.ramp_angle)?, None))
+}
+
+/// Keep the source orbit's approach, pitch and landing stations. Advancing
+/// between two of them on the circle is at least as long as following the
+/// inscribed chords, so the same rise still respects the ramp angle.
+/// Balance the spans (at most half a turn) to avoid coincident endpoints
+/// or a short sliver at the seam. The floor lap has zero rise.
+fn circular_ramp(centre: Point, lap: usize, path: &[PathPoint]) -> Vec<PathPoint> {
+    let landing = path.len() - 1 - lap;
+    let spans = landing.div_ceil(lap / 2);
+    let mut turns = Vec::with_capacity(spans + 2);
+    let mut push = |index: usize| {
+        turns.push(PathPoint {
+            centre: Some(centre),
+            ..path[index]
+        });
+    };
+    for span in 1..=spans {
+        push(landing * span / spans);
+    }
+    push(landing + lap / 2);
+    push(landing + lap);
+    turns
+}
+
 /// The centre of a helix orbit and how far from it the tool reaches on the
 /// way round, or `None` for an orbit with no finite point.
 fn footprint(orbit: &[Point], tool_radius: f64) -> Option<(Point, f64)> {
@@ -684,8 +737,10 @@ pub(super) fn level<J: ?Sized>(
         while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
             check()?;
             on_plan = false;
-            if !unproved.is_empty() && unproved.intersects(&envelope(&entry.orbit)) {
-                unproved = unproved.union(&envelope(&entry.orbit));
+            let sweep =
+                envelope(&entry.orbit).expanded(entry.circle.map_or(0., |_| heights.entry_error));
+            if !unproved.is_empty() && unproved.intersects(&sweep) {
+                unproved = unproved.union(&sweep);
                 skipped_orbits.push(entry.orbit);
                 continue;
             }
@@ -702,17 +757,25 @@ pub(super) fn level<J: ?Sized>(
             // their sections to show, can block every way down to the lower
             // start, and the helix from above cuts it (#531).
             // An orbit with no footprint asks nothing; the helix refuses it.
-            let clear = footprint(&entry.orbit, level.tool_radius)
-                .map_or(level.top, |(centre, reach)| {
-                    clear_above(judge, centre, reach, [depth, level.top])
-                });
+            let extent = entry
+                .circle
+                .map(|circle| {
+                    (
+                        circle.centre,
+                        circle.radius + level.tool_radius + heights.entry_error,
+                    )
+                })
+                .or_else(|| footprint(&entry.orbit, level.tool_radius));
+            let clear = extent.map_or(level.top, |(centre, reach)| {
+                clear_above(judge, centre, reach, [depth, level.top])
+            });
             if heights.outside_only {
                 // No helix. Where the live stock proves the orbit's sweep
                 // already empty down to this level, the next pass is left
                 // to its own arrival. Else the orbit, and every pass taking
                 // its load, is left.
                 if clear > depth {
-                    unproved = unproved.union(&envelope(&entry.orbit));
+                    unproved = unproved.union(&sweep);
                     skipped_orbits.push(entry.orbit);
                     withheld += 1;
                 }
@@ -725,7 +788,7 @@ pub(super) fn level<J: ?Sized>(
                 }
             }
             for top in tops.into_iter().map(|z| z + LINK_MARGIN) {
-                let descent = helix(&entry.orbit, top, depth, heights.ramp_angle)?;
+                let (descent, turns) = entry_paths(&entry, top, depth, heights)?;
                 let start = descent[0];
                 let mut choice =
                     choose(*tail, start.xy(), start.z_chart_depth, level, heights, None);
@@ -733,8 +796,16 @@ pub(super) fn level<J: ?Sized>(
                 for way in choice.order(heights.rates) {
                     let mut path = choice.candidate(way).to_vec();
                     let arrival = path.len();
-                    path.extend_from_slice(&descent[1..]);
-                    match try_offer(judge, *tail, &path, first_pass + accepted)? {
+                    path.extend_from_slice(turns.as_deref().unwrap_or(&descent[1..]));
+                    let mut answer = try_offer(judge, *tail, &path, first_pass + accepted)?;
+                    if turns.is_some() && answer.is_err_and(|refused| refused >= arrival) {
+                        // A refused offer advances no stock. Retry the whole
+                        // arrival and chord ramp against the same prefix.
+                        path.truncate(arrival);
+                        path.extend_from_slice(&descent[1..]);
+                        answer = try_offer(judge, *tail, &path, first_pass + accepted)?;
+                    }
+                    match answer {
                         Ok(()) => {
                             *tail = path.last().copied();
                             entered = true;
@@ -756,7 +827,7 @@ pub(super) fn level<J: ?Sized>(
                 accepted += 1;
                 on_plan = true;
             } else {
-                unproved = unproved.union(&envelope(&entry.orbit));
+                unproved = unproved.union(&sweep);
                 skipped_orbits.push(entry.orbit);
             }
         }
@@ -918,6 +989,7 @@ mod tests {
             stay_down_limit: None,
             outside_only: false,
             ramp_angle: DEFAULT_RAMP_ANGLE,
+            entry_error: 0.04,
             rates: Rates {
                 timing: CLOCK.get_or_init(|| timer(15000.)),
                 frame: chipwise_cam::engine::OperationFrame {
@@ -1069,6 +1141,7 @@ mod tests {
             let calls = Cell::new(0);
             let entries = if orbit {
                 vec![HelixEntry {
+                    circle: None,
                     before_pass: 0,
                     orbit: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]],
                 }]
@@ -1500,6 +1573,7 @@ mod tests {
                 |_| None,
                 vec![vec![orbit[0], [3.0, 0.0]]],
                 vec![HelixEntry {
+                    circle: None,
                     before_pass: 0,
                     orbit: orbit.clone(),
                 }],
@@ -1600,6 +1674,7 @@ mod tests {
                 |_| None,
                 vec![vec![orbit[0], [10.0, 0.0]]],
                 vec![HelixEntry {
+                    circle: None,
                     before_pass: 0,
                     orbit: orbit.to_vec(),
                 }],
@@ -1777,6 +1852,7 @@ mod tests {
         let pocket = vec![orbit[0], [10.0, 0.0]];
         let run = |stock: std::sync::Arc<dyn StockView>, outside_only, readable, cancelled| {
             let entries = vec![HelixEntry {
+                circle: None,
                 before_pass: 1,
                 orbit: orbit.clone(),
             }];
@@ -1875,5 +1951,122 @@ mod tests {
         let descent = rates.path_seconds(Some(lift[n - 3]), &lift[n - 2..n - 1]);
         let drop = lift[n - 3].z_chart_depth - lift[n - 2].z_chart_depth;
         assert!(descent < drop / (rates.feeds.entry / 60.0) / 2.0);
+    }
+
+    #[test]
+    fn reserving_chord_error_cannot_exhaust_a_viable_entry() {
+        let entry = HelixEntry {
+            before_pass: 0,
+            orbit: vec![[1., 0.], [0., 1.], [-1., 0.], [0., -1.], [1., 0.]],
+            circle: Some(chipwise_adaptive::Circle {
+                centre: [0., 0.],
+                radius: 1.,
+            }),
+        };
+        // The original polygon needs 995 laps of the allowed 1000.
+        let h = heights();
+        let top = 995. * 4. * 2f64.sqrt() * chipwise_trig::tan(h.ramp_angle);
+        let (path, turns) = entry_paths(&entry, top, 0., h).unwrap();
+        assert!(turns.is_none());
+        assert_eq!(path.last().unwrap().xy(), entry.orbit[0]);
+        assert!(entry_paths(&entry, top * 2., 0., h).is_err());
+    }
+
+    #[test]
+    fn round_entry_keeps_pitch_and_landing_and_retries_the_checked_chords() {
+        // A six millimetre cutter can enter both chambers, but the
+        // narrow one needs a racetrack even though it is a Ramp too.
+        let drive = |width: f64, refuse_turns: bool, refuse_chords: bool| {
+            let mut level = level();
+            let rect = |r: f64| {
+                vec![vec![
+                    [-r, -r],
+                    [width + r, -r],
+                    [width + r, 16. + r],
+                    [-r, 16. + r],
+                ]]
+            };
+            level.section.stock_polylines = rect(level.tool_radius);
+            level.section.removable_polylines = rect(level.tool_radius);
+            level.section.centre_domain_polylines = rect(0.);
+            let mut plan =
+                crate::level::plan(&level, false, heights().entry_error, &|| false, &|_, _| 0.)
+                    .unwrap();
+            let entry = plan.entries.remove(0);
+            assert_eq!(entry.before_pass, 0);
+            let landing = entry.orbit[0];
+            let mut offers = Vec::new();
+            let result = super::level(
+                &level,
+                &mut (),
+                || false,
+                |_, _, _| true,
+                |_, _, _, [_, top]| top,
+                |_| None,
+                vec![vec![landing, [landing[0], landing[1] + 0.1]]],
+                vec![entry],
+                vec![],
+                &mut None,
+                heights(),
+                0,
+                &mut |_, from, path, _| {
+                    let Some(ramp) = path.iter().position(|p| p.kind == MoveKind::Ramp) else {
+                        return Ok(());
+                    };
+                    assert!(from.is_none());
+                    offers.push(path[ramp - 1..].to_vec());
+                    let refused = if path[ramp].centre.is_some() {
+                        refuse_turns
+                    } else {
+                        refuse_chords
+                    };
+                    if refused {
+                        return Err(path.len() - 1);
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (offers, result, landing)
+        };
+
+        let (offers, driven, landing) = drive(10., true, false);
+        assert_eq!(driven.passes, 2);
+        assert_eq!(offers.len(), 2);
+        let (round, fallback) = (&offers[0], &offers[1]);
+        assert!(round.len() < fallback.len());
+        assert!(fallback.iter().all(|p| p.centre.is_none()));
+        assert_eq!(round[0].xy(), fallback[0].xy());
+        assert_ne!(round[0].xy(), landing, "partial turn");
+        assert!((round[0].z_chart_depth - level().top - LINK_MARGIN).abs() < 1e-12);
+        let mut lap = 0.;
+        for edge in round.windows(2) {
+            let [x, y] = edge[1].centre.unwrap();
+            let a = Point2::new(edge[0].x - x, edge[0].y - y);
+            let b = Point2::new(edge[1].x - x, edge[1].y - y);
+            let sweep =
+                chipwise_trig::atan2(a.perp_dot(b), a.dot(b)).rem_euclid(std::f64::consts::TAU);
+            assert!(sweep > 0. && sweep <= std::f64::consts::PI + 1e-9);
+            let drop = edge[0].z_chart_depth - edge[1].z_chart_depth;
+            if drop == 0. {
+                assert_eq!(edge[1].z_chart_depth, level().depth);
+                lap += sweep;
+            } else {
+                assert!(
+                    drop > 0.
+                        && drop <= a.length() * sweep * chipwise_trig::tan(DEFAULT_RAMP_ANGLE)
+                );
+            }
+        }
+        assert!((lap - std::f64::consts::TAU).abs() < 1e-9);
+        assert_eq!(round.last().unwrap().xy(), landing);
+
+        let (_, failed, _) = drive(10., true, true);
+        assert_eq!(failed.passes, 0);
+        assert_eq!(failed.missed.len(), 2, "dependent cut withheld too");
+        let (narrow, accepted, _) = drive(1.8, false, false);
+        assert_eq!(accepted.passes, 2);
+        assert_eq!(narrow.len(), 1);
+        assert!(narrow[0].iter().all(|p| p.centre.is_none()));
     }
 }

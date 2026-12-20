@@ -80,6 +80,7 @@ pub(super) struct Cutting<'a> {
     pub entry_feed: f64,
     pub ramp_feed: f64,
     part: &'a chipwise_geom::TriMesh,
+    projection: Option<(&'a chipwise_geom::TriMesh, f64)>,
     /// Non-cutting components as height above the tip and radius.
     collars: Vec<(f64, f64)>,
 }
@@ -427,7 +428,7 @@ pub(super) fn resolve<'a>(
             return extend_open_mouth(floor.clone(), input.operation_setup)
                 .map_err(|error| error.to_string());
         }
-        let standing = PlanarLevels { part }
+        let standing = PlanarLevels::new(part)
             .shadow_above(frame.frame, depth, BOUNDARY_OPTIONS)
             .map_err(|error| format!("Projecting walls above a roughing floor: {error}"))?;
         open_floor_approach(floor, &standing, input.operation_setup, diameter)
@@ -481,6 +482,9 @@ pub(super) fn resolve<'a>(
         goal,
         Cutting {
             part,
+            projection: (params.bottom_allowance > 0.0)
+                .then(|| input.part.roughing_projection_mesh())
+                .flatten(),
             cut_feed,
             entry_feed,
             ramp_feed,
@@ -576,8 +580,10 @@ impl Recipe<'_> {
                 "Native adapter requires a planar chart and a flat end mill",
             ));
         }
-        let planar = PlanarLevels {
-            part: self.cutting.part,
+        let planar = PlanarLevels::new(self.cutting.part);
+        let planar = match self.cutting.projection {
+            Some((mesh, error)) => planar.with_projection(mesh, error),
+            None => planar,
         };
         let picked = self
             .goal
@@ -2158,6 +2164,7 @@ mod tests {
             y: start.y,
             z_chart_depth,
             kind,
+            centre: None,
         };
         let lift = [
             at(1., MoveKind::Rapid),

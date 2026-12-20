@@ -700,7 +700,7 @@ mod tests {
         let island =
             Fixture::box_from_bounds("shelf", Point3::new(-2., -1., 0.), Point3::new(2., 1., 5.))
                 .unwrap();
-        let planar = PlanarLevels { part: &island.mesh };
+        let planar = PlanarLevels::new(&island.mesh);
         let shelves = [PlanarFloor {
             z: 5.,
             faces: vec![FaceId(1)],

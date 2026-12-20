@@ -1431,12 +1431,12 @@ fn run_in_scene(
         ) -> Result<PlannedOperation, NextPlanError>| {
             operation_chain.with_input(op, link_options, |input| {
                 let input = if operation.kind() == spec::targets::EDGE_CHAMFER
-                    && let Some(surface) = part.chamfer_surface()
-                    && crate::chamfer_surface::interior(part, geometry)
+                    && part.step_source().is_some()
+                    && chamfer::interior(part, geometry)
                 {
                     chain::PlanInput {
-                        part: surface
-                            .mesh(part)
+                        part: part
+                            .chamfer_mesh()
                             .map_err(|error| input_error(operation, error))?,
                         ..input
                     }

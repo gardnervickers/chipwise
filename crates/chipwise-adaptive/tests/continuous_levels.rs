@@ -26,6 +26,12 @@ fn section(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Input {
 // multiples of the pitch, so the world lattice agrees without using the
 // kernel's origin, coordinate transforms or stock code.
 fn check_replay(input: &Input, out: &Output) {
+    let (left, contacts) = replay(input, out);
+    assert_eq!(out.left_area, left);
+    assert_eq!(contacts, out.load.len());
+}
+
+fn replay(input: &Input, out: &Output) -> (f64, usize) {
     let c = input.cell.unwrap();
     let r = input.radius;
     let mut material = Vec::new();
@@ -84,9 +90,8 @@ fn check_replay(input: &Input, out: &Output) {
             }
         }
     }
-    assert_eq!(out.left_area, material.len() as f64 * c * c);
-    assert_eq!(contacts, out.load.len());
     assert!(out.load.iter().all(|v| (0.0..=1.0).contains(v)));
+    (material.len() as f64 * c * c, contacts)
 }
 
 #[test]
@@ -401,4 +406,33 @@ fn partial_stock_at_the_far_end_does_not_get_an_extra_entry() {
         1
     );
     assert!(out.left_area < wall_allowance(&input));
+}
+
+#[test]
+fn a_coarser_circle_realization_still_keeps_the_following_cuts_within_load() {
+    let input = section(vec![rect(2., 2., 14., 9.)], vec![rect(0., 0., 16., 11.)]);
+    let error = 0.04;
+    let mut out =
+        chipwise_adaptive::plan_with_entry_error(&input, error, &|| false, &time).unwrap();
+    assert!(!out.load.is_empty());
+    // A different phase after the seam and a coarser angular step than
+    // the explicit alternative. No original station except the landing.
+    let opening = &mut out.motions[0];
+    let circle = opening.circle.unwrap();
+    let n = 17;
+    assert!(circle.radius * (1. - (std::f64::consts::PI / n as f64).cos()) <= error);
+    let landing = opening.points[0];
+    opening.points = (0..n)
+        .map(|i| {
+            let (s, c) = (std::f64::consts::TAU * i as f64 / n as f64).sin_cos();
+            [
+                circle.centre[0] + circle.radius * c,
+                circle.centre[1] + circle.radius * s,
+            ]
+        })
+        .collect();
+    opening.points.push(landing);
+    let (left, contacts) = replay(&input, &out);
+    assert!(left <= out.left_area);
+    assert!(contacts <= out.load.len());
 }

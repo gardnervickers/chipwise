@@ -1250,10 +1250,6 @@ fn prepared_preview_hands_on_the_stock_its_path_cuts() {
     let tool = flat(1.0, 4.0);
     let mut tools = ToolTable::new();
     tools.insert(ToolId("cutter".into()), tool.clone());
-    let options = CommitOptions {
-        budget: BUDGET.scaled_to(STEP).unwrap(),
-        ..CommitOptions::default()
-    };
     let (lane, _, _) = lane();
     let mut withdrawn = pattern(lines.clone());
     withdrawn.refused_offer = vec![
@@ -1261,41 +1257,98 @@ fn prepared_preview_hands_on_the_stock_its_path_cuts() {
         travel(p(-3.0, 1.0, 2.0), p(3.0, 1.0, 2.0), 2),
         travel(p(3.0, 1.0, 2.0), p(3.0, 0.0, -0.25), 3),
     ];
+    // A plate narrower than one pitch. The turn and the ordinary
+    // straight cut run together. Travel back over the prefix may use
+    // that clearance. A further 0.4 mm to the right still finds stock.
+    let strip = box_stock(p(-1.5, -PITCH / 4., 0.), p(1.5, PITCH / 4., 0.3));
+    let ramp = helix_ramp();
+    let b = p(0.65, 0., 0.2);
+    let line = cut(ramp.to, b, 2);
+    let mut mixed = pattern(vec![ramp, line, travel(b, ramp.to, 3)]);
+    mixed.refused_offer = vec![ramp, line, travel(b, p(1.05, 0., 0.2), 3)];
+    let refused = run(&pattern(mixed.refused_offer.clone()), &strip, &tool, None).unwrap_err();
+    assert!(refused.message.contains("source chord 3"), "{refused}");
     for (label, stock, prepared) in [
         ("lines", &plate, pattern(lines)),
         ("withdrawn offer", &plate, withdrawn),
         ("helix", &lane, pattern(vec![helix_ramp()])),
+        ("turn and straight cut", &strip, mixed),
     ] {
         let preview = preview(&prepared, stock, &tool, None).unwrap();
         assert!(preview.collisions.is_empty(), "{label}");
         let audited = preview.audited.expect(label);
         let path = &preview.path;
-        let (fresh, contacts) = stock.commit_with_contacts(path, &tools, options).unwrap();
-        let (taken, taken_contacts, covered) = stock
-            .commit_with_contacts_from(path, &tools, options, None, &audited)
+        let curved = prepared.stream.legs.iter().any(|leg| leg.turn.is_some());
+        // Ordinary operation replay and a much finer chord policy.
+        // Only the former has the same sweeps for a turn. Both must
+        // deliver exactly their own fresh history and material.
+        for budget in [BUDGET, BUDGET.scaled_to(STEP).unwrap()] {
+            let options = CommitOptions {
+                budget,
+                ..CommitOptions::default()
+            };
+            let (fresh, contacts) = stock.commit_with_contacts(path, &tools, options).unwrap();
+            let (taken, taken_contacts, covered) = stock
+                .commit_with_contacts_from(path, &tools, options, None, &audited)
+                .unwrap();
+            assert_eq!(
+                covered > 0,
+                !curved || budget == BUDGET,
+                "{label} {budget:?}"
+            );
+            assert_eq!(
+                format!("{taken_contacts:?}"),
+                format!("{contacts:?}"),
+                "{label}"
+            );
+            assert_eq!(
+                format!("{:?}", taken.history()),
+                format!("{:?}", fresh.history()),
+                "{label}"
+            );
+            assert_eq!(
+                taken.time_s().to_bits(),
+                fresh.time_s().to_bits(),
+                "{label}"
+            );
+            assert_eq!(
+                taken.remaining_mm3().to_bits(),
+                fresh.remaining_mm3().to_bits(),
+                "{label}"
+            );
+            assert!(fresh.remaining_mm3() < stock.remaining_mm3(), "{label}");
+            assert_eq!(taken.material_fingerprint(), fresh.material_fingerprint());
+            assert_eq!(taken.cutting_fingerprint(), fresh.cutting_fingerprint());
+        }
+    }
+}
+
+#[test]
+fn a_large_fitting_share_cannot_coarsen_a_turn_beyond_tessellation() {
+    use chipwise_geom::tolerance::ToleranceBudget;
+
+    let (stock, _, _) = lane();
+    let tool = flat(1.0, 4.0);
+    let mut tools = ToolTable::new();
+    tools.insert(ToolId("cutter".into()), tool.clone());
+    let budget =
+        |fitting| ToleranceBudget::new(0.05, [0.001, 0.003, 0.010, fitting, 0.005]).unwrap();
+    let prepared = pattern(vec![helix_ramp()]);
+    let preview = with_job(&prepared, &stock, &tool, None, |job, env| {
+        env.tolerance = budget(0.030);
+        preview_prepared(job, env).unwrap()
+    });
+    let audited = preview.audited.unwrap();
+    for (fitting, reusable) in [(0.030, false), (0.001, true)] {
+        let options = CommitOptions {
+            budget: budget(fitting),
+            ..CommitOptions::default()
+        };
+        let (taken, _, covered) = stock
+            .commit_with_contacts_from(&preview.path, &tools, options, None, &audited)
             .unwrap();
-        assert!(covered > 0, "{label}");
-        assert_eq!(
-            format!("{taken_contacts:?}"),
-            format!("{contacts:?}"),
-            "{label}"
-        );
-        assert_eq!(
-            format!("{:?}", taken.history()),
-            format!("{:?}", fresh.history()),
-            "{label}"
-        );
-        assert_eq!(
-            taken.time_s().to_bits(),
-            fresh.time_s().to_bits(),
-            "{label}"
-        );
-        assert_eq!(
-            taken.remaining_mm3().to_bits(),
-            fresh.remaining_mm3().to_bits(),
-            "{label}"
-        );
-        assert!(fresh.remaining_mm3() < stock.remaining_mm3(), "{label}");
+        let fresh = stock.commit(&preview.path, &tools, options).unwrap();
+        assert_eq!(covered > 0, reusable);
         assert_eq!(taken.material_fingerprint(), fresh.material_fingerprint());
         assert_eq!(taken.cutting_fingerprint(), fresh.cutting_fingerprint());
     }
