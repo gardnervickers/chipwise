@@ -745,6 +745,7 @@ fn commit_answer(record: &CommitRecord, full: bool) -> Option<[u8; 32]> {
 pub(crate) struct Recorder<'a> {
     inner: View<'a>,
     reads: Log<'a>,
+    recorded_sampling_error: OnceLock<f64>,
 }
 
 enum View<'a> {
@@ -771,6 +772,7 @@ impl<'a> Recorder<'a> {
         Self {
             inner: View::Borrowed(inner),
             reads: Log::Borrowed(reads),
+            recorded_sampling_error: OnceLock::new(),
         }
     }
 }
@@ -837,6 +839,7 @@ impl Recorder<'_> {
             Arc::new(Recorder {
                 inner: View::Owned(next),
                 reads: Log::Owned(after),
+                recorded_sampling_error: OnceLock::new(),
             }) as Arc<dyn StockView>
         })
     }
@@ -1097,7 +1100,14 @@ impl StockView for Recorder<'_> {
     }
 
     fn sampling_error(&self) -> f64 {
-        self.ask_local(|stock| stock.sampling_error(), |_| true)
+        if let Some(error) = self.recorded_sampling_error.get() {
+            return *error;
+        }
+        // Publish only after recording the dependency. Concurrent first
+        // reads can both log this scalar without waiting on another reader.
+        let error = self.ask_local(|stock| stock.sampling_error(), |_| true);
+        let _ = self.recorded_sampling_error.set(error);
+        error
     }
 
     fn sampling_pitch(&self) -> Option<f64> {

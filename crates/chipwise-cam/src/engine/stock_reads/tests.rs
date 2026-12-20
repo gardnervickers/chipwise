@@ -95,6 +95,42 @@ fn log(stock: &DexelStock, read: impl FnOnce(&dyn StockView)) -> Option<ReadLog>
 }
 
 #[test]
+fn sampling_precision_records_once_per_view_and_rechecks_changed_resolution() {
+    let blank = block();
+    let finer = block_at(0.25);
+    let record = |stock: &DexelStock| {
+        let reads = Reads::new();
+        let recorder = Recorder::new(stock, &reads);
+        let error = StockView::sampling_error(stock);
+        for _ in 0..100 {
+            assert_eq!(recorder.sampling_error().to_bits(), error.to_bits());
+        }
+        assert_eq!(
+            reads
+                .recording
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .checks
+                .len(),
+            1
+        );
+        reads.finish().unwrap()
+    };
+    let coarse = record(&blank);
+    let fine = record(&finer);
+    assert!(coarse.holds(&blank));
+    assert!(fine.holds(&finer));
+    assert!(!coarse.holds(&finer));
+    assert!(!fine.holds(&blank));
+    assert!(coarse.holds_snapshot(&blank));
+    assert!(fine.holds_snapshot(&finer));
+    assert!(!coarse.holds_snapshot(&finer));
+    assert!(!fine.holds_snapshot(&blank));
+}
+
+#[test]
 fn local_reads_hold_until_a_cut_reaches_them() {
     let blank = block();
     let log = log(&blank, |stock| {
