@@ -1019,6 +1019,10 @@ impl Scan<'_> {
             };
             lower = lower.max(support_bound(self.solid, points, outward));
         }
+        // Children inherit this triangle's roundoff. Stop splitting when
+        // the geometric bound and a witness agree to that precision, but
+        // still subtract the full error from the certified lower bound.
+        let at_precision = lower >= self.upper() - roundoff;
         let lower = lower - roundoff;
         let pruned = self.can_prune(lower);
         #[cfg(test)]
@@ -1028,7 +1032,7 @@ impl Scan<'_> {
         {
             work.limited = true;
         }
-        if pruned || self.remaining == 0 || depth == 56 || radius <= roundoff {
+        if pruned || at_precision || self.remaining == 0 || depth == 56 || radius <= roundoff {
             self.lower = self.lower.min(lower);
             return;
         }

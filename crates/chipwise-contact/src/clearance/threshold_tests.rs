@@ -614,3 +614,78 @@ fn sub_tolerance_shank_gap_needs_a_bound_and_respects_the_sweep_budget() {
     assert!(matches!(check(0., 4).status, SweepStatus::Unknown { .. }));
     assert!(!matches!(check(0.003, 4096).status, SweepStatus::Clear));
 }
+
+#[test]
+fn straight_sweep_retries_a_resolvable_gap_but_keeps_roundoff_unresolved() {
+    // The radius-2 shank runs parallel to a wall with a 0.125 mm gap.
+    let wall = box_mesh(Point3::new(-1., 2.125, 9.), Point3::new(1., 4., 12.));
+    let mut scene = ClearanceScene::new();
+    scene.add_part("wall", &wall, 0., 0.).unwrap();
+    let tool = stepped_tool(1.);
+    let line = LinearMove::new(at(-0.12, 0., 0.), at(0.12, 0., 0.), &tool).unwrap();
+    let options = SweepOptions {
+        tolerance: 0.25,
+        required_margin: 0.125_f64.next_down(),
+        max_evaluations: 9,
+    };
+    let checker = ClearanceChecker::new(&scene, &tool, options).unwrap();
+    // The endpoints and midpoint finish the first sweep. An extra bit of
+    // sampled clearance must not turn into a new distance tolerance.
+    let coarse = checker
+        .swept_clearance(
+            &line,
+            SweepOptions {
+                max_evaluations: 3,
+                ..options
+            },
+        )
+        .unwrap();
+    assert!(matches!(coarse.status, SweepStatus::Unknown { .. }));
+    assert!(coarse.min_sampled > options.required_margin);
+    assert!(coarse.lower_bound < options.required_margin);
+    assert_eq!(checker.swept_clearance(&line, options).unwrap(), coarse);
+    assert_eq!(
+        checker.swept_clearance_status(&line, options).unwrap(),
+        coarse
+    );
+
+    let resolvable = SweepOptions {
+        required_margin: 0.125 - 0.000125,
+        max_evaluations: 4096,
+        ..options
+    };
+    let clear = checker.swept_clearance(&line, resolvable).unwrap();
+    assert!(matches!(clear.status, SweepStatus::Clear), "{clear:?}");
+    assert!(clear.lower_bound >= resolvable.required_margin);
+}
+
+#[test]
+fn triangle_refinement_keeps_the_roundoff_allowance_at_unattainable_precision() {
+    // An X-axis assembly at eight times scale has a radius-16 shank and
+    // a 1 mm gap. Ask for more precision than the triangle can supply.
+    let wall = box_mesh(Point3::new(72., -8., 17.), Point3::new(96., 8., 32.));
+    let tool = stepped_tool(8.);
+    let pose = ToolPose {
+        tip: Point3::ZERO,
+        axis: Unit3::X,
+    };
+    // A real gap clears. A positive witness inside the numerical error
+    // bound stays unresolved, and a shortfall still has a negative witness.
+    for (required, clear) in [(0.999, true), (1.0 - 1e-12, false), (1.001, false)] {
+        let mut scene = ClearanceScene::new();
+        scene
+            .add_mesh("clamp", ObstacleKind::Fixture, &wall, required)
+            .unwrap();
+        let (work, report) =
+            super::profile::profile(|| clearance(&scene, &tool, pose, f64::EPSILON).unwrap());
+        let margin = 1.0 - required;
+        assert!((report.min_margin - margin).abs() < 1e-12, "{report:?}");
+        assert!(report.lower_bound <= margin, "{report:?}");
+        assert_eq!(report.ok, clear, "{report:?}");
+        assert!(
+            work.triangles > 0 && work.cells < 1_000,
+            "{} cells",
+            work.cells
+        );
+    }
+}

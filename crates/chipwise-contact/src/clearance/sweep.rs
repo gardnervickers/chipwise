@@ -504,10 +504,11 @@ fn sweep_collision_until(
     // A short straight move beside a wall can run out of spatial resolution
     // long before it runs out of samples. Use the witnessed gap only to set
     // the next resolution. Only a continuous lower bound can clear the move.
-    // Never change the gouge allowance or the required assembly margin.
+    // A residual within roundoff at the scale of the tool and the margin
+    // is not a usable resolution. Keep the original Unknown in that case.
     if matches!(first.status, SweepStatus::Unknown { .. })
         && remaining > first.evaluations
-        && spare > 0.
+        && spare > arithmetic_pad(first.min_sampled.abs(), radius)
         && spare < options.tolerance
         && matches!(curve.fixed_curve(), Some((Curve3::Line { .. }, _)))
         && !curve.abandoned()
@@ -687,8 +688,8 @@ pub(super) fn two_sided(a: f64, b: f64, travel: f64) -> f64 {
     }
 }
 
-fn arithmetic_pad(distance: f64, travel: f64) -> f64 {
-    (16.0 * f64::EPSILON) * distance.max(travel)
+fn arithmetic_pad(distance: f64, scale: f64) -> f64 {
+    (16.0 * f64::EPSILON) * distance.max(scale)
 }
 
 fn one_endpoint_lower(certificate: &Certificate, travel: f64) -> f64 {
