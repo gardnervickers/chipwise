@@ -841,6 +841,122 @@ fn decoded_coverage_distinguishes_the_two_visits_to_a_circle_seam() {
 }
 
 #[test]
+fn decoded_arc_must_stay_within_post_step_between_midpoint_and_endpoint() {
+    let from = Point3::X;
+    let to = Point3::new(0.2_f64.cos(), 0.2_f64.sin(), 0.0);
+    let arc = PreparedLeg {
+        turn: Some(PreparedTurn {
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        }),
+        ..leg(from, to, MoveKind::Cut, PreparedIntent::Remove, 1)
+    };
+    let pattern = pattern(vec![arc]);
+    let decoded = DecodedPreparedLeg {
+        span: 0,
+        from: 0.9901 * from,
+        to,
+    };
+    let step = 0.01;
+    let radial_departure = |t: f64| 1.0 - decoded.from.lerp(decoded.to, t).length();
+    assert!(radial_departure(0.0) < step);
+    assert!(radial_departure(0.5) < step);
+    assert!(radial_departure(0.25) > step);
+    assert!(
+        pattern
+            .stream
+            .verify_decoded_coverage(&[decoded], step)
+            .is_err()
+    );
+}
+
+#[test]
+fn decoded_tilted_helix_checks_displaced_chords_with_axial_rise() {
+    let rotation = DQuat::from_rotation_y(0.71);
+    let center = Point3::new(2.0, -3.0, 4.0);
+    let point = |local: Vec3| center + rotation * local;
+    let axis = Unit3::new(rotation * Vec3::Z).unwrap();
+    let to = point(Vec3::new(0.2_f64.cos(), 0.2_f64.sin(), 0.12));
+    let helix = PreparedLeg {
+        turn: Some(PreparedTurn {
+            center,
+            normal: axis,
+            turns: 0,
+        }),
+        ..leg(point(Vec3::X), to, MoveKind::Cut, PreparedIntent::Remove, 1)
+    };
+    assert!(matches!(helix.curve(), Curve3::Helix { .. }));
+    let mut stream = pattern(vec![helix]).stream;
+    stream.axis = axis;
+    let decoded = |radius, axial| DecodedPreparedLeg {
+        span: 0,
+        from: point(Vec3::new(radius, 0.0, axial)),
+        to,
+    };
+    assert!(
+        stream
+            .verify_decoded_coverage(&[decoded(0.9902, 0.001)], 0.01)
+            .is_err()
+    );
+    stream
+        .verify_decoded_coverage(&[decoded(0.998, 0.001)], 0.01)
+        .unwrap();
+}
+
+#[test]
+fn decoded_coverage_requires_a_valid_nominal_circular_descriptor() {
+    let from = Point3::X;
+    let to = 1.02 * Point3::new(0.01_f64.cos(), 0.01_f64.sin(), 0.0);
+    let arc = PreparedLeg {
+        turn: Some(PreparedTurn {
+            center: Point3::ZERO,
+            normal: Unit3::Z,
+            turns: 0,
+        }),
+        ..leg(from, to, MoveKind::Cut, PreparedIntent::Remove, 1)
+    };
+    let step = 0.001;
+    assert!(arc.curve().validate(step).is_err());
+    let pattern = pattern(vec![arc]);
+    let decoded = DecodedPreparedLeg { span: 0, from, to };
+    assert!(
+        pattern
+            .stream
+            .verify_decoded_coverage(&[decoded], step)
+            .is_err()
+    );
+}
+
+#[test]
+fn decoded_terminal_rounding_cannot_reuse_stroke_progress() {
+    let stream = pattern(vec![leg(
+        Point3::ZERO,
+        Point3::X,
+        MoveKind::Cut,
+        PreparedIntent::Remove,
+        1,
+    )])
+    .stream;
+    let chord = |from, to| DecodedPreparedLeg {
+        span: 0,
+        from: Vec3::X * from,
+        to: Vec3::X * to,
+    };
+    assert!(
+        stream
+            .verify_decoded_coverage(&[chord(0.0, 0.999), chord(0.992, 0.996)], 0.01)
+            .is_err()
+    );
+    stream
+        .verify_decoded_coverage(&[chord(0.0, 0.996)], 0.01)
+        .unwrap();
+    stream
+        .verify_decoded_coverage(&[chord(0.0, 0.996), chord(0.996, 0.999)], 0.01)
+        .unwrap();
+}
+
+#[test]
 fn decoded_strokes_cannot_get_credit_across_an_interruption() {
     let pattern = pattern(vec![leg(
         Point3::ZERO,

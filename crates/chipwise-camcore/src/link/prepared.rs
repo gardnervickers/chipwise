@@ -235,17 +235,82 @@ impl PreparedLeg {
             let station = |p: Point3| (p - self.from).dot(direction) / length;
             (station(piece.from), station(piece.to), step / length)
         };
-        let on_curve =
-            |p: Point3, fraction: f64| p.distance(curve.point_at(length * fraction)) <= step;
-        if !(to > from
-            && on_curve(piece.from, from)
-            && on_curve(piece.to, to)
-            && (self.turn.is_none()
-                || on_curve((piece.from + piece.to) * 0.5, f64::midpoint(from, to))))
-        {
-            return None;
+        (to > from).then_some((from, to, endpoint_slack))
+    }
+
+    /// Certify the whole decoded chord against the source stations paired in
+    /// travel order, including after any endpoint rounding allowance.
+    fn chord_within(
+        curve: Curve3,
+        length: f64,
+        piece: &DecodedPreparedLeg,
+        from: f64,
+        to: f64,
+        step: f64,
+    ) -> bool {
+        fn check(
+            a: (f64, f64),
+            b: (f64, f64),
+            curvature: f64,
+            limit: f64,
+            error_at: &impl Fn(f64) -> f64,
+            splits: &mut usize,
+        ) -> bool {
+            if !(a.1 <= limit && b.1 <= limit) {
+                return false;
+            }
+            // Between samples the vector error stays within M h²/8 of
+            // its linear interpolant, where M bounds its second derivative.
+            // The norm of the interpolant cannot exceed its endpoint maximum.
+            let width = b.0 - a.0;
+            if a.1.max(b.1) + (curvature / 8.0) * width * width <= limit {
+                return true;
+            }
+            let mid = f64::midpoint(a.0, b.0);
+            if *splits == 0 || mid == a.0 || mid == b.0 {
+                return false;
+            }
+            *splits -= 1;
+            let mid = (mid, error_at(mid));
+            check(a, mid, curvature, limit, error_at, splits)
+                && check(mid, b, curvature, limit, error_at, splits)
         }
-        Some((from, to, endpoint_slack))
+
+        let (curvature, center_scale) = match curve {
+            Curve3::Line { .. } => (0.0, 0.0),
+            Curve3::Arc { center, .. } | Curve3::Helix { center, .. } => {
+                let angle = curve.sweep().expect("circular sweep") * (to - from);
+                let radius = curve.radius().expect("circular radius");
+                // Axial rise and the stored-endpoint correction are linear.
+                (radius * angle * angle, center.abs().max_element())
+            }
+        };
+        let scale = [curve.start(), curve.end(), piece.from, piece.to]
+            .iter()
+            .map(|point| point.abs().max_element())
+            .fold(length.max(center_scale), f64::max);
+        // Reserve coordinate-scale roundoff before using the analytic
+        // interpolation bound on the sampled distances.
+        let limit = step - (64.0 * f64::EPSILON) * scale;
+        if !(curvature.is_finite() && limit > 0.0) {
+            return false;
+        }
+        let departure = |t: f64| {
+            let expected = curve.point_at(length * (from + t * (to - from)));
+            piece.from.lerp(piece.to, t).distance(expected)
+        };
+        // A near tie or exhausted proof budget is inconclusive. Refuse it
+        // rather than crediting an unchecked portion of the chord.
+        const MAX_SPLITS: usize = 128;
+        let mut splits = MAX_SPLITS;
+        check(
+            (0.0, departure(0.0)),
+            (1.0, departure(1.0)),
+            curvature,
+            limit,
+            &departure,
+            &mut splits,
+        )
     }
 
     pub(crate) fn error(
@@ -349,6 +414,8 @@ impl PreparedStream {
     /// Refuse a posted result whose decoded, source-tagged segments omit any
     /// supplied motion or depart from the registered curve by more than the
     /// post step. Circular pieces must arrive as chords shorter than a half-turn.
+    /// Entry and exit stations can absorb post rounding within that step when
+    /// the observed chord advances. An unresolved geometric bound refuses coverage.
     pub fn verify_decoded_coverage(
         &self,
         decoded: &[DecodedPreparedLeg],
@@ -365,11 +432,13 @@ impl PreparedStream {
                     "Decoded NC does not cover the supplied source chord.",
                 )
             };
-            let length = leg.curve().length();
-            if !(posted_step.is_finite() && posted_step > 0.0 && length.is_finite() && length > 0.0)
+            let curve = leg.curve();
+            if !(posted_step.is_finite() && posted_step > 0.0)
+                || curve.validate(posted_step).is_err()
             {
                 return Err(fail());
             }
+            let length = curve.length();
             let mut delivery = Delivery::new(index..index + 1);
             let mut previous: Option<(Point3, f64)> = None;
             while let Some(piece) = decoded.next_if(|piece| piece.span == index) {
@@ -377,7 +446,9 @@ impl PreparedStream {
                 let (mut from, mut to, slack) = leg
                     .decoded_interval(piece, prior, length, posted_step)
                     .ok_or_else(fail)?;
-                if piece.from.distance(end) > posted_step {
+                // Rounding may align an endpoint, but cannot manufacture
+                // new travel when the observed chord ends behind the cursor.
+                if to <= prior || piece.from.distance(end) > posted_step {
                     return Err(fail());
                 }
                 if previous.is_none() && from.abs() <= slack {
@@ -391,7 +462,9 @@ impl PreparedStream {
                 if last && (to - 1.0).abs() <= slack && piece.to.distance(leg.to) <= posted_step {
                     to = 1.0;
                 }
-                if from < 0.0 || to > 1.0 {
+                if !(0.0 <= from && from < to && to <= 1.0)
+                    || !PreparedLeg::chord_within(curve, length, piece, from, to, posted_step)
+                {
                     return Err(fail());
                 }
                 let gap = delivery
