@@ -2136,6 +2136,117 @@ fn a_blocked_exit_can_shorten_only_an_obstacle_clipped_end() {
 }
 
 #[test]
+fn shortened_run_can_reach_a_clear_column_with_its_deferred_lead() {
+    use chipwise_camcore::pipeline::SplitReason;
+
+    let stock = AnalyticStock::new(projecting_lip(1.0), BUDGET.total()).unwrap();
+    let target = box_mesh(
+        bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]),
+        DQuat::IDENTITY,
+    );
+    // The last 0.02 mm heads into the lip. Backing up 0.125 mm
+    // exposes the preceding wall-parallel tangent, still under the lip.
+    let beside = Point3::new(5.98, -1.0, 0.0);
+    let corner = Point3::new(beside.x, 0.0, 0.0);
+    let retained = beside.lerp(corner, 1.0 - (0.125 - corner.distance(END)));
+    let plan = |stock: &AnalyticStock, tail: &[Point3], lead, skip, continue_run| {
+        let mut rows = vec![Row::new(
+            [START, beside].into_iter().chain(tail.iter().copied()),
+            Unit3::Z,
+        )];
+        if continue_run {
+            rows.push(Row::new([retained, retained + Vec3::Y], Unit3::Z));
+        }
+        on_coupon(
+            &undercut_tool(),
+            &[],
+            DQuat::IDENTITY,
+            None,
+            &Rows(rows),
+            &target,
+            BUDGET,
+            |job, env| {
+                let mut passes = resolve(job, env)?.passes;
+                passes[0].split_after = Some(SplitReason::SweepCollision);
+                let mut options = entry_options(Vec::new());
+                options.stock.local_clearance = true;
+                options.stock.margin = 0.02;
+                options.stock.linking = StockLinking::Incoming;
+                options.schedule.skip_unlinkable = skip;
+                options.leads.at_run_ends = true;
+                options.transfers.max_stay_down_distance = Some(0.01);
+                options.transfers.direct_link_max_length = 0.01;
+                if lead {
+                    options.leads.outbound = vec![LeadStyle::TangentLine { length: 0.8 }];
+                }
+                StandardLinker::new(options, Some(stock)).link_with_report(&passes, job, env)
+            },
+        )
+    };
+    assert_eq!(
+        plan(&stock, &[corner, END], true, false, false)
+            .unwrap_err()
+            .link_refusal,
+        Some(LinkRefusal::FinalRetract)
+    );
+    assert_eq!(
+        plan(&stock, &[retained], false, false, false)
+            .unwrap_err()
+            .link_refusal,
+        Some(LinkRefusal::FinalRetract)
+    );
+    for continue_run in [false, true] {
+        let (direct, direct_report) = plan(&stock, &[retained], true, false, continue_run).unwrap();
+        let (recovered, report) = plan(&stock, &[corner, END], true, true, continue_run).unwrap();
+        assert_eq!(recovered, direct);
+        assert_eq!(report.pieces, direct_report.pieces);
+        if continue_run {
+            assert_eq!(report.pieces.len(), 2);
+            assert_eq!(
+                report.pieces[1].incoming,
+                chipwise_camcore::link::LinkKind::Direct
+            );
+        } else {
+            assert_eq!(
+                report.pieces[0].lead_out,
+                LeadSelection::Style {
+                    index: 0,
+                    scale: 1.0
+                }
+            );
+        }
+        let [omitted] = report.omitted.as_slice() else {
+            panic!("expected only an omitted tail: {:?}", report.omitted);
+        };
+        assert_eq!(code(omitted), "plan.final_retract");
+        assert_eq!(
+            omitted.interval.unwrap().start,
+            (1, 1.0 - (0.125 - corner.distance(END)))
+        );
+    }
+
+    // The same tangent no longer escapes when the lip also overhangs
+    // every offered lead endpoint. Recovery must try a different inset.
+    let long_lip = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.2, -0.3, 0.2], [7.0, 1.5, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan(&long_lip, &[retained], true, false, false)
+            .unwrap_err()
+            .link_refusal,
+        Some(LinkRefusal::FinalRetract)
+    );
+    let fallback = beside.lerp(corner, 1.0 - (0.5 - corner.distance(END)));
+    let (direct, direct_report) = plan(&long_lip, &[fallback], true, false, false).unwrap();
+    let (recovered, report) = plan(&long_lip, &[corner, END], true, true, false).unwrap();
+    assert_eq!(recovered, direct);
+    assert_eq!(report.pieces, direct_report.pieces);
+    assert_eq!(report.omitted.len(), 1);
+}
+
+#[test]
 fn stock_in_the_middle_of_a_stroke_only_blocks_the_intersecting_part() {
     let assembly = fluted(0.5, 0.1, 0.5);
     let plan = |start: f64, skip: bool, linking, partial| {

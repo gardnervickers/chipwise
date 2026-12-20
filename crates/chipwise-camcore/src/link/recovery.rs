@@ -174,6 +174,7 @@ impl Attempt<'_, '_, '_, '_> {
     /// including their clearance history and partial-coverage notes.
     fn try_cut(&self, state: &mut State, pass: &ResolvedPass) -> Result<(), PlanError> {
         let mark = state.checkpoint(self.checks.cut_track);
+        let diagnostics = self.checks.link_diagnostics();
         let result = match state.piece(
             self.checks,
             self.surface,
@@ -182,13 +183,14 @@ impl Attempt<'_, '_, '_, '_> {
             self.retry_after_prefix,
         ) {
             Ok(Outcome::Cut(())) if pass.split_after.is_some_and(SplitReason::at_obstacle) => {
-                state.departure(self.checks, self.surface).map(|_| ())
+                state.prove_finish(self.checks, self.surface)
             }
             Ok(Outcome::Cut(())) => Ok(()),
             Ok(Outcome::NoEntry(error)) | Err(error) => Err(error),
         };
         if result.is_err() {
             state.restore(mark, self.checks.cut_track);
+            self.checks.restore_link_diagnostics(diagnostics);
         }
         result
     }

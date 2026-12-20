@@ -547,6 +547,13 @@ pub(super) struct EntryScreen<'a> {
     pub(super) sweep_cutting_entries: bool,
 }
 
+pub(super) struct LinkDiagnostics<'a> {
+    seed: Option<ToolPose>,
+    hit: Option<PoseHit>,
+    avoid_hit: Option<AvoidHit<'a>>,
+    entry_held: bool,
+}
+
 pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) job: &'a OpInput<'job>,
     pub(super) env: &'a PlanEnv<'env>,
@@ -870,6 +877,31 @@ impl<'a> Checks<'a, '_, '_> {
             *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         *self.machine.hit.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Save the scratch witnesses and machine seed of the surrounding
+    /// link. Clearance certificates and stock dependencies are retained.
+    pub(super) fn link_diagnostics(&self) -> LinkDiagnostics<'a> {
+        LinkDiagnostics {
+            seed: *self.machine.seed.lock().unwrap_or_else(|e| e.into_inner()),
+            hit: self
+                .machine
+                .hit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            avoid_hit: self.avoid_hit(),
+            entry_held: self.entry_held.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn restore_link_diagnostics(&self, before: LinkDiagnostics<'a>) {
+        self.machine.seed(before.seed);
+        *self.machine.hit.lock().unwrap_or_else(|e| e.into_inner()) = before.hit;
+        if let Some(avoid) = &self.avoid {
+            *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = before.avoid_hit;
+        }
+        self.entry_held.store(before.entry_held, Ordering::Relaxed);
     }
 
     /// The machine provider while link motions are checked against it. The

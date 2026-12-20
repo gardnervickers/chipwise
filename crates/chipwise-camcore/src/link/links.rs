@@ -75,6 +75,8 @@ pub(super) struct Checkpoint {
     cut_track: u64,
     pending: Option<(lead::LeadEnd, PieceLinkReport)>,
     section: Option<PassSection>,
+    withdrawal_blocked: bool,
+    rejected_entry: Option<RejectedEntry>,
 }
 
 impl State {
@@ -91,6 +93,8 @@ impl State {
             end: self.end,
             recent_cuts: self.recent_cuts.clone(),
             section: self.section,
+            withdrawal_blocked: self.withdrawal_blocked.get(),
+            rejected_entry: self.rejected_entry.get(),
         }
     }
 
@@ -111,6 +115,8 @@ impl State {
         self.end = checkpoint.end;
         self.recent_cuts = checkpoint.recent_cuts;
         self.section = checkpoint.section;
+        self.withdrawal_blocked.set(checkpoint.withdrawal_blocked);
+        self.rejected_entry.set(checkpoint.rejected_entry);
     }
 
     fn record_findings(&mut self, found: impl IntoIterator<Item = PathCollision>) {
@@ -2010,9 +2016,22 @@ impl State {
         Ok(())
     }
 
-    /// Certify the departure without appending it. A retained cut can
-    /// still use a shorter continuation when another cut follows.
-    pub(super) fn departure(
+    /// Check the same final exit an exposed run would use. Take it back
+    /// after the check so a subsequent piece can still stay down.
+    pub(super) fn prove_finish(
+        &mut self,
+        checks: &Checks<'_, '_, '_>,
+        surface: Clearance,
+    ) -> Result<(), PlanError> {
+        let mark = self.checkpoint(checks.cut_track);
+        let diagnostics = checks.link_diagnostics();
+        let result = self.finish(checks, surface);
+        self.restore(mark, checks.cut_track);
+        checks.restore_link_diagnostics(diagnostics);
+        result
+    }
+
+    fn departure(
         &self,
         checks: &Checks<'_, '_, '_>,
         surface: Clearance,
