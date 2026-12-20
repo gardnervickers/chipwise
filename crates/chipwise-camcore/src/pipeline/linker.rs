@@ -112,12 +112,13 @@ pub struct OmissionTrace {
 pub enum Omission {
     /// One piece left out.
     Piece,
-    /// `left` of the band's `of` scheduled pieces were passed over or left
-    /// out. The finding is the commonest refusal among them, at its first.
+    /// `left` of the band's `of` cut sections were passed over or left out.
+    /// The count follows linking, so a split stroke can contribute several
+    /// sections. The finding is the first of the most common refusals.
     Band {
-        /// Pieces passed over or left out.
+        /// Sections passed over or left out.
         left: usize,
-        /// Pieces scheduled.
+        /// Total linked and omitted sections after splits and backoff.
         of: usize,
     },
 }
@@ -145,8 +146,8 @@ impl OmittedCut {
         }
     }
 
-    /// One note for a band of `of` scheduled pieces that passed over or
-    /// left out `pieces`, or `None` when it left none.
+    /// One note for a band with `of` linked and omitted sections, or
+    /// `None` when no sections were omitted.
     pub(crate) fn band(pieces: Vec<Self>, of: usize) -> Option<Self> {
         // Keep the first of the commonest reasons as the primary finding.
         // A stock height at an entry is a measurement, not a different cause.

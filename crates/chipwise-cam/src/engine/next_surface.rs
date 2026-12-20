@@ -1878,7 +1878,7 @@ mod tests {
             );
             assert_eq!(
                 crate::coverage_warning(&joined.omitted).as_deref(),
-                Some("Skipped 6 of 20 cuts because no clear entry was found.")
+                Some("Skipped 6 of 20 cut sections because no clear entry was found.")
             );
         }
         // A record may name a pass no move is tagged with. It moves with its

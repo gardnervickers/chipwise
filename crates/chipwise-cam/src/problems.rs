@@ -11,9 +11,9 @@ impl SetupProgram {
     /// The `source` of a problem row for cuts the linker left out.
     pub const LINKER_SOURCE: &str = "linker";
 
-    /// One note for each omission the linker reported for this setup's
-    /// toolpaths: each band of a partial finish with its own count of cuts,
-    /// and each piece left out, with its toolpath, its part-frame place (`xyzPart`) when the refusal had one and its reason.
+    /// Each partial finish band reports its own count of cut sections.
+    /// Each omitted piece reports its toolpath, part-frame location
+    /// (`xyzPart`) when known, and reason.
     /// The replay shows the stock but not why, so these inform without
     /// blocking. With `to_setup` the text names the place in setup
     /// coordinates, which keeps notes that share a reason apart; without it
@@ -36,9 +36,15 @@ impl SetupProgram {
                     });
                     row["message"] = json!(match cut.scope {
                         Omission::Band { left, of } => {
-                            format!("{left} of {of} cuts left out{place}: {why}")
+                            format!(
+                                "{left} of {of} {} left out{place}: {why}",
+                                crate::omissions::cut_sections(of)
+                            )
                         }
-                        Omission::Piece => format!("A cut was left out{place}: {why}"),
+                        Omission::Piece => format!(
+                            "A {} was left out{place}: {why}",
+                            crate::omissions::omitted_piece_name(cut)
+                        ),
                     });
                     if let Omission::Band { left, of } = cut.scope {
                         row["cutsLeft"] = json!(left);
@@ -130,7 +136,7 @@ pub(crate) mod tests {
         left_out(at, PlanErrorKind::NoAdmissibleEntry, Some(refusal), why)
     }
 
-    /// `cut`'s refusal as the reason a band left out `left` of `of` cuts.
+    /// `cut`'s refusal as the reason a band left out `left` of `of` sections.
     pub(crate) fn band(cut: OmittedCut, left: usize, of: usize) -> OmittedCut {
         OmittedCut {
             scope: Omission::Band { left, of },
@@ -163,7 +169,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every band keeps its own count of cuts and every piece its own place
+    /// Every band keeps its own section count and every piece its own place
     /// and reason, as notes of the toolpath that left them out; a cut that
     /// shares a reason with another still names its own place.
     #[test]
@@ -195,7 +201,9 @@ pub(crate) mod tests {
         }
         assert_eq!(
             rows[0]["message"],
-            format!("57 of 281 cuts left out at setup X1.000, Y2.000, Z-23.000 mm: {STOCK}")
+            format!(
+                "57 of 281 cut sections left out at setup X1.000, Y2.000, Z-23.000 mm: {STOCK}"
+            )
         );
         assert_eq!(rows[0]["xyzPart"], json!([1.0, 2.0, 3.0]));
         // Each band's count stays its own: no sum, no share of the area.
@@ -227,9 +235,66 @@ pub(crate) mod tests {
             vec![band(holder, 2, 10)],
         )]);
         let [row] = program.skipped_cuts(None).try_into().unwrap();
-        assert_eq!(row["message"], format!("2 of 10 cuts left out: {HOLDER}"));
+        assert_eq!(
+            row["message"],
+            format!("2 of 10 cut sections left out: {HOLDER}")
+        );
         assert_eq!(row["xyzPart"], json!([0.0, 0.0, -1.5]));
         assert_eq!(counts(&row), (Some(2), Some(10)));
+    }
+
+    #[test]
+    fn split_strokes_report_the_linked_and_omitted_sections_as_sections() {
+        use chipwise_camcore::pipeline::OmittedInterval;
+
+        let refusal = no_entry(None, None, None, "No clear entry.");
+        let gap = |start, end| OmittedCut {
+            counted_in_band: true,
+            interval: Some(OmittedInterval {
+                piece_index: 0,
+                reversed: false,
+                start,
+                end,
+            }),
+            ..refusal.clone()
+        };
+
+        let cases = [
+            // One stroke retains the middle after backing off both ends.
+            (
+                1,
+                vec![gap((0, 0.0), (0, 0.25)), gap((0, 0.75), (1, 0.0))],
+                "2 of 3 cut sections",
+            ),
+            // A stock obstruction splits one of two strokes. Three sections survive.
+            (3, vec![gap((0, 0.25), (0, 0.75))], "1 of 4 cut sections"),
+        ];
+        for (kept, gaps, label) in cases {
+            let left = gaps.len();
+            let total = kept + left;
+            let omitted: Vec<_> = std::iter::once(band(refusal.clone(), left, total))
+                .chain(gaps)
+                .collect();
+            assert_eq!(
+                crate::coverage_warning(&omitted).unwrap(),
+                format!("Skipped {label} because no clear entry was found.")
+            );
+            let program = setup(vec![("finish", vec![comment("Other")], omitted)]);
+            let rows = program.skipped_cuts(None);
+            assert_eq!(rows.len(), left + 1);
+            assert_eq!(counts(&rows[0]), (Some(left as u64), Some(total as u64)));
+            assert_eq!(
+                rows[0]["message"],
+                format!("{label} left out: No clear entry.")
+            );
+            for row in &rows[1..] {
+                assert_eq!(
+                    row["message"],
+                    "A cut section was left out: No clear entry."
+                );
+                assert_eq!(counts(row), (None, None));
+            }
+        }
     }
 
     /// A refusal with no place stays without one: no part-frame point, no

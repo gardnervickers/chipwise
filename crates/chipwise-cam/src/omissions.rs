@@ -28,7 +28,7 @@ fn reason(code: &Code) -> &'static str {
 #[derive(Default)]
 struct Summary<'a> {
     count: usize,
-    scheduled: usize,
+    sections: usize,
     causes: Vec<(&'a Code, usize)>,
 }
 
@@ -36,7 +36,7 @@ impl<'a> Summary<'a> {
     fn add(&mut self, cut: &'a OmittedCut) {
         let count = match cut.scope {
             Omission::Band { left, of } => {
-                self.scheduled += of;
+                self.sections += of;
                 left
             }
             Omission::Piece => 1,
@@ -59,6 +59,22 @@ impl<'a> Summary<'a> {
     }
 }
 
+pub(super) fn cut_sections(count: usize) -> &'static str {
+    if count == 1 {
+        "cut section"
+    } else {
+        "cut sections"
+    }
+}
+
+pub(super) fn omitted_piece_name(cut: &OmittedCut) -> &'static str {
+    if cut.interval.is_some() {
+        "cut section"
+    } else {
+        "cut"
+    }
+}
+
 pub(crate) fn coverage_warning(omitted: &[OmittedCut]) -> Option<String> {
     let mut summary = Summary::default();
     for cut in omitted
@@ -68,12 +84,12 @@ pub(crate) fn coverage_warning(omitted: &[OmittedCut]) -> Option<String> {
         summary.add(cut);
     }
     let Summary {
-        count, scheduled, ..
+        count, sections, ..
     } = summary;
     if count == 0 {
         return None;
     }
-    let noun = if scheduled == 1 { "cut" } else { "cuts" };
+    let noun = cut_sections(sections);
     let why = if let [(code, _)] = summary.causes.as_slice() {
         format!("because {}", reason(code))
     } else {
@@ -85,7 +101,7 @@ pub(crate) fn coverage_warning(omitted: &[OmittedCut]) -> Option<String> {
             .join(", ");
         format!("({causes})")
     };
-    Some(format!("Skipped {count} of {scheduled} {noun} {why}."))
+    Some(format!("Skipped {count} of {sections} {noun} {why}."))
 }
 
 /// Part coordinates remain independent of the display setup. A skipped

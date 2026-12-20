@@ -4370,7 +4370,7 @@ fn collision_errors(
             Omission::Piece => {
                 let mut error = json!({
                     "code":"left_out",
-                    "text":format!("A cut was left out: {}", omission_reason(cut)),
+                    "text":format!("A {} was left out: {}", omissions::omitted_piece_name(cut), omission_reason(cut)),
                 });
                 if let Some(at) = cut.at() {
                     let [x, y, z] = to_setup(at.to_array()).map(plan::r);
@@ -4429,7 +4429,11 @@ fn named_left_out(
         .filter(|cut| cut.scope == Omission::Piece)
         .enumerate()
         .map(|(index, cut)| {
-            let name = format!("Left-out cut {}", index + 1);
+            let name = format!(
+                "Left-out {} {}",
+                omissions::omitted_piece_name(cut),
+                index + 1
+            );
             let mut leftover = json!({"code":"left_out", "name":name});
             let place = cut
                 .at()
@@ -4641,7 +4645,7 @@ mod avoidance_tests {
         assert_eq!(errors[1]["code"], "no_entry");
         assert_eq!(
             errors[1]["text"],
-            "Skipped 2 of 10 cuts because no clear entry was found."
+            "Skipped 2 of 10 cut sections because no clear entry was found."
         );
         let outcome: OperationOutcome = serde_json::from_value(json!({
             "id":"op", "setup":"top", "status":"planned", "errors": errors,
@@ -4677,10 +4681,9 @@ mod avoidance_tests {
         let warning = |bands: &[_]| super::coverage_warning(bands).unwrap();
         assert_eq!(
             warning(&[band(stock.clone(), 6, 8), band(holder(None), 1, 2)]),
-            "Skipped 7 of 10 cuts (6 because no clear entry was found, 1 because shank or holder clearance at entry was not verified)."
+            "Skipped 7 of 10 cut sections (6 because no clear entry was found, 1 because shank or holder clearance at entry was not verified)."
         );
-        let holder_advice =
-            "Skipped 2 of 10 cuts because shank or holder clearance at entry was not verified.";
+        let holder_advice = "Skipped 2 of 10 cut sections because shank or holder clearance at entry was not verified.";
         assert_eq!(warning(&[band(holder(None), 2, 10)]), holder_advice);
         assert_eq!(warning(&[band(holder(Some(2.0)), 2, 10)]), holder_advice);
         let mut reworded = holder(Some(2.0));
@@ -4698,7 +4701,7 @@ mod avoidance_tests {
         ] {
             assert_eq!(
                 warning(&[band(cut, 1, 4)]),
-                "Skipped 1 of 4 cuts because no clear entry was found."
+                "Skipped 1 of 4 cut sections because no clear entry was found."
             );
         }
         let refused = |refusal| {

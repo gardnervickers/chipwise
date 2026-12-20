@@ -138,10 +138,10 @@ test('planned omissions and point limits stay distinct from stock and maximum tr
       {targetMm:10, fullDiameterMm:9, shortfallMm:1, tipTravelMm:11},
       {targetMm:20, fullDiameterMm:18, shortfallMm:2, tipTravelMm:20},
     ]}});
-  assert.deepEqual(notes[0], {title:'74 cuts omitted', detail:'Unresolved entry'});
+  assert.deepEqual(notes[0], {title:'74 cut sections omitted', detail:'Unresolved entry'});
   assert.match(notes[1].title, /2 holes · up to 2 mm/);
   assert.match(notes[1].detail, /18 mm of 20 mm/);
-  assert.equal(pathNotes({cutOmissions:{count:1}})[0].title, '1 cut omitted');
+  assert.equal(pathNotes({cutOmissions:{count:1}})[0].title, '1 cut section omitted');
 });
 
 test('trimmed path length excludes changes in axis or lift', () => {
@@ -183,7 +183,7 @@ test('the actual rejected pieces stay separate after a setup flip and counts inc
   assert.match(exit.label, /1 · No clear final retract was found$/);
   assert.deepEqual(cutGaps(omitted, null).flatMap(c => c.points), []);
   assert.deepEqual(cutGaps(null, flipped), []);
-  assert.equal(pathNotes({cutOmissions:omitted})[0].title, '4 cuts omitted');
+  assert.equal(pathNotes({cutOmissions:omitted})[0].title, '4 cut sections omitted');
 });
 
 test('a partial path explains the actual first refusal in the setup frame even without a preview', () => {

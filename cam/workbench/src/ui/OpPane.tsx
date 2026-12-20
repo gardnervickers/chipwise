@@ -277,12 +277,12 @@ function RejectedCuts({op, setup}: {op:any, setup:string}) {
     return () => viewport.setCutGaps(null);
   }, [setup, causes]);
   return <div class="sec">
-    <strong>{omitted.count} cut {omitted.count === 1 ? 'piece' : 'pieces'} {op.status === 'refused' ? 'rejected' : 'omitted'}</strong>
+    <strong>{omitted.count} cut {omitted.count === 1 ? 'section' : 'sections'} {op.status === 'refused' ? 'rejected' : 'omitted'}</strong>
     {causes.map(({code, color, points, label}) => <p key={code} class="note">
       {points.length > 0 && <span aria-hidden="true" style={{color}}>● </span>}{label}
     </p>)}
     {first && <details>
-      <summary>First omitted cut</summary>
+      <summary>First omitted cut section</summary>
       {first.location && <p class="note">{first.location}</p>}
       {first.reason && <p class="note">{first.reason}</p>}
     </details>}

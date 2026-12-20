@@ -294,7 +294,7 @@ export function pathNotes(readouts) {
   const notes = [];
   const omitted = readouts?.cutOmissions;
   if (omitted?.count > 0) {
-    notes.push({title:omitted.count === 1 ? '1 cut omitted' : `${omitted.count} cuts omitted`,
+    notes.push({title:`${omitted.count} cut ${omitted.count === 1 ? 'section' : 'sections'} omitted`,
       detail:omitted.causes?.map(({count,reason}) => `${count} · ${sentence(reason)}`).join(' · ') || omitted.firstReason || ''});
   }
   const trims = readouts?.avoidance?.filter(span => span.action === 'trimmed') ?? [];
