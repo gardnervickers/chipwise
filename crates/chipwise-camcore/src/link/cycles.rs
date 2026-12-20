@@ -303,8 +303,7 @@ impl StandardLinker<'_> {
                     && adjusted_at(index + 1).is_none()
                     && reaches_minimum(from)
                     && reaches_minimum(to)
-                    && checks
-                        .try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
+                    && checks.try_cycle_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
             );
         }
         let mut spans = Vec::new();

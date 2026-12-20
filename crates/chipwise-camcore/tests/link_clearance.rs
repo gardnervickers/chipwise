@@ -19,7 +19,9 @@ use chipwise_kinematics::{
     Joints, Kinematics, LowerOptions, Lowered, LoweredItem, LoweringError, MachineModel,
     PoseClearance, Setup, TcpMove, lower, profiles,
 };
-use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank, StockView};
+use chipwise_stockview::{
+    AnalyticStock, BlankMesh, DexelSettings, DexelStock, StockBlank, StockView,
+};
 use chipwise_toolpath::{
     Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, OpId, Pose, PoseSample,
     RepositionReason, Span, ToolId, Toolpath,
@@ -165,6 +167,98 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
         .unwrap_err();
     assert_eq!(blocked.kind, PlanErrorKind::CollisionUnresolved);
     assert_eq!(blocked.location, Some(holes[0].1.top));
+}
+
+#[test]
+fn side_drilling_clears_local_stock_but_raises_over_a_ridge_between_holes() {
+    // On the side setup the low faces end at X=-0.5. All four R stations
+    // at X=0 are clear, but the stock ridge crosses the route between the
+    // inner pair. The ridge isn't in the design part's clearance scene.
+    let part = box_mesh(Point3::new(-1.8, -9.0, -2.0), Point3::new(-1.5, -3.0, 2.0));
+    let boxes = [(-10.0, -2.0, -0.5), (0.0, 1.0, 1.0), (3.0, 10.0, -0.5)];
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for (y_min, y_max, x_max) in boxes {
+        let body = box_mesh(
+            Point3::new(-2.0, y_min, -3.0),
+            Point3::new(x_max, y_max, 3.0),
+        );
+        let offset = vertices.len() as u32;
+        vertices.extend(body.vertices().iter().map(|p| p.to_array()));
+        triangles.extend(body.triangles().iter().map(|t| t.map(|i| i + offset)));
+    }
+    let blank = BlankMesh::new(vertices, triangles).unwrap();
+    let (min, max) = blank.bounds();
+    let stock = DexelStock::from_blank(
+        StockBlank::Box(Aabb3 {
+            min: min.into(),
+            max: max.into(),
+        }),
+        Some(&blank),
+        DexelSettings {
+            spacing: Some(0.1),
+            finish_tolerance: 0.01,
+        },
+    )
+    .unwrap();
+    let mut scene = ClearanceScene::new();
+    scene.add_part("part", &part, 0.0, 0.0).unwrap();
+    let env = PlanEnv {
+        part: &part,
+        part_bvh: &Bvh::new(&part),
+        scene: &scene,
+        pose_obstacles: None,
+        assembly: &tool(),
+        admissible: &Admissible::All,
+        tolerance: ToleranceBudget::finishing(),
+        stock: Some(&stock),
+        cancellation: Default::default(),
+        progress: None,
+    };
+    let chart = PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::Y, Unit3::Z, 1e-9).unwrap());
+    let pattern = Poses(Vec::new());
+    let job = operation(&chart, &pattern);
+    let cycle = HoleCycle {
+        kind: CycleKind::Drill,
+        feed: Feed::PerMinute(100.0),
+        dwell_s: None,
+        peck: None,
+        reentry: None,
+        lift: None,
+        shift: None,
+        shift_angle: None,
+        pitch: None,
+    };
+    let holes = [-8.0, -4.0, 5.0, 8.0].map(|y| {
+        (
+            cycle,
+            HoleTarget {
+                top: Point3::new(0.0, y, 0.0),
+                depth: 1.2,
+                retract: 3.0,
+            },
+        )
+    });
+    let spans = StandardLinker::new(LinkOptions::default(), Some(&stock))
+        .link_cycles(Unit3::X, &holes, None, &job, &env)
+        .unwrap();
+
+    let [
+        _,
+        Span::Cycle { holes: before, .. },
+        Span::ConstantAxis { moves, .. },
+        Span::Cycle { holes: after, .. },
+        _,
+    ] = spans.as_slice()
+    else {
+        panic!("expected a local pair on each side of a raised transfer: {spans:?}");
+    };
+    assert_eq!(before.len(), 2);
+    assert_eq!(after.len(), 2);
+    assert!(before.iter().chain(after).all(|hole| hole.retract == 0.0));
+    assert_eq!(moves.len(), 3);
+    assert_eq!(moves[1].curve.start(), Point3::new(3.0, -4.0, 0.0));
+    assert_eq!(moves[1].curve.end(), Point3::new(3.0, 5.0, 0.0));
 }
 
 /// The second of two grouped holes meets a clamp. At the bottom the

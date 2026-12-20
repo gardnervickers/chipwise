@@ -1236,14 +1236,31 @@ impl<'a> Checks<'a, '_, '_> {
     /// Avoid a long scene search between rows. A positive enclosure
     /// screen still needs the usual stock, scene and machine checks.
     pub(super) fn try_exterior_row(&self, motion: Motion) -> Result<bool, PlanError> {
-        Ok(self.fixed_bands_disjoint(motion, 0.0) && self.try_exterior_transfer(&[motion])?)
+        let margin = self.travel_margin(self.options.stock.margin);
+        Ok(self.fixed_bands_disjoint(motion, 0.0)
+            && self.stock_enclosure_clear(motion, false, margin)
+            && self.line_clear(motion)?)
     }
 
-    pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
+    /// Try the complete route between two R stations against incoming stock.
+    /// The fixed-axis lines let the stock prove clearance for each widened
+    /// assembly band, even where its bounding box covers material elsewhere.
+    pub(super) fn try_cycle_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
         let margin = self.travel_margin(self.options.stock.margin);
         for &motion in motions {
-            if !self.stock_enclosure_clear(motion, false, margin) || !self.line_clear(motion)? {
-                return Ok(false);
+            if !self.stock_enclosure_clear(motion, false, margin) {
+                let Some(local) = &self.local_stock else {
+                    return Ok(false);
+                };
+                if !self.local_sweep_clear(local, &motion.path(), false, margin)? {
+                    return Ok(false);
+                }
+            }
+            match self.line_clear(motion) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => return Ok(false),
+                Err(error) => return Err(error),
             }
         }
         Ok(true)
@@ -1583,6 +1600,28 @@ impl<'a> Checks<'a, '_, '_> {
             })
     }
 
+    /// Ask the incoming snapshot about the whole swept assembly. An
+    /// unresolved probe cannot establish clearance for a candidate move.
+    fn local_sweep_clear(
+        &self,
+        local: &LocalStock<'_>,
+        path: &dyn PoseCurve,
+        cutting: bool,
+        margin: f64,
+    ) -> Result<bool, PlanError> {
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        self.count.fetch_add(1, Ordering::Relaxed);
+        let probe = chipwise_stockview::swept_stock_probe(
+            local.view,
+            path,
+            self.env.assembly,
+            cutting,
+            margin,
+        );
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        Ok(probe.is_clear())
+    }
+
     fn stock_sweep(
         &self,
         path: &dyn PoseCurve,
@@ -1617,15 +1656,7 @@ impl<'a> Checks<'a, '_, '_> {
             && let Some(local) = &self.local_stock
             && matches!(path.fixed_curve(), Some((Curve3::Line { .. }, _)))
         {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(chipwise_stockview::swept_stock_probe(
-                local.view,
-                path,
-                self.env.assembly,
-                false,
-                margin,
-            )
-            .is_clear());
+            return self.local_sweep_clear(local, path, false, margin);
         }
         // Read the scoped box cache, the stock's own box certificates, or
         // its boundary mesh. The source identifies the current snapshot.
@@ -1668,16 +1699,7 @@ impl<'a> Checks<'a, '_, '_> {
             && matches!(path.fixed_curve(), Some((Curve3::Line { .. }, _)))
             && let Some(local) = &self.local_stock
         {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            let probe = chipwise_stockview::swept_stock_probe(
-                local.view,
-                path,
-                self.env.assembly,
-                true,
-                margin,
-            );
-            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-            return Ok(probe.is_clear());
+            return self.local_sweep_clear(local, path, true, margin);
         }
         Ok(status.clear)
     }
