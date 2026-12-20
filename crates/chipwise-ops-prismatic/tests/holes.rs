@@ -6,11 +6,11 @@ mod threads;
 use std::collections::BTreeMap;
 
 use chipwise_camcheck::{
-    CaseReport, Fixture, L4Options, NamedTransform, RunOptions, Tier,
+    Case, CaseReport, Fixture, L4Options, NamedTransform, RunOptions, Tier,
     benchmark::report_plan_budget, posted::post_case, run_case, run_case_with_l4,
 };
 use chipwise_camcore::pipeline::PlanErrorKind;
-use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3, glam::DQuat};
+use chipwise_geom::{Curve3, Part, Point3, Rigid, Unit3, Vec3, glam::DQuat};
 use chipwise_ops_prismatic::holes::{HoleKind, HoleNote, RPlane};
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
 use chipwise_toolpath::{
@@ -164,6 +164,29 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
     }
 }
 
+fn bore_curves(
+    case: &Case,
+    spec: &Cut,
+    stock: &dyn StockView,
+    rotation: Rigid<Part, Part>,
+) -> Vec<Curve3> {
+    let path = plan(case, spec, stock, rotation, true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|m| matches!(m.kind, MoveKind::Plunge | MoveKind::Cut | MoveKind::Ramp))
+        .map(|m| m.curve)
+        .collect()
+}
+
 #[test]
 fn wide_bore_returns_to_its_seam_between_floors_and_to_center_for_finishing() {
     let (case, specs) = build();
@@ -174,21 +197,7 @@ fn wide_bore_returns_to_its_seam_between_floors_and_to_center_for_finishing() {
     spec.holes.helix_pitch_mm = Some(0.55);
     spec.holes.bore_finish_allowance_mm = Some(0.05);
     let center = spec.holes.holes[0].mouth;
-    let path = plan(&case, &spec, &analytic(&case), Rigid::identity(), true)
-        .unwrap()
-        .0
-        .path
-        .unwrap();
-    let curves: Vec<_> = path
-        .spans
-        .iter()
-        .filter_map(|span| match span {
-            Span::ConstantAxis { moves, .. } => Some(moves),
-            _ => None,
-        })
-        .flatten()
-        .map(|movement| movement.curve)
-        .collect();
+    let curves = bore_curves(&case, &spec, &analytic(&case), Rigid::identity());
     let helices: Vec<_> = curves
         .iter()
         .enumerate()
@@ -231,8 +240,99 @@ fn wide_bore_returns_to_its_seam_between_floors_and_to_center_for_finishing() {
 }
 
 #[test]
-fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
+fn wide_bore_descends_through_empty_floors_and_rolls_into_the_cutting_helix() {
     let (case, specs) = build();
+    let mut spec = specs.into_iter().find(|s| s.id == "large-bore").unwrap();
+    spec.holes.helix_pitch_mm = Some(0.5);
+    spec.holes.r_plane = Some(RPlane::Level(1.));
+    spec.holes.bore_finish_allowance_mm = Some(0.05);
+    let mouth = spec.holes.holes[0].mouth;
+    let run = |stock: &dyn StockView| bore_curves(&case, &spec, stock, Rigid::identity());
+    let path = run(&analytic(&case));
+    // Two clear pitches become one axial feed and a tangent half-turn
+    // with the same slope as the cutting helix.
+    let seed = 0.2125;
+    assert_eq!(
+        path[0],
+        Curve3::Line {
+            from: mouth + Vec3::Z,
+            to: mouth + Vec3::Z * 0.125
+        }
+    );
+    assert!(path[1].end().distance(mouth + Vec3::X * seed) < 1e-10);
+    assert!((path[2].end().z + 0.5).abs() < 1e-10);
+    assert!(path[1..3].iter().all(|c| matches!(c, Curve3::Helix { .. })));
+    assert!((path[1].radius().unwrap() - seed / 2.0).abs() < 1e-10);
+    assert!(
+        path[1]
+            .tangent_at(path[1].length())
+            .get()
+            .dot(path[2].tangent_at(0.).get())
+            > 1. - 1e-10
+    );
+    assert!(matches!(path[3], Curve3::Arc { from, to, .. } if from == to));
+
+    // Even a thin positive layer above a scheduled level needs its
+    // complete rings. The mouth alone says nothing about the stock.
+    let raised = chipwise_stockview::AnalyticStock::new(
+        chipwise_stockview::StockBlank::Box(chipwise_geom::Aabb3 {
+            min: Point3::new(-5., -5., BOTTOM),
+            max: Point3::new(5., 5., 0.005),
+        }),
+        TOL,
+    )
+    .unwrap();
+    let raised_path = run(&raised);
+    assert!(matches!(raised_path[3], Curve3::Arc { from, to, .. }
+        if from == to && from.z.abs() < 1e-10));
+    let resume = raised_path
+        .iter()
+        .position(|c| c.start().z == 0. && c.end().z < 0.)
+        .unwrap();
+    assert_eq!(&raised_path[resume..], &path[2..]);
+}
+
+#[test]
+fn wide_bore_air_entry_follows_the_setup_on_a_tilted_blank() {
+    let (case, specs) = build();
+    let mut spec = specs.into_iter().find(|s| s.id == "large-bore").unwrap();
+    spec.holes.helix_pitch_mm = Some(0.5);
+    spec.holes.r_plane = Some(RPlane::AboveMouth(0.7));
+    spec.holes.bore_finish_allowance_mm = Some(0.05);
+    let turn = Rigid::from_rotation_translation(
+        DQuat::from_rotation_y(0.67) * DQuat::from_rotation_z(-0.31),
+        Vec3::new(4.0, -7.0, 1.25),
+    )
+    .unwrap();
+    let expected = bore_curves(&case, &spec, &analytic(&case), Rigid::identity());
+    // First floor is 0.2 mm clear, second is 0.3 mm into the blank.
+    assert!(
+        expected[1..3]
+            .iter()
+            .all(|c| matches!(c, Curve3::Helix { .. }))
+    );
+    assert!(matches!(expected[3], Curve3::Arc { from, to, .. }
+        if from == to && (from.z + 0.3).abs() < 1e-10));
+    let rotated = case.transformed(&turn).unwrap();
+    spec.holes.axis = map_axis(&turn, spec.holes.axis);
+    for hole in &mut spec.holes.holes {
+        hole.mouth = map_point(&turn, hole.mouth);
+        hole.axis = map_axis(&turn, hole.axis);
+    }
+    let actual = bore_curves(&rotated, &spec, &analytic(&rotated), turn);
+    assert_eq!(expected.len(), actual.len());
+    for (a, b) in expected.iter().zip(actual) {
+        assert!((a.length() - b.length()).abs() < 1e-9);
+        for t in [0.0, 0.25, 0.5, 1.0] {
+            let p = map_point(&turn, a.point_at(t * a.length()));
+            assert!(p.distance(b.point_at(t * b.length())) < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
+    let (mut case, specs) = build();
     let mut spec = specs
         .into_iter()
         .find(|spec| spec.id == "large-bore")
@@ -251,24 +351,20 @@ fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
     )
     .unwrap();
     let mut tools = ToolTable::new();
-    tools.insert(
-        ToolId("pilot".into()),
-        coupon::tool(
-            "pilot",
-            8,
-            chipwise_tools::ToolKind::FlatEndmill,
-            1.45,
-            None,
-        )
-        .assembly()
-        .unwrap(),
-    );
-    let pilot = |offset, bottom| {
+    for (id, diameter) in [("pilot", 1.45), ("recess", 2.0)] {
+        tools.insert(
+            ToolId(id.into()),
+            coupon::tool(id, 8, chipwise_tools::ToolKind::FlatEndmill, diameter, None)
+                .assembly()
+                .unwrap(),
+        );
+    }
+    let pilot = |id: &str, offset, bottom| {
         let from = Point3::new(center.x + offset, center.y, 0.9);
         let to = Point3::new(from.x, from.y, bottom);
         let pass = Toolpath {
             op: OpId("pilot".into()),
-            tool: ToolId("pilot".into()),
+            tool: ToolId(id.into()),
             spans: vec![Span::ConstantAxis {
                 axis: Unit3::Z,
                 moves: vec![Move {
@@ -284,22 +380,12 @@ fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
             .commit(&pass, &tools, CommitOptions::default())
             .unwrap()
     };
-    let inner_laps = |stock: &dyn StockView| {
-        let path = plan(&case, &spec, stock, Rigid::identity(), true)
-            .unwrap()
-            .0
-            .path
-            .unwrap();
-        path.spans
-            .iter()
-            .filter_map(|span| match span {
-                Span::ConstantAxis { moves, .. } => Some(moves),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|movement| match movement.curve {
+    let laps = |stock: &dyn StockView, radius: f64| {
+        bore_curves(&case, &spec, stock, Rigid::identity())
+            .into_iter()
+            .filter_map(|curve| match curve {
                 Curve3::Arc { from, center, .. }
-                    if (from.distance(center) - 0.2125).abs() < 1e-9 =>
+                    if (from.distance(center) - radius).abs() < 1e-9 =>
                 {
                     Some(center.z)
                 }
@@ -307,15 +393,54 @@ fn wide_bore_omits_inner_laps_only_where_stock_proves_air() {
             })
             .collect::<Vec<_>>()
     };
+    let inner_laps = |stock: &dyn StockView| laps(stock, 0.2125);
     assert_eq!(inner_laps(&blank).len(), 3, "air first, then solid");
-    let centered = pilot(0.0, -1.40);
+    let centered = pilot("pilot", 0.0, -1.40);
     assert_eq!(inner_laps(&centered), vec![-1.25], "keep terminal lap");
-    assert_eq!(inner_laps(&pilot(0.0, -0.70)).len(), 2, "shallow pilot");
     assert_eq!(
-        inner_laps(&pilot(0.20, -1.40)).len(),
+        inner_laps(&pilot("pilot", 0.0, -0.70)).len(),
+        2,
+        "shallow pilot"
+    );
+    assert_eq!(
+        inner_laps(&pilot("pilot", 0.20, -1.40)).len(),
         3,
         "offset pilot leaves a crescent in the inner sweep"
     );
+    // A shallow recess can clear the entire orbit below the global
+    // stock top. The smaller pilot clears only the inner lap.
+    assert_eq!(laps(&centered, 0.425).len(), 3);
+    let recessed = pilot("recess", 0., -0.70);
+    let outer = laps(&recessed, 0.425);
+    assert_eq!(outer.len(), 2, "{outer:?}");
+    assert!((outer[0] + 0.80).abs() < 1e-9);
+    assert_eq!(outer[1], -1.25);
+
+    // The same pilot clears three of four rings for a smaller cutter.
+    // The first stroke that touches the wall must still start at the
+    // original helix seam and reach the outer ring.
+    case.tools.push(coupon::tool(
+        "small",
+        9,
+        chipwise_tools::ToolKind::FlatEndmill,
+        0.35,
+        None,
+    ));
+    spec.tool = "small";
+    spec.holes.tool_diameter_mm = 0.35;
+    let curves = bore_curves(&case, &spec, &centered, Rigid::identity());
+    let floor: Vec<_> = curves
+        .iter()
+        .filter(|c| (c.start().z + 0.25).abs() < 1e-9 && c.start().z == c.end().z)
+        .collect();
+    assert_eq!(floor.len(), 3, "{floor:?}");
+    let Curve3::Line { from, to } = *floor[0] else {
+        panic!("expected radial transfer")
+    };
+    assert!((from.x - center.x - 0.15).abs() < 1e-9);
+    assert!((to.x - center.x - 0.60).abs() < 1e-9);
+    assert!(matches!(*floor[1], Curve3::Arc { from, to, .. } if from == to));
+    assert_eq!(*floor[2], Curve3::Line { from: to, to: from });
 }
 
 #[test]

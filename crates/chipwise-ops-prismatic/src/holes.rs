@@ -20,8 +20,10 @@
 //! footprint. The linker can certify a lower, local R plane for drilling
 //! when the larger shank footprint raised the automatic plane.
 //! A bore larger than the tool enters on an overlapping inner helix and
-//! widens with radial cuts at each level. It then finishes the wall at full
-//! depth with tangent arc leads and returns to the centre for withdrawal.
+//! widens at each level that needs cutting. When the first level is above
+//! the stock, a smaller tangent helix can reach the cutting orbit in air.
+//! The wall is finished at full depth with tangent arc leads before returning
+//! to the centre for withdrawal.
 //! Thread mills enter the pilot on center and orbit at the thread pitch with
 //! tangent arc leads. A single-point cutter traverses the full depth. A
 //! multi-form cutter with enough flute length for the thread traverses one
@@ -313,8 +315,8 @@ impl BoreOrbits {
         self.rough / self.rings
     }
 
-    /// Smallest centerline arc radius used during cutting, including the finish
-    /// leads when the operation reserves stock for a finish pass.
+    /// Smallest centerline radius in material, including the finish leads.
+    /// A tangent entry in proven free space may use a smaller radius.
     pub fn smallest_radius(self) -> f64 {
         if self.rough < self.finish {
             self.seed_radius().min(self.finish / 2.0)
@@ -628,7 +630,7 @@ impl PreparedHoles {
         } else {
             ordered(cuts)
         };
-        let interpolated = Interpolated::new(job, env, &cuts)?;
+        let interpolated = Interpolated::new(job, env, &cuts, &zero)?;
         let mut interpolated_path = if interpolated.is_empty() {
             None
         } else {

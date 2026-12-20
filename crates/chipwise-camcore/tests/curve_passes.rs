@@ -10,7 +10,9 @@ use chipwise_camcore::{
     axis::{Admissible, AxisPolicy, ChartNormal, Fixed},
     chart::{Chart, ChartGeometry, CylinderChart, PlaneChart},
     link::{LinkOptions, StandardLinker},
-    pattern::{ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve},
+    pattern::{
+        ChartPath, ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent, Tab, TraceCurve,
+    },
     pipeline::{
         CollisionResponse, DirectRetractLinker, Linker, MoveFeeds, OpInput, PlanEnv, PlanError,
         PlanErrorKind, PlanOptions, PlanWork, Projection, ResolvedOperation, ResolvedPass,
@@ -755,6 +757,60 @@ fn tabs_preserve_plateau_material_and_exact_linear_and_helical_ramps() {
         assert_close(plateau_lengths[i], tab.length, 1e-9);
     }
     gates::gouge_limit(&path, &scene, &assembly, BUDGET).unwrap();
+}
+
+#[test]
+fn depth_only_lines_follow_the_local_normal_and_still_reject_stationary_moves() {
+    let axis = Unit3::new(Vec3::new(1.0, 2.0, 3.0).normalize()).unwrap();
+    let chart =
+        CylinderChart::with_seam(Point3::ZERO, axis, 4.0, axis.any_orthonormal_pair().0).unwrap();
+    let q = Point2::new(0.3, chart.period().unwrap().y + 1.25);
+    let part = cuboid(Point3::splat(-0.7), Point3::splat(0.7));
+    let bvh = Bvh::new(&part);
+    let scene = scene(&part, None);
+    let assembly = ball();
+    let env = env(&part, &bvh, &scene, &assembly);
+    let resolve_line = |depths: [f64; 2]| {
+        let pattern = Passes(vec![Pass::Chart {
+            info: PassInfo::cut(0, 0.0),
+            path: ChartPath {
+                segments: vec![Seg2::Line { from: q, to: q }],
+                depths: Some(depths.to_vec()),
+                intent: Some(vec![SegmentIntent {
+                    kind: Some(MoveKind::Plunge),
+                    feed: None,
+                }]),
+            },
+            projection: None,
+        }]);
+        resolve(
+            &job(&chart, &pattern, &ChartNormal, Projection::CheckOnly),
+            &env,
+        )
+    };
+    let err = resolve_line([0.2, 0.2])
+        .err()
+        .expect("a zero length line must fail");
+    assert_eq!(err.stage, Stage::Chart);
+    assert!(matches!(err.kind, PlanErrorKind::InvalidInput));
+    for depths in [[0.5, -0.3], [-0.3, 0.5]] {
+        let result = resolve_line(depths).unwrap();
+        assert_eq!(result.passes.len(), 1);
+        let pass = &result.passes[0];
+        assert!(
+            pass.curves
+                .iter()
+                .all(|curve| matches!(curve, Curve3::Line { .. }))
+        );
+        assert_eq!(pass.samples.len(), 2);
+        for (sample, depth) in pass.samples.iter().zip(depths) {
+            let expected = chart.lift(q, depth).unwrap();
+            assert!(sample.tip.distance(expected.point) < 1e-9);
+            assert!(sample.axis.angle_to(&expected.normal) < 1e-9);
+        }
+        assert_eq!(pass.samples[1].kind, MoveKind::Plunge);
+        assert_eq!(pass.samples[1].feed, Feed::PerMinute(45.0));
+    }
 }
 
 #[test]

@@ -27,7 +27,8 @@ pub struct ChartPath {
     /// Ordered lines and arcs. Adjacent ends must coincide in the same unwrapped branch.
     pub segments: Vec<Seg2>,
     /// Depths at both ends of the chain and at each join, one more than the segment count.
-    /// Between vertices, depth changes linearly with chart arc length.
+    /// Depth changes linearly in the segment parameter. A line at a
+    /// fixed chart point must change depth and follows the local normal.
     /// Uses the pass depth when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depths: Option<Vec<f64>>,
@@ -128,7 +129,7 @@ impl ChartPath {
                 .depths
                 .as_ref()
                 .map_or(default_depth, |depths| depths[source + 1]);
-            if !valid_segment(segment)
+            if !valid_segment(segment, depth != next_depth)
                 || (source > 0 && self.segments[source - 1].to() != segment.from())
             {
                 return Err(invalid(
@@ -337,7 +338,7 @@ fn lift_curved(
     };
     // The interpolation remainder is bounded by max |p''| / 8 on a unit
     // parameter interval, and scales with the square of the subdivision width.
-    let minimum = if segment.from() == segment.to() {
+    let minimum = if matches!(segment, Seg2::Arc { from, to, .. } if from == to) {
         4.0
     } else {
         1.0
@@ -372,9 +373,12 @@ fn lift_curved(
     Ok((samples, (bound / count) / count))
 }
 
-fn valid_segment(segment: Seg2) -> bool {
+fn valid_segment(segment: Seg2, changes_depth: bool) -> bool {
     let from = segment.from();
     let to = segment.to();
+    if matches!(segment, Seg2::Line { .. }) && from == to {
+        return changes_depth && from.is_finite();
+    }
     let length = segment.length();
     if !from.is_finite() || !to.is_finite() || !length.is_finite() || length <= 0.0 {
         return false;

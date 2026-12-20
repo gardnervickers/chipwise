@@ -173,17 +173,6 @@ enum Tangent {
 }
 
 impl Tangent {
-    fn between(from: Vertex, to: Vertex) -> Option<Self> {
-        if let Some((a, b)) = from.chart_point.zip(to.chart_point) {
-            let delta = b - a;
-            Unit2::new(delta / delta.abs().max_element())
-                .map(|direction| Self::Chart(direction, (to.depth - from.depth) / delta.length()))
-        } else {
-            let delta = to.point - from.point;
-            Unit3::new(delta / delta.abs().max_element()).map(Self::Part)
-        }
-    }
-
     fn interpolate(self, other: Self, fraction: f64) -> Option<Self> {
         match (self, other) {
             (Self::Chart(a, a_slope), Self::Chart(b, b_slope)) => {
@@ -377,21 +366,26 @@ pub(super) fn orient_guide(
         .windows(2)
         .enumerate()
         .map(|(i, pair)| {
-            let chart = spec.chart.map(|chart| chart.edges[i]);
-            if let Some(chart) = chart {
-                let [a, b] = chart.fractions;
-                let slope = (pair[1].depth - pair[0].depth) / ((b - a) * chart.segment.length());
-                let tangent = |fraction| {
-                    chart
-                        .segment
-                        .tangent_at(fraction)
-                        .map(|tangent| Tangent::Chart(tangent, slope))
-                        .map_err(|_| tangent_error(job, pair[0]))
-                };
-                return Ok([tangent(a)?, tangent(b)?]);
+            if let Some(path) = spec.chart {
+                let edge = path.edges[i];
+                let length = edge.segment.length();
+                if length > 0.0 {
+                    let [a, b] = edge.fractions;
+                    let slope = (pair[1].depth - pair[0].depth) / ((b - a) * length);
+                    let tangent = |fraction| {
+                        edge.segment
+                            .tangent_at(fraction)
+                            .map(|tangent| Tangent::Chart(tangent, slope))
+                            .map_err(|_| tangent_error(job, pair[0]))
+                    };
+                    return Ok([tangent(a)?, tangent(b)?]);
+                }
             }
-            Tangent::between(pair[0], pair[1])
-                .map(|tangent| [tangent; 2])
+            // Part-space guides and depth-only chart lines use the lifted
+            // chord. The latter has no planar tangent or finite slope.
+            let delta = pair[1].point - pair[0].point;
+            Unit3::new(delta / delta.abs().max_element())
+                .map(|direction| [Tangent::Part(direction); 2])
                 .ok_or_else(|| tangent_error(job, pair[0]))
         })
         .collect::<Result<Vec<_>, _>>()?;

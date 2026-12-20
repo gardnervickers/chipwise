@@ -6,8 +6,8 @@ use chipwise_camcore::{
     pattern::{ChartPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
     pipeline::{OpInput, PlanEnv, PlanError, Stage},
 };
-use chipwise_geom::{Aabb3, Point2, Vec2, Vec3, plane2d::Seg2};
-use chipwise_stockview::Region;
+use chipwise_geom::{Aabb3, ChartPoint, Point2, Vec2, Vec3, plane2d::Seg2};
+use chipwise_stockview::{Region, StockBlank};
 use chipwise_toolpath::MoveKind;
 use chipwise_trig::{hypot, sin_cos};
 
@@ -24,14 +24,33 @@ impl Interpolated {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
         cuts: &[Cut],
+        zero: &ChartPoint,
     ) -> Result<Self, PlanError> {
+        // Use a proven enclosure, never the sampled mouth height, to
+        // dismiss whole levels. Avoid meshing or scanning the stock for
+        // this optimization. The local sweep test handles recessed floors.
+        let stock_top = if cuts.iter().any(|cut| {
+            matches!(
+                cut.mode, CutMode::Interpolate { orbits, pitch }
+                    if orbits.rings > 1. && cut.r_level - pitch > cut.tip_level
+            )
+        }) {
+            env.stock.and_then(|stock| {
+                stock
+                    .enclosing_blank()
+                    .or_else(|| stock.material_bounds().map(StockBlank::Box))
+                    .map(|blank| blank.support_from(zero.point, zero.normal))
+            })
+        } else {
+            None
+        };
         let mut passes = Vec::new();
         let mut segment_count = 0;
         for cut in cuts {
             match cut.mode {
                 CutMode::Cycle(_) => (),
                 CutMode::Interpolate { orbits, pitch } => {
-                    let path = pocket(job, env, cut, orbits, pitch, &mut segment_count)?;
+                    let path = pocket(job, env, cut, orbits, pitch, stock_top, &mut segment_count)?;
                     push_pass(&mut passes, cut.tip_level, path);
                 }
                 CutMode::ThreadMill { .. } => {
@@ -69,6 +88,7 @@ fn pocket(
     cut: &Cut,
     orbits: BoreOrbits,
     pitch: f64,
+    stock_top: Option<f64>,
     segment_count: &mut usize,
 ) -> Result<ChartPath, PlanError> {
     let layers = ((cut.r_level - cut.tip_level) / pitch).ceil();
@@ -94,10 +114,37 @@ fn pocket(
     let seed = orbits.seed_radius();
     let center = cut.center;
     let from = center + Vec2::X * seed;
-    let mut level = cut.r_level;
-    let mut paths = Chain::new(level);
-    paths.line(center, from, level, MoveKind::Cut);
-    for layer in 1..=layers {
+    let mut paths = Chain::new(cut.r_level);
+    // Only entire nonterminal pitches above the stock qualify. A flat
+    // end exactly on its support removes no volume. Do not round a thin
+    // positive layer into the empty interval.
+    let air_levels = match stock_top {
+        Some(top) if !single_orbit => (1..layers)
+            .take_while(|&i| cut.r_level - i as f64 * pitch >= top)
+            .count(),
+        _ => 0,
+    };
+    let join = cut.r_level - air_levels as f64 * pitch;
+    // A half turn at half radius has the length in XY of a quarter
+    // turn on the cutting helix. Dropping a quarter pitch therefore
+    // matches the tangent in 3D, at the original seam and depth.
+    let approach = join + 0.25 * pitch;
+    let margin = env.tolerance.total();
+    let (first, mut level) = if air_levels > 0
+        && seed / 2.0 > margin
+        && approach > join + margin
+        && approach < cut.r_level
+        && job.feeds.plunge.is_finite()
+        && job.feeds.plunge > 0.0
+    {
+        paths.line(center, center, approach, MoveKind::Plunge);
+        paths.arc(center.midpoint(from), center, from, join, MoveKind::Ramp);
+        (air_levels + 1, join)
+    } else {
+        paths.line(center, from, cut.r_level, MoveKind::Cut);
+        (1, cut.r_level)
+    };
+    for layer in first..=layers {
         env.cancellation.check(&job.op, Stage::Pattern)?;
         let terminal = layer == layers;
         let next = if terminal {
@@ -122,30 +169,30 @@ fn pocket(
         let mut at = center + azimuth * seed;
         paths.arc(center, from, at, next, MoveKind::Ramp);
         level = next;
-        // When the cutter covers the centre on the final orbit, continue
-        // the helix and finish once at depth. Cutter reach is checked against
-        // the full material depth. Wider bores still clear successive rings
-        // at each level to leave no unmachined core.
-        if single_orbit && !terminal {
+        // With one orbit the cutter reaches the centre on the terminal lap.
+        if !terminal && (single_orbit || layer <= air_levels) {
             continue;
         }
-        // Skipping a circle with the same start and end introduces no new
-        // motion. Require its entire cutting envelope to be empty in the
-        // incoming snapshot so it cannot increase engagement on later cuts.
-        let lap_in_air = !terminal && inner_lap_is_clear(job, env, center, next, seed);
-        if !lap_in_air {
-            paths.arc(center, at, at, next, MoveKind::Cut);
+        let cleared = if terminal {
+            0 // Keep the complete floor at the requested depth.
+        } else {
+            cleared_rings(job, env, center, next, orbits)
+        };
+        if cleared == rings {
+            continue;
         }
-        for ring in 2..=rings {
-            let radius = if ring == rings {
-                orbits.rough
-            } else {
-                ring as f64 * seed
-            };
-            let out = center + azimuth * radius;
-            paths.line(at, out, next, MoveKind::Cut);
-            paths.arc(center, out, out, next, MoveKind::Cut);
-            at = out;
+        for ring in cleared + 1..=rings {
+            if ring > 1 {
+                let radius = if ring == rings {
+                    orbits.rough
+                } else {
+                    ring as f64 * seed
+                };
+                let out = center + azimuth * radius;
+                paths.line(at, out, next, MoveKind::Cut);
+                at = out;
+            }
+            paths.arc(center, at, at, next, MoveKind::Cut);
         }
         // The inner lap swept the floor along the entry radius, or its
         // envelope was already clear. Return to the shared seam for the
@@ -168,16 +215,19 @@ fn pocket(
     Ok(paths.finish())
 }
 
-fn inner_lap_is_clear(
+/// The complete cutter envelope through each ring contains every earlier
+/// ring and radial transfer. A single clearance proof therefore covers the
+/// entire prefix, even if a previous operation left a recessed floor.
+fn cleared_rings(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     center: Point2,
     level: f64,
-    orbit: f64,
-) -> bool {
-    let Some(stock) = env.stock else { return false };
+    orbits: BoreOrbits,
+) -> usize {
+    let Some(stock) = env.stock else { return 0 };
     let Ok(floor) = job.chart.lift(center, level) else {
-        return false;
+        return 0;
     };
     let normal = floor.normal.get();
     let margin = env.tolerance.total();
@@ -190,22 +240,40 @@ fn inner_lap_is_clear(
     };
     // A cheap local check avoids the cylinder query for solid cores.
     if !stock.proves_clear(&Region::Box(centerline.expanded(margin)), margin) {
-        return false;
+        return 0;
     }
-    let radius = orbit + cutter.profile().max_radius() + margin;
-    let extent = radius
-        * Vec3::new(
-            hypot(normal.y, normal.z),
-            hypot(normal.z, normal.x),
-            hypot(normal.x, normal.y),
-        );
-    stock.proves_clear(
-        &Region::Box(Aabb3 {
-            min: centerline.min - extent,
-            max: centerline.max + extent,
-        }),
-        margin,
-    ) || stock.proves_clear(&Region::Cylinder { start, end, radius }, margin)
+    let radial_extent = Vec3::new(
+        hypot(normal.y, normal.z),
+        hypot(normal.z, normal.x),
+        hypot(normal.x, normal.y),
+    );
+    let clear = |orbit| {
+        let radius = orbit + cutter.profile().max_radius() + margin;
+        let extent = radial_extent * radius;
+        stock.proves_clear(
+            &Region::Box(Aabb3 {
+                min: centerline.min - extent,
+                max: centerline.max + extent,
+            }),
+            margin,
+        ) || stock.proves_clear(&Region::Cylinder { start, end, radius }, margin)
+    };
+    let rings = orbits.rings as usize;
+    if clear(orbits.rough) {
+        return rings;
+    }
+    // Probe nested envelopes logarithmically. A failed proof keeps that
+    // ring and all larger ones, even when the stock answer is inconclusive.
+    let (mut empty, mut keep) = (0, rings);
+    while keep - empty > 1 {
+        let mid = (empty + keep) / 2;
+        if clear(mid as f64 * orbits.seed_radius()) {
+            empty = mid;
+        } else {
+            keep = mid;
+        }
+    }
+    empty
 }
 
 struct Chain {
