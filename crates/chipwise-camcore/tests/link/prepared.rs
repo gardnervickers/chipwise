@@ -251,7 +251,13 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
     struct Grouped {
         plan: Prepared,
         prefix: usize,
-        error: bool,
+        end: GroupEnd,
+    }
+    #[derive(Clone, Copy)]
+    enum GroupEnd {
+        Discard,
+        Error,
+        Cancel,
     }
     impl Pattern for Grouped {
         fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
@@ -283,21 +289,34 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
                     offer(judge, &rest[1..])?;
                     Ok(true)
                 })?);
-                if self.error {
-                    return Err(PlanError::new(
+                match self.end {
+                    GroupEnd::Discard => Ok(false),
+                    GroupEnd::Error => Err(PlanError::new(
                         ctx.op,
                         Stage::Pattern,
                         None,
                         PlanErrorKind::Cancelled,
                         "Withdraw grouped trial",
-                    ));
+                    )),
+                    GroupEnd::Cancel => {
+                        // The complete group was certified, but cancellation
+                        // wins before its stock and motion can publish.
+                        ctx.cancellation.cancel();
+                        Ok(true)
+                    }
                 }
-                Ok(false)
             });
-            if self.error {
-                assert_eq!(withdrawn.unwrap_err().kind, PlanErrorKind::Cancelled);
-            } else {
-                assert!(!withdrawn?);
+            match self.end {
+                GroupEnd::Discard => assert!(!withdrawn?),
+                GroupEnd::Error => {
+                    assert_eq!(withdrawn.unwrap_err().kind, PlanErrorKind::Cancelled)
+                }
+                GroupEnd::Cancel => {
+                    assert_eq!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
+                    let error = withdrawn.expect_err("cancelled group must refuse publication");
+                    assert_eq!(error.kind, PlanErrorKind::Cancelled);
+                    return Err(error);
+                }
             }
             assert_eq!(std::ptr::from_ref(judge.stock()).cast::<()>(), before);
             assert!(
@@ -340,16 +359,24 @@ fn prepared_groups_roll_back_stock_and_evidence_before_a_fresh_retry() {
         legs.push(leg(right, left, MoveKind::Link, PreparedIntent::Travel, 3));
         let plain = pattern(legs.clone());
         let fresh = preview(&plain, &stock, &tool, None).unwrap();
-        for error in [false, true] {
+        for end in [GroupEnd::Discard, GroupEnd::Error, GroupEnd::Cancel] {
             let grouped = Grouped {
                 plan: pattern(legs.clone()),
                 prefix,
-                error,
+                end,
             };
             let retried = with_job(&grouped, &stock, &tool, None, |job, env| {
                 preview_prepared(job, env)
-            })
-            .unwrap();
+            });
+            if matches!(end, GroupEnd::Cancel) {
+                let Err(error) = retried else {
+                    panic!("cancelled group returned a preview");
+                };
+                assert_eq!(error.kind, PlanErrorKind::Cancelled);
+                assert!(grouped.plan.report.lock().unwrap().is_none());
+                continue;
+            }
+            let retried = retried.unwrap();
             assert_eq!(retried.path, fresh.path);
             assert!(retried.collisions.is_empty());
             let result = grouped.plan.report.lock().unwrap();

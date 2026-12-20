@@ -12,16 +12,21 @@ use chipwise_stockview::{CommitOptions, StockError, StockView, ToolTable};
 use chipwise_toolpath::Toolpath;
 
 use super::{LinkProfile, StandardLinker, StockLinking, check::StockCertificates, links::State};
-use crate::pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage};
+use crate::{
+    motion::{MotionHead, MotionTrial},
+    pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
+};
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
+
+pub(super) type BatchTrial = MotionTrial<Option<Arc<dyn StockView>>>;
 
 pub(super) struct Progress<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     source: Option<&'a dyn StockView>,
-    successor: Option<Arc<dyn StockView>>,
+    motion: MotionHead<Option<Arc<dyn StockView>>>,
     tools: ToolTable,
     replay_last: bool,
     require_commit: bool,
@@ -66,14 +71,18 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
             require_commit,
             // Native holes and on-demand checks only need intermediate stock.
             replay_last: rolling && (local || !linker.local_stock),
-            successor: None,
+            motion: MotionHead::new(None),
             certificates: StockCertificates::default(),
             commits: 0,
         }
     }
 
+    pub(super) fn begin(&self) -> BatchTrial {
+        self.motion.fork()
+    }
+
     pub(super) fn successor(&self) -> Option<&dyn StockView> {
-        self.successor.as_deref()
+        self.motion.state().as_deref()
     }
 
     pub(super) fn can_retry(&self, state: &State, from: usize) -> bool {
@@ -83,7 +92,7 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
     }
 
     pub(super) fn rewind(&mut self) {
-        self.successor = None;
+        self.motion = MotionHead::new(None);
         self.certificates = StockCertificates::default();
         self.commits = 0;
     }
@@ -93,16 +102,22 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
     pub(super) fn advance(
         &mut self,
         state: &State,
-        from: usize,
+        mut trial: BatchTrial,
         last: bool,
         profile: &mut Option<LinkProfile>,
         error: impl FnOnce(StockError) -> PlanError,
     ) -> Result<(), PlanError> {
-        if state.spans.len() <= from || (last && !self.replay_last) {
+        let from = trial.end();
+        if state.spans.len() == from {
             return Ok(());
         }
-        let Some(source) = self.successor().or(self.source) else {
-            return Ok(());
+        let Some(source) = trial
+            .state()
+            .as_deref()
+            .or(self.source)
+            .filter(|_| !last || self.replay_last)
+        else {
+            return self.publish(trial, state.spans.len());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let path = Toolpath {
@@ -129,6 +144,7 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
             Err(StockError::AnalyticCommit) if !self.require_commit => {
                 // No successor exists. Retry with the original evidence,
                 // which can still refuse the cut.
+                self.publish(trial, state.spans.len())?;
                 self.source = None;
                 return Ok(());
             }
@@ -138,7 +154,7 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
             if state.has_findings_from(from) {
                 // An uncertified preview may remove stock with the shank or
                 // holder. Such removal must never open a later route.
-                return Ok(());
+                return self.publish(trial, state.spans.len());
             }
             return Err(PlanError::new(
                 &self.job.op,
@@ -150,12 +166,31 @@ impl<'a, 'job, 'env> Progress<'a, 'job, 'env> {
                 ),
             ));
         }
-        self.successor = Some(next);
+        *trial.state_mut() = Some(next);
+        self.publish(trial, state.spans.len())?;
         self.commits += 1;
         if let Some(profile) = profile {
             profile.stock_certificate_hits += self.certificates.hits();
         }
         self.certificates = StockCertificates::default();
+        Ok(())
+    }
+
+    fn publish(&mut self, mut trial: BatchTrial, end: usize) -> Result<(), PlanError> {
+        trial.record(end);
+        self.motion.publish(
+            trial,
+            || self.env.cancellation.check(&self.job.op, Stage::Linking),
+            || {
+                PlanError::new(
+                    &self.job.op,
+                    Stage::Linking,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    "Linked motion no longer follows the accepted prefix.",
+                )
+            },
+        )?;
         Ok(())
     }
 }

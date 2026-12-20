@@ -9,6 +9,7 @@ pub mod axis;
 pub mod chart;
 pub mod feeds;
 pub mod link;
+mod motion;
 pub mod pattern;
 pub mod pipeline;
 pub mod select;

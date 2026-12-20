@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
-use crate::pattern::PatternCtx;
+use crate::{motion::MotionHead, pattern::PatternCtx};
 
 use super::{
     CancellationToken, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHitKind,
@@ -421,11 +421,28 @@ struct AuditRun {
     audited: Option<StockHandoff>,
 }
 
+impl AuditRun {
+    fn finish_trial(&mut self, prefix: PreparedAudit, take: bool) {
+        let suffix = std::mem::replace(&mut self.report, prefix).levels;
+        if take {
+            for (level, added) in suffix {
+                let row = self.report.levels.entry(level).or_default();
+                row.audited += added.audited;
+                row.clear += added.clear;
+                row.contacts += added.contacts;
+                row.unresolved += added.unresolved;
+                row.columns_tested += added.columns_tested;
+            }
+        }
+    }
+}
+
 /// The audit as the planner sees it while generating: one walk over the
 /// accepted legs, which a refused offer leaves where it was.
 struct Judge<'a> {
     scope: &'a AuditScope<'a>,
     walk: Option<Walk<'a>>,
+    motion: MotionHead<WalkState>,
     run: AuditRun,
     accepted: Vec<PreparedLeg>,
     accepted_axis: Option<Unit3>,
@@ -446,6 +463,13 @@ impl<'a> Judge<'a> {
         Self {
             scope,
             walk: None,
+            motion: MotionHead::new(WalkState {
+                successor: None,
+                unswept: 0,
+                whole: scope.incoming.handoff().is_some(),
+                axis: None,
+                batched: 0,
+            }),
             run: AuditRun {
                 collisions: Vec::new(),
                 first_refusal: None,
@@ -480,12 +504,33 @@ impl<'a> Judge<'a> {
             Some(walk) => walk,
             None => self.walk.insert(scope.walk().map_err(|error| (0, error))?),
         };
-        let before = (walk.successor.clone(), walk.index);
-        let report = (mode == AuditMode::Offer).then(|| self.run.report.clone());
-        let untaken =
-            (mode == AuditMode::Offer).then(|| (walk.unswept.clone(), walk.whole, walk.axis));
-        let result = walk.audit(scope, axis, legs, &mut self.run, mode);
+        let mut trial = self.motion.fork();
+        let mut index = self.motion.end();
+        let report = (mode == AuditMode::Offer).then(|| std::mem::take(&mut self.run.report));
+        let result = walk.audit(
+            scope,
+            axis,
+            &self.accepted,
+            legs,
+            trial.state_mut(),
+            &mut index,
+            &mut self.run,
+            mode,
+        );
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
+        let result = result.and_then(|()| {
+            trial.record(index);
+            self.motion
+                .publish(
+                    trial,
+                    || scope.cancellation.check(scope.op, Stage::Linking),
+                    || stale_motion(scope.op),
+                )
+                .map(|old| walk.retire_replaced(old, self.motion.state()))
+        });
+        if let Some(report) = report {
+            self.run.finish_trial(report, result.is_ok());
+        }
         match result {
             Ok(()) => {
                 // A final fixed-axis stream can reuse this prefix only when
@@ -499,15 +544,7 @@ impl<'a> Judge<'a> {
                 Ok(())
             }
             Err(error) => {
-                let leg = (walk.index - before.1).saturating_sub(1);
-                if let Some(report) = report {
-                    (walk.successor, walk.index) = before;
-                    self.run.report = report;
-                }
-                // Nothing of a refused offer stays in the stock.
-                if let Some(untaken) = untaken {
-                    (walk.unswept, walk.whole, walk.axis) = untaken;
-                }
+                let leg = (index - self.motion.end()).saturating_sub(1);
                 Err((leg, error))
             }
         }
@@ -515,18 +552,24 @@ impl<'a> Judge<'a> {
 
     fn finish(mut self, verdict: Result<(), (usize, PlanError)>) -> AuditRun {
         if let Some(walk) = self.walk.take() {
+            let state = self.motion.state();
             if self.scope.timing {
                 eprintln!(
                     "prepared audit: {} of {} moves committed in runs, {} cleared by {} level certificates",
-                    walk.batched,
-                    walk.index,
+                    state.batched,
+                    self.run
+                        .report
+                        .levels
+                        .values()
+                        .map(|row| row.audited)
+                        .sum::<usize>(),
                     LEVEL_CERTIFIED.swap(0, std::sync::atomic::Ordering::Relaxed),
                     walk.levels.values().filter(|level| level.is_some()).count(),
                 );
             }
             // A path with a contact stages no stock, and a refused one none.
-            if verdict.is_ok() && self.run.collisions.is_empty() && walk.whole {
-                self.run.audited = walk.successor.as_ref().and_then(|stock| stock.handoff());
+            if verdict.is_ok() && self.run.collisions.is_empty() && state.whole {
+                self.run.audited = state.successor.as_ref().and_then(|stock| stock.handoff());
             }
             walk.retire();
         }
@@ -561,21 +604,28 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
         &mut self,
         work: &mut dyn FnMut(&mut dyn crate::pattern::PreparedJudge) -> Result<bool, PlanError>,
     ) -> Result<bool, PlanError> {
-        let checkpoint = self.walk.as_ref().map(Walk::mark);
-        let report = self.run.report.clone();
+        let mut trial = self.motion.fork();
+        let report = std::mem::take(&mut self.run.report);
         let accepted = (self.accepted.len(), self.accepted_axis);
+        std::mem::swap(&mut self.motion, trial.head_mut());
         let result = work(self);
-        if !matches!(result, Ok(true)) {
-            match (checkpoint, &mut self.walk) {
-                (Some(checkpoint), Some(walk)) => walk.rewind(checkpoint),
-                (None, walk) => {
-                    if let Some(walk) = walk.take() {
-                        walk.retire();
-                    }
+        std::mem::swap(&mut self.motion, trial.head_mut());
+        let result = result.and_then(|take| {
+            if take {
+                let previous = self.motion.publish(
+                    trial,
+                    || self.scope.cancellation.check(self.scope.op, Stage::Linking),
+                    || stale_motion(self.scope.op),
+                )?;
+                if let Some(walk) = &self.walk {
+                    walk.retire_replaced(previous, self.motion.state());
                 }
-                (Some(_), None) => unreachable!("accepted walk survives a group"),
             }
-            self.run.report = report;
+            Ok(take)
+        });
+        let take = matches!(result, Ok(true));
+        self.run.finish_trial(report, take);
+        if !take {
             self.accepted.truncate(accepted.0);
             self.accepted_axis = accepted.1;
         }
@@ -583,11 +633,22 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
     }
 
     fn stock(&self) -> &dyn StockView {
-        self.walk
-            .as_ref()
-            .and_then(|walk| walk.successor.as_deref())
+        self.motion
+            .state()
+            .successor
+            .as_deref()
             .unwrap_or(self.scope.incoming)
     }
+}
+
+fn stale_motion(op: &OpId) -> PlanError {
+    PlanError::new(
+        op,
+        Stage::Linking,
+        None,
+        PlanErrorKind::InvalidInput,
+        "Prepared motion no longer follows the accepted prefix.",
+    )
 }
 
 impl<'a> AuditScope<'a> {
@@ -621,15 +682,7 @@ impl<'a> AuditScope<'a> {
             sweep,
             tools,
             commit,
-            successor: None,
-            unswept: Vec::new(),
-            // A stock model that takes nothing from an audit gets nothing
-            // swept for one.
-            whole: self.incoming.handoff().is_some(),
-            axis: None,
             retired: Retired::spawn(),
-            index: 0,
-            batched: 0,
             levels: HashMap::new(),
         })
     }
@@ -664,8 +717,18 @@ impl Retired {
 }
 
 impl Walk<'_> {
+    fn retire_replaced(&self, old: Option<WalkState>, current: &WalkState) {
+        if let Some(stock) = old.and_then(|old| old.successor)
+            && !current
+                .successor
+                .as_ref()
+                .is_some_and(|next| Arc::ptr_eq(&stock, next))
+        {
+            self.retired.drop_later(stock);
+        }
+    }
+
     fn retire(mut self) {
-        self.successor = None;
         self.retired.sender = None;
         if let Some(thread) = self.retired.thread.take() {
             let _ = thread.join();
@@ -698,61 +761,45 @@ struct Walk<'a> {
     sweep: SweepOptions,
     tools: ToolTable,
     commit: CommitOptions,
-    successor: Option<Arc<dyn StockView>>,
-    /// Legs walked since the last commit that removed nothing from the
-    /// stock and met nothing in it. The next commit sweeps them first, as
-    /// the commit of the whole path does, so the stock stays the incoming
-    /// stock cut by every leg walked before them, in order.
-    unswept: Vec<PreparedLeg>,
-    /// Whether that holds: no leg's commit has been left out.
-    whole: bool,
-    /// The tool axis of every leg walked, while it is one.
-    axis: Option<Unit3>,
     retired: Retired,
-    index: usize,
-    /// Moves committed to the stock in runs, for the timing report.
-    batched: usize,
     /// Fixed-scene certificates by tool axis and tip height.
     levels: HashMap<([u64; 3], i64), Option<LevelCertificate<'a>>>,
 }
 
-struct WalkMark {
+#[derive(Clone)]
+struct WalkState {
     successor: Option<Arc<dyn StockView>>,
-    unswept: Vec<PreparedLeg>,
+    /// Length of the trailing air motion to include in the next commit.
+    /// These legs are already stored in the caller's path.
+    unswept: usize,
+    /// Whether the stock still represents the whole path.
     whole: bool,
     axis: Option<Unit3>,
-    index: usize,
     batched: usize,
 }
 
+/// Pending air can cross the boundary between earlier offers and this one.
+struct Pending<'a> {
+    before: &'a [PreparedLeg],
+    current: &'a [PreparedLeg],
+}
+
+impl Pending<'_> {
+    fn with(&self, next: &[PreparedLeg]) -> Vec<PreparedLeg> {
+        [self.before, self.current, next].concat()
+    }
+}
+
 impl Walk<'_> {
-    fn mark(&self) -> WalkMark {
-        WalkMark {
-            successor: self.successor.clone(),
-            unswept: self.unswept.clone(),
-            whole: self.whole,
-            axis: self.axis,
-            index: self.index,
-            batched: self.batched,
-        }
-    }
-
-    fn rewind(&mut self, mark: WalkMark) {
-        if let Some(stock) = std::mem::replace(&mut self.successor, mark.successor) {
-            self.retired.drop_later(stock);
-        }
-        self.unswept = mark.unswept;
-        self.whole = mark.whole;
-        self.axis = mark.axis;
-        self.index = mark.index;
-        self.batched = mark.batched;
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn audit(
         &mut self,
         scope: &AuditScope<'_>,
         axis: Unit3,
+        prefix: &[PreparedLeg],
         legs: &[PreparedLeg],
+        state: &mut WalkState,
+        index: &mut usize,
         run: &mut AuditRun,
         mode: AuditMode,
     ) -> Result<(), PlanError> {
@@ -781,6 +828,15 @@ impl Walk<'_> {
         // The fixed scene and machine bodies do not depend on the evolving
         // stock. Certify each batch in parallel, then walk the stock in order
         // so the first failing leg and its witness are unchanged.
+        debug_assert_eq!(*index, prefix.len());
+        let unswept = |state: &WalkState, index: usize| {
+            let start = index - state.unswept;
+            let cut = prefix.len();
+            Pending {
+                before: &prefix[start.min(cut)..],
+                current: &legs[start.saturating_sub(cut)..index - cut],
+            }
+        };
         for chunk in legs.chunks(SCENE_BATCH) {
             scope.cancellation.check(scope.op, Stage::Linking)?;
             let levels = &self.levels;
@@ -863,16 +919,22 @@ impl Walk<'_> {
                     })
                     .count();
                 if run_len > 1
-                    && let Some(taken) = self.commit_run(scope, axis, &rest[..run_len])
+                    && let Some(taken) = self.commit_run(
+                        scope,
+                        axis,
+                        &rest[..run_len],
+                        state,
+                        unswept(state, *index),
+                    )
                 {
                     for leg in &rest[..run_len] {
                         let row = run.report.levels.entry(leg.source.level).or_default();
                         row.audited += 1;
                         row.clear += 1;
                     }
-                    self.index += run_len;
-                    self.batched += run_len;
-                    self.take(axis, &rest[..run_len], taken);
+                    *index += run_len;
+                    state.batched += run_len;
+                    self.take(state, axis, run_len, taken);
                     fixed.nth(run_len - 1);
                     rest = &rest[run_len..];
                     continue;
@@ -880,12 +942,21 @@ impl Walk<'_> {
                 rest = tail;
                 let fixed = fixed.next().expect("a scene result for each leg");
                 scope.cancellation.check(scope.op, Stage::Linking)?;
-                let index = self.index;
-                self.index += 1;
+                let station = *index;
+                *index += 1;
                 let row = run.report.levels.entry(leg.source.level).or_default();
                 row.audited += 1;
                 let result = fixed.and_then(|mut findings| {
-                    let taken = self.leg(scope, axis, leg, &curve(leg), &mut findings, run)?;
+                    let taken = self.leg(
+                        scope,
+                        axis,
+                        leg,
+                        &curve(leg),
+                        &mut findings,
+                        run,
+                        state,
+                        unswept(state, station),
+                    )?;
                     Ok((taken, findings))
                 });
                 let row = run.report.levels.entry(leg.source.level).or_default();
@@ -898,7 +969,7 @@ impl Walk<'_> {
                         } else {
                             row.unresolved += 1;
                         }
-                        return Err(witness.error(leg, scope.op, index));
+                        return Err(witness.error(leg, scope.op, station));
                     }
                 };
                 if findings.contacts.is_empty() {
@@ -917,11 +988,11 @@ impl Walk<'_> {
                     for mut witness in findings.contacts {
                         let (fraction, text) = witness.finding.take().expect("located finding");
                         let cause = witness.cause.take();
-                        let error = witness.error(leg, scope.op, index);
+                        let error = witness.error(leg, scope.op, station);
                         // The refusal names an assembly contact it carries.
                         // A check that knows more says so itself.
                         run.collisions.push(PathCollision::new(
-                            index,
+                            station,
                             0,
                             fraction,
                             curve(leg).pose(fraction).tip,
@@ -934,49 +1005,48 @@ impl Walk<'_> {
                     }
                     run.collisions[start..].sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
                 }
-                self.take(axis, std::slice::from_ref(leg), taken);
+                self.take(state, axis, 1, taken);
             }
         }
         Ok(())
     }
 
-    /// Advance the stock past `legs`, walked on `axis`, by what it took.
-    fn take(&mut self, axis: Unit3, legs: &[PreparedLeg], taken: Taken) {
+    /// Advance branch-local stock past the actual motion audited.
+    fn take(&self, state: &mut WalkState, axis: Unit3, count: usize, taken: Taken) {
         let next = match taken {
             Taken::Cut(next) => {
-                self.unswept.clear();
+                state.unswept = 0;
                 Some(next)
             }
             Taken::Alone(next) => {
-                self.whole = false;
+                state.whole = false;
                 Some(next)
             }
             Taken::Nothing => {
-                self.unswept.extend_from_slice(legs);
+                state.unswept += count;
                 None
             }
             Taken::Untaken => {
-                self.whole = false;
+                state.whole = false;
                 None
             }
         };
-        if self.axis.replace(axis).is_some_and(|before| before != axis) {
-            self.whole = false;
+        if state
+            .axis
+            .replace(axis)
+            .is_some_and(|before| before != axis)
+        {
+            state.whole = false;
         }
-        if !self.whole {
+        if !state.whole {
             // Nothing is handed on, so nothing more is swept for it.
-            self.unswept.clear();
+            state.unswept = 0;
         }
         if let Some(next) = next
-            && let Some(old) = self.successor.replace(next)
+            && let Some(old) = state.successor.replace(next)
         {
             self.retired.drop_later(old);
         }
-    }
-
-    /// The legs not taken yet, to sweep before legs on `axis`.
-    fn unswept_on(&self, axis: Unit3) -> Option<&[PreparedLeg]> {
-        (!self.unswept.is_empty() && self.axis == Some(axis)).then_some(&self.unswept[..])
     }
 
     /// Commit `legs` on `stock` as one stream, unless the commit meets it.
@@ -1015,8 +1085,10 @@ impl Walk<'_> {
         scope: &AuditScope<'_>,
         axis: Unit3,
         legs: &[PreparedLeg],
+        state: &WalkState,
+        pending: Pending<'_>,
     ) -> Option<Taken> {
-        let stock = self.successor.as_deref().unwrap_or(scope.incoming);
+        let stock = state.successor.as_deref().unwrap_or(scope.incoming);
         if !legs.iter().all(|leg| {
             let curve = FixedAxisCurve::new(leg.curve(), axis);
             swept_stock_probe(stock, &curve, scope.assembly, true, 0.0).is_clear()
@@ -1027,8 +1099,9 @@ impl Walk<'_> {
             next.last_commit()
                 .is_some_and(|actual| actual.removed_mm3 > 0.0)
         };
-        if let Some(unswept) = self.unswept_on(axis)
-            && let Some(next) = self.commit_clean(scope, stock, axis, [unswept, legs].concat())
+        if state.unswept != 0
+            && state.axis == Some(axis)
+            && let Some(next) = self.commit_clean(scope, stock, axis, pending.with(legs))
         {
             return Some(if removed(&next) {
                 Taken::Cut(next)
@@ -1038,7 +1111,7 @@ impl Walk<'_> {
         }
         // Without the legs not taken yet, if any, as the walk is without them.
         let next = self.commit_clean(scope, stock, axis, legs.to_vec())?;
-        Some(match (removed(&next), self.unswept.is_empty()) {
+        Some(match (removed(&next), state.unswept == 0) {
             (true, true) => Taken::Cut(next),
             (true, false) => Taken::Alone(next),
             (false, true) => Taken::Nothing,
@@ -1046,6 +1119,7 @@ impl Walk<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn leg(
         &self,
         scope: &AuditScope<'_>,
@@ -1054,8 +1128,10 @@ impl Walk<'_> {
         curve: &FixedAxisCurve,
         findings: &mut LegFindings,
         run: &mut AuditRun,
+        state: &WalkState,
+        pending: Pending<'_>,
     ) -> Result<Taken, Witness> {
-        let stock = self.successor.as_deref().unwrap_or(scope.incoming);
+        let stock = state.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
         let mut check = || {
             // Whether the column audit already reported the cutter in stock.
@@ -1205,17 +1281,13 @@ impl Walk<'_> {
                 Taken::Untaken
             } else if actual.removed_mm3 > 0.0 {
                 // The legs not taken yet go first, as the walk is without them.
-                match self.unswept_on(axis) {
-                    None if self.unswept.is_empty() => Taken::Cut(next),
-                    None => Taken::Alone(next),
-                    Some(unswept) => self
-                        .commit_clean(
-                            scope,
-                            stock,
-                            axis,
-                            [unswept, std::slice::from_ref(leg)].concat(),
-                        )
-                        .map_or(Taken::Alone(next), Taken::Cut),
+                if state.unswept == 0 {
+                    Taken::Cut(next)
+                } else if state.axis != Some(axis) {
+                    Taken::Alone(next)
+                } else {
+                    self.commit_clean(scope, stock, axis, pending.with(std::slice::from_ref(leg)))
+                        .map_or(Taken::Alone(next), Taken::Cut)
                 }
             } else {
                 Taken::Nothing

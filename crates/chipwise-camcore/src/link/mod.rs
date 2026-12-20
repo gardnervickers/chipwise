@@ -720,7 +720,9 @@ impl<'a> StandardLinker<'a> {
         while cursor < schedule.len() {
             let chunk =
                 &schedule[cursor..cursor + progress.batch_size.min(schedule.len() - cursor)];
-            let from = state.spans.len();
+            let batch = progress.begin();
+            let from = batch.end();
+            debug_assert_eq!(from, state.spans.len());
             let restart = 'batch: {
                 // The clearance source follows the latest accepted snapshot.
                 // Until a batch commits, its uncut predecessor is conservative.
@@ -987,7 +989,7 @@ impl<'a> StandardLinker<'a> {
             }
             progress.advance(
                 &state,
-                from,
+                batch,
                 cursor == schedule.len(),
                 &mut link_profile,
                 error,
