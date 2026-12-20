@@ -415,6 +415,17 @@ impl StockModel for AnalyticStock {
         0.0
     }
 
+    fn cell_support_native(
+        &self,
+        frame: &crate::PlaneFrame,
+        local: [[f64; 2]; 3],
+    ) -> Result<Option<(crate::measure::Basis, crate::measure::Support)>> {
+        match self.blank {
+            StockBlank::Box(bounds) => crate::measure::analytic_box_support(*frame, local, bounds),
+            StockBlank::Cylinder { .. } => Ok(None),
+        }
+    }
+
     fn occupancy(&self, point: Point3) -> Occupancy {
         let distance = self.blank.signed_distance(point);
         Occupancy {

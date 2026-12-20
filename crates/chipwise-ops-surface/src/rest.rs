@@ -266,6 +266,7 @@ impl<'a> Residue<'a> {
                         world,
                     )
                     .map_err(|error| invalid(ctx, error.to_string()))?
+                    .regions
             };
             for region in regions {
                 ctx.cancellation.check(ctx.op, Stage::Pattern)?;

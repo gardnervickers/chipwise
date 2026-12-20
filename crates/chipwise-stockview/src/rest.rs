@@ -21,6 +21,43 @@ pub struct RestRegion {
     pub representative: Point3,
 }
 
+/// Sampled excess relative to the target. A zero estimate does not prove absence.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SampledRest {
+    pub regions: Vec<RestRegion>,
+    /// The review lattice, including reviews that classify no excess.
+    pub grid: Option<ReviewGrid>,
+}
+
+/// On each axis, centre i is `stock_min + pitch_mm * (start + (i + 0.5) * stride)`.
+/// A counted trailing group has the volume of a whole coarse voxel.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ReviewGrid {
+    pub stock_min: Point3,
+    /// Lattice spacing before coarsening, in part-axis order.
+    pub pitch_mm: [f64; 3],
+    /// First native cell of the clipped range on each axis.
+    pub start: [usize; 3],
+    /// Number of native cells in a coarse cell on each axis.
+    pub stride: usize,
+    /// Number of coarse cells along each part axis.
+    pub shape: [usize; 3],
+}
+
+impl SampledRest {
+    pub fn volume_mm3(&self) -> f64 {
+        self.regions.iter().map(|region| region.volume_mm3).sum()
+    }
+
+    /// Maximum unadjusted nearest-part distance among counted centres.
+    pub fn max_thickness_mm(&self) -> f64 {
+        self.regions
+            .iter()
+            .map(|region| region.max_thickness_mm)
+            .fold(0.0, f64::max)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Cell {
     thickness: f64,
@@ -41,6 +78,7 @@ pub(crate) fn regions(
         #[cfg(test)]
         false,
     )
+    .map(|review| review.regions)
 }
 
 pub(crate) fn regions_in(
@@ -48,7 +86,7 @@ pub(crate) fn regions_in(
     part: &TriMesh,
     tolerance: f64,
     bounds: Aabb3,
-) -> Result<Vec<RestRegion>> {
+) -> Result<SampledRest> {
     regions_with::<true, _>(
         model,
         part,
@@ -67,7 +105,7 @@ fn regions_with<const OPTIMIZED: bool, M: StockModel>(
     clip: Option<Aabb3>,
     max_cells: usize,
     #[cfg(test)] report: bool,
-) -> Result<Vec<RestRegion>> {
+) -> Result<SampledRest> {
     #[cfg(test)]
     let start_time = std::time::Instant::now();
     nonnegative(tolerance, "Rest tolerance must be finite and nonnegative")?;
@@ -95,7 +133,10 @@ fn regions_with<const OPTIMIZED: bool, M: StockModel>(
             ));
         }
         if !clip.intersects(&bounds) {
-            return Ok(Vec::new());
+            return Ok(SampledRest {
+                regions: Vec::new(),
+                grid: None,
+            });
         }
         // Keep the native lattice and include cells whose centre is in the box.
         for axis in 0..3 {
@@ -129,9 +170,19 @@ fn regions_with<const OPTIMIZED: bool, M: StockModel>(
         ));
     }
     let dims: [usize; 3] = native.map(|n| n.div_ceil(stride));
+    let grid = Some(ReviewGrid {
+        stock_min: bounds.min,
+        pitch_mm: pitch.to_array(),
+        start: origin,
+        stride,
+        shape: dims,
+    });
     let n = dims.into_iter().product::<usize>();
     if n == 0 {
-        return Ok(Vec::new());
+        return Ok(SampledRest {
+            regions: Vec::new(),
+            grid,
+        });
     }
     let [nx, ny, nz] = dims;
     let point = |x: usize, y: usize, z: usize| {
@@ -293,7 +344,10 @@ fn regions_with<const OPTIMIZED: bool, M: StockModel>(
             phase_time.elapsed().as_secs_f64()
         );
     }
-    Ok(result)
+    Ok(SampledRest {
+        regions: result,
+        grid,
+    })
 }
 
 // Work on short candidate runs after taking the interior spans out of closed
@@ -430,15 +484,21 @@ mod tests {
         let stock = DexelStock::new(StockBlank::Box(bounds), settings(0.85)).unwrap();
         let full = super::regions(&stock, &part, 0.15).unwrap();
         let enclosed = super::regions_in(&stock, &part, 0.15, bounds).unwrap();
-        assert_eq!(enclosed, full);
+        assert_eq!(enclosed.regions, full);
+        assert_eq!(enclosed.grid.unwrap().stride, 1);
         let mut clip = bounds;
         clip.min.z = 33.0;
         clip.min.x = 20.0;
         let local = super::regions_in(&stock, &part, 0.15, clip).unwrap();
-        assert!(!local.is_empty());
-        assert!(local.iter().all(|r| clip.contains_point(r.representative)));
+        assert!(!local.regions.is_empty());
         assert!(
-            local.iter().map(|r| r.volume_mm3).sum::<f64>()
+            local
+                .regions
+                .iter()
+                .all(|r| clip.contains_point(r.representative))
+        );
+        assert!(
+            local.regions.iter().map(|r| r.volume_mm3).sum::<f64>()
                 < full.iter().map(|r| r.volume_mm3).sum()
         );
     }
@@ -458,10 +518,10 @@ mod tests {
             .into_iter()
             .product::<usize>();
         let coarse = regions_with::<true, _>(&stock, &part, 0.15, None, native / 4, false).unwrap();
-        assert!(!coarse.is_empty());
-        let ratio = cells(&coarse) / cells(&full);
+        assert!(!coarse.regions.is_empty());
+        let ratio = cells(&coarse.regions) / cells(&full);
         assert!((0.8..1.25).contains(&ratio), "{ratio}");
-        for region in &coarse {
+        for region in &coarse.regions {
             assert!(
                 full.iter().any(|r| r.bounds.intersects(&region.bounds)),
                 "{region:?}"
@@ -470,6 +530,28 @@ mod tests {
         // No budget fits a lattice that resolves a finishing cutter: refuse.
         let refused = regions_with::<true, _>(&stock, &part, 0.15, None, 8, false);
         assert!(matches!(refused, Err(StockError::LimitExceeded(_))));
+    }
+
+    #[test]
+    fn an_empty_review_retains_its_actual_coarse_lattice() {
+        let part = mold();
+        let stock = DexelStock::new(StockBlank::Box(part.bounds()), settings(0.3)).unwrap();
+        let native = stock.native_dimensions().unwrap();
+        let all = native.into_iter().product::<usize>();
+        let fine = regions_with::<true, _>(&stock, &part, 1e6, None, all, false).unwrap();
+        let coarse = regions_with::<true, _>(&stock, &part, 1e6, None, all / 4, false).unwrap();
+        assert!(fine.regions.is_empty() && coarse.regions.is_empty());
+        let a = fine.grid.unwrap();
+        let b = coarse.grid.unwrap();
+        assert_eq!(a.start, [0; 3]);
+        assert_eq!(a.shape, native);
+        assert_eq!(a.stride, 1);
+        assert_eq!(a.pitch_mm, b.pitch_mm);
+        assert_eq!(b.stride, 2);
+        assert_eq!(b.shape, native.map(|n| n.div_ceil(2)));
+        assert!(native.iter().any(|n| n % 2 != 0), "{native:?}");
+        assert_eq!(coarse.volume_mm3(), 0.0);
+        assert_eq!(coarse.max_thickness_mm(), 0.0);
     }
 
     #[test]

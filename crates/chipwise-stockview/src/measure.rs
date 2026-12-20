@@ -1,6 +1,10 @@
-//! Measurements of a stock model that no planner asks for. The tests of the
-//! models and of the chart sections read them, so they are functions over a
-//! model and not part of [StockView](crate::StockView).
+//! Measurements over immutable stock, including support in a caller-defined
+//! partition and sampled fields for inspection.
+
+mod cells;
+
+pub(crate) use cells::analytic_box_support;
+pub use cells::{Basis, Cell, CellEvidence, Cells, Support, Truth, cells};
 
 use std::sync::Arc;
 
@@ -123,3 +127,6 @@ impl<M: StockModel> Engage for M {
         })
     }
 }
+
+#[cfg(test)]
+mod cells_tests;

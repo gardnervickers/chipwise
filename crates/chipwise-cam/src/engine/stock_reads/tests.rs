@@ -218,18 +218,83 @@ fn a_read_that_cannot_be_asked_again_keeps_no_log() {
         Default::default(),
     )
     .unwrap();
+    let clip = Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::splat(1.0),
+    };
+    let direct = blank.rest_regions_in(&part, 1e6, clip).unwrap();
+    let finer = block_at(0.25).rest_regions_in(&part, 1e6, clip).unwrap();
+    assert!(direct.regions.is_empty() && finer.regions.is_empty());
+    assert_ne!(direct.grid, finer.grid);
+
     let opaque = log(&blank, |stock| {
         stock.occupied(Point3::new(7.0, 10.0, 8.0)).unwrap();
-        let _ = stock.rest_regions_in(
-            &part,
-            0.1,
-            Aabb3 {
-                min: Point3::ZERO,
-                max: Point3::splat(1.0),
-            },
-        );
+        assert_eq!(stock.rest_regions_in(&part, 1e6, clip).unwrap(), direct);
     });
     assert!(opaque.is_none());
+}
+
+#[test]
+fn cell_evidence_records_history_even_when_the_centre_sample_matches() {
+    use chipwise_stockview::measure::{Basis, cells};
+
+    let blank = block();
+    let straight = cut(&blank, 7.0);
+    let offset = cut(&blank, 8.625);
+    let site = [0, 0, 0];
+    let measure = |stock: &dyn StockView| {
+        *cells(
+            stock,
+            level(0.0),
+            [&[6.5, 7.5], &[9.5, 10.5], &[7.5, 8.5]],
+            &[site],
+        )
+        .unwrap()
+        .get(site)
+        .unwrap()
+    };
+    let clear = measure(&straight);
+    let straddling = measure(&offset);
+    assert_eq!(clear.sample, straddling.sample);
+    assert_eq!(clear.basis, Basis::CuttingHistory);
+    assert_eq!(straddling.basis, Basis::Unresolved);
+    let reads = Reads::new();
+    assert_eq!(measure(&Recorder::new(&straight, &reads)), clear);
+    assert!(reads.observed().cutting);
+    assert!(reads.finish().is_none());
+}
+
+#[test]
+fn recorder_forwards_analytic_cell_certificates() {
+    use chipwise_stockview::measure::{Basis, cells};
+
+    let stock = AnalyticStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::splat(2.0),
+        }),
+        0.01,
+    )
+    .unwrap();
+    let site = [0, 0, 0];
+    let measure = |view: &dyn StockView| {
+        *cells(
+            view,
+            level(0.0),
+            [&[1.0, 3.0], &[0.0, 1.0], &[0.0, 1.0]],
+            &[site],
+        )
+        .unwrap()
+        .get(site)
+        .unwrap()
+    };
+    let direct = measure(&stock);
+    assert_eq!(direct.basis, Basis::AnalyticBox);
+    assert_eq!(direct.support.volume_mm3, [1.0; 2]);
+    let reads = Reads::new();
+    assert_eq!(measure(&Recorder::new(&stock, &reads)), direct);
+    assert!(reads.observed().cutting);
+    assert!(reads.finish().is_none());
 }
 
 /// The Y projection is wider than a ray page so the two local footprints

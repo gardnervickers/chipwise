@@ -38,7 +38,7 @@ pub use engagement::{
     EngagementSummarySample, ReplayBandSample, ReplayEngagement, ReplayEngagementSample,
 };
 pub use probe::{Presence, ProbeResult, Region};
-pub use rest::RestRegion;
+pub use rest::{RestRegion, ReviewGrid, SampledRest};
 pub use section::samples::{SectionStats, SectionStore};
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
 pub use snapshot::{Built, StockBuilder, StockSnapshot, box_snapshot, stock_refusal};
@@ -379,14 +379,11 @@ pub trait StockView: Send + Sync {
         section::material_intervals(self, chart, depth, fixed, limits, pitch)
     }
 
-    /// Identify excess stock within a part-frame box using the stock's native
-    /// sampling pitch. Components can be split at the queried box's boundary.
-    fn rest_regions_in(
-        &self,
-        part: &TriMesh,
-        tolerance: f64,
-        bounds: Aabb3,
-    ) -> Result<Vec<RestRegion>>;
+    /// Sample excess stock within a part-frame box on a clipped review lattice.
+    /// Components can be split at the box boundary. Threshold and thickness
+    /// use nearest-part distances, in mm.
+    fn rest_regions_in(&self, part: &TriMesh, tolerance: f64, bounds: Aabb3)
+    -> Result<SampledRest>;
 
     /// Evaluates independent poses and headings for the same cutter and density.
     fn engagement_batch(
@@ -559,6 +556,18 @@ pub trait StockView: Send + Sync {
         self.probe(region, tolerance).is_clear()
     }
 
+    /// Optional continuous support certificate for the product of the three
+    /// finite increasing chart intervals, each owning [low, high). The
+    /// certificate must agree with this snapshot's material and cutting history,
+    /// including under concurrent reads. `Ok(None)` declines the query.
+    fn cell_support(
+        &self,
+        _frame: &PlaneFrame,
+        _local: [[f64; 2]; 3],
+    ) -> Result<Option<(measure::Basis, measure::Support)>> {
+        Ok(None)
+    }
+
     /// True only when this snapshot's cutting history proves the entire
     /// convex hull empty. Testing the corners independently is insufficient.
     fn cutting_history_covers(&self, _corners: &[Point3; 8]) -> bool {
@@ -654,6 +663,15 @@ pub trait StockModel: Send + Sync + Sized {
     /// nothing here. The default proves nothing.
     fn floor_cleared(&self, _point: Point3, _up: Unit3, _height: f64) -> bool {
         false
+    }
+
+    /// Model-specific evidence for [StockView::cell_support].
+    fn cell_support_native(
+        &self,
+        _frame: &PlaneFrame,
+        _local: [[f64; 2]; 3],
+    ) -> Result<Option<(measure::Basis, measure::Support)>> {
+        Ok(None)
     }
 
     /// Whether this snapshot's own cutting history proves the convex hull
@@ -956,6 +974,14 @@ fn clearance_box_is_empty<M: StockModel>(model: &M, bounds: Aabb3) -> bool {
 }
 
 impl<M: StockModel> StockView for M {
+    fn cell_support(
+        &self,
+        frame: &PlaneFrame,
+        local: [[f64; 2]; 3],
+    ) -> Result<Option<(measure::Basis, measure::Support)>> {
+        self.cell_support_native(frame, local)
+    }
+
     fn cutting_history_covers(&self, corners: &[Point3; 8]) -> bool {
         self.hull_cleared(corners)
     }
@@ -1036,7 +1062,7 @@ impl<M: StockModel> StockView for M {
         part: &TriMesh,
         tolerance: f64,
         bounds: Aabb3,
-    ) -> Result<Vec<RestRegion>> {
+    ) -> Result<SampledRest> {
         rest::regions_in(self, part, tolerance, bounds)
     }
 

@@ -24,9 +24,9 @@ use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3}
 use chipwise_stockview::{
     CommitOptions, CommitRecord, ContactHeights, Engagement, EngagementBand, EngagementDensity,
     FrozenSourceLog, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Presence,
-    ProbeResult, Profile, Region, RestRegion, RoundFootprint, SourceLog, StockBlank, StockDistance,
-    StockError, StockHandoff, StockReadTiles, StockScenes, StockSnapshot, StockView, SweptAnswer,
-    SweptQuery, ToolTable, Toolpath,
+    ProbeResult, Profile, Region, RoundFootprint, SampledRest, SourceLog, StockBlank,
+    StockDistance, StockError, StockHandoff, StockReadTiles, StockScenes, StockSnapshot, StockView,
+    SweptAnswer, SweptQuery, ToolTable, Toolpath,
 };
 
 mod inputs;
@@ -1121,7 +1121,7 @@ impl StockView for Recorder<'_> {
         part: &TriMesh,
         tolerance: f64,
         bounds: Aabb3,
-    ) -> Answer<Vec<RestRegion>> {
+    ) -> Answer<SampledRest> {
         self.opaque().rest_regions_in(part, tolerance, bounds)
     }
 
@@ -1289,6 +1289,20 @@ impl StockView for Recorder<'_> {
         }
         self.reads().decide(region, tolerance, clear, history);
         clear
+    }
+
+    fn cell_support(
+        &self,
+        frame: &PlaneFrame,
+        local: [[f64; 2]; 3],
+    ) -> Answer<
+        Option<(
+            chipwise_stockview::measure::Basis,
+            chipwise_stockview::measure::Support,
+        )>,
+    > {
+        self.reads().seen.cutting.store(true, Ordering::Relaxed);
+        self.opaque().cell_support(frame, local)
     }
 
     fn cutting_history_covers(&self, corners: &[Point3; 8]) -> bool {

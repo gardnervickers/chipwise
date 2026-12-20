@@ -959,11 +959,8 @@ impl Recipe<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(super::taper::CoverageObservation {
-            excess_mm3: rest.iter().map(|region| region.volume_mm3).sum(),
-            max_mm: rest
-                .iter()
-                .map(|region| region.max_thickness_mm)
-                .fold(0.0, f64::max),
+            excess_mm3: rest.volume_mm3(),
+            max_mm: rest.max_thickness_mm(),
             slices,
         })
     }
