@@ -2,7 +2,7 @@
 
 Chipwise should make building a desktop CAM application feel like embedding a slicer. A host can change how an operator describes work, how passes are generated or which machine runs them. It should be able to keep the same stock history, link checks, machine solution, verification and posting code across all three changes.
 
-The first test of an extension is a second caller. The [workbench](../cam/workbench) owns interactive editing. The [batch client](../crates/chipwise/examples/coupon.rs) goes from a STEP face to a checked program without HTTP. The [indexed client](../crates/chipwise/examples/slicer_client.rs) changes a cut direction and an index independently, then compares edits with fresh plans on two machines. A missing capability in one of those clients is a reason to inspect the boundary before adding policy to a server route.
+Three clients exercise the application boundary. The [workbench](../cam/workbench) owns interactive editing. The [batch client](../crates/chipwise/examples/coupon.rs) goes from a STEP face to a checked program without HTTP. The [indexed client](../crates/chipwise/examples/slicer_client.rs) changes a cut direction and an index independently, then compares edits with fresh plans on two machines. A missing capability in one of those clients is a reason to inspect the boundary before adding policy to a server route.
 
 ## Where a decision belongs
 
@@ -15,7 +15,18 @@ The first test of an extension is a second caller. The [workbench](../cam/workbe
 | Can this machine execute it? | [Kinematics](../crates/chipwise-kinematics) and [post](../crates/chipwise-post) | Resolve actual joints, continuity, winding and travel. Preserve events, source intervals and the chosen solution through rounding and readback. The controller executes the trajectory. |
 | What happened and what can be released? | [Verification](../crates/chipwise/src/verify.rs) and [release](../crates/chipwise/src/release.rs) | Check the program the host will emit. Carry typed causes, affected entities and locations to the presentation layer. An export decision cannot certify part completeness or a physical setup. |
 
-Follow the [crate layers](../crates/layers.toml). Prefer a small extension to the existing decision owner. A new public seam earns its place when the caller needs a genuinely different implementation. Keep experimental ranking, search and benchmarking outside the default path until evidence supports them.
+Follow the [crate layers](../crates/layers.toml). Prefer a small extension to the existing decision owner. Review [shared interfaces](#blind-caller-review) before making them public. Keep experimental ranking, search and benchmarking outside the default path until evidence supports them.
+
+### Blind caller review
+
+A shared interface should preserve the distinctions another caller needs to make its own decision. For example, Adaptive checks for stock above the stepdown up to the end of the flute. Finishing can check a narrower region up to the top of the stock. A clearance result only applies to the volume actually checked.
+
+1. **Define the scope.** State the physical question, frame, units, precision, stock history, failure modes and what the caller knows independently. Give the designer two materially different uses. A plausible future caller counts.
+2. **Reserve one or two more callers.** Before design, an independent examiner records their requirements, examples and expected decisions. Prefer two cases that agree on the visible callers’ answers and differ on a hidden one. Include an uncertain or refused case. Start the designer in a fresh context with only the agreed scope and visible uses.
+3. **Freeze the contract.** Give a fresh implementer the consumer documentation and new requirements. Withhold the examples and answers until the implementation is fixed. Allow local policy and composition. Changing the contract, reaching into the provider or rebuilding the same physical calculation in each caller defeats the test.
+4. **Challenge the result.** If all allowed observations agree but the required decisions differ, the contract cannot express that distinction. Check against independent geometry or a second provider to isolate measurement limits. Try a simpler interface as a control. If a request needs facts outside scope, decide who should own them before expanding the API.
+
+Review how the caller obtained its answer. A correct result that requires inventing a tool pose or duplicating the provider’s search is evidence of a missing operation. Record precision, inconclusive results and cost separately. An immediate speedup or new feature is optional. Keep revealed cases as regressions. Use fresh private cases for a redesign.
 
 ## Authoring and cutting data
 

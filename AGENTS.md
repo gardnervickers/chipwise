@@ -12,6 +12,7 @@ Build a CAM kernel that a machinist can direct and another application can embed
 
 ## Spend effort where it changes a decision
 
+- Use GPT-6.3 Astra for interface design. For shared kernel interfaces, run a [blind caller review](docs/kernel.md#blind-caller-review). Give the designer two different uses and keep one or two more private until the contract is frozen.
 - For a surprising path, first try a sensible recipe in the editor. Check speed, feed, radial engagement and depth. Compare with the closest [Fusion capture](docs/research/roughing-breadth/README.md) at equal geometry, allowance, tooling and linking policy. Say what differs. Treat a missing comparison as unknown. Stop optimizing at practical parity unless a substantial improvement is credible. Correctness and ignored user choices take priority.
 - Judge coverage, finish, engagement, continuity, entries, air travel and planning latency alongside cycle time. A slower smooth path can win. Give a promising advanced idea a bounded experiment with a control, a difficult held-out part and a reason to reject it.
 - For UX, run a [blind trial](cam/acceptance/trials/README.md#exploratory-trials). Give the operator a part and shop goal. Let them explore, make mistakes and recover. Change one requirement after the first plausible result. Save the job and inspect the output independently. If the trial stops producing new evidence, change the experiment.
