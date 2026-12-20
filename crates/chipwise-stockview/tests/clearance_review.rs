@@ -1688,3 +1688,129 @@ fn native_cutting_band_samples_stock_and_proves_a_committed_slot() {
         BandObservation::Sampled { .. }
     ));
 }
+
+#[test]
+fn cutting_band_at_native_voxel_corner() {
+    use chipwise_stockview::{BandObservation, CuttingBand};
+
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, Point3::splat(4.0))),
+        settings(1.0),
+    )
+    .unwrap();
+    let tip = p(-1.0, -1.0, 1.0);
+    let band = CuttingBand {
+        from: tip,
+        to: tip,
+        axis: Unit3::Z,
+        radius_mm: 1.5,
+        low_mm: 0.0,
+        high_mm: 1.0,
+    };
+    let witness = p(0.02, 0.02, 1.5);
+    assert!(stock.occupied(witness).unwrap().inside);
+    assert!((witness.x - tip.x).hypot(witness.y - tip.y) < band.radius_mm);
+    assert!(band.low_mm < witness.z - tip.z && witness.z - tip.z < band.high_mm);
+    let observe = band.observe(&stock);
+    let proves_clear = band.proves_clear(&stock, 0.000_001);
+    assert!(
+        !proves_clear && observe != BandObservation::Clear,
+        "observe={observe:?} proves_clear={proves_clear}"
+    );
+}
+
+#[test]
+fn cutting_band_with_overflowing_squared_radius_cannot_prove_air() {
+    use chipwise_stockview::{BandObservation, CuttingBand};
+
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds(p(1.5e154, 0.0, 0.25), p(1.6e154, 1.0, 0.75))),
+        0.01,
+    )
+    .unwrap();
+    let band = CuttingBand {
+        from: Point3::ZERO,
+        to: Point3::ZERO,
+        axis: Unit3::Z,
+        radius_mm: 2.0e154,
+        low_mm: 0.0,
+        high_mm: 1.0,
+    };
+    let witness = p(1.55e154, 0.5, 0.5);
+    assert!(stock.occupied(witness).unwrap().inside);
+    assert!(witness.x.hypot(witness.y) < band.radius_mm);
+    assert!(!band.proves_clear(&stock, 0.01));
+    assert_eq!(band.observe(&stock), BandObservation::Unresolved);
+    for on_bad_scale in [
+        CuttingBand {
+            from: p(1.55e154, 0.5, 0.0),
+            to: p(1.55e154, 0.5, 0.0),
+            radius_mm: 0.2,
+            ..band
+        },
+        CuttingBand {
+            radius_mm: 0.2,
+            high_mm: 1.5e154,
+            ..band
+        },
+    ] {
+        assert!(!on_bad_scale.proves_clear(&stock, 0.01));
+        assert_eq!(on_bad_scale.observe(&stock), BandObservation::Unresolved);
+    }
+}
+
+#[test]
+fn cutting_band_small_pitch_shallow_bite_and_tangency() {
+    use chipwise_stockview::{BandObservation, CuttingBand};
+
+    let pitch = 1.0 / 256.0;
+    let radius = 2.0 * pitch;
+    let blank = StockBlank::Box(bounds(Point3::ZERO, Point3::splat(16.0 * pitch)));
+    let analytic = AnalyticStock::new(blank, 1e-6).unwrap();
+    let native = DexelStock::new(blank, settings(pitch)).unwrap();
+    let band = |gap| CuttingBand {
+        from: p(4.0 * pitch, -radius - gap, 4.0 * pitch),
+        to: p(12.0 * pitch, -radius - gap, 4.0 * pitch),
+        axis: Unit3::Z,
+        radius_mm: radius,
+        low_mm: pitch,
+        high_mm: 4.0 * pitch,
+    };
+    let tangent = band(0.0);
+    let outside = band(pitch / 16.0);
+    let bite = band(-pitch / 2.0);
+    for stock in [&analytic as &dyn StockView, &native] {
+        assert_eq!(outside.observe(stock), BandObservation::Clear);
+        assert_ne!(tangent.observe(stock), BandObservation::Clear);
+        assert_ne!(bite.observe(stock), BandObservation::Clear);
+    }
+}
+
+#[test]
+fn cutting_band_does_not_report_stock_rounded_onto_its_rim() {
+    use chipwise_stockview::{BandObservation, CuttingBand};
+
+    let offset = 2.0_f64.powi(-28);
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds(
+            p(1.0, offset, 0.25),
+            p(1.0_f64.next_up(), 3.0 * offset, 0.75),
+        )),
+        0.01,
+    )
+    .unwrap();
+    let band = CuttingBand {
+        from: Point3::ZERO,
+        to: Point3::ZERO,
+        axis: Unit3::Z,
+        radius_mm: 1.0,
+        low_mm: 0.0,
+        high_mm: 1.0,
+    };
+    // x >= 1 and y > 0 everywhere in the stock, so all points are
+    // strictly beyond the original radius in exact arithmetic.
+    assert!(matches!(
+        band.observe(&stock),
+        BandObservation::Clear | BandObservation::Unresolved
+    ));
+}

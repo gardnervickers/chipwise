@@ -54,7 +54,7 @@ impl AxialLimit {
             low_mm: self.stepdown,
             high_mm: self.flute,
         }
-        .proves_clear(stock, self.tolerance)
+        .clear_at_stock_resolution(stock, self.tolerance)
     }
 }
 

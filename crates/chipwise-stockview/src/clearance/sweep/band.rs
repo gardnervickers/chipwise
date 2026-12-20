@@ -38,12 +38,39 @@ pub enum BandObservation {
     Unresolved,
 }
 
+// The sweep clips its cells to the requested tips, radius and height. Its
+// local offsets, extents and projected chords then combine those terms
+// before taking squared norms. Reserve room for those intermediate sums,
+// including all three squared components.
+fn supports_squared_geometry(scale: f64) -> bool {
+    let extent = 16.0 * scale;
+    (extent * extent).is_finite()
+}
+
 impl CuttingBand {
-    /// Ask for a whole-volume certificate, compensating for the positive
-    /// probe tolerance on the side and both caps. False includes unknown.
+    /// Ask for a whole-volume certificate, compensating for the probe's
+    /// positive tolerance and the stock's sampling allowance on all faces.
+    /// False includes unknown.
     pub fn proves_clear(self, stock: &dyn StockView, tolerance_mm: f64) -> bool {
+        let Some(band) = self.checked() else {
+            return false;
+        };
+        let Some(error) = band.sampling_error(stock) else {
+            return false;
+        };
+        band.probe_region(tolerance_mm, error)
+            .is_some_and(|region| stock.proves_clear(&region, tolerance_mm))
+    }
+
+    /// Clearance at the model's stock resolution. The probe can leave
+    /// material within its sampling allowance. Adaptive uses this policy
+    /// for the portion of a prepared straight leg above its axial limit.
+    pub fn clear_at_stock_resolution(self, stock: &dyn StockView, tolerance_mm: f64) -> bool {
         self.checked()
-            .and_then(|band| band.probe_region(tolerance_mm))
+            .and_then(|band| {
+                band.sampling_error(stock)?;
+                band.probe_region(tolerance_mm, 0.0)
+            })
             .is_some_and(|region| stock.proves_clear(&region, tolerance_mm))
     }
 
@@ -54,8 +81,11 @@ impl CuttingBand {
         let Some(band) = self.checked() else {
             return BandObservation::Unresolved;
         };
+        let Some(error) = band.sampling_error(stock) else {
+            return BandObservation::Unresolved;
+        };
         let mut first = BandObservation::Unresolved;
-        if let Some(region) = band.probe_region(PROBE_TOLERANCE_MM) {
+        if let Some(region) = band.probe_region(PROBE_TOLERANCE_MM, error) {
             match stock.probe(&region, PROBE_TOLERANCE_MM).presence {
                 Presence::Clear => return BandObservation::Clear,
                 Presence::Material {
@@ -63,7 +93,7 @@ impl CuttingBand {
                 } => {
                     let fraction = fraction.or_else(|| (band.travel == 0.0).then_some(0.0));
                     if let Some(fraction) = fraction.filter(|t| (0.0..=1.0).contains(t)) {
-                        first = band.sample(stock, fraction, witness);
+                        first = band.sample(stock, error, fraction, witness);
                         if matches!(first, BandObservation::Interior { .. }) {
                             return first;
                         }
@@ -78,15 +108,23 @@ impl CuttingBand {
                 hit => hit,
             };
         };
+        let box_pad = if error > 0.0 {
+            error + 64.0 * f64::EPSILON * (band.scale + error)
+        } else {
+            0.0
+        };
         let Some(sweep) = Sweep::new(stock, bounds, &band, Some(band.tip_bounds()), 0.0, |cell| {
-            box_is_clear(stock, cell)
+            // A sampled box verdict can leave material within the stock's
+            // allowance of its boundary. Prior-cut coverage is tested
+            // separately by Sweep on the actual closed cell.
+            box_is_clear(stock, cell.expanded(box_pad))
         }) else {
             return first;
         };
         match band_sweep(sweep, band.cylinder(), self.axis.get()) {
             Cell::Clear if first == BandObservation::Unresolved => return BandObservation::Clear,
             Cell::Occupied { tip, point } => {
-                let cell_sample = band.sample(stock, band.fraction(tip.tip), point);
+                let cell_sample = band.sample(stock, error, band.fraction(tip.tip), point);
                 if matches!(cell_sample, BandObservation::Interior { .. }) {
                     return cell_sample;
                 }
@@ -96,18 +134,16 @@ impl CuttingBand {
             }
             _ => {}
         }
-        band.search(stock, first)
+        band.search(stock, error, first)
     }
 
     fn checked(self) -> Option<CheckedBand> {
         let scale =
             1.0 + self.from.abs().max(self.to.abs()).max_element() + self.high_mm + self.radius_mm;
         let length_squared = (self.to - self.from).length_squared();
-        // Leave room for the conservative cell and witness rounding pads.
-        let padded_scale = scale * (1.0 + 256.0 * f64::EPSILON);
         (self.from.is_finite()
             && self.to.is_finite()
-            && padded_scale.is_finite()
+            && supports_squared_geometry(scale)
             && (self.axis.get().length_squared() - 1.0).abs() <= 16.0 * f64::EPSILON
             && self.radius_mm.is_finite()
             && self.radius_mm > 0.0
@@ -148,7 +184,13 @@ impl CheckedBand {
         )
     }
 
-    fn probe_region(&self, tolerance: f64) -> Option<Region> {
+    fn sampling_error(&self, stock: &dyn StockView) -> Option<f64> {
+        let error = stock.sampling_error();
+        (error.is_finite() && error >= 0.0 && supports_squared_geometry(self.scale + error))
+            .then_some(error)
+    }
+
+    fn probe_region(&self, tolerance: f64, sampling_error: f64) -> Option<Region> {
         if !tolerance.is_finite() || tolerance <= 0.0 {
             return None;
         }
@@ -165,7 +207,8 @@ impl CheckedBand {
         // original pose, rotating the local cylinder into this probe frame
         // can shift a point in either axial or radial direction.
         let axis_shift = (axis.get() - snapped.get()).length() * (high_mm + radius_mm);
-        let pad = tolerance + 64.0 * f64::EPSILON * (self.scale + tolerance) + 2.0 * axis_shift;
+        let inset = tolerance + sampling_error;
+        let pad = inset + 64.0 * f64::EPSILON * (self.scale + inset) + 2.0 * axis_shift;
         let shift = (low_mm - pad) * snapped.get();
         let from = from + shift;
         let to = to + shift;
@@ -175,9 +218,9 @@ impl CheckedBand {
             || !to.is_finite()
             || !radius.is_finite()
             || !flute.is_finite()
-            || !(from.abs().max(to.abs()).max_element() + radius + flute).is_finite()
-            || radius - tolerance <= 0.0
-            || flute - 2.0 * tolerance <= 0.0
+            || !supports_squared_geometry(from.abs().max(to.abs()).max_element() + radius + flute)
+            || radius - inset <= 0.0
+            || flute - 2.0 * inset <= 0.0
         {
             return None;
         }
@@ -199,22 +242,30 @@ impl CheckedBand {
         ((tip[dominant] - self.request.from[dominant]) / delta[dominant]).clamp(0.0, 1.0)
     }
 
-    fn sample(&self, stock: &dyn StockView, fraction: f64, point: Point3) -> BandObservation {
+    fn sample(
+        &self,
+        stock: &dyn StockView,
+        sampling_error: f64,
+        fraction: f64,
+        point: Point3,
+    ) -> BandObservation {
         let fraction = if self.travel == 0.0 { 0.0 } else { fraction };
         let pose = self.pose(fraction);
         let axis = pose.axis.get();
         let offset = point - pose.tip;
         let z = offset.dot(axis);
         let radial = (offset - axis * z).length();
-        let radius = self.request.radius_mm;
-        let low = self.request.low_mm;
-        let high = self.request.high_mm;
+        let reserve = 128.0 * f64::EPSILON * (self.scale + point.abs().max_element());
+        let band_depth = (self.request.radius_mm - radial)
+            .min(z - self.request.low_mm)
+            .min(self.request.high_mm - z);
+        // A norm rounded onto the rim cannot confirm membership, even
+        // when the point itself is known to be inside the stock.
         if !point.is_finite()
             || !z.is_finite()
             || !radial.is_finite()
-            || z < low
-            || z > high
-            || radial > radius
+            || !band_depth.is_finite()
+            || band_depth <= reserve
         {
             return BandObservation::Unresolved;
         }
@@ -233,27 +284,24 @@ impl CheckedBand {
             return BandObservation::Unresolved;
         }
         if let Some(distance) = sample.distance_lower_bound_mm.filter(|d| d.is_finite()) {
-            let error = stock.sampling_error();
-            if error.is_finite() && error >= 0.0 {
-                let reserve = 128.0 * f64::EPSILON * (self.scale + point.abs().max_element());
-                let margin = (distance - error)
-                    .min(radius - radial)
-                    .min(z - low)
-                    .min(high - z)
-                    - reserve;
-                if margin.is_finite() && margin > 0.0 {
-                    return BandObservation::Interior {
-                        fraction,
-                        point,
-                        margin_mm: margin,
-                    };
-                }
+            let margin = (distance - sampling_error).min(band_depth) - reserve;
+            if margin.is_finite() && margin > 0.0 {
+                return BandObservation::Interior {
+                    fraction,
+                    point,
+                    margin_mm: margin,
+                };
             }
         }
         BandObservation::Sampled { fraction, point }
     }
 
-    fn search(&self, stock: &dyn StockView, mut best: BandObservation) -> BandObservation {
+    fn search(
+        &self,
+        stock: &dyn StockView,
+        sampling_error: f64,
+        mut best: BandObservation,
+    ) -> BandObservation {
         let axis = self.request.axis;
         let up = axis.get();
         let delta = self.request.to - self.request.from;
@@ -296,7 +344,7 @@ impl CheckedBand {
                     .map(|spoke| base + spoke * (0.999 * self.request.radius_mm))
                     .chain(half.map(|spoke| base + spoke * (0.5 * self.request.radius_mm)));
                 for point in std::iter::once(base).chain(probes) {
-                    match self.sample(stock, fraction, point) {
+                    match self.sample(stock, sampling_error, fraction, point) {
                         hit @ BandObservation::Interior { .. } => return hit,
                         hit @ BandObservation::Sampled { .. }
                             if best == BandObservation::Unresolved =>

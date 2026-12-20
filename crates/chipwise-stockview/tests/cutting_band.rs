@@ -22,7 +22,8 @@ struct Boxes {
     enclosure: Aabb3,
     removed: Option<Aabb3>,
     withhold_box_proof: bool,
-    sampled: bool,
+    sampling_error_mm: f64,
+    inset_certificates: bool,
     native_witness: Option<Presence>,
     point_reads: AtomicUsize,
     certificate_reads: AtomicUsize,
@@ -38,7 +39,8 @@ impl Boxes {
             enclosure: enclosure.expanded(slack),
             removed: None,
             withhold_box_proof: false,
-            sampled: false,
+            sampling_error_mm: 0.0,
+            inset_certificates: false,
             native_witness: None,
             point_reads: AtomicUsize::new(0),
             certificate_reads: AtomicUsize::new(0),
@@ -63,7 +65,7 @@ impl StockModel for Boxes {
     }
 
     fn sampling_error(&self) -> f64 {
-        if self.sampled { 0.005 } else { 0.0 }
+        self.sampling_error_mm
     }
 
     fn contains(&self, point: Point3) -> bool {
@@ -75,7 +77,8 @@ impl StockModel for Boxes {
         let depth = self.depth(point);
         Occupancy {
             inside: depth >= 0.0,
-            distance_lower_bound_mm: (!self.sampled && depth >= 0.0).then_some(depth),
+            distance_lower_bound_mm: (self.sampling_error_mm == 0.0 && depth >= 0.0)
+                .then_some(depth),
         }
     }
 
@@ -87,7 +90,7 @@ impl StockModel for Boxes {
         unreachable!("bands do not build a mesh")
     }
 
-    fn probe_native(&self, region: &Region, _: f64) -> ProbeResult {
+    fn probe_native(&self, region: &Region, tolerance: f64) -> ProbeResult {
         self.certificate_reads.fetch_add(1, Relaxed);
         if let Region::FlatCutterSweep { .. } = region
             && let Some(presence) = self.native_witness
@@ -98,8 +101,26 @@ impl StockModel for Boxes {
             };
         }
         let clear = match *region {
-            Region::Box(cell) if !self.withhold_box_proof => {
+            Region::Box(mut cell) if !self.withhold_box_proof => {
+                if self.inset_certificates {
+                    cell = cell.expanded(-(self.sampling_error_mm + tolerance));
+                }
                 self.solids.iter().all(|solid| !solid.intersects(&cell))
+            }
+            Region::FlatCutterSweep {
+                from,
+                to,
+                axis,
+                radius,
+                flute,
+            } if self.inset_certificates && from == to && axis == Unit3::Z => {
+                let inset = self.sampling_error_mm + tolerance;
+                let low = from.z + inset;
+                let high = from.z + flute - inset;
+                self.solids.iter().all(|solid| {
+                    let gap = (solid.min - from).max(from - solid.max).max(Vec3::ZERO);
+                    low > solid.max.z || high < solid.min.z || gap.x.hypot(gap.y) > radius - inset
+                })
             }
             Region::CutHistoryBox(cell) => self
                 .removed
@@ -335,7 +356,7 @@ fn finite_caps_and_evidence_strength_use_the_original_pose() {
         check_hit(band, &stock, fraction, point, margin_mm);
     }
     let mut sampled = stock;
-    sampled.sampled = true;
+    sampled.sampling_error_mm = 0.005;
     assert!(matches!(
         full.observe(&sampled),
         BandObservation::Sampled { fraction: 0.0, .. }
@@ -429,4 +450,35 @@ fn a_closed_tangent_can_never_yield_a_positive_margin() {
         band.observe(&stock),
         BandObservation::Sampled { fraction: 0.0, .. } | BandObservation::Unresolved
     ));
+}
+
+#[test]
+fn strict_clearance_pays_sampling_allowance_in_probes_and_boxes() {
+    let band = line(Point3::ZERO, 0.01, 0.0, 0.02);
+    let tolerance = 1e-6;
+    for center in [
+        p(0.009, 0.0, 0.01),
+        p(0.0, 0.0, 0.0005),
+        p(0.0, 0.0, 0.0195),
+    ] {
+        let half = Vec3::splat(0.0001);
+        let mut stock = Boxes::new(vec![bounds(center - half, center + half)], 0.03);
+        stock.sampling_error_mm = 0.005;
+        stock.inset_certificates = true;
+        assert!(band.clear_at_stock_resolution(&stock, tolerance));
+        assert!(!band.proves_clear(&stock, tolerance));
+        assert_ne!(band.observe(&stock), BandObservation::Clear);
+        let bare_cell = bounds(center - half, center + half);
+        assert!(stock.probe_native(&Region::Box(bare_cell), 0.0).is_clear());
+        assert!(
+            !stock
+                .probe_native(&Region::Box(bare_cell.expanded(0.005)), 0.0)
+                .is_clear()
+        );
+
+        stock.sampling_error_mm = f64::NAN;
+        assert!(!band.clear_at_stock_resolution(&stock, tolerance));
+        assert!(!band.proves_clear(&stock, tolerance));
+        assert_eq!(band.observe(&stock), BandObservation::Unresolved);
+    }
 }
