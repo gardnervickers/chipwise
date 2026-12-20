@@ -5,6 +5,68 @@ use chipwise_camcore::{
 };
 
 #[test]
+fn long_changing_axis_cut_checks_the_entire_shank_sweep_including_late_obstructions() {
+    let mill = fluted(0.6, 0.5, 0.6);
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([1., -1., -0.5], [5., 1., 0.38])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let mut policy = entry_options(Vec::new());
+    policy.stock.linking = StockLinking::Incoming;
+    policy.stock.local_clearance = true;
+    // A long pass rocks the cutter across the feed direction. Even at
+    // maximum tilt the bottom of its shank is above z=0.42.
+    // Choose a count that also places partition boundaries inside chords.
+    let chords = 4100;
+    let mut row = Row::new(
+        (0..=chords).map(|i| END * (i as f64 / chords as f64)),
+        Unit3::Z,
+    );
+    for (i, sample) in row.0.iter_mut().enumerate() {
+        let tilt = [0., 0.2, 0., -0.2][i % 4];
+        sample.axis = Unit3::new(Vec3::Z + tilt * Vec3::Y).unwrap();
+    }
+    let poses = row
+        .0
+        .iter()
+        .map(|s| chipwise_contact::ToolPose {
+            tip: s.tip,
+            axis: s.axis,
+        })
+        .collect::<Vec<_>>();
+    let sweep = chipwise_contact::PolylineMove::new(&poses, &mill).unwrap();
+    assert!(!chipwise_stockview::swept_stock_clear(
+        &stock, &sweep, &mill, true, 0.
+    ));
+    let link = |row: &Row| {
+        linked_pattern(
+            &mill,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            policy.clone(),
+            None,
+            row,
+        )
+    };
+    let (path, report) = link(&row).unwrap();
+    assert_eq!(report.pieces.len(), 1);
+    assert!(report.omitted.is_empty());
+    let cutting = path.spans.iter().flat_map(|s| match s {
+        Span::Simultaneous { samples, .. } => samples.windows(2),
+        _ => [].windows(2),
+    });
+    let poses = |pair: &[PoseSample]| [(pair[0].tip, pair[0].axis), (pair[1].tip, pair[1].axis)];
+    assert!(cutting.map(poses).eq(row.0.windows(2).map(poses)));
+    // Past three quarters of the way through, sink the vertical shank
+    // into the stock without moving the entry, midpoint, or exit.
+    row.0[3200].tip.z = -0.3;
+    let error = link(&row).unwrap_err();
+    assert_eq!(error.link_refusal, Some(LinkRefusal::CutStockClearance));
+}
+
+#[test]
 fn stay_down_caps_fixed_and_changing_axis_tip_travel() {
     let mill = tool(CutterShape::Ball { diameter: 0.8 });
     for (axis, lifted) in [

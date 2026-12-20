@@ -8,7 +8,7 @@ use chipwise_sim::motion::{MotionProgram, MoveKind};
 
 use crate::{Context, at, span};
 
-/// One planned move and the posted lines that carry it.
+/// Planned endpoints for a physical line or a move spanning a range of lines.
 #[derive(Clone, Copy, Debug)]
 pub struct PlannedAxis {
     /// One-based inclusive physical line range of the posted program.
@@ -28,9 +28,10 @@ pub struct PlannedAxis {
 ///
 /// `motion` is the decoded program and `machine` the kinematics it was
 /// decoded with; `planned` holds the planned moves in program order. Each
-/// decoded cutting move is compared, at both ends, with the planned moves
-/// its line carries ([axis_departure_deg]); a line no planned move carries
-/// is not judged. The finding is placed at the operation's first offending
+/// decoded cutting move is compared with its two planned endpoints. For
+/// moves spanning a line range, compare to the nearest axes along the move
+/// ([axis_departure_deg]). Lines with no plan are not judged.
+/// The finding is placed at the operation's first offending
 /// move and reports the largest angle in the operation. On a machine with
 /// no rotary axis nothing is compared.
 pub fn axis_findings(
@@ -52,10 +53,18 @@ pub fn axis_findings(
     {
         let mut departure: Option<f64> = None;
         for plan in carrying(planned, decoded.line) {
-            let worst = [decoded.from, decoded.to]
-                .map(|actual| axis_departure_deg(machine, plan.from, plan.to, actual))
-                .into_iter()
-                .fold(0.0, f64::max);
+            // A single physical line has known endpoints. The nearest
+            // point on a long turn can hide a missing initial rotary word
+            // or a premature stop. A range lacks that correspondence.
+            let worst = if plan.first == plan.last {
+                axis_departure_deg(machine, plan.from, plan.from, decoded.from)
+                    .max(axis_departure_deg(machine, plan.to, plan.to, decoded.to))
+            } else {
+                [decoded.from, decoded.to]
+                    .map(|actual| axis_departure_deg(machine, plan.from, plan.to, actual))
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            };
             departure = Some(departure.map_or(worst, |known| known.min(worst)));
         }
         let Some(degrees) = departure.filter(|d| *d > AXIS_DEPARTURE_TOLERANCE_DEG) else {
@@ -219,6 +228,24 @@ mod tests {
         let (motion, machine, planned) = replay("xyzac-table-table", &flipped, [-30.0, 0.0, 0.0]);
         let findings = axis_findings(&motion, machine.as_ref(), &planned, &context(&ops));
         assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn a_turn_must_reach_both_planned_endpoints_on_its_own_line() {
+        // Zero lies on the intended -20..20 turn. Missing either endpoint
+        // still changes the angle by 20 degrees.
+        for (initial, end, mismatch) in [(-20, 20, false), (0, 20, true), (-20, 0, true)] {
+            let text = format!("G21 G90 G94\nG0 A{initial}\nG1 X1 A{end} F100\nM2\n");
+            let (motion, machine, mut planned) = replay("xyza-table", &text, [-20., 0., 0.]);
+            assert_eq!(planned.len(), 1);
+            planned[0].to[3] = 20.;
+            let findings = axis_findings(&motion, machine.as_ref(), &planned, &context(&ops()));
+            assert_eq!(findings.len(), usize::from(mismatch), "{text} {findings:?}");
+            if mismatch {
+                assert_eq!(findings[0].line, Some(3));
+                assert!((findings[0].observed.unwrap() - 20.).abs() < 1e-6);
+            }
+        }
     }
 
     #[test]

@@ -496,8 +496,12 @@ fn coupon_rotary_finish_sector_rows_turn_back_just_clear_of_the_bar() {
 fn coupon_rotary_finish_stops_short_of_the_chuck() {
     use chipwise_toolpath::{MoveKind, Span};
     let part = coupon(JOURNAL_STEP);
-    let nearest_cut = |chuck: Option<f64>| {
-        let (mut job, id) = finish_job(&part, "em6", Some(2.0));
+    let nearest_cut = |tool: &str, chuck: Option<f64>| {
+        let (mut job, id) = if tool == "bm3" {
+            radial_helix(&part, tool, 0.5)
+        } else {
+            finish_job(&part, tool, Some(2.0))
+        };
         if let Some(stick_out) = chuck {
             job.setups[0].chuck =
                 Some(serde_json::from_value(json!({"stickOut": stick_out})).unwrap());
@@ -506,7 +510,11 @@ fn coupon_rotary_finish_stops_short_of_the_chuck() {
             .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
             .unwrap();
         let outcome = outcome(&planned, &id, Duration::ZERO);
-        assert_eq!(outcome.status, "planned", "{}", outcome.reason);
+        assert_eq!(
+            outcome.status, "planned",
+            "{tool} {chuck:?} {}",
+            outcome.reason
+        );
         let path = planned.programs[0]
             .toolpaths
             .iter()
@@ -526,19 +534,21 @@ fn coupon_rotary_finish_stops_short_of_the_chuck() {
             .fold(f64::INFINITY, f64::min);
         (nearest, outcome.notes)
     };
-    let (free, notes) = nearest_cut(None);
-    assert!(
-        notes.iter().all(|note| !note.contains("chuck")),
-        "{notes:?}"
-    );
-    let (held, notes) = nearest_cut(Some(1.0));
-    let note = notes
-        .iter()
-        .find(|note| note.contains("short of the chuck"))
-        .unwrap_or_else(|| panic!("{notes:?}"));
-    // The holder is far wider than the 1 mm of bar between the
-    // jaws and the part.
-    assert!(held > free + 1.0, "{free} {held} {note}");
+    for tool in ["em6", "bm3"] {
+        let (free, notes) = nearest_cut(tool, None);
+        assert!(
+            notes.iter().all(|note| !note.contains("chuck")),
+            "{notes:?}"
+        );
+        let (held, notes) = nearest_cut(tool, Some(1.0));
+        let note = notes
+            .iter()
+            .find(|note| note.contains("short of the chuck"))
+            .unwrap_or_else(|| panic!("{notes:?}"));
+        // The holder is far wider than the 1 mm of bar between the
+        // jaws and the part.
+        assert!(held > free + 1.0, "{free} {held} {note}");
+    }
 }
 
 /// The same pair of full circles must refuse Around and limit axial zig-zag.
@@ -614,4 +624,129 @@ fn coupon_rotary_finish_circular_boundary_limits_axial_zigzag() {
         cuts.iter().copied().fold(f64::INFINITY, f64::min),
         cuts.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     );
+}
+
+/// Supply the persisted operation keys for the authored pitch and extent.
+fn radial_helix(part: &Part, tool: &str, pitch: f64) -> (Job, String) {
+    let (mut job, id) = finish_job(part, tool, None);
+    let settings = &mut job.operations[0].overrides;
+    settings.remove("rotaryExtent");
+    settings.insert("rotary_extent".into(), json!("full_turn"));
+    settings.insert("stepover_mm".into(), json!(pitch));
+    (job, id)
+}
+
+#[test]
+fn radial_ball_follows_the_outer_journal_without_facet_dips_and_still_drops_at_the_step() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = coupon(JOURNAL_STEP);
+    let (mut job, id) = radial_helix(&part, "bm3", 0.5);
+    job.setups[0].rotary_reversed = true;
+    job.setups[0].axes.z.direction = [0., 0.6, 0.8];
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let out = outcome(&planned, &id, Duration::ZERO);
+    assert_eq!(out.status, "planned", "{}", out.reason);
+    let mut outer = 0;
+    let mut inner = 0;
+    let mut worst = 0f64;
+    for span in &planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|p| p.op.0 == id)
+        .unwrap()
+        .spans
+    {
+        if let Span::Simultaneous { samples, .. } = span {
+            for s in samples.iter().filter(|s| s.kind == MoveKind::Cut) {
+                let r = s.tip.y.hypot(s.tip.z);
+                if (2.0..10.0).contains(&s.tip.x) {
+                    outer += 1;
+                    worst = worst.max((r - 6.0).abs());
+                }
+                if (16.0..22.0).contains(&s.tip.x) && (r - 4.0).abs() < 0.1 {
+                    inner += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        outer > 100 && inner > 100,
+        "{outer} outer and {inner} inner samples"
+    );
+    assert!(worst < 1e-8, "R6 journal deviates by {worst} mm");
+}
+
+#[test]
+fn radial_ball_tracks_unbroken_arcs_beside_the_slot_flat_and_cross_bore() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = coupon(include_bytes!("../../../cam/samples/shaft.step"));
+    let (mut job, id) = radial_helix(&part, "bm6", 0.8);
+    job.stock = serde_json::from_value(
+        json!({"kind":"round","axis":"x","diameter":{"fixed":24.4},"length":{"grow":0.5}}),
+    )
+    .unwrap();
+    let op = &mut job.operations[0];
+    op.targets.as_mut().unwrap().faces = vec![0, 11, 2];
+    op.overrides.extend(
+        json!({"band_start_mm":2.0,"band_end_mm":-2.0})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let out = outcome(&planned, &id, Duration::ZERO);
+    assert_eq!(out.status, "planned", "{}", out.reason);
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|p| p.op.0 == id)
+        .unwrap();
+    let mut rapids = 0;
+    assert!(planned.operation_outcomes[0]["cutOmissions"].is_null());
+    let mut terminal_ring = 0;
+    let mut counts = [0; 4];
+    let mut worst = 0f64;
+    for span in &path.spans {
+        if let Span::ConstantAxis { moves, .. } = span {
+            rapids += moves.iter().filter(|m| m.kind == MoveKind::Rapid).count();
+        }
+        if let Span::Simultaneous { samples, .. } = span {
+            for s in samples.iter().filter(|s| s.kind == MoveKind::Cut) {
+                let p = s.tip;
+                let r = p.y.hypot(p.z);
+                if (p.x - 58.0).abs() < 1e-8 {
+                    terminal_ring += 1;
+                    assert!((r - 12.).abs() < 1e-8, "facet dip at exit {p:?}");
+                }
+                if (18.0..24.0).contains(&p.x) && p.z < 0.0 {
+                    counts[0] += 1;
+                    worst = worst.max((r - 12.0).abs());
+                    assert_eq!(s.tag.source, vec![0]);
+                }
+                if (18.0..24.0).contains(&p.x) && p.z > 9.9 && r < 10.2 {
+                    counts[1] += 1;
+                }
+                if (40.0..50.0).contains(&p.x) && p.z < -10.4 && r < 10.7 {
+                    counts[2] += 1;
+                }
+                if (45.0..47.0).contains(&p.x) && p.y > 9.0 && r < 11.5 {
+                    counts[3] += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        rapids, 2,
+        "no retract at the handoff between solved and projected runs"
+    );
+    assert!(
+        counts.iter().all(|c| *c > 0),
+        "outer,slot,flat,bore: {counts:?}"
+    );
+    assert!(terminal_ring > 100);
+    assert!(worst < 1e-8, "R12 journal deviates by {worst} mm");
 }

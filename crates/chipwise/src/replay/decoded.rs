@@ -54,6 +54,21 @@ fn readback_source(movement: &TcpMove, piece: &DecodedMove) -> Option<MoveSource
         })
 }
 
+// A line can be part of one chord or span several complete equal joint
+// steps. Bind both physical endpoints, even when a reused stretch is now
+// made up of different source moves.
+fn readback_axis(planned: &[(&TcpMove, Option<f64>)], piece: &DecodedMove) -> Option<PlannedAxis> {
+    let end = piece.move_index.checked_add(piece.index_steps)?;
+    let run = planned.get(piece.move_index..end)?;
+    let at = |m: &TcpMove, f: f64| std::array::from_fn(|i| m.from[i] + (m.to[i] - m.from[i]) * f);
+    Some(PlannedAxis {
+        first: piece.line,
+        last: piece.line,
+        from: at(run.first()?.0, piece.start_fraction),
+        to: at(run.last()?.0, piece.end_fraction),
+    })
+}
+
 type Store<V> = Mutex<TraceStore<[u8; 32], (), Arc<V>>>;
 
 pub(super) struct DecodedPrograms {
@@ -228,7 +243,7 @@ impl DecodedProgram {
         let source = chipwise_gcode::linuxcnc::source_lines(&posted.text).collect::<Vec<_>>();
         let positioning = changes::configure(lowering, &source, machine.as_ref(), &mut config)?;
         // Readback matched each physical motion to lowered intent, including
-        // native cycles, tessellation, and merged index turns. Use only that
+        // native cycles, tessellation, and merged joint lines. Use only that
         // correspondence. The emitter's item ranges can include non-motion
         // blocks and its comments are neither operation nor cut evidence.
         let planned: Vec<_> = lowered
@@ -244,17 +259,24 @@ impl DecodedProgram {
         let mut lines = Vec::with_capacity(posted.decoded_moves.len());
         let mut axes = Vec::with_capacity(posted.decoded_moves.len());
         let mut intent = vec![None; source.len()];
-        let mut previous = (0, 0);
+        let mut previous: Option<&DecodedMove> = None;
         for piece in &posted.decoded_moves {
             let line = piece.line;
             if line == 0
                 || line > source.len()
-                || line < previous.0
-                || piece.move_index < previous.1
+                || previous.is_some_and(|prev| {
+                    // Cycles can repeat a line and tessellation can repeat
+                    // a move. A merged joint line owns both ranges.
+                    line < prev.line
+                        || piece.move_index < prev.move_index
+                        || ((piece.index_steps > 1 || prev.index_steps > 1)
+                            && (line == prev.line
+                                || piece.move_index < prev.move_index + prev.index_steps))
+                })
             {
                 return Err("Invalid posted motion correspondence".into());
             }
-            previous = (line, piece.move_index);
+            previous = Some(piece);
             let &(movement, planned_feed) = planned
                 .get(piece.move_index)
                 .ok_or("Readback refers to an unknown lowered move")?;
@@ -265,12 +287,7 @@ impl DecodedProgram {
                 op: movement.op,
                 planned_feed,
             });
-            axes.push(PlannedAxis {
-                first: line,
-                last: line,
-                from: movement.from,
-                to: movement.to,
-            });
+            axes.push(readback_axis(&planned, piece).ok_or("Invalid lowered interval")?);
         }
         config.motion_intent = Some(intent);
         lines.extend(positioning_lines(&lines, &positioning));
@@ -441,6 +458,24 @@ mod tests {
             Some(MoveSource { span: 4, index: 3 }),
         );
         assert_eq!(readback_source(&command, &piece(0.1, 0.8)), None);
+        command.to[3] = 20.;
+        let mut next = command.clone();
+        next.from = command.to;
+        next.to[3] = 40.;
+        let joined = DecodedMove {
+            index_steps: 2,
+            ..piece(0., 1.)
+        };
+        assert_eq!(readback_source(&command, &joined), None);
+        let planned = [(&command, None), (&next, None)];
+        let axes = readback_axis(&planned, &joined).unwrap();
+        assert_eq!(
+            (axes.first, axes.last, axes.from[3], axes.to[3]),
+            (42, 42, 0., 40.)
+        );
+        let partial = readback_axis(&planned, &piece(0.25, 0.75)).unwrap();
+        assert_eq!((partial.from[3], partial.to[3]), (5., 15.));
+        assert!(readback_axis(&planned[..1], &joined).is_none());
         command.tag = None;
         assert_eq!(readback_source(&command, &piece(0.25, 1.0)), None);
     }
@@ -532,6 +567,17 @@ mod tests {
                 && !gauges.is_empty()
         );
         assert_eq!(motion(&posted), expected);
+        // Neither another motion on the same line nor a different line
+        // may borrow a chord already claimed by a merged physical line.
+        let original = [posted.decoded_moves[0], posted.decoded_moves[1]];
+        let first = original[0];
+        posted.decoded_moves[0].index_steps = 2;
+        for (line, index) in [(first.line, 2), (first.line + 1, 1)] {
+            posted.decoded_moves[1].line = line;
+            posted.decoded_moves[1].move_index = first.move_index + index;
+            assert!(DecodedProgram::decode(&posted, &lowering, offset, None).is_err());
+        }
+        posted.decoded_moves[..2].copy_from_slice(&original);
         posted.decoded_moves.remove(cut);
         assert!(DecodedProgram::decode(&posted, &lowering, offset, None).is_err());
     }

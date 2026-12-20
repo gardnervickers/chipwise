@@ -1,5 +1,7 @@
 //! Finishing passes around the rotary axis that carries the part.
 
+mod cylinder;
+
 use chipwise_camcore::{
     axis::ChartNormal,
     chart::ChartGeometry,
@@ -1051,6 +1053,7 @@ impl NextPlanner for Planner {
                 - envelope;
             let sector_rows;
             let turning;
+            let mut cylinder = None;
             let lines;
             let one_way_lines;
             let pattern: &dyn Pattern = match sector {
@@ -1099,7 +1102,23 @@ impl NextPlanner for Planner {
                         surface: surface_at(&map, axial[0], start_arc, envelope, level),
                         rows: Some(placed),
                     };
-                    &turning
+                    // An outer round supports a radial ball at its pole. A
+                    // shoulder outside that radius can govern the drop even
+                    // on the selected face, so retain normal projection then.
+                    if offset == 0.0
+                        && matches!(
+                            input.assembly(tool).map_err(invalid)?.cutter().shape(),
+                            chipwise_cutter::CutterShape::Ball { .. }
+                        )
+                        && part_radius(&input, &frame).map_err(invalid)? <= envelope
+                    {
+                        cylinder =
+                            cylinder::OnCylinder::new(&turning, input.part, &frame, &selected);
+                    }
+                    match &cylinder {
+                        Some(solved) => solved,
+                        None => &turning,
+                    }
                 }
             };
             let offset_normal = OffsetNormal {
@@ -1107,7 +1126,9 @@ impl NextPlanner for Planner {
                 direction: frame.axis(),
                 offset,
             };
-            let policy: &dyn chipwise_camcore::axis::AxisPolicy = if offset == 0.0 {
+            let policy: &dyn chipwise_camcore::axis::AxisPolicy = if cylinder.is_some() {
+                &cylinder::Radial
+            } else if offset == 0.0 {
                 &ChartNormal
             } else {
                 &offset_normal

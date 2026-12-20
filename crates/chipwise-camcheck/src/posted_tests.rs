@@ -835,3 +835,69 @@ fn full_l4_reports_an_unreachable_mounting_and_keeps_following_mountings() {
     assert_eq!(passed.name, "reachable-after-failure");
     assert!(passed.passed, "{:?}", passed.gates);
 }
+
+#[test]
+fn posted_table_cut_maps_every_interval_to_its_source() {
+    let mut case = cases()
+        .into_iter()
+        .find(|c| c.id.contains("pocket"))
+        .unwrap();
+    case.operations.truncate(1);
+    let machine = profiles::named("xyza-table").unwrap();
+    let kin = machine.kinematics(&Setup::default()).unwrap();
+    let samples = (0..=7)
+        .map(|i| {
+            let s = f64::from(i);
+            let pose = kin.forward([0.02 * s, 0., 40., 0.25 * s, 0., 0.]);
+            PoseSample {
+                tip: pose.tip.into(),
+                axis: Unit3::new(pose.axis.into()).unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(600.),
+                contact: None,
+                tag: Default::default(),
+            }
+        })
+        .collect();
+    case.operations[0].path.spans = vec![Span::Simultaneous {
+        samples,
+        rule: InterpRule::TipLinearAxisSlerp,
+    }];
+    let posted = post_with_machine(
+        &case,
+        machine,
+        "linuxcnc-pivot",
+        &tcp::Options {
+            path_mode: Some(chipwise_post::PathMode::Exact),
+            ..Default::default()
+        },
+        Rigid::identity(),
+    )
+    .unwrap();
+    let line = posted
+        .program
+        .decoded_moves
+        .iter()
+        .find(|m| m.index_steps == 7)
+        .unwrap_or_else(|| panic!("{}", posted.program.text))
+        .line;
+    let replay = posted.decode(0.5).unwrap();
+    assert!(replay.fidelity_gates.iter().all(|g| g.pass));
+    let mut intervals = replay
+        .motion
+        .origins
+        .iter()
+        .zip(&replay.physical_lines)
+        .filter(|(_, l)| **l == line)
+        .map(|(m, _)| m.item)
+        .collect::<Vec<_>>();
+    intervals.dedup();
+    let intended = posted
+        .lowered
+        .moves()
+        .filter(|m| m.semantic == MoveKind::Cut)
+        .map(|m| m.source.index as usize)
+        .collect::<Vec<_>>();
+    assert_eq!(intended.len(), 7);
+    assert_eq!(intervals, intended);
+}

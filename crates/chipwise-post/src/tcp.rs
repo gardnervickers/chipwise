@@ -126,8 +126,8 @@ pub struct DecodedMove {
     pub line: usize,
     /// Index in the flattened lowered move sequence.
     pub move_index: usize,
-    /// Consecutive equal-angle index chords represented by this one
-    /// joint-mode rapid. One for ordinary motions.
+    /// Consecutive equal-progress chords represented by this one
+    /// joint-mode index or turning cut. One for ordinary motions.
     pub index_steps: usize,
     /// Start fraction in that move, for tessellated output.
     pub start_fraction: f64,
@@ -189,7 +189,7 @@ pub struct Checks {
     /// Chord allowed on a rapid in mm. It is an allowance on clearance, not
     /// on the cut surface: a pivot post may chord a turning rapid this far.
     pub rapid_chord_mm: f64,
-    /// Seconds a pivot post adds to the planned time so that each turning
+    /// Signed adjustment to the planned time so that each posted turning
     /// block starts and ends at rest, as the simulator times G93 blocks.
     /// The posted cycle is the lowered one plus this. Whether a controller
     /// blends through the blocks instead is unmeasured (#361).

@@ -972,3 +972,176 @@ fn same_mounted_helix_lowers_once_for_two_command_spaces() {
         }
     }
 }
+
+// In joint coordinates the cutter advances 0.025 mm per half degree
+// at constant Z40 on a table centred at Z20. The lowered tip runs on
+// short straight chords of the corresponding helix.
+fn helix_point(step: i32) -> [f64; 6] {
+    let a = f64::from(step) / 2.;
+    let (s, c) = a.to_radians().sin_cos();
+    [0.05 * a, 20. * s, 20. + 20. * c, a, 0., 0.]
+}
+
+fn helix_cut(a: i32, b: i32, feed: f64) -> LoweredItem {
+    let mut m = movement(TcpMotion::Linear, helix_point(a), helix_point(b));
+    m.feed = chipwise_toolpath::Feed::PerMinute(feed);
+    m.duration_s = 60. * norm(std::array::from_fn(|i| m.to[i] - m.from[i])) / feed;
+    m.source.index = a.unsigned_abs();
+    LoweredItem::Move(m)
+}
+
+fn exact() -> Options {
+    Options {
+        path_mode: Some(chipwise_post::PathMode::Exact),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn exact_path_helix_runs_through_the_original_grid_points() {
+    use chipwise_sim::motion::{OperationLines, decode_with_tools};
+    let job = Job::new(
+        "xyza-table",
+        (0..40).map(|s| helix_cut(s, s + 1, 600.)).collect(),
+    );
+    let unjoined = job.post(PIVOT, &Options::default());
+    assert_eq!(unjoined.text.matches(" G93 ").count(), 40);
+    let post = job.post(PIVOT, &exact());
+    assert!(post.text.contains("\nG61\n"));
+    assert_eq!(post.text.matches(" G93 ").count(), 1);
+    let line = post.move_lines[0].lines.unwrap().first;
+    assert!(post.move_lines.iter().enumerate().all(|(i, m)| m.item == i && m.lines.is_some_and(|l| l.first == line && l.last == line)));
+    assert_eq!(
+        post.decoded_moves
+            .iter()
+            .find(|p| p.line == line)
+            .unwrap()
+            .index_steps,
+        40
+    );
+    let kin = job.machine.kinematics(&job.setup).unwrap();
+    let replay = decode_with_tools(
+        &post.text,
+        &post.machine_config,
+        kin.as_ref(),
+        &[OperationLines {
+            first: line,
+            last: line,
+            op: 0,
+            planned_feed: Some(600.),
+        }],
+        None,
+        &post.gauge_lengths,
+    );
+    let m = replay.move_at_line(line).unwrap();
+    let distance = 1_f64.hypot(20. * 20_f64.to_radians());
+    let seconds = distance / 10. + (20. * 10. / distance) / 400.;
+    assert!((m.t1 - m.t0 - seconds).abs() < 1e-6);
+    assert!(
+        (replay.max_tip_feed_ratio - 1.).abs() < 1e-6,
+        "{:?}",
+        replay.findings
+    );
+    for step in 0..40 {
+        let a = helix_point(step);
+        let b = helix_point(step + 1);
+        for sample in 0..=16 {
+            let u = f64::from(sample) / 16.;
+            let pose = m.pose(kin.as_ref(), (f64::from(step) + u) / 40.);
+            let intended = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * u);
+            assert!(norm(sub(pose.tip, intended)) < 0.0002);
+        }
+    }
+    for edited in [
+        mutate(&post.text, line, |s| s.replace("X1 ", "X1.02 ")),
+        mutate(&post.text, line, |s| s.replace("A20 ", "A21 ")),
+        mutate(&post.text, line, |s| {
+            format!("{}F900", s.split_once('F').unwrap().0)
+        }),
+    ] {
+        assert_eq!(
+            job.verify(PIVOT, &exact(), &edited).kind,
+            ErrorKind::Readback
+        );
+    }
+}
+
+#[test]
+fn continuous_rotary_stops_at_dwell_feed_change_and_reversal() {
+    let job = Job::new(
+        "xyza-table",
+        vec![
+            helix_cut(0, 1, 600.),
+            helix_cut(1, 2, 600.),
+            LoweredItem::Event(chipwise_toolpath::MachineEvent::Dwell { seconds: 2. }),
+            helix_cut(2, 3, 600.),
+            helix_cut(3, 4, 600.),
+            helix_cut(4, 5, 60.),
+            helix_cut(5, 6, 60.),
+            helix_cut(6, 5, 60.),
+            helix_cut(5, 4, 60.),
+        ],
+    );
+    let post = job.post(PIVOT, &exact());
+    let blocks = post
+        .text
+        .lines()
+        .filter(|s| s.contains(" G93 "))
+        .collect::<Vec<_>>();
+    assert_eq!(blocks.len(), 4, "{}", post.text);
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|s| words(s, 'A').unwrap())
+            .collect::<Vec<_>>(),
+        [1., 2., 3., 2.]
+    );
+    assert!(
+        post.text
+            .contains(&format!("{}\nG4 P2\n{}", blocks[0], blocks[1]))
+    );
+    assert!(words(blocks[2], 'F').unwrap() < words(blocks[1], 'F').unwrap());
+    assert!(blocks.iter().all(|s| 60. / words(s, 'F').unwrap() >= 0.1));
+}
+
+#[test]
+fn rotary_grid_kinks_and_singular_holds_keep_both_stops() {
+    // A is monotone but even one tick of X breaks the progression.
+    for kink in [Some(0.0001), Some(-0.05), None] {
+        let mut second = helix_cut(1, 2, 600.);
+        let LoweredItem::Move(m) = &mut second else {
+            unreachable!()
+        };
+        if let Some(dx) = kink {
+            m.to[0] += dx;
+        } else {
+            m.flags.singular_hold = true;
+        }
+        let job = Job::new("xyza-table", vec![helix_cut(0, 1, 600.), second]);
+        let reference = job.post(PIVOT, &Options::default());
+        let post = job.post(PIVOT, &exact());
+        let turns = |text: &str| {
+            text.lines()
+                .filter(|s| s.contains(" G93 "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(turns(&post.text).len(), 2);
+        assert_eq!(turns(&post.text), turns(&reference.text));
+    }
+}
+
+#[test]
+fn merged_rate_respects_the_slowest_lowered_leg() {
+    let mut second = helix_cut(1, 2, 600.);
+    let LoweredItem::Move(m) = &mut second else {
+        unreachable!()
+    };
+    m.duration_s = 0.25;
+    let job = Job::new("xyza-table", vec![helix_cut(0, 1, 600.), second]);
+    let post = job.post(PIVOT, &exact());
+    let block = post.text.lines().find(|s| s.contains(" G93 ")).unwrap();
+    assert_eq!(post.text.matches(" G93 ").count(), 1);
+    // One degree total at most two degrees/second, plus two equal ramps.
+    assert!((60. / words(block, 'F').unwrap() - (0.5 + 2. / 400.)).abs() < 1e-6);
+}

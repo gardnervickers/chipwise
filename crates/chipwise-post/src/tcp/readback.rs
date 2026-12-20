@@ -435,28 +435,35 @@ pub(super) fn verify(
         if piece.index_steps == 1 {
             check_piece(request, plan, piece, segment, &mut checks, bound)?;
         } else {
-            // The decoder saw one rigid turn. Compare each interval of
-            // that actual turn to its own lowered chord, including the
-            // normal pivot-error budget. Never chord across the whole bar.
-            if segment.start_work != segment.end_work {
+            // Compare each interval of one physical joint line to its
+            // own lowered chord. Feed and travel still apply to the whole
+            // block. Only an index rapid must hold the carriage still.
+            if matches!(piece.rate, Rate::Rapid) && segment.start_work != segment.end_work {
                 return Err(fail(
                     Some(segment.line),
                     "Table index moved the carriage".into(),
                 ));
             }
-            let at = |n| {
-                pivot::angles_at(
-                    segment.start_rotary(),
-                    segment.end_rotary(),
-                    n as f64 / piece.index_steps as f64,
-                )
-            };
             let mut leg = segment.clone();
             for step in 0..piece.index_steps {
-                let [a, b, c] = at(step);
+                let [start, end] = leg_endpoints(
+                    segment.start_work,
+                    segment.end_work,
+                    step,
+                    piece.index_steps,
+                );
+                leg.start_work = start;
+                leg.end_work = end;
+                let [start, end] = leg_endpoints(
+                    segment.start_rotary(),
+                    segment.end_rotary(),
+                    step,
+                    piece.index_steps,
+                );
+                let [a, b, c] = start;
                 leg.start_a = a;
                 leg.start_bc = [b, c];
-                let [a, b, c] = at(step + 1);
+                let [a, b, c] = end;
                 leg.end_a = a;
                 leg.end_bc = [b, c];
                 let chord = Piece {
@@ -571,6 +578,16 @@ pub(super) fn verify(
     ))
 }
 
+fn leg_endpoints(start: Point, end: Point, step: usize, count: usize) -> [Point; 2] {
+    [step, step + 1].map(|n| {
+        if n == count {
+            end
+        } else {
+            pivot::angles_at(start, end, n as f64 / count as f64)
+        }
+    })
+}
+
 /// The commanded tool axis against the planned one, on the cutting moves of
 /// the program read from the machine as the program finds it.
 ///
@@ -616,24 +633,31 @@ fn axis_departure(
         if piece.line != segment.line || segment.is_rapid() {
             continue;
         }
-        let (_, motion) = plan.moves[piece.move_index];
-        let [from, to] = piece.fraction.map(|f| {
-            super::joints(
-                [0.0; 3],
-                pivot::angles_at(abc(motion.from), abc(motion.to), f),
-            )
-        });
-        for actual in [segment.start_rotary(), segment.end_rotary()] {
-            let actual = super::joints([0.0; 3], actual);
-            let degrees = axis_departure_deg(plan.kin.as_ref(), from, to, actual);
-            if first_beyond.is_none() && degrees > AXIS_DEPARTURE_TOLERANCE_DEG {
-                first_beyond = Some(segment.line);
-            }
-            if largest.is_none_or(|known| degrees > known.degrees) {
-                largest = Some(AxisDeparture {
-                    degrees,
-                    line: segment.line,
-                });
+        for step in 0..piece.index_steps {
+            let (_, motion) = plan.moves[piece.move_index + step];
+            let [from, to] = piece.fraction.map(|f| {
+                super::joints(
+                    [0.0; 3],
+                    pivot::angles_at(abc(motion.from), abc(motion.to), f),
+                )
+            });
+            for actual in leg_endpoints(
+                segment.start_rotary(),
+                segment.end_rotary(),
+                step,
+                piece.index_steps,
+            ) {
+                let actual = super::joints([0.0; 3], actual);
+                let degrees = axis_departure_deg(plan.kin.as_ref(), from, to, actual);
+                if first_beyond.is_none() && degrees > AXIS_DEPARTURE_TOLERANCE_DEG {
+                    first_beyond = Some(segment.line);
+                }
+                if largest.is_none_or(|known| degrees > known.degrees) {
+                    largest = Some(AxisDeparture {
+                        degrees,
+                        line: segment.line,
+                    });
+                }
             }
         }
     }

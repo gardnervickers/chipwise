@@ -182,7 +182,17 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         let extent = map.end_fraction - map.start_fraction;
         let progress = |f| map.start_fraction + extent * f;
         let rapid = actual.kind == SimMove::Rapid;
-        let make_origin = |from, to, f| origin(operation, canonical, from, to, progress(f), rapid);
+        // A joint line can cover several equal-progress chords. Keep
+        // each sweep interval attached to the source it actually cuts.
+        let source_at = |f| {
+            let scaled = progress(f) * map.index_steps as f64;
+            let step = (scaled as usize).min(map.index_steps - 1);
+            (map.move_index + step, scaled - step as f64)
+        };
+        let make_origin = |from, to, f| {
+            let (index, local) = source_at(f);
+            origin(operation, inputs[index], from, to, local, rapid)
+        };
         let mut samples = if actual.is_constant_axis_linear() {
             vec![
                 (0.0, actual.t0, sample_pose(0.0)),
@@ -206,7 +216,11 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
         };
         // Include source stations in the decoded sweep. Evaluate the actual
         // controller path and clock, never the pre-rounding tip or feed.
-        if !canonical.stations.is_empty() {
+        if !canonical.stations.is_empty() || (!rapid && map.index_steps > 1) {
+            for step in 1..map.index_steps {
+                let f = step as f64 / map.index_steps as f64;
+                samples.push((f, actual.time_at(f), sample_pose(f)));
+            }
             for &station in &canonical.stations {
                 if map.start_fraction < station && station < map.end_fraction {
                     let f = (station - map.start_fraction) / extent;
@@ -222,12 +236,8 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             .chain([0.25, 0.5, 0.75].into_iter().map(|f| (f, sample_pose(f))))
         {
             let expected_f = progress(f);
-            // A single non-TCP index line may cover several verified
-            // equal-angle chords. Sample the matching local interval.
-            let scaled = expected_f * map.index_steps as f64;
-            let step = (scaled as usize).min(map.index_steps - 1);
-            let reference = planned[map.move_index + step];
-            let mut expected = reference.pose(part.as_ref(), scaled - step as f64);
+            let (index, local) = source_at(f);
+            let mut expected = planned[index].pose(part.as_ref(), local);
             if let Some((spline, _)) = spline {
                 expected.tip = spline.curve.point(expected_f).to_array();
             }

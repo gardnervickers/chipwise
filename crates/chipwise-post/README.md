@@ -205,9 +205,22 @@ For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
   limits. Replay recovers the cruise speed from the block time using the
   same exact-stop acceleration. It still checks the resulting tip speed
   against the planned feed independently. The acceleration profile is a
-  simulation assumption. G93 specifies time and leaves the ramps to the
-  controller. A block with the rotaries still keeps `G94` and the canonical
+  simulation assumption. LinuxCNC 2.9
+  [converts G93 to a feed request](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_inverse.cc)
+  and applies acceleration in its trajectory planner. Summing the commanded
+  times can therefore understate controller time.
+  A block with the rotaries still keeps `G94` and the canonical
   feed because the programmed path then has the tip's own length.
+- **Continuous table cuts.** The [LinuxCNC 2.9 trajectory planner](https://github.com/LinuxCNC/linuxcnc/blob/2.9/src/emc/tp/tp.c)
+  excludes rotary moves from its tangent optimization. Under explicit
+  `G61` the LinuxCNC pivot post may write consecutive cuts on an unwrapped
+  table as one G93 line when every rounded joint increment is identical.
+  The line visits every original point at equal progress intervals. Each
+  interval must pass its own chord and readback checks. The slowest
+  interval limits peak progress. A feed change, event, reversal or even a
+  one-tick change in a joint increment ends the run. Every remaining G93
+  block keeps its own acceleration and deceleration. No such joining is
+  assumed under `G61.1` or an unspecified startup mode.
 - **Arcs and cycles.** At a fixed rotary index the post maps the arc or
   helix into carriage coordinates. If the result fits a principal plane
   and the rounded geometry meets the post budget, it keeps `G2`/`G3`.

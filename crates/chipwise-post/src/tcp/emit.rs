@@ -4,6 +4,7 @@
 
 mod cycle;
 mod index;
+mod turning;
 
 use std::collections::BTreeMap;
 
@@ -310,6 +311,7 @@ struct Writer<'a> {
     angles: Point,
     spindle: Option<(f64, SpindleDirection)>,
     pending_m6: Option<usize>,
+    join_table_cuts: bool,
     stretch: Stretch,
     line: usize,
     move_index: usize,
@@ -640,7 +642,7 @@ pub(super) fn emit<'a>(
     // Blending relies on the start blocks' exact path. Native splines run in
     // exact path, or with no path mode written in the controller's own, which
     // rounds only where a spline meets a line (#363).
-    let (_, baseline, _) = start_path_control(desc, options);
+    let (exact, baseline, _) = start_path_control(desc, options);
     let spline_sources = spline_sources(request, dialect, options);
     let native_splines = spline_sources
         .iter()
@@ -667,6 +669,14 @@ pub(super) fn emit<'a>(
         angles: abc(start),
         spindle: None,
         pending_m6: None,
+        join_table_cuts: exact
+            && switch == Some(Switch::Pivot)
+            && dialect.id() == "linuxcnc-pivot"
+            && machine
+                .rotaries()
+                .first()
+                .is_some_and(|axis| axis.side == chipwise_tools::RotarySide::Table)
+            && !machine.machine().rotary_axes().iter().any(|r| r.wrapped),
         stretch,
         line: 0,
         move_index: first_move,
@@ -1118,7 +1128,7 @@ impl<'a> Writer<'a> {
                 self.plan.operation_comment_lines.extend(first..=self.line);
                 prior_op = Some(motion.op);
             }
-            let mut spline = None;
+            let mut run = None;
             if !matches!(item, LoweredItem::Move(_)) {
                 self.set_blend(0.0)?;
             }
@@ -1163,8 +1173,12 @@ impl<'a> Writer<'a> {
                     };
                     self.set_blend(blend)?;
                     let first_piece = self.plan.pieces.len();
-                    spline = self.spline(i, motion)?;
-                    if spline.is_none() {
+                    run = if self.join_table_cuts {
+                        self.turning_run(i, end, motion)?
+                    } else {
+                        self.spline(i, motion)?
+                    };
+                    if run.is_none() {
                         self.motion(motion)?;
                     }
                     if self.active_blend_mm > 0.0 && self.plan.pieces.len() > first_piece {
@@ -1198,10 +1212,10 @@ impl<'a> Writer<'a> {
                 }
             }
             self.plan.posted.item_lines.push(self.range(start));
-            if let Some((count, lines)) = spline {
+            if let Some((count, lines)) = run {
                 for (_, item) in items.by_ref().take(count - 1) {
                     let LoweredItem::Move(motion) = item else {
-                        unreachable!("spline run contains only individual moves");
+                        unreachable!("run contains only individual moves");
                     };
                     self.plan.item_context.push(Some(motion));
                     self.plan.posted.item_lines.push(Some(lines));
@@ -2291,40 +2305,15 @@ impl<'a> Writer<'a> {
                 // Each block starts and ends at rest, so its time is the
                 // feed time stretched by what the joints need to get moving.
                 let nominal = motion.duration_s * span * (local[1] - local[0]);
-                let seconds = pivot::exact_stop_seconds(
-                    self.plan.kin.as_ref(),
+                let share = motion.achievable_duration_s() * span * (local[1] - local[0]);
+                self.turning_rate(
+                    motion,
                     joints(previous, self.angles),
                     joints(target, rotary),
                     nominal,
+                    share,
                     gauge,
-                    motion
-                        .tip_feed_mm_min()
-                        .ok_or_else(|| self.bad("Missing pivot feed"))?,
-                )
-                .ok_or_else(|| self.bad("Invalid turning feed or rotary geometry"))?;
-                if !(nominal > 0.0 && seconds.is_finite() && seconds > 0.0) {
-                    return Err(self.bad("A turning feed move has no positive duration"));
-                }
-                // Round F down, never up: a block at a joint's rate limit
-                // must not be told to finish sooner than it can. A vanishing
-                // block, such as the join where a cut rides onto the part,
-                // takes at least the shortest time the F word can say.
-                let scale = 10_f64.powi(self.feed.decimals as i32);
-                let per_minute =
-                    ((60.0 / seconds).min(MAX_INVERSE_PER_MINUTE) * scale).floor() / scale;
-                if per_minute <= 0.0 {
-                    return Err(
-                        self.bad("A turning block is too slow for the inverse-time feed word")
-                    );
-                }
-                // Measured against the lowered move's exact-stop time, which
-                // the plan's cycle time sums.
-                let share = motion.achievable_duration_s() * span * (local[1] - local[0]);
-                self.plan.posted.checks.pivot_stop_s += 60.0 / per_minute - share;
-                Rate::Inverse {
-                    per_minute,
-                    seconds: 60.0 / per_minute,
-                }
+                )?
             };
             self.angles = rotary;
             previous = target;

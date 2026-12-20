@@ -2821,13 +2821,27 @@ impl<'a> Checks<'a, '_, '_> {
         if self.stock_sweep(&path, true, 0.0)? {
             return Ok(true);
         }
-        // A long fixed-axis pass can exhaust a single swept stock query.
-        // Certify the same sweep as individual chords if the stock provides
-        // bounded local queries.
-        let axis = poses[0].axis;
-        if self.scoped_stock().is_none() || poses.iter().any(|pose| pose.axis != axis) {
+        // A long pass can exhaust a single local stock query.
+        if self.scoped_stock().is_none() {
             return Ok(false);
         }
+        let axis = poses[0].axis;
+        if poses.iter().any(|pose| pose.axis != axis) {
+            // Keep the original interpolated poses and assembly travel
+            // bounds. Dyadic endpoints meet exactly, even inside a chord.
+            // Use the usual bounded sweep partition, only once.
+            let count = piece_count(&path).next_power_of_two();
+            if count == 1 {
+                return Ok(false);
+            }
+            for piece in Piece::split(&path, count) {
+                if !self.stock_sweep(&piece, true, 0.0)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        // A fixed-axis sweep can use individual straight line certificates.
         let mut checked = false;
         for motion in poses
             .windows(2)
