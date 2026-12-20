@@ -116,7 +116,7 @@ impl MachineModel {
         let kinematics = self.kinematics(setup).ok()?;
         let rows_at = |joints| {
             let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|unit| {
-                Vec3::from_array(crate::joint_delta(&*kinematics, unit.to_array(), joints))
+                Vec3::from_array(kinematics.linear_delta_for_tip(unit.to_array(), joints))
             });
             [
                 Vec3::new(x.x, y.x, z.x),

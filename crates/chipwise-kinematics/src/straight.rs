@@ -11,9 +11,7 @@ use chipwise_geom::{
 use chipwise_toolpath::{CompensationChange, CompensationSide, Feed, Move, MoveKind};
 use chipwise_tools::RotarySide;
 
-use crate::{
-    Joints, Kinematics, MachineModel, Setup, WorkFrame, joint_delta, norm, precision::PostPrecision,
-};
+use crate::{Joints, Kinematics, MachineModel, Setup, WorkFrame, norm, precision::PostPrecision};
 
 /// The linear words every post that can run a machine states for a
 /// part-frame tip while the machine holds its rotaries.
@@ -246,7 +244,7 @@ impl<'a> LinearWords<'a> {
         let work = self.frame.work_vector(axis.to_array());
         let stated = match statement {
             Statement::Tip => work,
-            Statement::Carriage(pivot) => joint_delta(pivot.kin, work, pivot.held),
+            Statement::Carriage(pivot) => pivot.kin.linear_delta_for_tip(work, pivot.held),
         };
         Vec3::from_array(stated).abs().max_position()
     }

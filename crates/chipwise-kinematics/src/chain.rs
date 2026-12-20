@@ -294,7 +294,7 @@ impl RotaryChain {
     }
 }
 
-fn orient(vector: Point, axis: &RotaryAxis, degrees: f64) -> Point {
+pub(super) fn orient(vector: Point, axis: &RotaryAxis, degrees: f64) -> Point {
     let theta = (axis.sign * (degrees % TURN)).to_radians();
     if theta == 0.0 {
         vector

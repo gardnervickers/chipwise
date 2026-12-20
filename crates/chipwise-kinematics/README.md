@@ -163,10 +163,10 @@ the loaded profiles and their collision meshes.
   millimetres. These are the coordinates accepted by `JointMove::new_tcp`.
   A post that emits axis-aligned work coordinates must apply
   `work_from_part` to XYZ and arc centers as points, and apply its rotation
-  to arc normals as directions. Lowering tests principal planes in the part
-  frame. After a non-identity rotation, re-check each retained arc or helix
-  against the principal planes of the emitted work frame before writing it
-  as a controller arc.
+  to arc normals as directions. A pivot post also maps points through the
+  held-angle carriage inverse and rotates normals with
+  `Kinematics::linear_delta_for_tip`. Check the actual emitted frame for a
+  principal plane before writing a controller arc.
 - Rotary slots hold physical unwrapped angles in degrees. Emit words for the
   installed axes and preserve winding across the address seam. Arc centers
   and normals use the same frame as XYZ. A normal and positive right-handed
@@ -290,11 +290,16 @@ Selection still
 sees every pose. The joined command is checked for travel and machine
 clearance, and timed, as the single block it posts as.
 
-An arc or helix in a TCP program principal plane is kept with its literal
-center and sweep if its endpoint radii agree to roundoff. Oblique or
-non-controller curves use straight chords sized by the tessellation share.
-`Lowered` records the maximum certified angular and linear orientation
-deviation and the maximum tessellation deviation.
+A fed arc or helix stays analytic in part coordinates when its endpoint
+radii agree to roundoff and a supported program frame has a principal
+plane for it. Lowering checks the mounted work plane and, on a
+single-table-rotary machine with fixed rotary commands, the carriage
+plane. The carriage transform is rigid at fixed angles, so the original
+curve also describes the physical shape used to check travel, machine
+clearance, and timing. The selected post checks its own plane and word
+precision. Other curves use straight chords sized by the tessellation
+share. `Lowered` records the maximum certified angular and linear
+orientation deviation and the maximum tessellation deviation.
 
 Lowering and the independent simulator use the same exact-stop block model.
 It measures how rapidly the TCP inverse moves each physical joint as the

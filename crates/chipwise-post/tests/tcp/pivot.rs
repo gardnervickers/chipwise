@@ -332,7 +332,7 @@ fn the_profile_names_the_iso_tcp_word() {
 }
 
 #[test]
-fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
+fn turning_rapids_and_oblique_arcs_follow_their_chord_budgets() {
     let arc = |angle: f64| TcpMove {
         motion: TcpMotion::Arc {
             center: [10., 0., 30.],
@@ -376,6 +376,9 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
     // Turned 40 degrees the same arc leaves the principal planes and is chorded.
     assert!(count(3) > 1);
     assert_eq!(post.checks.linearized_arcs, 1);
+    let iso = job.post("iso-pivot", &Options::default());
+    assert_eq!(iso.checks.arcs, 1);
+    assert_eq!(iso.checks.linearized_arcs, 1);
     let lines = post.move_lines[3].lines.unwrap();
     let kin = job
         .machine
@@ -441,11 +444,10 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
     );
 }
 
-#[test]
-fn pivot_arc_on_a_turned_diameter_follows_the_rotated_interior() {
-    // Both ends and the centre lie on the A table's X axis at Z20.
-    // The midpoint [10, 5, 20] must instead be commanded at [10, 0, 25].
-    let job = Job::new(
+fn indexed_table_arc(rise: f64) -> Job {
+    // Both endpoints of the level arc and its centre lie on the A table's
+    // X axis at Z20. Its midpoint still has to turn with the table.
+    Job::new(
         "xyza-table",
         vec![LoweredItem::Move(movement(
             TcpMotion::Arc {
@@ -454,42 +456,219 @@ fn pivot_arc_on_a_turned_diameter_follows_the_rotated_interior() {
                 sweep: std::f64::consts::PI,
             },
             [15., 0., 20., 90., 0., 0.],
-            [5., 0., 20., 90., 0., 0.],
+            [5., 0., 20. + rise, 90., 0., 0.],
+        ))],
+    )
+}
+
+fn indexed_head_helix() -> Job {
+    let mut job = Job::new(
+        "xyza-table",
+        vec![LoweredItem::Move(movement(
+            TcpMotion::Arc {
+                center: [10., 0., 5.],
+                normal: [0., 0., 1.],
+                sweep: std::f64::consts::FRAC_PI_2,
+            },
+            [15., 0., 5., 90., 0., 0.],
+            [10., 5., 8., 90., 0., 0.],
         ))],
     );
+    let mut machine = job.machine.machine().clone();
+    machine.rotaries[0].moves = chipwise_tools::RotarySide::Head;
+    machine.rotaries[0].center = [0., 0., -4.];
+    job.machine = MachineModel::from_machine(&machine).unwrap();
+    job.setup.work_from_part = super::mount_rx(std::f64::consts::PI, [4., -3., 20.]);
+    job
+}
+
+#[test]
+fn pivot_retains_indexed_curves_in_carriage_coordinates() {
+    use chipwise_gcode::contract::Plane;
+    use chipwise_sim::motion::{OperationLines, decode_with_tools};
+    use std::f64::consts::PI;
+
+    let diagonal = 5. / 2.0_f64.sqrt();
+    for (job, plane, sweep, rise, center, midpoint) in [
+        (
+            indexed_table_arc(0.),
+            Plane::Zx,
+            PI,
+            0.,
+            [10., 0., 20.],
+            [10., 0., 25.],
+        ),
+        (
+            indexed_table_arc(2.),
+            Plane::Zx,
+            PI,
+            2.,
+            [10., 0., 20.],
+            [10., -1., 25.],
+        ),
+        (
+            indexed_head_helix(),
+            Plane::Xy,
+            PI / 2.,
+            3.,
+            [14., -11., 7.],
+            [14. + diagonal, -11. - diagonal, 5.5],
+        ),
+    ] {
+        let LoweredItem::Move(planned) = &job.lowered.items[0] else {
+            unreachable!()
+        };
+        let TcpMotion::Arc {
+            center: tip_center, ..
+        } = planned.motion
+        else {
+            unreachable!()
+        };
+        let kin = job.machine.kinematics(&job.setup).unwrap();
+        for dialect in [PIVOT, "iso-pivot"] {
+            let post = job.post(dialect, &Options::default());
+            assert_eq!(post.checks.arcs, 1, "{dialect}");
+            assert_eq!(post.checks.linearized_arcs, 0, "{dialect}");
+            let mapped = &post.move_lines[0];
+            assert_eq!(
+                (mapped.item, mapped.operation, mapped.source),
+                (0, 0, planned.source)
+            );
+            let lines = mapped.lines.unwrap();
+            assert_eq!(lines.first, lines.last);
+            let [decoded] = post.decoded_moves.as_slice() else {
+                panic!("Expected one decoded cut, got {:?}", post.decoded_moves)
+            };
+            assert_eq!(decoded.line, lines.first);
+            assert_eq!(
+                (
+                    decoded.move_index,
+                    decoded.start_fraction,
+                    decoded.end_fraction
+                ),
+                (0, 0., 1.)
+            );
+
+            let config = super::tcp::commanded_config(&post.machine_config, job.setup.start_joints);
+            let program =
+                interpret_with_kinematics(&post.text, &config, kin.as_ref(), &post.gauge_lengths);
+            let segment = program
+                .segments
+                .iter()
+                .find(|s| s.line == lines.first)
+                .unwrap();
+            let arc = segment.arc.as_ref().unwrap();
+            assert_eq!(arc.plane, plane);
+            assert!((arc.sweep_radians + sweep).abs() < 1e-10);
+            assert!(norm(sub(arc.center_work, center)) < 1e-10);
+            assert_eq!(segment.start_rotary(), [90., 0., 0.]);
+            assert_eq!(segment.end_rotary(), [90., 0., 0.]);
+
+            let replay = decode_with_tools(
+                &post.text,
+                &config,
+                kin.as_ref(),
+                &[OperationLines {
+                    first: lines.first,
+                    last: lines.last,
+                    op: 0,
+                    planned_feed: Some(120.),
+                }],
+                None,
+                &post.gauge_lengths,
+            );
+            let cut = replay
+                .moves
+                .iter()
+                .find(|cut| cut.line == lines.first)
+                .unwrap();
+            let [x, y, z, ..] = cut.joints_at(0.5);
+            assert!(norm(sub([x, y, z], midpoint)) < 1e-10);
+            for f in [0., 0.23, 0.5, 0.81, 1.] {
+                let (sin, cos) = (sweep * f).sin_cos();
+                let tip = [
+                    tip_center[0] + 5. * cos,
+                    tip_center[1] + 5. * sin,
+                    tip_center[2] + rise * f,
+                ];
+                assert!(norm(sub(cut.pose(kin.as_ref(), f).tip, tip)) < 1e-10);
+            }
+            assert_eq!(segment.feed_mm_min, Some(120.));
+            assert!(segment.inverse_time.is_none() && segment.feed_per_rev.is_none());
+            assert!((replay.max_tip_feed_ratio - 1.).abs() < 1e-10);
+            let feed_time = (5. * sweep).hypot(rise) * 60. / 120.;
+            let duration = cut.t1 - cut.t0;
+            assert!(
+                duration >= feed_time - 1e-10 && duration < feed_time + 0.01,
+                "{dialect}: {duration} s at 120 mm/min, cruise takes {feed_time} s"
+            );
+        }
+    }
+}
+
+#[test]
+fn altered_indexed_helix_direction_center_rise_and_feed_fail_readback() {
+    let job = indexed_table_arc(2.);
     for dialect in [PIVOT, "iso-pivot"] {
         let post = job.post(dialect, &Options::default());
-        assert_eq!(post.checks.arcs, 0);
-        assert_eq!(post.checks.linearized_arcs, 1);
-        let lines = post.move_lines[0].lines.unwrap();
-        let mut peak = 0.0_f64;
-        for block in post
-            .text
-            .lines()
-            .skip(lines.first - 1)
-            .take(lines.last - lines.first + 1)
-        {
-            assert_eq!(words(block, 'Y'), Some(0.0), "{block}");
-            peak = peak.max(words(block, 'Z').unwrap());
+        let line = post.move_lines[0].lines.unwrap().first;
+        for (word, edited, reason) in [
+            ("G2", "G3", "Arc direction"),
+            ("K0", "K0.02", "Tip or curve geometry"),
+            ("Y-2", "Y-2.02", "Tip or curve geometry"),
+            ("F120", "F121", "Decoded feed"),
+        ] {
+            let changed = mutate(&post.text, line, |block| {
+                assert!(
+                    block.split_whitespace().any(|value| value == word),
+                    "{block}"
+                );
+                block
+                    .split_whitespace()
+                    .map(|value| if value == word { edited } else { value })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            let error = job.verify(dialect, &Options::default(), &changed);
+            assert!(error.to_string().contains(reason), "{edited}: {error}");
+            at(error, ErrorKind::Readback, Some(line), 0);
         }
-        assert!(peak > 24.99 && peak <= 25., "{peak}");
+    }
+}
+
+#[test]
+fn pivot_still_refuses_an_analytic_arc_with_turning_rotaries() {
+    let mut job = indexed_table_arc(2.);
+    let LoweredItem::Move(arc) = &mut job.lowered.items[0] else {
+        unreachable!()
+    };
+    arc.to[3] = 91.;
+    for dialect in [PIVOT, "iso-pivot"] {
+        let error = super::tcp::post(
+            &job.request(),
+            super::tcp::lookup(dialect).unwrap().as_ref(),
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stationary rotaries"), "{error}");
+        at(error, ErrorKind::Input, None, 0);
     }
 }
 
 #[test]
 fn pivot_arc_checks_interior_travel_on_a_retained_helix() {
-    // At a whole turn the YZ helix can be posted directly. Z peaks at
-    // one third of the sweep, above both endpoints and the midpoint.
+    // At 90° this YZ helix commands carriage Z=0 at the start and Z=-5
+    // at the end. Z peaks at +5 a third of the way through the sweep.
     let mut job = Job::new(
         "xyza-table",
         vec![LoweredItem::Move(movement(
             TcpMotion::Arc {
-                center: [10., 0., 0.],
+                center: [10., -20., 20.],
                 normal: [1., 0., 0.],
                 sweep: 3. * std::f64::consts::FRAC_PI_2,
             },
-            [10., 5., 0., 360., 0., 0.],
-            [12., 0., -5., 360., 0., 0.],
+            [10., -20., 15., 90., 0., 0.],
+            [12., -25., 20., 90., 0., 0.],
         ))],
     );
     for dialect in [PIVOT, "iso-pivot"] {
@@ -500,7 +679,7 @@ fn pivot_arc_checks_interior_travel_on_a_retained_helix() {
         let lines = post.move_lines[0].lines.unwrap();
         job.setup.work_offset = Some([0., 0., 484.]);
         let error = job.verify(dialect, &Options::default(), &post.text);
-        assert!(error.location.is_some_and(|p| p.z > 4.), "{error}");
+        assert!(error.location.is_some_and(|p| p.y > -16.), "{error}");
         at(error, ErrorKind::TravelExceeded, Some(lines.first), 0);
     }
 }
@@ -695,6 +874,101 @@ fn table_shutdown_holds_the_last_index_and_winding() {
             let last = posted.text.lines().filter_map(|s| words(s, 'A')).last();
             let expected = if wrapped && angle < 0. { -360. } else { angle };
             assert_eq!(last, Some(expected));
+        }
+    }
+}
+
+#[test]
+fn same_mounted_helix_lowers_once_for_two_command_spaces() {
+    use super::{
+        Curve3, Feed, Move, MoveKind, OpId, Point3, Setup, Span, ToolId, Toolpath, Unit3,
+        decode_with_tools, lower, mount_rx, tcp,
+    };
+
+    // The index cancels the mounting tilt. The larger cut is offset from
+    // the table axis and needs more rotary digits to meet the same budget.
+    for (index, radius, offset) in [(30.0_f64, 5., 0.), (17.234449, 125., 210.)] {
+        let (si, co) = index.to_radians().sin_cos();
+        let mut job = Job::new("xyza-table-tcp", vec![]);
+        job.setup.work_from_part = mount_rx(-index.to_radians(), [10., offset, 20.]);
+        let curve = Curve3::helix(
+            Point3::new(radius, 0., 0.),
+            Point3::new(0., radius, -1.5),
+            Point3::ZERO,
+            Unit3::Z,
+            1,
+            1e-9,
+        )
+        .unwrap();
+        let path = Toolpath {
+            op: OpId("fixture-op".into()),
+            tool: ToolId("tool".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve,
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        job.lowered = lower(&[path], &job.machine, &job.setup, &job.options, None).unwrap();
+        assert_eq!(job.lowered.moves().count(), 1);
+        let kin = job.machine.kinematics(&Setup::default()).unwrap();
+        for (id, native) in [(PIVOT, true), ("linuxcnc-tcp", false)] {
+            let options = if native {
+                Options::default()
+            } else {
+                Options {
+                    tcp_on_m: Some(151),
+                    tcp_off_m: Some(152),
+                    ..Options::default()
+                }
+            };
+            let post = job.post(id, &options);
+            assert_eq!(post.checks.arcs, usize::from(native));
+            assert_eq!(post.checks.linearized_arcs, usize::from(!native));
+            assert_eq!(post.decoded_moves.len() == 1, native);
+            let config = tcp::commanded_config(&post.machine_config, job.setup.start_joints);
+            let replay = decode_with_tools(
+                &post.text,
+                &config,
+                kin.as_ref(),
+                &[],
+                None,
+                &post.gauge_lengths,
+            );
+            assert!(
+                post.checks.max_tip_error_mm
+                    <= post.checks.rounding_mm + post.checks.linearization_mm
+            );
+            let mut cuts = replay.moves.iter();
+            let mut next = 0.;
+            for piece in &post.decoded_moves {
+                assert_eq!(piece.move_index, 0);
+                assert_eq!(piece.start_fraction, next);
+                next = piece.end_fraction;
+                let cut = cuts.find(|m| m.line == piece.line).unwrap();
+                for f in [0., 0.25, 0.5, 0.75, 1.] {
+                    let t = piece.start_fraction + f * (piece.end_fraction - piece.start_fraction);
+                    let (sin, cos) = (2.5 * std::f64::consts::PI * t).sin_cos();
+                    let y = radius * sin;
+                    let z = -1.5 * t;
+                    let expected = [
+                        10. + radius * cos,
+                        offset + y * co + z * si,
+                        20. - y * si + z * co,
+                    ];
+                    let error = norm(sub(cut.pose(kin.as_ref(), f).tip, expected));
+                    assert!(
+                        error <= post.checks.max_tip_error_mm + 1e-9,
+                        "{id} at {t}: {error}"
+                    );
+                }
+            }
+            assert_eq!(next, 1.);
         }
     }
 }

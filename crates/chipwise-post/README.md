@@ -208,9 +208,18 @@ For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
   simulation assumption. G93 specifies time and leaves the ramps to the
   controller. A block with the rotaries still keeps `G94` and the canonical
   feed because the programmed path then has the tip's own length.
-- **Arcs and cycles.** An arc stays `G2`/`G3` only where the kinematics leave
-  it in a principal plane, which for a table rotary is at zero angle.
-  Elsewhere it is chorded. Canned cycles are written as their expanded moves.
+- **Arcs and cycles.** At a fixed rotary index the post maps the arc or
+  helix into carriage coordinates. If the result fits a principal plane
+  and the rounded geometry meets the post budget, it keeps `G2`/`G3`.
+  Readback checks the directed curve against the lowered tip path and
+  checks physical travel along its interior. Other curves use checked
+  chords. Canned cycles are written as their expanded moves.
+- **Rotary precision.** Rounding a table index moves distant cuts farther
+  than cuts close to the axis. The post budgets for the entire curve,
+  including intermediate turns of a helix. For a head the lever runs
+  from the pivot to the tool tip. A later cut can require more digits
+  on an earlier index, so the whole program shares one rotary precision.
+  Hosts caching operations must include `StretchKey::rotary_decimals`.
 - **Not available.** Vector orientation, native splines, wear compensation on
   rotary programs and path blending.
 

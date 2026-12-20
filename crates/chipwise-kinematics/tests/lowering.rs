@@ -744,6 +744,129 @@ fn mounted_plane_controls_arc_and_helix_retention() {
 }
 
 #[test]
+fn indexed_table_retains_arcs_and_helices_only_in_supported_planes() {
+    let mount = Setup {
+        work_from_part: [
+            0.8, 0., 0.6, 7., 0., 1., 0., -3., -0.6, 0., 0.8, 4., 0., 0., 0., 1.,
+        ],
+        ..Setup::default()
+    };
+    for (name, setup, a, oblique, retain) in [
+        ("xyza-table", Setup::default(), 30.0_f64, false, true),
+        ("xyza-table", mount, -52.0, false, true),
+        ("xyza-table", Setup::default(), 30.0, true, false),
+        ("xyza-table-tcp", Setup::default(), 30.0, false, true),
+        ("xyzac-table-table", Setup::default(), 30.0, false, false),
+    ] {
+        let machine = profiles::named(name).unwrap().without_bodies();
+        // Pull back the carriage XY basis independently, through the inverse
+        // index and then the inverse mounting. The bore follows carriage Z.
+        let (sin, cos) = a.to_radians().sin_cos();
+        let work_z = Unit3::new(Vec3::new(0., sin, cos)).unwrap();
+        let axis = mounted_axis(&setup, work_z);
+        let u = mounted_axis(&setup, Unit3::X).get();
+        let v = axis.get().cross(u);
+        let normal = if oblique {
+            Unit3::new(axis.get() + 0.2 * u).unwrap()
+        } else {
+            axis
+        };
+        let u = v.cross(normal.get());
+        let center = Point3::new(23.0, -17.0, 8.0);
+        let start = center + 5.0 * u;
+        let end = center + 5.0 * v;
+        let options = LowerOptions {
+            indexed_rotaries: [("acceptance".into(), ac_joints(Point3::ZERO, a, 0.0))].into(),
+            ..LowerOptions::default()
+        };
+        for curve in [
+            Curve3::arc_from_center(start, end, center, normal, 1e-9).unwrap(),
+            Curve3::helix(start, end + 3.0 * normal.get(), center, normal, 2, 1e-9).unwrap(),
+        ] {
+            let lowered = lower(
+                &[constant_axis(axis, curve)],
+                &machine,
+                &setup,
+                &options,
+                None,
+            )
+            .unwrap();
+            let moves: Vec<_> = lowered.moves().collect();
+            assert!(
+                moves
+                    .iter()
+                    .all(|m| { (m.from[3] - a).abs() < 1e-8 && m.from[3..] == m.to[3..] })
+            );
+            assert_eq!(tip(moves[0].from), curve.start());
+            assert_eq!(tip(moves.last().unwrap().to), curve.end());
+            if retain {
+                assert_eq!(
+                    moves.len(),
+                    1,
+                    "index {a} should retain the carriage XY curve"
+                );
+                assert_eq!(
+                    moves[0].motion,
+                    TcpMotion::Arc {
+                        center: center.to_array(),
+                        normal: normal.get().to_array(),
+                        sweep: curve.sweep().unwrap(),
+                    }
+                );
+                let nominal = curve.length() / 10.0;
+                assert!((moves[0].duration_s - nominal).abs() < 1e-12);
+                assert!(moves[0].achievable_duration_s() >= nominal);
+                assert_eq!(lowered.max_tessellation_deviation_mm, 0.0);
+            } else {
+                assert!(moves.len() > 1);
+                assert!(moves.iter().all(|m| matches!(m.motion, TcpMotion::Linear)));
+                assert!(
+                    lowered.max_tessellation_deviation_mm
+                        <= options.tolerance.share(ToleranceStage::Tessellation)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn indexed_table_arc_checks_carriage_travel_between_valid_endpoints() {
+    let machine = profiles::named("xyza-table").unwrap().without_bodies();
+    let setup = Setup {
+        work_offset: Some([10.0, 0.0, 0.0]),
+        gauge_lengths: [("ball".into(), 34.0)].into(),
+        ..Setup::default()
+    };
+    let axis = Unit3::new(Vec3::new(0.0, 0.5, 0.75_f64.sqrt())).unwrap();
+    let y = axis.get().cross(Vec3::X);
+    let center = Point3::new(475.0, 10.0, 0.0);
+    let arc =
+        Curve3::arc_from_center(center - 20.0 * y, center + 20.0 * y, center, axis, 1e-9).unwrap();
+    // A rotation about X leaves X unchanged. The carriage X is 485 mm
+    // at both ends and reaches 505 mm at the middle, above its 500 mm limit.
+    let error = lower(
+        &[constant_axis(axis, arc)],
+        &machine,
+        &setup,
+        &LowerOptions::default(),
+        None,
+    )
+    .unwrap_err();
+    let LoweringError::TravelExceeded {
+        at,
+        joint,
+        position,
+    } = error
+    else {
+        panic!("expected interior carriage excursion: {error:?}");
+    };
+    assert_eq!(joint, "x");
+    assert!(position > 500.0);
+    assert!(at.tip.x > 490.0);
+    assert_eq!((at.op, at.span, at.index), (0, 0, 0));
+}
+
+#[test]
 fn principal_arcs_keep_exact_geometry_and_the_three_axis_timing() {
     for (name, axis, end_direction, a) in [
         ("xyz", Unit3::Z, Vec3::Y, 0.0),

@@ -16,7 +16,6 @@ use std::{
     },
 };
 
-
 use chipwise_gcode::{
     contract::{MachineConfig, Xyz},
     linuxcnc::{ControllerState, TracedProgram, summarize},
@@ -123,6 +122,8 @@ pub struct StretchKey<'a> {
     pub own_items: (usize, usize),
     /// Whether the program needs unrounded spindle words for synchronized moves.
     pub precise_spindle: bool,
+    /// Decimal places for the rotary words, including later cuts at a held index.
+    pub rotary_decimals: usize,
 
     /// Items before the operation's own: events the operation before it
     /// left after its last move.
@@ -158,18 +159,17 @@ pub fn post_whole(
     dialect: &dyn Dialect,
     options: &Options,
 ) -> Result<Posted, Error> {
-    let moves = emit::program_moves(request.lowered);
+    let program = emit::program(request, dialect, options)?;
     let whole = [Stretch {
         items: (0, request.lowered.items.len()),
         first: true,
         last: true,
     }];
     Ok(
-        post_stretches(request, dialect, options, None, None, &moves, &whole)?
+        post_stretches(request, dialect, options, None, None, &program, &whole)?
             .expect("a whole program is one stretch"),
     )
 }
-
 
 /// The stretches of a program: each starts where the next move belongs to
 /// another operation than the last, so each posts one operation's moves.
@@ -205,9 +205,9 @@ pub(super) fn post(
     blocks: Option<&dyn BlockStore>,
     store: Option<&dyn StretchStore>,
 ) -> Result<Posted, Error> {
-    let moves = emit::program_moves(request.lowered);
+    let program = emit::program(request, dialect, options)?;
     let items = request.lowered.items.len();
-    let cut = stretches(&moves, items);
+    let cut = stretches(&program.moves, items);
     // Each stretch reports the formatted blocks it reused; report the
     // program's once.
     let counting = blocks.map(|inner| Counting {
@@ -215,7 +215,7 @@ pub(super) fn post(
         reused: AtomicUsize::new(0),
     });
     let blocks = counting.as_ref().map(|store| store as &dyn BlockStore);
-    let posted = match post_stretches(request, dialect, options, blocks, store, &moves, &cut)? {
+    let posted = match post_stretches(request, dialect, options, blocks, store, &program, &cut)? {
         Some(posted) => posted,
         None => {
             // The program cannot be cut where its operations change: post
@@ -228,7 +228,7 @@ pub(super) fn post(
             if let Some(counting) = &counting {
                 counting.reused.store(0, Ordering::Relaxed);
             }
-            post_stretches(request, dialect, options, blocks, store, &moves, &whole)?
+            post_stretches(request, dialect, options, blocks, store, &program, &whole)?
                 .expect("a whole program is one stretch")
         }
     };
@@ -303,7 +303,7 @@ fn post_stretches(
     options: &Options,
     blocks: Option<&dyn BlockStore>,
     store: Option<&dyn StretchStore>,
-    moves: &[(usize, &TcpMove)],
+    program: &emit::Program<'_>,
     cut: &[Stretch],
 ) -> Result<Option<Posted>, Error> {
     // Operation item ranges in the program, when it was lowered one
@@ -321,10 +321,14 @@ fn post_stretches(
                 })
                 .collect()
         })
-        .filter(|ranges: &Vec<(usize, usize)>| ranges.last().is_none_or(|r| r.1 == request.lowered.items.len()));
+        .filter(|ranges: &Vec<(usize, usize)>| {
+            ranges
+                .last()
+                .is_none_or(|r| r.1 == request.lowered.items.len())
+        });
+    let moves = program.moves.as_slice();
     let start = moves.first().map(|(_, motion)| motion.from);
     let mut entry = StretchState::default();
-    let precise_spindle = emit::precise_spindle(request.lowered);
     let mut parts = Vec::with_capacity(cut.len());
     let mut line_offset = 0;
     for &stretch in cut {
@@ -337,7 +341,9 @@ fn post_stretches(
             let (a, b) = stretch.items;
             // Without the operations' item ranges, every item of the
             // stretch counts as the operation's own.
-            let own_range = operation.zip(ranges.as_ref()).map(|(op, ranges)| ranges[op]);
+            let own_range = operation
+                .zip(ranges.as_ref())
+                .map(|(op, ranges)| ranges[op]);
             let (own_start, own_end) =
                 own_range.map_or((a, b), |(first, end)| (first.clamp(a, b), end.clamp(a, b)));
             let base = own_range.map_or(a, |(first, _)| first);
@@ -345,7 +351,8 @@ fn post_stretches(
                 operation,
                 own: &request.lowered.items[own_start..own_end],
                 own_items: (own_start - base, own_end - base),
-                precise_spindle,
+                precise_spindle: program.precise_spindle,
+                rotary_decimals: program.rotary.decimals,
                 before: &request.lowered.items[a..own_start],
                 after: &request.lowered.items[own_end..b],
                 name: operation.map(|op| {
@@ -358,12 +365,14 @@ fn post_stretches(
                 start,
             }
         });
-        let known = store.zip(key.as_ref()).and_then(|(store, key)| store.load(key));
+        let known = store
+            .zip(key.as_ref())
+            .and_then(|(store, key)| store.load(key));
         let part = match known {
             Some(known) => known,
             None => {
                 let fresh = post_stretch(
-                    request, dialect, options, blocks, moves, stretch, &entry, operation,
+                    request, dialect, options, blocks, program, stretch, &entry, operation,
                 )
                 .map_err(|mut error| {
                     error.line = error.line.map(|line| line + line_offset);
@@ -396,7 +405,7 @@ fn post_stretch(
     dialect: &dyn Dialect,
     options: &Options,
     blocks: Option<&dyn BlockStore>,
-    moves: &[(usize, &TcpMove)],
+    program: &emit::Program<'_>,
     stretch: Stretch,
     entry: &StretchState,
     operation: Option<usize>,
@@ -406,7 +415,7 @@ fn post_stretch(
         dialect,
         options,
         blocks,
-        moves,
+        program,
         stretch,
         entry.modal.as_ref(),
     )?;
@@ -432,7 +441,9 @@ fn post_stretch(
         }
     };
     let item_offset = stretch.items.0;
-    let move_offset = moves.partition_point(|(item, _)| *item < item_offset);
+    let move_offset = program
+        .moves
+        .partition_point(|(item, _)| *item < item_offset);
     let posted = &mut plan.posted;
     let mut config = posted.machine_config.clone();
     let tool_change_xyz_by_line = std::mem::take(&mut config.tool_change_xyz_by_line);

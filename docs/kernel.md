@@ -17,6 +17,8 @@ Three clients exercise the application boundary. The [workbench](../cam/workbenc
 
 Follow the [crate layers](../crates/layers.toml). Prefer a small extension to the existing decision owner. Review [shared interfaces](#blind-caller-review) before making them public. Keep experimental ranking, search and benchmarking outside the default path until evidence supports them.
 
+Preserve known curves through planning. A strategy describes the intended path in part coordinates. [Lowering](../crates/chipwise-kinematics/README.md) retains a circular cut when a supported command frame can represent it. The [post](../crates/chipwise-post/README.md) chooses the final representation in its own frame and checks the rounded motion. For example, a helix oblique in work coordinates can be a G17 helix at a fixed table index. A post that needs lines spends its chord allowance and preserves the source intervals. A display mesh or a list of samples alone cannot establish the original curve.
+
 ### Decisions shared across strategies
 
 Consider two finish rows on opposite sides of a slot. Moving a start can invalidate a runway. A legal turn can exceed a length cap. A clear transfer may leave part of the second row uncut. Answer each question with the evidence it needs.

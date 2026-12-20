@@ -979,12 +979,12 @@ fn check_piece(
         .get(&tool.number)
         .copied()
         .unwrap_or_default();
-    let mut pivot_tips = Vec::with_capacity(2);
+    let mut pivot_tips = [[0.; 3]; 2];
     let mut maximum: f64 = 0.0;
     if let (Some(expected), Some(actual)) = (piece.spline, segment.spline) {
         maximum = actual.deviation_bound(&expected);
     } else {
-        for (actual, fraction) in actual.into_iter().zip(piece.fraction) {
+        for (i, (actual, fraction)) in actual.into_iter().zip(piece.fraction).enumerate() {
             let expected = expected_curve.map_or_else(
                 || {
                     plan.frame.work_point(add(
@@ -994,7 +994,7 @@ fn check_piece(
                 },
                 |curve| curve.at(fraction),
             );
-            pivot_tips.push(expected);
+            pivot_tips[i] = expected;
             let expected = if plan.pivot {
                 // The block states the linear axes, not the tip.
                 pivot::carriage(
@@ -1012,8 +1012,8 @@ fn check_piece(
             )));
         }
     }
-    let pivot_chord = if let (true, [from, to]) = (plan.pivot, pivot_tips.as_slice()) {
-        let bound = pivot::chord_bound(request.machine, gauge, [*from, *to], expected_angles);
+    let pivot_chord = if plan.pivot {
+        let bound = pivot::chord_bound(request.machine, gauge, pivot_tips, expected_angles);
         let allowed = if segment.is_rapid() {
             checks.rapid_chord_mm
         } else {
@@ -1030,12 +1030,26 @@ fn check_piece(
     };
     let arc = segment.arc.as_ref().map(|arc| actual_arc(segment, arc));
     if let (Some(expected), Some((actual, radius))) = (expected_curve, arc) {
+        // Compare the decoded curve in carriage coordinates at the intended
+        // index. Account for the resulting rigid rotation separately at
+        // the actual reach of the cut.
+        let expected = if plan.pivot {
+            pivot::carriage_curve(plan.kin.as_ref(), expected, abc(motion.from), gauge)
+        } else {
+            expected
+        };
         if dot(actual.normal, expected.normal) <= 0.0 {
             return Err(fail("Arc direction differs from lowered intent".into()));
         }
         let tilt = norm(cross(actual.normal, expected.normal));
         let extent = expected.radius() * 4.0 + norm(sub(expected.to, expected.from));
         maximum = maximum.max(arc_error_bound(expected, actual, radius) + tilt * extent);
+    }
+    // A table moves the part about its axis. A head swings the gauge
+    // vector. This tip displacement is extra to tool-axis deviation.
+    if plan.pivot && angle_bound > 0.0 {
+        maximum +=
+            angle_bound * pivot::tip_lever(request.machine, gauge, pivot_tips, expected_curve);
     }
     if maximum + angle_bound * plan.lever > checks.rounding_mm + NUMERIC {
         return Err(fail(format!(
@@ -1129,6 +1143,8 @@ fn check_travel(
     arc: Option<(Curve, f64)>,
     blend_mm: f64,
 ) -> Result<(), Error> {
+    let a = segment.start_machine_rotary();
+    let b = segment.end_machine_rotary();
     let fail = |at, message| {
         let mut failure = error(
             request,
@@ -1137,11 +1153,17 @@ fn check_travel(
             ErrorKind::TravelExceeded,
             message,
         );
-        failure.location = Some(plan.frame.part_point(at).into());
+        let tip = if plan.pivot {
+            let gauge = request.lowered.tools[entry.1.tool]
+                .gauge_length
+                .unwrap_or_default();
+            plan.kin.forward_with_gauge(joints(at, a), gauge).tip
+        } else {
+            at
+        };
+        failure.location = Some(plan.frame.part_point(tip).into());
         failure
     };
-    let a = segment.start_machine_rotary();
-    let b = segment.end_machine_rotary();
     for axis in request.machine.rotaries() {
         let i = axis.name.index() - 3;
         if !axis.travel.contains(a[i]) || !axis.travel.contains(b[i]) {
@@ -1193,7 +1215,7 @@ fn check_travel(
         .spline
         .map_or(curvature, |curve| 8.0 * curve.chord_error_bound());
     let position = |f| {
-        let tip = if let Some(spline) = segment.spline {
+        let command = if let Some(spline) = segment.spline {
             spline.point(f)
         } else {
             arc.map_or_else(
@@ -1215,21 +1237,23 @@ fn check_travel(
         let carriage = if plan.pivot {
             // A retained pivot arc commands the carriage directly. Its
             // interior needs the same decoded curve bound as a TCP arc.
-            tip
+            command
         } else {
             let angles = add(a, scale(sub(b, a), f));
-            xyz(plan.kin.joints_for_tip(tip, joints(tip, angles), length))
+            xyz(plan
+                .kin
+                .joints_for_tip(command, joints(command, angles), length))
         };
-        (tip, add(add(carriage, offset), [0.0, 0.0, length]))
+        (command, add(add(carriage, offset), [0.0, 0.0, length]))
     };
     let limits = request.machine.linear();
     let sample = |f| {
-        let (tip, p) = position(f);
+        let (command, p) = position(f);
         for limit in limits {
             let x = p[limit.name.index()];
             if !limit.contains(x - blend_mm) || !limit.contains(x + blend_mm) {
                 return Err(fail(
-                    tip,
+                    command,
                     format!(
                         "{} at {x:.6} mm with {blend_mm:.6} mm blend allowance exceeds physical linear travel",
                         limit.name.as_str()

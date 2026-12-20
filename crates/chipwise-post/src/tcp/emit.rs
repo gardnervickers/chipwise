@@ -283,7 +283,7 @@ pub(super) struct Stretch {
 }
 
 /// Every move of `lowered`, with its item, in execution order.
-pub(super) fn program_moves(lowered: &Lowered) -> Vec<(usize, &TcpMove)> {
+fn program_moves(lowered: &Lowered) -> Vec<(usize, &TcpMove)> {
     lowered
         .items
         .iter()
@@ -351,7 +351,7 @@ fn item_moves(item: &LoweredItem) -> &[TcpMove] {
 
 /// A spindle speed can carry over to the next operation. Keep its
 /// precision for the whole program whenever synchronization needs it.
-pub(super) fn precise_spindle(lowered: &Lowered) -> bool {
+fn precise_spindle(lowered: &Lowered) -> bool {
     lowered.items.iter().any(|item| {
         matches!(item, LoweredItem::Cycle(c) if c.cycle.kind == chipwise_toolpath::CycleKind::RigidTap)
             || item_moves(item).iter().any(|m| matches!(m.feed, Feed::PerRevolution(_)))
@@ -420,20 +420,26 @@ impl Plan<'_> {
     }
 }
 
-/// Emit the items of one stretch of the program, from `modal`, the state
-/// the stretch before it left, or from the program's start. `moves` are
-/// [program_moves]. Lines count from the stretch's first. The exit state
-/// is `None` where the program cannot be cut after the stretch: with wear
-/// compensation on, or a tool change no motion has followed yet.
-pub(super) fn emit<'a>(
-    request: &'a Request<'a>,
-    dialect: &'a dyn Dialect,
-    options: &'a Options,
-    store: Option<&dyn super::BlockStore>,
-    moves: &'a [(usize, &'a TcpMove)],
-    stretch: Stretch,
-    modal: Option<&Modal>,
-) -> Result<(Plan<'a>, Option<Modal>), Error> {
+/// All operations share the same modal precision, even when emitted separately.
+pub(super) struct Program<'a> {
+    pub moves: Vec<(usize, &'a TcpMove)>,
+    pub precise_spindle: bool,
+    pub rotary: NumberFormat,
+    frame: Frame,
+    lever: f64,
+    linear: NumberFormat,
+    switch: Option<Switch>,
+    blend_mm: f64,
+    rounding_mm: f64,
+    linearization_mm: f64,
+}
+
+pub(super) fn program<'a>(
+    request: &Request<'a>,
+    dialect: &dyn Dialect,
+    options: &Options,
+) -> Result<Program<'a>, Error> {
+    let moves = program_moves(request.lowered);
     let first = moves.first().copied();
     let invalid = |message: String| error(request, first, None, ErrorKind::Input, message);
     let machine = request.machine;
@@ -522,8 +528,33 @@ pub(super) fn emit<'a>(
             .fold(o.axis_lever, f64::max)
     });
     let linear = linear_format(machine, options, desc);
+    let frame = Frame::new(request.setup.work_from_part).map_err(|e| invalid(e.to_string()))?;
+    // A rounded index moves the tip as well as changing its orientation.
+    // An earlier operation can set the index for a later, larger cut.
+    let tip_lever = if switch == Some(Switch::Pivot) {
+        moves
+            .iter()
+            .map(|(_, m)| {
+                let gauge = request
+                    .lowered
+                    .tools
+                    .get(m.tool)
+                    .and_then(|tool| tool.gauge_length)
+                    .unwrap_or_default();
+                pivot::tip_lever(
+                    machine,
+                    gauge,
+                    [m.from, m.to].map(|q| frame.work_point(xyz(q))),
+                    Curve::new(m, frame),
+                )
+            })
+            .fold(0.0, f64::max)
+    } else {
+        0.0
+    };
     let rotary = (desc.rotary_decimals..=9).map(num).find(|n| {
-        (n.quantum() * 0.5 * rotaries.len() as f64).to_radians() * lever <= rounding_mm * 0.5
+        (n.quantum() * 0.5 * rotaries.len() as f64).to_radians() * (lever + tip_lever)
+            <= rounding_mm * 0.5
     });
     let Some(rotary) = rotary.filter(|_| lever.is_finite() && lever >= 0.0) else {
         return Err(invalid(
@@ -538,18 +569,60 @@ pub(super) fn emit<'a>(
             "Post precision or line size cannot meet the rounding budget".into(),
         ));
     }
-    // Validate the mounting before doing frame arithmetic. Readback kinematics
-    // use the programmed work coordinates as their input frame.
     machine
         .kinematics(request.setup)
         .map_err(|e| invalid(e.to_string()))?;
+    Ok(Program {
+        moves,
+        precise_spindle: precise_spindle(request.lowered),
+        rotary,
+        frame,
+        lever,
+        linear,
+        switch,
+        blend_mm,
+        rounding_mm,
+        linearization_mm,
+    })
+}
+
+/// Emit one stretch with the program's word precision, starting in the
+/// previous stretch's modal state. Lines count from the stretch's first.
+/// There is no exit state at a boundary with active wear compensation
+/// or a pending tool change.
+pub(super) fn emit<'a>(
+    request: &'a Request<'a>,
+    dialect: &'a dyn Dialect,
+    options: &'a Options,
+    store: Option<&dyn super::BlockStore>,
+    program: &'a Program<'a>,
+    stretch: Stretch,
+    modal: Option<&Modal>,
+) -> Result<(Plan<'a>, Option<Modal>), Error> {
+    let moves = program.moves.as_slice();
+    let first = moves.first().copied();
+    let invalid = |message: String| error(request, first, None, ErrorKind::Input, message);
+    let machine = request.machine;
+    let desc = dialect.descriptor();
+    let multi = !machine.rotaries().is_empty();
+    let Program {
+        rotary,
+        frame,
+        lever,
+        linear,
+        switch,
+        blend_mm,
+        rounding_mm,
+        linearization_mm,
+        ..
+    } = *program;
+    // Readback takes already mounted work coordinates.
     let kin = machine
         .kinematics(&Setup {
             work_from_part: IDENTITY,
             ..request.setup.clone()
         })
         .map_err(|e| invalid(e.to_string()))?;
-    let frame = Frame::new(request.setup.work_from_part).map_err(|e| invalid(e.to_string()))?;
     let (tool_table, tools, gauge_lengths) = tool_records(request, moves)?;
     let start = first.map_or([0.0; 6], |(_, m)| m.from);
     if request.setup.start_joints.is_some_and(|joints| {
@@ -624,7 +697,7 @@ pub(super) fn emit<'a>(
             rotary_epsilon: rotary.quantum() * 0.5001 + 1e-9,
             feed_epsilon: num(desc.feed_decimals).quantum() * 0.5001 + 1e-9,
             feed_format: num(desc.feed_decimals),
-            precise_spindle: precise_spindle(request.lowered),
+            precise_spindle: program.precise_spindle,
             linear_format: linear,
             lever,
             posted: Posted {
@@ -1771,21 +1844,25 @@ impl<'a> Writer<'a> {
                     self.bad("An analytic arc requires valid geometry and stationary rotaries")
                 );
             }
+            let command_curve = if self.plan.pivot {
+                pivot::carriage_curve(
+                    self.plan.kin.as_ref(),
+                    curve,
+                    abc(motion.from),
+                    self.gauge(motion)?,
+                )
+            } else {
+                curve
+            };
             let planes = if self.wear_active.is_some() {
                 &[Plane::Xy]
-            } else if self.plan.pivot {
-                if self.pivot_is_identity(motion)? {
-                    &[Plane::Xy, Plane::Zx, Plane::Yz][..]
-                } else {
-                    &[]
-                }
-            } else if self.plan.multi {
+            } else if self.plan.multi && !self.plan.pivot {
                 self.desc.tcp_arc_planes
             } else {
                 &[Plane::Xy, Plane::Zx, Plane::Yz]
             };
             if let Some(arc) = ArcBlock::fit(
-                curve,
+                command_curve,
                 planes,
                 self.linear,
                 self.plan.posted.checks.rounding_mm * 0.45,
@@ -1793,7 +1870,7 @@ impl<'a> Writer<'a> {
                 if self.wear_active.is_some() {
                     self.check_wear_arc(arc, from, to)?;
                 }
-                self.arc(motion, to, arc)?;
+                self.arc(motion, command_curve.to, arc)?;
                 self.plan.posted.checks.arcs += 1;
             } else {
                 if self.wear_active.is_some() {
@@ -2139,23 +2216,6 @@ impl<'a> Writer<'a> {
             .get(&number)
             .copied()
             .unwrap_or_default())
-    }
-
-    /// The arc writer uses work coordinates directly. Require the locked
-    /// transform to fix every point. A turned table can fix both ends and
-    /// the centre of a semicircle while rotating the rest of it.
-    fn pivot_is_identity(&self, motion: &TcpMove) -> Result<bool, Error> {
-        if self.request.machine.rotaries().iter().any(|axis| {
-            axis.side == chipwise_tools::RotarySide::Table
-                && motion.from[axis.name.index()] % 360.0 != 0.0
-        }) {
-            return Ok(false);
-        }
-        // With all table stages at whole turns, the head and gauge can
-        // only add a constant translation. Measure it at the work origin.
-        let gauge = self.gauge(motion)?;
-        let origin = pivot::carriage(self.plan.kin.as_ref(), [0.; 3], abc(motion.from), gauge);
-        Ok(origin == [0.; 3])
     }
 
     /// Write a straight tip move for a controller without TCP: apply the

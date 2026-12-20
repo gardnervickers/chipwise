@@ -536,13 +536,13 @@ pub fn verify_text(
     options: &Options,
     text: &str,
 ) -> Result<Checks, Error> {
-    let moves = emit::program_moves(request.lowered);
+    let program = emit::program(request, dialect, options)?;
     let whole = emit::Stretch {
         items: (0, request.lowered.items.len()),
         first: true,
         last: true,
     };
-    let (mut plan, _) = emit::emit(request, dialect, options, None, &moves, whole, None)?;
+    let (mut plan, _) = emit::emit(request, dialect, options, None, &program, whole, None)?;
     let _ = feed_limit::apply(request, &mut plan, options.feed_limit, None, true)?;
     readback::verify(request, &plan, text, whole, &Default::default()).map(|(readback, _)| {
         let mut checks = readback.checks;

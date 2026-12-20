@@ -93,12 +93,14 @@ impl Context<'_> {
         };
         let principal = match curve {
             Curve3::Arc { normal, .. } | Curve3::Helix { normal, .. } => {
-                // A retained curve stays in part coordinates. The post
-                // selects the controller plane after mounting it in work.
-                let n =
-                    Vec3::from_array(self.timing_frame.work_vector(normal.get().to_array())).abs();
-                let transverse = chipwise_trig::hypot(n.x.min(n.y), n.z.min(n.x.max(n.y)));
-                transverse <= 1e-10
+                let normal = normal.get().to_array();
+                // Keep the curve in part coordinates. A TCP post uses the
+                // work plane; a single-axis pivot post may instead use a
+                // carriage plane when the table is stationary.
+                principal_normal(self.timing_frame.work_vector(normal))
+                    || (matches!(self.machine.rotaries(), [axis] if axis.side == RotarySide::Table)
+                        && start.joints[3..] == end.joints[3..]
+                        && principal_normal(self.kin.linear_delta_for_tip(normal, start.joints)))
             }
             Curve3::Line { .. } => true,
         };
@@ -876,6 +878,12 @@ fn arc_dimensions(from: Point3, to: Point3, center: Point3, normal: Unit3) -> (f
     let n = normal.get();
     let radial = |p: Point3| n.cross(p - center).length();
     (radial(from).max(radial(to)), (to - from).dot(n).abs())
+}
+
+fn principal_normal(normal: [f64; 3]) -> bool {
+    let n = Vec3::from_array(normal).abs();
+    let transverse = chipwise_trig::hypot(n.x.min(n.y), n.z.min(n.x.max(n.y)));
+    transverse <= 1e-10
 }
 
 fn controller_arc_matches(curve: Curve3) -> bool {

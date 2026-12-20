@@ -162,14 +162,9 @@ fn each_operation_reports_its_cutting_feeds_from_fresh_and_kept_stretches() {
     let table = Table::default();
     // The first post keeps each stretch, the second takes them all.
     for _ in 0..2 {
-        let kept = tcp::post_with_stretches(
-            &job.request(),
-            post.as_ref(),
-            &options,
-            None,
-            Some(&table),
-        )
-        .unwrap();
+        let kept =
+            tcp::post_with_stretches(&job.request(), post.as_ref(), &options, None, Some(&table))
+                .unwrap();
         assert_eq!(kept.text, whole.text);
         assert_eq!(kept.cut_feeds, whole.cut_feeds);
     }
@@ -368,4 +363,53 @@ fn local_rapid_retracts_survive_fresh_and_kept_stretches() {
         assert_eq!(whole.text, posted.text);
     }
     assert_eq!(*table.counts.lock().unwrap(), [3, 3]);
+}
+
+#[test]
+fn a_later_cut_can_require_more_digits_on_an_earlier_rotary_word() {
+    let mut job = three_operations("xyza-table");
+    let angle = 22.777749;
+    for item in &mut job.lowered.items {
+        if let LoweredItem::Move(m) = item {
+            m.from[3] = angle;
+            m.to[3] = angle;
+        }
+    }
+    let options = Options::default();
+    let post = tcp::lookup("linuxcnc-pivot").unwrap();
+    let table = Table::default();
+    let kept = |job: &Job| {
+        tcp::post_with_stretches(&job.request(), post.as_ref(), &options, None, Some(&table))
+            .unwrap()
+    };
+    let original = kept(&job);
+    let shift_last = |job: &mut Job, dy: f64| {
+        for item in &mut job.lowered.items {
+            if let LoweredItem::Move(m) = item
+                && m.op == 2
+            {
+                m.from[1] += dy;
+                m.to[1] += dy;
+            }
+        }
+    };
+    shift_last(&mut job, 300.);
+    let edited = kept(&job);
+    let fresh = tcp::post_whole(&job.request(), post.as_ref(), &options).unwrap();
+    assert_eq!(edited.text, fresh.text);
+    assert_eq!(
+        edited.checks.max_tip_error_mm,
+        fresh.checks.max_tip_error_mm
+    );
+    let first_word = |p: &Posted| {
+        p.text
+            .split_whitespace()
+            .find_map(|s| s.strip_prefix('A')?.parse::<f64>().ok())
+            .unwrap()
+    };
+    assert!((first_word(&edited) - angle).abs() < (first_word(&original) - angle).abs());
+    assert_eq!(*table.counts.lock().unwrap(), [0, 6]);
+    shift_last(&mut job, -300.);
+    assert_eq!(kept(&job).text, original.text);
+    assert_eq!(*table.counts.lock().unwrap(), [3, 6]);
 }

@@ -160,13 +160,35 @@ pub trait Kinematics: Send + Sync {
     fn forward_with_gauge(&self, joints: Joints, _: f64) -> Pose {
         self.forward(joints)
     }
+    /// Map a part-frame tip displacement to carriage XYZ at fixed physical ABC.
+    /// Only the mounting and table rotations affect a displacement. Work offset,
+    /// pivot translation, and gauge length cancel. XYZ in `commanded` is ignored.
+    fn linear_delta_for_tip(&self, delta: Point, commanded: Joints) -> Point {
+        let m = self.work_from_part();
+        let mut xyz = [
+            dot([m[0], m[1], m[2]], delta),
+            dot([m[4], m[5], m[6]], delta),
+            dot([m[8], m[9], m[10]], delta),
+        ];
+        for axis in self
+            .rotary()
+            .iter()
+            .filter(|axis| axis.moves == RotarySide::Table)
+        {
+            let i = JointName::parse(&axis.name)
+                .expect("validated rotary name")
+                .index();
+            xyz = chain::orient(xyz, axis, commanded[i]);
+        }
+        xyz
+    }
     /// Exact TCP inverse for an authoritative part-frame tip and commanded physical angles.
     /// XYZ is the zero-head-angle tip reference. Apply machine carriage offsets and
     /// check physical joint limits separately, since these belong to the active work offset.
     fn joints_for_tip(&self, tip: Point, mut commanded: Joints, gauge_length: f64) -> Joints {
         commanded[..3].fill(0.0);
         let delta = sub(tip, self.forward_with_gauge(commanded, gauge_length).tip);
-        let xyz = joint_delta(self, delta, commanded);
+        let xyz = self.linear_delta_for_tip(delta, commanded);
         commanded[..3].copy_from_slice(&xyz);
         commanded
     }
@@ -603,26 +625,3 @@ fn work_pose(frame: Frame, pose: Pose) -> Result<(Point, Point), Error> {
 
 #[cfg(test)]
 mod tests;
-
-// Map a part-frame vector to linear joint displacement at fixed rotary
-// positions. Work offsets, table pivots and gauge length cancel exactly.
-fn joint_delta(kin: &(impl Kinematics + ?Sized), delta: Point, commanded: Joints) -> Point {
-    let matrix = kin.work_from_part();
-    let mut xyz =
-        std::array::from_fn(|i| dot([matrix[4 * i], matrix[4 * i + 1], matrix[4 * i + 2]], delta));
-    for axis in kin
-        .rotary()
-        .iter()
-        .filter(|axis| axis.moves == RotarySide::Table)
-    {
-        let i = JointName::parse(&axis.name)
-            .expect("validated rotary name")
-            .index();
-        xyz = rotate(
-            xyz,
-            axis.axis,
-            (axis.sign * (commanded[i] % TURN)).to_radians(),
-        );
-    }
-    xyz
-}

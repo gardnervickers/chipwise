@@ -10,12 +10,12 @@
 #![forbid(unsafe_code)]
 
 use chipwise_kinematics::{
-    JointName, Joints, Kinematics, MachineModel, Point, add, cross, lower::timing::Rates, norm,
-    scale, sub,
+    JointName, Joints, Kinematics, MachineModel, Point, add, cross, dot, lower::timing::Rates,
+    norm, scale, sub,
 };
 use chipwise_tools::RotarySide;
 
-use super::{joints, xyz};
+use super::{curve::Curve, joints, xyz};
 
 /// Largest deviation of a rapid from its lowered path caused by linear axis
 /// interpolation, in millimetres. Feed moves use the post's chord budget.
@@ -29,6 +29,50 @@ pub(super) const MAX_PIECES: f64 = 100_000.0;
 /// `angles` degrees.
 pub(super) fn carriage(kin: &dyn Kinematics, tip: Point, angles: Point, gauge: f64) -> Point {
     xyz(kin.joints_for_tip(tip, joints(tip, angles), gauge))
+}
+
+/// Fixed rotaries map a work-tip curve to the carriage by a proper
+/// isometry. The head and gauge translate points only, and the table
+/// rotation preserves the directed sweep and axial rise.
+pub(super) fn carriage_curve(
+    kin: &dyn Kinematics,
+    curve: Curve,
+    angles: Point,
+    gauge: f64,
+) -> Curve {
+    let point = |p| carriage(kin, p, angles, gauge);
+    Curve {
+        from: point(curve.from),
+        to: point(curve.to),
+        center: point(curve.center),
+        normal: kin.linear_delta_for_tip(curve.normal, joints([0.0; 3], angles)),
+        sweep: curve.sweep,
+    }
+}
+
+/// Maximum tip displacement per radian of rotary rounding for a pivot post.
+/// On a table it is the distance to the axis. Distance is convex along a
+/// line, including the centre line of a helix. Enclose each turn by its
+/// radius around that line. A head rotates only its pivot-to-tool vector.
+pub(super) fn tip_lever(
+    machine: &MachineModel,
+    gauge: f64,
+    ends: [Point; 2],
+    curve: Option<Curve>,
+) -> f64 {
+    let [axis] = machine.rotaries() else {
+        return f64::INFINITY;
+    };
+    let distance = |p| norm(cross(axis.direction.get().to_array(), sub(p, axis.pivot)));
+    if axis.side == RotarySide::Head {
+        return distance([0., 0., -gauge]);
+    }
+    if let Some(c) = curve {
+        let rise = dot(sub(c.to, c.from), c.normal);
+        let end = add(c.center, scale(c.normal, rise));
+        return distance(c.center).max(distance(end)) + c.radius();
+    }
+    distance(ends[0]).max(distance(ends[1]))
 }
 
 /// Linear interpolation of rotary angles in degrees.
