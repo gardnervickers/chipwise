@@ -1,6 +1,6 @@
 //! Short surface returns between directed strokes.
 
-use super::{CURVE_EPS, Motion, SplitReason};
+use super::{CURVE_EPS, Motion, SplitReason, transfer};
 use crate::{link::LinkOptions, pipeline::OpInput};
 use chipwise_contact::ToolPose;
 use chipwise_geom::{Curve3, Point3, Unit3};
@@ -26,14 +26,14 @@ pub(in crate::link) fn connect(
     options: &LinkOptions,
     min_length: f64,
 ) -> Option<[Motion; 2]> {
-    let step = options.cutting_step_reach();
-    let extension = options.transfers.row_turn_extension?;
-    if from.axis != to.axis || step == 0. {
+    options.transfers.row_turn_extension?;
+    if from.axis != to.axis || options.cutting_step_reach() == 0. {
         return None;
     }
     // Aligned rows, including roundoff-sized differences, need no
     // extension. Joining them directly also avoids sub-resolution lines.
-    if let Some(pair) = biarc(from, start, to, end, step)
+    if let Some(pair) = biarc(from, start, to, end)
+        && transfer::cutting_step(options, from, to, &pair, None)
         && pair.iter().all(|m| m.curve.length() > min_length)
     {
         return Some(pair);
@@ -46,17 +46,11 @@ pub(in crate::link) fn connect(
     let along = (to.tip - from.tip).dot(start.get());
     let a = from.tip + along.max(0.) * start.get();
     let b = to.tip - along.min(0.) * start.get();
-    if along.abs() <= min_length
-        || along.abs() > extension
-        || a.distance(b) <= min_length.max(CURVE_EPS)
-    {
+    if along.abs() <= min_length || a.distance(b) <= min_length.max(CURVE_EPS) {
         return None;
     }
     let normal = Unit3::new(start.get().cross(b - a))?;
     let arc = Curve3::arc_from_center(a, b, a.midpoint(b), normal, CURVE_EPS).ok()?;
-    if arc.length() > step || arc.length() + along.abs() > options.stay_down_reach() {
-        return None;
-    }
     let kind = MoveKind::Lead;
     let axis = from.axis;
     let turn = Motion {
@@ -64,23 +58,22 @@ pub(in crate::link) fn connect(
         axis,
         kind,
     };
-    Some(if along > 0. {
-        [Motion::line(from.tip, a, axis, kind)?, turn]
+    let (motions, index) = if along > 0. {
+        ([Motion::line(from.tip, a, axis, kind)?, turn], 0)
     } else {
-        [turn, Motion::line(b, to.tip, axis, kind)?]
-    })
+        ([turn, Motion::line(b, to.tip, axis, kind)?], 1)
+    };
+    let extension = transfer::TangentExtension {
+        index,
+        length_mm: along.abs(),
+    };
+    transfer::cutting_step(options, from, to, &motions, Some(extension)).then_some(motions)
 }
 
 /// Interpolate both directed endpoints with two tangent circular arcs.
 /// The arcs can lie in different planes. Neither cuts back into a row.
 /// As for a straight step, the caller must sweep the actual curves.
-fn biarc(
-    from: ToolPose,
-    start: Unit3,
-    to: ToolPose,
-    end: Unit3,
-    reach: f64,
-) -> Option<[Motion; 2]> {
+fn biarc(from: ToolPose, start: Unit3, to: ToolPose, end: Unit3) -> Option<[Motion; 2]> {
     let u = start.get();
     let v = end.get();
     let chord = to.tip - from.tip;
@@ -96,12 +89,11 @@ fn biarc(
     let join = from.tip.midpoint(to.tip) + (u - v) * (0.5 * d);
     let first = arc(from.tip, start, join)?;
     let second = arc(to.tip, -end, join)?.reversed();
-    if first.length() + second.length() > reach
-        || first
-            .tangent_at(first.length())
-            .get()
-            .distance(second.tangent_at(0.).get())
-            > CURVE_EPS
+    if first
+        .tangent_at(first.length())
+        .get()
+        .distance(second.tangent_at(0.).get())
+        > CURVE_EPS
     {
         return None;
     }
@@ -128,6 +120,72 @@ fn arc(p: Point3, tangent: Unit3, join: Point3) -> Option<Curve3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use chipwise_geom::glam::DQuat;
+
+    #[test]
+    fn a_staggered_return_honors_its_tangent_and_total_caps_in_the_tool_frame() {
+        let mut rounded_above = false;
+        for (rotation, origin) in [
+            (DQuat::IDENTITY, Point3::ZERO),
+            (DQuat::from_rotation_y(0.3), Point3::new(-19., 17., 0.)),
+            (DQuat::from_rotation_y(0.62), Point3::new(-19., 17., -2.)),
+            (DQuat::from_rotation_y(-0.5), Point3::new(-2., 17., -100.)),
+        ] {
+            let start = Unit3::new(rotation * Point3::X).unwrap();
+            let from = ToolPose {
+                tip: origin,
+                axis: Unit3::new(rotation * Point3::Z).unwrap(),
+            };
+            let to = ToolPose {
+                tip: origin + rotation * Point3::new(0.5, 0.2, 0.),
+                ..from
+            };
+            let tangent_mm = (to.tip - from.tip).dot(start.get());
+            assert!((tangent_mm - 0.5).abs() < 1e-12);
+            let mut options = LinkOptions::default();
+            options.transfers.cutting_step_max_length = 0.4;
+            options.transfers.row_turn_extension = Some(tangent_mm);
+            let [line, arc] = connect(from, start, to, -start, &options, 1e-7).unwrap();
+            assert!(matches!(line.curve, Curve3::Line { .. }));
+            assert!((arc.curve.length() - 0.1 * std::f64::consts::PI).abs() < 1e-12);
+            rounded_above |= line.curve.start().distance(line.curve.end()) > tangent_mm;
+            let total_mm = tangent_mm + arc.curve.length();
+            options.transfers.max_stay_down_distance = Some(total_mm);
+            assert!(connect(from, start, to, -start, &options, 1e-7).is_some());
+
+            options.transfers.max_stay_down_distance = Some(total_mm - 1e-6);
+            assert!(connect(from, start, to, -start, &options, 1e-7).is_none());
+            options.transfers.max_stay_down_distance = Some(total_mm);
+            options.transfers.row_turn_extension = Some(tangent_mm - 1e-6);
+            assert!(connect(from, start, to, -start, &options, 1e-7).is_none());
+        }
+        assert!(rounded_above);
+    }
+
+    #[test]
+    fn a_return_compares_the_two_arc_lengths_to_the_inclusive_cap() {
+        let from = ToolPose {
+            tip: Point3::ZERO,
+            axis: Unit3::Y,
+        };
+        let to = ToolPose {
+            tip: Point3::new(0., 0., 2.),
+            ..from
+        };
+        let mut options = LinkOptions::default();
+        options.transfers.row_turn_extension = Some(0.);
+        options.transfers.cutting_step_max_length = 4.;
+        let [a, b] = connect(from, Unit3::X, to, -Unit3::X, &options, 1e-7).unwrap();
+        let length = a.curve.length() + b.curve.length();
+        assert!((length - std::f64::consts::PI).abs() < 1e-12);
+        options.transfers.cutting_step_max_length = length;
+        assert!(connect(from, Unit3::X, to, -Unit3::X, &options, 1e-7).is_some());
+
+        options.transfers.cutting_step_max_length = length.next_down();
+        assert!(options.cutting_step_reach() > from.tip.distance(to.tip));
+        assert!(connect(from, Unit3::X, to, -Unit3::X, &options, 1e-7).is_none());
+    }
 
     #[test]
     fn oblique_and_level_turns_preserve_the_three_tangent_joins() {

@@ -1,6 +1,7 @@
 use std::{cell::Cell, collections::VecDeque};
 
 mod runs;
+mod transfer;
 pub(super) mod turn;
 
 use chipwise_contact::ToolPose;
@@ -1375,25 +1376,25 @@ impl State {
             .is_none_or(|stock| stock.same_pass_limits(previous.pass, pass.info.id));
         // Both straight and curved cutting steps use the same authored
         // distance limits. A longer connection remains eligible as air travel.
-        let cutting_step_reach = checks.options.cutting_step_reach();
-        if previous.cut_here
+        let can_cut_step = previous.cut_here
             && same_limits
             && previous.lead.motion.is_none()
             && lead.motion.is_none()
-            && d > CURVE_EPS
+            && d > CURVE_EPS;
+        if can_cut_step
             && let Some(via) = proposed.and_then(|link| link.via)
             && let Some(stock) = checks.finish_stock
             && let Ok(curve @ Curve3::Arc { normal, .. }) =
                 Curve3::arc_through(from.tip, via, to.tip, CURVE_EPS)
             && normal.get().cross(from.axis.get()).length() <= ANGULAR_EPS
-            && curve.length() <= cutting_step_reach
-        {
-            stats::link_candidate();
-            let motion = Motion {
+            && let motion = (Motion {
                 axis: from.axis,
                 curve,
                 kind: MoveKind::Lead,
-            };
+            })
+            && transfer::cutting_step(checks.options, from, to, &[motion], None)
+        {
+            stats::link_candidate();
             if stock.link_clear(curve, from.axis, pass.info.id)?
                 && checks.checked(motion, true, 0.0)?
             {
@@ -1406,12 +1407,7 @@ impl State {
         // the next. The step is a cut like the rows themselves: the flutes
         // may meet stock, and the rest of the tool and the part are checked
         // as on any move.
-        let ordinary_step = previous.cut_here
-            && same_limits
-            && previous.lead.motion.is_none()
-            && lead.motion.is_none()
-            && d > CURVE_EPS
-            && !curved;
+        let ordinary_step = can_cut_step && !curved;
         // A drive face can end at an open rim. An explicit boundary or
         // obstacle does not authorize an overrun beyond the endpoints.
         if ordinary_step
@@ -1439,8 +1435,8 @@ impl State {
             }
         }
         if ordinary_step
-            && d <= cutting_step_reach
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
+            && transfer::cutting_step(checks.options, from, to, &[motion], None)
         {
             stats::link_candidate();
             // A pattern with engagement limits holds the step to them, as
