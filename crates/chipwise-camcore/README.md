@@ -797,18 +797,43 @@ let linker = StandardLinker::new(LinkOptions::default(), Some(stock));
 let linked = pipeline::plan(&job, &mut env, &linker)?;
 ```
 
-Linking returns `Linked { path, omitted }`. Each `OmittedCut` is a piece
-left out, or a band's partial coverage with its counts, with the refusal's
-`Finding`: its stable `plan.*` code, operation, part-frame witness when the
-refusal had one, and measurements. A host decides from these fields; the
-path carries no comment about them.
+Linking returns `Linked { path, omitted }`. An `OmittedCut` carries the
+refusal's stable code, operation, part-frame witness when known and
+measurements. A band counts cut sections after recovery. Keeping the middle
+of one stroke and trimming both ends leaves out two of three sections.
+This count gives no estimate of area or volume. A detail marked
+`counted_in_band` is already included in the count. An `interval` locates
+the omission along the directed piece after seam selection. A station
+uses a curve index and a fraction of that curve's nominal length.
 
 In this example, `stock` is a borrowed `StockView`. Pass the snapshot directly
 to both slots. `PlanEnv::stock` makes it available to patterns and provides a
 conservative enclosure to the direct linker. The snapshot supplied to
 `StandardLinker` enables occupancy queries and in-process stock tracking.
-Direct bounds and pitch access on `StockView` would avoid building a distance
-source for enclosure setup.
+Use `StockView::material_bounds` for the enclosure alone.
+
+### Ordering, trials and delivery
+
+Each resolved piece owes a visit even if another has identical geometry.
+Ordinary schedules keep split pieces in source order. Continuous Rows can
+reverse the order of independent strips of the same guide when both sides
+mark the intervening gap. A runway belongs to the original directed start.
+Returning to the same point later on a loop does not renew that permission.
+
+Standard linking and the prepared judge share a [motion checkpoint](src/motion.rs).
+Each trial keeps its incoming prefix and stages its own successor. Only
+its owner can publish it, while the prefix is still current. A nested
+acceptance remains local to its enclosing trial. Rejection, cancellation at
+publication or unwinding a group callback restores the accepted state.
+The motion buffer belongs to the caller. Cloning a checkpoint does not
+copy that buffer.
+
+`PreparedStream::verify_decoded_coverage` is an explicit comparison for
+source-tagged decoded chords. It checks forward progress, including repeated
+turns, and bounds departure throughout each chord at the registered stations.
+Use chords shorter than a half turn on circular motion. Endpoint rounding
+can absorb a discrepancy within the post step only on an advancing chord.
+An inconclusive bound fails this comparison. It does not inspect stock.
 
 Multi-level strategies use `pipeline::plan_levels` with an initial shared
 stock snapshot, the ordered levels, and a planning callback. The callback
@@ -866,12 +891,21 @@ centre-cut capability flag for other profiles.
 
 A short direct connector is tried first, then a small-lift stay-down link
 using the selected lift profile, then a minimum lift above the stock
-support with a fresh entry if needed. The stay-down distance limit
-applies to the small-lift candidate. Minimum lift may transfer farther if
-its lift, traverse and approach are clear. The full clearance surface follows.
+support with a fresh entry if needed. The stay-down limit applies to the
+distance travelled by the tip along the low connector. Count a direct
+retrace, the bend in a spline and both vertical legs of a small lift.
+Minimum lift may transfer farther if its lift, traverse and approach are
+clear. The full clearance surface follows.
 A shared guide location at an axis corner can use a checked in-place pivot.
-A stock or scene query must certify every proposed motion. Unresolved or
+Each candidate must satisfy the checks for its motion type. Unresolved or
 blocked queries fall back or return a linking error with the piece location.
+
+An operation can allow a fed continuation over a change in contact.
+Resolution records consecutive pieces on the same directed guide before
+linking. A lone accepted pose between contact changes has no cutting
+chord to skip. A rejected pose or a dropped cut breaks the connection.
+Only the live resolver result can supply that relationship. A matching
+pass ID or split reason in saved, edited or reordered input is insufficient.
 
 ### Stock and clearance guarantees
 

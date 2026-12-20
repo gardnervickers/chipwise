@@ -63,6 +63,42 @@ share the same geometry, so they also share the geometry cache. Derived values
 and output ordering are independent of Rayon worker count. The caller owns
 the order of candidate evaluation and acceptance. Supply between-operation motion explicitly when it needs clearance review.
 
+## Choosing a stock query
+
+- For material above an allowed stepdown, use [`CuttingBand`](src/clearance/sweep/band.rs)
+  on the actual straight tip move at a fixed tool axis. Heights run from
+  the tip toward the spindle. Adaptive uses `clear_at_stock_resolution`
+  to compensate for the probe tolerance while accepting the stock model's
+  sampling allowance. A small bite within that allowance can go unseen.
+  For whole-band clearance, `proves_clear` also covers sampling uncertainty
+  on the side and both caps. A false result includes insufficient evidence.
+  `observe` distinguishes whole-band clearance, an occupied sample, a
+  witness with a positive interior margin and an unresolved query.
+  A hit describes one pose. Localizing first contact additionally requires
+  proving the earlier portion clear. Finishing can use `swept_stock_above`
+  up to the stock enclosure and retry at its permitted radius.
+- For an estimate of excess around target faces, use `rest_regions_in`.
+  Its return type is now `SampledRest`. Use `.regions` for the components
+  and `.grid` to see which centres were reviewed, including the stride
+  used to coarsen a large query. Nearest-surface distance can differ from
+  thickness along a normal. A zero estimate can miss a thin layer.
+- For support or clearance in a specified volume, use
+  [`measure::cells`](src/measure/cells.rs). A cell owns the lower face
+  and excludes the upper face on each **local** axis. Reversing an axis
+  reverses that ownership in part coordinates. A face alone can be
+  nonempty with zero volume. A centre vote alone leaves full support
+  unknown. Survey once, then ask for unions or joint requirements using
+  subsets of the measured indices. Duplicate indices count once.
+
+The optional `StockModel::cell_support_native` hook receives the original
+local intervals and frame. A certificate applies to the exact modeled
+material and cutting history at that snapshot. Return `Ok(None)` when
+unavailable. The generic query can still use an enclosure miss, a
+whole-cell cutting-history proof or a certified boundary distance.
+The CAM recorder treats provider answers, including declines, as a
+dependency on the whole snapshot and its cutting history. These queries
+describe the model at its stated accuracy.
+
 ## Periodic charts and raster indexing
 
 Cylinder chart `x` is axial distance from the chart origin. Chart `s = R·θ`

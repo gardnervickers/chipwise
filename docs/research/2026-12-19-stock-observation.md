@@ -28,3 +28,9 @@ A follow-up caller located **216 of 216** by asking about tiny cylinders aimed a
 Separately, native dexel occupancy supplies no interior distance for an occupied point. The strict prototype therefore returned no positive witnesses on 228 occupied sweeps. In a limited test with a known solid box and recorded linear flat-tool cuts, distance from the blank boundary and the enclosing boxes of all accepted cuts supplied conservative interior evidence. The wall caller then recognized the layers after cutting a slot and stopped reporting them after removing one layer. The lead-in bracket of 0.25 remained unresolved at 0.1 stock spacing even with the follow-up caller.
 
 These are observations on specific stock models. A sampled hit, a strict interior witness and proof of air support different decisions. Preserve those distinctions in the next design and test it with fresh callers.
+
+## Production follow-up
+
+The [stock provider](../../crates/chipwise-stockview/src/clearance/sweep/band.rs) now searches the original swept band for a witness. The [channel caller](../../crates/chipwise-stockview/tests/cutting_band.rs) localized all 216 first contacts within 0.2 mm using only subranges of that move. A witness still establishes contact at one pose. The caller separately proves the earlier part of the move clear. The search has a fixed limit and can return unresolved.
+
+A second check used a 1 mm dexel grid and a 1.5 mm radius cutter centred at (−1, −1) beside a blank beginning at (0, 0). The cutter reaches the corner. A clearance check at stock resolution accepted the move even with an occupied point inside it. The whole-band query now includes the stock sampling allowance when it tests clearance. [The two policies](../../crates/chipwise-stockview/README.md#choosing-a-stock-query) remain separate so a caller can specify which answer it needs.

@@ -17,6 +17,21 @@ Three clients exercise the application boundary. The [workbench](../cam/workbenc
 
 Follow the [crate layers](../crates/layers.toml). Prefer a small extension to the existing decision owner. Review [shared interfaces](#blind-caller-review) before making them public. Keep experimental ranking, search and benchmarking outside the default path until evidence supports them.
 
+### Decisions shared across strategies
+
+Consider two finish rows on opposite sides of a slot. Moving a start can invalidate a runway. A legal turn can exceed a length cap. A clear transfer may leave part of the second row uncut. Answer each question with the evidence it needs.
+
+| Question | Shared implementation | What the caller decides |
+| --- | --- | --- |
+| Is the proposed order legal? | [Schedule obligations](../crates/chipwise-camcore/src/link/order.rs) check each directed visit and its required predecessors. | Which routes to explore, when two clipped strips are independent and how to rank feasible orders. |
+| Do these ends fit this cut? | [Attachment](../crates/chipwise-camcore/src/link/attachment.rs) checks the directed poses and joins. [Subdivision](../crates/chipwise-camcore/src/link/conformance.rs) checks the prescribed line or level arc when moving a seam. | Which entry and exit choices can be used together, their heights, grades and approach geometry. |
+| May this connector be tried? | [Transfer](../crates/chipwise-camcore/src/link/links/transfer.rs) limits tip travel along a low return. Cutting steps must also fit the directed endpoints and any separate tangent allowance. | Generate candidates and evaluate eligible ones against the scene, stock and machine. |
+| Which earlier motions can this attempt rely on? | [Motion trials](../crates/chipwise-camcore/src/motion.rs) bind each checkpoint to a specific accepted prefix. Even an air move advances it. | Audit actual moves in sequence, keep the prefix immutable and publish a complete successful suffix through its owner. |
+| How far did the cut get? | [Delivery](../crates/chipwise-camcore/src/link/delivery.rs) accounts for directed source intervals. Recovery retains gaps. [Decoded coverage](../crates/chipwise-camcore/src/link/prepared.rs) checks the source visit and geometric deviation. | Define the required path, permitted omissions and output precision. |
+| Where is there material? | [Stock queries](../crates/chipwise-stockview/README.md#choosing-a-stock-query) distinguish a witness on a swept band, a sampled estimate of excess and evidence about a whole cell. | Define the physical volume, threshold and response to uncertainty. |
+
+The linking helpers are internal. A strategy can share them by using the standard linker or a prepared motion judge. A new stock model can supply whole-cell evidence through the stock provider. None of these checks by itself establishes that the finished part meets a drawing.
+
 ### Blind caller review
 
 A shared interface should preserve the distinctions another caller needs to make its own decision. For example, Adaptive checks for stock above the stepdown up to the end of the flute. Finishing can check a narrower region up to the top of the stock. A clearance result only applies to the volume actually checked.
